@@ -232,13 +232,18 @@ fn a_prompt_carries_the_context_of_its_token_and_pending_lists_waiting_prompts_o
     let first = h.ask(a.value(), "Password for a: ");
     let request_a = h.requested();
     assert_eq!(request_a.context, fetch);
+    let wait_for = |n: usize| {
+        let deadline = std::time::Instant::now() + WAIT;
+        while h.hub.pending().len() < n {
+            assert!(std::time::Instant::now() < deadline, "{n} prompts wait");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // One after the other, so their order is known.
     let second = h.ask(b.value(), "Password for b: ");
+    wait_for(2);
     let third = h.ask(c.value(), "Password for c: ");
-    let deadline = std::time::Instant::now() + WAIT;
-    while h.hub.pending().len() < 3 {
-        assert!(std::time::Instant::now() < deadline, "three prompts wait");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_for(3);
     let pending = h.hub.pending();
     assert_eq!(pending[0], request_a);
     assert!(pending[1].text.contains("for b") && pending[2].text.contains("for c"));

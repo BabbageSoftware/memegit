@@ -109,6 +109,9 @@ pub struct GitOutput {
     /// At most the first 256 KiB and the last 768 KiB, with a note where the middle
     /// was cut.
     pub stderr: String,
+    /// True when a credential prompt of this command was cancelled or timed out. Only
+    /// of use to a caller that accepts a failing exit code (see [`GitRunner::failure`]).
+    pub prompt_refused: bool,
 }
 
 /// Asks a running command to stop. Cheap to clone; clones share the request.
@@ -288,27 +291,41 @@ impl GitRunner {
                 code,
                 stdout,
                 stderr,
+                prompt_refused: token.as_ref().is_some_and(|t| t.refused()),
             });
         }
+        let refused = token.as_ref().is_some_and(|t| t.refused());
+        Err(self.failure(&args, exit_code, &stderr, refused))
+    }
+
+    /// The error a command `git args` that ended with `exit_code` and printed `stderr`
+    /// fails with: `PromptRefused` when `prompt_refused`, else `GitFailed`, with Git's
+    /// output redacted. What [`GitRunner::run`] returns for an exit code not in
+    /// `ok_codes`; for a caller that accepted the code to read the output first.
+    pub fn failure(
+        &self,
+        args: &[String],
+        exit_code: Option<i32>,
+        stderr: &str,
+        prompt_refused: bool,
+    ) -> CoreError {
         // Both are shown to the person: redact Git's output and the arguments.
-        let shown = self.oplog.redact(&stderr);
-        if token.as_ref().is_some_and(|t| t.refused()) {
-            return Err(CoreError {
+        let shown = self.oplog.redact(stderr);
+        if prompt_refused {
+            return CoreError {
                 kind: ErrorKind::PromptRefused,
                 message: format!(
                     "git {} stopped: the credential prompt was cancelled or not answered in time.",
-                    subcommand(&args)
+                    subcommand(args)
                 ),
                 detail: Some(shown),
-            });
+            };
         }
-        Err(CoreError {
+        CoreError {
             kind: ErrorKind::GitFailed,
-            message: self
-                .oplog
-                .redact(&failure_message(&args, exit_code, &shown)),
+            message: self.oplog.redact(&failure_message(args, exit_code, &shown)),
             detail: Some(shown),
-        })
+        }
     }
 
     /// `text` with registered secrets and URL credentials removed.

@@ -156,6 +156,13 @@ impl WriteTurn<'_> {
     pub fn repo(&self) -> &Repo {
         &self.writer.repo
     }
+
+    /// See [`GitRunner::failure`].
+    pub fn failure(&self, out: &GitOutput, args: &[String]) -> crate::CoreError {
+        self.writer
+            .runner
+            .failure(args, Some(out.code), &out.stderr, out.prompt_refused)
+    }
 }
 
 impl Drop for WriteTurn<'_> {

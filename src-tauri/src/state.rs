@@ -171,7 +171,9 @@ pub struct AppState {
     /// One write queue per open repository, made on first use.
     writers: Mutex<HashMap<RepoId, Arc<RepoWriter>>>,
     /// Set once by [`AppState::use_prompts`]: the credential prompt hub and the
-    /// askpass helper that talks to it.
+    /// askpass helper that talks to it. A `OnceLock`, read without a lock. Lock order:
+    /// the hub's own lock is taken alone, never while an `AppState` lock is held, and no
+    /// `AppState` lock is taken while it is held.
     prompts: OnceLock<(Arc<PromptHub>, Option<PathBuf>)>,
     /// One graph per open tab. Lock order: `graphs`, then `session`, then `gone`; never
     /// taken while `session`, `watchers` or `writers` is held, and held while starting

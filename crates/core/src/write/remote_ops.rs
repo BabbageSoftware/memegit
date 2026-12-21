@@ -144,7 +144,7 @@ async fn clone_claiming(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            address: url.without_user(),
+            address: url.display(),
         },
     };
     on_start(&url);
@@ -353,7 +353,9 @@ impl RepoWriter {
     /// `PushRejected`, so it is not offered again as is.
     ///
     /// `PushRejected` when a push that is not forced is refused because the remote
-    /// branch has commits this one does not.
+    /// branch has commits this one does not, as Git's `--porcelain` status line for the
+    /// one ref pushed says (see [`push_status`]); never from standard error, which the
+    /// remote side can write to.
     pub async fn push(
         &self,
         op_id: Option<&str>,
@@ -371,7 +373,7 @@ impl RepoWriter {
         let turn = self.turn_cancellable(cancel).await?;
         let plan = push_plan(&turn, cancel).await?;
         let mut args: Vec<String> = NO_PROGRAM_TRANSPORTS.map(String::from).to_vec();
-        args.extend(["push", "--progress", "--no-follow-tags"].map(String::from));
+        args.extend(["push", "--progress", "--porcelain", "--no-follow-tags"].map(String::from));
         if plan.sets_upstream {
             args.push("--set-upstream".into());
         }
@@ -383,40 +385,48 @@ impl RepoWriter {
             plan.remote.clone(),
             format!("{}:{}", plan.source, plan.target),
         ]);
-        let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+        let mut cmd = GitCmd::new(args.clone());
+        // 1: some ref was not updated. Its status line is read before failing.
+        cmd.ok_codes = vec![0, 1];
+        let (cmd, pacer) = with_progress(cmd, on_progress);
         let result = turn.run_as(cmd, PromptOperation::Push, op_id, cancel).await;
         flush(&pacer);
-        result.map(|_| ()).map_err(|err| {
-            if err.kind != ErrorKind::GitFailed || !refused_as_behind(err.detail.as_deref()) {
-                return err;
-            }
-            let remote_branch = format!(
-                "{}/{}",
-                plan.remote,
-                plan.target
-                    .strip_prefix("refs/heads/")
-                    .unwrap_or(&plan.target)
-            );
-            match lease {
-                None => CoreError {
-                    kind: ErrorKind::PushRejected,
-                    message: format!(
-                        "The push was refused: {remote_branch} has commits that this branch \
-                         does not have. Pull first, or force push with a lease."
-                    ),
-                    detail: err.detail,
-                },
-                Some(lease) => CoreError {
-                    kind: ErrorKind::GitFailed,
-                    message: format!(
-                        "The forced push was refused: {remote_branch} is no longer at {}, \
-                         the commit you confirmed. Fetch, look at what changed, and decide \
-                         again.",
-                        &lease[..lease.len().min(10)]
-                    ),
-                    detail: err.detail,
-                },
-            }
+        let out = result?;
+        if out.code == 0 {
+            return Ok(());
+        }
+        let err = turn.failure(&out, &args);
+        if err.kind != ErrorKind::GitFailed {
+            return Err(err);
+        }
+        let remote_branch = format!(
+            "{}/{}",
+            plan.remote,
+            plan.target
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&plan.target)
+        );
+        let status = push_status(&out.stdout, &plan.source, &plan.target);
+        Err(match (status, lease) {
+            (Some(PushStatus::Behind), None) => CoreError {
+                kind: ErrorKind::PushRejected,
+                message: format!(
+                    "The push was refused: {remote_branch} has commits that this branch \
+                     does not have. Pull first, or force push with a lease."
+                ),
+                detail: err.detail,
+            },
+            (Some(PushStatus::StaleLease), Some(lease)) => CoreError {
+                kind: ErrorKind::GitFailed,
+                message: format!(
+                    "The forced push was refused: {remote_branch} is no longer at {}, \
+                     the commit you confirmed. Fetch, look at what changed, and decide \
+                     again.",
+                    &lease[..lease.len().min(10)]
+                ),
+                detail: err.detail,
+            },
+            _ => err,
         })
     }
 
@@ -525,19 +535,40 @@ async fn push_plan(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<PushPla
     })
 }
 
-/// True when Git's standard error says the remote refused the update because its branch
-/// has commits the pushed one does not: a line of Git's own (not `remote: …`) starting
-/// `! [rejected]` with `(non-fast-forward)`, `(fetch first)` or `(stale info)`. A hook's
-/// refusal is `! [remote rejected]` and is not this. Git's messages are in English
-/// (`LC_MESSAGES=C`).
-fn refused_as_behind(stderr: Option<&str>) -> bool {
-    stderr.unwrap_or("").lines().any(|line| {
-        let line = line.trim_start();
-        line.starts_with("! [rejected]")
-            && ["(non-fast-forward)", "(fetch first)", "(stale info)"]
-                .iter()
-                .any(|reason| line.trim_end().ends_with(reason))
-    })
+/// Why Git did not update the one ref a push sent, from its `--porcelain` status line.
+#[derive(Debug, PartialEq, Eq)]
+enum PushStatus {
+    /// `[rejected] (non-fast-forward)` or `[rejected] (fetch first)`: the remote branch
+    /// has commits the pushed one does not.
+    Behind,
+    /// `[rejected] (stale info)`: a lease that no longer holds.
+    StaleLease,
+}
+
+/// The outcome of pushing `source` to `target`, read from `git push --porcelain`'s
+/// standard output: the first line for exactly that pair decides
+/// (`!\t<source>:<target>\t[rejected] (<reason>)`). Standard output is never cut by the
+/// runner, and the remote side cannot write to it: over SSH the transport's output is
+/// the protocol stream, and the server's messages reach standard error, which is never
+/// read here. The only server text on standard output is the reason in a
+/// `[remote rejected] (<reason>)` line, which follows its own line's start, so the first
+/// line for the pair is Git's own. Any other line, or none: `None`.
+fn push_status(stdout: &[u8], source: &str, target: &str) -> Option<PushStatus> {
+    let text = String::from_utf8_lossy(stdout);
+    let prefix = format!("{source}:{target}\t");
+    let line = text.split('\n').find(|line| {
+        line.split_once('\t')
+            .is_some_and(|(_, rest)| rest.starts_with(&prefix))
+    })?;
+    let (flag, rest) = line.split_once('\t')?;
+    let summary = &rest[prefix.len()..];
+    match (flag, summary) {
+        ("!", "[rejected] (non-fast-forward)" | "[rejected] (fetch first)") => {
+            Some(PushStatus::Behind)
+        }
+        ("!", "[rejected] (stale info)") => Some(PushStatus::StaleLease),
+        _ => None,
+    }
 }
 
 /// A full commit id in hex: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits.
@@ -808,6 +839,50 @@ mod tests {
             ],
         );
         format!("file://{}", src.display())
+    }
+
+    /// Only the first porcelain line for exactly the pushed pair decides; text a server
+    /// put into a `[remote rejected]` reason cannot add a line that counts.
+    #[test]
+    fn push_status_reads_only_the_first_line_for_the_pushed_ref() {
+        let status = |out: &str| push_status(out.as_bytes(), "refs/heads/main", "refs/heads/main");
+        let to = "To /srv/r.git\n";
+        assert_eq!(
+            status(&format!(
+                "{to}!\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)\nDone\n"
+            )),
+            Some(PushStatus::Behind)
+        );
+        assert_eq!(
+            status(&format!(
+                "{to}!\trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward)\nDone\n"
+            )),
+            Some(PushStatus::Behind)
+        );
+        assert_eq!(
+            status(&format!(
+                "{to}!\trefs/heads/main:refs/heads/main\t[rejected] (stale info)\nDone\n"
+            )),
+            Some(PushStatus::StaleLease)
+        );
+        // A reason holding a line break and a forged line after it.
+        let forged = format!(
+            "{to}!\trefs/heads/main:refs/heads/main\t[remote rejected] (no\n\
+             !\trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward))\nDone\n"
+        );
+        assert_eq!(status(&forged), None);
+        // Another ref, another flag, extra text, or nothing: not a rejection.
+        for out in [
+            "!\trefs/heads/other:refs/heads/main\t[rejected] (non-fast-forward)\n",
+            "!\trefs/heads/main:refs/heads/other\t[rejected] (non-fast-forward)\n",
+            " \trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward)\n",
+            "!\trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward) x\n",
+            "!\trefs/heads/main:refs/heads/main\t\u{1b}[31m[rejected]\u{1b}[m (fetch first)\n",
+            "! [rejected]        main -> main (non-fast-forward)\n",
+            "",
+        ] {
+            assert_eq!(status(out), None, "{out:?}");
+        }
     }
 
     /// Names a case-insensitive APFS volume reads as one folder get one name key.

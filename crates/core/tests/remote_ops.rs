@@ -880,7 +880,7 @@ async fn push_sets_upstream_when_missing() {
     );
     assert!(
         last_command(&oplog, " push ").ends_with(
-            "push --progress --no-follow-tags --set-upstream -- origin \
+            "push --progress --porcelain --no-follow-tags --set-upstream -- origin \
              refs/heads/feature:refs/heads/feature"
         ),
         "{}",
@@ -981,14 +981,136 @@ async fn a_non_fast_forward_push_is_push_rejected() {
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::PushRejected, "{err:?}");
+    // The status line was `[rejected] (fetch first)`: ours never saw their commit.
     let detail = err.detail.unwrap();
-    assert!(detail.contains("[rejected]"), "{detail}");
+    assert!(detail.contains("failed to push"), "{detail}");
     assert!(
         err.message.contains("origin/main has commits"),
         "{}",
         err.message
     );
     assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), theirs_tip);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_push_behind_a_remote_branch_already_fetched_is_push_rejected() {
+    let (remote, ours, theirs) = two_clones();
+    theirs.write("b.txt", b"b\n");
+    let theirs_tip = theirs.commit("theirs");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    // Ours has their commit as origin/main: Git says `(non-fast-forward)`.
+    ours.git(&["fetch", "-q"]);
+    ours.write("c.txt", b"c\n");
+    ours.commit("ours");
+    let (writer, _) = ours.writer();
+    let err = writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::PushRejected, "{err:?}");
+    assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), theirs_tip);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_rejection_is_recognised_with_colour_forced_on() {
+    let (_remote, ours, theirs) = two_clones();
+    theirs.write("b.txt", b"b\n");
+    theirs.commit("theirs");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    ours.git(&["config", "color.ui", "always"]);
+    ours.git(&["config", "color.transport", "always"]);
+    ours.write("c.txt", b"c\n");
+    ours.commit("ours");
+    let (writer, _) = ours.writer();
+    let err = writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::PushRejected, "{err:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_push_that_succeeds_still_succeeds_with_its_output_unchanged() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    local.write("n.txt", b"n\n");
+    let tip = local.commit("next");
+    let (writer, oplog) = local.writer();
+    writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), tip);
+    let entry = oplog
+        .list()
+        .into_iter()
+        .rfind(|e| e.command.contains(" push "))
+        .unwrap();
+    assert_eq!(entry.exit_code, Some(0));
+}
+
+/// Over SSH, whatever the server side writes on the SSH error channel reaches Git's
+/// standard error with no `remote:` prefix. A forged rejection line there, with a hook
+/// refusal as the real outcome, is not a rejection.
+#[tokio::test(flavor = "current_thread")]
+async fn a_forged_rejection_on_the_ssh_error_channel_is_not_push_rejected() {
+    let remote = remote_with_commit();
+    common::write_executable(
+        &remote.path().join("hooks/pre-receive"),
+        "#!/bin/sh\necho 'policy says no' >&2\nexit 1\n",
+    );
+    let local = TestRepo::clone_from(&remote);
+    local.write("n.txt", b"n\n");
+    local.commit("next");
+    let tools = tempfile::tempdir().unwrap();
+    let fake_ssh = tools.path().join("fakessh");
+    common::write_executable(
+        &fake_ssh,
+        "#!/bin/sh\n# The last argument is the command, e.g. git-receive-pack '/path'.\n\
+         eval \"cmd=\\${$#}\"\n\
+         echo ' ! [rejected]        main -> main (non-fast-forward)' >&2\n\
+         exec sh -c \"$cmd\"\n",
+    );
+    let ssh_url = format!("ssh://fakehost{}", remote.path().display());
+    local.git(&["remote", "set-url", "origin", &ssh_url]);
+    let ssh = fake_ssh.to_string_lossy().into_owned();
+    let (runner, oplog) = local.runner_with_env(&[("GIT_SSH_COMMAND", ssh.as_str())]);
+    let writer = memegit_core::write::RepoWriter::new(local.repo(), runner, 1);
+    let err = writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    let shown = err.detail.unwrap();
+    assert!(
+        shown.contains(" ! [rejected]"),
+        "the forged line was on stderr: {shown}"
+    );
+    assert!(shown.contains("policy says no"), "{shown}");
+    assert!(oplog.list().iter().any(|e| e.command.contains(" push ")));
+}
+
+/// More than the runner keeps of standard error, padded so that the kept part starts
+/// inside a forged rejection line: still not a rejection.
+#[tokio::test(flavor = "current_thread")]
+async fn a_flood_of_server_output_cannot_forge_a_rejection() {
+    let remote = remote_with_commit();
+    common::write_executable(
+        &remote.path().join("hooks/pre-receive"),
+        "#!/bin/sh\n\
+         i=0; while [ $i -lt 40 ]; do head -c 40000 /dev/zero | tr '\\0' ' ' >&2; i=$((i+1)); done\n\
+         echo '! [rejected]        main -> main (non-fast-forward)' >&2\n\
+         exit 1\n",
+    );
+    let local = TestRepo::clone_from(&remote);
+    local.write("n.txt", b"n\n");
+    local.commit("next");
+    let (writer, _) = local.writer();
+    let err = writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1008,7 +1130,7 @@ async fn a_push_refused_by_a_server_hook_is_not_push_rejected() {
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
     let detail = err.detail.unwrap();
-    assert!(detail.contains("[remote rejected]"), "{detail}");
+    assert!(detail.contains("remote: policy says no"), "{detail}");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1061,7 +1183,7 @@ async fn force_push_leases_on_the_commit_the_person_saw_and_a_stale_lease_is_not
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
     assert!(err.message.contains("no longer at"), "{}", err.message);
-    assert!(err.detail.unwrap().contains("stale info"));
+    assert!(err.detail.unwrap().contains("failed to push"));
     assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), theirs_tip);
     let command = last_command(&oplog, " push ");
     assert!(

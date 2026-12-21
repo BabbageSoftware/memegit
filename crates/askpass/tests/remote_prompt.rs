@@ -341,3 +341,87 @@ fn prompts_of_two_concurrent_operations_carry_their_own_contexts() {
         ErrorKind::PromptRefused
     );
 }
+
+/// A repository whose `origin` is the asking server and whose `main` tracks it, with
+/// one commit.
+fn tracking_repo(s: &Setup) -> TestRepo {
+    let local = TestRepo::new();
+    local.commit("base");
+    let url = format!("http://127.0.0.1:{}/team/repo.git", s.port);
+    local.git(&["remote", "add", "origin", &url]);
+    local.git(&["config", "branch.main.remote", "origin"]);
+    local.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    local
+}
+
+fn on_thread<T: Send + 'static>(
+    f: impl std::future::Future<Output = T> + Send + 'static,
+) -> JoinHandle<T> {
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    })
+}
+
+/// The prompt of a pull names the tab's repository and the pull.
+#[test]
+fn a_pull_prompt_names_its_repository_and_the_pull() {
+    let s = setup();
+    let local = tracking_repo(&s);
+    let writer = RepoWriter::new(local.repo(), s.runner.clone(), 5);
+    let pull = on_thread(async move {
+        writer
+            .pull(Some("op-pull"), |_| {}, &CancelToken::new())
+            .await
+    });
+    let asked = s.requested();
+    assert_eq!(
+        asked.context,
+        PromptContext {
+            op_id: Some("op-pull".into()),
+            operation: PromptOperation::Pull,
+            asker: PromptAsker::Repository {
+                id: 5,
+                name: local.repo().name(),
+            },
+        }
+    );
+    s.hub.answer(asked.prompt_id, None);
+    assert_eq!(
+        pull.join().unwrap().unwrap_err().kind,
+        ErrorKind::PromptRefused
+    );
+}
+
+/// The prompt of a push names the tab's repository and the push.
+#[test]
+fn a_push_prompt_names_its_repository_and_the_push() {
+    let s = setup();
+    let local = tracking_repo(&s);
+    let writer = RepoWriter::new(local.repo(), s.runner.clone(), 6);
+    let push = on_thread(async move {
+        writer
+            .push(Some("op-push"), None, |_| {}, &CancelToken::new())
+            .await
+    });
+    let asked = s.requested();
+    assert_eq!(
+        asked.context,
+        PromptContext {
+            op_id: Some("op-push".into()),
+            operation: PromptOperation::Push,
+            asker: PromptAsker::Repository {
+                id: 6,
+                name: local.repo().name(),
+            },
+        }
+    );
+    s.hub.answer(asked.prompt_id, None);
+    assert_eq!(
+        push.join().unwrap().unwrap_err().kind,
+        ErrorKind::PromptRefused
+    );
+}
