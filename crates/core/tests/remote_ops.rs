@@ -474,9 +474,17 @@ fn clone_url_whose_password_holds_a_slash_is_refused_without_echoing_it() {
         ("ssh://u:4/x@host/y", ["u:4", "x@host", "host/y"]),
         ("https://u:p@ss/x@host/y", ["ss/x", "x@host", "host/y"]),
         ("https://u:p@h:1/a/b@host/y", ["a/b", "b@host", "host/y"]),
+        // A password holding `@` and then `/`: `h/a/b` would read as host and path.
+        ("https://u:p@h/a/b@host/x", ["h/a", "a/b", "host/x"]),
+        // No password, but an `@` after a port reads like the end of one.
+        (
+            "https://host:8443/a/repo@v2.git",
+            ["8443", "repo@v2", "a/repo"],
+        ),
     ] {
         let err = check_clone_url(url).expect_err(url);
         assert_refused(&err, "password");
+        assert_refused(&err, "Remove the password from the address");
         for text in secret {
             assert!(!err.message.contains(text), "{url:?}: {err:?}");
         }
@@ -487,6 +495,12 @@ fn clone_url_whose_password_holds_a_slash_is_refused_without_echoing_it() {
         clone_folder_name("https://host/owner/repo@v2.git").unwrap(),
         "repo@v2"
     );
+    // A user with no password and an `@` in the path: nothing secret to lose.
+    for url in ["ssh://git@host/a@b.git", "https://alice@host/@scope/x"] {
+        assert!(check_clone_url(url).is_ok(), "{url:?} should be accepted");
+    }
+    // An `@` written %40 after a port is an ordinary path.
+    assert!(check_clone_url("https://host:8443/a/repo%40v2.git").is_ok());
     // The folder-name refusal does not repeat the address either.
     let err = clone_folder_name("https://alice@example.com/team/..").unwrap_err();
     assert!(

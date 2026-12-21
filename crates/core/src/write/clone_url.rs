@@ -29,14 +29,15 @@
 //! credential prompt like for any other address. Nothing secret reaches Git's
 //! arguments, the process list, or the new repository's `remote.origin.url`.
 //!
-//! A password holding a raw `/`, `?` or `#` ends the authority early, so the address no
-//! longer reads as having a password (`https://u:12345/rest@host/x` is host `u`, port
-//! 12345). Such an address is refused when the first path segment holds an `@`, or the
-//! host ends in a port and an `@` follows anywhere (see `looks_like_cut_user_info`). That
-//! catches every such password without an `@` of its own. One that holds an `@` before
-//! the `/` (`https://u:p@h/a/b@host/x`) reads as user `u`, password `p`, host `h` and
-//! path `/a/b@host/x`; it is not detected, and the text after its `@` reaches Git. No
-//! refusal repeats the address.
+//! A password holding a raw `/`, `?` or `#` ends the authority early, so part of it
+//! would be read as the host or the path (`https://u:12345/rest@host/x` is host `u`,
+//! port 12345). A URL is refused when an `@` comes after the authority and either the
+//! user-info holds a `:` (a password), or the authority has no `@` and that `@` is in the
+//! first path segment or follows a numeric port (see `cut_user_info`). Every password
+//! holding those characters meets one of these rules, so none reaches Git. A path with
+//! an `@` still passes when the address has a user and no password
+//! (`ssh://git@host/a@b.git`), or has no user and no port and the `@` is past the first
+//! segment (`https://host/owner/repo@v2.git`). No refusal repeats the address.
 
 use crate::Result;
 use crate::write::history_ops::refused;
@@ -150,12 +151,8 @@ fn parse_url(scheme: &str, rest: &str) -> std::result::Result<CloneUrl, &'static
     }
     let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
     let path = &rest[authority.len()..];
-    if looks_like_cut_user_info(authority, path) {
-        return Err(
-            "it looks like it holds a password with \"/\", \"?\" or \"#\" in it. Write \
-             those characters percent-encoded (\"/\" as %2F), or leave the password out: \
-             Git asks for it.",
-        );
+    if let Some(why) = cut_user_info(authority, path) {
+        return Err(why);
     }
     // The last `@` ends the user part: a password may hold `@`.
     let (user_info, host_port) = match authority.rsplit_once('@') {
@@ -196,24 +193,48 @@ fn parse_url(scheme: &str, rest: &str) -> std::result::Result<CloneUrl, &'static
     })
 }
 
-/// True when `authority` is likely the start of user-info that a `/`, `?` or `#` in a
-/// password cut short (`https://u:12345/rest@host/x` reads as host `u`, port 12345): an
-/// `@` in the first segment of `after` (the text after the authority, up to its next
-/// `/` past a leading one, so a `?` or `#` in it counts), or an `@` anywhere in `after`
-/// when the authority's host ends in a port. A cut password with no `@` of its own leaves
-/// `user:` and its first characters as the authority, which passes only as `host:port`,
-/// so the second test catches it wherever its `@` lands. `https://host/owner/repo@v2.git`
-/// (no port, the `@` past the first segment) stays an ordinary path.
-fn looks_like_cut_user_info(authority: &str, after: &str) -> bool {
-    let rest = after.strip_prefix('/').unwrap_or(after);
-    let first_segment = &rest[..rest.find('/').unwrap_or(rest.len())];
-    let host_port = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let after_brackets = host_port
-        .rsplit_once(']')
-        .map_or(host_port, |(_, tail)| tail);
-    first_segment.contains('@') || (after_brackets.contains(':') && after.contains('@'))
+/// Why the address is refused, when a raw `/`, `?` or `#` in a password may have cut
+/// the user-info short, leaving part of the password where the host or path is read.
+/// `after` is the text after `authority`. Three rules:
+///
+/// 1. The user-info holds a `:` (so a password) and an `@` comes anywhere in `after`:
+///    a password `p@h/a/b` in `https://u:p@h/a/b@host/x` would leave `h/a/b` as host
+///    and path.
+/// 2. The authority has no `@` and the first segment of `after` (without one leading
+///    `/`, up to the next `/`, so a `?` or `#` in it counts) holds an `@`:
+///    `https://u:1/x@host/y`.
+/// 3. The authority has no `@`, its host ends in a numeric port, and an `@` comes
+///    anywhere in `after`: `https://u:12345/a/b@host/x`.
+///
+/// A password with a raw `/`, `?` or `#` and no `@` of its own leaves `user:` and its
+/// first characters as an authority with no `@`, which passes only as `host:port`; rule
+/// 3 catches it. One with an `@` before the cut leaves a `:` in the user-info; rule 1
+/// catches it. So none passes.
+fn cut_user_info(authority: &str, after: &str) -> Option<&'static str> {
+    if !after.contains('@') {
+        return None;
+    }
+    match authority.rsplit_once('@') {
+        Some((user_info, _)) if user_info.contains(':') => Some(
+            "it holds a password, and a later \"@\" means part of that password could be \
+             read as the host or the path. Remove the password from the address: Git asks \
+             for it when it is needed.",
+        ),
+        Some(_) => None,
+        None => {
+            let rest = after.strip_prefix('/').unwrap_or(after);
+            let first_segment = &rest[..rest.find('/').unwrap_or(rest.len())];
+            let after_brackets = authority
+                .rsplit_once(']')
+                .map_or(authority, |(_, tail)| tail);
+            (first_segment.contains('@') || after_brackets.contains(':')).then_some(
+                "an \"@\" in its path (in the first part of the path, or anywhere after a \
+                 port) reads like the end of a password that holds \"/\", \"?\" or \"#\". \
+                 Remove the password from the address: Git asks for it when it is needed. \
+                 If the \"@\" belongs to the path, write it as %40.",
+            )
+        }
+    }
 }
 
 /// `ext::sh -c x`, `fd::3`, or any `<transport>::address` Git hands to a helper program:
