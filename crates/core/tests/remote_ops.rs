@@ -12,7 +12,7 @@ use common::{TestRepo, http_401_server, silent_http_server};
 use memegit_core::oplog::OpLog;
 use memegit_core::read::status;
 use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops::{self, check_clone_url, clone_folder_name};
+use memegit_core::write::remote_ops::{self, CloneUrl, check_clone_url, clone_folder_name};
 use memegit_core::write::{CancelToken, OpOutcome};
 use memegit_core::{CoreError, ErrorKind, HeadState, Repo};
 
@@ -391,6 +391,11 @@ fn clone_url_forms() {
         "file:///Users/me/repos/app",
         "git@github.com:team/app.git",
         "me@host-1.example_x:app",
+        "https://alice@example.com:8443/app.git",
+        "https://al%69ce@example.com/app.git",
+        "git://[fe80::1]:9418/app.git",
+        "ssh://git@host.example/~user/app.git",
+        "a.b-c_d@host:team/app.git",
     ];
     for url in accepted {
         assert!(check_clone_url(url).is_ok(), "{url:?} should be accepted");
@@ -424,6 +429,31 @@ fn clone_url_forms() {
         "user@-host:path",
         "user@ho st:path",
         "a\\b@host:path",
+        " -oX=y@host:path",
+        "https://example.com/app ",
+        " https://example.com/app",
+        "ssh://a;b@host/x",
+        "ssh://a b@host/x",
+        "ssh://$(id)@host/x",
+        "ssh://`id`@host/x",
+        "ssh://user@ho$t/x",
+        "ssh://user@host;id/x",
+        "ssh://%2Doproxy@host/x",
+        "ssh://a%3Bb@host/x",
+        "ssh://a%3@host/x",
+        "ssh://a%zz@host/x",
+        "https://host:abc/x",
+        "https://host:123456/x",
+        "https://host:/x",
+        "https://[fe80::1%25en0]/x",
+        "https://[]/x",
+        "https://[::1/x",
+        "https://u:pa/ss@host/x",
+        "a b@host:path",
+        "$x@host:path",
+        "`x`@host:path",
+        "a;b@host:path",
+        "user@[::1]:path",
     ];
     for url in refused {
         let err = check_clone_url(url).expect_err(url);
@@ -454,6 +484,8 @@ fn clone_folder_name_comes_from_the_last_part_of_the_address() {
         "https://example.com/team/..",
         "https://example.com/team/.",
         "git@host:..",
+        "https://example.com/x/.git.git",
+        "git@host:.git",
         "ext::sh -c x",
     ] {
         assert!(clone_folder_name(url).is_err(), "{url:?} should be refused");
@@ -892,4 +924,180 @@ async fn cancelled_push_before_its_turn_runs_nothing_and_frees_the_queue() {
         .await
         .unwrap();
     assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), tip);
+}
+
+#[test]
+fn passwords_are_removed_whole_and_schemes_lowered() {
+    let cases = [
+        ("https://user:secret@host/x", "https://user@host/x", true),
+        ("HTTPS://user:secret@Host/x", "https://user@Host/x", true),
+        (
+            "https://user:p%40ss%3Aw%2F@host/x",
+            "https://user@host/x",
+            true,
+        ),
+        (
+            "https://user:p@ss:w@rd@host:8443/x",
+            "https://user@host:8443/x",
+            true,
+        ),
+        ("ssh://git:s3cr3t@host/x.git", "ssh://git@host/x.git", true),
+        ("git://u:pw@host/x", "git://u@host/x", true),
+        ("https://:secret@host/x", "https://host/x", true),
+        ("https://user:@host/x", "https://user@host/x", false),
+        ("https://user@host/x", "https://user@host/x", false),
+        ("SSH://host/x", "ssh://host/x", false),
+        ("File:///tmp/x", "file:///tmp/x", false),
+        ("git@host:team/x.git", "git@host:team/x.git", false),
+    ];
+    for (input, given, removed) in cases {
+        let url = CloneUrl::parse(input).unwrap();
+        assert_eq!(url.as_str(), given, "{input:?}");
+        assert_eq!(url.password_removed(), removed, "{input:?}");
+    }
+}
+
+/// Over `ssh://` with a stand-in for `ssh` that serves the clone locally: the password
+/// in the address reaches neither Git's arguments (`GIT_TRACE`), nor SSH's, nor the new
+/// repository's stored address.
+#[tokio::test(flavor = "current_thread")]
+async fn a_password_in_the_url_never_reaches_git_or_the_stored_address() {
+    const SECRET: &str = "s3cr3t-7c1a";
+    let remote = remote_with_commit();
+    let (_dir, parent) = parent_dir();
+    let trace = parent.join("trace.log");
+    let ssh_log = parent.join("ssh.log");
+    let fake_ssh = parent.join("fake-ssh");
+    common::write_executable(
+        &fake_ssh,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nfor last; do :; done\nexec sh -c \"$last\"\n",
+            ssh_log.display()
+        ),
+    );
+    let (runner, oplog) = remote.runner_with_env(&[
+        ("GIT_TRACE", &trace.to_string_lossy()),
+        ("GIT_SSH_COMMAND", &fake_ssh.to_string_lossy()),
+        ("GIT_SSH_VARIANT", "simple"),
+    ]);
+    let url = format!(
+        "ssh://alice:{SECRET}%40x@y:z@localhost{}",
+        remote.path().display()
+    );
+    let dest = parent.join("copy");
+    let repo = remote_ops::clone(&runner, &url, &dest, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(repo.head().unwrap(), HeadState::Branch("main".into()));
+
+    let trace = std::fs::read_to_string(&trace).unwrap();
+    assert!(trace.contains("clone"), "{trace}");
+    let ssh_args = std::fs::read_to_string(&ssh_log).unwrap();
+    assert!(ssh_args.starts_with("alice@localhost\n"), "{ssh_args}");
+    let stored = std::fs::read_to_string(dest.join(".git/config")).unwrap();
+    assert!(
+        stored.contains(&format!(
+            "url = ssh://alice@localhost{}",
+            remote.path().display()
+        )),
+        "{stored}"
+    );
+    let log: String = oplog
+        .list()
+        .into_iter()
+        .map(|e| e.command + &e.output)
+        .collect();
+    for text in [&trace, &ssh_args, &stored, &log] {
+        assert!(!text.contains(SECRET) && !text.contains("y:z"), "{text}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn two_clones_into_one_folder_run_one_at_a_time() {
+    let remote = remote_with_commit();
+    let port = silent_http_server();
+    let slow = format!("http://127.0.0.1:{port}/repo.git");
+    let (_dir, parent) = parent_dir();
+    std::fs::create_dir(parent.join("sub")).unwrap();
+    let dest = parent.join("repo");
+    // The same folder, spelled another way.
+    let other_spelling = parent.join("sub/../repo");
+    let cancel = CancelToken::new();
+    let watched = dest.clone();
+    let (first, second) = tokio::join!(
+        clone_with(&remote, &slow, &dest, Seen::default(), &cancel),
+        async {
+            // Issued while the first is running, once Git has started writing.
+            while !watched.join(".git").exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let result = clone_with(
+                &remote,
+                &remote.url(),
+                &other_spelling,
+                Seen::default(),
+                &CancelToken::new(),
+            )
+            .await;
+            assert!(
+                dest.join(".git").exists(),
+                "the refused clone removed nothing"
+            );
+            cancel.cancel();
+            result
+        },
+    );
+    assert_eq!(first.unwrap_err().kind, ErrorKind::Cancelled);
+    assert_refused(&second.unwrap_err(), "already running");
+    assert!(!dest.exists());
+
+    // Free again once the first has ended.
+    clone_with(
+        &remote,
+        &remote.url(),
+        &other_spelling,
+        Seen::default(),
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(dest.join("a.txt").exists());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn two_clones_issued_together_one_proceeds_the_other_is_refused() {
+    let remote = remote_with_commit();
+    let (_dir, parent) = parent_dir();
+    let dest = parent.join("repo");
+    let (url, never) = (remote.url(), CancelToken::new());
+    let (a, b) = tokio::join!(
+        clone_with(&remote, &url, &dest, Seen::default(), &never),
+        clone_with(&remote, &url, &dest, Seen::default(), &never),
+    );
+    let (ok, refused): (Vec<_>, Vec<_>) = [a, b].into_iter().partition(Result::is_ok);
+    assert_eq!((ok.len(), refused.len()), (1, 1));
+    assert_refused(refused[0].as_ref().unwrap_err(), "already running");
+    assert!(dest.join("a.txt").exists());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pull_into_a_clone_of_an_empty_repository_takes_the_first_commit() {
+    let remote = TestRepo::new_bare();
+    let ours = TestRepo::clone_from(&remote);
+    assert_eq!(
+        ours.repo().head().unwrap(),
+        HeadState::Unborn("main".into())
+    );
+    let theirs = TestRepo::clone_from(&remote);
+    theirs.write("a.txt", b"first\n");
+    let first = theirs.commit("first");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    let (writer, _) = ours.writer();
+    let outcome = writer.pull(ignore(), &CancelToken::new()).await.unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
+    assert_eq!(ours.git(&["rev-parse", "main"]), first);
+    assert_eq!(
+        ours.repo().head().unwrap(),
+        HeadState::Branch("main".into())
+    );
 }

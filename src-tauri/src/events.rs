@@ -30,6 +30,14 @@ pub struct RepoGone {
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
 pub struct OpLogAdded(pub OpLogEntry);
 
+/// The address given to clone `op_id` held a password, which was not used: Git asks for
+/// it through the credential prompt instead, and the new repository's stored address has
+/// none. Sent before Git runs.
+#[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
+pub struct ClonePasswordIgnored {
+    pub op_id: String,
+}
+
 /// How far running operation `op_id` (a clone, fetch, pull or push) has got. At most
 /// ten per second per operation; the last update of each command is always sent.
 /// `phase` is one of the phase names Git prints, never text from the server.
@@ -57,6 +65,7 @@ pub struct PromptWithdrawn {
 /// Every event the interface can listen to.
 pub fn all() -> tauri_specta::Events {
     tauri_specta::collect_events![
+        ClonePasswordIgnored,
         OpLogAdded,
         OpProgress,
         PromptRequested,

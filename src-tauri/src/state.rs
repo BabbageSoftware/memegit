@@ -214,8 +214,11 @@ impl AppState {
 
     /// Registers operation `op_id` (a UUID made by the interface, in its canonical
     /// 36-character form) so [`AppState::op_cancel`] can stop it. Refused when `op_id`
-    /// is not such a UUID or names an operation still running.
+    /// is not such a UUID or names an operation still running. Letter case does not
+    /// matter: ids are compared in lower case.
     pub fn op_begin(&self, op_id: &str) -> Result<RunningOp<'_>> {
+        let op_id = op_id.to_ascii_lowercase();
+        let op_id = op_id.as_str();
         if !is_canonical_uuid(op_id) {
             return Err(CoreError::new(
                 ErrorKind::Internal,
@@ -241,9 +244,15 @@ impl AppState {
     /// Cancels running operation `op_id`; nothing happens when no such operation is
     /// running (unknown, or already finished).
     pub fn op_cancel(&self, op_id: &str) {
-        if let Some(cancel) = lock(&self.ops).get(op_id) {
+        if let Some(cancel) = lock(&self.ops).get(&op_id.to_ascii_lowercase()) {
             cancel.cancel();
         }
+    }
+
+    /// How many operations are registered (running).
+    #[cfg(test)]
+    pub fn running_ops(&self) -> usize {
+        lock(&self.ops).len()
     }
 
     /// The operation log, oldest entry first.
@@ -747,6 +756,13 @@ mod tests {
         }
         assert!(state.op_begin(OP).is_ok());
         assert!(state.op_begin(&OP.to_uppercase()).is_ok());
+        let running = state.op_begin(OP).unwrap();
+        assert!(
+            state.op_begin(&OP.to_uppercase()).is_err(),
+            "same id, other case"
+        );
+        state.op_cancel(&OP.to_uppercase());
+        assert!(running.cancel_token().is_cancelled());
     }
 
     #[test]

@@ -1,0 +1,270 @@
+//! The gate a pasted clone address passes before Git sees it.
+//!
+//! Accepted: `https://`, `http://`, `ssh://`, `git://` and `file://` URLs (the scheme in
+//! any case, handed to Git in lower case), and `user@host:path`. Everything else is
+//! refused, and so is anything Git, SSH or a shell behind SSH could read as more than an
+//! address:
+//!
+//! - an empty address, one that starts with `-`, one with leading or trailing
+//!   whitespace, one with a control character (a line break, tab or NUL among them);
+//! - `<transport>::address` (`ext::…`, `fd::…`): letters, digits, `+`, `-` and `.` up to
+//!   the first `::`, as Git reads it;
+//! - a host that is not letters, digits, `.`, `-` and `_` (not starting with `-`), or a
+//!   bracketed IPv6 literal (hex digits, `:` and `.`); in URLs, a port that is not 1 to 5
+//!   digits;
+//! - a user that is not letters, digits, `.`, `-` and `_` (not starting with `-`); in
+//!   URLs, percent-escapes are allowed only when they decode to those characters;
+//! - a `file://` URL with a host.
+//!
+//! `user@host:path` is read as an SSH address only when the text before the first `:`
+//! contains an `@` and no `/` or `\`, and the user, host (no brackets, no port) and path
+//! are not empty. So a local path (`./a@b:c`, `/x/y`) or a Windows path (`C:\x`, which
+//! has no `@`) is never taken for one; it is refused.
+//!
+//! A password in a URL (`https://user:secret@host/x`) is never handed to Git: it is cut
+//! out, whole, before Git runs (`https://user@host/x`), and Git asks for it through the
+//! credential prompt like for any other address. Nothing secret reaches Git's
+//! arguments, the process list, or the new repository's `remote.origin.url`.
+
+use crate::Result;
+use crate::write::history_ops::refused;
+
+/// The URL schemes a clone accepts, besides `user@host:path`.
+const SCHEMES: [&str; 5] = ["https://", "http://", "ssh://", "git://", "file://"];
+
+/// A clone address that passed the gate, as it is handed to Git.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloneUrl {
+    url: String,
+    /// Where the path starts in `url` (for `user@host:path`, after the `:`).
+    path_start: usize,
+    password_removed: bool,
+}
+
+impl CloneUrl {
+    /// Checks `input` (see the module documentation) and makes the address handed to
+    /// Git: scheme in lower case, any password removed.
+    pub fn parse(input: &str) -> Result<CloneUrl> {
+        let bad = |why: &str| refused(format!("This address cannot be cloned: {why}"));
+        if input.is_empty() {
+            return Err(bad("it is empty."));
+        }
+        if input.starts_with('-') {
+            return Err(bad("it starts with \"-\"."));
+        }
+        if input.chars().any(char::is_control) {
+            return Err(bad(
+                "it contains a line break or another control character.",
+            ));
+        }
+        if input.trim() != input {
+            return Err(bad("it starts or ends with a space."));
+        }
+        if is_transport_form(input) {
+            return Err(bad(
+                "addresses of the form \"<transport>::…\" run other programs and are not allowed.",
+            ));
+        }
+        if let Some((scheme, rest)) = split_scheme(input) {
+            return parse_url(scheme, rest).map_err(bad);
+        }
+        if let Some(path_start) = scp_path_start(input) {
+            return Ok(CloneUrl {
+                url: input.to_string(),
+                path_start,
+                password_removed: false,
+            });
+        }
+        Err(bad(
+            "use an https://, http://, ssh://, git:// or file:// address, or user@host:path.",
+        ))
+    }
+
+    /// The address to hand to Git.
+    pub fn as_str(&self) -> &str {
+        &self.url
+    }
+
+    /// True when the pasted address held a password, which was removed.
+    pub fn password_removed(&self) -> bool {
+        self.password_removed
+    }
+
+    /// The name of the folder a clone goes into, as Git chooses it: the last part of
+    /// the address's path, without a query or fragment, a trailing `/`, a trailing
+    /// `/.git`, or a `.git` ending (`https://host/team/app.git` → `app`, `git@host:app`
+    /// → `app`). Refused when that is empty, `.`, `..` or `.git`, or contains `/` or `\`.
+    pub fn folder_name(&self) -> Result<String> {
+        let path = &self.url[self.path_start..];
+        let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
+        let path = path.trim_end_matches('/');
+        let path = path
+            .strip_suffix("/.git")
+            .unwrap_or(path)
+            .trim_end_matches('/');
+        let last = path.rsplit('/').next().unwrap_or("");
+        let name = last.strip_suffix(".git").unwrap_or(last);
+        if matches!(name, "" | "." | ".." | ".git") || name.contains(['/', '\\']) {
+            return Err(refused(format!(
+                "Could not choose a folder name from the address {:?}.",
+                self.url
+            )));
+        }
+        Ok(name.to_string())
+    }
+}
+
+/// Refuses, before Git runs, an address [`CloneUrl::parse`] refuses.
+pub fn check_clone_url(url: &str) -> Result<()> {
+    CloneUrl::parse(url).map(|_| ())
+}
+
+/// The folder name for a clone of `url`: see [`CloneUrl::folder_name`].
+pub fn clone_folder_name(url: &str) -> Result<String> {
+    CloneUrl::parse(url)?.folder_name()
+}
+
+/// A URL after its scheme (`scheme` in lower case).
+fn parse_url(scheme: &str, rest: &str) -> std::result::Result<CloneUrl, &'static str> {
+    if scheme == "file://" {
+        if !rest.starts_with('/') || rest.len() < 2 {
+            return Err("a file:// address must be file:///path/to/repository.");
+        }
+        return Ok(CloneUrl {
+            url: format!("{scheme}{rest}"),
+            path_start: scheme.len(),
+            password_removed: false,
+        });
+    }
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let path = &rest[authority.len()..];
+    // The last `@` ends the user part: a password may hold `@`.
+    let (user_info, host_port) = match authority.rsplit_once('@') {
+        Some((info, host)) => (Some(info), host),
+        None => (None, authority),
+    };
+    if !is_host_port(host_port) {
+        return Err(
+            "its host must be letters, digits, \".\", \"-\" and \"_\" (not starting with \"-\"), \
+             or an IPv6 address in brackets, with an optional numeric port.",
+        );
+    }
+    // The password is everything after the first `:` of the user part; dropped here.
+    let (user, password) = match user_info {
+        Some(info) => match info.split_once(':') {
+            Some((user, password)) => (user, password),
+            None => (info, ""),
+        },
+        None => ("", ""),
+    };
+    if !user.is_empty() && !is_url_user(user) {
+        return Err(
+            "its user name must be letters, digits, \".\", \"-\" and \"_\", not starting with \"-\".",
+        );
+    }
+    let mut url = scheme.to_string();
+    if !user.is_empty() {
+        url.push_str(user);
+        url.push('@');
+    }
+    url.push_str(host_port);
+    let path_start = url.len();
+    url.push_str(path);
+    Ok(CloneUrl {
+        url,
+        path_start,
+        password_removed: !password.is_empty(),
+    })
+}
+
+/// `ext::sh -c x`, `fd::3`, or any `<transport>::address` Git hands to a helper program:
+/// letters, digits, `+`, `-` and `.` up to the first `::`.
+fn is_transport_form(url: &str) -> bool {
+    url.find("::").is_some_and(|i| {
+        i > 0
+            && url[..i]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
+}
+
+/// The allowed scheme (lower case) and the rest, when `url` starts with one.
+fn split_scheme(url: &str) -> Option<(&'static str, &str)> {
+    SCHEMES.iter().find_map(|scheme| {
+        let head = url.get(..scheme.len())?;
+        head.eq_ignore_ascii_case(scheme)
+            .then(|| (*scheme, &url[scheme.len()..]))
+    })
+}
+
+/// Where the path starts in `user@host:path`, when `url` is one (see the module
+/// documentation).
+fn scp_path_start(url: &str) -> Option<usize> {
+    let (head, path) = url.split_once(':')?;
+    if head.contains(['/', '\\']) || path.is_empty() {
+        return None;
+    }
+    let (user, host) = head.rsplit_once('@')?;
+    (is_name(user) && is_host_name(host)).then_some(head.len() + 1)
+}
+
+/// Letters, digits, `.`, `-` and `_`, not empty, not starting with `-`.
+fn is_name(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+/// A host name: see [`is_name`].
+fn is_host_name(s: &str) -> bool {
+    is_name(s)
+}
+
+/// A URL's user: [`is_name`] once percent-escapes are decoded; an escape that is not two
+/// hex digits is refused.
+fn is_url_user(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = s
+                .get(i + 1..i + 3)
+                .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+            let Some(value) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) else {
+                return false;
+            };
+            decoded.push(value);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    std::str::from_utf8(&decoded).is_ok_and(is_name)
+}
+
+/// `host`, `host:port`, `[v6]` or `[v6]:port`.
+fn is_host_port(s: &str) -> bool {
+    let (host_ok, port) = if let Some(inner) = s.strip_prefix('[') {
+        let Some((literal, after)) = inner.split_once(']') else {
+            return false;
+        };
+        let literal_ok = !literal.is_empty()
+            && literal
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'));
+        match after {
+            "" => (literal_ok, None),
+            _ => (literal_ok, Some(after.strip_prefix(':').unwrap_or("x"))),
+        }
+    } else {
+        match s.split_once(':') {
+            Some((host, port)) => (is_host_name(host), Some(port)),
+            None => (is_host_name(s), None),
+        }
+    };
+    host_ok
+        && port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+}

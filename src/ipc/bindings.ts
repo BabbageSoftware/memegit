@@ -95,6 +95,9 @@ export const commands = {
 	 * `pick_directory`, and opens it in a tab. The new folder is named from the URL as Git
 	 * names it (`https://host/team/app.git` → `app`); it must not exist yet or must be
 	 * empty. On failure or cancellation, nothing this call created is left behind.
+	 * 
+	 * A password in `url` is never used: `ClonePasswordIgnored` is sent before Git runs,
+	 * and Git asks for the password through the credential prompt instead.
 	 */
 	clone: (url: string, dest: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo>("clone", { url, dest, opId }, options),
 	/** `git fetch --all --prune` in repository `id`. */
@@ -118,6 +121,7 @@ export const commands = {
 
 /** Events */
 export const events = {
+	clonePasswordIgnored: makeEvent<ClonePasswordIgnored, ClonePasswordIgnored>("clone-password-ignored"),
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
 	opProgress: makeEvent<OpProgress_Serialize, OpProgress_Deserialize>("op-progress"),
 	promptRequested: makeEvent<PromptRequested, PromptRequested>("prompt-requested"),
@@ -213,6 +217,15 @@ export type ChangeScope =
 "Index" | 
 /**  Branches, tags, HEAD, and operations in progress: the graph and the branch list. */
 "Refs";
+
+/**
+ *  The address given to clone `op_id` held a password, which was not used: Git asks for
+ *  it through the credential prompt instead, and the new repository's stored address has
+ *  none. Sent before Git runs.
+ */
+export type ClonePasswordIgnored = {
+	op_id: string,
+};
 
 /**  Everything the commit panel shows about one commit. */
 export type CommitDetails = CommitDetails_Serialize | CommitDetails_Deserialize;

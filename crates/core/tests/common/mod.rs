@@ -240,8 +240,14 @@ impl TestRepo {
     /// [`TestRepo::isolation_env`], with the operation log it records to; for commands
     /// that run outside a repository, such as a clone.
     pub fn runner(&self) -> (Arc<GitRunner>, Arc<OpLog>) {
+        self.runner_with_env(&[])
+    }
+
+    /// [`TestRepo::runner`] whose children also see `extra`.
+    pub fn runner_with_env(&self, extra: &[(&str, &str)]) -> (Arc<GitRunner>, Arc<OpLog>) {
         let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
         env.extend(self.isolation_env());
+        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let oplog = Arc::new(OpLog::new(|_| {}));
         let git = memegit_core::platform::locate_git().expect("locate git");
         let runner = GitRunner::new(git, EnvSource::fixed(env), oplog.clone(), None, None);
@@ -253,15 +259,24 @@ impl TestRepo {
 /// `WWW-Authenticate: Basic`, so Git asks for credentials. Returns its port. Runs until
 /// the test process ends.
 pub fn http_401_server() -> u16 {
+    http_401_server_recording().0
+}
+
+/// [`http_401_server`] that also records every request header line it receives (an
+/// `Authorization` header among them), in arrival order.
+pub fn http_401_server_recording() -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("local addr").port();
+    let headers = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = headers.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
             // Reads the request up to the blank line that ends its headers.
             while matches!(reader.read_line(&mut line), Ok(1..)) && line != "\r\n" {
+                seen.lock().unwrap().push(line.trim_end().to_string());
                 line.clear();
             }
             let _ = reader.get_mut().write_all(
@@ -270,7 +285,7 @@ pub fn http_401_server() -> u16 {
             );
         }
     });
-    port
+    (port, headers)
 }
 
 /// A local HTTP server, on 127.0.0.1 only, that accepts connections and never answers,

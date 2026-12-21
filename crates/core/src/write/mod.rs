@@ -2,6 +2,7 @@
 //! [`RepoWriter`] queue per repository over a shared [`GitRunner`].
 
 pub mod branch_ops;
+pub mod clone_url;
 pub mod env;
 pub mod history_ops;
 pub mod progress;
