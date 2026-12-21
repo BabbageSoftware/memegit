@@ -53,6 +53,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::stash_pop,
             commands::history::stash_drop,
             commands::remote::prompt_answer,
+            commands::remote::clone,
+            commands::remote::fetch,
+            commands::remote::pull,
+            commands::remote::push,
+            commands::remote::op_cancel,
+            commands::remote::pick_directory,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()

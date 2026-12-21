@@ -90,11 +90,36 @@ export const commands = {
 	 * command as `PromptRefused`. Ignored when that prompt is no longer pending.
 	 */
 	promptAnswer: (promptId: PromptId, answer: string | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("prompt_answer", { promptId, answer }, options),
+	/**
+	 * Clones `url` into a new folder inside `dest`, the folder chosen with
+	 * `pick_directory`, and opens it in a tab. The new folder is named from the URL as Git
+	 * names it (`https://host/team/app.git` → `app`); it must not exist yet or must be
+	 * empty. On failure or cancellation, nothing this call created is left behind.
+	 */
+	clone: (url: string, dest: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo>("clone", { url, dest, opId }, options),
+	/** `git fetch --all --prune` in repository `id`. */
+	fetch: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("fetch", { id, opId }, options),
+	/** `git pull` in repository `id`; the person's Git configuration chooses merge or rebase. */
+	pull: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull", { id, opId }, options),
+	/**
+	 * Pushes the current branch of repository `id`, setting its upstream when it has none.
+	 * `force_with_lease` replaces the remote branch only if it has not moved since it was
+	 * last fetched; the interface confirms first.
+	 */
+	push: (id: RepoId, forceWithLease: boolean, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push", { id, forceWithLease, opId }, options),
+	/**
+	 * Cancels running operation `op_id`, which then fails as `Cancelled`. Does nothing
+	 * when no such operation is running.
+	 */
+	opCancel: (opId: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("op_cancel", { opId }, options),
+	/** Asks for the folder to clone into with the native dialog. `None` when cancelled. */
+	pickDirectory: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_directory", undefined, options),
 };
 
 /** Events */
 export const events = {
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
+	opProgress: makeEvent<OpProgress_Serialize, OpProgress_Deserialize>("op-progress"),
 	promptRequested: makeEvent<PromptRequested, PromptRequested>("prompt-requested"),
 	promptWithdrawn: makeEvent<PromptWithdrawn, PromptWithdrawn>("prompt-withdrawn"),
 	repoChanged: makeEvent<RepoChanged, RepoChanged>("repo-changed"),
@@ -488,6 +513,35 @@ export type OpLogEntry_Serialize = {
 export type OpOutcome = "Done" | 
 /**  Git stopped with at least one conflicted path; the status shows what is left. */
 "Conflicts";
+
+/**
+ *  How far running operation `op_id` (a clone, fetch, pull or push) has got. At most
+ *  ten per second per operation; the last update of each command is always sent.
+ *  `phase` is one of the phase names Git prints, never text from the server.
+ */
+export type OpProgress = OpProgress_Serialize | OpProgress_Deserialize;
+
+/**
+ *  How far running operation `op_id` (a clone, fetch, pull or push) has got. At most
+ *  ten per second per operation; the last update of each command is always sent.
+ *  `phase` is one of the phase names Git prints, never text from the server.
+ */
+export type OpProgress_Deserialize = {
+	op_id: string,
+	phase: string,
+	percent?: number | null,
+};
+
+/**
+ *  How far running operation `op_id` (a clone, fetch, pull or push) has got. At most
+ *  ten per second per operation; the last update of each command is always sent.
+ *  `phase` is one of the phase names Git prints, never text from the server.
+ */
+export type OpProgress_Serialize = {
+	op_id: string,
+	phase: string,
+	percent: number | null,
+};
 
 /**  The author or committer of a commit. */
 export type Person = {

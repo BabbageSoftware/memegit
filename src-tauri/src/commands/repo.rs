@@ -65,7 +65,7 @@ pub fn tab_activate(state: State<'_, AppState>, id: RepoId) -> Result<(), CoreEr
 }
 
 /// Shows the native folder picker off the async runtime's worker threads.
-async fn pick_folder(app: AppHandle, title: &str) -> Result<Option<PathBuf>, CoreError> {
+pub(crate) async fn pick_folder(app: AppHandle, title: &str) -> Result<Option<PathBuf>, CoreError> {
     let dialog = app
         .dialog()
         .file()

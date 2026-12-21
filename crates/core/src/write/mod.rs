@@ -4,7 +4,9 @@
 pub mod branch_ops;
 pub mod env;
 pub mod history_ops;
+pub mod progress;
 pub mod queue;
+pub mod remote_ops;
 pub mod runner;
 pub mod stash_ops;
 

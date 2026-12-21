@@ -1,0 +1,895 @@
+//! Clone, fetch, pull and push against local bare repositories over `file://`, and a
+//! local HTTP listener on 127.0.0.1 where a server that asks for a password or never
+//! answers is needed. Nothing here reaches the network or the person's Git config.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::{TestRepo, http_401_server, silent_http_server};
+use memegit_core::oplog::OpLog;
+use memegit_core::read::status;
+use memegit_core::write::progress::Progress;
+use memegit_core::write::remote_ops::{self, check_clone_url, clone_folder_name};
+use memegit_core::write::{CancelToken, OpOutcome};
+use memegit_core::{CoreError, ErrorKind, HeadState, Repo};
+
+/// Progress updates an operation delivered.
+#[derive(Clone, Default)]
+struct Seen(Arc<Mutex<Vec<Progress>>>);
+
+impl Seen {
+    fn sink(&self) -> impl Fn(Progress) + Send + 'static {
+        let seen = self.0.clone();
+        move |p| seen.lock().unwrap().push(p)
+    }
+    fn list(&self) -> Vec<Progress> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+fn ignore() -> impl Fn(Progress) + Send + 'static {
+    |_| {}
+}
+
+/// A bare remote whose `main` has one commit adding `a.txt` = "base".
+fn remote_with_commit() -> TestRepo {
+    let remote = TestRepo::new_bare();
+    let seed = TestRepo::clone_from(&remote);
+    seed.write("a.txt", b"base\n");
+    seed.commit("base");
+    seed.git(&["push", "-q", "origin", "main"]);
+    remote
+}
+
+/// A folder for clones to go into, removed on drop.
+fn parent_dir() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    (dir, path)
+}
+
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn assert_refused(err: &CoreError, needle: &str) {
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert!(
+        err.message.contains(needle),
+        "expected {needle:?} in {:?}",
+        err.message
+    );
+}
+
+fn has_ref(repo: &TestRepo, name: &str) -> bool {
+    repo.try_git(&["rev-parse", "--verify", "--quiet", name])
+}
+
+async fn clone_with(
+    remote: &TestRepo,
+    url: &str,
+    dest: &Path,
+    seen: Seen,
+    cancel: &CancelToken,
+) -> Result<Repo, CoreError> {
+    let (runner, _) = remote.runner();
+    remote_ops::clone(&runner, url, dest, seen.sink(), cancel).await
+}
+
+/// Cancels `cancel` once `ready` holds (polled), or after 20 s.
+async fn cancel_when(cancel: CancelToken, ready: impl Fn() -> bool) {
+    for _ in 0..400 {
+        if ready() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    cancel.cancel();
+}
+
+// ---- clone ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn clone_creates_an_openable_repository() {
+    let remote = remote_with_commit();
+    let (_dir, parent) = parent_dir();
+    let dest = parent.join("copy");
+    let seen = Seen::default();
+    let repo = clone_with(
+        &remote,
+        &remote.url(),
+        &dest,
+        seen.clone(),
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(repo.workdir(), dest.as_path());
+    assert_eq!(repo.head().unwrap(), HeadState::Branch("main".into()));
+    assert_eq!(
+        std::fs::read_to_string(dest.join("a.txt")).unwrap(),
+        "base\n"
+    );
+    assert!(Repo::open(&dest).is_ok());
+    let progress = seen.list();
+    assert!(!progress.is_empty(), "no progress was delivered");
+    assert!(
+        progress
+            .iter()
+            .any(|p| p.phase == "Receiving objects" && p.percent == Some(100)),
+        "the last update of a phase is delivered: {progress:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn clone_into_an_existing_empty_folder_uses_it() {
+    let remote = remote_with_commit();
+    let (_dir, parent) = parent_dir();
+    let dest = parent.join("empty");
+    std::fs::create_dir(&dest).unwrap();
+    let repo = clone_with(
+        &remote,
+        &remote.url(),
+        &dest,
+        Seen::default(),
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(repo.head().unwrap(), HeadState::Branch("main".into()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn clone_into_a_non_empty_folder_fails_cleanly() {
+    let remote = remote_with_commit();
+    let (_dir, parent) = parent_dir();
+    let dest = parent.join("full");
+    std::fs::create_dir(&dest).unwrap();
+    std::fs::write(dest.join("keep.txt"), "mine").unwrap();
+    let err = clone_with(
+        &remote,
+        &remote.url(),
+        &dest,
+        Seen::default(),
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert_refused(&err, "is not empty");
+    assert_eq!(entries(&dest), ["keep.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(dest.join("keep.txt")).unwrap(),
+        "mine"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn clone_into_a_file_or_a_link_to_a_folder_is_refused() {
+    let remote = remote_with_commit();
+    let (_dir, parent) = parent_dir();
+    let elsewhere = parent.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let link = parent.join("link");
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    let err = clone_with(
+        &remote,
+        &remote.url(),
+        &link,
+        Seen::default(),
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert_refused(&err, "is a link");
+    assert!(entries(&elsewhere).is_empty());
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+
+    let file = parent.join("file");
+    std::fs::write(&file, "x").unwrap();
+    let err = clone_with(
+        &remote,
+        &remote.url(),
+        &file,
+        Seen::default(),
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert_refused(&err, "is not a folder");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "x");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failed_clone_removes_only_what_it_created() {
+    let remote = remote_with_commit();
+    let (_dir, parent) = parent_dir();
+    std::fs::write(parent.join("sibling.txt"), "keep").unwrap();
+    let missing = format!("{}-missing", remote.url());
+
+    let fresh = parent.join("fresh");
+    let err = clone_with(
+        &remote,
+        &missing,
+        &fresh,
+        Seen::default(),
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert!(!fresh.exists(), "the folder this call created is removed");
+
+    let empty = parent.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    clone_with(
+        &remote,
+        &missing,
+        &empty,
+        Seen::default(),
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(empty.is_dir(), "a folder that existed before is kept");
+    assert!(entries(&empty).is_empty());
+    assert_eq!(entries(&parent), ["empty", "sibling.txt"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_clone_leaves_no_partial_folder() {
+    let remote = remote_with_commit();
+    let port = silent_http_server();
+    let url = format!("http://127.0.0.1:{port}/team/repo.git");
+    let (_dir, parent) = parent_dir();
+    std::fs::write(parent.join("sibling.txt"), "keep").unwrap();
+    let dest = parent.join("repo");
+    let cancel = CancelToken::new();
+    let watched = dest.clone();
+    let (result, ()) = tokio::join!(
+        clone_with(&remote, &url, &dest, Seen::default(), &cancel),
+        // Git has started: it made the repository before connecting.
+        cancel_when(cancel.clone(), move || watched.join(".git").exists()),
+    );
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    assert!(!dest.exists());
+    assert_eq!(entries(&parent), ["sibling.txt"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_clone_into_an_empty_folder_keeps_the_folder_and_empties_it() {
+    let remote = remote_with_commit();
+    let port = silent_http_server();
+    let url = format!("http://127.0.0.1:{port}/repo.git");
+    let (_dir, parent) = parent_dir();
+    let dest = parent.join("mine");
+    std::fs::create_dir(&dest).unwrap();
+    let cancel = CancelToken::new();
+    let watched = dest.clone();
+    let (result, ()) = tokio::join!(
+        clone_with(&remote, &url, &dest, Seen::default(), &cancel),
+        cancel_when(cancel.clone(), move || watched.join(".git").exists()),
+    );
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    assert!(dest.is_dir());
+    assert!(entries(&dest).is_empty());
+}
+
+/// A post-checkout hook (from the clone's template) puts links to a folder outside the
+/// clone into the new working tree, then hangs; the clone is cancelled. The links are
+/// removed, never followed: the outside folder keeps its file.
+#[tokio::test(flavor = "current_thread")]
+async fn cleanup_after_a_cancelled_clone_never_follows_links_out_of_the_folder() {
+    let remote = remote_with_commit();
+    let (_dir, parent) = parent_dir();
+    let outside = parent.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("precious.txt"), "keep").unwrap();
+    let template = parent.join("template");
+    common::write_executable(
+        &template.join("hooks/post-checkout"),
+        &format!(
+            "#!/bin/sh\nln -s '{0}' escape\nmkdir -p inner\nln -s '{0}' inner/escape\n\
+             touch linked\nexec sleep 30\n",
+            outside.display()
+        ),
+    );
+    remote.git(&[
+        "config",
+        "--global",
+        "init.templateDir",
+        &template.to_string_lossy(),
+    ]);
+
+    for existed in [false, true] {
+        let dest = parent.join(format!("clone-{existed}"));
+        if existed {
+            std::fs::create_dir(&dest).unwrap();
+        }
+        let cancel = CancelToken::new();
+        let watched = dest.clone();
+        let url = remote.url();
+        let (result, ()) = tokio::join!(
+            clone_with(&remote, &url, &dest, Seen::default(), &cancel),
+            cancel_when(cancel.clone(), move || watched.join("linked").exists()),
+        );
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+        assert_eq!(dest.exists(), existed);
+        if existed {
+            assert!(entries(&dest).is_empty());
+        }
+        assert_eq!(entries(&outside), ["precious.txt"]);
+        assert_eq!(
+            std::fs::read_to_string(outside.join("precious.txt")).unwrap(),
+            "keep"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn clone_url_starting_with_a_dash_is_refused() {
+    let remote = remote_with_commit();
+    let (_dir, parent) = parent_dir();
+    let dest = parent.join("x");
+    let (runner, oplog) = remote.runner();
+    let err = remote_ops::clone(
+        &runner,
+        "--upload-pack=x",
+        &dest,
+        ignore(),
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert_refused(&err, "starts with \"-\"");
+    assert!(!dest.exists());
+    assert!(oplog.list().is_empty(), "Git never ran");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn clone_url_with_ext_transport_is_refused() {
+    let remote = remote_with_commit();
+    let (_dir, parent) = parent_dir();
+    let dest = parent.join("x");
+    let (runner, oplog) = remote.runner();
+    let err = remote_ops::clone(
+        &runner,
+        "ext::sh -c x",
+        &dest,
+        ignore(),
+        &CancelToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert_refused(&err, "<transport>::");
+    assert!(!dest.exists());
+    assert!(oplog.list().is_empty(), "Git never ran");
+}
+
+#[test]
+fn clone_url_forms() {
+    let accepted = [
+        "https://github.com/team/app.git",
+        "HTTPS://github.com/team/app",
+        "http://127.0.0.1:8080/app.git",
+        "https://alice:secret@example.com/app.git",
+        "ssh://git@example.com:2222/team/app.git",
+        "ssh://[::1]/app.git",
+        "git://example.com/app.git",
+        "file:///Users/me/repos/app",
+        "git@github.com:team/app.git",
+        "me@host-1.example_x:app",
+    ];
+    for url in accepted {
+        assert!(check_clone_url(url).is_ok(), "{url:?} should be accepted");
+    }
+    let refused = [
+        "",
+        "-oProxyCommand=x",
+        "--upload-pack=x",
+        "ext::sh -c x",
+        "fd::3",
+        "git-remote-x::anything",
+        "https://example.com/a\nb",
+        "https://example.com/a\rb",
+        "git@host:a\tb",
+        "https://example.com/\0",
+        "ssh://-oProxyCommand=x/a",
+        "ssh://user@-host/a",
+        "ssh://-user@host/a",
+        "https:///nohost",
+        "file://host/path",
+        "file://",
+        "ftp://example.com/a.git",
+        "/Users/me/repo",
+        "./a@b:c",
+        "C:\\repos\\app",
+        "C:/repos/app",
+        "host:path",
+        "@host:path",
+        "user@:path",
+        "user@host:",
+        "user@-host:path",
+        "user@ho st:path",
+        "a\\b@host:path",
+    ];
+    for url in refused {
+        let err = check_clone_url(url).expect_err(url);
+        assert_eq!(err.kind, ErrorKind::GitFailed);
+    }
+}
+
+#[test]
+fn clone_folder_name_comes_from_the_last_part_of_the_address() {
+    let cases = [
+        ("https://github.com/team/app.git", "app"),
+        ("https://github.com/team/app", "app"),
+        ("https://github.com/team/app/", "app"),
+        ("https://github.com/team/app/.git", "app"),
+        ("https://github.com/team/app.git?x=1#y", "app"),
+        ("ssh://git@example.com:2222/team/tool.git", "tool"),
+        ("git@github.com:team/site.git", "site"),
+        ("git@host:solo", "solo"),
+        ("file:///Users/me/repos/lib.git", "lib"),
+    ];
+    for (url, name) in cases {
+        assert_eq!(clone_folder_name(url).unwrap(), name, "{url:?}");
+    }
+    for url in [
+        "https://example.com",
+        "https://example.com/",
+        "https://example.com/.git",
+        "https://example.com/team/..",
+        "https://example.com/team/.",
+        "git@host:..",
+        "ext::sh -c x",
+    ] {
+        assert!(clone_folder_name(url).is_err(), "{url:?} should be refused");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_password_in_the_url_stays_out_of_the_log_errors_and_progress() {
+    const SECRET: &str = "s3cr3t-pw-9d1e";
+    let remote = remote_with_commit();
+    let port = http_401_server();
+    let url = format!("http://alice:{SECRET}@127.0.0.1:{port}/team/repo.git");
+    let (_dir, parent) = parent_dir();
+    let dest = parent.join("repo");
+    let (runner, oplog) = remote.runner();
+    let seen = Seen::default();
+    let err = remote_ops::clone(&runner, &url, &dest, seen.sink(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    let shown = format!("{} {:?}", err.message, err.detail);
+    assert!(!shown.contains(SECRET), "{shown}");
+    let log = oplog.list();
+    assert!(!log.is_empty());
+    for entry in log {
+        assert!(!entry.command.contains(SECRET), "{}", entry.command);
+        assert!(!entry.output.contains(SECRET), "{}", entry.output);
+    }
+    assert!(!format!("{:?}", seen.list()).contains(SECRET));
+    assert!(!dest.exists());
+}
+
+// ---- fetch ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn fetch_prunes_deleted_remote_branches() {
+    let remote = remote_with_commit();
+    remote.git(&["branch", "gone", "main"]);
+    let local = TestRepo::clone_from(&remote);
+    assert!(has_ref(&local, "refs/remotes/origin/gone"));
+    remote.git(&["branch", "-D", "gone"]);
+    remote.git(&["branch", "new", "main"]);
+    let (writer, oplog) = local.writer();
+    writer.fetch(ignore(), &CancelToken::new()).await.unwrap();
+    assert!(!has_ref(&local, "refs/remotes/origin/gone"));
+    assert!(has_ref(&local, "refs/remotes/origin/new"));
+    let fetch = last_command(&oplog, " fetch ");
+    assert!(
+        fetch.ends_with(
+            "-c protocol.ext.allow=never -c protocol.fd.allow=never fetch --all --prune --progress"
+        ),
+        "{fetch}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn fetch_with_no_remotes_does_nothing() {
+    let repo = TestRepo::new();
+    repo.commit("base");
+    let (writer, oplog) = repo.writer();
+    writer.fetch(ignore(), &CancelToken::new()).await.unwrap();
+    assert!(oplog.list().iter().all(|e| !e.command.contains(" fetch ")));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_fetch_leaves_the_queue_usable() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    let port = silent_http_server();
+    local.git(&[
+        "remote",
+        "add",
+        "silent",
+        &format!("http://127.0.0.1:{port}/x.git"),
+    ]);
+    let (writer, _) = local.writer();
+    let cancel = CancelToken::new();
+    let (result, ()) = tokio::join!(writer.fetch(ignore(), &cancel), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        cancel.cancel();
+    });
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+
+    local.git(&["remote", "remove", "silent"]);
+    remote.git(&["branch", "later", "main"]);
+    writer.fetch(ignore(), &CancelToken::new()).await.unwrap();
+    assert!(has_ref(&local, "refs/remotes/origin/later"));
+}
+
+// ---- pull ----
+
+/// Two clones of one remote: `ours` is pulled into, `theirs` pushes.
+fn two_clones() -> (TestRepo, TestRepo, TestRepo) {
+    let remote = remote_with_commit();
+    let ours = TestRepo::clone_from(&remote);
+    let theirs = TestRepo::clone_from(&remote);
+    (remote, ours, theirs)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pull_fast_forwards() {
+    let (_remote, ours, theirs) = two_clones();
+    theirs.write("b.txt", b"b\n");
+    let new = theirs.commit("theirs");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    let (writer, _) = ours.writer();
+    let seen = Seen::default();
+    let outcome = writer.pull(seen.sink(), &CancelToken::new()).await.unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
+    assert_eq!(ours.git(&["rev-parse", "HEAD"]), new);
+    assert!(ours.path().join("b.txt").exists());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pull_with_diverged_history_and_no_strategy_reports_gits_message() {
+    let (_remote, ours, theirs) = two_clones();
+    theirs.write("b.txt", b"b\n");
+    theirs.commit("theirs");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    ours.write("c.txt", b"c\n");
+    let mine = ours.commit("ours");
+    let (writer, _) = ours.writer();
+    let err = writer
+        .pull(ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert!(
+        err.message
+            .contains("Need to specify how to reconcile divergent branches"),
+        "{}",
+        err.message
+    );
+    assert!(err.detail.unwrap().contains("git config pull.rebase false"));
+    assert_eq!(ours.git(&["rev-parse", "HEAD"]), mine);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pull_that_conflicts_returns_conflicts() {
+    let (_remote, ours, theirs) = two_clones();
+    theirs.write("a.txt", b"theirs\n");
+    theirs.commit("theirs");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    ours.write("a.txt", b"ours\n");
+    ours.commit("ours");
+    ours.git(&["config", "pull.rebase", "false"]);
+    let (writer, _) = ours.writer();
+    let outcome = writer.pull(ignore(), &CancelToken::new()).await.unwrap();
+    assert_eq!(outcome, OpOutcome::Conflicts);
+    let state = status::status(&ours.repo()).unwrap();
+    assert_eq!(state.conflicted.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pull_is_refused_on_a_detached_head_without_an_upstream_or_mid_merge() {
+    let (_remote, ours, _theirs) = two_clones();
+    let (writer, oplog) = ours.writer();
+
+    ours.git(&["switch", "-q", "--detach"]);
+    let err = writer
+        .pull(ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_refused(&err, "detached");
+
+    ours.git(&["switch", "-q", "-c", "local-only"]);
+    let err = writer
+        .pull(ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_refused(&err, "no upstream");
+
+    ours.write("a.txt", b"side\n");
+    ours.commit("side");
+    ours.git(&["switch", "-q", "main"]);
+    ours.write("a.txt", b"main\n");
+    ours.commit("main");
+    assert!(!ours.try_git(&["merge", "local-only"]));
+    let err = writer
+        .pull(ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_refused(&err, "in progress");
+    assert!(oplog.list().iter().all(|e| !e.command.contains(" pull")));
+}
+
+// ---- push ----
+
+fn last_command(oplog: &OpLog, needle: &str) -> String {
+    oplog
+        .list()
+        .into_iter()
+        .rev()
+        .map(|e| e.command)
+        .find(|c| c.contains(needle))
+        .unwrap_or_else(|| panic!("no command with {needle:?}"))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn push_sets_upstream_when_missing() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    local.git(&["switch", "-q", "-c", "feature"]);
+    local.write("f.txt", b"f\n");
+    let tip = local.commit("feature");
+    let (writer, oplog) = local.writer();
+    writer
+        .push(false, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(remote.git(&["rev-parse", "refs/heads/feature"]), tip);
+    assert_eq!(local.git(&["config", "branch.feature.remote"]), "origin");
+    assert_eq!(
+        local.git(&["config", "branch.feature.merge"]),
+        "refs/heads/feature"
+    );
+    assert!(
+        last_command(&oplog, " push ").ends_with(
+            "push --progress --no-follow-tags --set-upstream -- origin \
+             refs/heads/feature:refs/heads/feature"
+        ),
+        "{}",
+        last_command(&oplog, " push ")
+    );
+
+    // With the upstream set, the next push goes to it without -u.
+    local.write("g.txt", b"g\n");
+    let next = local.commit("more");
+    writer
+        .push(false, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(remote.git(&["rev-parse", "refs/heads/feature"]), next);
+    assert!(!last_command(&oplog, " push ").contains("--set-upstream"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn push_goes_to_the_upstream_branch_even_under_another_name() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    local.git(&["switch", "-q", "-c", "mine", "--track", "origin/main"]);
+    local.write("m.txt", b"m\n");
+    let tip = local.commit("mine");
+    let (writer, _) = local.writer();
+    writer
+        .push(false, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), tip);
+    assert!(!has_ref(&remote, "refs/heads/mine"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn push_chooses_push_remote_then_push_default_then_origin_then_the_only_remote() {
+    let solo = TestRepo::new_bare();
+    let origin = TestRepo::new_bare();
+    let default = TestRepo::new_bare();
+    let chosen = TestRepo::new_bare();
+    let local = TestRepo::new();
+    local.commit("base");
+    let (writer, _) = local.writer();
+    let never = CancelToken::new();
+    let push = |branch: &'static str| {
+        local.git(&["switch", "-q", "-c", branch]);
+        writer.push(false, ignore(), &never)
+    };
+
+    local.git(&["remote", "add", "solo", &solo.url()]);
+    push("b1").await.unwrap();
+    assert!(has_ref(&solo, "refs/heads/b1"));
+
+    local.git(&["remote", "add", "origin", &origin.url()]);
+    push("b2").await.unwrap();
+    assert!(has_ref(&origin, "refs/heads/b2"));
+
+    local.git(&["remote", "add", "pd", &default.url()]);
+    local.git(&["config", "remote.pushDefault", "pd"]);
+    push("b3").await.unwrap();
+    assert!(has_ref(&default, "refs/heads/b3"));
+
+    local.git(&["remote", "add", "pr", &chosen.url()]);
+    local.git(&["config", "branch.b4.pushRemote", "pr"]);
+    push("b4").await.unwrap();
+    assert!(has_ref(&chosen, "refs/heads/b4"));
+    for other in [&solo, &origin, &default] {
+        assert!(!has_ref(other, "refs/heads/b4"));
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn push_with_several_remotes_and_no_origin_is_refused() {
+    let one = TestRepo::new_bare();
+    let two = TestRepo::new_bare();
+    let local = TestRepo::new();
+    local.commit("base");
+    local.git(&["remote", "add", "one", &one.url()]);
+    local.git(&["remote", "add", "two", &two.url()]);
+    let (writer, _) = local.writer();
+    let err = writer
+        .push(false, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_refused(&err, "no remote to push to");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rejected_push_reports_the_rejection() {
+    let (remote, ours, theirs) = two_clones();
+    theirs.write("b.txt", b"b\n");
+    let theirs_tip = theirs.commit("theirs");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    ours.write("c.txt", b"c\n");
+    ours.commit("ours");
+    let (writer, _) = ours.writer();
+    let err = writer
+        .push(false, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    let detail = err.detail.unwrap();
+    assert!(detail.contains("[rejected]"), "{detail}");
+    assert!(err.message.contains("failed to push"), "{}", err.message);
+    assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), theirs_tip);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn force_push_uses_force_with_lease_and_fails_when_the_remote_moved() {
+    let (remote, ours, theirs) = two_clones();
+    let seen_base = ours.git(&["rev-parse", "refs/remotes/origin/main"]);
+    theirs.write("b.txt", b"b\n");
+    let theirs_tip = theirs.commit("theirs");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    ours.git(&["commit", "-q", "--amend", "-m", "rewritten"]);
+    let (writer, oplog) = ours.writer();
+
+    let err = writer
+        .push(true, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert!(err.detail.unwrap().contains("stale info"));
+    assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), theirs_tip);
+    let command = last_command(&oplog, " push ");
+    assert!(
+        command.contains(&format!("--force-with-lease=refs/heads/main:{seen_base}")),
+        "{command}"
+    );
+    assert!(
+        !command.split(' ').any(|a| a == "--force" || a == "-f"),
+        "{command}"
+    );
+
+    // Once the remote's move has been seen, the lease holds and the push replaces it.
+    ours.git(&["fetch", "-q"]);
+    writer
+        .push(true, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        remote.git(&["rev-parse", "refs/heads/main"]),
+        ours.git(&["rev-parse", "HEAD"])
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn force_push_without_a_remote_tracking_branch_is_refused() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    local.git(&["switch", "-q", "-c", "new"]);
+    let (writer, oplog) = local.writer();
+    let err = writer
+        .push(true, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_refused(&err, "no remote-tracking branch origin/new");
+    assert!(oplog.list().iter().all(|e| !e.command.contains(" push ")));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn push_from_detached_head_is_refused_with_a_clear_message() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    local.git(&["switch", "-q", "--detach"]);
+    let (writer, oplog) = local.writer();
+    let err = writer
+        .push(false, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_refused(&err, "HEAD is detached");
+    assert!(oplog.list().is_empty(), "Git never ran");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn push_with_no_remote_is_refused() {
+    let local = TestRepo::new();
+    local.commit("base");
+    let (writer, oplog) = local.writer();
+    let err = writer
+        .push(false, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_refused(&err, "no remote to push to");
+    assert!(oplog.list().iter().all(|e| !e.command.contains(" push ")));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn push_never_pushes_tags() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    local.git(&["config", "push.followTags", "true"]);
+    local.write("t.txt", b"t\n");
+    local.commit("tagged");
+    local.git(&["tag", "-a", "v1", "-m", "v1"]);
+    let (writer, _) = local.writer();
+    writer
+        .push(false, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert!(!has_ref(&remote, "refs/tags/v1"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_push_before_its_turn_runs_nothing_and_frees_the_queue() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    local.write("n.txt", b"n\n");
+    let tip = local.commit("next");
+    let (writer, oplog) = local.writer();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let err = writer.push(false, ignore(), &cancel).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Cancelled);
+    assert!(oplog.list().is_empty());
+    writer
+        .push(false, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), tip);
+}
