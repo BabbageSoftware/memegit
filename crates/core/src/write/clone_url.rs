@@ -1,7 +1,8 @@
 //! The gate a pasted clone address passes before Git sees it.
 //!
 //! Accepted: `https://`, `http://`, `ssh://`, `git://` and `file://` URLs (the scheme in
-//! any case, handed to Git in lower case), and `user@host:path`. Everything else is
+//! any case, handed to Git in lower case), `user@host:path`, and `host:path` (`host` may
+//! be an alias from the person's SSH configuration). Everything else is
 //! refused, and so is anything Git, SSH or a shell behind SSH could read as more than an
 //! address:
 //!
@@ -16,10 +17,12 @@
 //!   URLs, percent-escapes are allowed only when they decode to those characters;
 //! - a `file://` URL with a host.
 //!
-//! `user@host:path` is read as an SSH address only when the text before the first `:`
-//! contains an `@` and no `/` or `\`, and the user, host (no brackets, no port) and path
-//! are not empty. So a local path (`./a@b:c`, `/x/y`) or a Windows path (`C:\x`, which
-//! has no `@`) is never taken for one; it is refused.
+//! `user@host:path` or `host:path` is read as an SSH address only when the text before
+//! the first `:` contains no `/` or `\`, the user (when there is an `@`), host (no
+//! brackets, no port) and path are not empty, the path does not start with `-`, and a
+//! host with no user is at least two characters and not followed by `://`. So a local
+//! path (`./a@b:c`, `/x/y`), a Windows path (`C:\x`, `c:repo`: a one-letter host) or a
+//! URL of another scheme (`ftp://x`) is never taken for one; it is refused.
 //!
 //! A password in a URL (`https://user:secret@host/x`) is never handed to Git: it is cut
 //! out, whole, before Git runs (`https://user@host/x`), and Git asks for it through the
@@ -85,7 +88,7 @@ impl CloneUrl {
             });
         }
         Err(bad(
-            "use an https://, http://, ssh://, git:// or file:// address, or user@host:path.",
+            "use an https://, http://, ssh://, git:// or file:// address, or [user@]host:path.",
         ))
     }
 
@@ -233,15 +236,20 @@ fn split_scheme(url: &str) -> Option<(&'static str, &str)> {
     })
 }
 
-/// Where the path starts in `user@host:path`, when `url` is one (see the module
-/// documentation).
+/// Where the path starts in `user@host:path` or `host:path`, when `url` is one (see the
+/// module documentation).
 fn scp_path_start(url: &str) -> Option<usize> {
     let (head, path) = url.split_once(':')?;
-    if head.contains(['/', '\\']) || path.is_empty() {
+    if head.contains(['/', '\\']) || path.is_empty() || path.starts_with('-') {
         return None;
     }
-    let (user, host) = head.rsplit_once('@')?;
-    (is_name(user) && is_host_name(host)).then_some(head.len() + 1)
+    let ok = match head.rsplit_once('@') {
+        Some((user, host)) => is_name(user) && is_host_name(host),
+        // A one-letter host reads as a drive letter (`C:repo`); `x://` is a URL with
+        // another scheme (`ftp://host/x`).
+        None => head.len() >= 2 && is_host_name(head) && !path.starts_with("//"),
+    };
+    ok.then_some(head.len() + 1)
 }
 
 /// Letters, digits, `.`, `-` and `_`, not empty, not starting with `-`.

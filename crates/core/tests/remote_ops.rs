@@ -396,6 +396,7 @@ fn clone_url_forms() {
         "git://[fe80::1]:9418/app.git",
         "ssh://git@host.example/~user/app.git",
         "a.b-c_d@host:team/app.git",
+        "host:path",
     ];
     for url in accepted {
         assert!(check_clone_url(url).is_ok(), "{url:?} should be accepted");
@@ -422,7 +423,6 @@ fn clone_url_forms() {
         "./a@b:c",
         "C:\\repos\\app",
         "C:/repos/app",
-        "host:path",
         "@host:path",
         "user@:path",
         "user@host:",
@@ -493,6 +493,34 @@ fn clone_url_whose_password_holds_a_slash_is_refused_without_echoing_it() {
         !err.message.contains("alice") && !err.message.contains("team"),
         "{err:?}"
     );
+}
+
+/// `host:path` with no user: a host alias from the person's SSH configuration, which Git
+/// accepts. A one-letter host reads as a drive letter and stays refused.
+#[test]
+fn clone_url_scp_form_without_a_user_is_an_ssh_alias() {
+    assert!(check_clone_url("github-work:owner/repo.git").is_ok());
+    assert_eq!(
+        clone_folder_name("github-work:owner/repo.git").unwrap(),
+        "repo"
+    );
+    for url in [
+        "C:/x/y",
+        "c:repo",
+        "-oProxyCommand=x:y",
+        "host:-x",
+        "git@host:-x",
+        "host name:path",
+        "-host:path",
+        "a/b:path",
+        "a\\b:path",
+        "host:a\tb",
+        "host:",
+        "ftp://host/x",
+    ] {
+        let err = check_clone_url(url).expect_err(url);
+        assert_eq!(err.kind, ErrorKind::GitFailed);
+    }
 }
 
 #[test]
