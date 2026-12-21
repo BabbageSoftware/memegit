@@ -17,8 +17,17 @@ lists such leftovers (a shell ending in `sh` run with `-l`, `yes`,
 
     ps -axo pid,ppid,command | awk '$2 == 1 && (($3 ~ /sh$/ && $4 == "-l" && NF == 4) || / yes$/ || /sleep 1000/ || /_memegit_env_/)'
 
-A clean run prints nothing. (`ssh-agent -l` is not matched, and is not
-memegit's.)
+On a machine with no leftovers it prints nothing.
+An editor's built-in terminal also looks like `<shell> -l`, but its parent is
+the editor, so this command does not list it; `ssh-agent -l` is not matched
+either. A `_memegit_env_` line is the short-lived shell memegit starts to read
+your login environment; ones left by earlier runs of memegit (for example a run
+that was force-quit) may already be there. You may remove old ones with
+`pkill -f '_memegit_env_'` (your choice; it is not needed for this check).
+
+- [ ] 0. Baseline, before step 1 and with memegit not running: run the
+  leftovers command once and note the lines it prints (often none). Each later
+  run of it passes when it shows no line that was not in this baseline.
 
 ## Terminal
 
@@ -66,7 +75,7 @@ memegit's.)
   `sleep 1000 & echo shell=$$ job=$!` again and note the new numbers. Quit
   memegit with ⌘Q. Run `ps -o pid,ppid,command -p SHELL,JOB` with them: only
   the header line. Run the leftovers command from the top of this section:
-  it prints nothing.
+  it prints no line beyond the baseline of step 0.
 - [ ] 15. Open the repository again and show the terminal. Type
   `echo hello` and press Return: the small output appears at once, in full.
 - [ ] 16. Type `seq 1 200000` and press Return. The numbers scroll and the
@@ -88,4 +97,5 @@ memegit's.)
   `yes`; note it as YES. Quit memegit with ⌘Q: the app quits at once,
   without a spinning cursor. Run `ps -o pid,ppid,command -p SHELL,YES`: a
   clean run prints only the header line `  PID  PPID COMMAND`. Run the
-  leftovers command from the top of this section: it prints nothing.
+  leftovers command from the top of this section: it prints no line beyond
+  the baseline of step 0.

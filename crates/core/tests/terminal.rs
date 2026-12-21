@@ -867,3 +867,68 @@ fn ending_a_session_whose_consumer_never_returns_completes_and_leaves_nothing() 
     });
     assert!(threads_ended, "the session's threads were left");
 }
+
+/// A session on `/bin/sh -c script` in `dir` whose output and exit are held (its
+/// delivery waits at a gate, opened on drop), as when the interface lags behind.
+struct Held {
+    session: Option<TermSession>,
+    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl Held {
+    fn open(dir: &Path, script: &str) -> Held {
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let (data_gate, exit_gate) = (gate.clone(), gate.clone());
+        let wait = |gate: &Arc<(Mutex<bool>, std::sync::Condvar)>| {
+            let (lock, cv) = &**gate;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = cv.wait(open).unwrap();
+            }
+        };
+        let session = TermSession::open_shell(
+            Path::new("/bin/sh"),
+            &["-c", script],
+            dir,
+            &clean_env(dir),
+            80,
+            24,
+            move |_| wait(&data_gate),
+            move || wait(&exit_gate),
+        )
+        .unwrap();
+        Held {
+            session: Some(session),
+            gate,
+        }
+    }
+
+    fn session(&self) -> &TermSession {
+        self.session.as_ref().unwrap()
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        drop(self.session.take());
+        *self.gate.0.lock().unwrap() = true;
+        self.gate.1.notify_all();
+    }
+}
+
+#[test]
+fn input_to_a_shell_that_exited_by_itself_is_dropped_without_an_error() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let held = Held::open(dir.path(), "echo bye; exit 0");
+    assert!(
+        within(WITHIN, || held.session().exited()),
+        "the shell never exited"
+    );
+    // Not ended: its output and exit are still held back.
+    assert!(!held.session().write(b"late\n").unwrap(), "input was taken");
+    assert!(
+        held.session().resize(100, 30).is_ok(),
+        "a resize after the shell exited is not an error"
+    );
+}

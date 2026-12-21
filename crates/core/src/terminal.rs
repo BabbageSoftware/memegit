@@ -55,6 +55,11 @@ pub const DISCARD_LIMIT: Duration = Duration::from_secs(5);
 /// How long each wait for output lasts while draining.
 const DISCARD_POLL: Duration = Duration::from_millis(20);
 
+/// After input or a resize fails, how long to look whether the shell has exited: the
+/// kernel takes the terminal from the shell as it exits (calls on it then fail), a
+/// moment before the exit can be seen.
+const GONE_WITHIN: Duration = Duration::from_millis(250);
+
 /// What the terminal is, for programs run in it.
 const TERM: &str = "xterm-256color";
 
@@ -189,16 +194,17 @@ impl TermSession {
     /// Sends `data` to the shell as typed input. Waits while the terminal's input buffer
     /// is full; ending the session ends the wait.
     ///
-    /// `Ok(false)` once the session has ended (also when it ends during the wait): the
-    /// input is dropped, and so will all later input be. That is not a failure: it
-    /// happens to input typed as the shell exits. An error is any other failure.
+    /// `Ok(false)` once the session has ended, or when the write fails because the
+    /// shell is gone (it exited by itself, and the session is not ended yet): the input
+    /// is dropped, and so will all later input be. That is not a failure: it happens to
+    /// input typed as the shell exits. An error is a failure while the shell runs.
     pub fn write(&self, data: &[u8]) -> Result<bool> {
         if self.has_ended() {
             return Ok(false);
         }
         match lock(&self.writer).write_all(data) {
             Ok(()) => Ok(true),
-            Err(_) if self.has_ended() => Ok(false),
+            Err(_) if self.shell_gone() => Ok(false),
             Err(e) => Err(CoreError {
                 kind: ErrorKind::Io,
                 message: "Could not send input to the terminal.".into(),
@@ -208,14 +214,15 @@ impl TermSession {
     }
 
     /// Sets the terminal's size; the shell and the program in front get `SIGWINCH`.
-    /// `Ok(false)` once the session has ended, as for [`TermSession::write`].
+    /// `Ok(false)` once the session has ended or the shell is gone, as for
+    /// [`TermSession::write`].
     pub fn resize(&self, cols: u16, rows: u16) -> Result<bool> {
         if self.has_ended() {
             return Ok(false);
         }
         match lock(&self.master).resize(size(cols, rows)) {
             Ok(()) => Ok(true),
-            Err(_) if self.has_ended() => Ok(false),
+            Err(_) if self.shell_gone() => Ok(false),
             Err(e) => Err(CoreError {
                 kind: ErrorKind::Io,
                 message: "Could not resize the terminal.".into(),
@@ -236,6 +243,24 @@ impl TermSession {
     pub fn end(&self) {
         if !self.ended.swap(true, Ordering::SeqCst) {
             self.process.end();
+        }
+    }
+
+    /// After a call on the terminal failed: true if the session has ended or the shell
+    /// has exited, looking for up to [`GONE_WITHIN`] (the terminal fails a moment before
+    /// the shell's exit can be seen). Never reaps and never waits on the
+    /// shell's lock. A shell still running after that is not gone, so the failure is
+    /// a real one; a shell that exits within it ended the input anyway.
+    fn shell_gone(&self) -> bool {
+        let deadline = std::time::Instant::now() + GONE_WITHIN;
+        loop {
+            if self.has_ended() || self.exited() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
