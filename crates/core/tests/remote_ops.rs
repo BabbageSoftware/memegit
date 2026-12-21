@@ -519,10 +519,41 @@ fn clone_url_with_an_at_sign_after_the_host_is_refused_without_echoing_it() {
             &["alias", "owner", "repo@v2", "v2.git"],
         ),
     ];
-    for &(url, fragments) in cases {
+    // Git decodes a whole ssh:// or git:// address before it ends the host at the first
+    // `/`, so `?`, `#` or `%40` before that `/` would move the host and user split; a
+    // `file://` address is decoded too.
+    let more: &[(&str, &[&str])] = &[
+        ("ssh://u:1234?%40host/x", &["u:1234", "%40host", "40host"]),
+        ("ssh://u:1234#%40host/x", &["u:1234", "%40host", "40host"]),
+        ("git://u:1234?%40host/x", &["u:1234", "%40host", "40host"]),
+        (
+            "ssh://github.com?%40evil.example/org/repo",
+            &["github", "evil", "org/repo"],
+        ),
+        ("ssh://host:22?%40evil/x", &[":22", "evil", "40evil"]),
+        ("ssh://git@host?x/repo", &["git@", "host?x", "x/repo"]),
+        ("https://host?x@evil/y", &["host?x", "x@evil", "evil"]),
+        ("https://host#x/y", &["host#x", "#x/y"]),
+        ("https://host?ref=main", &["host?", "ref=main"]),
+        ("file:///u:pw@host/x", &["u:pw", "pw@", "@host"]),
+    ];
+    for &(url, fragments) in cases.iter().chain(more) {
         let err = check_clone_url(url).expect_err(url);
         assert_refused(&err, "is not accepted");
         assert_refused(&err, "asks for it");
+        for text in fragments {
+            assert!(!err.message.contains(text), "{url:?}: {err:?}");
+        }
+        assert!(err.detail.is_none(), "{err:?}");
+    }
+    // Refused by the shape checks, with their own messages.
+    for &(url, fragments) in &[
+        ("file:////host/share", &["//host", "host/share"][..]),
+        ("https:/host/x", &["https:/host", "host/x"][..]),
+        ("SSH:repo", &["SSH:", "SSH:repo"][..]),
+    ] {
+        let err = check_clone_url(url).expect_err(url);
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
         for text in fragments {
             assert!(!err.message.contains(text), "{url:?}: {err:?}");
         }
@@ -551,6 +582,11 @@ fn clone_url_accepted_forms_reach_git_as_expected() {
         "https://host/owner/repo%40v2.git",
         "ssh://git@host/team/repo%40v2.git",
         "https://host/a:b/c",
+        "ssh://git@host/a%40b.git",
+        "https://host/owner/repo.git?ref=main",
+        "https://host",
+        "file:///Users/x/repo",
+        "file:///Users/x/a%40b",
     ] {
         let parsed = CloneUrl::parse(url).unwrap_or_else(|e| panic!("{url:?}: {e:?}"));
         assert_eq!(parsed.as_str(), url);

@@ -15,14 +15,17 @@
 //!   digits;
 //! - a user that is not letters, digits, `.`, `-` and `_` (not starting with `-`); in
 //!   URLs, percent-escapes are allowed only when they decode to those characters;
-//! - a `file://` URL with a host.
+//! - a `file://` URL with a host (`file://host/x`, `file:////host/share`), or with an
+//!   `@` anywhere (Git decodes `file://` paths, so `%40` stands for an `@` in a folder
+//!   name).
 //!
 //! `user@host:path` or `host:path` is read as an SSH address only when the text before
-//! the first `:` contains no `/` or `\`, the user (when there is an `@`), host (no
-//! brackets, no port) and path are not empty, the path does not start with `-`, and a
-//! host with no user is at least two characters and not followed by `://`. So a local
-//! path (`./a@b:c`, `/x/y`), a Windows path (`C:\x`, `c:repo`: a one-letter host) or a
-//! URL of another scheme (`ftp://x`) is never taken for one; it is refused.
+//! the first `:` contains no `/` or `\`, is not a URL scheme name (`https:/host/x`,
+//! `SSH:repo`), the user (when there is an `@`), host (no brackets, no port) and path are
+//! not empty, the path does not start with `-`, and a host with no user is at least two
+//! characters and not followed by `://`. So a local path (`./a@b:c`, `/x/y`), a Windows
+//! path (`C:\x`, `c:repo`: a one-letter host) or a URL of another scheme (`ftp://x`) is
+//! never taken for one; it is refused.
 //!
 //! A password in a URL (`https://user:secret@host/x`) is never handed to Git: it is cut
 //! out, whole, before Git runs (`https://user@host/x`), and Git asks for it through the
@@ -30,29 +33,39 @@
 //! reaches Git's arguments, the process list, or the new repository's
 //! `remote.origin.url`:
 //!
-//! - (A) In a URL, the authority is the text up to the first `/`, `?` or `#`; any `@`
-//!   after it (in the path, query or fragment) is refused. Inside the authority the
-//!   user-info is the text before the last `@`, and the password, everything after its
-//!   first `:`, is removed.
+//! - (A) In a URL, the authority is the text between `://` and the first `/` (to the end
+//!   when there is none); `?` and `#` do not end it, so one before the first `/` is
+//!   refused. Any `@` after the authority (in the path, query or fragment) is refused.
+//!   Inside the authority the user-info is the text before the last `@`; the password,
+//!   everything after its first `:`, is removed; the user is percent-decoded and must be
+//!   a name, and `%` is not a host character.
 //! - (B) In `[user@]host:path`, which has no place for a password, any `@` after the
 //!   first `:` is refused.
 //!
-//! A password always ends with the `@` that closes the user-info. If that `@` is inside
-//! the authority, the authority was not cut short (by a `/`, `?` or `#` in the password)
-//! and the password is removed whole; if it lies after the authority, or after the scp
-//! form's first `:`, the address is refused. No refusal repeats the address.
+//! Why (A) holds for every transport: Git decodes a whole `ssh://` or `git://` address
+//! and then ends the host at the first `/`; curl ends it at the first `/`, `?` or `#`.
+//! With no `?` or `#` before the first `/`, both cut where this gate does. Before that
+//! `/` a `%` can only be in the user name, where it must decode to name characters;
+//! after it there is no raw `@`, and a decoded `%40` there is past the host split. A
+//! password always ends with the `@` that closes the user-info: that `@` is either inside
+//! the authority, so the password is removed whole, or after it, or after the scp form's
+//! first `:`, and the address is refused. No refusal repeats the address.
 //!
 //! Two known limits. An address whose path really holds an `@` is refused unless the
-//! `@` is written `%40` (Git decodes it in `ssh://` and `git://` paths and sends it as is
-//! over HTTP, where the server decodes it; the scp form has no escapes, so use
-//! `ssh://`). A token pasted as the user name (`https://TOKEN@host/…`) is kept as the
-//! user name, as Git does, so it reaches Git's arguments and `remote.origin.url`.
+//! `@` is written `%40`; that is safe because the escape sits after the first `/` (Git
+//! decodes it in `ssh://`, `git://` and `file://` addresses and sends it as is over HTTP,
+//! where the server decodes it; the scp form has no escapes, so use `ssh://`). A token
+//! pasted as the user name (`https://TOKEN@host/…`) is kept as the user name, as Git
+//! does, so it reaches Git's arguments and `remote.origin.url`.
 
 use crate::Result;
 use crate::write::history_ops::refused;
 
 /// The URL schemes a clone accepts, besides `user@host:path`.
 const SCHEMES: [&str; 5] = ["https://", "http://", "ssh://", "git://", "file://"];
+
+/// URL scheme names never taken for the host of `host:path`.
+const SCP_NOT_HOSTS: [&str; 7] = ["http", "https", "ssh", "git", "file", "ftp", "ftps"];
 
 /// A clone address that passed the gate, as it is handed to Git.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,8 +163,15 @@ pub fn clone_folder_name(url: &str) -> Result<String> {
 /// A URL after its scheme (`scheme` in lower case).
 fn parse_url(scheme: &str, rest: &str) -> std::result::Result<CloneUrl, &'static str> {
     if scheme == "file://" {
-        if !rest.starts_with('/') || rest.len() < 2 {
+        if !rest.starts_with('/') || rest.len() < 2 || rest.starts_with("//") {
             return Err("a file:// address must be file:///path/to/repository.");
+        }
+        if rest.contains('@') {
+            return Err(
+                "an \"@\" in a file:// address is not accepted. A password never needs to be \
+                 in the address: memegit asks for it when it is needed. If the \"@\" is part \
+                 of the path, write it as %40.",
+            );
         }
         return Ok(CloneUrl {
             url: format!("{scheme}{rest}"),
@@ -159,7 +179,8 @@ fn parse_url(scheme: &str, rest: &str) -> std::result::Result<CloneUrl, &'static
             password_removed: false,
         });
     }
-    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    // Rule (A′): only `/` ends the authority, as Git reads ssh:// and git:// addresses.
+    let authority = &rest[..rest.find('/').unwrap_or(rest.len())];
     let path = &rest[authority.len()..];
     // Rule (A): a password's closing `@` after the authority means it was cut short.
     if path.contains('@') {
@@ -167,6 +188,13 @@ fn parse_url(scheme: &str, rest: &str) -> std::result::Result<CloneUrl, &'static
             "an \"@\" after the host is not accepted. A password never needs to be in the \
              address: memegit asks for it when it is needed. If the \"@\" is part of the \
              path, write it as %40.",
+        );
+    }
+    if authority.contains(['?', '#']) {
+        return Err(
+            "a \"?\" or \"#\" before the first \"/\" is not accepted: put a \"/\" after the \
+             host. A password never needs to be in the address: memegit asks for it when it \
+             is needed.",
         );
     }
     // The last `@` ends the user part: a password may hold `@`.
@@ -233,6 +261,10 @@ fn split_scheme(url: &str) -> Option<(&'static str, &str)> {
 fn scp_path_start(url: &str) -> Option<std::result::Result<usize, &'static str>> {
     let (head, path) = url.split_once(':')?;
     if head.contains(['/', '\\']) || path.is_empty() || path.starts_with('-') {
+        return None;
+    }
+    // `https:/host/x` or `SSH:repo` is a mistyped URL, not a host named `https`.
+    if SCP_NOT_HOSTS.iter().any(|s| head.eq_ignore_ascii_case(s)) {
         return None;
     }
     let is_scp = match head.rsplit_once('@') {
