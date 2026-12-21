@@ -25,8 +25,12 @@
  * Withdrawn while shown (its operation ended, was cancelled or timed out), the dialog
  * does not vanish under the person's fingers: its input is emptied and removed, and it
  * stays in place as a notice ("… no longer needs this. Nothing was sent.") with one
- * Close button, which has the focus and ignores every key but Enter, Space and Escape.
- * Keys typed meanwhile go nowhere. Only the person closes it; a prompt queued behind it
+ * Close button, which has the focus. Every key is swallowed. The keyboard closes it
+ * (Enter, Space or Escape) only after a quiet moment, `KEYBOARD_CLOSE_QUIET_MS` with no
+ * key pressed since the notice appeared or since the last key: someone still typing a
+ * passphrase with spaces would otherwise close it with a Space and type the rest into
+ * the next prompt. A pointer click on Close closes it at once. Only the person closes
+ * it; a prompt queued behind it
  * is shown after that, with an empty field. When the notice closes, focus is left on the
  * page, never put into a text field. A prompt that closes without the person's answer
  * (withdrawn, or no longer listed by the core) gives focus back to the control that had
@@ -89,6 +93,13 @@ function withdraw(promptId: number) {
   const pending = layer.pending.filter((p) => p.prompt_id !== promptId);
   if (pending.length !== layer.pending.length || shown) publish({ pending, notice: shown ?? layer.notice });
 }
+
+/**
+ * How long no key must be pressed before the keyboard may close a withdrawn prompt's
+ * notice: longer than the gap between keys of someone typing, so the rest of a
+ * passphrase typed through a withdrawal (spaces and Enter included) never closes it.
+ */
+export const KEYBOARD_CLOSE_QUIET_MS = 1000;
 
 function closeNotice() {
   if (layer.notice) publish({ ...layer, notice: null });
@@ -201,6 +212,8 @@ export function PromptDialog({ request, waiting, withdrawn = false }: DialogProp
   const box = useRef<HTMLFormElement>(null);
   // How the dialog ended: by the person's own Send or Refuse, or not.
   const answered = useRef(false);
+  // When the notice appeared or a key was last pressed on it.
+  const lastKey = useRef(Date.now());
   const titleId = useId();
   const textId = useId();
   const operation = operationName(request.context);
@@ -243,9 +256,12 @@ export function PromptDialog({ request, waiting, withdrawn = false }: DialogProp
     // Keys typed here stay here.
     e.stopPropagation();
     if (withdrawn) {
-      // Only Enter, Space and Escape do anything: they close the notice.
+      // Every key is swallowed; Enter, Space or Escape close only after a quiet moment.
       e.preventDefault();
-      if (e.key === "Enter" || e.key === " " || e.key === "Escape") closeNotice();
+      const now = Date.now();
+      const quiet = now - lastKey.current >= KEYBOARD_CLOSE_QUIET_MS;
+      lastKey.current = now;
+      if (quiet && (e.key === "Enter" || e.key === " " || e.key === "Escape")) closeNotice();
       return;
     }
     if (e.key === "Escape") {
@@ -271,6 +287,10 @@ export function PromptDialog({ request, waiting, withdrawn = false }: DialogProp
         data-prompt-dialog=""
         onSubmit={send}
         onKeyDown={onKeyDown}
+        onKeyUp={(e) => {
+          // A Space released on Close would click it: the keyboard closes only through onKeyDown.
+          if (withdrawn) e.preventDefault();
+        }}
         className="flex max-h-full w-full max-w-md flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
       >
         <h2 id={titleId} className="max-h-24 min-h-0 shrink overflow-y-auto font-semibold break-words">
@@ -281,7 +301,9 @@ export function PromptDialog({ request, waiting, withdrawn = false }: DialogProp
             Nothing was sent. {operation === "A Git command" ? "The command" : `The ${operation.toLowerCase()}`} ended or was
             cancelled before an answer.
           </p>
-        ) : (
+        ) : null}
+        {withdrawn && <p className="shrink-0 text-xs text-fg-muted">Stop typing to close this with the keyboard.</p>}
+        {withdrawn ? null : (
           <p id={textId} className="max-h-60 min-h-0 shrink overflow-y-auto rounded border border-border bg-surface p-2 font-mono text-xs break-words whitespace-pre-wrap">
             <bdi>{request.text}</bdi>
           </p>
@@ -311,7 +333,10 @@ export function PromptDialog({ request, waiting, withdrawn = false }: DialogProp
               ref={close}
               type="button"
               className="rounded border border-border px-3 py-1 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent"
-              onClick={closeNotice}
+              onClick={(e) => {
+                // A click the keyboard made (detail 0) goes through the quiet moment instead.
+                if (e.detail > 0) closeNotice();
+              }}
             >
               Close
             </button>

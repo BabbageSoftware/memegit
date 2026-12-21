@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { PromptRequest, Refs_Serialize } from "../../ipc/bindings";
 
@@ -51,7 +52,7 @@ import { clearNotices, Notices } from "../oplog/Notice";
 import type { Workbench } from "../refs/actions";
 import { resetOpsForTests } from "./ops";
 import { ProgressToast } from "./ProgressToast";
-import { PromptLayer, resetPromptsForTests } from "./PromptDialog";
+import { KEYBOARD_CLOSE_QUIET_MS, PromptLayer, resetPromptsForTests } from "./PromptDialog";
 import { Toolbar } from "./Toolbar";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -314,12 +315,69 @@ test("a prompt raised before the app listened is shown once, and a withdrawn one
   expect(field.value).toBe("");
   expect(screen.queryByLabelText("Secret answer")).toBeNull();
   expect(screen.getByRole("dialog").textContent).toContain("no longer needs this.Nothing was sent.");
-  fireEvent.click(button("Close"));
+  // A pointer click (detail 1) closes it at once.
+  fireEvent.click(button("Close"), { detail: 1 });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(commands.promptAnswer).not.toHaveBeenCalled();
 });
 
-test("a prompt withdrawn while the person types stays as a notice, and focus never lands in a text field", async () => {
+/** Every editable element's text, to see that none received a character. */
+function typedAnywhere(): string {
+  return [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")].map((el) => el.value).join("");
+}
+
+test("a passphrase typed straight through a withdrawal reaches nothing, and the queued prompt waits for a quiet close", async () => {
+  const user = userEvent.setup();
+  render(
+    <>
+      <textarea aria-label="Commit message" />
+      <Repo />
+    </>,
+  );
+  await settle();
+  const message = screen.getByLabelText("Commit message") as HTMLTextAreaElement;
+  message.focus();
+  await emit("promptRequested", prompt({ text: "Enter passphrase for key '/Users/me/.ssh/id_ed25519': " }));
+  await emit("promptRequested", prompt({ prompt_id: 2, text: "Password for 'https://other.example': " }));
+  const field = screen.getByLabelText("Secret answer") as HTMLInputElement;
+  expect(document.activeElement).toBe(field);
+  // Only the clock is faked: the time between keys stays zero, as for fast typing.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  await user.keyboard("correct");
+  expect(field.value).toBe("correct");
+
+  await emit("promptWithdrawn", { prompt_id: 1 });
+  expect(field.value).toBe("");
+  await user.keyboard(" horse battery staple{Enter}");
+  await settle();
+  // Still the notice; the queued prompt has not mounted; nothing was sent or typed anywhere.
+  expect(screen.getByRole("dialog").textContent).toContain("no longer needs this");
+  expect(screen.getByRole("dialog").textContent).toContain("Stop typing to close this with the keyboard.");
+  expect(screen.queryByLabelText("Secret answer")).toBeNull();
+  expect(commands.promptAnswer).not.toHaveBeenCalled();
+  expect(typedAnywhere()).toBe("");
+  expect(document.activeElement).toBe(button("Close"));
+  expect(document.activeElement).not.toBe(message);
+
+  // Each key restarts the quiet moment: a key just short of it does not close.
+  vi.setSystemTime(Date.now() + KEYBOARD_CLOSE_QUIET_MS - 1);
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("dialog").textContent).toContain("no longer needs this");
+
+  // After a quiet moment, Enter closes it and the queued prompt appears, empty.
+  vi.setSystemTime(Date.now() + KEYBOARD_CLOSE_QUIET_MS);
+  await user.keyboard("{Enter}");
+  await settle();
+  const next = screen.getByLabelText("Secret answer") as HTMLInputElement;
+  expect(screen.getByRole("dialog").textContent).toContain("Password for 'https://other.example': ");
+  expect(next.value).toBe("");
+  expect(document.activeElement).toBe(next);
+  expect(commands.promptAnswer).not.toHaveBeenCalled();
+  expect(message.value).toBe("");
+});
+
+test("a click on Close closes the notice at once, and focus is left off the text field", async () => {
+  const user = userEvent.setup();
   render(
     <>
       <textarea aria-label="Commit message" />
@@ -330,36 +388,14 @@ test("a prompt withdrawn while the person types stays as a notice, and focus nev
   const message = screen.getByLabelText("Commit message") as HTMLTextAreaElement;
   message.focus();
   await emit("promptRequested", prompt());
-  const field = screen.getByLabelText("Secret answer") as HTMLInputElement;
-  expect(document.activeElement).toBe(field);
-  fireEvent.change(field, { target: { value: "hunt" } });
-
+  await user.keyboard("hun");
   await emit("promptWithdrawn", { prompt_id: 1 });
-  expect(field.value).toBe("");
-  const close = button("Close");
-  expect(document.activeElement).toBe(close);
-  expect(document.activeElement).not.toBe(message);
-  // Keys typed after the withdrawal go nowhere.
-  for (const key of ["e", "r", "2"]) expect(fireEvent.keyDown(document.activeElement!, { key })).toBe(false);
-  expect(screen.getByRole("dialog")).toBeTruthy();
-  expect(message.value).toBe("");
-
-  // A prompt queued behind it waits until the person closes the notice.
-  await emit("promptRequested", prompt({ prompt_id: 2, text: "Password again: " }));
-  expect(screen.getByRole("dialog").textContent).toContain("no longer needs this");
-  fireEvent.keyDown(close, { key: "Escape" });
-  await settle();
-  const next = screen.getByLabelText("Secret answer") as HTMLInputElement;
-  expect(screen.getByRole("dialog").textContent).toContain("Password again: ");
-  expect(next.value).toBe("");
-  expect(document.activeElement).toBe(next);
-
-  // Withdrawn again, the notice closed: focus is left on the page, not in the textarea.
-  await emit("promptWithdrawn", { prompt_id: 2 });
-  fireEvent.keyDown(button("Close"), { key: "Enter" });
+  await user.click(button("Close"));
   await settle();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).not.toBe(message);
+  await user.keyboard("ter2");
+  expect(typedAnywhere()).toBe("");
   expect(commands.promptAnswer).not.toHaveBeenCalled();
 });
 
