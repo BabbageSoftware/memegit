@@ -1,8 +1,8 @@
 # Milestone 6 smoke check: the whole of phase 1
 
 This walks through every phase 1 feature (design §7.6) once, then the parts of the
-last milestone that only the real window shows: search, the operation log, themes and
-settings. It takes about two hours. Tick each box when you see what it describes. If
+last milestone that only the real window shows: the terminal, search, the operation
+log, themes and settings. It takes about two and a quarter hours. Tick each box when you see what it describes. If
 something looks different, write down what you saw next to the step.
 
 You need:
@@ -18,9 +18,36 @@ You need:
   from the project (or any repository with tens of thousands of commits). Do not commit
   in it.
 - A folder for this session: `mkdir -p ~/Desktop/memegit-smoke-6`. Delete it at the end.
+- The Terminal app (or another terminal outside memegit) for the `ps` checks.
 
 Before you start, note the time. In the last step, it tells you which processes are
 from this session.
+
+## Processes
+
+How memegit's processes look in `ps`: the shell memegit starts is your login
+shell's path followed by `-l`, for example `/bin/zsh -l` or
+`/opt/homebrew/bin/fish -l`, and its parent id is memegit's (`pgrep -x memegit`
+prints it). The shells of your own Terminal-app windows look different (`-zsh`,
+with `login` as parent), so never count those. The terminal steps (section 8) find memegit's
+processes by the ids its shell prints, which works whatever your shell is.
+After memegit has quit, anything it left behind has parent id 1; this command
+lists such leftovers (a shell ending in `sh` run with `-l`, `yes`,
+`sleep 1000`, or a `_memegit_env_` probe):
+
+    ps -axo pid,ppid,command | awk '$2 == 1 && (($3 ~ /sh$/ && $4 == "-l" && NF == 4) || / yes$/ || /sleep 1000/ || /_memegit_env_/)'
+
+On a machine with no leftovers it prints nothing.
+An editor's built-in terminal also looks like `<shell> -l`, but its parent is
+the editor, so this command does not list it; `ssh-agent -l` is not matched
+either. A `_memegit_env_` line is the short-lived shell memegit starts to read
+your login environment; ones left by earlier runs of memegit (for example a run
+that was force-quit) may already be there. You may remove old ones with
+`pkill -f '_memegit_env_'` (your choice; it is not needed for this check).
+
+0. [ ] Baseline, before section 1 and with memegit not running: run the
+   leftovers command once and note the lines it prints (often none). Each later
+   run of it passes when it shows no line that was not in this baseline.
 
 ## 1. Repositories
 
@@ -49,10 +76,13 @@ from this session.
 2. [ ] Stage one file with its button; stage one hunk of the other from its diff; then
    select one line of a remaining hunk and stage just that line. Each shows under Staged.
 3. [ ] Unstage the line again. It goes back to Unstaged.
-4. [ ] Write a message and click **Commit**. The graph shows the new commit.
-5. [ ] Turn on **Amend**: the message box fills with the last message. Change it and
+4. [ ] Unstage the staged file with its button: it goes back to Unstaged. Stage it
+   again. Open the staged hunk's diff and unstage that hunk: it goes back to Unstaged.
+   Stage both again.
+5. [ ] Write a message and click **Commit**. The graph shows the new commit.
+6. [ ] Turn on **Amend**: the message box fills with the last message. Change it and
    commit. The graph shows one commit with the new message.
-6. [ ] Change a file, then discard it. A confirmation says it cannot be undone; confirm.
+7. [ ] Change a file, then discard it. A confirmation says it cannot be undone; confirm.
    The change is gone.
 
 ## 4. Branches
@@ -62,7 +92,9 @@ from this session.
 2. [ ] Rename it to `feature-2`. The references list shows the new name.
 3. [ ] Commit on `feature-2`, switch to `main`, and delete `feature-2`. A confirmation
    says the branch is not fully merged; cancel it.
-4. [ ] Merge `feature-2` into `main`. Then make a branch from an older commit, commit on
+4. [ ] Merge `feature-2` into `main`. Then delete `feature-2`: it is merged now, so it
+   is deleted without that warning, and the references list and the graph's labels
+   no longer show it. Make a branch from an older commit, commit on
    it, and rebase it onto `main`. The graph shows it on top of `main`.
 5. [ ] Cherry-pick a commit of another branch onto the current one, then revert it.
    Two new commits appear.
@@ -76,6 +108,8 @@ from this session.
    shows it with the message.
 2. [ ] Apply it: the change comes back and the stash stays. Pop it: the stash is gone.
 3. [ ] Save another stash and drop it. A confirmation appears first; confirm.
+4. [ ] Change a file and save a stash leaving the message empty. It is saved; the stash
+   list shows it with Git's own description (`WIP on <branch>: …`). Pop it.
 
 ## 6. Remotes
 
@@ -99,8 +133,83 @@ from this session.
 
 ## 8. Terminal
 
-1. [ ] The terminal checks from `docs/smoke/milestone-6-terminal.md` are folded into
-   this section when the terminal joins this branch. Until then, run that file.
+1. [ ] In the bottom panel's strip, click **Terminal**. The panel shows a
+   terminal in place of the diff, and within a second your shell's prompt
+   appears in it, with the cursor blinking in the panel.
+2. [ ] Type `pwd` and press Return. It prints the repository's folder.
+3. [ ] Type `which git` (and one tool you installed yourself, for example
+   `which brew` or `which node`) and press Return. Each prints a path: the
+   tools of your login shell are found.
+4. [ ] Type `git log --oneline --graph --color -5` and press Return. The
+   output is coloured, in colours that match memegit's theme.
+5. [ ] Type `stty size` and press Return; note the two numbers. Make the
+   window clearly wider and taller, run `stty size` again: both numbers grew.
+6. [ ] Type `yes` and press Return. Lines of `y` scroll fast. While they do,
+   click another commit in the graph: the app answers. After about five
+   seconds press Ctrl-C: the scrolling stops and a prompt comes back. In
+   Activity Monitor, memegit's memory did not keep climbing while `yes` ran.
+7. [ ] Type `less README.md` (or `vim` with any file) and press Return. It
+   fills the panel; arrows and Escape work inside it and do nothing else in
+   the app. Press `q` (in vim: `:q` and Return). The prompt comes back with
+   the earlier output intact.
+8. [ ] Copy three lines of text from another app (for example three
+   commands, each `echo one`, `echo two`, `echo three`). Click in the
+   terminal and press ⌘V. The three lines are pasted as typed text (with
+   bracketed paste, your shell shows them before running them).
+9. [ ] Select some text in the terminal with the mouse and press ⌘C; paste
+   it into another app: it is the text you selected.
+10. [ ] Press ⌘Esc. Focus leaves the terminal (pressing Tab now moves
+   through the app's controls).
+11. [ ] Click **Terminal** (pressed) to collapse the panel, then again to show
+   it. Click **Diff**, then **Operation log**, then **Terminal**. Each time the
+   same session is there, with its earlier output.
+12. [ ] Type `exit` and press Return. The panel says **The shell has
+   exited.** and offers **Start a new session**; nothing restarts by itself.
+   Click **Start a new session**: a new prompt appears.
+13. [ ] In memegit's terminal type `sleep 1000 & echo shell=$$ job=$!`
+   and press Return (in fish: `sleep 1000 & echo shell=$fish_pid job=$last_pid`).
+   Note the two numbers, here called SHELL and JOB. In the Terminal app run
+   `ps -o pid,ppid,command -p SHELL,JOB` (with the numbers). It shows two
+   lines: your shell with `-l` (its parent is memegit's id) and `sleep 1000`
+   (its parent is SHELL). Close the repository's tab in memegit. Within a few
+   seconds run the same `ps -o …` command again. A clean run prints only the
+   header line `  PID  PPID COMMAND`.
+14. [ ] Open the repository again, show the terminal, run
+   `sleep 1000 & echo shell=$$ job=$!` again and note the new numbers. Quit
+   memegit with ⌘Q. Run `ps -o pid,ppid,command -p SHELL,JOB` with them: only
+   the header line. Run the leftovers command from the top of this file (Processes):
+   it prints no line beyond the baseline of step 0.
+15. [ ] Open the repository again and show the terminal. Type
+   `echo hello` and press Return: the small output appears at once, in full.
+16. [ ] Type `seq 1 200000` and press Return. The numbers scroll and the
+   prompt comes back; scroll up a little: the last lines end at `200000`
+   with no line missing or out of order just before it.
+17. [ ] Start a long build or other long output, for example
+   `for i in $(seq 1 30); do seq 1 20000; sleep 1; done`. While it runs,
+   minimise memegit (⌘M) or cover it fully with another window for about
+   ten seconds, then bring it back. The output may have come more slowly
+   meanwhile, but nothing is stuck: it carries on, and when the prompt
+   returns the last line is `20000`.
+18. [ ] Run `seq 1 300000; exit` (a large output, then the shell exits).
+   All of it is shown, ending at `300000`, and only then does the panel say
+   **The shell has exited.** Typing in the panel now shows no error message.
+   Click **Start a new session**.
+19. [ ] Type `echo shell=$$` (fish: `echo shell=$fish_pid`), press Return
+   and note the number SHELL. Type `yes` and press Return. While the lines
+   scroll, in the Terminal app run `pgrep -P SHELL`: it prints the id of
+   `yes`; note it as YES. Quit memegit with ⌘Q: the app quits at once,
+   without a spinning cursor. Run `ps -o pid,ppid,command -p SHELL,YES`: a
+   clean run prints only the header line `  PID  PPID COMMAND`. Run the
+   leftovers command from the top of this file (Processes): it prints no line beyond
+   the baseline of step 0.
+20. [ ] With the terminal shown, click a changed file in the working changes (or in a
+   commit's details). The panel switches to **Diff** and shows that file's diff. Click
+   **Operation log**, then click another file: the diff comes up again.
+21. [ ] Show the terminal and start a long build or output, for example
+   `for i in $(seq 1 10); do seq 1 20000; sleep 1; done`. While it runs, click a file
+   so the diff shows, and wait until it would have finished (about fifteen seconds).
+   Click **Terminal**: the prompt is back and the last line before it is `20000`;
+   scroll up: no part of the output is missing.
 
 ## 9. Search
 
@@ -120,16 +229,18 @@ from this session.
 ## 10. The operation log and its notices
 
 1. [ ] Click **Operation log** in the bottom panel's strip. The log lists the Git
-   commands of this session, newest first, each with its time and exit status. Click
-   one: its output opens below it, in a region that scrolls.
+   commands of this session, newest first, each with its time and how it ended: how
+   long it took (`120 ms`) for a command that succeeded, `exit 1` (its exit code) for
+   one that failed, or `did not finish`. Click one: its output opens below it, in a
+   region that scrolls.
 2. [ ] Run a command that fails (for example, push with the network off, or delete a
    branch that is checked out in another worktree). An error notice appears with a
    **Show in operation log** link. Click it. The bottom panel opens on the operation
    log, with that command's entry marked, opened and scrolled into view.
 3. [ ] Click the collapse button at the right of the strip: the panel shrinks to its
    strip. Click it again: it opens on the same member.
-4. [ ] Close every tab. The bottom panel's strip shows **Operation log** only; it stays
-   closed until you choose it.
+4. [ ] Close every tab. The bottom panel's strip shows **Operation log** only, and the
+   log is open below it (after step 3 the panel shows the log, expanded).
 
 ## 11. The login shell's environment
 
@@ -154,7 +265,7 @@ These are only visible in the real window.
    the dialog closes and the settings button has the focus again.
 2. [ ] With System chosen, switch the Mac between Light and Dark. memegit follows at
    once, without a restart: the graph, the open diff editor, the conflict editor,
-   dialogs, notices and (after the terminal joins) the terminal all switch.
+   dialogs, notices and the terminal all switch.
 3. [ ] Choose Light while the Mac is Dark. Everything switches to light and stays light
    when the Mac changes. Choose Dark while the Mac is Light: everything is dark.
 4. [ ] With Dark chosen and the Mac set to Light, quit memegit and start it again.
@@ -180,12 +291,7 @@ These are only visible in the real window.
    ps -axo pid,ppid,pgid,lstart,command | grep -E "[g]it |[s]sh |[m]emegit-askpass|[_]memegit_env_|[m]emegit"
    ```
 
-3. [ ] Run this command. No shell may be listed whose parent is gone and that started
-   after the time you noted (a login shell memegit asked for its environment, or a
-   terminal's shell):
-
-   ```sh
-   ps -axo pid,ppid,lstart,command | grep -E "[z]sh|[b]ash|[f]ish"
-   ```
+3. [ ] Run the leftovers command from the top of this file (Processes). It prints no
+   line beyond the baseline of step 0.
 
 4. [ ] Delete the smoke folder: `rm -rf ~/Desktop/memegit-smoke-6`.

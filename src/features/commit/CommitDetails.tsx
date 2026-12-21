@@ -56,7 +56,7 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
 
   /** The person chose `path`: its diff is read and the bottom panel shows the diff. */
   function open(path: string) {
-    chooseMember("diff");
+    chooseMember("diff", repoId);
     const request = ++diffRequest.current;
     setShown({ oid, path, diff: null });
     commands.diffCommitFile(repoId, oid, path).then(

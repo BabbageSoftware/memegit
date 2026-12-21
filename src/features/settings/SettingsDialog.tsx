@@ -15,6 +15,7 @@ import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
 import { confirmQueue, subscribeConfirm } from "../confirm/confirm";
 import { promptShown, subscribePrompts } from "../remotes/PromptDialog";
+import { settingsOpened } from "./settingsOpen";
 import { chooseTheme, useThemeChoice } from "./theme";
 
 const THEMES: { value: Theme; label: string }[] = [
@@ -40,6 +41,9 @@ export function SettingsDialog({ onClose, onError }: Props) {
   const name = useId();
 
   const checked = () => box.current?.querySelector<HTMLInputElement>("input[type=radio]:checked") ?? null;
+
+  // The layers below (the terminal) take no key while this is open.
+  useEffect(() => settingsOpened(), []);
 
   // Focus goes back to what had it before, unless it moved elsewhere meanwhile.
   useEffect(() => {

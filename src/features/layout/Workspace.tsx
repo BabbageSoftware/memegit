@@ -28,7 +28,6 @@ import { BranchDialog } from "../refs/BranchDialog";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 import { StashDialog, Toolbar } from "../remotes/Toolbar";
-import { TerminalPanel, TerminalToggle, useTerminalShown } from "../terminal/TerminalPanel";
 import { BottomPanel } from "./BottomPanel";
 import { useWriteInFlight } from "./writeGate";
 
@@ -77,7 +76,6 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [dialog, setDialog] = useState<DialogRequest | null>(null);
   const running = useWriteInFlight(repoId);
-  const terminalShown = useTerminalShown(repoId);
   const refsNow = useRef<Refs_Serialize | null>(null);
   // Subjects of open confirmations, menus and dialogs, asked on every references read.
   const watches = useRef(new Set<{ still: (r: Refs_Serialize) => boolean; ctrl: AbortController }>());
@@ -245,9 +243,7 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
         </aside>
       </div>
       {/* Its diff host is filled by the commit details or the working changes. */}
-      <BottomPanel onDiffHost={setDiffHost} />
-      {terminalShown && <TerminalPanel repoId={repoId} />}
-      <TerminalToggle repoId={repoId} />
+      <BottomPanel repoId={repoId} onDiffHost={setDiffHost} />
       {menu?.kind === "Ref" && <RefMenu bench={bench} target={menu.target} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />}
       {menu?.kind === "Commit" && (
         <CommitMenu bench={bench} commit={menu.commit} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />

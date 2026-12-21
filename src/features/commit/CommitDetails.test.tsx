@@ -224,7 +224,7 @@ test("choosing a file while the log is shown or the panel is collapsed shows its
     return (
       <>
         <CommitDetails repoId={3} oid={A} onError={() => {}} diffHost={host} />
-        <BottomPanel onDiffHost={setHost} />
+        <BottomPanel repoId={3} onDiffHost={setHost} />
       </>
     );
   }

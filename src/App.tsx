@@ -8,6 +8,7 @@ import { ConfirmDialog } from "./features/confirm/ConfirmDialog";
 import { checkShellEnv, notifyError, Notices } from "./features/oplog/Notice";
 import { forgetCommitDraft } from "./features/changes/CommitBox";
 import { BottomPanel } from "./features/layout/BottomPanel";
+import { forgetPanel } from "./features/layout/panelState";
 import { discardAll } from "./features/conflicts/drafts";
 import { CloneDialog } from "./features/remotes/CloneDialog";
 import { cancelRepoOps } from "./features/remotes/ops";
@@ -174,6 +175,8 @@ export default function App() {
 
 /** Drops what the interface keeps for tab `id`, which has left the session. */
 function forgetTab(id: RepoId) {
+  closeTerminal(id);
+  forgetPanel(id);
   cancelRepoOps(id);
   discardAll(id);
   forgetCommitDraft(id);

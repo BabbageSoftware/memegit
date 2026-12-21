@@ -81,21 +81,14 @@ vi.mock("./XtermHost", () => {
 
 // The workspace's other panes have their own tests: here only the bottom panel.
 vi.mock("../layout/Workspace", async () => {
-  const { TerminalPanel, TerminalToggle, useTerminalShown } = await import("./TerminalPanel");
+  const { BottomPanel } = await import("../layout/BottomPanel");
   return {
-    Workspace: ({ repoId }: { repoId: number }) => {
-      const shown = useTerminalShown(repoId);
-      return (
-        <>
-          {shown && <TerminalPanel repoId={repoId} />}
-          <TerminalToggle repoId={repoId} />
-        </>
-      );
-    },
+    Workspace: ({ repoId }: { repoId: number }) => <BottomPanel repoId={repoId} />,
   };
 });
 
 import App from "../../App";
+import { resetBottomPanel } from "../layout/panelState";
 import { clearNotices } from "../oplog/Notice";
 
 const tab = (id: number, name: string): RepoInfo => ({ id, name, path: `/work/${name}`, head: { Branch: "main" } });
@@ -112,6 +105,7 @@ afterEach(cleanup);
 beforeEach(() => {
   vi.clearAllMocks();
   clearNotices();
+  resetBottomPanel();
   channels.length = 0;
   xterm.written = [];
   xterm.io = null;
@@ -185,6 +179,24 @@ test("closing the tab closes the session", async () => {
   expect(commands.repoClose).toHaveBeenCalledWith(2);
   expect(commands.termClose.mock.invocationCallOrder[0]).toBeLessThan(commands.repoClose.mock.invocationCallOrder[0]);
   await screen.findByRole("tab", { name: "gamma", selected: true });
+});
+
+test("a tab that leaves the session without being closed has its terminal closed", async () => {
+  restoring([tab(2, "beta"), tab(3, "gamma")]);
+  commands.termOpen.mockResolvedValue(23);
+  render(<App />);
+  await screen.findByRole("tab", { name: "beta" });
+  fireEvent.click(toggle());
+  await waitFor(() => expect(commands.termOpen).toHaveBeenCalledWith(2, 80, 24, expect.anything()));
+  await act(async () => {}); // the session id is in
+
+  // Another window, or the folder going, drops it from the session.
+  restoring([tab(3, "gamma")]);
+  fireEvent.click(screen.getByRole("tab", { name: "gamma" }));
+  await screen.findByRole("tab", { name: "gamma", selected: true });
+  expect(commands.repoClose).not.toHaveBeenCalled();
+  expect(commands.termClose).toHaveBeenCalledWith(23);
+  expect(xterm.disposeTerminal).toHaveBeenCalledWith(2);
 });
 
 test("an exited shell is reported and a new session starts only when asked", async () => {

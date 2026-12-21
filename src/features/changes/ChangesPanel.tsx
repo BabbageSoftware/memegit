@@ -148,7 +148,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
 
   /** The person chose a file: its diff is read and the bottom panel shows the diff. */
   function open(c: Chosen) {
-    chooseMember("diff");
+    chooseMember("diff", repoId);
     setConflict(null);
     chosen.current = c;
     lineGate.current = null;
@@ -168,7 +168,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
 
   /** Opens conflicted `path` in the conflict editor, closing any diff. */
   function openConflict(path: string) {
-    chooseMember("diff");
+    chooseMember("diff", repoId);
     close();
     setConflict(path);
   }

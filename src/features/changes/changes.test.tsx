@@ -468,7 +468,7 @@ async function showWithPanel() {
     return (
       <>
         <ChangesPanel repoId={1} diffHost={host} />
-        <BottomPanel onDiffHost={setHost} />
+        <BottomPanel repoId={1} onDiffHost={setHost} />
       </>
     );
   }

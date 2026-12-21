@@ -1,6 +1,7 @@
 /**
  * Each tab's terminal session, as the interface knows it: the session id the core
- * issued, whether the panel is shown, and the queue of typed input. Nothing here
+ * issued and the queue of typed input. Whether it is shown is the bottom panel's
+ * (`layout/panelState.ts`). Nothing here
  * loads xterm.js or starts a shell; a session starts only when `XtermHost` reports the
  * panel's size for the first time.
  *
@@ -32,7 +33,6 @@ export const ACK_DELAY_MS = 16;
 export type Status = "idle" | "starting" | "open" | "exited" | "failed";
 
 type Entry = {
-  shown: boolean;
   status: Status;
   /** The core's session id, while open. */
   term: number | null;
@@ -54,7 +54,7 @@ const listeners = new Set<() => void>();
 function entry(repoId: RepoId): Entry {
   let e = entries.get(repoId);
   if (!e) {
-    e = { shown: false, status: "idle", term: null, sink: null, size: { cols: 80, rows: 24 }, pending: [], writing: false, accepting: true };
+    e = { status: "idle", term: null, sink: null, size: { cols: 80, rows: 24 }, pending: [], writing: false, accepting: true };
     entries.set(repoId, e);
   }
   return e;
@@ -73,18 +73,9 @@ function subscribe(cb: () => void): () => void {
 
 const report = (e: unknown) => notifyError(toCoreError(e));
 
-/** Whether tab `repoId`'s bottom panel shows the terminal. */
-export function useTerminalShown(repoId: RepoId): boolean {
-  return useSyncExternalStore(subscribe, () => entries.get(repoId)?.shown ?? false);
-}
-
 /** Tab `repoId`'s session status. */
 export function useTerminalStatus(repoId: RepoId): Status {
   return useSyncExternalStore(subscribe, () => entries.get(repoId)?.status ?? "idle");
-}
-
-export function setTerminalShown(repoId: RepoId, shown: boolean): void {
-  update(repoId, { shown });
 }
 
 /**

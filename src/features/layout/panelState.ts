@@ -1,16 +1,29 @@
 /**
  * What the bottom panel shows (§7.8), kept outside React so a notice anywhere can open
- * it on an operation log entry: which member is chosen, whether the panel is collapsed,
- * the log entry to mark, and the entries a link asked for that the log no longer keeps.
+ * it on an operation log entry: each tab's chosen member, whether the panel is
+ * collapsed, the log entry to mark, and the entries a link asked for that the log no
+ * longer keeps.
+ *
+ * The member is chosen per tab (`null` is the window with no repository open), so a
+ * terminal shown in one tab never starts a shell in another. A followed log link shows
+ * the log in whichever tab is shown, until the person chooses again there: each choice
+ * and each link is stamped from one counter, and the newer one wins.
  *
  * The members themselves are listed once, in `BottomPanel`.
  */
 import { useSyncExternalStore } from "react";
+import type { RepoId } from "../../ipc/bindings";
 
-export type Member = "diff" | "oplog";
+export type Member = "diff" | "terminal" | "oplog";
+
+/** A tab, or `null` for the window with no repository open. */
+export type PanelTab = RepoId | null;
 
 export type PanelState = {
-  member: Member;
+  /** Each tab's last choice and when it was made. */
+  choices: ReadonlyMap<PanelTab, { member: Member; at: number }>;
+  /** When a log link was last followed; 0 for never. */
+  linkAt: number;
   collapsed: boolean;
   /** The operation log entry (`seq`) to mark and scroll to; `null` for none. */
   target: number | null;
@@ -20,8 +33,9 @@ export type PanelState = {
   missing: ReadonlySet<number>;
 };
 
-const initial: PanelState = { member: "diff", collapsed: false, target: null, asked: 0, missing: new Set() };
+const initial: PanelState = { choices: new Map(), linkAt: 0, collapsed: false, target: null, asked: 0, missing: new Set() };
 let state = initial;
+let clock = 0;
 const listeners = new Set<() => void>();
 
 function set(next: Partial<PanelState>) {
@@ -38,9 +52,18 @@ export function useBottomPanel(): PanelState {
   return useSyncExternalStore(subscribe, () => state);
 }
 
-/** Shows `member`, expanding the panel; a log entry marked before stays marked. */
-export function chooseMember(member: Member): void {
-  set({ member, collapsed: false });
+/** The member tab `tab` shows (whether or not the panel is collapsed). */
+export function memberOf(s: PanelState, tab: PanelTab): Member {
+  const choice = s.choices.get(tab);
+  if (s.linkAt > (choice?.at ?? 0)) return "oplog";
+  return choice?.member ?? "diff";
+}
+
+/** Shows `member` in tab `tab`, expanding the panel; a log entry marked before stays marked. */
+export function chooseMember(member: Member, tab: PanelTab): void {
+  const choices = new Map(state.choices);
+  choices.set(tab, { member, at: ++clock });
+  set({ choices, collapsed: false });
 }
 
 export function setCollapsed(collapsed: boolean): void {
@@ -49,7 +72,7 @@ export function setCollapsed(collapsed: boolean): void {
 
 /** Opens the panel on the operation log and marks entry `seq`. */
 export function showLogEntry(seq: number): void {
-  set({ member: "oplog", collapsed: false, target: seq, asked: state.asked + 1 });
+  set({ linkAt: ++clock, collapsed: false, target: seq, asked: state.asked + 1 });
 }
 
 /** The `asked` count of the last link the log acted on. */
@@ -71,8 +94,17 @@ export function entryMissing(seq: number): void {
   set({ missing: new Set([...state.missing, seq]), target: state.target === seq ? null : state.target });
 }
 
+/** Forgets tab `tab`'s choice: the tab has closed. */
+export function forgetPanel(tab: RepoId): void {
+  if (!state.choices.has(tab)) return;
+  const choices = new Map(state.choices);
+  choices.delete(tab);
+  set({ choices });
+}
+
 /** Back to the start: the diff, expanded, nothing marked. For tests. */
 export function resetBottomPanel(): void {
   handled = 0;
+  clock = 0;
   set(initial);
 }
