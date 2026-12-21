@@ -61,6 +61,11 @@ export default function App() {
 
   /** The core owns tabs, the active tab and the recent list: show exactly what it returns. */
   function applySession(s: SessionState) {
+    // The first answer of a run reports dropped tabs and the core's notices. They are
+    // shown from whichever answer carries them, even one too old for its tabs (two
+    // reads can overlap at launch), kept across later reads, and each said once.
+    const added = [...s.dropped.map((p) => `${p} is no longer a repository, so its tab was removed.`), ...(s.notices ?? [])];
+    if (added.length > 0) setNotices((list) => [...list, ...added.filter((n) => !list.includes(n))]);
     if (typeof s.seq === "number") {
       if (s.seq < appliedSeq.current) return;
       appliedSeq.current = s.seq;
@@ -68,10 +73,6 @@ export default function App() {
     setTabs(s.tabs);
     setActiveId(s.tabs[s.active]?.id ?? null);
     setRecent(s.recent);
-    // The first answer of a run reports dropped tabs and the core's notices; they are
-    // kept across later reads, each said once.
-    const added = [...s.dropped.map((p) => `${p} is no longer a repository, so its tab was removed.`), ...(s.notices ?? [])];
-    setNotices((list) => [...list, ...added.filter((n) => !list.includes(n))]);
   }
 
   // Every tab that left the session (closed, dropped, or replaced under a new id when

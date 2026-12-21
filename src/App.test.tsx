@@ -329,3 +329,20 @@ test("the first session answer's notices are shown", async () => {
   render(<App />);
   expect(await screen.findByText("The recent list could not be read; it starts empty.")).toBeTruthy();
 });
+
+test("an older session answer arriving late still has its notices shown, but not its tabs", async () => {
+  let first!: (s: unknown) => void;
+  commands.sessionRestore.mockReturnValueOnce(new Promise((r) => (first = r)));
+  commands.repoOpenDialog.mockResolvedValue({ id: 7, name: "alpha", path: "/work/alpha", head: { Branch: "main" } });
+  render(<App />);
+  const alpha = { id: 7, name: "alpha", path: "/work/alpha", head: { Branch: "main" } };
+  commands.sessionRestore.mockResolvedValueOnce({ tabs: [alpha], active: 0, recent: [], dropped: [], notices: [], seq: 2 });
+  fireEvent.click(await screen.findByRole("button", { name: "Open…" }));
+  expect(await screen.findByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
+  await act(async () =>
+    first({ tabs: [], active: 0, recent: [], dropped: ["/work/gone"], notices: ["The recent list could not be read; it starts empty."], seq: 1 }),
+  );
+  expect(await screen.findByText("The recent list could not be read; it starts empty.")).toBeTruthy();
+  expect(screen.getByText("/work/gone is no longer a repository, so its tab was removed.")).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
+});
