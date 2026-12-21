@@ -77,6 +77,7 @@ import { clearNotices, Notices } from "../oplog/Notice";
 import { ConflictBanner } from "./ConflictBanner";
 import { ConflictEditor } from "./ConflictEditor";
 import { clearDrafts } from "./drafts";
+import { runWrite } from "../layout/writeGate";
 import { sideLabels } from "./labels";
 
 function status(over: Partial<Status_Serialize> = {}): Status_Serialize {
@@ -526,4 +527,20 @@ test("with no reload, Save writes the editor's text once, then marks it resolved
   expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "resolved\n");
   expect(commands.conflictMarkResolved).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a confirmed Abort that meets another write says which write is running", async () => {
+  commands.status.mockResolvedValue(status({ in_progress: "Merge", conflicted: ["a.txt"] }));
+  await showBanner();
+  fireEvent.click(screen.getByRole("button", { name: "Abort" }));
+  await settle();
+  const dialog = screen.getByRole("alertdialog");
+  let finish!: () => void;
+  void runWrite(1, "Fetching app", () => new Promise<null>((r) => (finish = () => r(null))));
+  passArming();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Abort the merge" }));
+  await settle();
+  expect(commands.opAbort).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toContain("Fetching app is still running");
+  await act(async () => finish());
 });

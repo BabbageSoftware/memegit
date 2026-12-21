@@ -34,11 +34,11 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { commands, type ConflictSide, type OpKind, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onRepoChanged } from "../../ipc/events";
-import { refreshStatus } from "../changes/statusStore";
 import { confirm } from "../confirm/confirm";
 import type { TextHandle } from "../diff/DiffEditor";
 import { LazyTextEditor, loadedEditor, loadEditor } from "../diff/editorChunk";
-import { runWrite, useWriteInFlight } from "../layout/writeGate";
+import { gatedWrite } from "../layout/gatedWrite";
+import { useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { dropDraft, getDraft, hasSavedEdits, setDraft, setLiveEdits, setSavedEdits, stopNumber } from "./drafts";
 import { conflictLabels } from "./labels";
@@ -289,7 +289,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
         let written = false;
         let abandoned = false;
         readRequest.current++;
-        runWrite(repoId, markResolved ? `Resolving ${path}` : `Saving ${path}`, async () => {
+        gatedWrite(repoId, markResolved ? `Resolving ${path}` : `Saving ${path}`, async () => {
           // The last moment before anything is sent.
           if (loaded.current !== version || attempt.signal.aborted) {
             abandoned = true;
@@ -303,19 +303,16 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           // Reads that may have started before the write ended are not used.
           readRequest.current++;
           if (abandoned) current();
-          if (r === null) notifyError({ kind: "Busy", message: "Another change is still running. Save again when it has finished.", detail: null });
           if (written) {
             baseNow.current = text;
             markDiskChanged(false);
             setSavedEdits(repoId, path, true);
             if (alive.current) editor.current?.saved(text);
           }
-          if (r && !r.ok) notifyError(r.error);
           if (r?.ok && !abandoned && markResolved) {
             setSavedEdits(repoId, path, false);
             dropDraft(repoId, path);
           }
-          refreshStatus(repoId);
         });
       });
   }
@@ -332,26 +329,18 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
       : Promise.resolve(true);
     check.then((yes) => {
       if (!yes) return;
-      runWrite(repoId, `Taking “${name}” for ${path}`, () => commands.conflictTake(repoId, path, side)).then((r) => {
-        if (r === null) notifyError({ kind: "Busy", message: "Another change is still running. Try again when it has finished.", detail: null });
-        else if (!r.ok) notifyError(r.error);
-        else {
-          dirtyNow.current = false;
-          setLiveEdits(repoId, path, false);
-          setSavedEdits(repoId, path, false);
-          dropDraft(repoId, path);
-        }
-        refreshStatus(repoId);
+      gatedWrite(repoId, `Taking “${name}” for ${path}`, () => commands.conflictTake(repoId, path, side)).then((r) => {
+        if (!r?.ok) return;
+        dirtyNow.current = false;
+        setLiveEdits(repoId, path, false);
+        setSavedEdits(repoId, path, false);
+        dropDraft(repoId, path);
       });
     });
   }
 
   function markAsIs() {
-    runWrite(repoId, `Resolving ${path}`, () => commands.conflictMarkResolved(repoId, path)).then((r) => {
-      if (r === null) notifyError({ kind: "Busy", message: "Another change is still running. Try again when it has finished.", detail: null });
-      else if (!r.ok) notifyError(r.error);
-      refreshStatus(repoId);
-    });
+    gatedWrite(repoId, `Resolving ${path}`, () => commands.conflictMarkResolved(repoId, path));
   }
 
   const busy = running !== null;

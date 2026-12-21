@@ -45,7 +45,8 @@ import { ConflictEditor } from "../conflicts/ConflictEditor";
 import { dropDraft, getDraft, storedDraftPaths, useStopNumber } from "../conflicts/drafts";
 import { DiffView } from "../diff/DiffView";
 import { saveView, viewOf } from "../layout/viewState";
-import { runWrite as gateWrite, useWriteInFlight, writeInFlight } from "../layout/writeGate";
+import { gatedWrite } from "../layout/gatedWrite";
+import { useWriteInFlight, writeInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { CommitBox } from "./CommitBox";
 import { FileList } from "./FileList";
@@ -233,15 +234,14 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
   }, [status]);
 
   /**
-   * Runs `op` unless a write is under way, then reads the status and the chosen diff
-   * again, whatever the outcome. A failure is shown as a notice. Resolves whether `op`
+   * Runs `op` unless a write is under way (then a notice says which), then reads the
+   * status and the chosen diff again, whatever the outcome. A failure is shown as a notice. Resolves whether `op`
    * ran and succeeded, and with the diff request made afterwards.
    */
   function runWrite(label: string, op: () => Promise<unknown>): Promise<{ ok: boolean; diffRequest: number | null } | null> {
     if (!alive.current) return Promise.resolve(null);
-    return gateWrite(repoId, label, op).then((r) => {
+    return gatedWrite(repoId, label, op, { refresh: false }).then((r) => {
       if (r === null) return null;
-      if (!r.ok) notifyError(r.error);
       if (!alive.current) return { ok: r.ok, diffRequest: null };
       return { ok: r.ok, diffRequest: refresh() };
     });

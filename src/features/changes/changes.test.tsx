@@ -49,6 +49,7 @@ import { passArming } from "../../test/clock";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { clearNotices, Notices } from "../oplog/Notice";
 import { ChangesPanel } from "./ChangesPanel";
+import { runWrite } from "../layout/writeGate";
 import { CommitBox, forgetCommitDraft } from "./CommitBox";
 import { useState } from "react";
 import { BottomPanel } from "../layout/BottomPanel";
@@ -562,4 +563,18 @@ test("a status read that changes nothing re-renders nothing", async () => {
   commands.status.mockImplementation(() => Promise.resolve(status({ staged: [] })));
   await emit("changed", { id: 1, scopes: ["Worktree"] });
   expect(vi.mocked(stagedListPainted).mock.calls.length).toBe(painted + 1);
+});
+
+test("a confirmed Discard that meets another write says which write is running", async () => {
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: "Discard b.txt" }));
+  await settle();
+  let finish!: () => void;
+  void runWrite(1, "Pulling into app", () => new Promise<null>((r) => (finish = () => r(null))));
+  passArming();
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
+  await settle();
+  expect(commands.discard).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toContain("Pulling into app is still running");
+  await act(async () => finish());
 });

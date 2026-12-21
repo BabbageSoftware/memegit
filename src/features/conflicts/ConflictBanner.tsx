@@ -17,9 +17,10 @@
 import { useEffect, useRef, useState } from "react";
 import { commands, type OpKind, type RepoId, type Status } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
-import { refreshStatus, useStatus } from "../changes/statusStore";
+import { useStatus } from "../changes/statusStore";
 import { confirm } from "../confirm/confirm";
-import { runWrite, useWriteInFlight } from "../layout/writeGate";
+import { gatedWrite } from "../layout/gatedWrite";
+import { useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { discardAll, draftPaths } from "./drafts";
 import { conflictLabels, OP_NAME } from "./labels";
@@ -71,10 +72,8 @@ export function ConflictBanner({ repoId }: Props) {
    * named in the confirmation, or none can exist after a Continue) and a new stop begins.
    */
   function run<T>(label: string, call: () => Promise<T>) {
-    return runWrite(repoId, label, call).then((r) => {
-      if (r && !r.ok) notifyError(r.error);
+    return gatedWrite(repoId, label, call).then((r) => {
       if (r?.ok) discardAll(repoId);
-      refreshStatus(repoId);
       return r;
     });
   }

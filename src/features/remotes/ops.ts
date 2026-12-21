@@ -24,8 +24,7 @@ import { useSyncExternalStore } from "react";
 import { commands, events, type CoreError, type RepoId, type RepoInfo } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onRepoGone, type Unlisten } from "../../ipc/events";
-import { runWrite, writeInFlight } from "../layout/writeGate";
-import { refreshStatus } from "../changes/statusStore";
+import { gatedWrite } from "../layout/gatedWrite";
 import { notifyError } from "../oplog/Notice";
 
 export type OpKind = "Fetch" | "Pull" | "Push" | "Clone";
@@ -190,16 +189,8 @@ function repoOp<T>(
   call: (opId: string) => Promise<T>,
   handled?: (e: CoreError) => boolean,
 ): Promise<RemoteResult<T>> {
-  return runWrite(repoId, label, () => track(kind, repoId, label, call)).then((r) => {
-    if (r === null) {
-      notifyError({
-        kind: "Busy",
-        message: `${writeInFlight(repoId) ?? "Another change"} is still running. Try again when it has finished.`,
-        detail: null,
-      });
-    } else if (!r.ok && r.error.kind !== "Cancelled" && !handled?.(r.error)) notifyError(r.error);
-    refreshStatus(repoId);
-    return r;
+  return gatedWrite(repoId, label, () => track(kind, repoId, label, call), {
+    handled: (e) => e.kind === "Cancelled" || (handled?.(e) ?? false),
   });
 }
 

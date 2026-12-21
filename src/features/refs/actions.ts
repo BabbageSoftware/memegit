@@ -12,10 +12,9 @@
  * through `Workbench.watch`.
  */
 import { commands, type CoreError, type HeadState, type OpOutcome, type Refs_Serialize, type RepoId, type ResetMode } from "../../ipc/bindings";
-import { refreshStatus } from "../changes/statusStore";
 import { confirm } from "../confirm/confirm";
-import { runWrite, writeInFlight, type WriteResult } from "../layout/writeGate";
-import { notifyError } from "../oplog/Notice";
+import { gatedWrite } from "../layout/gatedWrite";
+import type { WriteResult } from "../layout/writeGate";
 
 /** A subject being watched: `signal` aborts when it changes or the workspace closes. */
 export type Watch = { signal: AbortSignal; stop(): void };
@@ -70,18 +69,7 @@ export function write<T>(
   call: () => Promise<T>,
   handled?: (e: CoreError) => boolean,
 ): Promise<WriteResult<T> | null> {
-  return runWrite(bench.repoId, label, call).then((r) => {
-    if (r === null) {
-      const running = writeInFlight(bench.repoId);
-      notifyError({
-        kind: "Busy",
-        message: `${running ?? "Another change"} is still running. Try again when it has finished.`,
-        detail: null,
-      });
-    } else if (!r.ok && !handled?.(r.error)) notifyError(r.error);
-    refreshStatus(bench.repoId);
-    return r;
-  });
+  return gatedWrite(bench.repoId, label, call, { handled });
 }
 
 /** Asks `options` while `still` holds; true only when confirmed for the same subject. */
