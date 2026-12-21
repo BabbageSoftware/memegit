@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use common::TestRepo;
 use memegit_core::read::commits::{self, ChangeKind, FileChange};
@@ -169,6 +169,76 @@ fn branch_without_upstream_or_with_a_missing_one_has_none() {
 }
 
 #[test]
+fn broken_ref_files_are_skipped_not_fatal() {
+    let t = TestRepo::new();
+    t.commit("base");
+    t.git(&["branch", "feature"]);
+    t.git(&["tag", "v1.0"]);
+    // What a crash or a full disk can leave behind.
+    t.write(".git/refs/heads/broken", b"");
+    t.write(".git/refs/tags/bad", b"garbage, not an id\n");
+
+    let r = refs::list(&t.repo()).unwrap();
+
+    let locals: Vec<_> = r.locals.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(locals, ["feature", "main"]);
+    assert_eq!(r.tags, [label("v1.0", RefKind::Tag)]);
+}
+
+#[test]
+fn branch_pointing_at_a_missing_commit_is_still_listed() {
+    let t = TestRepo::new();
+    t.commit("base");
+    let missing = "0123456789abcdef0123456789abcdef01234567";
+    t.write(".git/refs/heads/ghost", format!("{missing}\n").as_bytes());
+
+    let r = refs::list(&t.repo()).unwrap();
+
+    let ghost = r.locals.iter().find(|b| b.name == "ghost").unwrap();
+    assert_eq!(ghost.oid, missing);
+    assert!(r.locals.iter().any(|b| b.name == "main"));
+}
+
+#[test]
+fn unreadable_commit_leaves_only_that_branch_uncounted() {
+    let t = TestRepo::new();
+    t.commit("base");
+    t.git(&["branch", "other"]);
+    let ok_upstream = t.commit("ahead on main");
+    t.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    let corrupt = t.git_with_stdin(
+        &[
+            "hash-object",
+            "-t",
+            "commit",
+            "--literally",
+            "-w",
+            "--stdin",
+        ],
+        b"this is not a commit\n",
+    );
+    add_origin(&t);
+    t.write(
+        ".git/refs/remotes/origin/main",
+        format!("{corrupt}\n").as_bytes(),
+    );
+    t.write(
+        ".git/refs/remotes/origin/other",
+        format!("{ok_upstream}\n").as_bytes(),
+    );
+    track(&t, "main");
+    track(&t, "other");
+
+    let r = refs::list(&t.repo()).unwrap();
+
+    let main = r.locals.iter().find(|b| b.name == "main").unwrap();
+    assert_eq!(main.upstream.as_deref(), Some("origin/main"));
+    assert_eq!((main.ahead, main.behind), (0, 0));
+    let other = r.locals.iter().find(|b| b.name == "other").unwrap();
+    assert_eq!((other.ahead, other.behind), (0, 1));
+}
+
+#[test]
 fn detached_head_marks_no_branch_as_head() {
     let t = TestRepo::new();
     let first = t.commit("first");
@@ -278,6 +348,34 @@ fn details_reports_a_type_change() {
     let d = commits::details(&t.repo(), &oid).unwrap();
 
     assert_eq!(d.files, [change("link", None, ChangeKind::TypeChanged)]);
+}
+
+#[test]
+fn details_of_a_shallow_boundary_commit_lists_files_as_added() {
+    let source = TestRepo::new();
+    source.write("a.txt", b"1\n");
+    source.commit("one");
+    source.write("a.txt", b"2\n");
+    source.commit("two");
+    source.write("b.txt", b"b\n");
+    let tip = source.commit("three");
+    let parent = source.git(&["rev-parse", "HEAD~1"]);
+    let t = TestRepo::new();
+    let url = format!("file://{}", source.path().display());
+    t.git(&["fetch", "-q", "--depth", "1", &url, "main"]);
+    assert_eq!(t.git(&["rev-parse", "FETCH_HEAD"]), tip);
+    assert!(t.path().join(".git/shallow").exists());
+
+    let d = commits::details(&t.repo(), &tip).unwrap();
+
+    assert_eq!(d.parents, [parent]);
+    assert_eq!(
+        d.files,
+        [
+            change("a.txt", None, ChangeKind::Added),
+            change("b.txt", None, ChangeKind::Added)
+        ]
+    );
 }
 
 #[test]
@@ -458,4 +556,73 @@ fn refs_list_with_upstreams_on_history_fixture_is_fast() {
         .collect();
     assert!(wrong.is_empty(), "{wrong:?}");
     assert!(elapsed.as_millis() < 200, "{elapsed:?}");
+}
+
+#[test]
+fn details_bounds_the_rename_search_on_huge_files() {
+    let t = TestRepo::new();
+    let big: String = (0..5_000_000).map(|i| format!("line {i}\n")).collect();
+    assert!(big.len() > 50 * 1024 * 1024);
+    t.write("big_a.txt", big.as_bytes());
+    t.commit("big");
+    std::fs::remove_file(t.path().join("big_a.txt")).unwrap();
+    t.write("big_b.txt", format!("{big}one more\n").as_bytes());
+    let oid = t.commit("near-copy");
+    let repo = t.repo();
+
+    let started = Instant::now();
+    let d = commits::details(&repo, &oid).unwrap();
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_millis(100), "took {elapsed:?}");
+    // Each is larger than the diff size limit, so they are not compared.
+    assert_eq!(
+        d.files,
+        [
+            change("big_a.txt", None, ChangeKind::Deleted),
+            change("big_b.txt", None, ChangeKind::Added),
+        ]
+    );
+}
+
+#[test]
+fn details_bounds_the_rename_search_on_many_files() {
+    let t = TestRepo::new();
+    for i in 0..3_000 {
+        t.write(
+            &format!("old/{i}.txt"),
+            format!("old file {i}\n").as_bytes(),
+        );
+    }
+    t.write("keep/x.txt", b"moved unchanged\n");
+    t.commit("old");
+    t.git(&["rm", "-q", "-r", "old"]);
+    for i in 0..3_000 {
+        t.write(
+            &format!("new/{i}.txt"),
+            format!("new file {i}\n").as_bytes(),
+        );
+    }
+    t.git(&["mv", "keep/x.txt", "moved.txt"]);
+    let oid = t.commit("new");
+    let repo = t.repo();
+
+    let started = Instant::now();
+    let d = commits::details(&repo, &oid).unwrap();
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+    assert_eq!(d.files.len(), 6_001);
+    // Past the pair limit only exact renames are found.
+    assert!(d.files.contains(&change(
+        "moved.txt",
+        Some("keep/x.txt"),
+        ChangeKind::Renamed
+    )));
+    assert!(
+        d.files
+            .contains(&change("old/7.txt", None, ChangeKind::Deleted))
+    );
+    assert!(
+        d.files
+            .contains(&change("new/7.txt", None, ChangeKind::Added))
+    );
 }

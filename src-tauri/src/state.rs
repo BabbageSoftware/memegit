@@ -1,11 +1,15 @@
 //! What the app holds between commands: the located Git, the settings, and the open tabs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use memegit_core::graph::{GraphLen, GraphStore};
+use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::GitLocation;
+use memegit_core::prompt::PromptHub;
+use memegit_core::watch::Watcher;
+use memegit_core::write::{EnvSource, GitRunner, RepoWriter};
 use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result};
 use serde::{Deserialize, Serialize};
 
@@ -58,11 +62,35 @@ pub struct AppState {
     config_dir: Option<PathBuf>,
     git: Result<GitLocation>,
     session: Mutex<Session>,
-    /// One graph per open tab. Locked after `session` when both are held, and only
-    /// briefly: readers clone the `Arc` and read without the lock.
+    /// Starts the file watcher for a newly opened tab; unset in tests, which watch nothing.
+    start_watch: OnceLock<StartWatch>,
+    /// One watcher per open tab, dropped when the tab closes. Locked before `session`
+    /// when both are needed.
+    watchers: Mutex<HashMap<RepoId, Watcher>>,
+    /// Tabs whose folder disappeared.
+    gone: Mutex<HashSet<RepoId>>,
+    /// Set once by [`AppState::start_writes`].
+    writes: OnceLock<Writes>,
+    /// One write queue per open repository, made on first use.
+    writers: Mutex<HashMap<RepoId, Arc<RepoWriter>>>,
+    /// Set once by [`AppState::use_prompts`]: the credential prompt hub and the
+    /// askpass helper that talks to it.
+    prompts: OnceLock<(Arc<PromptHub>, Option<PathBuf>)>,
+    /// One graph per open tab. Locked before `session` (and `gone`) when both are
+    /// needed, never while `watchers` or `writers` is held; readers clone the `Arc`
+    /// and read without the lock.
     graphs: Mutex<HashMap<RepoId, Arc<Graph>>>,
     graph_listener: Arc<OnceLock<GraphListener>>,
 }
+
+/// What every write shares: the operation log and the runner (absent without Git).
+struct Writes {
+    oplog: Arc<OpLog>,
+    runner: Result<Arc<GitRunner>>,
+}
+
+/// See [`AppState::set_watcher`].
+type StartWatch = Box<dyn Fn(RepoId, &Repo) -> Result<Watcher> + Send + Sync>;
 
 /// Tabs in order plus the settings they persist to. Cloned, changed, saved, then
 /// swapped in, so a failed save leaves memory and disk agreeing.
@@ -99,9 +127,86 @@ impl AppState {
                 next_id: 1,
                 restored: false,
             }),
+            start_watch: OnceLock::new(),
+            watchers: Mutex::new(HashMap::new()),
+            gone: Mutex::new(HashSet::new()),
+            writes: OnceLock::new(),
+            writers: Mutex::new(HashMap::new()),
+            prompts: OnceLock::new(),
             graphs: Mutex::new(HashMap::new()),
             graph_listener: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// Lets Git commands ask for credentials through `hub`, run by the helper at
+    /// `askpass`. Call before [`AppState::start_writes`]; later calls change nothing.
+    pub fn use_prompts(&self, hub: Arc<PromptHub>, askpass: Option<PathBuf>) {
+        let _ = self.prompts.set((hub, askpass));
+    }
+
+    /// Answers credential prompt `prompt_id`; `None` cancels it. Ignored when that
+    /// prompt is not pending.
+    pub fn prompt_answer(&self, prompt_id: u64, answer: Option<String>) {
+        if let Some((hub, _)) = self.prompts.get() {
+            hub.answer(prompt_id, answer);
+        }
+    }
+
+    /// Watches every tab, from now on, with `start`: tabs already open, and each tab
+    /// as it opens. Set once, at launch.
+    pub fn set_watcher(
+        &self,
+        start: impl Fn(RepoId, &Repo) -> Result<Watcher> + Send + Sync + 'static,
+    ) {
+        let _ = self.start_watch.set(Box::new(start));
+        self.sync_watchers();
+    }
+
+    /// Records that tab `id`'s folder disappeared: its commands fail from now on.
+    pub fn mark_gone(&self, id: RepoId) {
+        lock(&self.gone).insert(id);
+    }
+
+    /// Makes writes possible: `env` is where `git` children get their environment,
+    /// `on_add` hears of each operation log entry. Later calls change nothing.
+    pub fn start_writes(
+        &self,
+        env: EnvSource,
+        on_add: impl Fn(&OpLogEntry) + Send + Sync + 'static,
+    ) {
+        self.writes.get_or_init(|| {
+            let oplog = Arc::new(OpLog::new(on_add));
+            let (hub, askpass) = self.prompts.get().cloned().unzip();
+            let runner = self.git().map(|git| {
+                let askpass = askpass.flatten();
+                Arc::new(GitRunner::new(git, env, oplog.clone(), askpass, hub))
+            });
+            Writes { oplog, runner }
+        });
+    }
+
+    /// The write queue of open repository `id`; `NotARepo` once its tab is closed.
+    pub fn writer(&self, id: RepoId) -> Result<Arc<RepoWriter>> {
+        // Held across the open check and the insert, so `close` (which removes the
+        // writer after the tab) can never leave a writer behind for a closed tab.
+        let mut writers = self.writers.lock().unwrap_or_else(|e| e.into_inner());
+        let repo = self.repo(id)?;
+        let writes = self.writes.get().ok_or_else(|| {
+            CoreError::new(ErrorKind::Internal, "Git commands are not ready yet.")
+        })?;
+        let runner = writes.runner.clone()?;
+        let writer = writers
+            .entry(id)
+            .or_insert_with(|| Arc::new(RepoWriter::new(repo, runner)));
+        Ok(writer.clone())
+    }
+
+    /// The operation log, oldest entry first.
+    pub fn oplog_list(&self) -> Vec<OpLogEntry> {
+        self.writes
+            .get()
+            .map(|w| w.oplog.list())
+            .unwrap_or_default()
     }
 
     /// Sets where every graph's progress goes. Only the first call has an effect.
@@ -162,10 +267,11 @@ impl AppState {
     }
 
     /// Starts a graph for every tab that has none and drops the graphs of closed tabs.
-    fn sync_graphs(&self, tabs: &[(RepoId, Repo)]) {
+    fn sync_graphs(&self) {
         let mut graphs = self.lock_graphs();
+        let tabs = self.lock().tabs.clone();
         graphs.retain(|id, _| tabs.iter().any(|(tab, _)| tab == id));
-        for (id, repo) in tabs {
+        for (id, repo) in &tabs {
             if !graphs.contains_key(id) {
                 let graph = self.start_graph(*id, 0, false, repo);
                 graphs.insert(*id, graph);
@@ -182,15 +288,27 @@ impl AppState {
         self.git.clone()
     }
 
-    /// The open repository `id`; `NotARepo` once its tab is closed.
+    /// The open repository `id`; `NotARepo` once its tab is closed or its folder is gone.
     pub fn repo(&self, id: RepoId) -> Result<Repo> {
-        let session = self.lock();
-        session
-            .tabs
-            .iter()
-            .find(|(tab, _)| *tab == id)
-            .map(|(_, repo)| repo.clone())
-            .ok_or_else(closed)
+        let repo = {
+            let session = self.lock();
+            session
+                .tabs
+                .iter()
+                .find(|(tab, _)| *tab == id)
+                .map(|(_, repo)| repo.clone())
+                .ok_or_else(closed)?
+        };
+        if lock(&self.gone).contains(&id) {
+            return Err(CoreError::new(
+                ErrorKind::NotARepo,
+                format!(
+                    "The folder {} is missing. Close its tab, or restore the folder and open it again.",
+                    repo.workdir().display()
+                ),
+            ));
+        }
+        Ok(repo)
     }
 
     /// Opens the repository at `path` in a tab and activates it. A repository that is
@@ -247,7 +365,13 @@ impl AppState {
                 s.active = s.active.saturating_sub(1);
             }
             Ok(())
-        })
+        })?;
+        // A command still running keeps its queue alive until it finishes.
+        self.writers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+        Ok(())
     }
 
     /// Makes tab `id` the active one.
@@ -322,6 +446,28 @@ impl AppState {
         self.session.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Starts a watcher for each open tab that has none and drops those of closed tabs.
+    fn sync_watchers(&self) {
+        let Some(start) = self.start_watch.get() else {
+            return;
+        };
+        let mut watchers = lock(&self.watchers);
+        let tabs = self.lock().tabs.clone();
+        watchers.retain(|id, _| tabs.iter().any(|(tab, _)| tab == id));
+        for (id, repo) in tabs {
+            if watchers.contains_key(&id) {
+                continue;
+            }
+            match start(id, &repo) {
+                Ok(watcher) => {
+                    watchers.insert(id, watcher);
+                }
+                // The tab still works; it only misses changes made outside memegit.
+                Err(e) => eprintln!("memegit: {}", e.message),
+            }
+        }
+    }
+
     /// Applies `f` to a copy of the session, saves the settings it implies, and keeps
     /// the copy only if both succeed.
     fn change<T>(&self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
@@ -342,7 +488,9 @@ impl AppState {
             settings::save(dir, &next.settings)?;
         }
         *session = next;
-        self.sync_graphs(&session.tabs);
+        drop(session);
+        self.sync_watchers();
+        self.sync_graphs();
         Ok(out)
     }
 }
@@ -367,6 +515,11 @@ fn info(id: RepoId, repo: &Repo, head: HeadState) -> RepoInfo {
 
 fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+/// Locks `mutex`, recovering it after a panic elsewhere: what it guards stays consistent.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn closed() -> CoreError {
@@ -432,6 +585,75 @@ mod tests {
     }
 
     #[test]
+    fn both_constructors_give_a_working_writer_per_open_repository() {
+        let f = Fixture::new();
+        let a = f.repo("a");
+        for state in [
+            f.state(),
+            AppState::without_settings(memegit_core::platform::locate_git()),
+        ] {
+            let id = state.open(&a).unwrap().id;
+            assert_eq!(
+                state.writer(id).err().map(|e| e.kind),
+                Some(ErrorKind::Internal),
+                "no writes before start_writes"
+            );
+            let env: std::collections::HashMap<String, String> = std::env::vars().collect();
+            let added = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counter = added.clone();
+            state.start_writes(EnvSource::fixed(env), move |_| {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+            let writer = state.writer(id).unwrap();
+            assert!(Arc::ptr_eq(&writer, &state.writer(id).unwrap()));
+            assert_eq!(writer.repo().workdir(), a.as_path());
+
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let cmd = memegit_core::write::GitCmd::new(["rev-parse", "--git-dir"]);
+            rt.block_on(writer.run(cmd)).unwrap();
+            assert_eq!(state.oplog_list().len(), 1);
+            assert_eq!(added.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+            state.close(id).unwrap();
+            assert_eq!(
+                state.writer(id).err().map(|e| e.kind),
+                Some(ErrorKind::NotARepo)
+            );
+        }
+    }
+
+    #[test]
+    fn closing_a_tab_never_leaves_its_writer_behind() {
+        let f = Fixture::new();
+        let a = f.repo("a");
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        state.start_writes(EnvSource::fixed(env), |_| {});
+        let writers = |state: &AppState| state.writers.lock().unwrap().len();
+
+        // Sequential: a closed tab gets no writer, and close drops an existing one.
+        let id = state.open(&a).unwrap().id;
+        state.writer(id).unwrap();
+        state.close(id).unwrap();
+        assert_eq!(writers(&state), 0);
+        assert!(state.writer(id).is_err());
+        assert_eq!(writers(&state), 0);
+
+        // Racing: `writer` and `close` on the same tab from two threads.
+        for _ in 0..200 {
+            let id = state.open(&a).unwrap().id;
+            std::thread::scope(|scope| {
+                scope.spawn(|| while state.writer(id).is_ok() {});
+                scope.spawn(|| state.close(id).unwrap());
+            });
+            assert_eq!(writers(&state), 0, "a closed tab kept its writer");
+        }
+    }
+
+    #[test]
     fn opening_an_open_repository_activates_its_tab() {
         let f = Fixture::new();
         let (a, b) = (f.repo("a"), f.repo("b"));
@@ -463,6 +685,37 @@ mod tests {
         let s = state.restore().unwrap();
         assert_eq!(s.tabs[s.active as usize].id, ids[0]);
         assert_eq!(state.repo(ids[1]).unwrap_err().kind, ErrorKind::NotARepo);
+    }
+
+    fn watched(state: &AppState) -> Vec<RepoId> {
+        let mut ids: Vec<_> = lock(&state.watchers).keys().copied().collect();
+        ids.sort_by_key(|id| id.0);
+        ids
+    }
+
+    #[test]
+    fn each_open_tab_is_watched_until_it_closes() {
+        let f = Fixture::new();
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap().id;
+        state.set_watcher(|_, repo| memegit_core::watch::watch(repo, |_| {}));
+        assert_eq!(watched(&state), [a], "tabs already open are watched");
+        let b = state.open(&f.repo("b")).unwrap().id;
+        assert_eq!(watched(&state), [a, b]);
+        state.close(a).unwrap();
+        assert_eq!(watched(&state), [b]);
+    }
+
+    #[test]
+    fn a_tab_whose_folder_is_gone_fails_clearly() {
+        let f = Fixture::new();
+        let state = f.state();
+        let id = state.open(&f.repo("a")).unwrap().id;
+        state.mark_gone(id);
+        let err = state.repo(id).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::NotARepo);
+        assert!(err.message.contains("is missing"), "{}", err.message);
+        state.close(id).unwrap();
     }
 
     #[test]

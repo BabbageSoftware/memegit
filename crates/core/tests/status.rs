@@ -1,0 +1,481 @@
+//! Working tree status against real repositories. Every test checks that the `git` and
+//! `gix` implementations agree, so the benchmark compares two correct answers.
+
+mod common;
+
+use common::TestRepo;
+use memegit_core::platform::locate_git;
+use memegit_core::read::commits::{ChangeKind, FileChange};
+use memegit_core::read::status::{self, OpKind, Status};
+
+/// The status of `t` from both implementations, which must agree with each other and
+/// with the one memegit ships.
+fn status_of(t: &TestRepo) -> Status {
+    let repo = t.repo();
+    let git = locate_git().expect("git is installed");
+    let by_git = status::status_with_git(&repo, &git).expect("git status");
+    let by_gix = status::status_with_gix(&repo).expect("gix status");
+    assert_eq!(by_git, by_gix, "the git and gix implementations disagree");
+    assert_eq!(status::status(&repo).expect("status"), by_git);
+    by_git
+}
+
+fn change(path: &str, kind: ChangeKind) -> FileChange {
+    FileChange {
+        path: path.into(),
+        old_path: None,
+        kind,
+    }
+}
+
+fn renamed(from: &str, to: &str) -> FileChange {
+    FileChange {
+        path: to.into(),
+        old_path: Some(from.into()),
+        kind: ChangeKind::Renamed,
+    }
+}
+
+/// `f.txt` changed differently on `main` and on `other`; `main` is checked out.
+fn diverged() -> TestRepo {
+    let t = TestRepo::new();
+    t.write("f.txt", b"base\n");
+    t.commit("base");
+    t.git(&["checkout", "-q", "-b", "other"]);
+    t.write("f.txt", b"other\n");
+    t.write("g.txt", b"only on other\n");
+    t.commit("other");
+    t.git(&["checkout", "-q", "main"]);
+    t.write("f.txt", b"main\n");
+    t.commit("main");
+    t
+}
+
+#[test]
+fn staged_unstaged_and_untracked_are_separated() {
+    let t = TestRepo::new();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        t.write(name, b"one\n");
+    }
+    t.commit("first");
+    t.write("a.txt", b"two\n");
+    t.write("d.txt", b"new\n");
+    t.git(&["add", "a.txt", "d.txt"]);
+    t.write("b.txt", b"two\n");
+    std::fs::remove_file(t.path().join("c.txt")).unwrap();
+    t.write("e.txt", b"untracked\n");
+    t.write("newdir/x.txt", b"x\n");
+    t.write("newdir/deeper/y.txt", b"y\n");
+
+    let s = status_of(&t);
+    assert_eq!(
+        s.staged,
+        [
+            change("a.txt", ChangeKind::Modified),
+            change("d.txt", ChangeKind::Added)
+        ]
+    );
+    assert_eq!(
+        s.unstaged,
+        [
+            change("b.txt", ChangeKind::Modified),
+            change("c.txt", ChangeKind::Deleted),
+            change("e.txt", ChangeKind::Untracked),
+            change("newdir/", ChangeKind::Untracked),
+        ]
+    );
+    assert!(s.conflicted.is_empty());
+    assert_eq!(s.in_progress, None);
+}
+
+#[test]
+fn status_works_in_an_empty_repository() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.git(&["add", "a.txt"]);
+    t.write("b.txt", b"b\n");
+
+    let s = status_of(&t);
+    assert_eq!(s.staged, [change("a.txt", ChangeKind::Added)]);
+    assert_eq!(s.unstaged, [change("b.txt", ChangeKind::Untracked)]);
+}
+
+#[test]
+fn a_file_can_be_both_staged_and_unstaged() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"one\n");
+    t.commit("first");
+    t.write("a.txt", b"two\n");
+    t.git(&["add", "a.txt"]);
+    t.write("a.txt", b"three\n");
+
+    let s = status_of(&t);
+    assert_eq!(s.staged, [change("a.txt", ChangeKind::Modified)]);
+    assert_eq!(s.unstaged, [change("a.txt", ChangeKind::Modified)]);
+}
+
+#[test]
+fn renames_are_detected_in_the_index() {
+    let t = TestRepo::new();
+    t.write(
+        "old.txt",
+        b"a line long enough to be recognised after the move\n",
+    );
+    t.commit("first");
+    t.git(&["mv", "old.txt", "new.txt"]);
+
+    let s = status_of(&t);
+    assert_eq!(s.staged, [renamed("old.txt", "new.txt")]);
+    assert!(s.unstaged.is_empty());
+}
+
+#[test]
+fn conflicted_paths_are_listed_once() {
+    let t = diverged();
+    t.git(&["checkout", "-q", "other"]);
+    t.write("h.txt", b"added on other\n");
+    t.commit("h on other");
+    t.git(&["checkout", "-q", "main"]);
+    t.write("h.txt", b"added on main\n");
+    t.commit("h on main");
+    assert!(!t.try_git(&["merge", "other"]), "the merge conflicts");
+
+    let s = status_of(&t);
+    assert_eq!(s.conflicted, ["f.txt", "h.txt"]);
+    assert_eq!(s.staged, [change("g.txt", ChangeKind::Added)]);
+    assert!(s.unstaged.is_empty());
+    assert_eq!(s.in_progress, Some(OpKind::Merge));
+}
+
+#[test]
+fn in_progress_reports_each_operation() {
+    let t = diverged();
+    assert!(!t.try_git(&["merge", "other"]));
+    assert_eq!(status_of(&t).in_progress, Some(OpKind::Merge));
+
+    let t = diverged();
+    assert!(!t.try_git(&["rebase", "other"]));
+    assert_eq!(status_of(&t).in_progress, Some(OpKind::Rebase));
+
+    let t = diverged();
+    assert!(!t.try_git(&["cherry-pick", "other"]));
+    assert_eq!(status_of(&t).in_progress, Some(OpKind::CherryPick));
+
+    let t = TestRepo::new();
+    t.write("f.txt", b"base\n");
+    t.commit("base");
+    t.write("f.txt", b"one\n");
+    let one = t.commit("one");
+    t.write("f.txt", b"two\n");
+    t.commit("two");
+    assert!(!t.try_git(&["revert", "--no-edit", &one]));
+    assert_eq!(status_of(&t).in_progress, Some(OpKind::Revert));
+
+    let t = diverged();
+    assert_eq!(status_of(&t).in_progress, None);
+}
+
+#[test]
+fn ignored_files_are_absent() {
+    let t = TestRepo::new();
+    t.write(".gitignore", b"target/\n*.log\n");
+    t.commit("ignore");
+    t.write("target/debug/out.bin", b"\0\x01");
+    t.write("debug.log", b"log\n");
+    t.write("src/debug.log", b"log\n");
+    t.write("kept.txt", b"kept\n");
+
+    let s = status_of(&t);
+    assert_eq!(s.unstaged, [change("kept.txt", ChangeKind::Untracked)]);
+    assert!(s.staged.is_empty());
+}
+
+#[test]
+fn paths_with_spaces_quotes_newline_and_leading_dash_are_exact() {
+    let t = TestRepo::new();
+    let tracked = [
+        "with space.txt",
+        "quote\"d 'both'.txt",
+        "new\nline.txt",
+        "-dash.txt",
+        "ünïcödé.txt",
+    ];
+    for name in tracked {
+        t.write(
+            name,
+            format!("{name} first contents, long enough to rename\n").as_bytes(),
+        );
+    }
+    t.commit("awkward names");
+    for name in &tracked[..3] {
+        t.write(name, b"changed\n");
+    }
+    t.git(&["mv", "--", "-dash.txt", "-moved dash.txt"]);
+    t.write("-new \"file\"\n.txt", b"untracked\n");
+
+    let s = status_of(&t);
+    assert_eq!(s.staged, [renamed("-dash.txt", "-moved dash.txt")]);
+    let mut expected = vec![
+        change("with space.txt", ChangeKind::Modified),
+        change("quote\"d 'both'.txt", ChangeKind::Modified),
+        change("new\nline.txt", ChangeKind::Modified),
+        change("-new \"file\"\n.txt", ChangeKind::Untracked),
+    ];
+    expected.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(s.unstaged, expected);
+}
+
+#[test]
+fn a_missing_working_tree_is_an_error_not_a_panic() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    let repo = t.repo();
+    std::fs::remove_dir_all(t.path()).unwrap();
+    assert!(status::status(&repo).is_err());
+    assert!(status::status_with_gix(&repo).is_err());
+}
+
+#[test]
+fn untracked_files_deep_in_large_folders_are_found_once() {
+    // Enough tracked files under `src/` that the search for untracked files splits it.
+    let t = TestRepo::new();
+    t.write(".gitignore", b"build/\n");
+    for dir in ["a", "b", "c/d"] {
+        for i in 0..20 {
+            t.write(&format!("src/{dir}/f{i}.txt"), b"tracked\n");
+        }
+    }
+    t.write("top.txt", b"tracked\n");
+    t.commit("tree");
+    t.write("src/a/new.txt", b"untracked\n");
+    t.write("src/c/d/e/deep.txt", b"untracked\n");
+    t.write("src/newdir/x.txt", b"untracked\n");
+    t.write("src/b/build/out.o", b"ignored\n");
+    t.write("src/only-ignored/build/out.o", b"ignored\n");
+    t.write("loose.txt", b"untracked\n");
+
+    let s = status_of(&t);
+    assert_eq!(
+        s.unstaged,
+        [
+            change("loose.txt", ChangeKind::Untracked),
+            change("src/a/new.txt", ChangeKind::Untracked),
+            change("src/c/d/e/", ChangeKind::Untracked),
+            change("src/newdir/", ChangeKind::Untracked),
+        ]
+    );
+}
+
+#[test]
+fn a_tree_with_many_top_level_entries_is_walked_whole() {
+    let t = TestRepo::new();
+    for i in 0..150 {
+        t.write(&format!("tracked{i}.txt"), b"tracked\n");
+        t.write(&format!("dir{i}/f.txt"), b"tracked\n");
+    }
+    t.commit("wide");
+    t.write("dir7/new.txt", b"untracked\n");
+    t.write("untracked/x.txt", b"untracked\n");
+    t.write("zz.txt", b"untracked\n");
+
+    let s = status_of(&t);
+    assert_eq!(
+        s.unstaged,
+        [
+            change("dir7/new.txt", ChangeKind::Untracked),
+            change("untracked/", ChangeKind::Untracked),
+            change("zz.txt", ChangeKind::Untracked),
+        ]
+    );
+}
+
+#[test]
+fn intent_to_add_is_an_unstaged_addition() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    t.write("later.txt", b"later\n");
+    t.git(&["add", "-N", "later.txt"]);
+
+    let s = status_of(&t);
+    assert!(s.staged.is_empty());
+    assert_eq!(s.unstaged, [change("later.txt", ChangeKind::Added)]);
+}
+
+/// Runs a command that is not `git` in the working tree; panics on failure.
+fn run(t: &TestRepo, program: &str, args: &[&str]) {
+    let ok = std::process::Command::new(program)
+        .args(args)
+        .current_dir(t.path())
+        .status()
+        .expect("run command")
+        .success();
+    assert!(ok, "{program} {args:?} failed");
+}
+
+#[test]
+fn type_changes_are_reported() {
+    let t = TestRepo::new();
+    t.write("link.txt", b"was a file\n");
+    t.write("dir", b"was a file\n");
+    t.write("target.txt", b"target\n");
+    t.commit("files");
+    std::fs::remove_file(t.path().join("link.txt")).unwrap();
+    run(&t, "ln", &["-s", "target.txt", "link.txt"]);
+    std::fs::remove_file(t.path().join("dir")).unwrap();
+    t.write("dir/inside.txt", b"now a folder\n");
+
+    let s = status_of(&t);
+    assert_eq!(
+        s.unstaged,
+        [
+            // Git lists no `dir/` here (normal untracked mode): only the file's deletion.
+            change("dir", ChangeKind::Deleted),
+            change("link.txt", ChangeKind::TypeChanged),
+        ]
+    );
+}
+
+#[test]
+fn a_staged_file_deleted_from_the_working_tree_is_both() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    t.write("c.txt", b"c\n");
+    t.git(&["add", "c.txt"]);
+    std::fs::remove_file(t.path().join("c.txt")).unwrap();
+
+    let s = status_of(&t);
+    assert_eq!(s.staged, [change("c.txt", ChangeKind::Added)]);
+    assert_eq!(s.unstaged, [change("c.txt", ChangeKind::Deleted)]);
+}
+
+#[test]
+fn a_nested_untracked_repository_is_one_folder() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    t.write("nested/file.txt", b"inside\n");
+    run(&t, "git", &["-C", "nested", "init", "-q"]);
+
+    let s = status_of(&t);
+    assert_eq!(s.unstaged, [change("nested/", ChangeKind::Untracked)]);
+}
+
+/// A repository with a submodule `sub` checked out and committed.
+fn with_submodule() -> (TestRepo, TestRepo) {
+    let sub = TestRepo::new();
+    sub.write("s.txt", b"s\n");
+    sub.commit("sub first");
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    let url = sub.path().to_str().unwrap().to_owned();
+    t.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        &url,
+        "sub",
+    ]);
+    t.commit("add submodule");
+    (t, sub)
+}
+
+#[test]
+fn a_clean_submodule_is_not_listed() {
+    let (t, _sub) = with_submodule();
+    let s = status_of(&t);
+    assert_eq!(s, Status::default());
+}
+
+#[test]
+fn a_submodule_with_a_new_commit_is_modified() {
+    let (t, _sub) = with_submodule();
+    run(
+        &t,
+        "git",
+        &[
+            "-C",
+            "sub",
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@e",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "new",
+        ],
+    );
+    let s = status_of(&t);
+    assert_eq!(s.unstaged, [change("sub", ChangeKind::Modified)]);
+}
+
+#[test]
+fn a_submodule_with_only_untracked_content_is_modified() {
+    let (t, _sub) = with_submodule();
+    t.write("sub/untracked.txt", b"new\n");
+    let s = status_of(&t);
+    assert_eq!(s.unstaged, [change("sub", ChangeKind::Modified)]);
+}
+
+#[test]
+fn negated_and_nested_ignore_patterns_apply() {
+    let t = TestRepo::new();
+    t.write(".gitignore", b"*.log\n!keep.log\n");
+    t.write("src/.gitignore", b"gen/\n");
+    t.write("src/main.rs", b"fn main() {}\n");
+    t.commit("ignores");
+    t.write("debug.log", b"log\n");
+    t.write("keep.log", b"kept\n");
+    t.write("src/gen/out.rs", b"generated\n");
+    t.write("gen/top.rs", b"not ignored at the top\n");
+
+    let s = status_of(&t);
+    assert_eq!(
+        s.unstaged,
+        [
+            change("gen/", ChangeKind::Untracked),
+            change("keep.log", ChangeKind::Untracked),
+        ]
+    );
+}
+
+#[test]
+fn a_racily_clean_file_is_still_seen_as_modified() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"aaaa\n");
+    t.commit("first");
+    // Same size, and the same modification time as the index: only content tells.
+    t.write("a.txt", b"bbbb\n");
+    let index = t.path().join(".git/index");
+    let when = std::fs::metadata(&index).unwrap().modified().unwrap();
+    let file = std::fs::File::options()
+        .write(true)
+        .open(t.path().join("a.txt"))
+        .unwrap();
+    file.set_modified(when).unwrap();
+
+    let s = status_of(&t);
+    assert_eq!(s.unstaged, [change("a.txt", ChangeKind::Modified)]);
+}
+
+#[test]
+fn a_case_only_rename_is_a_rename() {
+    let t = TestRepo::new();
+    t.write(
+        "a.txt",
+        b"a line long enough to be recognised after the move\n",
+    );
+    t.commit("first");
+    t.git(&["mv", "-f", "a.txt", "A.txt"]);
+
+    let s = status_of(&t);
+    assert_eq!(s.staged, [renamed("a.txt", "A.txt")]);
+    assert!(s.unstaged.is_empty());
+}
