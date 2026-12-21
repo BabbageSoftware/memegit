@@ -1,16 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { commands, type CoreError, type HeadState, type RepoId, type RepoInfo, type SessionState } from "./ipc/bindings";
 import { toCoreError } from "./ipc/errors";
 import { onRepoChanged } from "./ipc/events";
 import { TabBar } from "./features/tabs/TabBar";
 import { Workspace } from "./features/layout/Workspace";
 import { ConfirmDialog } from "./features/confirm/ConfirmDialog";
-import { notifyError, Notices } from "./features/oplog/Notice";
+import { checkShellEnv, notifyError, Notices } from "./features/oplog/Notice";
+import { forgetCommitDraft } from "./features/changes/CommitBox";
+import { BottomPanel } from "./features/layout/BottomPanel";
 import { discardAll } from "./features/conflicts/drafts";
 import { CloneDialog } from "./features/remotes/CloneDialog";
 import { cancelRepoOps } from "./features/remotes/ops";
 import { ProgressToast } from "./features/remotes/ProgressToast";
 import { PromptLayer } from "./features/remotes/PromptDialog";
+
+const SettingsDialog = lazy(() => import("./features/settings/SettingsDialog"));
 
 type Startup = { state: "checking" } | { state: "ready" } | { state: "failed"; error: CoreError };
 
@@ -22,6 +26,7 @@ export default function App() {
   const [recent, setRecent] = useState<string[]>([]);
   const [notices, setNotices] = useState<string[]>([]);
   const [cloning, setCloning] = useState(false);
+  const [settings, setSettings] = useState(false);
 
   const report = (e: unknown) => notifyError(toCoreError(e));
 
@@ -31,6 +36,7 @@ export default function App() {
       () => {
         setStartup({ state: "ready" });
         refresh();
+        checkShellEnv();
       },
       (e) => setStartup({ state: "failed", error: toCoreError(e) }),
     );
@@ -66,7 +72,11 @@ export default function App() {
       // Its conflict-editor drafts and notes go with the tab, once the tab is gone:
       // forgetting them while it is shown would open its editor afresh, asking the
       // closed repository for its file.
-      () => refresh().then(() => discardAll(id)),
+      () =>
+        refresh().then(() => {
+          discardAll(id);
+          forgetCommitDraft(id);
+        }),
       report,
     );
   }
@@ -112,6 +122,7 @@ export default function App() {
         onOpen={() => commands.repoOpenDialog().then(refreshIfOpened, report)}
         onInit={() => commands.repoInitDialog().then(refreshIfOpened, report)}
         onClone={() => setCloning(true)}
+        onSettings={() => setSettings(true)}
       />
       <Messages notices={notices} onDismissNotice={(i) => setNotices((l) => l.filter((_, j) => j !== i))} />
       <Notices />
@@ -119,6 +130,11 @@ export default function App() {
       <PromptLayer />
       <ProgressToast />
       {cloning && <CloneDialog onClose={() => setCloning(false)} onCloned={() => refresh()} />}
+      {settings && (
+        <Suspense fallback={null}>
+          <SettingsDialog onClose={() => setSettings(false)} />
+        </Suspense>
+      )}
       {active ? (
         <main className="flex min-h-0 flex-1 flex-col">
           <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3 text-sm">
@@ -147,6 +163,7 @@ export default function App() {
           )}
         </main>
       )}
+      {!active && <BottomPanel />}
     </div>
   );
 }

@@ -13,7 +13,7 @@ use memegit_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
 use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::settings::{self, Settings};
+use crate::settings::{self, Settings, Theme};
 
 /// How many recent repositories the settings remember.
 const RECENT_LIMIT: usize = 10;
@@ -663,16 +663,24 @@ impl AppState {
     }
 
     /// Opens the repository at `path` in a tab and activates it. A repository that is
-    /// already open is activated instead of opened twice.
+    /// already open is activated instead of opened twice, unless its tab is gone (its
+    /// folder disappeared and is back): that tab is replaced in its place by a new one.
     pub fn open(&self, path: &Path) -> Result<RepoInfo> {
         let repo = Repo::open(path)?;
         let head = repo.head()?;
-        self.change(|s| {
+        let mut replaced = None;
+        let info = self.change(|s| {
             let index = match s
                 .tabs
                 .iter()
                 .position(|(_, r)| r.workdir() == repo.workdir())
             {
+                Some(index) if lock(&self.gone).contains(&s.tabs[index].0) => {
+                    replaced = Some(s.tabs[index].0);
+                    s.tabs[index] = (RepoId(s.next_id), repo.clone());
+                    s.next_id += 1;
+                    index
+                }
                 Some(index) => index,
                 None => {
                     s.tabs.push((RepoId(s.next_id), repo.clone()));
@@ -686,7 +694,11 @@ impl AppState {
             s.settings.recent.insert(0, workdir);
             s.settings.recent.truncate(RECENT_LIMIT);
             Ok(info(s.tabs[index].0, &s.tabs[index].1, head))
-        })
+        })?;
+        if let Some(old) = replaced {
+            self.forget(old);
+        }
+        Ok(info)
     }
 
     /// Opens the `index`th recent repository.
@@ -717,11 +729,40 @@ impl AppState {
             }
             Ok(())
         })?;
+        self.forget(id);
+        Ok(())
+    }
+
+    /// Drops what is kept for tab `id` besides the session, once it has left the tabs:
+    /// its write queue and its gone mark. Its watcher and graph went with the session
+    /// change.
+    fn forget(&self, id: RepoId) {
         // A command still running keeps its queue alive until it finishes.
         self.writers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
+        lock(&self.gone).remove(&id);
+    }
+
+    /// The theme in the settings.
+    pub fn theme(&self) -> Theme {
+        self.lock().settings.theme
+    }
+
+    /// Saves `theme` in the settings. Touches nothing else: in particular, tabs saved
+    /// and not yet restored are still restored.
+    pub fn set_theme(&self, theme: Theme) -> Result<()> {
+        let mut session = self.lock();
+        if session.settings.theme == theme {
+            return Ok(());
+        }
+        let mut next = session.settings.clone();
+        next.theme = theme;
+        if let Some(dir) = &self.config_dir {
+            settings::save(dir, &next)?;
+        }
+        session.settings = next;
         Ok(())
     }
 
@@ -1076,6 +1117,59 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::NotARepo);
         assert!(err.message.contains("is missing"), "{}", err.message);
         state.close(id).unwrap();
+    }
+
+    #[test]
+    fn a_gone_tab_reopened_after_its_folder_returns_starts_fresh() {
+        let f = Fixture::new();
+        let state = f.state();
+        state.set_watcher(|_, repo| memegit_core::watch::watch(repo, |_| {}));
+        let path = f.repo("a");
+        let b = state.open(&f.repo("b")).unwrap().id;
+        let old = state.open(&path).unwrap().id;
+        state.mark_gone(old);
+        // The folder is back: opening it again replaces the dead tab in its place, with
+        // a new id, a new watcher and a new graph; nothing of the old tab is kept.
+        let fresh = state.open(&path).unwrap().id;
+        assert_ne!(fresh, old);
+        assert!(!state.is_gone(fresh).unwrap());
+        state.repo(fresh).unwrap();
+        assert_eq!(state.graph(fresh).unwrap().generation, 0);
+        assert_eq!(watched(&state), [b, fresh]);
+        assert_eq!(state.is_gone(old).unwrap_err().kind, ErrorKind::NotARepo);
+        assert!(!lock(&state.gone).contains(&old));
+        let s = state.restore().unwrap();
+        assert_eq!(
+            s.tabs.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [b, fresh],
+            "same place in the tab order"
+        );
+        assert_eq!(s.tabs[s.active as usize].id, fresh);
+
+        // Closing a gone tab forgets it entirely.
+        state.mark_gone(fresh);
+        state.close(fresh).unwrap();
+        assert!(lock(&state.gone).is_empty());
+    }
+
+    #[test]
+    fn the_theme_is_saved_with_the_settings_and_leaves_the_tabs_alone() {
+        let f = Fixture::new();
+        let path = f.repo("a");
+        {
+            let state = f.state();
+            state.open(&path).unwrap();
+        }
+        // Chosen before the saved tabs are restored: they are still restored.
+        let state = f.state();
+        assert_eq!(state.theme(), Theme::System);
+        state.set_theme(Theme::Dark).unwrap();
+        assert_eq!(state.theme(), Theme::Dark);
+        assert_eq!(state.restore().unwrap().tabs.len(), 1);
+        let saved = settings::load(&f.config());
+        assert_eq!(saved.theme, Theme::Dark);
+        assert_eq!(saved.open_tabs.len(), 1);
+        assert_eq!(f.state().theme(), Theme::Dark);
     }
 
     #[test]

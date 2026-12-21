@@ -1,0 +1,141 @@
+/**
+ * Commit search over the graph (§7.6). The core searches messages, authors and ids;
+ * this box sends the query {@link SEARCH_PAUSE_MS} after typing stops and keeps only
+ * the matching row numbers of the graph that answered.
+ *
+ * Only the newest query's answer is used. An answer belongs to one generation of the
+ * graph: when the core replaces the graph (a reference changed), the matches are dropped
+ * and the search runs again; an answer from an older graph is asked again; an answer
+ * given while the walk was still running is asked again once it completes.
+ *
+ * In the box, Enter and Shift+Enter select the next and previous match (wrapping at the
+ * ends) and scroll it into view through the graph; Escape clears the query and returns
+ * focus to the graph. Keys elsewhere are not touched.
+ */
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { commands, type GraphMatches, type RepoId } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { onGraphProgress } from "../../ipc/events";
+import { notifyError } from "../oplog/Notice";
+import type { GraphHandle } from "./GraphCanvas";
+
+/** How long typing must pause before the query is sent. */
+export const SEARCH_PAUSE_MS = 150;
+
+type Props = {
+  repoId: RepoId;
+  graph: RefObject<GraphHandle | null>;
+};
+
+type Found = GraphMatches & { query: string; at: number };
+
+export function SearchBox({ repoId, graph }: Props) {
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<Found | null>(null);
+  // The query being searched for; answers to any other are dropped.
+  const asked = useRef<{ query: string; n: number }>({ query: "", n: 0 });
+  // The newest graph generation heard of, from answers and progress events.
+  const newest = useRef(-1);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const alive = useRef(true);
+  const foundNow = useRef<Found | null>(null);
+  foundNow.current = found;
+  const countId = useId();
+
+  function search(q: string) {
+    const n = ++asked.current.n;
+    asked.current.query = q;
+    commands.graphSearch(repoId, q).then(
+      (m) => {
+        if (!alive.current || n !== asked.current.n) return;
+        if (m.generation < newest.current) return search(q);
+        newest.current = m.generation;
+        setFound({ ...m, query: q, at: -1 });
+      },
+      (e) => alive.current && n === asked.current.n && notifyError(toCoreError(e)),
+    );
+  }
+
+  function clear() {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    asked.current = { query: "", n: asked.current.n + 1 };
+    setFound(null);
+  }
+
+  useEffect(() => {
+    alive.current = true;
+    const stop = onGraphProgress(repoId, (p) => {
+      const q = asked.current.query;
+      const current = foundNow.current;
+      if (p.generation > newest.current) {
+        newest.current = p.generation;
+        // The matches were rows of the graph just replaced.
+        setFound(null);
+        if (q) search(q);
+      } else if (p.complete && current && current.generation === p.generation && !current.complete && q) {
+        search(q);
+      }
+    });
+    return () => {
+      alive.current = false;
+      stop();
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, [repoId]);
+
+  function change(value: string) {
+    setQuery(value);
+    if (timer.current) clearTimeout(timer.current);
+    if (value === "") return clear();
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      search(value);
+    }, SEARCH_PAUSE_MS);
+  }
+
+  function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setQuery("");
+      clear();
+      graph.current?.focus();
+      return;
+    }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (!found || found.rows.length === 0 || found.generation !== newest.current) return;
+    const n = found.rows.length;
+    const at = found.at < 0 ? (e.shiftKey ? n - 1 : 0) : (found.at + (e.shiftKey ? n - 1 : 1)) % n;
+    setFound({ ...found, at });
+    graph.current?.showRow(found.rows[at], found.generation);
+  }
+
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-b border-border px-2 py-1 text-xs">
+      <input
+        type="search"
+        aria-label="Search commits"
+        aria-describedby={countId}
+        placeholder="Search messages, authors, ids"
+        value={query}
+        spellCheck={false}
+        autoCapitalize="off"
+        autoCorrect="off"
+        onChange={(e) => change(e.target.value)}
+        onKeyDown={onKeyDown}
+        className="min-w-0 flex-1 rounded border border-border bg-bg px-2 py-0.5 outline-none focus:border-accent"
+      />
+      <span id={countId} aria-live="polite" className="shrink-0 text-fg-muted">
+        {found && query !== "" ? describe(found) : ""}
+      </span>
+    </div>
+  );
+}
+
+function describe(f: Found): string {
+  const n = f.rows.length;
+  if (n === 0) return "No matches";
+  if (f.at >= 0) return `${f.at + 1} of ${n}`;
+  return n === 1 ? "1 match" : `${n} matches`;
+}

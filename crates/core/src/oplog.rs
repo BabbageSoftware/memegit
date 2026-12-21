@@ -85,7 +85,8 @@ impl OpLog {
         )
     }
 
-    /// Adds an entry, redacting `command` and `output` and capping `output`.
+    /// Adds an entry, redacting `command` and `output` and capping `output`. Returns
+    /// the entry's `seq`.
     pub(crate) fn record(
         &self,
         command: &str,
@@ -93,7 +94,7 @@ impl OpLog {
         duration_ms: u32,
         exit_code: Option<i32>,
         output: &str,
-    ) {
+    ) -> u64 {
         let entry = OpLogEntry {
             seq: self.next_seq.fetch_add(1, Ordering::Relaxed),
             command: self.redact(command),
@@ -111,6 +112,7 @@ impl OpLog {
         }
         // Outside the lock, so the listener may read the log.
         (self.on_add)(&entry);
+        entry.seq
     }
 
     fn entries(&self) -> MutexGuard<'_, VecDeque<OpLogEntry>> {

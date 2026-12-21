@@ -56,6 +56,7 @@ impl Repo {
             kind: ErrorKind::NotARepo,
             message: format!("{} is not a Git repository.", path.display()),
             detail: Some(e.to_string()),
+            log_entry: None,
         })?;
         let Some(workdir) = sync.work_dir() else {
             return Err(CoreError::new(
@@ -90,6 +91,7 @@ impl Repo {
                 kind: ErrorKind::GitFailed,
                 message: format!("git init failed in {}.", path.display()),
                 detail: Some(String::from_utf8_lossy(&out.stderr).into_owned()),
+                log_entry: None,
             });
         }
         Repo::open(path)
@@ -204,6 +206,7 @@ impl Repo {
                 self.inner.workdir.display()
             ),
             detail: Some(e.to_string()),
+            log_entry: None,
         })?;
         Ok(gix)
     }
@@ -223,6 +226,7 @@ pub(crate) fn head_state(repo: &gix::Repository) -> Result<HeadState> {
         kind: ErrorKind::Io,
         message: "Could not read HEAD.".into(),
         detail: Some(e.to_string()),
+        log_entry: None,
     })?;
     let short = |name: &gix::refs::FullNameRef| name.shorten().to_string();
     Ok(match (head.referent_name(), head.id()) {
@@ -249,5 +253,6 @@ fn io_error(path: &Path, e: std::io::Error) -> CoreError {
         kind: ErrorKind::Io,
         message: format!("Could not access {}.", path.display()),
         detail: Some(e.to_string()),
+        log_entry: None,
     }
 }

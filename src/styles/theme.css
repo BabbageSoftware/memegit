@@ -68,6 +68,12 @@
   contain-intrinsic-size: auto 22px;
 }
 
+/* Operation log rows: the same, for up to the 500 entries the core keeps. */
+.mg-log-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 20px;
+}
+
 /* A write is running: a band sweeps along the bottom of the line that says what. */
 .mg-working {
   position: absolute;

@@ -347,5 +347,6 @@ fn watch_error(path: &Path, e: impl std::fmt::Display) -> CoreError {
         kind: ErrorKind::Io,
         message: format!("Could not watch {} for changes.", path.display()),
         detail: Some(e.to_string()),
+        log_entry: None,
     }
 }

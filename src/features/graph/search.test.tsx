@@ -1,0 +1,237 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { GraphProgress, GraphRow } from "../../ipc/bindings";
+
+const commands = vi.hoisted(() => ({
+  graphLen: vi.fn(),
+  graphRows: vi.fn(),
+  graphIndexOf: vi.fn(),
+  graphSearch: vi.fn(),
+}));
+vi.mock("../../measure/measure", () => ({ markFirstGraphRows: vi.fn(), scrollIfMeasuring: vi.fn() }));
+const progress = vi.hoisted(() => ({ listeners: [] as ((e: { payload: GraphProgress }) => void)[] }));
+vi.mock("../../ipc/bindings", () => ({
+  commands,
+  events: {
+    graphProgress: {
+      listen: (cb: (e: { payload: GraphProgress }) => void) => {
+        progress.listeners.push(cb);
+        return Promise.resolve(() => (progress.listeners = progress.listeners.filter((l) => l !== cb)));
+      },
+    },
+  },
+}));
+
+import { createRef, useRef, useState } from "react";
+import { ROW_HEIGHT } from "./draw";
+import { GraphCanvas, type GraphHandle } from "./GraphCanvas";
+import { PAGE_SIZE } from "./rowCache";
+import { SEARCH_PAUSE_MS, SearchBox } from "./SearchBox";
+
+const ROWS = 100_000;
+const VIEWPORT = 600;
+
+function row(index: number): GraphRow {
+  return {
+    oid: String(index).padStart(40, "0"),
+    lane: 0,
+    color: 0,
+    edges: [],
+    is_merge: false,
+    summary: `summary ${index}`,
+    author: "ana",
+    time: 0,
+    refs: [],
+  };
+}
+
+let frames: FrameRequestCallback[] = [];
+async function frame() {
+  await act(async () => {
+    const run = frames;
+    frames = [];
+    for (const cb of run) cb(performance.now());
+    await new Promise((r) => setTimeout(r, 0));
+  });
+}
+
+let generation = 0;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  progress.listeners = [];
+  frames = [];
+  generation = 0;
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(VIEWPORT);
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+  const ctx = new Proxy({}, { get: (_t, name) => (name === "measureText" ? () => ({ width: 10 }) : () => {}), set: () => true });
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+  commands.graphLen.mockImplementation(() => Promise.resolve({ generation, known: ROWS, complete: true }));
+  commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+    Promise.resolve({ generation, rows: Array.from({ length: Math.max(0, Math.min(end, ROWS) - start) }, (_, i) => row(start + i)) }),
+  );
+  commands.graphIndexOf.mockImplementation((_id: number, oid: string) => Promise.resolve({ generation, index: Number(oid) }));
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+/** What the search box says about its matches. */
+const count = () => document.getElementById(screen.getByRole("searchbox").getAttribute("aria-describedby")!)!.textContent;
+
+/** The search box over a stand-in graph that records what it was asked to show. */
+function renderBox() {
+  const graph = createRef<GraphHandle>();
+  const shown: [number, number][] = [];
+  const handle: GraphHandle = {
+    refresh: () => {},
+    reveal: () => {},
+    showRow: (index, gen) => void shown.push([index, gen]),
+    focus: vi.fn(),
+  };
+  (graph as { current: GraphHandle | null }).current = handle;
+  render(<SearchBox repoId={3} graph={graph} />);
+  return { shown, handle, input: screen.getByRole("searchbox", { name: "Search commits" }) };
+}
+
+test("typing in SearchBox calls graph_search after a 150 ms pause and shows the match count", async () => {
+  vi.useFakeTimers();
+  expect(SEARCH_PAUSE_MS).toBe(150);
+  const answers: ((m: unknown) => void)[] = [];
+  commands.graphSearch.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+  const { input } = renderBox();
+
+  fireEvent.change(input, { target: { value: "f" } });
+  await act(async () => void vi.advanceTimersByTime(100));
+  fireEvent.change(input, { target: { value: "fix" } });
+  await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS - 1));
+  expect(commands.graphSearch).not.toHaveBeenCalled();
+  await act(async () => void vi.advanceTimersByTime(1));
+  expect(commands.graphSearch).toHaveBeenCalledTimes(1);
+  expect(commands.graphSearch).toHaveBeenCalledWith(3, "fix");
+
+  await act(async () => answers[0]({ generation: 0, complete: true, rows: [2, 5, 9] }));
+  expect(count()).toBe("3 matches");
+
+  // A newer query supersedes an older answer still on its way.
+  fireEvent.change(input, { target: { value: "fixes" } });
+  await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
+  fireEvent.change(input, { target: { value: "fixed" } });
+  await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
+  await act(async () => answers[2]({ generation: 0, complete: true, rows: [] }));
+  expect(count()).toBe("No matches");
+  await act(async () => answers[1]({ generation: 0, complete: true, rows: [1, 2, 3, 4] }));
+  expect(count()).toBe("No matches");
+
+  // An empty query clears without asking the core.
+  fireEvent.change(input, { target: { value: "" } });
+  await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
+  expect(commands.graphSearch).toHaveBeenCalledTimes(3);
+  expect(count()).toBe("");
+});
+
+test("a search answer for a replaced graph is dropped and the search runs again", async () => {
+  vi.useFakeTimers();
+  const answers: ((m: unknown) => void)[] = [];
+  commands.graphSearch.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+  const { input, shown } = renderBox();
+  fireEvent.change(input, { target: { value: "fix" } });
+  await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
+  await act(async () => answers[0]({ generation: 0, complete: true, rows: [4, 8] }));
+  expect(count()).toBe("2 matches");
+
+  // The core replaces the graph (a reference changed): the matches belong to the old one.
+  await act(async () => progress.listeners.forEach((l) => l({ payload: { id: 3, generation: 1, known: 10, complete: false } })));
+  expect(count()).toBe("");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(shown).toEqual([]);
+  expect(commands.graphSearch).toHaveBeenCalledTimes(2);
+  // An answer that still comes from the old graph is dropped and asked again.
+  await act(async () => answers[1]({ generation: 0, complete: true, rows: [4, 8] }));
+  expect(commands.graphSearch).toHaveBeenCalledTimes(3);
+  await act(async () => answers[2]({ generation: 1, complete: false, rows: [3] }));
+  expect(count()).toBe("1 match");
+  // The walk completes: the rows it added are searched too.
+  await act(async () => progress.listeners.forEach((l) => l({ payload: { id: 3, generation: 1, known: 99, complete: true } })));
+  expect(commands.graphSearch).toHaveBeenCalledTimes(4);
+  await act(async () => answers[3]({ generation: 1, complete: true, rows: [3, 50] }));
+  expect(count()).toBe("2 matches");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(shown).toEqual([[3, 1]]);
+});
+
+test("Enter and Shift+Enter move to the next and previous match and scroll it into view", async () => {
+  const far = 40_000;
+  commands.graphSearch.mockResolvedValue({ generation: 0, complete: true, rows: [250, far] });
+  const selected: (string | null)[] = [];
+  function Harness() {
+    const graph = useRef<GraphHandle>(null);
+    const [oid, setOid] = useState<string | null>(null);
+    return (
+      <>
+        <SearchBox repoId={3} graph={graph} />
+        <GraphCanvas
+          ref={graph}
+          repoId={3}
+          selectedOid={oid}
+          onSelect={(o) => {
+            selected.push(o);
+            setOid(o);
+          }}
+        />
+      </>
+    );
+  }
+  render(<Harness />);
+  await frame();
+  await frame();
+  const scroller = screen.getByLabelText("Commit graph");
+  const input = screen.getByRole("searchbox", { name: "Search commits" });
+  fireEvent.change(input, { target: { value: "summary" } });
+  await act(async () => void (await new Promise((r) => setTimeout(r, SEARCH_PAUSE_MS + 20))));
+  expect(count()).toBe("2 matches");
+
+  const inView = (index: number) =>
+    index * ROW_HEIGHT >= scroller.scrollTop && (index + 1) * ROW_HEIGHT <= scroller.scrollTop + VIEWPORT;
+  const press = async (shiftKey = false) => {
+    fireEvent.keyDown(input, { key: "Enter", shiftKey });
+    await frame();
+    await frame();
+  };
+
+  commands.graphRows.mockClear();
+  await press();
+  expect(count()).toBe("1 of 2");
+  expect(inView(250)).toBe(true);
+  expect(selected.at(-1)).toBe(row(250).oid);
+  await press();
+  expect(count()).toBe("2 of 2");
+  expect(inView(far)).toBe(true);
+  expect(selected.at(-1)).toBe(row(far).oid);
+  // Only the pages around each match were read, never those between.
+  const pages = commands.graphRows.mock.calls.map(([, s]) => Math.floor(s / PAGE_SIZE));
+  expect(pages.every((p) => p <= 3 || p >= far / PAGE_SIZE - 3)).toBe(true);
+  expect(pages.length).toBeLessThanOrEqual(8);
+  // Next from the last wraps to the first; previous from the first wraps to the last.
+  await press();
+  expect(count()).toBe("1 of 2");
+  expect(inView(250)).toBe(true);
+  await press(true);
+  expect(count()).toBe("2 of 2");
+  expect(inView(far)).toBe(true);
+  await press(true);
+  expect(count()).toBe("1 of 2");
+  expect(selected.at(-1)).toBe(row(250).oid);
+
+  // Escape clears the query and returns focus to the graph.
+  input.focus();
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect((input as HTMLInputElement).value).toBe("");
+  expect(count()).toBe("");
+  expect(document.activeElement).toBe(scroller);
+});

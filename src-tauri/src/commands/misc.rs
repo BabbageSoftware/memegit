@@ -1,12 +1,64 @@
-//! Commands that belong to no single repository: the operation log.
+//! Commands that belong to no single repository: the operation log, the settings, and
+//! whether Git runs with the login shell's environment.
 
+use memegit_core::CoreError;
 use memegit_core::oplog::OpLogEntry;
-use tauri::State;
+use serde::Serialize;
+use tauri::{AppHandle, State};
 
+use crate::settings::Theme;
 use crate::state::AppState;
 
 /// Every kept operation log entry, oldest first. New ones arrive as `OpLogAdded`.
 #[tauri::command]
 pub fn oplog_list(state: State<'_, AppState>) -> Vec<OpLogEntry> {
     state.oplog_list()
+}
+
+/// The settings the interface shows and changes.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub theme: Theme,
+}
+
+/// The current settings.
+#[tauri::command]
+pub fn settings_get(state: State<'_, AppState>) -> Settings {
+    Settings {
+        theme: state.theme(),
+    }
+}
+
+/// Saves `theme` and gives the window's own appearance the same theme, so the web
+/// view's system colour scheme matches it from the next launch's first paint on.
+#[tauri::command]
+pub fn settings_set_theme(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    theme: Theme,
+) -> Result<(), CoreError> {
+    state.set_theme(theme)?;
+    app.set_theme(native_theme(theme));
+    Ok(())
+}
+
+/// The window appearance for `theme`; `None` follows the system.
+pub fn native_theme(theme: Theme) -> Option<tauri::Theme> {
+    match theme {
+        Theme::System => None,
+        Theme::Light => Some(tauri::Theme::Light),
+        Theme::Dark => Some(tauri::Theme::Dark),
+    }
+}
+
+/// Waits for the login shell's environment lookup to finish, then says why Git runs
+/// with the environment memegit was started with instead, or `None` when it does not.
+/// The reason names the shell and what went wrong; it never holds a variable's value.
+/// `None` too when Git was not found: then no Git command runs at all.
+#[tauri::command]
+pub async fn shell_env_fallback(state: State<'_, AppState>) -> Result<Option<String>, CoreError> {
+    match state.runner() {
+        Ok(runner) => Ok(runner.env_fallback().await),
+        Err(_) => Ok(None),
+    }
 }

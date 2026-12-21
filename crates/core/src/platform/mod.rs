@@ -58,6 +58,7 @@ pub fn locate_git() -> Result<GitLocation> {
                 kind: ErrorKind::GitTooOld,
                 message: format!("memegit needs Git {major}.{minor} or newer; found {a}.{b}.{c}."),
                 detail: Some(old.path.display().to_string()),
+                log_entry: None,
             })
         }
         None => Err(CoreError::new(
@@ -155,6 +156,7 @@ fn probe_shell(shell: &Path, timeout: Duration) -> ShellProbe {
                 kind: ErrorKind::Io,
                 message: format!("Could not start the login shell {}.", shell.display()),
                 detail: Some(e.to_string()),
+                log_entry: None,
             };
             return ShellProbe {
                 env: Err(error),
@@ -433,12 +435,14 @@ pub fn prompt_listen(path: &Path) -> Result<PromptListener> {
                 imp::MAX_SOCKET_PATH
             ),
             detail: Some(path.display().to_string()),
+            log_entry: None,
         });
     }
     let io_error = |what: &str, e: std::io::Error| CoreError {
         kind: ErrorKind::Io,
         message: format!("Could not {what} for credential prompts."),
         detail: Some(format!("{}: {e}", path.display())),
+        log_entry: None,
     };
     let dir = path
         .parent()
@@ -497,6 +501,7 @@ pub fn random_bytes(buf: &mut [u8]) -> Result<()> {
         kind: ErrorKind::Internal,
         message: "The system random generator failed.".into(),
         detail: Some(e.to_string()),
+        log_entry: None,
     })
 }
 
@@ -522,6 +527,7 @@ pub fn create_private_dir(parent: &Path, prefix: &str) -> Result<PathBuf> {
         kind: ErrorKind::Io,
         message: format!("Could not create a private folder in {}.", parent.display()),
         detail: last.map(|e| e.to_string()),
+        log_entry: None,
     })
 }
 

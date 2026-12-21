@@ -252,6 +252,7 @@ fn claim_destination(dest: &Path, claim_name: ClaimName) -> Result<Claim> {
         kind: ErrorKind::Io,
         message: format!("The folder {} does not exist.", parent.display()),
         detail: Some(e.to_string()),
+        log_entry: None,
     })?;
     let dest = parent.join(name);
     if claim_name == ClaimName::No {
@@ -432,6 +433,7 @@ impl RepoWriter {
                      does not have. Pull first, or force push with a lease."
                 ),
                 detail: err.detail,
+                log_entry: err.log_entry,
             },
             (Some(PushStatus::StaleLease), Some(lease)) => CoreError {
                 kind: ErrorKind::GitFailed,
@@ -442,6 +444,7 @@ impl RepoWriter {
                     &lease[..lease.len().min(10)]
                 ),
                 detail: err.detail,
+                log_entry: err.log_entry,
             },
             _ => err,
         })
@@ -757,6 +760,7 @@ fn prepare_destination(dest: &Path) -> Result<Made> {
         kind: ErrorKind::Io,
         message,
         detail: Some(e.to_string()),
+        log_entry: None,
     };
     match std::fs::symlink_metadata(dest) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

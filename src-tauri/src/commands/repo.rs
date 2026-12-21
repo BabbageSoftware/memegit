@@ -87,5 +87,6 @@ fn internal(message: &str, e: impl std::fmt::Display) -> CoreError {
         kind: ErrorKind::Internal,
         message: message.into(),
         detail: Some(e.to_string()),
+        log_entry: None,
     }
 }

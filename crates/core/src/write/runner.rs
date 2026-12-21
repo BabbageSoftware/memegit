@@ -112,6 +112,8 @@ pub struct GitOutput {
     /// True when a credential prompt of this command was cancelled or timed out. Only
     /// of use to a caller that accepts a failing exit code (see [`GitRunner::failure`]).
     pub prompt_refused: bool,
+    /// The operation log entry this command made.
+    pub log_entry: u64,
 }
 
 /// Asks a running command to stop. Cheap to clone; clones share the request.
@@ -221,10 +223,10 @@ impl GitRunner {
         let display = display_command(&args);
         let started_ms = epoch_ms();
         let clock = Instant::now();
-        let log = |exit_code: Option<i32>, output: &str| {
+        let log = |exit_code: Option<i32>, output: &str| -> u64 {
             let duration = u32::try_from(clock.elapsed().as_millis()).unwrap_or(u32::MAX);
             self.oplog
-                .record(&display, started_ms, duration, exit_code, output);
+                .record(&display, started_ms, duration, exit_code, output)
         };
 
         // Valid while this command runs; dropped on every return below, which
@@ -257,8 +259,8 @@ impl GitRunner {
         let child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
-                let err = spawn_error(cwd, &self.git.path, e);
-                log(None, err.message.as_str());
+                let mut err = spawn_error(cwd, &self.git.path, e);
+                err.log_entry = Some(log(None, err.message.as_str()));
                 return Err(err);
             }
         };
@@ -276,38 +278,44 @@ impl GitRunner {
         };
         let Some((exit_code, stdout, stderr)) = finished else {
             child.kill_and_reap().await;
-            log(
+            let entry = log(
                 None,
                 "[cancelled: the command and everything it started were ended]",
             );
-            return Err(cancelled());
+            return Err(CoreError {
+                log_entry: Some(entry),
+                ..cancelled()
+            });
         };
         child.disarm();
 
         let stdout_text = String::from_utf8_lossy(&stdout);
-        log(exit_code, &format!("{stdout_text}{stderr}"));
+        let entry = log(exit_code, &format!("{stdout_text}{stderr}"));
         if let Some(code) = exit_code.filter(|c| ok_codes.contains(c)) {
             return Ok(GitOutput {
                 code,
                 stdout,
                 stderr,
                 prompt_refused: token.as_ref().is_some_and(|t| t.refused()),
+                log_entry: entry,
             });
         }
         let refused = token.as_ref().is_some_and(|t| t.refused());
-        Err(self.failure(&args, exit_code, &stderr, refused))
+        Err(self.failure(&args, exit_code, &stderr, refused, Some(entry)))
     }
 
     /// The error a command `git args` that ended with `exit_code` and printed `stderr`
     /// fails with: `PromptRefused` when `prompt_refused`, else `GitFailed`, with Git's
     /// output redacted. What [`GitRunner::run`] returns for an exit code not in
     /// `ok_codes`; for a caller that accepted the code to read the output first.
+    /// `log_entry` is the command's operation log entry.
     pub fn failure(
         &self,
         args: &[String],
         exit_code: Option<i32>,
         stderr: &str,
         prompt_refused: bool,
+        log_entry: Option<u64>,
     ) -> CoreError {
         // Both are shown to the person: redact Git's output and the arguments.
         let shown = self.oplog.redact(stderr);
@@ -319,13 +327,22 @@ impl GitRunner {
                     subcommand(args)
                 ),
                 detail: Some(shown),
+                log_entry,
             };
         }
         CoreError {
             kind: ErrorKind::GitFailed,
             message: self.oplog.redact(&failure_message(args, exit_code, &shown)),
             detail: Some(shown),
+            log_entry,
         }
+    }
+
+    /// Waits for the login shell's environment, then says why it is not in use, if it
+    /// is not: the reason names the shell, never a variable's value.
+    pub async fn env_fallback(&self) -> Option<String> {
+        self.env.get().await;
+        self.env.fallback_reason()
     }
 
     /// `text` with registered secrets and URL credentials removed.
@@ -621,6 +638,7 @@ fn spawn_error(cwd: &Path, git: &Path, e: std::io::Error) -> CoreError {
         kind: ErrorKind::Io,
         message,
         detail: Some(e.to_string()),
+        log_entry: None,
     }
 }
 

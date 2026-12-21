@@ -194,6 +194,7 @@ async fn keep_or_put_back(
         kind: ErrorKind::Internal,
         message,
         detail,
+        log_entry: None,
     })
 }
 
@@ -293,6 +294,7 @@ fn index_entry(repo: &Repo, path: &str) -> Result<Option<IndexEntry>> {
         kind: ErrorKind::Io,
         message: "Could not read the index.".into(),
         detail: Some(e.to_string()),
+        log_entry: None,
     })?;
     Ok(index
         .entry_by_path_and_stage(path.as_bytes().as_bstr(), Stage::Unconflicted)
@@ -337,6 +339,7 @@ fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
             kind: ErrorKind::Io,
             message: "Could not read the index.".into(),
             detail: Some(e.to_string()),
+            log_entry: None,
         })?)
     } else {
         None
@@ -493,6 +496,7 @@ async fn blocking<T: Send + 'static>(
             kind: ErrorKind::Internal,
             message: "A repository read stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
+            log_entry: None,
         })?
 }
 

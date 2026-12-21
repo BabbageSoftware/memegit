@@ -70,6 +70,7 @@ impl RepoWriter {
                 kind: ErrorKind::GitFailed,
                 message: refused_message(&output),
                 detail: Some(output),
+                log_entry: Some(out.log_entry),
             }));
         }
         head_id(turn.repo())
@@ -83,6 +84,7 @@ fn head_id(repo: &crate::Repo) -> Result<String> {
         kind: ErrorKind::Io,
         message: "The commit was made, but HEAD could not be read.".into(),
         detail: Some(e.to_string()),
+        log_entry: None,
     })?;
     Ok(id.to_string())
 }

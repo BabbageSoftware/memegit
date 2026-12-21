@@ -38,9 +38,9 @@ export const commands = {
 	graphLen: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<GraphLength>("graph_len", { id }, options),
 	/**
 	 * Rows, ascending, whose message or author contains `query` (ignoring case), or whose
-	 * id starts with it (4 or more hexadecimal digits).
+	 * id starts with it (4 or more hexadecimal digits), with the generation they belong to.
 	 */
-	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<number[]>("graph_search", { id, query }, options),
+	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphMatches>("graph_search", { id, query }, options),
 	/** The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet. */
 	graphIndexOf: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphIndex_Serialize>("graph_index_of", { id, oid }, options),
 	/**
@@ -63,6 +63,20 @@ export const commands = {
 	measureConfig: (options?: InvokeOptions) => __TAURI_INVOKE<MeasureConfig>("measure_config", undefined, options),
 	/** Every kept operation log entry, oldest first. New ones arrive as `OpLogAdded`. */
 	oplogList: (options?: InvokeOptions) => __TAURI_INVOKE<OpLogEntry_Serialize[]>("oplog_list", undefined, options),
+	/** The current settings. */
+	settingsGet: (options?: InvokeOptions) => __TAURI_INVOKE<Settings>("settings_get", undefined, options),
+	/**
+	 * Saves `theme` and gives the window's own appearance the same theme, so the web
+	 * view's system colour scheme matches it from the next launch's first paint on.
+	 */
+	settingsSetTheme: (theme: Theme, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_theme", { theme }, options),
+	/**
+	 * Waits for the login shell's environment lookup to finish, then says why Git runs
+	 * with the environment memegit was started with instead, or `None` when it does not.
+	 * The reason names the shell and what went wrong; it never holds a variable's value.
+	 * `None` too when Git was not found: then no Git command runs at all.
+	 */
+	shellEnvFallback: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("shell_env_fallback", undefined, options),
 	/**
 	 * Creates branch `name` at `start` (branch, remote branch, tag or full commit id),
 	 * switching to it when `checkout`.
@@ -355,6 +369,12 @@ export type CoreError_Deserialize = {
 	kind: ErrorKind,
 	message: string,
 	detail?: string | null,
+	/**
+	 *  The operation log entry of the Git command that failed, when one ran; the
+	 *  interface links its notice to that entry. A plain TypeScript `number`: never
+	 *  near 2^53.
+	 */
+	log_entry?: number | null,
 };
 
 /**  An error the core reports to the interface. */
@@ -362,6 +382,12 @@ export type CoreError_Serialize = {
 	kind: ErrorKind,
 	message: string,
 	detail: string | null,
+	/**
+	 *  The operation log entry of the Git command that failed, when one ran; the
+	 *  interface links its notice to that entry. A plain TypeScript `number`: never
+	 *  near 2^53.
+	 */
+	log_entry?: number,
 };
 
 /**  What a file diff contains. */
@@ -557,6 +583,19 @@ export type GraphLength = {
 	known: number,
 	/**  `known` will not grow. */
 	complete: boolean,
+};
+
+/**  The rows of one generation of a repository's commit graph that match a search. */
+export type GraphMatches = {
+	/**  The generation of the graph that answered; rows of an older one are stale. */
+	generation: number,
+	/**
+	 *  Whether the walk was complete before the search: if not, rows it adds later
+	 *  were not searched.
+	 */
+	complete: boolean,
+	/**  Matching rows, ascending. */
+	rows: number[],
 };
 
 /**  Rows of one generation of a repository's commit graph. */
@@ -1062,6 +1101,11 @@ export type SessionState = {
 	dropped: string[],
 };
 
+/**  The settings the interface shows and changes. */
+export type Settings = {
+	theme: Theme,
+};
+
 /**  One entry of the stash, `stash@{index}`. */
 export type StashInfo = {
 	index: number,
@@ -1108,6 +1152,9 @@ export type Status_Serialize = {
 	conflicted: string[],
 	in_progress: OpKind | null,
 };
+
+/**  The interface's colours: light, dark, or following the system. */
+export type Theme = "System" | "Light" | "Dark";
 
 /**  Which pair a working-tree diff compares. */
 export type WorktreeSide = 

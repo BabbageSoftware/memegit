@@ -7,8 +7,9 @@ import type { CoreError } from "./bindings";
  */
 export function toCoreError(e: unknown): CoreError {
   if (typeof e === "object" && e !== null && "kind" in e && "message" in e) {
-    const { kind, message, detail } = e as CoreError;
-    return { kind, message, detail: detail ?? null };
+    const { kind, message, detail, log_entry } = e as CoreError;
+    // The operation log entry of the Git command that failed, when one ran.
+    return typeof log_entry === "number" ? { kind, message, detail: detail ?? null, log_entry } : { kind, message, detail: detail ?? null };
   }
   const message = e instanceof Error ? e.message : String(e);
   return { kind: "Internal", message, detail: null };

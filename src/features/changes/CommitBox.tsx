@@ -4,8 +4,8 @@
  * can be reworded. Turning Amend on fills an empty message box with the last commit's
  * message. A failed commit keeps the message and shows Git's output as a notice.
  *
- * The draft message is kept per repository while the app runs, so it survives choosing
- * a commit in the graph or switching tabs.
+ * The draft message is kept per repository while its tab is open, so it survives
+ * choosing a commit in the graph or switching tabs.
  */
 import { useRef, useState } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
@@ -13,6 +13,11 @@ import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
 
 const drafts = new Map<RepoId, string>();
+
+/** Forgets repository `id`'s draft message: its tab has closed. */
+export function forgetCommitDraft(id: RepoId): void {
+  drafts.delete(id);
+}
 
 type Props = {
   repoId: RepoId;

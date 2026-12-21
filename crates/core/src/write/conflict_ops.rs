@@ -252,6 +252,7 @@ fn conflict_stages(repo: &Repo, path: &str) -> Result<[Option<StageEntry>; 3]> {
         kind: ErrorKind::Io,
         message: "Could not read the index.".into(),
         detail: Some(e.to_string()),
+        log_entry: None,
     })?;
     let key: &BStr = path.as_bytes().as_bstr();
     let entry = |stage| {
@@ -275,6 +276,7 @@ fn tree_entry(repo: &Repo, path: &str) -> Result<TreeEntry> {
         kind: ErrorKind::Io,
         message: format!("Could not look at {path:?} in the working tree."),
         detail: Some(e.to_string()),
+        log_entry: None,
     })
 }
 
@@ -295,6 +297,7 @@ async fn blocking<T: Send + 'static>(
             kind: ErrorKind::Internal,
             message: "Saving the file stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
+            log_entry: None,
         })?
 }
 
@@ -326,6 +329,7 @@ fn save_file(repo: &Repo, path: &str, bytes: &[u8]) -> Result<()> {
         kind: ErrorKind::Io,
         message: format!("Could not save {path:?}."),
         detail: Some(e.to_string()),
+        log_entry: None,
     };
     // Opened without following a link anywhere on the way: what was checked is what
     // is replaced, and its permissions are read from it.

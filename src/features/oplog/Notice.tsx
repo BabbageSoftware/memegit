@@ -6,34 +6,72 @@
  * never as HTML, with their line breaks kept; long output scrolls inside its notice.
  * The same failure reported again while it is still shown is not added twice, and only
  * the latest {@link MAX_NOTICES} are kept.
+ *
+ * A failure of a Git command carries the id of its operation log entry (`log_entry`):
+ * its notice links to that entry, which opens the bottom panel on the operation log
+ * with the entry marked. If the log no longer keeps it, the link says so instead.
+ *
+ * `checkShellEnv` asks the core once per run whether Git runs without the login shell's
+ * environment; if so, an informational notice says so until dismissed.
  */
 import { useSyncExternalStore } from "react";
-import type { CoreError } from "../../ipc/bindings";
+import { commands, type CoreError } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { showLogEntry, useBottomPanel } from "../layout/panelState";
 
 /** How many notices are kept at once; the oldest go first. */
 export const MAX_NOTICES = 5;
 
-type Notice = { id: number; error: CoreError };
+type Notice = { id: number; error: CoreError; logEntry: number | null };
 
 let notices: Notice[] = [];
 let nextId = 1;
 const listeners = new Set<() => void>();
+
+/** Why Git runs without the login shell's environment, while that notice is shown. */
+let shellEnv: string | null = null;
+let shellEnvAsked = false;
 
 function set(next: Notice[]) {
   notices = next;
   for (const l of [...listeners]) l();
 }
 
-/** Shows `err`'s message and, when present, its detail. */
+/**
+ * Shows `err`'s message and, when present, its detail and a link to its operation log
+ * entry. The same failure again links to its newest entry.
+ */
 export function notifyError(err: CoreError): void {
   const detail = err.detail ?? null;
-  if (notices.some((n) => n.error.message === err.message && (n.error.detail ?? null) === detail)) return;
-  set([...notices, { id: nextId++, error: { kind: err.kind, message: err.message, detail } }].slice(-MAX_NOTICES));
+  const logEntry = typeof err.log_entry === "number" ? err.log_entry : null;
+  const same = notices.find((n) => n.error.message === err.message && (n.error.detail ?? null) === detail);
+  if (same) {
+    if (logEntry !== null && logEntry !== same.logEntry) set(notices.map((n) => (n === same ? { ...n, logEntry } : n)));
+    return;
+  }
+  set([...notices, { id: nextId++, error: { kind: err.kind, message: err.message, detail }, logEntry }].slice(-MAX_NOTICES));
 }
 
 /** Removes every notice. */
 export function clearNotices(): void {
   set([]);
+}
+
+/**
+ * Asks the core, once per run, whether the login shell's environment could not be
+ * read; the core answers when its lookup has finished. A failure to ask is reported.
+ */
+export function checkShellEnv(): Promise<void> {
+  if (shellEnvAsked) return Promise.resolve();
+  shellEnvAsked = true;
+  return commands.shellEnvFallback().then(
+    (reason) => {
+      if (reason === null) return;
+      shellEnv = reason;
+      set([...notices]);
+    },
+    (e) => notifyError(toCoreError(e)),
+  );
 }
 
 function subscribe(cb: () => void): () => void {
@@ -43,10 +81,46 @@ function subscribe(cb: () => void): () => void {
 
 export function Notices() {
   const shown = useSyncExternalStore(subscribe, () => notices);
-  if (shown.length === 0) return null;
+  return (
+    <>
+      {shellEnv !== null && <ShellEnvNotice reason={shellEnv} />}
+      {shown.length > 0 && <ErrorList shown={shown} />}
+    </>
+  );
+}
+
+/** The login shell's environment could not be read: what that means, in plain words. */
+function ShellEnvNotice({ reason }: { reason: string }) {
+  return (
+    <div role="status" className="flex shrink-0 items-start gap-2 border-b border-border bg-surface px-3 py-1 text-sm">
+      <div className="min-w-0 flex-1">
+        <p>
+          memegit could not read your login shell’s environment, so Git commands run with the environment memegit was
+          started with. Hooks, credential helpers and signing programs may not find their tools.
+        </p>
+        <p className="mt-1 max-h-20 overflow-auto text-xs break-words whitespace-pre-wrap text-fg-muted">
+          <bdi>{reason}</bdi>
+        </p>
+      </div>
+      <button
+        aria-label="Dismiss"
+        className="shrink-0 rounded px-1.5 hover:bg-bg"
+        onClick={() => {
+          shellEnv = null;
+          set([...notices]);
+        }}
+      >
+        ×
+      </button>
+    </div>
+  );
+}
+
+function ErrorList({ shown }: { shown: Notice[] }) {
+  const { missing } = useBottomPanel();
   return (
     <ul aria-label="Errors" className="flex shrink-0 flex-col gap-px border-b border-border text-sm">
-      {shown.map(({ id, error }) => (
+      {shown.map(({ id, error, logEntry }) => (
         <li key={id} role="alert" className="flex items-start gap-2 bg-surface px-3 py-1">
           <div className="min-w-0 flex-1">
             <p className="break-words whitespace-pre-wrap text-accent">{error.message}</p>
@@ -55,6 +129,14 @@ export function Notices() {
                 {error.detail}
               </pre>
             )}
+            {logEntry !== null &&
+              (missing.has(logEntry) ? (
+                <p className="mt-1 text-xs text-fg-muted">This command is no longer in the operation log.</p>
+              ) : (
+                <button className="mt-1 text-xs text-accent hover:underline" onClick={() => showLogEntry(logEntry)}>
+                  Show in operation log
+                </button>
+              ))}
           </div>
           <button
             aria-label="Dismiss"

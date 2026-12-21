@@ -702,3 +702,62 @@ async fn waiting_for_a_turn_already_held_panics_in_debug_builds() {
     // The turn was freed as the task unwound.
     writer.run(cmd(&["--version"])).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_failed_command_names_its_operation_log_entry() {
+    let s = setup();
+    s.writer.run(cmd(&["status"])).await.unwrap();
+    let err = s
+        .writer
+        .run(cmd(&["rev-parse", "--verify", "no-such-ref"]))
+        .await
+        .unwrap_err();
+    let entries = s.oplog.list();
+    let failed = entries.last().unwrap();
+    assert_eq!(err.log_entry, Some(failed.seq));
+    assert!(failed.command.contains("rev-parse"));
+
+    // A command whose exit code was accepted says which entry it made, so a caller that
+    // fails after reading its output can name it.
+    s.repo.write("a.txt", b"one\n");
+    s.repo.commit("first");
+    s.repo.write("a.txt", b"two\n");
+    let mut c = cmd(&["diff", "--quiet"]);
+    c.ok_codes = vec![0, 1];
+    let out = s.writer.run(c).await.unwrap();
+    assert_eq!(out.log_entry, s.oplog.list().last().unwrap().seq);
+
+    // Errors that ran no command name none.
+    assert_eq!(
+        memegit_core::CoreError::new(ErrorKind::Io, "x").log_entry,
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_runner_says_why_the_login_shell_environment_is_not_used() {
+    let oplog = Arc::new(OpLog::new(|_: &OpLogEntry| {}));
+    let fixed = GitRunner::new(
+        locate_git().unwrap(),
+        EnvSource::fixed(HashMap::new()),
+        oplog.clone(),
+        None,
+        None,
+    );
+    assert_eq!(fixed.env_fallback().await, None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("no-such-shell");
+    let failed = GitRunner::new(
+        locate_git().unwrap(),
+        EnvSource::from_shell(&missing, Duration::from_secs(5)),
+        oplog,
+        None,
+        None,
+    );
+    let reason = failed.env_fallback().await.unwrap();
+    assert!(
+        reason.contains("Could not start the login shell"),
+        "{reason}"
+    );
+}

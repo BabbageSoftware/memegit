@@ -310,6 +310,7 @@ pub async fn file_read(
             kind: ErrorKind::Internal,
             message: "Reading the file stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
+            log_entry: None,
         })?
 }
 

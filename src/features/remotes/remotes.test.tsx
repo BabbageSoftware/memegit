@@ -13,6 +13,7 @@ const commands = vi.hoisted(() => ({
   pickDirectory: vi.fn(),
   promptAnswer: vi.fn(),
   promptCurrent: vi.fn(),
+  shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   status: vi.fn(),
   // The app around the clone dialog.
   appVersion: vi.fn(),

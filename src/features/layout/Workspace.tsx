@@ -1,8 +1,9 @@
 /**
  * One open repository's window (§7.8): references on the left, the commit graph in the
  * centre, on the right the selected commit's details or, when no commit is selected,
- * the working changes, and the chosen file's diff in a panel along the bottom while one
- * is open. The side panes are resizable. Above them: the toolbar, the banner of a
+ * the working changes, and along the bottom the collapsible panel (`BottomPanel`) with the
+ * chosen file's diff or the operation log. The side panes are resizable; the graph has
+ * its search box above it. Above them: the toolbar, the banner of a
  * stopped merge, rebase, cherry-pick or revert, and, while a write of this repository
  * runs, a line saying what is running.
  *
@@ -21,11 +22,13 @@ import { ConflictBanner } from "../conflicts/ConflictBanner";
 import { discardAll } from "../conflicts/drafts";
 import { CommitMenu } from "../graph/CommitMenu";
 import { GraphCanvas, type GraphHandle } from "../graph/GraphCanvas";
+import { SearchBox } from "../graph/SearchBox";
 import type { CommitTarget, DialogRequest, Watch, Workbench } from "../refs/actions";
 import { BranchDialog } from "../refs/BranchDialog";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 import { StashDialog, Toolbar } from "../remotes/Toolbar";
+import { BottomPanel } from "./BottomPanel";
 import { useWriteInFlight } from "./writeGate";
 
 type OpenMenu =
@@ -174,8 +177,11 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
   if (gone) {
     // The panes are gone with their requests; the tab can still be closed.
     return (
-      <div role="status" className="flex min-h-0 flex-1 items-center justify-center p-8 text-sm text-fg-muted">
-        This repository is no longer available.
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div role="status" className="flex min-h-0 flex-1 items-center justify-center p-8 text-sm text-fg-muted">
+          This repository is no longer available.
+        </div>
+        <BottomPanel />
       </div>
     );
   }
@@ -203,6 +209,7 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
         </aside>
         <Resizer label="Resize references" value={left} onChange={setLeft} />
         <section aria-label="History" className="flex min-w-0 flex-1 flex-col">
+          <SearchBox repoId={repoId} graph={graph} />
           <GraphCanvas
             ref={graph}
             repoId={repoId}
@@ -235,8 +242,8 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
           )}
         </aside>
       </div>
-      {/* The diff panel: filled by the commit details while a diff is open. */}
-      <div ref={setDiffHost} className="h-2/5 min-h-32 shrink-0 border-t border-border bg-bg empty:hidden" />
+      {/* Its diff host is filled by the commit details or the working changes. */}
+      <BottomPanel onDiffHost={setDiffHost} />
       {menu?.kind === "Ref" && <RefMenu bench={bench} target={menu.target} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />}
       {menu?.kind === "Commit" && (
         <CommitMenu bench={bench} commit={menu.commit} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />

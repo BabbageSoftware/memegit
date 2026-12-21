@@ -136,6 +136,7 @@ impl RepoWriter {
                         "The branch {name:?} is not fully merged. Deleting it may lose commits."
                     ),
                     detail: e.detail,
+                    log_entry: e.log_entry,
                 })
             }
             Err(e) => Err(e),
@@ -214,5 +215,6 @@ fn invalid_name(name: &str, detail: Option<String>) -> CoreError {
         kind: ErrorKind::GitFailed,
         message: format!("{name:?} is not a valid branch name."),
         detail,
+        log_entry: None,
     }
 }

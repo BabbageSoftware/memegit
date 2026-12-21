@@ -159,9 +159,13 @@ impl WriteTurn<'_> {
 
     /// See [`GitRunner::failure`].
     pub fn failure(&self, out: &GitOutput, args: &[String]) -> crate::CoreError {
-        self.writer
-            .runner
-            .failure(args, Some(out.code), &out.stderr, out.prompt_refused)
+        self.writer.runner.failure(
+            args,
+            Some(out.code),
+            &out.stderr,
+            out.prompt_refused,
+            Some(out.log_entry),
+        )
     }
 }
 

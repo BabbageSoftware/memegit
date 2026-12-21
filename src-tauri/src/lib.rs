@@ -45,6 +45,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             measure::measure_mark,
             measure::measure_config,
             commands::misc::oplog_list,
+            commands::misc::settings_get,
+            commands::misc::settings_set_theme,
+            commands::misc::shell_env_fallback,
             commands::history::branch_create,
             commands::history::branch_switch,
             commands::history::checkout_detached,
@@ -128,6 +131,9 @@ pub fn run() {
                 Some(_) => state::AppState::without_settings(git),
                 None => state::AppState::new(app.path().app_config_dir()?, git),
             };
+            // The saved theme, set on the window's appearance before the web view
+            // paints: its system colour scheme then gives the right theme at once.
+            app.set_theme(commands::misc::native_theme(state.theme()));
             let handle = app.handle().clone();
             let prompts = prompts::PromptService::start(&std::env::temp_dir(), move |event| {
                 // Only fails once the window is gone.

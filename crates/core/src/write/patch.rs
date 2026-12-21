@@ -297,6 +297,7 @@ pub(crate) fn not_exact(path: &str, detail: Option<String>) -> CoreError {
              endings or characters cannot be reproduced exactly); stage the whole file instead."
         ),
         detail,
+        log_entry: None,
     }
 }
 

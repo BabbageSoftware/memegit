@@ -25,6 +25,13 @@ export type GraphHandle = {
    * another selection cancels it.
    */
   reveal(oid: string): void;
+  /**
+   * Selects row `index` of graph `generation` (a search match) and scrolls it into view.
+   * Does nothing if the graph has been replaced since: the row is another commit now.
+   */
+  showRow(index: number, generation: number): void;
+  /** Moves focus to the graph. */
+  focus(): void;
 };
 
 type Props = {
@@ -73,6 +80,8 @@ export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, re
     () => ({
       refresh: () => viewRef.current?.refresh(),
       reveal: (oid: string) => viewRef.current?.reveal(oid),
+      showRow: (index: number, generation: number) => viewRef.current?.showRow(index, generation),
+      focus: () => scrollerRef.current?.focus(),
     }),
     [],
   );
@@ -236,6 +245,23 @@ class GraphView {
 
   cancelReveal() {
     this.revealOid = null;
+  }
+
+  showRow(index: number, generation: number) {
+    if (this.disposed || generation !== this.generation || index >= this.known) return;
+    this.revealOid = null;
+    // Scrolls there now; the frame that follows reads only the pages then in view.
+    this.revealRow(index);
+    this.schedule();
+    const row = this.cache.get(index);
+    if (row) return this.choose(index, row);
+    commands.graphRows(this.id, index, index + 1).then(
+      (page) => {
+        const r = page.rows[0];
+        if (!this.disposed && page.generation === this.generation && r) this.choose(index, r);
+      },
+      (e) => this.report(e),
+    );
   }
 
   /**

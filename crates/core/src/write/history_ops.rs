@@ -175,6 +175,7 @@ pub(crate) async fn run_may_stop_as(
                 op_name(kind)
             ),
             detail: err.detail,
+            log_entry: err.log_entry,
         }),
         None => Err(err),
     }
@@ -189,6 +190,7 @@ pub(crate) async fn read_status(repo: &Repo) -> Result<Status> {
             kind: ErrorKind::Internal,
             message: "Reading the status stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
+            log_entry: None,
         })?
 }
 

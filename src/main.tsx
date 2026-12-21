@@ -3,12 +3,13 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import { markFirstFrame } from "./measure/measure";
 import "./styles/theme.css";
+import { toCoreError } from "./ipc/errors";
+import { notifyError } from "./features/oplog/Notice";
+import { startTheme } from "./features/settings/theme";
 
-// Follows the system theme; the graph redraws when `data-theme` changes.
-const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
-const applyTheme = () => (document.documentElement.dataset.theme = darkQuery.matches ? "dark" : "light");
-applyTheme();
-darkQuery.addEventListener("change", applyTheme);
+// The saved theme, following the system when it is System; the graph, the diff editor
+// and the terminal re-theme when `data-theme` changes.
+startTheme((e) => notifyError(toCoreError(e)));
 
 /** Reports the first frame once the first render has committed and been presented. */
 function Root() {

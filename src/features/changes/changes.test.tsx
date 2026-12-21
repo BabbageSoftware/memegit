@@ -46,6 +46,7 @@ vi.mock("../diff/DiffEditor", () => ({
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { clearNotices, Notices } from "../oplog/Notice";
 import { ChangesPanel } from "./ChangesPanel";
+import { CommitBox, forgetCommitDraft } from "./CommitBox";
 
 const HEAD = "h".repeat(40);
 
@@ -438,4 +439,19 @@ test("an unrelated status refresh keeps the Discard dialog, which then discards"
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
   await settle();
   expect(commands.discard).toHaveBeenCalledWith(1, ["b.txt"]);
+});
+
+test("a closed tab's commit message draft is forgotten", () => {
+  const write = () => Promise.resolve(true);
+  const box = () => screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
+  const first = render(<CommitBox repoId={41} hasStaged busy={false} write={write} />);
+  fireEvent.change(box(), { target: { value: "Half written" } });
+  first.unmount();
+  // Kept while the tab is open: switching away and back shows it again.
+  const again = render(<CommitBox repoId={41} hasStaged busy={false} write={write} />);
+  expect(box().value).toBe("Half written");
+  again.unmount();
+  forgetCommitDraft(41);
+  render(<CommitBox repoId={41} hasStaged busy={false} write={write} />);
+  expect(box().value).toBe("");
 });

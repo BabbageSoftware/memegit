@@ -14,6 +14,7 @@ const FILE: &str = "settings.json";
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(deserialize_with = "theme_or_system")]
     pub theme: Theme,
     /// Working tree paths, most recently opened first.
     pub recent: Vec<String>,
@@ -23,12 +24,23 @@ pub struct Settings {
     pub active_tab: usize,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+/// The interface's colours: light, dark, or following the system.
+#[derive(Serialize, Deserialize, specta::Type, Clone, Copy, Debug, Default, PartialEq)]
 pub enum Theme {
     #[default]
     System,
     Light,
     Dark,
+}
+
+/// A theme as saved; a hand-edited value that is not one of the three is `System`,
+/// and the rest of the file is kept.
+fn theme_or_system<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Theme, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)?.as_str() {
+        Some("Light") => Theme::Light,
+        Some("Dark") => Theme::Dark,
+        _ => Theme::System,
+    })
 }
 
 /// Reads the settings in `dir`. A missing file gives defaults; an unreadable one is
@@ -70,6 +82,7 @@ fn io_error(path: &Path, e: std::io::Error) -> CoreError {
         kind: ErrorKind::Io,
         message: format!("Could not save settings to {}.", path.display()),
         detail: Some(e.to_string()),
+        log_entry: None,
     }
 }
 
@@ -94,6 +107,23 @@ mod tests {
         };
         save(&dir.path().join("nested"), &s).unwrap();
         assert_eq!(load(&dir.path().join("nested")), s);
+    }
+
+    #[test]
+    fn an_unknown_theme_is_read_as_system_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        for theme in [r#""Sepia""#, "3", "null", r#""dark""#] {
+            std::fs::write(
+                dir.path().join(FILE),
+                format!(r#"{{"theme": {theme}, "recent": ["/a"]}}"#),
+            )
+            .unwrap();
+            let s = load(dir.path());
+            assert_eq!(s.theme, Theme::System, "{theme}");
+            assert_eq!(s.recent, vec!["/a".to_string()], "{theme}");
+        }
+        std::fs::write(dir.path().join(FILE), r#"{"theme": "Dark"}"#).unwrap();
+        assert_eq!(load(dir.path()).theme, Theme::Dark);
     }
 
     #[test]

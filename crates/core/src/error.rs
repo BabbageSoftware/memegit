@@ -7,6 +7,12 @@ pub struct CoreError {
     pub kind: ErrorKind,
     pub message: String,
     pub detail: Option<String>,
+    /// The operation log entry of the Git command that failed, when one ran; the
+    /// interface links its notice to that entry. A plain TypeScript `number`: never
+    /// near 2^53.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<u32>)]
+    pub log_entry: Option<u64>,
 }
 
 /// What went wrong, so the interface can choose how to present it.
@@ -40,6 +46,7 @@ impl CoreError {
             kind,
             message: message.into(),
             detail: None,
+            log_entry: None,
         }
     }
 }

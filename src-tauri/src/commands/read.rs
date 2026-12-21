@@ -43,6 +43,18 @@ pub struct GraphIndex {
     pub index: Option<u32>,
 }
 
+/// The rows of one generation of a repository's commit graph that match a search.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct GraphMatches {
+    /// The generation of the graph that answered; rows of an older one are stale.
+    pub generation: u32,
+    /// Whether the walk was complete before the search: if not, rows it adds later
+    /// were not searched.
+    pub complete: bool,
+    /// Matching rows, ascending.
+    pub rows: Vec<u32>,
+}
+
 /// HEAD, branches with their upstream counts, remote branches, tags and stashes.
 #[tauri::command]
 pub async fn refs_list(state: State<'_, AppState>, id: RepoId) -> Result<Refs, CoreError> {
@@ -127,6 +139,16 @@ fn page(graph: &Graph, start: u32, end: u32) -> GraphPage {
     }
 }
 
+fn matches(graph: &Graph, query: &str) -> GraphMatches {
+    // Read before searching: a walk complete then has every row in the search.
+    let complete = graph.store.len().complete;
+    GraphMatches {
+        generation: graph.generation,
+        complete,
+        rows: graph.store.search(query),
+    }
+}
+
 fn index_of(graph: &Graph, oid: &str) -> GraphIndex {
     GraphIndex {
         generation: graph.generation,
@@ -151,13 +173,13 @@ fn graph_len_in(state: &AppState, id: RepoId) -> Result<GraphLength, CoreError> 
 }
 
 /// Rows, ascending, whose message or author contains `query` (ignoring case), or whose
-/// id starts with it (4 or more hexadecimal digits).
+/// id starts with it (4 or more hexadecimal digits), with the generation they belong to.
 #[tauri::command]
 pub async fn graph_search(
     state: State<'_, AppState>,
     id: RepoId,
     query: String,
-) -> Result<Vec<u32>, CoreError> {
+) -> Result<GraphMatches, CoreError> {
     graph_search_in(&state, id, query).await
 }
 
@@ -165,9 +187,9 @@ async fn graph_search_in(
     state: &AppState,
     id: RepoId,
     query: String,
-) -> Result<Vec<u32>, CoreError> {
+) -> Result<GraphMatches, CoreError> {
     let graph = live_graph(state, id)?;
-    off_runtime(move || Ok(graph.store.search(&query))).await
+    off_runtime(move || Ok(matches(&graph, &query))).await
 }
 
 /// One file's diff in commit `oid` against its first parent. `path` is repo-relative.
@@ -355,6 +377,7 @@ async fn off_runtime<T: Send + 'static>(
             kind: ErrorKind::Internal,
             message: "A repository read stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
+            log_entry: None,
         })?
 }
 
@@ -490,6 +513,20 @@ mod tests {
         assert_eq!(index_of(&graph, &"0".repeat(40)).index, None);
         assert_eq!(index_of(&graph, "not an id").index, None);
         assert_eq!(index_of(&graph, &oids[0][..8]).index, None, "full ids only");
+    }
+
+    #[test]
+    fn graph_search_answers_with_the_generation_and_whether_the_walk_was_complete() {
+        let (_dir, graph, _oids) = graph_of(5, &["fix one", "add two", "Fix three"]);
+        assert_eq!(
+            matches(&graph, "fix"),
+            GraphMatches {
+                generation: 5,
+                complete: true,
+                rows: vec![0, 2]
+            }
+        );
+        assert!(matches(&graph, "").rows.is_empty());
     }
 
     /// How many callers wait on the run queued for `id` (0 if none is queued).

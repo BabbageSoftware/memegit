@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({
   promptCurrent: vi.fn(() => Promise.resolve([])),
+  shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   appVersion: vi.fn(),
   startupCheck: vi.fn(),
   sessionRestore: vi.fn(),

@@ -26,5 +26,6 @@ pub(crate) fn read_error(message: impl Into<String>, e: impl std::fmt::Display) 
         kind: ErrorKind::Io,
         message: message.into(),
         detail: Some(e.to_string()),
+        log_entry: None,
     }
 }
