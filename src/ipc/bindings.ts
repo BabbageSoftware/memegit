@@ -28,6 +28,11 @@ export const commands = {
 	sessionRestore: (options?: InvokeOptions) => __TAURI_INVOKE<SessionState>("session_restore", undefined, options),
 	/** Records which tab is active, so it is active again next launch. */
 	tabActivate: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<null>("tab_activate", { id }, options),
+	/**
+	 * Records a measurement mark. Does nothing unless the app was started with
+	 * `--measure`: it never writes a file or exits otherwise.
+	 */
+	measureMark: (name: MeasureMark, extra: ScrollStats | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("measure_mark", { name, extra }, options),
 };
 
 /** Built-in Tauri events */
@@ -96,6 +101,15 @@ export type HeadState =
 /**  On a branch with no commits yet: its short name. */
 ({ Unborn: string }) & { Branch?: never; Detached?: never };
 
+/**  A moment the interface reports. */
+export type MeasureMark = 
+/**  The first frame has been presented. */
+"FirstFrame" | 
+/**  The first frame that draws real graph rows has been presented. */
+"FirstGraphRows" | 
+/**  The scripted scroll through the whole graph has finished; carries its stats. */
+"ScrollDone";
+
 /**  The interface's handle for an open repository. Issued on open; never reused. */
 export type RepoId = number;
 
@@ -105,6 +119,18 @@ export type RepoInfo = {
 	name: string,
 	path: string,
 	head: HeadState,
+};
+
+/**  What the scripted scroll saw. */
+export type ScrollStats = {
+	/**  Frames measured. */
+	frames: number,
+	/**  Frames that took longer than 16.7 ms. */
+	over_budget: number,
+	/**  Rows found blank, summed over every frame. */
+	blank_rows: number,
+	/**  95th percentile frame duration. */
+	p95_ms: number | null,
 };
 
 /**  The tabs restored at launch. */

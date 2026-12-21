@@ -2,8 +2,11 @@
 
 mod commands;
 mod events;
+mod measure;
 mod settings;
 pub mod state;
+
+use std::sync::Arc;
 
 use tauri::Manager;
 use tauri_specta::{Builder, collect_commands};
@@ -26,21 +29,46 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::repo::repo_close,
             commands::repo::session_restore,
             commands::repo::tab_activate,
+            measure::measure_mark,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()
 }
 
 pub fn run() {
+    // The only place a path arrives from the command line; see `measure`.
+    let measurement = match measure::parse_args(std::env::args_os().skip(1)) {
+        Ok(args) => args.map(|args| {
+            let start = memegit_core::platform::process_start_time();
+            Arc::new(measure::Measurement::new(args, start))
+        }),
+        Err(e) => {
+            eprintln!("memegit: {e}");
+            std::process::exit(2);
+        }
+    };
     let builder = specta_builder();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app)?;
-            let config_dir = app.path().app_config_dir()?;
             let git = memegit_core::platform::locate_git();
-            app.manage(state::AppState::new(config_dir, git));
+            let state = match &measurement {
+                Some(_) => state::AppState::without_settings(git),
+                None => state::AppState::new(app.path().app_config_dir()?, git),
+            };
+            if let Some(m) = &measurement {
+                if let Some(repo) = &m.args().repo
+                    && let Err(e) = state.open(repo)
+                {
+                    let error = format!("could not open {}: {}", repo.display(), e.message);
+                    measure::finish(app.handle(), m.fail(error));
+                }
+                measure::start_timeout(app.handle().clone(), m.clone());
+            }
+            app.manage(state);
+            app.manage(measure::MeasureState(measurement.clone()));
             Ok(())
         })
         .run(tauri::generate_context!())

@@ -38,7 +38,9 @@ pub struct SessionState {
 
 /// Shared state behind every command.
 pub struct AppState {
-    config_dir: PathBuf,
+    /// Where `settings.json` lives; `None` in measurement mode, which never reads
+    /// or writes it.
+    config_dir: Option<PathBuf>,
     git: Result<GitLocation>,
     session: Mutex<Session>,
 }
@@ -58,6 +60,16 @@ impl AppState {
     /// Loads the settings from `config_dir`. `git` is the result of locating Git at launch.
     pub fn new(config_dir: PathBuf, git: Result<GitLocation>) -> Self {
         let settings = settings::load(&config_dir);
+        Self::with(Some(config_dir), settings, git)
+    }
+
+    /// For measurement mode: default settings, nothing restored, nothing saved, so
+    /// the person's session is untouched.
+    pub fn without_settings(git: Result<GitLocation>) -> Self {
+        Self::with(None, Settings::default(), git)
+    }
+
+    fn with(config_dir: Option<PathBuf>, settings: Settings, git: Result<GitLocation>) -> Self {
         Self {
             config_dir,
             git,
@@ -230,8 +242,10 @@ impl AppState {
         next.settings.active_tab = next.active;
         // Saved tabs are reopened only if restoring is the first change.
         next.restored = true;
-        if next.settings != session.settings {
-            settings::save(&self.config_dir, &next.settings)?;
+        if let Some(dir) = &self.config_dir
+            && next.settings != session.settings
+        {
+            settings::save(dir, &next.settings)?;
         }
         *session = next;
         Ok(out)
@@ -301,6 +315,25 @@ mod tests {
         fn state(&self) -> AppState {
             AppState::new(self.config(), memegit_core::platform::locate_git())
         }
+    }
+
+    #[test]
+    fn without_settings_neither_reads_nor_writes_the_settings_file() {
+        let f = Fixture::new();
+        let a = f.repo("a");
+        f.state().open(&f.repo("saved")).unwrap();
+        let before = std::fs::read(f.config().join("settings.json")).unwrap();
+
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        state.open(&a).unwrap();
+        let s = state.restore().unwrap();
+        let names: Vec<_> = s.tabs.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["a"], "saved tabs are not restored");
+        assert!(s.recent.iter().all(|p| !p.ends_with("saved")));
+        state.close(s.tabs[0].id).unwrap();
+
+        let after = std::fs::read(f.config().join("settings.json")).unwrap();
+        assert_eq!(before, after);
     }
 
     #[test]

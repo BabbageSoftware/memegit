@@ -1,0 +1,395 @@
+//! Measurement mode: `memegit --measure <out.json> [--repo <path>] [--scroll]`.
+//!
+//! The app records how long launch takes (process creation to the first presented
+//! frame), how long until the first graph rows are drawn, and the scroll run's frame
+//! statistics, writes them to `<out.json>`, and exits by itself: 0 when every
+//! expected mark arrived, 1 on an error or after [`TIMEOUT`] without them.
+//!
+//! Measurement mode never reads or writes the person's settings. `--repo` and
+//! `--scroll` mean nothing without `--measure`. `--stay-open` keeps the app running
+//! after the file is written (and disables the timeout) so `measure-memory.sh` can
+//! sample it; that script stops the app itself.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, State};
+
+/// How long the app waits for every expected mark, counted from process creation,
+/// before it writes what it has with an `error` and exits non-zero.
+pub const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A moment the interface reports.
+#[derive(Serialize, Deserialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeasureMark {
+    /// The first frame has been presented.
+    FirstFrame,
+    /// The first frame that draws real graph rows has been presented.
+    FirstGraphRows,
+    /// The scripted scroll through the whole graph has finished; carries its stats.
+    ScrollDone,
+}
+
+/// What the scripted scroll saw.
+#[derive(Serialize, Deserialize, specta::Type, Clone, Copy, Debug, PartialEq)]
+pub struct ScrollStats {
+    /// Frames measured.
+    pub frames: u32,
+    /// Frames that took longer than 16.7 ms.
+    pub over_budget: u32,
+    /// Rows found blank, summed over every frame.
+    pub blank_rows: u32,
+    /// 95th percentile frame duration.
+    pub p95_ms: f32,
+}
+
+/// What the command line asked to measure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeasureArgs {
+    pub out: PathBuf,
+    pub repo: Option<PathBuf>,
+    pub scroll: bool,
+    pub stay_open: bool,
+}
+
+/// Reads the arguments after the program name. `Ok(None)` without `--measure`, in
+/// which case every other flag is ignored. Unknown arguments are ignored.
+pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<MeasureArgs>, String> {
+    let (mut out, mut repo, mut scroll, mut stay_open) = (None, None, false, false);
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--measure") => {
+                out = Some(PathBuf::from(
+                    args.next().ok_or("--measure needs an output file")?,
+                ))
+            }
+            Some("--repo") => repo = Some(PathBuf::from(args.next().ok_or("--repo needs a path")?)),
+            Some("--scroll") => scroll = true,
+            Some("--stay-open") => stay_open = true,
+            _ => {}
+        }
+    }
+    Ok(out.map(|out| MeasureArgs {
+        out,
+        repo,
+        scroll,
+        stay_open,
+    }))
+}
+
+/// What the caller must do after a mark or an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Keep running.
+    Continue,
+    /// The run is over: exit the app with this code.
+    Exit(i32),
+}
+
+/// The output file's contents. Every key is always present; `error` only on failure.
+#[derive(Serialize, Default, Debug, Clone)]
+struct Record {
+    launch_ms: Option<f64>,
+    first_graph_ms: Option<f64>,
+    scroll: Option<ScrollStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// One measurement run.
+pub struct Measurement {
+    args: MeasureArgs,
+    start: SystemTime,
+    state: Mutex<(Record, bool)>,
+}
+
+impl Measurement {
+    /// `start` is when the process was created.
+    pub fn new(args: MeasureArgs, start: SystemTime) -> Self {
+        Self {
+            args,
+            start,
+            state: Mutex::new((Record::default(), false)),
+        }
+    }
+
+    pub fn args(&self) -> &MeasureArgs {
+        &self.args
+    }
+
+    /// Records `name` at the current time. The first of each mark counts; repeats
+    /// and anything after the run ended are ignored.
+    pub fn mark(&self, name: MeasureMark, extra: Option<ScrollStats>) -> Outcome {
+        let ms = elapsed_ms(self.start, SystemTime::now());
+        self.update(|r| {
+            match name {
+                MeasureMark::FirstFrame => {
+                    r.launch_ms.get_or_insert(ms);
+                }
+                MeasureMark::FirstGraphRows => {
+                    r.first_graph_ms.get_or_insert(ms);
+                }
+                MeasureMark::ScrollDone => match extra {
+                    Some(stats) => {
+                        r.scroll.get_or_insert(stats);
+                    }
+                    None => r.error = Some("ScrollDone arrived without scroll stats".into()),
+                },
+            };
+        })
+    }
+
+    /// Ends the run with `error`, keeping what was recorded.
+    pub fn fail(&self, error: String) -> Outcome {
+        self.update(|r| {
+            r.error.get_or_insert(error);
+        })
+    }
+
+    /// Called at the deadline: ends the run with an error naming the missing marks.
+    /// Does nothing if the run already ended.
+    pub fn timeout(&self) -> Outcome {
+        let missing = {
+            let state = self.lock();
+            if state.1 {
+                return Outcome::Continue;
+            }
+            self.missing(&state.0).join(", ")
+        };
+        self.fail(format!(
+            "timed out after {} s waiting for {missing}",
+            TIMEOUT.as_secs()
+        ))
+    }
+
+    /// The marks this run still needs.
+    fn missing(&self, r: &Record) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        if r.launch_ms.is_none() {
+            missing.push("FirstFrame");
+        }
+        if self.args.repo.is_some() && r.first_graph_ms.is_none() {
+            missing.push("FirstGraphRows");
+        }
+        if self.args.scroll && r.scroll.is_none() {
+            missing.push("ScrollDone");
+        }
+        missing
+    }
+
+    /// Applies `f`, rewrites the file, and says whether the run just ended.
+    fn update(&self, f: impl FnOnce(&mut Record)) -> Outcome {
+        let mut state = self.lock();
+        if state.1 {
+            return Outcome::Continue;
+        }
+        f(&mut state.0);
+        let code = if state.0.error.is_some() {
+            1
+        } else if self.missing(&state.0).is_empty() {
+            0
+        } else {
+            // Written after every mark so a stopped or crashed run still leaves a file.
+            let _ = write(&self.args.out, &state.0);
+            return Outcome::Continue;
+        };
+        if let Err(e) = write(&self.args.out, &state.0) {
+            eprintln!("memegit: could not write {}: {e}", self.args.out.display());
+        }
+        state.1 = true;
+        if self.args.stay_open {
+            Outcome::Continue
+        } else {
+            Outcome::Exit(code)
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, (Record, bool)> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn elapsed_ms(start: SystemTime, now: SystemTime) -> f64 {
+    now.duration_since(start).unwrap_or_default().as_secs_f64() * 1000.0
+}
+
+/// Writes atomically, so a script never reads half a file.
+fn write(out: &Path, record: &Record) -> std::io::Result<()> {
+    let tmp = out.with_extension("json.tmp");
+    let json = serde_json::to_vec_pretty(record).map_err(std::io::Error::other)?;
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, out)
+}
+
+/// The run in progress; `None` when the app was not started with `--measure`.
+pub struct MeasureState(pub Option<std::sync::Arc<Measurement>>);
+
+/// Records a measurement mark. Does nothing unless the app was started with
+/// `--measure`: it never writes a file or exits otherwise.
+#[tauri::command]
+pub fn measure_mark(
+    app: AppHandle,
+    state: State<'_, MeasureState>,
+    name: MeasureMark,
+    extra: Option<ScrollStats>,
+) {
+    if let Some(m) = &state.0 {
+        finish(&app, m.mark(name, extra));
+    }
+}
+
+/// Exits the app if the run is over.
+pub fn finish(app: &AppHandle, outcome: Outcome) {
+    if let Outcome::Exit(code) = outcome {
+        app.exit(code);
+    }
+}
+
+/// Ends the run at [`TIMEOUT`] after process creation if it has not ended by then.
+/// Exits from this thread too if the event loop does not respond, so a hung
+/// interface still ends the run.
+pub fn start_timeout(app: AppHandle, m: std::sync::Arc<Measurement>) {
+    if m.args.stay_open {
+        return;
+    }
+    std::thread::spawn(move || {
+        let deadline = m.start + TIMEOUT;
+        if let Ok(wait) = deadline.duration_since(SystemTime::now()) {
+            std::thread::sleep(wait);
+        }
+        if let Outcome::Exit(code) = m.timeout() {
+            app.exit(code);
+            std::thread::sleep(Duration::from_secs(2));
+            std::process::exit(code);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn measure_file_has_launch_ms_after_first_frame_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("measure.json");
+        let start = SystemTime::now() - Duration::from_millis(250);
+        let m = Measurement::new(args(&out, None, false), start);
+        assert_eq!(m.mark(MeasureMark::FirstFrame, None), Outcome::Exit(0));
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        let launch = json["launch_ms"].as_f64().unwrap();
+        assert!((250.0..60_000.0).contains(&launch), "launch_ms {launch}");
+        assert!(json["first_graph_ms"].is_null());
+        assert!(json["scroll"].is_null());
+        assert!(json.get("error").is_none());
+    }
+
+    fn read(out: &std::path::Path) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn repo_and_scroll_are_ignored_without_measure() {
+        let os = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            parse_args(os(&["--repo", "/r", "--scroll", "--stay-open"])),
+            Ok(None)
+        );
+        let parsed = parse_args(os(&[
+            "-psn_0_1",
+            "--scroll",
+            "--measure",
+            "/o.json",
+            "--repo",
+            "/r",
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(parsed.out, PathBuf::from("/o.json"));
+        assert_eq!(parsed.repo, Some(PathBuf::from("/r")));
+        assert!(parsed.scroll && !parsed.stay_open);
+        assert!(parse_args(os(&["--measure"])).is_err());
+        assert!(parse_args(os(&["--measure", "/o.json", "--repo"])).is_err());
+    }
+
+    #[test]
+    fn a_repo_run_waits_for_graph_rows_and_scroll_stats() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("m.json");
+        let m = Measurement::new(args(&out, Some("/r"), true), SystemTime::now());
+        assert_eq!(m.mark(MeasureMark::FirstFrame, None), Outcome::Continue);
+        assert_eq!(m.mark(MeasureMark::FirstGraphRows, None), Outcome::Continue);
+        let stats = ScrollStats {
+            frames: 1200,
+            over_budget: 3,
+            blank_rows: 0,
+            p95_ms: 9.5,
+        };
+        assert_eq!(
+            m.mark(MeasureMark::ScrollDone, Some(stats)),
+            Outcome::Exit(0)
+        );
+        let json = read(&out);
+        assert!(json["launch_ms"].as_f64().unwrap() <= json["first_graph_ms"].as_f64().unwrap());
+        assert_eq!(json["scroll"]["frames"], 1200);
+        assert_eq!(json["scroll"]["p95_ms"], 9.5);
+        assert_eq!(
+            m.mark(MeasureMark::FirstFrame, None),
+            Outcome::Continue,
+            "run is over"
+        );
+    }
+
+    #[test]
+    fn timeout_keeps_what_was_recorded_and_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("m.json");
+        let m = Measurement::new(args(&out, Some("/r"), false), SystemTime::now());
+        m.mark(MeasureMark::FirstFrame, None);
+        assert_eq!(m.timeout(), Outcome::Exit(1));
+        let json = read(&out);
+        assert!(json["launch_ms"].is_f64());
+        assert!(json["first_graph_ms"].is_null());
+        assert_eq!(
+            json["error"],
+            "timed out after 30 s waiting for FirstGraphRows"
+        );
+        assert_eq!(m.timeout(), Outcome::Continue, "only the first end counts");
+    }
+
+    #[test]
+    fn scroll_done_without_stats_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("m.json");
+        let m = Measurement::new(args(&out, None, true), SystemTime::now());
+        assert_eq!(m.mark(MeasureMark::ScrollDone, None), Outcome::Exit(1));
+        assert!(read(&out)["error"].is_string());
+    }
+
+    #[test]
+    fn stay_open_writes_the_file_but_never_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("m.json");
+        let mut a = args(&out, None, false);
+        a.stay_open = true;
+        let m = Measurement::new(a, SystemTime::now());
+        assert_eq!(m.mark(MeasureMark::FirstFrame, None), Outcome::Continue);
+        assert!(read(&out)["launch_ms"].is_f64());
+        assert_eq!(m.fail("boom".into()), Outcome::Continue);
+    }
+
+    fn args(out: &std::path::Path, repo: Option<&str>, scroll: bool) -> MeasureArgs {
+        MeasureArgs {
+            out: out.to_path_buf(),
+            repo: repo.map(Into::into),
+            scroll,
+            stay_open: false,
+        }
+    }
+}

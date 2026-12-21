@@ -1,7 +1,8 @@
 //! Everything that differs between operating systems lives under this module.
 //!
 //! This file holds the portable part of locating Git; `unix.rs` supplies the
-//! places to look and how to tell a file is executable.
+//! places to look and how to tell a file is executable, and `macos.rs` the
+//! process start time.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,6 +13,8 @@ use crate::{CoreError, ErrorKind, Result};
 mod unix;
 #[cfg(unix)]
 use unix as imp;
+#[cfg(target_os = "macos")]
+mod macos;
 
 /// The `git` executable memegit runs, and its version.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +62,13 @@ pub fn locate_git() -> Result<GitLocation> {
     }
 }
 
+/// When the operating system created this process, so a launch time measured from it
+/// includes everything before `main` (loading, linking, static initialisers).
+#[cfg(target_os = "macos")]
+pub fn process_start_time() -> std::time::SystemTime {
+    macos::process_start_time()
+}
+
 /// Reads `major.minor.patch` from `git --version` output; extra parts are ignored
 /// (`2.35.1.windows.2`) and a missing patch counts as 0.
 pub fn parse_git_version(s: &str) -> Option<(u32, u32, u32)> {
@@ -85,4 +95,19 @@ fn git_version(path: &std::path::Path) -> Option<(u32, u32, u32)> {
         return None;
     }
     parse_git_version(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn process_start_time_is_before_now_and_within_a_minute() {
+        let started = super::process_start_time();
+        let age = SystemTime::now()
+            .duration_since(started)
+            .expect("the process started before now");
+        assert!(age < Duration::from_secs(60), "started {age:?} ago");
+    }
 }
