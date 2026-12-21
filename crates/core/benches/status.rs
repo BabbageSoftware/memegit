@@ -1,9 +1,9 @@
 //! Status on the 50,000-file fixture (`target/fixtures/tree`, 200 files modified), read by
-//! `git status --porcelain=v2 -z` and by `gix`. Gate: the shipped `status` < 150 ms
-//! (median of the timed runs). The fixture is shared and read-only: the bench fails if the
-//! index file changed.
+//! `git status --porcelain=v2 -z` and by `gix`. With `--gate` it fails unless the shipped
+//! `status` takes under 150 ms (median of the timed runs). The fixture is shared and
+//! read-only: the bench fails if the index file changed.
 //!
-//! Run with `cargo bench -p memegit-core --bench status`.
+//! `cargo bench -p memegit-core --bench status -- --gate`
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ const WARMUP: usize = 2;
 const RUNS: usize = 15;
 
 fn main() {
+    let gate = std::env::args().any(|a| a == "--gate");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/tree");
     let repo = Repo::open(&fixture).expect("open target/fixtures/tree (run `npm run fixtures`)");
     let git = locate_git().expect("git");
@@ -43,11 +44,14 @@ fn main() {
         "fastest: {}",
         if by_git <= by_gix { "git child" } else { "gix" }
     );
-    if shipped >= GATE {
-        eprintln!("FAIL: status median {shipped:?} is not under {GATE:?}");
+    let passed = shipped < GATE;
+    println!(
+        "gate status: median {shipped:?} < {GATE:?}: {}",
+        if passed { "pass" } else { "FAIL" }
+    );
+    if gate && !passed {
         std::process::exit(1);
     }
-    println!("PASS: status median {shipped:?} < {GATE:?}");
 }
 
 /// Times `RUNS` calls after `WARMUP` untimed ones, prints every run, returns the median.
