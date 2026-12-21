@@ -410,3 +410,28 @@ fn tokens_are_long_random_and_distinct() {
     assert!(a.value().len() >= 43, "{}", a.value().len());
     assert_ne!(a.value(), b.value());
 }
+
+#[test]
+fn after_a_cancel_the_same_operation_raises_no_new_prompt() {
+    let h = hub();
+    let token = h.hub.issue_token();
+    let asked = h.ask(token.value(), "Password: ");
+    let request = h.requested();
+    h.hub.answer(request.prompt_id, None);
+    assert_eq!(joined(asked), None);
+    // SSH retries after a failed askpass: the retry is refused without a prompt.
+    assert_eq!(joined(h.ask(token.value(), "Password: ")), None);
+    h.assert_quiet();
+}
+
+#[test]
+fn after_a_timeout_the_same_operation_raises_no_new_prompt() {
+    let h = hub_with_timeout(Duration::from_millis(200));
+    let token = h.hub.issue_token();
+    let asked = h.ask(token.value(), "Password: ");
+    let request = h.requested();
+    assert_eq!(h.withdrawn(), request.prompt_id);
+    assert_eq!(joined(asked), None);
+    assert_eq!(joined(h.ask(token.value(), "Password: ")), None);
+    h.assert_quiet();
+}

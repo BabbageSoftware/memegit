@@ -289,10 +289,12 @@ fn helper_exits_1_with_nothing_on_stdout_on_every_failure() {
     s.hub.answer(request.prompt_id, None);
     assert_failed_silently(&finished(child));
 
-    // An answer Git would misread is refused rather than printed.
+    // An answer Git would misread is refused rather than printed. A new
+    // operation's token: the cancelled one raises no more prompts.
+    let fresh = s.hub.issue_token();
     let child = helper(&[
         ("MEMEGIT_ASKPASS_SOCK", &sock),
-        ("MEMEGIT_ASKPASS_TOKEN", token.value()),
+        ("MEMEGIT_ASKPASS_TOKEN", fresh.value()),
     ]);
     let request = s.requested();
     s.hub.answer(request.prompt_id, Some("two\nlines".into()));

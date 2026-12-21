@@ -253,6 +253,11 @@ impl Inner {
             }
         }
         let (token_key, refused) = found?;
+        // Once the person cancelled (or a prompt timed out), the operation gets no
+        // further prompts: SSH's retries are refused without asking again.
+        if refused.load(Ordering::SeqCst) {
+            return None;
+        }
         let text = clean_text(text);
         let prompt_id = state.next_prompt;
         state.next_prompt += 1;
