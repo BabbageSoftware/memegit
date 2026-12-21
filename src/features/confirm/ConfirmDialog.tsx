@@ -7,15 +7,21 @@
  *
  * The action is drawn as destructive (filled in the theme's danger colour), and the
  * dialog and its action button are described as "cannot be undone" for screen readers.
+ *
+ * A credential prompt (`PromptLayer`) is drawn above it. While one is shown this dialog
+ * is inert: it does not take focus and ignores every key and press, so nothing meant
+ * for the prompt can answer it. When the prompt closes, focus comes back to Cancel.
  */
 import { useEffect, useId, useRef, useSyncExternalStore, type KeyboardEvent } from "react";
+import { promptShown, subscribePrompts } from "../remotes/PromptDialog";
 import { confirmQueue, subscribeConfirm, type ConfirmRequest } from "./confirm";
 
 export function ConfirmDialog() {
   const { open, waiting } = useSyncExternalStore(subscribeConfirm, confirmQueue);
+  const covered = useSyncExternalStore(subscribePrompts, promptShown);
   if (!open) return null;
   // A new request gets a new dialog, so focus starts on Cancel again.
-  return <Dialog key={requestKey(open)} request={open} waiting={waiting} />;
+  return <Dialog key={requestKey(open)} request={open} waiting={waiting} covered={covered} />;
 }
 
 const keys = new WeakMap<ConfirmRequest, number>();
@@ -26,7 +32,7 @@ function requestKey(r: ConfirmRequest): number {
   return key;
 }
 
-function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number }) {
+function Dialog({ request, waiting, covered }: { request: ConfirmRequest; waiting: number; covered: boolean }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const act = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -35,8 +41,12 @@ function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number
   const dangerId = useId();
   const { options } = request;
 
+  // Focus starts on Cancel, and comes back to it when a prompt above closes.
   useEffect(() => {
-    cancel.current?.focus();
+    if (!covered) cancel.current?.focus();
+  }, [covered]);
+
+  useEffect(() => {
     const dialog = box.current;
     // Answered or withdrawn: focus goes back to the control that asked, unless it moved
     // elsewhere meanwhile. A next confirmation then takes focus in its own mount effect.
@@ -47,9 +57,15 @@ function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number
     };
   }, [request]);
 
-  const answer = (yes: boolean) => request.answer(yes);
+  const answer = (yes: boolean) => {
+    if (!covered) request.answer(yes);
+  };
 
   function onKeyDown(e: KeyboardEvent) {
+    if (covered) {
+      e.preventDefault();
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       answer(false);
@@ -62,7 +78,12 @@ function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number
 
   return (
     // A press outside the dialog leaves focus inside it, so Escape still cancels.
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-fg/30 p-6" onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}>
+    <div
+      inert={covered}
+      aria-hidden={covered || undefined}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-fg/30 p-6"
+      onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}
+    >
       <div
         ref={box}
         role="alertdialog"

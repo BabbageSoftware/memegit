@@ -51,10 +51,12 @@ const MAX_PANE = 560;
 
 type Props = {
   repoId: RepoId;
+  /** The repository's name, as its tab shows it; names its fetch, pull and push. */
+  name?: string;
   onError: (e: unknown) => void;
 };
 
-export function Workspace({ repoId, onError }: Props) {
+export function Workspace({ repoId, name = "this repository", onError }: Props) {
   const [selectedOid, setSelectedOid] = useState<string | null>(null);
   const [left, setLeft] = useState(220);
   const [right, setRight] = useState(320);
@@ -180,7 +182,7 @@ export function Workspace({ repoId, onError }: Props) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <Toolbar bench={bench} refs={refsShown} />
+      <Toolbar bench={bench} refs={refsShown} name={name} />
       <ConflictBanner repoId={repoId} />
       {running && (
         <div role="status" className="relative shrink-0 overflow-hidden border-b border-border bg-surface px-3 py-0.5 text-xs text-fg-muted">

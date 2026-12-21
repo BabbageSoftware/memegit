@@ -1,0 +1,523 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { PromptRequest, Refs_Serialize } from "../../ipc/bindings";
+
+const commands = vi.hoisted(() => ({
+  fetch: vi.fn(),
+  pull: vi.fn(),
+  push: vi.fn(),
+  pushTarget: vi.fn(),
+  opCancel: vi.fn(),
+  clone: vi.fn(),
+  pickDirectory: vi.fn(),
+  promptAnswer: vi.fn(),
+  promptCurrent: vi.fn(),
+  status: vi.fn(),
+  // The app around the clone dialog.
+  appVersion: vi.fn(),
+  startupCheck: vi.fn(),
+  sessionRestore: vi.fn(),
+}));
+type Listener = (e: { payload: unknown }) => void;
+const { listeners, event } = vi.hoisted(() => {
+  const listeners = { map: new Map<string, Listener[]>() };
+  const event = (name: string) => ({
+    listen: (cb: Listener) => {
+      listeners.map.set(name, [...(listeners.map.get(name) ?? []), cb]);
+      return Promise.resolve(() => listeners.map.set(name, (listeners.map.get(name) ?? []).filter((l) => l !== cb)));
+    },
+  });
+  return { listeners, event };
+});
+vi.mock("../../ipc/bindings", () => ({
+  commands,
+  events: {
+    opProgress: event("progress"),
+    clonePasswordIgnored: event("passwordIgnored"),
+    promptRequested: event("promptRequested"),
+    promptWithdrawn: event("promptWithdrawn"),
+    repoChanged: event("changed"),
+    repoGone: event("gone"),
+  },
+}));
+// The repository's panes have their own tests; the clone test is about tabs.
+vi.mock("../layout/Workspace", () => ({ Workspace: () => null }));
+
+import App from "../../App";
+import { confirm } from "../confirm/confirm";
+import { ConfirmDialog } from "../confirm/ConfirmDialog";
+import { ConflictBanner } from "../conflicts/ConflictBanner";
+import { clearNotices, Notices } from "../oplog/Notice";
+import type { Workbench } from "../refs/actions";
+import { resetOpsForTests } from "./ops";
+import { ProgressToast } from "./ProgressToast";
+import { PromptLayer, resetPromptsForTests } from "./PromptDialog";
+import { Toolbar } from "./Toolbar";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const LOCAL = "a".repeat(40);
+const TRACKING = "b".repeat(40);
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function settle() {
+  for (let i = 0; i < 5; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
+}
+
+async function emit(name: string, payload: unknown) {
+  await act(async () => {
+    for (const l of listeners.map.get(name) ?? []) l({ payload });
+  });
+}
+
+const status = (over: object = {}) => ({ staged: [], unstaged: [], conflicted: [], in_progress: null, ...over });
+
+const REFS: Refs_Serialize = {
+  head: { Branch: "main" },
+  locals: [{ name: "main", oid: LOCAL, upstream: "origin/main", ahead: 1, behind: 1, is_head: true }],
+  remotes: [{ name: "origin/main", oid: TRACKING }],
+  tags: [],
+  stashes: [],
+};
+
+/** The toolbar of repository 1 with what shows its results, as the app mounts them. */
+function Repo() {
+  const watches = new Set<{ still: (r: Refs_Serialize) => boolean; ctrl: AbortController }>();
+  const bench: Workbench = {
+    repoId: 1,
+    refs: () => REFS,
+    watch(still) {
+      const entry = { still, ctrl: new AbortController() };
+      watches.add(entry);
+      return { signal: entry.ctrl.signal, stop: () => watches.delete(entry) };
+    },
+    openDialog: () => {},
+  };
+  return (
+    <>
+      <Notices />
+      <Toolbar bench={bench} refs={REFS} name="app" />
+      <ConflictBanner repoId={1} />
+      <ConfirmDialog />
+      <PromptLayer />
+      <ProgressToast />
+    </>
+  );
+}
+
+const fetchContext = {
+  op_id: "0b7c4f2e-1d3a-4c5b-8e9f-a0b1c2d3e4f5",
+  operation: "Fetch" as const,
+  asker: { kind: "Repository" as const, id: 1, name: "app" },
+};
+const prompt = (over: Partial<PromptRequest> = {}): PromptRequest => ({
+  prompt_id: 1,
+  text: "Password for 'https://git.example.com': ",
+  secret: true,
+  context: fetchContext,
+  ...over,
+});
+
+const toast = () => screen.queryByRole("list", { name: "Running operations" });
+const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  listeners.map.clear();
+  resetOpsForTests();
+  resetPromptsForTests();
+  clearNotices();
+  commands.status.mockResolvedValue(status());
+  commands.opCancel.mockResolvedValue(null);
+  commands.promptAnswer.mockResolvedValue(null);
+  commands.promptCurrent.mockResolvedValue([]);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+test("Fetch, Pull and Push each create an op_id, show progress, and clear on completion", async () => {
+  render(<Repo />);
+  await settle();
+  const cases = [
+    { label: "Fetch", command: commands.fetch, result: null, opIdAt: 1 },
+    { label: "Pull", command: commands.pull, result: "Done", opIdAt: 1 },
+    { label: "Push", command: commands.push, result: null, opIdAt: 2 },
+  ];
+  const seen: string[] = [];
+  for (const c of cases) {
+    const run = deferred<unknown>();
+    c.command.mockReturnValueOnce(run.promise);
+    fireEvent.click(button(c.label));
+    await settle();
+    expect(c.command).toHaveBeenCalledTimes(1);
+    const args = c.command.mock.calls[0];
+    expect(args[0]).toBe(1);
+    if (c.label === "Push") expect(args[1]).toBeNull();
+    const opId = args[c.opIdAt] as string;
+    expect(opId).toMatch(UUID);
+    seen.push(opId);
+
+    expect(within(toast()!).getByText("Starting…")).toBeTruthy();
+    await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 42 });
+    expect(within(toast()!).getByText("Receiving objects 42%")).toBeTruthy();
+    // Another operation's progress is not this one's.
+    await emit("progress", { op_id: "11111111-2222-4333-8444-555555555555", phase: "Writing objects", percent: 99 });
+    expect(within(toast()!).queryByText(/Writing objects/)).toBeNull();
+
+    await act(async () => run.resolve(c.result));
+    await settle();
+    expect(toast()).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  }
+  expect(new Set(seen).size).toBe(3);
+});
+
+test("Cancel calls op_cancel with that op_id", async () => {
+  render(<Repo />);
+  await settle();
+  const run = deferred<null>();
+  commands.fetch.mockReturnValueOnce(run.promise);
+  fireEvent.click(button("Fetch"));
+  await settle();
+  const opId = commands.fetch.mock.calls[0][1];
+
+  fireEvent.click(within(toast()!).getByRole("button", { name: "Cancel" }));
+  expect(commands.opCancel).toHaveBeenCalledWith(opId);
+  expect(within(toast()!).getByRole("button", { name: "Cancelling…" })).toHaveProperty("disabled", true);
+
+  // A cancellation the person asked for is a result, not an error.
+  await act(async () => run.reject({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
+  await settle();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(within(toast()!).getByText(/cancelled\./)).toBeTruthy();
+  expect(button("Fetch").disabled).toBe(false);
+});
+
+test("the repository going away cancels its running fetch", async () => {
+  render(<Repo />);
+  await settle();
+  const run = deferred<null>();
+  commands.fetch.mockReturnValueOnce(run.promise);
+  fireEvent.click(button("Fetch"));
+  await settle();
+  await emit("gone", { id: 2 });
+  expect(commands.opCancel).not.toHaveBeenCalled();
+  await emit("gone", { id: 1 });
+  expect(commands.opCancel).toHaveBeenCalledWith(commands.fetch.mock.calls[0][1]);
+  await act(async () => run.reject({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
+  await settle();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("PromptDialog masks input when secret is true and shows it when false", async () => {
+  render(<Repo />);
+  await settle();
+  await emit("promptRequested", prompt());
+  const dialog = screen.getByRole("dialog");
+  // Who asks, then Git's own text.
+  expect(dialog.textContent).toContain("Fetch in the repository “app” asks for a secret");
+  expect(dialog.textContent).toContain("Password for 'https://git.example.com': ");
+  const secret = within(dialog).getByLabelText("Secret answer") as HTMLInputElement;
+  expect(secret.type).toBe("password");
+  expect(secret.getAttribute("autocomplete")).toBe("off");
+  expect(secret.getAttribute("autocorrect")).toBe("off");
+  expect(secret.getAttribute("spellcheck")).toBe("false");
+  expect(document.activeElement).toBe(secret);
+  expect(within(dialog).queryByRole("button", { name: /show/i })).toBeNull();
+
+  fireEvent.change(secret, { target: { value: "hunter2" } });
+  fireEvent.submit(dialog);
+  expect(commands.promptAnswer).toHaveBeenCalledWith(1, "hunter2");
+  expect(secret.value).toBe("");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // Sent once: the same id again is not shown.
+  await emit("promptRequested", prompt());
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  await emit("promptRequested", prompt({ prompt_id: 2, text: "Username for 'https://git.example.com': ", secret: false }));
+  const visible = screen.getByLabelText("Answer") as HTMLInputElement;
+  expect(visible.type).toBe("text");
+  expect(visible.getAttribute("autocomplete")).toBe("off");
+  fireEvent.change(visible, { target: { value: "alice" } });
+  fireEvent.submit(screen.getByRole("dialog"));
+  expect(commands.promptAnswer).toHaveBeenLastCalledWith(2, "alice");
+  expect(commands.promptAnswer).toHaveBeenCalledTimes(2);
+});
+
+test("closing PromptDialog answers None", async () => {
+  render(<Repo />);
+  await settle();
+  await emit("promptRequested", prompt());
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain("Refusing answers nothing, so the fetch fails to sign in.");
+  const field = screen.getByLabelText("Secret answer") as HTMLInputElement;
+  fireEvent.change(field, { target: { value: "half-typed" } });
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(commands.promptAnswer).toHaveBeenCalledWith(1, null);
+  expect(field.value).toBe("");
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  await emit("promptRequested", prompt({ prompt_id: 2 }));
+  fireEvent.click(button("Refuse"));
+  expect(commands.promptAnswer).toHaveBeenLastCalledWith(2, null);
+  expect(commands.promptAnswer).toHaveBeenCalledTimes(2);
+});
+
+test("prompt text renders as text", async () => {
+  render(<Repo />);
+  await settle();
+  const text = "<img src=x onerror=alert(1)><b>Are you sure</b> you want to continue connecting\n(yes/no/[fingerprint])? ";
+  await emit("promptRequested", prompt({ text, secret: false }));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.querySelector("img, b")).toBeNull();
+  const shown = within(dialog).getByText((_, el) => el?.tagName === "P" && el.textContent === text);
+  expect(shown.className).toContain("whitespace-pre-wrap");
+  // A yes/no question is answered by typing, not by buttons that hide what was asked.
+  expect(within(dialog).queryByRole("button", { name: /^yes$/i })).toBeNull();
+});
+
+test("a prompt raised before the app listened is shown once, and a withdrawn one closes and is cleared", async () => {
+  commands.promptCurrent.mockResolvedValue([prompt()]);
+  render(<Repo />);
+  await settle();
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  await emit("promptRequested", prompt());
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  const field = screen.getByLabelText("Secret answer") as HTMLInputElement;
+  fireEvent.change(field, { target: { value: "typed" } });
+  await emit("promptWithdrawn", { prompt_id: 1 });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(field.value).toBe("");
+  expect(commands.promptAnswer).not.toHaveBeenCalled();
+});
+
+test("queued prompts are shown one at a time, oldest first, each answered to its own id", async () => {
+  render(<Repo />);
+  await settle();
+  await emit("promptRequested", prompt({ prompt_id: 4, text: "Password for 'b': " }));
+  await emit("promptRequested", prompt({ prompt_id: 3, text: "Username for 'a': ", secret: false }));
+  expect(screen.getByRole("dialog").textContent).toContain("Username for 'a'");
+  expect(screen.getByRole("dialog").textContent).toContain("1 more waiting");
+  fireEvent.change(screen.getByLabelText("Answer"), { target: { value: "alice" } });
+  fireEvent.submit(screen.getByRole("dialog"));
+  expect(commands.promptAnswer).toHaveBeenLastCalledWith(3, "alice");
+  const next = screen.getByLabelText("Secret answer") as HTMLInputElement;
+  expect(next.value).toBe("");
+  fireEvent.change(next, { target: { value: "pw" } });
+  fireEvent.submit(screen.getByRole("dialog"));
+  expect(commands.promptAnswer).toHaveBeenLastCalledWith(4, "pw");
+});
+
+test("a prompt over an open confirmation takes every key, and the confirmation never takes the prompt's focus", async () => {
+  render(<Repo />);
+  await settle();
+  const answered = vi.fn();
+  const withdraw = new AbortController();
+  act(() => {
+    confirm({ title: "Drop stash 0?", body: "Lost.", action: "Drop", danger: true, signal: withdraw.signal }).then(answered);
+  });
+  expect(document.activeElement).toBe(button("Cancel"));
+
+  await emit("promptRequested", prompt());
+  const field = screen.getByLabelText("Secret answer") as HTMLInputElement;
+  expect(document.activeElement).toBe(field);
+  // The confirmation below is inert and out of reach.
+  const alert = document.querySelector("[data-confirm-dialog]")!;
+  expect(alert.closest("[inert]")).not.toBeNull();
+  fireEvent.change(field, { target: { value: "pw" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  fireEvent.keyDown(alert, { key: "Escape" });
+  fireEvent.click(within(alert as HTMLElement).getByText("Drop"));
+  await settle();
+  expect(answered).not.toHaveBeenCalled();
+  fireEvent.submit(screen.getByRole("dialog"));
+  expect(commands.promptAnswer).toHaveBeenCalledWith(1, "pw");
+  await settle();
+  // The prompt gone, the confirmation is live again, focused on Cancel.
+  expect(alert.closest("[inert]")).toBeNull();
+  expect(document.activeElement?.textContent).toBe("Cancel");
+  expect(answered).not.toHaveBeenCalled();
+
+  // The other way round: a confirmation asked while a prompt is open leaves focus in it.
+  await emit("promptRequested", prompt({ prompt_id: 2 }));
+  const second = screen.getByLabelText("Secret answer");
+  act(() => {
+    confirm({ title: "Discard?", body: "Lost.", action: "Discard", danger: true, signal: withdraw.signal });
+  });
+  await settle();
+  expect(document.activeElement).toBe(second);
+  act(() => withdraw.abort());
+  await settle();
+  expect(answered).toHaveBeenCalledWith(false);
+});
+
+test("Push offers force only after a rejection and asks for confirmation naming --force-with-lease", async () => {
+  render(<Repo />);
+  await settle();
+  // An accepted push offers nothing.
+  commands.push.mockResolvedValueOnce(null);
+  fireEvent.click(button("Push"));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.pushTarget).not.toHaveBeenCalled();
+
+  // Any other failure is a notice, without force.
+  commands.push.mockRejectedValueOnce({ kind: "GitFailed", message: "pre-receive hook declined", detail: "! [remote rejected]" });
+  fireEvent.click(button("Push"));
+  await settle();
+  expect(screen.getByRole("alert").textContent).toContain("pre-receive hook declined");
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  clearNotices();
+
+  // A rejection as behind: the confirmation names the command and the leased commit.
+  commands.push.mockRejectedValueOnce({ kind: "PushRejected", message: "The push was refused: origin/main has commits that this branch does not have.", detail: "! [rejected] main -> main (fetch first)" });
+  commands.pushTarget.mockResolvedValueOnce({ remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: TRACKING, sets_upstream: false });
+  fireEvent.click(button("Push"));
+  await settle();
+  expect(screen.queryByRole("alert")).toBeNull();
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog.textContent).toContain("Force push main to origin/main?");
+  expect(dialog.textContent).toContain("git push --force-with-lease");
+  expect(dialog.textContent).toContain(`still at ${TRACKING.slice(0, 7)}`);
+  expect(dialog.textContent).toContain("including commits other people pushed there");
+
+  commands.push.mockRejectedValueOnce({ kind: "GitFailed", message: "The forced push was refused: origin/main is no longer at bbbbbbbbbb, the commit you confirmed.", detail: "(stale info)" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Force push" }));
+  await settle();
+  const forced = commands.push.mock.calls[3];
+  expect(forced[0]).toBe(1);
+  expect(forced[1]).toBe(TRACKING);
+  expect(forced[2]).toMatch(UUID);
+  // A refused forced push is shown, and force is not offered again.
+  expect(screen.getByRole("alert").textContent).toContain("no longer at");
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.pushTarget).toHaveBeenCalledTimes(1);
+});
+
+test("toolbar buttons are disabled while an operation runs on that repository", async () => {
+  render(<Repo />);
+  await settle();
+  const run = deferred<null>();
+  commands.fetch.mockReturnValueOnce(run.promise);
+  fireEvent.click(button("Fetch"));
+  await settle();
+  for (const name of ["Fetch", "Pull", "Push", "Branch", "Stash"]) expect(button(name).disabled).toBe(true);
+  expect(button("Pull").title).toBe("Wait for “Fetching app” to finish");
+  // Cancel is not a write: it stays available.
+  expect(within(toast()!).getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", false);
+  await act(async () => run.resolve(null));
+  await settle();
+  for (const name of ["Fetch", "Pull", "Push", "Stash"]) expect(button(name).disabled).toBe(false);
+  expect(commands.fetch).toHaveBeenCalledTimes(1);
+});
+
+test("a pull that returns Conflicts shows the conflict banner", async () => {
+  render(<Repo />);
+  await settle();
+  expect(screen.queryByRole("region", { name: "Operation in progress" })).toBeNull();
+  commands.pull.mockImplementationOnce(() => {
+    commands.status.mockResolvedValue(status({ in_progress: "Merge", conflicted: ["a.txt"] }));
+    return Promise.resolve("Conflicts");
+  });
+  fireEvent.click(button("Pull"));
+  await settle();
+  const banner = screen.getByRole("region", { name: "Operation in progress" });
+  expect(banner.textContent).toContain("The merge stopped.");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+const tab = (id: number, name: string) => ({ id, name, path: `/src/${name}`, head: { Branch: "main" } });
+
+test("CloneDialog takes a URL, picks a destination through pick_directory, and opens the result in a new tab", async () => {
+  commands.appVersion.mockResolvedValue("memegit 0.1.0");
+  commands.startupCheck.mockResolvedValue(null);
+  commands.sessionRestore.mockResolvedValue({ tabs: [tab(1, "alpha")], active: 0, recent: [], dropped: [] });
+  render(<App />);
+  await settle();
+
+  fireEvent.click(button("Clone…"));
+  const dialog = screen.getByRole("dialog", { name: "Clone a repository" });
+  expect(button("Clone").disabled).toBe(true);
+  fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "  https://git.example.com/team/app.git \n" } });
+  commands.pickDirectory.mockResolvedValueOnce("/Users/me/src");
+  fireEvent.click(button("Choose folder…"));
+  await settle();
+  expect(dialog.textContent).toContain("a new folder inside /Users/me/src, named after the repository");
+
+  const run = deferred<unknown>();
+  commands.clone.mockReturnValueOnce(run.promise);
+  fireEvent.click(button("Clone"));
+  await settle();
+  expect(commands.pickDirectory).toHaveBeenCalledTimes(1);
+  const [url, dest, opId] = commands.clone.mock.calls[0];
+  expect(url).toBe("https://git.example.com/team/app.git");
+  expect(dest).toBe("/Users/me/src");
+  expect(opId).toMatch(UUID);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // Its progress and Cancel have a home with no tab of their own.
+  expect(within(toast()!).getByText("Cloning into /Users/me/src")).toBeTruthy();
+
+  commands.sessionRestore.mockResolvedValue({ tabs: [tab(1, "alpha"), tab(2, "app")], active: 1, recent: [], dropped: [] });
+  await act(async () => run.resolve(tab(2, "app")));
+  await settle();
+  expect(toast()).toBeNull();
+  expect(screen.getByRole("tab", { name: "app" }).getAttribute("aria-selected")).toBe("true");
+});
+
+test("a password pasted in a clone address is said not to be used, and a user name is hinted at without echoing it", async () => {
+  commands.appVersion.mockResolvedValue("memegit 0.1.0");
+  commands.startupCheck.mockResolvedValue(null);
+  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
+  render(<App />);
+  await settle();
+  fireEvent.click(button("Clone…"));
+  const dialog = screen.getByRole("dialog", { name: "Clone a repository" });
+  const field = within(dialog).getByRole("textbox");
+  fireEvent.change(field, { target: { value: "https://ghp_tok3n@git.example.com/team/app.git" } });
+  expect(dialog.textContent).toContain("The user name in this address is kept in the new repository’s settings");
+  expect(dialog.textContent).not.toContain("ghp_tok3n");
+  fireEvent.change(field, { target: { value: "https://alice:s3cret@git.example.com/team/app.git" } });
+  expect(dialog.textContent).toContain("This address holds a password. It will not be used or saved");
+  fireEvent.change(field, { target: { value: "git@git.example.com:team/app.git" } });
+  expect(dialog.textContent).not.toContain("user name in this address");
+
+  fireEvent.change(field, { target: { value: "https://alice:s3cret@git.example.com/team/app.git" } });
+  commands.pickDirectory.mockResolvedValueOnce("/Users/me/src");
+  fireEvent.click(button("Choose folder…"));
+  await settle();
+  const run = deferred<unknown>();
+  commands.clone.mockReturnValueOnce(run.promise);
+  fireEvent.click(button("Clone"));
+  await settle();
+  const opId = commands.clone.mock.calls[0][2];
+  await emit("passwordIgnored", { op_id: "11111111-2222-4333-8444-555555555555" });
+  expect(toast()!.textContent).not.toContain("not used");
+  await emit("passwordIgnored", { op_id: opId });
+  expect(toast()!.textContent).toContain("The address held a password. It was not used and is not saved: Git asks for it instead.");
+  expect(toast()!.textContent).not.toContain("s3cret");
+
+  // The clone's prompt says which clone asks.
+  await emit("promptRequested", prompt({
+    text: "Password for 'https://alice@git.example.com': ",
+    context: { op_id: opId, operation: "Clone", asker: { kind: "Clone", folder: "app", address: "https://git.example.com/team/app.git" } },
+  }));
+  expect(screen.getByRole("dialog").textContent).toContain("Clone of https://git.example.com/team/app.git into a new folder “app” asks for a secret");
+
+  // Failing, it is shown as the core says; nothing is opened.
+  await act(async () => run.reject({ kind: "GitFailed", message: "Authentication failed", detail: null }));
+  await settle();
+  expect(screen.getByRole("alert").textContent).toContain("Authentication failed");
+  expect(toast()).toBeNull();
+  expect(screen.queryByRole("tab")).toBeNull();
+});

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({
+  promptCurrent: vi.fn(() => Promise.resolve([])),
   appVersion: vi.fn(),
   startupCheck: vi.fn(),
   sessionRestore: vi.fn(),
@@ -24,6 +25,8 @@ const changed = vi.hoisted(() => ({ listeners: [] as ((e: { payload: unknown }) 
 vi.mock("./ipc/bindings", () => ({
   commands,
   events: {
+    promptRequested: { listen: () => Promise.resolve(() => {}) },
+    promptWithdrawn: { listen: () => Promise.resolve(() => {}) },
     graphProgress: { listen: () => Promise.resolve(() => {}) },
     repoChanged: {
       listen: (cb: (e: { payload: unknown }) => void) => {

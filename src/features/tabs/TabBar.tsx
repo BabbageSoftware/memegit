@@ -7,10 +7,11 @@ type Props = {
   onClose: (id: RepoId) => void;
   onOpen: () => void;
   onInit: () => void;
+  onClone: () => void;
 };
 
-/** One tab per open repository, plus the Open and New buttons. */
-export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit }: Props) {
+/** One tab per open repository, plus the Open, New and Clone buttons. */
+export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, onClone }: Props) {
   return (
     <nav className="flex h-9 shrink-0 items-stretch border-b border-border bg-surface text-sm">
       <div role="tablist" aria-label="Open repositories" className="flex min-w-0 items-stretch overflow-x-auto">
@@ -46,6 +47,9 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit }: 
       </button>
       <button className="px-3 text-fg-muted hover:text-fg" onClick={onInit}>
         New…
+      </button>
+      <button className="px-3 text-fg-muted hover:text-fg" onClick={onClone}>
+        Clone…
       </button>
     </nav>
   );
