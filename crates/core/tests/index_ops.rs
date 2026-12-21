@@ -1003,6 +1003,47 @@ async fn discard_refuses_a_tracked_file_whose_folder_is_now_a_file_or_a_link() {
     );
 }
 
+/// A tracked submodule is a real folder on disk; it is not refused as a file that became
+/// a folder, and Git's restore leaves everything inside it alone.
+#[tokio::test]
+async fn discard_with_a_submodule_restores_the_file_and_leaves_the_submodule_alone() {
+    let repo = TestRepo::new();
+    repo.write("f.txt", b"head\n");
+    repo.write("sub/inside.txt", b"committed in the submodule\n");
+    let in_sub = |args: &[&str]| {
+        let mut all = vec![
+            "-C",
+            "sub",
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+        ];
+        all.extend_from_slice(args);
+        repo.git(&all);
+    };
+    in_sub(&["init", "-q", "-b", "main"]);
+    in_sub(&["add", "inside.txt"]);
+    in_sub(&["commit", "-q", "-m", "sub"]);
+    repo.git(&["add", "f.txt", "sub"]);
+    repo.commit("init");
+    assert!(repo.git(&["ls-files", "-s", "sub"]).starts_with("160000 "));
+    repo.write("f.txt", b"changed\n");
+    repo.write("sub/inside.txt", b"changed in the submodule\n");
+    repo.write("sub/untracked.txt", b"untracked in the submodule\n");
+    let (writer, _) = repo.writer();
+
+    writer.discard(&paths(&["sub", "f.txt"])).await.unwrap();
+
+    assert_eq!(repo.read("f.txt"), b"head\n");
+    assert_eq!(repo.read("sub/inside.txt"), b"changed in the submodule\n");
+    assert_eq!(
+        repo.read("sub/untracked.txt"),
+        b"untracked in the submodule\n"
+    );
+    assert!(repo.path().join("sub/.git").is_dir());
+}
+
 #[tokio::test]
 async fn discard_restores_tracked_and_deletes_untracked() {
     let repo = TestRepo::new();

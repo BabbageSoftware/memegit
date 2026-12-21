@@ -83,7 +83,8 @@ impl RepoWriter {
     /// index (staged changes stay staged). An untracked file, symbolic link or folder entry
     /// (ending in `/`) named in `paths` is deleted: a named file even when it is ignored, but
     /// inside a named folder only files that are not ignored. A symbolic link is removed,
-    /// never followed.
+    /// never followed. A tracked submodule goes to Git's restore, which leaves what is
+    /// inside it alone.
     ///
     /// Every path is checked first; if any is outside the repository, reached through a
     /// symbolic link or a file, neither tracked nor present, a tracked file that is now a
@@ -349,11 +350,17 @@ fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
     for path in paths {
         let (name, is_folder) = folder_name(path);
         repo.check_relative(name)?;
-        let tracked = index
+        let mode = index
             .as_ref()
-            .is_some_and(|i| i.entry_by_path(name.as_bytes().as_bstr()).is_some());
+            .and_then(|i| i.entry_by_path(name.as_bytes().as_bstr()))
+            .map(|e| e.mode);
+        let tracked = mode.is_some();
+        // A submodule (a commit entry) is a real folder; Git's restore leaves its contents
+        // alone.
+        let submodule = mode == Some(gix::index::entry::Mode::COMMIT);
         let disk = on_disk(repo.workdir(), name);
         match (tracked && !is_folder, disk) {
+            (true, OnDisk::Folder) if submodule => plan.tracked.push(name.to_owned()),
             // Restoring would first delete what is there, or write through it.
             (true, OnDisk::Folder) => {
                 return refuse(format!(
