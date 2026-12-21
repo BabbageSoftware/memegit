@@ -85,11 +85,27 @@ pub(super) fn lead_own_group(cmd: &mut tokio::process::Command) {
 
 /// Sends `SIGKILL` to every process in the group led by `pid`.
 pub(super) fn kill_group(pid: u32) {
+    signal_group(pid, libc::SIGKILL);
+}
+
+/// Sends `SIGTERM` to every process in the group led by `pid`.
+pub(super) fn terminate_group(pid: u32) {
+    signal_group(pid, libc::SIGTERM);
+}
+
+fn signal_group(pid: u32, signal: libc::c_int) {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return;
     };
     // SAFETY: plain system call; a group that no longer exists is reported as ESRCH.
-    unsafe { libc::killpg(pid, libc::SIGKILL) };
+    unsafe { libc::killpg(pid, signal) };
+}
+
+/// Runs `hook` when this process exits through `exit` (which is how the app's event
+/// loop ends) or returns from `main`; not when a signal ends it.
+pub(super) fn at_exit(hook: extern "C" fn()) {
+    // SAFETY: registers a plain function; it is called once, at exit.
+    unsafe { libc::atexit(hook) };
 }
 
 fn new_session() -> io::Result<()> {
