@@ -67,3 +67,29 @@
   content-visibility: auto;
   contain-intrinsic-size: auto 22px;
 }
+
+/* A write is running: a band sweeps along the bottom of the line that says what. */
+.mg-working {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  width: 30%;
+  background: var(--mg-accent);
+  animation: mg-working 1.2s ease-in-out infinite;
+}
+@keyframes mg-working {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mg-working {
+    animation: none;
+    width: 100%;
+    opacity: 0.4;
+  }
+}

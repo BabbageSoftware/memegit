@@ -3,6 +3,10 @@
  * whenever the scroll position, the rows or the theme change, over a scroll element
  * whose content is only an empty block as tall as the history. Rows are identified by
  * index while scrolling and by commit id for selection.
+ *
+ * A commit's menu opens with a right click on its row, or the context-menu key or
+ * Shift+F10 on the selected row; the owner is handed the commit itself (id, summary,
+ * whether it is a merge), never a row number.
  */
 import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
 import { commands, type GraphLength, type GraphRow, type RepoId } from "../../ipc/bindings";
@@ -29,21 +33,23 @@ type Props = {
   /** A row was chosen, or the selected commit no longer exists (`null`). */
   onSelect: (oid: string | null) => void;
   onError?: (e: unknown) => void;
+  /** A commit's menu was asked for, at a point in the window. */
+  onMenu?: (commit: { oid: string; summary: string; isMerge: boolean }, x: number, y: number) => void;
   ref?: Ref<GraphHandle>;
 };
 
-type Hooks = Pick<Props, "onSelect" | "onError"> & {
+type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu"> & {
   onLive: (text: string) => void;
 };
 
-export function GraphCanvas({ repoId, selectedOid, onSelect, onError, ref }: Props) {
+export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, ref }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const spacerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<GraphView | null>(null);
   const [live, setLive] = useState("");
-  const hooks = useRef<Hooks>({ onSelect, onError, onLive: setLive });
-  hooks.current = { onSelect, onError, onLive: setLive };
+  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onLive: setLive });
+  hooks.current = { onSelect, onError, onMenu, onLive: setLive };
   const selected = useRef(selectedOid);
   selected.current = selectedOid;
 
@@ -85,8 +91,14 @@ export function GraphCanvas({ repoId, selectedOid, onSelect, onError, ref }: Pro
         onWheel={() => viewRef.current?.cancelReveal()}
         onPointerDown={() => viewRef.current?.cancelReveal()}
         onClick={(e: MouseEvent) => viewRef.current?.click(e.clientY)}
+        onContextMenu={(e: MouseEvent) => {
+          if (viewRef.current?.menuAt(e.clientX, e.clientY)) e.preventDefault();
+        }}
         onKeyDown={(e: KeyboardEvent) => {
-          if (viewRef.current?.key(e.key)) e.preventDefault();
+          if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+            e.preventDefault();
+            viewRef.current?.menuForSelection();
+          } else if (viewRef.current?.key(e.key)) e.preventDefault();
         }}
       >
         {/* As tall as the rows shown; its height is set by the view, frame by frame. */}
@@ -304,6 +316,27 @@ class GraphView {
     const row = index < this.known ? this.cache.get(index) : undefined;
     this.scroller.focus();
     if (row) this.choose(index, row);
+  }
+
+  /** Opens the menu of the row at a point; true when there is a row there. */
+  menuAt(clientX: number, clientY: number): boolean {
+    const top = this.scroller.getBoundingClientRect().top;
+    const index = Math.floor((clientY - top + this.scroller.scrollTop) / ROW_HEIGHT);
+    const row = index < this.known ? this.cache.get(index) : undefined;
+    if (!row || !this.hooks.current.onMenu) return false;
+    this.hooks.current.onMenu({ oid: row.oid, summary: row.summary, isMerge: row.is_merge }, clientX, clientY);
+    return true;
+  }
+
+  /** Opens the selected row's menu below it, when it is known. */
+  menuForSelection() {
+    const index = this.selectedIndex;
+    const row = index >= 0 ? this.cache.get(index) : undefined;
+    if (!row || !this.hooks.current.onMenu) return;
+    this.scrollIntoView(index);
+    const box = this.scroller.getBoundingClientRect();
+    const y = box.top + (index + 1) * ROW_HEIGHT - this.scroller.scrollTop;
+    this.hooks.current.onMenu({ oid: row.oid, summary: row.summary, isMerge: row.is_merge }, box.left + 48, y);
   }
 
   /** Handles a key; true when it was used. */

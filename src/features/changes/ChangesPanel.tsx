@@ -4,19 +4,25 @@
  * box. Choosing a file shows its diff in `diffHost` (the workspace's bottom panel), or
  * below the lists when none is given.
  *
- * The core owns all state; this panel only shows what it last read. Status is read
- * again when a `RepoChanged` for this repository includes the working tree or the
- * index, and after every write returns. Reads never overlap: one asked for while
- * another runs is made once that one ends, so answers arrive in order and an older
- * status never replaces a newer one. A diff answer is kept with the file it was asked
- * for and used only if no diff was asked for after it, so a late answer for a file
- * that is no longer chosen, or from before a change, is never shown.
+ * The core owns all state; this panel only shows what it last read. The status comes
+ * from the repository's status store (`statusStore.ts`), shared with the conflict
+ * banner: read on every `RepoChanged` of this repository and after every write, never
+ * two reads at once, so an older status never replaces a newer one. The chosen diff is
+ * read again when a change includes the working tree or the index. A diff answer is
+ * kept with the file it was asked for and used only if no diff was asked for after it,
+ * so a late answer for a file that is no longer chosen, or from before a change, is
+ * never shown.
  *
- * Writes never overlap either: while one runs, every action that writes is disabled
- * and ignored. After a line operation (whether it succeeded or was refused) the file's
- * diff and the status are read again, and no further line operation is offered until
- * that diff is in, because the core accepts lines only against the diff they were
- * chosen from (`stamp`).
+ * Writes go through the repository's write gate (`writeGate.ts`), shared with the
+ * menus, the toolbar and the conflict banner and editor: while any write of the
+ * repository runs, every action here that writes is disabled and ignored. After a line
+ * operation (whether it succeeded or was refused) the file's diff and the status are
+ * read again, and no further line operation is offered until that diff is in, because
+ * the core accepts lines only against the diff they were chosen from (`stamp`).
+ *
+ * A conflicted file opens in the conflict editor, in the same place as a diff: one
+ * editor at a time, so opening one closes the other. Unsaved edits there are kept as a
+ * draft (see `ConflictEditor`), and the file's row says so.
  *
  * A Discard confirmation is withdrawn, and nothing is discarded, when the panel closes,
  * when the repository goes away, or when a status read while it is open shows the file
@@ -24,15 +30,19 @@
  */
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
-import { commands, type FileChange, type FileDiff, type LineSelection, type OpKind, type RepoId, type Status } from "../../ipc/bindings";
+import { commands, type FileChange, type FileDiff, type LineSelection, type RepoId, type Status } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { stageIfMeasuring, stagedListPainted } from "../../measure/measure";
 import { KIND_LETTER } from "../commit/CommitDetails";
 import { confirm } from "../confirm/confirm";
+import { ConflictEditor } from "../conflicts/ConflictEditor";
+import { draftPaths, dropDraft, getDraft } from "../conflicts/drafts";
 import { DiffView } from "../diff/DiffView";
+import { runWrite as gateWrite, useWriteInFlight, writeInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { CommitBox } from "./CommitBox";
+import { refreshStatus, subscribeStatus } from "./statusStore";
 
 type Props = {
   repoId: RepoId;
@@ -54,63 +64,53 @@ const isFolder = (path: string) => path.endsWith("/");
 export function ChangesPanel({ repoId, diffHost }: Props) {
   const [status, setStatus] = useState<Status | null>(null);
   const [statusFailed, setStatusFailed] = useState(false);
-  const [writing, setWriting] = useState(false);
+  const writing = useWriteInFlight(repoId) !== null;
   const [shown, setShown] = useState<Shown | null>(null);
+  // The conflicted file open in the conflict editor; never at the same time as a diff.
+  const [conflict, setConflict] = useState<string | null>(null);
+  const statusNow = useRef<Status | null>(null);
   const [lineBusy, setLineBusy] = useState(false);
 
   const alive = useRef(true);
   // Aborted when the panel closes or the repository goes away: withdraws its confirmations.
   const lifetime = useRef<AbortController>(new AbortController());
   const pendingDiscards = useRef(new Set<PendingDiscard>());
-  const writingNow = useRef(false);
   const chosen = useRef<Chosen | null>(null);
-  const statusRead = useRef({ running: false, again: false });
   // Increases with every diff request and every change of choice.
   const diffRequest = useRef(0);
   // While a line operation runs: Infinity. After it returns: the diff request whose
   // answer allows the next one. Null when none is waiting.
   const lineGate = useRef<number | null>(null);
 
-  function readStatus() {
-    const read = statusRead.current;
-    if (read.running) {
-      read.again = true;
-      return;
-    }
-    read.running = true;
-    commands
-      .status(repoId)
-      .then(
-        (s) => {
-          if (!alive.current) return;
-          setStatus(s);
-          setStatusFailed(false);
-          for (const p of pendingDiscards.current) {
-            if (sameTarget(p, s)) continue;
-            pendingDiscards.current.delete(p);
-            p.withdraw.abort();
-            notifyError({
-              kind: "Internal",
-              message: `${p.file.path} changed while you were deciding, so nothing was discarded. Look at it again.`,
-              detail: null,
-            });
-          }
-          const c = chosen.current;
-          if (c && !listed(s, c)) close();
-        },
-        (e) => {
-          if (!alive.current) return;
-          setStatusFailed(true);
-          notifyError(toCoreError(e));
-        },
-      )
-      .then(() => {
-        read.running = false;
-        if (alive.current && read.again) {
-          read.again = false;
-          readStatus();
-        }
+  /** Takes in a status the store read. */
+  function applyStatus(s: Status) {
+    if (!alive.current) return;
+    statusNow.current = s;
+    setStatus(s);
+    setStatusFailed(false);
+    for (const p of pendingDiscards.current) {
+      if (sameTarget(p, s)) continue;
+      pendingDiscards.current.delete(p);
+      p.withdraw.abort();
+      notifyError({
+        kind: "Internal",
+        message: `${p.file.path} changed while you were deciding, so nothing was discarded. Look at it again.`,
+        detail: null,
       });
+    }
+    const c = chosen.current;
+    if (c && !listed(s, c)) close();
+    setConflict((open) => (open && !s.conflicted.includes(open) ? null : open));
+    // Drafts of files no longer conflicted (resolved or ended elsewhere) cannot be used.
+    for (const path of draftPaths(repoId)) {
+      if (s.conflicted.includes(path)) continue;
+      dropDraft(repoId, path);
+      notifyError({
+        kind: "Internal",
+        message: `Your unsaved edits to ${path} were dropped: it no longer has a conflict to resolve.`,
+        detail: null,
+      });
+    }
   }
 
   /** Reads `c`'s diff; returns the request's number. */
@@ -143,6 +143,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
   }
 
   function open(c: Chosen) {
+    setConflict(null);
     chosen.current = c;
     lineGate.current = null;
     setLineBusy(false);
@@ -159,9 +160,15 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
     setShown(null);
   }
 
+  /** Opens conflicted `path` in the conflict editor, closing any diff. */
+  function openConflict(path: string) {
+    close();
+    setConflict(path);
+  }
+
   /** Re-reads what a change may have touched. */
   function refresh(): number | null {
-    readStatus();
+    refreshStatus(repoId);
     const c = chosen.current;
     return c && !isFolder(c.path) ? readDiff(c) : null;
   }
@@ -176,10 +183,14 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
       life.abort();
       pendingDiscards.current.clear();
     };
-    readStatus();
     const stops = [
+      subscribeStatus(repoId, {
+        status: applyStatus,
+        failed: () => alive.current && setStatusFailed(true),
+      }),
       onRepoChanged(repoId, (scopes) => {
-        if (alive.current && (scopes.includes("Worktree") || scopes.includes("Index"))) refresh();
+        const c = chosen.current;
+        if (alive.current && c && !isFolder(c.path) && (scopes.includes("Worktree") || scopes.includes("Index"))) readDiff(c);
       }),
       onRepoGone(repoId, end),
     ];
@@ -201,39 +212,29 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
    * again, whatever the outcome. A failure is shown as a notice. Resolves whether `op`
    * ran and succeeded, and with the diff request made afterwards.
    */
-  function runWrite(op: () => Promise<unknown>): Promise<{ ok: boolean; diffRequest: number | null } | null> {
-    if (writingNow.current || !alive.current) return Promise.resolve(null);
-    writingNow.current = true;
-    setWriting(true);
-    return op()
-      .then(
-        () => true,
-        (e) => {
-          notifyError(toCoreError(e));
-          return false;
-        },
-      )
-      .then((ok) => {
-        writingNow.current = false;
-        if (!alive.current) return { ok, diffRequest: null };
-        setWriting(false);
-        return { ok, diffRequest: refresh() };
-      });
+  function runWrite(label: string, op: () => Promise<unknown>): Promise<{ ok: boolean; diffRequest: number | null } | null> {
+    if (!alive.current) return Promise.resolve(null);
+    return gateWrite(repoId, label, op).then((r) => {
+      if (r === null) return null;
+      if (!r.ok) notifyError(r.error);
+      if (!alive.current) return { ok: r.ok, diffRequest: null };
+      return { ok: r.ok, diffRequest: refresh() };
+    });
   }
 
-  const write = (op: () => Promise<unknown>) => runWrite(op).then((r) => r?.ok ?? false);
+  const write = (label: string, op: () => Promise<unknown>) => runWrite(label, op).then((r) => r?.ok ?? false);
 
   function applyLines(selection: LineSelection[]) {
     const c = chosen.current;
     const diff = shown?.diff;
-    if (!c || !diff || shown.path !== c.path || shown.side !== c.side || lineGate.current !== null || writingNow.current) return;
+    if (!c || !diff || shown.path !== c.path || shown.side !== c.side || lineGate.current !== null || writeInFlight(repoId) !== null) return;
     lineGate.current = Infinity;
     setLineBusy(true);
     const op =
       c.side === "Unstaged"
         ? () => commands.stageLines(repoId, c.path, diff.stamp, selection)
         : () => commands.unstageLines(repoId, c.path, diff.stamp, selection);
-    runWrite(op).then((r) => {
+    runWrite(c.side === "Unstaged" ? `Staging lines of ${c.path}` : `Unstaging lines of ${c.path}`, op).then((r) => {
       if (lineGate.current !== Infinity) return; // the choice changed meanwhile
       if (r?.diffRequest != null) lineGate.current = r.diffRequest;
       else {
@@ -256,7 +257,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
       pendingDiscards.current.delete(pending);
       // Answered for this file as it was asked about, in this live panel only.
       if (yes && alive.current && !life.signal.aborted && !withdraw.signal.aborted) {
-        write(() => commands.discard(repoId, [f.path]));
+        write(`Discarding ${f.path}`, () => commands.discard(repoId, [f.path]));
       }
     });
   }
@@ -304,24 +305,45 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
     </section>
   );
 
+  const bottom =
+    conflict !== null ? (
+      <ConflictEditor
+        key={conflict}
+        repoId={repoId}
+        path={conflict}
+        op={status.in_progress ?? null}
+        onClose={() => setConflict(null)}
+        isConflicted={() => statusNow.current?.conflicted.includes(conflict) ?? false}
+      />
+    ) : (
+      diffPanel
+    );
+
   const stagedPaths = status.staged.flatMap((f) => (f.old_path ? [f.old_path, f.path] : [f.path]));
   return (
     <div className="flex h-full min-h-0 flex-col text-sm">
       <div className="min-h-0 flex-1 overflow-y-auto pb-2">
-        {status.in_progress && <p className="border-b border-border px-3 py-1.5 text-xs">{IN_PROGRESS[status.in_progress]}</p>}
         {status.conflicted.length > 0 && (
           <>
             <ListHeading title="Conflicted" count={status.conflicted.length} />
-            <p className="px-3 pb-1 text-xs text-fg-muted">Resolve these files before committing.</p>
+            <p className="px-3 pb-1 text-xs text-fg-muted">Choose a file to resolve it. Resolve them all before committing.</p>
             <ul aria-label="Conflicted files" className="pb-1">
               {status.conflicted.map((path) => (
-                <li key={path} className="mg-file-row flex items-center gap-2 px-3 py-0.5">
-                  <span aria-label="Conflicted" className="w-3 shrink-0 text-center font-mono text-xs text-accent">
-                    {KIND_LETTER.Conflicted}
-                  </span>
-                  <span className="truncate" title={path}>
-                    {path}
-                  </span>
+                <li key={path} className="mg-file-row flex items-center hover:bg-bg">
+                  <button
+                    aria-current={conflict === path ? "true" : undefined}
+                    title={`Resolve ${path}`}
+                    className="flex min-w-0 flex-1 items-center gap-2 py-0.5 pr-3 pl-3 text-left aria-[current=true]:text-accent"
+                    onClick={() => openConflict(path)}
+                  >
+                    <span aria-label="Conflicted" className="w-3 shrink-0 text-center font-mono text-xs text-accent">
+                      {KIND_LETTER.Conflicted}
+                    </span>
+                    <span className="truncate">{path}</span>
+                    {conflict !== path && getDraft(repoId, path) && (
+                      <span className="ml-auto shrink-0 text-xs text-accent">unsaved edits</span>
+                    )}
+                  </button>
                 </li>
               ))}
             </ul>
@@ -335,7 +357,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
               <button
                 disabled={writing}
                 className="rounded px-1.5 text-xs font-normal tracking-normal normal-case hover:bg-bg hover:text-fg disabled:opacity-50"
-                onClick={() => write(() => commands.stage(repoId, status.unstaged.map((f) => f.path)))}
+                onClick={() => write("Staging all files", () => commands.stage(repoId, status.unstaged.map((f) => f.path)))}
               >
                 Stage all
               </button>
@@ -358,7 +380,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
                 label={`Stage ${f.path}`}
                 disabled={writing}
                 stagePath={f.path}
-                onClick={() => write(() => commands.stage(repoId, [f.path]))}
+                onClick={() => write(`Staging ${f.path}`, () => commands.stage(repoId, [f.path]))}
               >
                 +
               </RowButton>
@@ -373,7 +395,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
               <button
                 disabled={writing}
                 className="rounded px-1.5 text-xs font-normal tracking-normal normal-case hover:bg-bg hover:text-fg disabled:opacity-50"
-                onClick={() => write(() => commands.unstage(repoId, stagedPaths))}
+                onClick={() => write("Unstaging all files", () => commands.unstage(repoId, stagedPaths))}
               >
                 Unstage all
               </button>
@@ -392,7 +414,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
                 label={`Unstage ${f.path}`}
                 disabled={writing}
                 // A rename is unstaged whole: the new name leaves the index, the old one returns.
-                onClick={() => write(() => commands.unstage(repoId, f.old_path ? [f.old_path, f.path] : [f.path]))}
+                onClick={() => write(`Unstaging ${f.path}`, () => commands.unstage(repoId, f.old_path ? [f.old_path, f.path] : [f.path]))}
               >
                 −
               </RowButton>
@@ -400,18 +422,11 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
           ))}
         </ul>
       </div>
-      <CommitBox repoId={repoId} hasStaged={status.staged.length > 0} busy={writing} write={write} />
-      {diffPanel && (diffHost ? createPortal(diffPanel, diffHost) : <div className="h-1/2 shrink-0 border-t border-border">{diffPanel}</div>)}
+      <CommitBox repoId={repoId} hasStaged={status.staged.length > 0} busy={writing} write={(op) => write("Committing", op)} />
+      {bottom && (diffHost ? createPortal(bottom, diffHost) : <div className="h-1/2 shrink-0 border-t border-border">{bottom}</div>)}
     </div>
   );
 }
-
-const IN_PROGRESS: Record<OpKind, string> = {
-  Merge: "A merge is in progress.",
-  Rebase: "A rebase is in progress.",
-  CherryPick: "A cherry-pick is in progress.",
-  Revert: "A revert is in progress.",
-};
 
 const isStaged = (s: Status, path: string) => s.staged.some((g) => g.path === path);
 

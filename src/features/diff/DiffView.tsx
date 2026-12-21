@@ -8,40 +8,11 @@
  * untruncated text diff of a file that kept its name and type (and, to unstage, is not
  * staged for deletion), as the core requires. Otherwise it says to use the whole file.
  */
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import type { FileDiff, LineSelection } from "../../ipc/bindings";
+import { LazyDiffEditor as DiffEditor, loadedEditor, loadEditor } from "./editorChunk";
 import { selectionFromRange } from "./selection";
 import { toDocument } from "./toDocument";
-
-type EditorModule = typeof import("./DiffEditor");
-
-let editorModule: EditorModule | null = null;
-let editorLoading: Promise<EditorModule> | null = null;
-
-/** Loads the editor's code, once. */
-function loadEditor(): Promise<EditorModule> {
-  editorLoading ??= import("./DiffEditor").then(
-    (m) => (editorModule = m),
-    (e) => {
-      editorLoading = null; // a later diff tries again
-      throw e;
-    },
-  );
-  return editorLoading;
-}
-
-/**
- * The editor, through `React.lazy`, rendered only once its code is in. Its loader then
- * hands the module over synchronously, so the editor never suspends: React holds back
- * revealing suspended content for up to 300 ms after a fallback, which would delay
- * every first diff by that much.
- */
-const DiffEditor = lazy(() => {
-  const loaded = editorModule;
-  if (!loaded) return loadEditor();
-  const now: PromiseLike<EditorModule> = { then: (use) => Promise.resolve(use!(loaded) as never) };
-  return now as Promise<EditorModule>;
-});
 
 export type DiffMode = "view" | "stage" | "unstage";
 
@@ -68,7 +39,7 @@ function lineStagingRefusal(diff: FileDiff, mode: DiffMode, lines: number): stri
 export function DiffView({ diff, mode = "view", onApply, busy = false }: Props) {
   const doc = useMemo(() => toDocument(diff), [diff]);
   const hasLines = doc.lineMeta.length > 0;
-  const [editor, setEditor] = useState<"loading" | "ready" | "failed">(editorModule ? "ready" : "loading");
+  const [editor, setEditor] = useState<"loading" | "ready" | "failed">(loadedEditor() ? "ready" : "loading");
   // The selected document lines, for this diff only: a new diff starts with none.
   const [range, setRange] = useState<{ diff: FileDiff; from: number; to: number } | null>(null);
   const refusal = mode === "view" ? null : lineStagingRefusal(diff, mode, doc.lineMeta.length);

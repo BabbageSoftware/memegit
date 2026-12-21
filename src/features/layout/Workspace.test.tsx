@@ -11,6 +11,8 @@ const commands = vi.hoisted(() => ({
   commitDetails: vi.fn(),
   diffCommitFile: vi.fn(),
   status: vi.fn(),
+  merge: vi.fn(),
+  stage: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -245,4 +247,38 @@ test("RepoGone removes the details and diff and asks for nothing more", async ()
   await frame();
   expect(screen.queryByRole("note")).toBeNull();
   for (const c of Object.values(commands)) expect(c).not.toHaveBeenCalled();
+});
+
+test("a branch's menu is withdrawn when a references read no longer lists the branch", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  fireEvent.contextMenu(await screen.findByRole("button", { name: "feat/x" }), { clientX: 20, clientY: 30 });
+  expect(screen.getByRole("menu", { name: "feat/x" })).toBeTruthy();
+  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [] });
+  await emit("changed", { id: 5, scopes: ["Refs"] });
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(screen.queryByRole("menu")).toBeNull();
+});
+
+test("while one write runs, the others wait and the workspace says what is running", async () => {
+  let finish!: (v: string) => void;
+  commands.merge.mockReturnValue(new Promise((r) => (finish = r)));
+  render(<Workspace repoId={6} onError={() => {}} />);
+  fireEvent.contextMenu(await screen.findByRole("button", { name: "feat/x" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Merge feat/x into main" }));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(commands.merge).toHaveBeenCalledWith(6, "refs/heads/feat/x");
+  expect(screen.getByRole("status").textContent).toContain("Merging feat/x…");
+  // The working changes and the toolbar wait.
+  const stage = await screen.findByRole("button", { name: "Stage w.txt" });
+  expect((stage as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(stage);
+  expect(commands.stage).not.toHaveBeenCalled();
+  expect((screen.getByRole("button", { name: "Stash" }) as HTMLButtonElement).disabled).toBe(true);
+  // So does a menu opened meanwhile.
+  fireEvent.contextMenu(screen.getByRole("button", { name: "feat/x" }));
+  expect((screen.getByRole("menuitem", { name: "Switch to feat/x" }) as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => finish("Done"));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(screen.queryByRole("status")).toBeNull();
+  expect((screen.getByRole("button", { name: "Stage w.txt" }) as HTMLButtonElement).disabled).toBe(false);
 });

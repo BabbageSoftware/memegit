@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { commands, type CoreError, type HeadState, type RepoId, type RepoInfo, type SessionState } from "./ipc/bindings";
 import { toCoreError } from "./ipc/errors";
+import { onRepoChanged } from "./ipc/events";
 import { TabBar } from "./features/tabs/TabBar";
 import { Workspace } from "./features/layout/Workspace";
 import { ConfirmDialog } from "./features/confirm/ConfirmDialog";
@@ -55,6 +56,14 @@ export default function App() {
   function close(id: RepoId) {
     commands.repoClose(id).then(refresh, report);
   }
+
+  // The header shows the active tab's HEAD: read it again when its references change.
+  useEffect(() => {
+    if (activeId === null) return;
+    return onRepoChanged(activeId, (scopes) => {
+      if (scopes.includes("Refs")) refresh();
+    });
+  }, [activeId]);
 
   if (startup.state === "failed") {
     return (

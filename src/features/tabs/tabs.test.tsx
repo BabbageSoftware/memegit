@@ -13,7 +13,11 @@ const commands = vi.hoisted(() => ({
   repoClose: vi.fn(),
   tabActivate: vi.fn(),
 }));
-vi.mock("../../ipc/bindings", () => ({ commands }));
+vi.mock("../../ipc/bindings", () => ({
+  commands,
+  // The app follows the active tab's reference changes, for its header.
+  events: { repoChanged: { listen: () => Promise.resolve(() => {}) } },
+}));
 // The repository's panes have their own tests; these are about tabs.
 vi.mock("../layout/Workspace", () => ({ Workspace: () => null }));
 

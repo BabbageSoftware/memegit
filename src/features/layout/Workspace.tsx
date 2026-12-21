@@ -2,16 +2,48 @@
  * One open repository's window (§7.8): references on the left, the commit graph in the
  * centre, on the right the selected commit's details or, when no commit is selected,
  * the working changes, and the chosen file's diff in a panel along the bottom while one
- * is open. The side panes are resizable.
+ * is open. The side panes are resizable. Above them: the toolbar, the banner of a
+ * stopped merge, rebase, cherry-pick or revert, and, while a write of this repository
+ * runs, a line saying what is running.
+ *
+ * The workspace hosts the reference and commit menus and the dialogs they open, each
+ * mounted only while open. A menu or dialog keeps the subject it was opened on; it is
+ * withdrawn when a references read shows that subject gone (the branch deleted or
+ * renamed, the stash list changed), and with everything else when the repository goes.
  */
-import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { commands, type RepoId } from "../../ipc/bindings";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { commands, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { onScrollMeasured, runDiffScript } from "../../measure/measure";
 import { ChangesPanel } from "../changes/ChangesPanel";
 import { CommitDetails } from "../commit/CommitDetails";
+import { ConflictBanner } from "../conflicts/ConflictBanner";
+import { CommitMenu } from "../graph/CommitMenu";
 import { GraphCanvas, type GraphHandle } from "../graph/GraphCanvas";
+import type { CommitTarget, DialogRequest, Watch, Workbench } from "../refs/actions";
+import { BranchDialog } from "../refs/BranchDialog";
+import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
+import { StashDialog, Toolbar } from "../remotes/Toolbar";
+import { useWriteInFlight } from "./writeGate";
+
+type OpenMenu =
+  | { kind: "Ref"; target: RefTarget; x: number; y: number }
+  | { kind: "Commit"; commit: CommitTarget; x: number; y: number };
+
+/** Whether reference `target` is still in `refs` as it was. */
+function stillThere(target: RefTarget, refs: Refs_Serialize): boolean {
+  switch (target.kind) {
+    case "Local":
+      return refs.locals.some((b) => b.name === target.name);
+    case "Remote":
+      return refs.remotes.some((r) => r.name === target.name);
+    case "Tag":
+      return refs.tags.some((t) => t.name === target.name);
+    case "Stash":
+      return refs.stashes[target.index]?.oid === target.oid;
+  }
+}
 
 const MIN_PANE = 140;
 const MAX_PANE = 560;
@@ -34,6 +66,57 @@ export function Workspace({ repoId, onError }: Props) {
   const [gone, setGone] = useState<boolean | null>(null);
   // The bottom panel the commit details put the diff in; hidden while it is empty.
   const [diffHost, setDiffHost] = useState<HTMLElement | null>(null);
+  const [refsShown, setRefsShown] = useState<Refs_Serialize | null>(null);
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
+  const [dialog, setDialog] = useState<DialogRequest | null>(null);
+  const running = useWriteInFlight(repoId);
+  const refsNow = useRef<Refs_Serialize | null>(null);
+  // Subjects of open confirmations, menus and dialogs, asked on every references read.
+  const watches = useRef(new Set<{ still: (r: Refs_Serialize) => boolean; ctrl: AbortController }>());
+  const lifetime = useRef(new AbortController());
+
+  const bench = useMemo<Workbench>(
+    () => ({
+      repoId,
+      refs: () => refsNow.current,
+      watch(still): Watch {
+        const ctrl = new AbortController();
+        const entry = { still, ctrl };
+        if (lifetime.current.signal.aborted) ctrl.abort();
+        else watches.current.add(entry);
+        return { signal: ctrl.signal, stop: () => watches.current.delete(entry) };
+      },
+      openDialog: (request) => {
+        if (!lifetime.current.signal.aborted) setDialog(request);
+      },
+    }),
+    [repoId],
+  );
+
+  useEffect(() => {
+    const life = new AbortController();
+    lifetime.current = life;
+    const open = watches.current;
+    return () => {
+      life.abort();
+      for (const w of open) w.ctrl.abort();
+      open.clear();
+      refsNow.current = null;
+    };
+  }, [repoId]);
+
+  /** A references read: menus, dialogs and confirmations whose subject went are withdrawn. */
+  function takeRefs(r: Refs_Serialize) {
+    refsNow.current = r;
+    setRefsShown(r);
+    for (const w of watches.current) {
+      if (w.still(r)) continue;
+      w.ctrl.abort();
+      watches.current.delete(w);
+    }
+    setMenu((m) => (m?.kind === "Ref" && !stillThere(m.target, r) ? null : m));
+    setDialog((d) => (d?.kind === "RenameBranch" && !r.locals.some((b) => b.name === d.name) ? null : d));
+  }
 
   useEffect(() => {
     let current = true;
@@ -53,7 +136,15 @@ export function Workspace({ repoId, onError }: Props) {
       onRepoChanged(repoId, (scopes) => {
         if (scopes.includes("Refs")) refs.current?.refresh();
       }),
-      onRepoGone(repoId, () => setGone(true)),
+      onRepoGone(repoId, () => {
+        setGone(true);
+        // Nothing asked about this repository can be answered now.
+        lifetime.current.abort();
+        for (const w of watches.current) w.ctrl.abort();
+        watches.current.clear();
+        setMenu(null);
+        setDialog(null);
+      }),
     ];
     return () => stops.forEach((stop) => stop());
   }, [repoId]);
@@ -87,9 +178,24 @@ export function Workspace({ repoId, onError }: Props) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <Toolbar bench={bench} refs={refsShown} />
+      <ConflictBanner repoId={repoId} />
+      {running && (
+        <div role="status" className="relative shrink-0 overflow-hidden border-b border-border bg-surface px-3 py-0.5 text-xs text-fg-muted">
+          {running}…
+          <span aria-hidden="true" className="mg-working" />
+        </div>
+      )}
       <div className="flex min-h-0 flex-1">
         <aside style={{ width: left }} className="shrink-0 bg-surface">
-          <RefsPanel ref={refs} repoId={repoId} onJump={jump} onError={onError} />
+          <RefsPanel
+            ref={refs}
+            repoId={repoId}
+            onJump={jump}
+            onError={onError}
+            onRefs={takeRefs}
+            onMenu={(target, x, y) => setMenu({ kind: "Ref", target, x, y })}
+          />
         </aside>
         <Resizer label="Resize references" value={left} onChange={setLeft} />
         <section aria-label="History" className="flex min-w-0 flex-1 flex-col">
@@ -99,6 +205,7 @@ export function Workspace({ repoId, onError }: Props) {
             selectedOid={selectedOid}
             onSelect={setSelectedOid}
             onError={onError}
+            onMenu={(commit, x, y) => setMenu({ kind: "Commit", commit, x, y })}
           />
         </section>
         <Resizer label="Resize details" value={right} onChange={setRight} invert />
@@ -126,6 +233,14 @@ export function Workspace({ repoId, onError }: Props) {
       </div>
       {/* The diff panel: filled by the commit details while a diff is open. */}
       <div ref={setDiffHost} className="h-2/5 min-h-32 shrink-0 border-t border-border bg-bg empty:hidden" />
+      {menu?.kind === "Ref" && <RefMenu bench={bench} target={menu.target} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />}
+      {menu?.kind === "Commit" && (
+        <CommitMenu bench={bench} commit={menu.commit} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />
+      )}
+      {(dialog?.kind === "CreateBranch" || dialog?.kind === "RenameBranch") && (
+        <BranchDialog bench={bench} request={dialog} onClose={() => setDialog(null)} />
+      )}
+      {dialog?.kind === "Stash" && <StashDialog bench={bench} onClose={() => setDialog(null)} />}
     </div>
   );
 }

@@ -1,0 +1,281 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Status_Serialize } from "../../ipc/bindings";
+
+const commands = vi.hoisted(() => ({
+  status: vi.fn(),
+  refsList: vi.fn(),
+  opContinue: vi.fn(),
+  opSkip: vi.fn(),
+  opAbort: vi.fn(),
+  fileRead: vi.fn(),
+  fileWrite: vi.fn(),
+  conflictMarkResolved: vi.fn(),
+  conflictTake: vi.fn(),
+}));
+type Listener = (e: { payload: unknown }) => void;
+const { listeners, event } = vi.hoisted(() => {
+  const listeners = { map: new Map<string, Listener[]>() };
+  const event = (name: string) => ({
+    listen: (cb: Listener) => {
+      listeners.map.set(name, [...(listeners.map.get(name) ?? []), cb]);
+      return Promise.resolve(() => listeners.map.set(name, (listeners.map.get(name) ?? []).filter((l) => l !== cb)));
+    },
+  });
+  return { listeners, event };
+});
+vi.mock("../../ipc/bindings", () => ({
+  commands,
+  events: { repoChanged: event("changed"), repoGone: event("gone") },
+}));
+
+// The real editor is CodeMirror; the stand-in is a text box with the same contract.
+type StandInProps = {
+  initial: string;
+  base: string;
+  label: string;
+  onDirty: (dirty: boolean) => void;
+  onUnmount?: (text: string) => void;
+  handle: Ref<{ text(): string; saved(text: string): void }>;
+};
+vi.mock("../diff/DiffEditor", () => ({
+  default: () => null,
+  TextEditor: function StandIn({ initial, base, label, onDirty, onUnmount, handle }: StandInProps) {
+    const box = useRef<HTMLTextAreaElement>(null);
+    const baseNow = useRef(base);
+    const textNow = useRef(initial);
+    useImperativeHandle(handle, () => ({
+      text: () => textNow.current,
+      saved: (text: string) => {
+        baseNow.current = text;
+        onDirty(textNow.current !== text);
+      },
+    }));
+    useEffect(() => () => onUnmount?.(textNow.current), []);
+    return (
+      <textarea
+        aria-label={label}
+        ref={box}
+        defaultValue={initial}
+        onChange={(e) => {
+          textNow.current = e.target.value;
+          onDirty(e.target.value !== baseNow.current);
+        }}
+      />
+    );
+  },
+}));
+
+import { ConfirmDialog } from "../confirm/ConfirmDialog";
+import { clearNotices, Notices } from "../oplog/Notice";
+import { ConflictBanner } from "./ConflictBanner";
+import { ConflictEditor } from "./ConflictEditor";
+import { clearDrafts } from "./drafts";
+import { sideLabels } from "./labels";
+
+function status(over: Partial<Status_Serialize> = {}): Status_Serialize {
+  return { staged: [], unstaged: [], conflicted: [], in_progress: null, ...over };
+}
+
+const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  listeners.map.clear();
+  clearNotices();
+  clearDrafts();
+  commands.status.mockResolvedValue(status());
+  commands.refsList.mockResolvedValue({
+    head: { Branch: "main" },
+    locals: [{ name: "main", oid: "a".repeat(40), upstream: null, ahead: 0, behind: 0, is_head: true }],
+    remotes: [],
+    tags: [],
+    stashes: [],
+  });
+  commands.fileWrite.mockResolvedValue(null);
+  commands.conflictMarkResolved.mockResolvedValue(null);
+});
+afterEach(cleanup);
+
+async function showBanner() {
+  render(
+    <>
+      <Notices />
+      <ConflictBanner repoId={1} />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+}
+
+test("sideLabels returns the rebase wording for rebase", () => {
+  expect(sideLabels("Rebase")).toEqual({ ours: "Branch being rebased onto", theirs: "Your commit" });
+  for (const op of ["Merge", "CherryPick", "Revert"] as const) {
+    expect(sideLabels(op)).toEqual({ ours: "Current branch", theirs: "Incoming change" });
+  }
+});
+
+test("ConflictBanner appears when Status.in_progress is set and shows Skip only for rebase, cherry-pick, revert", async () => {
+  await showBanner();
+  expect(screen.queryByRole("region", { name: "Operation in progress" })).toBeNull();
+  cleanup();
+
+  for (const [op, skip] of [
+    ["Merge", false],
+    ["Rebase", true],
+    ["CherryPick", true],
+    ["Revert", true],
+  ] as const) {
+    commands.status.mockResolvedValue(status({ in_progress: op }));
+    await showBanner();
+    const banner = screen.getByRole("region", { name: "Operation in progress" });
+    expect(within(banner).getByRole("button", { name: "Continue" })).toBeTruthy();
+    expect(within(banner).getByRole("button", { name: "Abort" })).toBeTruthy();
+    expect(within(banner).queryByRole("button", { name: "Skip" }) !== null).toBe(skip);
+    cleanup();
+  }
+});
+
+test("Continue is disabled while conflicted files remain", async () => {
+  commands.status.mockResolvedValue(status({ in_progress: "Merge", conflicted: ["a.txt", "b.txt"] }));
+  await showBanner();
+  const banner = screen.getByRole("region", { name: "Operation in progress" });
+  const cont = within(banner).getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+  expect(cont.disabled).toBe(true);
+  expect(banner.textContent).toContain("2 conflicted files");
+
+  commands.status.mockResolvedValue(status({ in_progress: "Merge" }));
+  await act(async () => {
+    for (const l of listeners.map.get("changed") ?? []) l({ payload: { id: 1, scopes: ["Index"] } });
+  });
+  await settle();
+  expect(cont.disabled).toBe(false);
+  commands.opContinue.mockResolvedValue("Done");
+  fireEvent.click(cont);
+  await settle();
+  expect(commands.opContinue).toHaveBeenCalledWith(1);
+});
+
+test("a stop with nothing conflicted still shows the banner with what applies", async () => {
+  commands.status.mockResolvedValue(status({ in_progress: "CherryPick" }));
+  await showBanner();
+  const banner = screen.getByRole("region", { name: "Operation in progress" });
+  expect(banner.textContent).toContain("Nothing is conflicted");
+  expect((within(banner).getByRole("button", { name: "Continue" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("Abort asks first, then reports where HEAD is", async () => {
+  commands.status.mockResolvedValue(status({ in_progress: "Rebase", conflicted: ["a.txt"] }));
+  commands.opAbort.mockResolvedValue(null);
+  await showBanner();
+  fireEvent.click(screen.getByRole("button", { name: "Abort" }));
+  await settle();
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog.textContent).toContain("Abort the rebase?");
+  expect(commands.opAbort).not.toHaveBeenCalled();
+  commands.status.mockResolvedValue(status());
+  fireEvent.click(within(dialog).getByRole("button", { name: "Abort the rebase" }));
+  await settle();
+  expect(commands.opAbort).toHaveBeenCalledWith(1);
+  await settle();
+  expect(screen.getByRole("status").textContent).toContain("The rebase was aborted. HEAD is on main at aaaaaaa.");
+});
+
+test("an Abort confirmation is withdrawn when the operation ends meanwhile", async () => {
+  commands.status.mockResolvedValue(status({ in_progress: "Merge", conflicted: ["a.txt"] }));
+  await showBanner();
+  fireEvent.click(screen.getByRole("button", { name: "Abort" }));
+  await settle();
+  expect(screen.getByRole("alertdialog")).toBeTruthy();
+  commands.status.mockResolvedValue(status());
+  await act(async () => {
+    for (const l of listeners.map.get("changed") ?? []) l({ payload: { id: 1, scopes: ["Refs"] } });
+  });
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.opAbort).not.toHaveBeenCalled();
+});
+
+async function showEditor(text: string) {
+  commands.fileRead.mockResolvedValue(text);
+  const onClose = vi.fn();
+  render(
+    <>
+      <Notices />
+      <ConflictEditor repoId={1} path="a.txt" op="Merge" onClose={onClose} />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+  await settle();
+  return onClose;
+}
+
+test("ConflictEditor saves through file_write then mark_resolved", async () => {
+  await showEditor("<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> feat\n");
+  const box = screen.getByRole("textbox", { name: "Resolve a.txt" });
+  fireEvent.change(box, { target: { value: "mine and theirs\n" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+  await settle();
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine and theirs\n");
+  expect(commands.conflictMarkResolved).toHaveBeenCalledWith(1, "a.txt");
+  expect(commands.fileWrite.mock.invocationCallOrder[0]).toBeLessThan(commands.conflictMarkResolved.mock.invocationCallOrder[0]);
+});
+
+test("a failed save marks nothing resolved", async () => {
+  await showEditor("<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> feat\n");
+  fireEvent.change(screen.getByRole("textbox", { name: "Resolve a.txt" }), { target: { value: "fixed\n" } });
+  commands.fileWrite.mockRejectedValueOnce({ kind: "Io", message: "Could not save \"a.txt\".", detail: "disk full" });
+  fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+  await settle();
+  expect(commands.conflictMarkResolved).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toContain("Could not save");
+});
+
+test("marking a file that still has conflict markers asks first", async () => {
+  await showEditor("<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> feat\n");
+  fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain("conflict markers");
+  expect(commands.fileWrite).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Mark resolved anyway" }));
+  await settle();
+  expect(commands.fileWrite).toHaveBeenCalled();
+  expect(commands.conflictMarkResolved).toHaveBeenCalled();
+});
+
+test("closing the editor with unsaved edits asks before dropping them", async () => {
+  const onClose = await showEditor("x\n");
+  fireEvent.change(screen.getByRole("textbox", { name: "Resolve a.txt" }), { target: { value: "y\n" } });
+  fireEvent.click(screen.getByRole("button", { name: "Close editor" }));
+  await settle();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.getByRole("alertdialog").textContent).toContain("unsaved edits");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(commands.fileWrite).not.toHaveBeenCalled();
+});
+
+test("unsaved edits are kept when the editor goes away and restored when it opens again", async () => {
+  await showEditor("x\n");
+  fireEvent.change(screen.getByRole("textbox", { name: "Resolve a.txt" }), { target: { value: "kept\n" } });
+  cleanup();
+  await showEditor("x\n");
+  expect((screen.getByRole("textbox", { name: "Resolve a.txt" }) as HTMLTextAreaElement).value).toBe("kept\n");
+  expect(screen.getByText(/unsaved edits are restored/i)).toBeTruthy();
+  expect(commands.fileWrite).not.toHaveBeenCalled();
+});
+
+test("a file the editor cannot show offers taking a side and says what it does", async () => {
+  commands.fileRead.mockRejectedValue({ kind: "Io", message: "\"img.png\" is a binary file and cannot be edited as text.", detail: null });
+  commands.conflictTake.mockResolvedValue(null);
+  render(<ConflictEditor repoId={1} path="img.png" op="Rebase" onClose={() => {}} />);
+  await settle();
+  expect(screen.getByText(/binary file/)).toBeTruthy();
+  expect(screen.getByText(/deleted if that side deleted it/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Take Your commit" }));
+  await settle();
+  expect(commands.conflictTake).toHaveBeenCalledWith(1, "img.png", "Theirs");
+});

@@ -1,0 +1,184 @@
+/**
+ * What the reference menu, the commit menu and the toolbar do to a repository. Each
+ * action is one write through the repository's write gate; a failure is shown as a
+ * notice, and the status is read again afterwards whatever happened, so the conflict
+ * banner and the working changes show what Git left (the core's change event refreshes
+ * the references and the graph). Nothing is predicted: a deleted branch leaves the list
+ * when the references are read again, not before.
+ *
+ * An action is given everything it acts on when its menu opened, never a position in a
+ * list. A confirmation it asks for is withdrawn when its subject changes or goes (the
+ * branch deleted or moved, the stash list changed, HEAD moved) or the workspace closes,
+ * through `Workbench.watch`.
+ */
+import { commands, type CoreError, type HeadState, type OpOutcome, type Refs_Serialize, type RepoId, type ResetMode } from "../../ipc/bindings";
+import { refreshStatus } from "../changes/statusStore";
+import { confirm } from "../confirm/confirm";
+import { runWrite, writeInFlight, type WriteResult } from "../layout/writeGate";
+import { notifyError } from "../oplog/Notice";
+
+/** A subject being watched: `signal` aborts when it changes or the workspace closes. */
+export type Watch = { signal: AbortSignal; stop(): void };
+
+/** A dialog an action opens, shown by the workspace. */
+export type DialogRequest =
+  /** A new branch at `start` (a full reference name or commit id), shown as `startLabel`. */
+  | { kind: "CreateBranch"; start: string; startLabel: string }
+  /** Renaming local branch `name`, which pointed at `oid` when asked. */
+  | { kind: "RenameBranch"; name: string; oid: string }
+  | { kind: "Stash" };
+
+/** What actions need from the workspace they run in. */
+export type Workbench = {
+  repoId: RepoId;
+  /** The references as last read; null before the first read. */
+  refs(): Refs_Serialize | null;
+  /** Watches a subject: `still` is asked on every references read. */
+  watch(still: (refs: Refs_Serialize) => boolean): Watch;
+  openDialog(request: DialogRequest): void;
+};
+
+/** A commit as the commit menu captured it. */
+export type CommitTarget = { oid: string; summary: string; isMerge: boolean };
+
+export const short = (oid: string) => oid.slice(0, 7);
+
+/** The name of what HEAD is on: its branch, or "HEAD" when detached. */
+export function headName(head: HeadState | null | undefined): string {
+  if (!head) return "HEAD";
+  if ("Branch" in head && head.Branch !== undefined) return head.Branch;
+  if ("Unborn" in head && head.Unborn !== undefined) return head.Unborn;
+  return "HEAD";
+}
+
+/** The commit HEAD points at; null when unborn or not known. */
+export function headOid(refs: Refs_Serialize | null): string | null {
+  if (!refs) return null;
+  const head = refs.head;
+  if ("Detached" in head && head.Detached !== undefined) return head.Detached;
+  if ("Branch" in head && head.Branch !== undefined) return refs.locals.find((b) => b.name === head.Branch)?.oid ?? null;
+  return null;
+}
+
+/**
+ * Runs `call` as the repository's one write, labelled `label` while it runs. A failure
+ * is shown unless `handled` takes it; the status is read again in every case.
+ */
+export function write<T>(
+  bench: Workbench,
+  label: string,
+  call: () => Promise<T>,
+  handled?: (e: CoreError) => boolean,
+): Promise<WriteResult<T> | null> {
+  return runWrite(bench.repoId, label, call).then((r) => {
+    if (r === null) {
+      const running = writeInFlight(bench.repoId);
+      notifyError({
+        kind: "Busy",
+        message: `${running ?? "Another change"} is still running. Try again when it has finished.`,
+        detail: null,
+      });
+    } else if (!r.ok && !handled?.(r.error)) notifyError(r.error);
+    refreshStatus(bench.repoId);
+    return r;
+  });
+}
+
+/** Asks `options` while `still` holds; true only when confirmed for the same subject. */
+function confirmWhile(bench: Workbench, still: (refs: Refs_Serialize) => boolean, options: { title: string; body: string; action: string }) {
+  const watch = bench.watch(still);
+  return confirm({ ...options, danger: true, signal: watch.signal }).then((yes) => {
+    watch.stop();
+    return yes && !watch.signal.aborted;
+  });
+}
+
+const op = (bench: Workbench, label: string, call: () => Promise<OpOutcome>) => write(bench, label, call);
+
+export const switchTo = (bench: Workbench, name: string) =>
+  write(bench, `Switching to ${name}`, () => commands.branchSwitch(bench.repoId, name));
+
+/** Merges the reference `fullName` (shown as `name`) into HEAD. */
+export const mergeInto = (bench: Workbench, fullName: string, name: string) =>
+  op(bench, `Merging ${name}`, () => commands.merge(bench.repoId, fullName));
+
+/** Rebases HEAD's branch onto the reference or commit `onto` (shown as `name`). */
+export const rebaseOnto = (bench: Workbench, onto: string, name: string) =>
+  op(bench, `Rebasing onto ${name}`, () => commands.rebase(bench.repoId, onto));
+
+export const cherryPick = (bench: Workbench, c: CommitTarget) =>
+  op(bench, `Cherry-picking ${short(c.oid)}`, () => commands.cherryPick(bench.repoId, c.oid));
+
+export const revert = (bench: Workbench, c: CommitTarget) =>
+  op(bench, `Reverting ${short(c.oid)}`, () => commands.revert(bench.repoId, c.oid));
+
+export const checkout = (bench: Workbench, oid: string, name = short(oid)) =>
+  write(bench, `Checking out ${name}`, () => commands.checkoutDetached(bench.repoId, oid));
+
+/**
+ * Deletes local branch `name`. When Git refuses because it is not merged, explains why
+ * and offers to force the deletion, confirmed, while the branch still points at `oid`.
+ */
+export function deleteBranch(bench: Workbench, name: string, oid: string) {
+  let unmerged: CoreError | null = null;
+  return write(
+    bench,
+    `Deleting ${name}`,
+    () => commands.branchDelete(bench.repoId, name, false),
+    (e) => {
+      if (e.kind !== "NotMerged") return false;
+      unmerged = e;
+      return true;
+    },
+  ).then((r) => {
+    const refusal: CoreError | null = unmerged;
+    if (!r || r.ok || !refusal) return;
+    return confirmWhile(bench, (refs) => refs.locals.some((b) => b.name === name && b.oid === oid), {
+      title: `Force delete ${name}?`,
+      body:
+        `${refusal.message}\n\n` +
+        `Force deleting removes ${name} anyway. Its commits that are on no other branch will no longer be on any branch.`,
+      action: "Force delete",
+    }).then((yes) => {
+      if (yes) return write(bench, `Deleting ${name}`, () => commands.branchDelete(bench.repoId, name, true));
+    });
+  });
+}
+
+/** Moves HEAD's branch to commit `c`; a hard reset is confirmed first. */
+export function reset(bench: Workbench, c: CommitTarget, mode: ResetMode) {
+  const refs = bench.refs();
+  const branch = headName(refs?.head);
+  const run = () => write(bench, `Resetting ${branch} to ${short(c.oid)}`, () => commands.reset(bench.repoId, c.oid, mode));
+  if (mode !== "Hard") return run();
+  const head = JSON.stringify(refs?.head ?? null);
+  const at = headOid(refs);
+  return confirmWhile(bench, (now) => JSON.stringify(now.head) === head && headOid(now) === at, {
+    title: `Reset ${branch} to ${short(c.oid)} and discard all uncommitted changes?`,
+    body:
+      `${branch} moves to commit ${short(c.oid)} “${c.summary}”.\n\n` +
+      `All uncommitted changes in the working tree and the index are lost: every staged change, and every ` +
+      `unstaged change to a tracked file. Untracked files are kept. Commits on ${branch} that ` +
+      `${short(c.oid)} does not contain are no longer on it.`,
+    action: "Reset hard",
+  }).then((yes) => {
+    if (yes) return run();
+  });
+}
+
+export const stashApply = (bench: Workbench, index: number, oid: string) =>
+  op(bench, `Applying stash ${index}`, () => commands.stashApply(bench.repoId, index, oid));
+
+export const stashPop = (bench: Workbench, index: number, oid: string) =>
+  op(bench, `Popping stash ${index}`, () => commands.stashPop(bench.repoId, index, oid));
+
+/** Drops stash entry `index`, confirmed, while the entry there is still `oid`. */
+export function stashDrop(bench: Workbench, index: number, oid: string, message: string) {
+  return confirmWhile(bench, (refs) => refs.stashes[index]?.oid === oid, {
+    title: `Drop stash ${index}?`,
+    body: `The stash “${message}” is deleted without being applied. The changes saved in it are lost.`,
+    action: "Drop",
+  }).then((yes) => {
+    if (yes) return write(bench, `Dropping stash ${index}`, () => commands.stashDrop(bench.repoId, index, oid));
+  });
+}

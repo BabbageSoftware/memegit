@@ -2,9 +2,13 @@
  * The references sidebar: local branches (HEAD marked, with ahead and behind counts),
  * remote branches, tags and stashes, exactly as `refs_list` returns them. Names come
  * from the repository and are rendered only as text.
+ *
+ * A reference's menu opens with a right click, the context-menu key or Shift+F10; the
+ * owner is handed the reference as it is now, and shows the menu.
  */
-import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref } from "react";
 import { commands, type RepoId, type Refs_Serialize } from "../../ipc/bindings";
+import type { RefTarget } from "./RefMenu";
 
 /** Height of one line of the panel; only the lines in view are in the document. */
 const LINE_HEIGHT = 22;
@@ -19,6 +23,9 @@ type SectionName = (typeof SECTIONS)[number];
 /** One line's content, made only when the line is in view. */
 type Line = () => ReactNode;
 
+/** Opens the menu of `target` at a point in the window. */
+type OpenMenu = (target: RefTarget, x: number, y: number) => void;
+
 /** What other parts of the interface can ask of the panel. */
 export type RefsHandle = {
   /** Reads the references again. */
@@ -30,14 +37,20 @@ type Props = {
   /** A reference was chosen: show its commit. */
   onJump: (oid: string) => void;
   onError?: (e: unknown) => void;
+  /** Every references read, as shown. */
+  onRefs?: (refs: Refs_Serialize) => void;
+  /** A reference's menu was asked for. */
+  onMenu?: OpenMenu;
   ref?: Ref<RefsHandle>;
 };
 
-export function RefsPanel({ repoId, onJump, onError, ref }: Props) {
+export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Props) {
   const [refs, setRefs] = useState<Refs_Serialize | null>(null);
   const latest = useRef(0);
   const report = useRef(onError);
   report.current = onError;
+  const told = useRef(onRefs);
+  told.current = onRefs;
   const scroller = useRef<HTMLElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [view, setView] = useState(DEFAULT_VIEW);
@@ -48,7 +61,9 @@ export function RefsPanel({ repoId, onJump, onError, ref }: Props) {
     const asked = ++latest.current;
     commands.refsList(repoId).then(
       (r) => {
-        if (asked === latest.current) setRefs(r);
+        if (asked !== latest.current) return;
+        setRefs(r);
+        told.current?.(r);
       },
       (e) => report.current?.(e),
     );
@@ -72,7 +87,7 @@ export function RefsPanel({ repoId, onJump, onError, ref }: Props) {
     return () => watch.disconnect();
   }, []);
 
-  const sections = refs ? lines(refs, onJump) : null;
+  const sections = refs ? lines(refs, onJump, onMenu) : null;
   const first = Math.max(0, Math.floor(scrollTop / LINE_HEIGHT) - OVERSCAN);
   const last = Math.ceil((scrollTop + view) / LINE_HEIGHT) + OVERSCAN;
   let at = 0;
@@ -138,7 +153,8 @@ export function RefsPanel({ repoId, onJump, onError, ref }: Props) {
 }
 
 /** Every line of every section, each drawn on demand. */
-function lines(refs: Refs_Serialize, onJump: (oid: string) => void): Record<SectionName, Line[]> {
+function lines(refs: Refs_Serialize, onJump: (oid: string) => void, onMenu?: OpenMenu): Record<SectionName, Line[]> {
+  const menu = (target: RefTarget) => (onMenu ? (x: number, y: number) => onMenu(target, x, y) : undefined);
   const head = refs.head;
   const local: Line[] = [];
   if ("Detached" in head && head.Detached !== undefined) {
@@ -162,7 +178,12 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void): Record<Sect
   }
   for (const b of refs.locals) {
     local.push(() => (
-      <Item current={b.is_head} onClick={() => onJump(b.oid)} title={b.upstream ?? undefined}>
+      <Item
+        current={b.is_head}
+        onClick={() => onJump(b.oid)}
+        onMenu={menu({ kind: "Local", name: b.name, oid: b.oid, isHead: b.is_head })}
+        title={b.upstream ?? undefined}
+      >
         <span className="truncate">{b.name}</span>
         {(b.ahead > 0 || b.behind > 0) && (
           <span
@@ -182,17 +203,27 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void): Record<Sect
     Local: local,
     // A tag on something other than a commit has no commit to show.
     Remote: refs.remotes.map((r) => () => (
-      <Item onClick={r.oid ? () => onJump(r.oid!) : undefined}>
+      <Item
+        onClick={r.oid ? () => onJump(r.oid!) : undefined}
+        onMenu={r.oid ? menu({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
+      >
         <span className="truncate">{r.name}</span>
       </Item>
     )),
     Tags: refs.tags.map((t) => () => (
-      <Item onClick={t.oid ? () => onJump(t.oid!) : undefined}>
+      <Item
+        onClick={t.oid ? () => onJump(t.oid!) : undefined}
+        onMenu={t.oid ? menu({ kind: "Tag", name: t.name, oid: t.oid }) : undefined}
+      >
         <span className="truncate">{t.name}</span>
       </Item>
     )),
     Stashes: refs.stashes.map((st) => () => (
-      <Item onClick={() => onJump(st.oid)} title={st.message}>
+      <Item
+        onClick={() => onJump(st.oid)}
+        onMenu={menu({ kind: "Stash", index: st.index, oid: st.oid, message: st.message })}
+        title={st.message}
+      >
         <span className="shrink-0 text-fg-muted tabular-nums">{st.index}</span>
         <span className="truncate">{st.message}</span>
       </Item>
@@ -200,10 +231,17 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void): Record<Sect
   };
 }
 
-type ItemProps = { current?: boolean; onClick?: () => void; title?: string; children: ReactNode };
+type ItemProps = {
+  current?: boolean;
+  onClick?: () => void;
+  /** Opens the line's menu at a point. */
+  onMenu?: (x: number, y: number) => void;
+  title?: string;
+  children: ReactNode;
+};
 
 /** One line; a button when choosing it does something. */
-function Item({ current, onClick, title, children }: ItemProps) {
+function Item({ current, onClick, onMenu, title, children }: ItemProps) {
   const className = `flex h-full w-full min-w-0 items-center gap-2 pr-3 pl-6 text-left text-fg ${
     current ? "font-semibold" : ""
   }`;
@@ -212,7 +250,25 @@ function Item({ current, onClick, title, children }: ItemProps) {
       className={`${className} hover:bg-bg`}
       aria-current={current ? "true" : undefined}
       title={title}
+      aria-haspopup={onMenu ? "menu" : undefined}
       onClick={onClick}
+      onContextMenu={
+        onMenu &&
+        ((e: MouseEvent) => {
+          e.preventDefault();
+          e.currentTarget instanceof HTMLElement && e.currentTarget.focus();
+          onMenu(e.clientX, e.clientY);
+        })
+      }
+      onKeyDown={
+        onMenu &&
+        ((e: KeyboardEvent<HTMLButtonElement>) => {
+          if (e.key !== "ContextMenu" && !(e.key === "F10" && e.shiftKey)) return;
+          e.preventDefault();
+          const box = e.currentTarget.getBoundingClientRect();
+          onMenu(box.left + 24, box.bottom);
+        })
+      }
     >
       {children}
     </button>

@@ -13,6 +13,7 @@ const commands = vi.hoisted(() => ({
   commit: vi.fn(),
   refsList: vi.fn(),
   commitDetails: vi.fn(),
+  fileRead: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -39,6 +40,7 @@ vi.mock("../diff/DiffEditor", () => ({
       <button onClick={() => onSelectionChange?.(1, 2)}>select lines 1 to 2</button>
     </div>
   ),
+  TextEditor: ({ initial }: { initial: string }) => <pre data-testid="text-editor">{initial}</pre>,
 }));
 
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
@@ -158,17 +160,28 @@ test("ChangesPanel lists unstaged and staged separately with counts", async () =
   expect(screen.getByRole("heading", { name: /^Staged/ }).textContent).toContain("1");
 });
 
-test("refetches status only when RepoChanged includes Worktree or Index", async () => {
+test("refetches status on every RepoChanged of its repository, Refs included", async () => {
+  // The operation in progress follows Refs (MERGE_HEAD, rebase-merge, sequencer).
   await show();
-  expect(commands.status).toHaveBeenCalledTimes(1);
-  await emit("changed", { id: 1, scopes: ["Refs"] });
   expect(commands.status).toHaveBeenCalledTimes(1);
   await emit("changed", { id: 2, scopes: ["Worktree", "Index"] });
   expect(commands.status).toHaveBeenCalledTimes(1);
-  await emit("changed", { id: 1, scopes: ["Worktree"] });
+  await emit("changed", { id: 1, scopes: ["Refs"] });
   expect(commands.status).toHaveBeenCalledTimes(2);
-  await emit("changed", { id: 1, scopes: ["Refs", "Index"] });
+  await emit("changed", { id: 1, scopes: ["Worktree"] });
   expect(commands.status).toHaveBeenCalledTimes(3);
+});
+
+test("a Refs-only change does not read the chosen diff again", async () => {
+  commands.diffWorktreeFile.mockResolvedValue(diff("b.txt", "s1"));
+  await show();
+  fireEvent.click(screen.getByText("b.txt"));
+  await settle();
+  expect(commands.diffWorktreeFile).toHaveBeenCalledTimes(1);
+  await emit("changed", { id: 1, scopes: ["Refs"] });
+  expect(commands.diffWorktreeFile).toHaveBeenCalledTimes(1);
+  await emit("changed", { id: 1, scopes: ["Index"] });
+  expect(commands.diffWorktreeFile).toHaveBeenCalledTimes(2);
 });
 
 test("clicking Stage on a file calls stage with its path", async () => {
@@ -276,12 +289,23 @@ test("discarding an intent-to-add file says it empties the file", async () => {
   await settle();
 });
 
-test("conflicted files are listed without stage or discard actions", async () => {
+test("conflicted files are listed without stage or discard actions, and open in the conflict editor", async () => {
   commands.status.mockResolvedValue(status({ conflicted: ["both.txt"], in_progress: "Merge" }));
+  commands.fileRead.mockResolvedValue("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> feat\n");
   await show();
   const list = screen.getByRole("list", { name: "Conflicted files" });
   expect(within(list).getByText("both.txt")).toBeTruthy();
-  expect(within(list).queryAllByRole("button")).toHaveLength(0);
+  const buttons = within(list).queryAllByRole("button");
+  expect(buttons.map((b) => b.title)).toEqual(["Resolve both.txt"]);
+  fireEvent.click(buttons[0]);
+  await settle();
+  expect(commands.fileRead).toHaveBeenCalledWith(1, "both.txt");
+  expect(screen.getByRole("region", { name: "Resolve both.txt" })).toBeTruthy();
+  // Choosing a diff closes the conflict editor: one editor at a time.
+  commands.diffWorktreeFile.mockResolvedValue(diff("b.txt", "s1"));
+  fireEvent.click(screen.getByText("b.txt"));
+  await settle();
+  expect(screen.queryByRole("region", { name: "Resolve both.txt" })).toBeNull();
 });
 
 test("Commit is disabled with nothing staged or an empty message", async () => {

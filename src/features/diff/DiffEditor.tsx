@@ -1,15 +1,26 @@
 /**
- * The diff editor: one read-only CodeMirror view over a diff document. The only file
- * that imports CodeMirror; it is loaded with `React.lazy` by `DiffView`, so its code
- * stays out of the first bundle until a diff is shown. The view is created on mount and
- * destroyed on unmount, never hidden and kept.
+ * The diff editor: one read-only CodeMirror view over a diff document, and the text
+ * editor the conflict editor edits a file in. The only file that imports CodeMirror; it
+ * is loaded with `React.lazy` through `editorChunk.ts`, so its code stays out of the
+ * first bundle until an editor is shown. Each view is created on mount and destroyed on
+ * unmount, never hidden and kept.
  *
- * With `onSelectionChange` the text can be selected (still never changed), by mouse or
+ * With `onSelectionChange` the diff can be selected (still never changed), by mouse or
  * keyboard, and every change of selection reports the document lines it covers.
  */
 import { EditorState, RangeSetBuilder, Text } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView, gutter, GutterMarker, highlightSpecialChars } from "@codemirror/view";
-import { useEffect, useRef } from "react";
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  gutter,
+  GutterMarker,
+  highlightSpecialChars,
+  lineNumbers,
+  ViewPlugin,
+  type ViewUpdate,
+} from "@codemirror/view";
+import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import { diffPainted } from "../../measure/measure";
 import type { LineMeta } from "./toDocument";
 
@@ -181,4 +192,114 @@ const diffTheme = EditorView.theme({
     fontStyle: "italic",
   },
   "&.cm-editor ::selection, & .cm-selectionBackground": { backgroundColor: "var(--mg-selection)" },
+});
+
+/** What the conflict editor can ask of its text editor. */
+export type TextHandle = {
+  /** The text as edited, with the file's own line endings. */
+  text(): string;
+  /** `text` was saved: it is the file's content now, and edits are measured from it. */
+  saved(text: string): void;
+};
+
+type TextEditorProps = {
+  /** The text to start from: the file, or unsaved edits made earlier. */
+  initial: string;
+  /** The file's content on disk; the editor reports whether its text differs from it. */
+  base: string;
+  /** The editor's accessible name. */
+  label: string;
+  /** Called after each change with whether the text differs from `base`. */
+  onDirty: (dirty: boolean) => void;
+  /** Called with the text as edited when the editor goes away. */
+  onUnmount?: (text: string) => void;
+  handle: Ref<TextHandle>;
+};
+
+/**
+ * An editable view of one text file. The file's line endings are kept: a file with
+ * `\r\n` endings is split and joined on `\r\n` only, any other on `\n` only, so saving
+ * changes only what was edited. Lines that look like conflict markers are marked.
+ */
+export function TextEditor({ initial, base, label, onDirty, onUnmount, handle }: TextEditorProps) {
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
+  const baseDoc = useRef<Text | null>(null);
+  const callbacks = useRef({ onDirty, onUnmount });
+  callbacks.current = { onDirty, onUnmount };
+
+  useImperativeHandle(handle, () => ({
+    text: () => view.current?.state.sliceDoc() ?? initial,
+    saved: (text: string) => {
+      const v = view.current;
+      if (!v) return;
+      baseDoc.current = v.state.toText(text);
+      callbacks.current.onDirty(!v.state.doc.eq(baseDoc.current));
+    },
+  }));
+
+  useEffect(() => {
+    const separator = initial.includes("\r\n") || base.includes("\r\n") ? "\r\n" : "\n";
+    const state = EditorState.create({
+      doc: initial,
+      extensions: [
+        EditorState.lineSeparator.of(separator),
+        lineNumbers(),
+        highlightSpecialChars({ addSpecialChars: /[\u202a-\u202e\u2066-\u2069]/ }),
+        EditorView.contentAttributes.of({ "aria-label": label, "aria-multiline": "true" }),
+        markerLines,
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged && baseDoc.current) callbacks.current.onDirty(!update.state.doc.eq(baseDoc.current));
+        }),
+        diffTheme,
+        caretTheme,
+        textTheme,
+      ],
+    });
+    baseDoc.current = state.toText(base);
+    const v = new EditorView({ parent: host.current!, state });
+    view.current = v;
+    callbacks.current.onDirty(!state.doc.eq(baseDoc.current));
+    return () => {
+      callbacks.current.onUnmount?.(v.state.sliceDoc());
+      view.current = null;
+      v.destroy();
+    };
+  }, []);
+
+  return <div ref={host} className="h-full" />;
+}
+
+const MARKER = /^(<{7}|={7}|>{7}|\|{7})(\s|$)/;
+const markerLine = Decoration.line({ class: "mg-marker" });
+
+/** Marks the lines in view that look like conflict markers. */
+const markerLines = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = markers(view);
+    }
+    update(update: ViewUpdate) {
+      if (update.docChanged || update.viewportChanged) this.decorations = markers(update.view);
+    }
+  },
+  { decorations: (p) => p.decorations },
+);
+
+function markers(view: EditorView): DecorationSet {
+  const builder = new RangeSetBuilder<Decoration>();
+  for (const { from, to } of view.visibleRanges) {
+    for (let pos = from; pos <= to; ) {
+      const line = view.state.doc.lineAt(pos);
+      if (MARKER.test(line.text)) builder.add(line.from, line.from, markerLine);
+      pos = line.to + 1;
+    }
+  }
+  return builder.finish();
+}
+
+const textTheme = EditorView.theme({
+  ".cm-line": { padding: "0 12px 0 6px" },
+  ".mg-marker": { backgroundColor: "color-mix(in srgb, var(--mg-accent) 18%, transparent)", fontWeight: "600" },
 });

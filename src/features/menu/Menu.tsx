@@ -1,0 +1,125 @@
+/**
+ * A context menu at a point: mounted when opened, unmounted when closed. Focus moves to
+ * its first enabled item; Up and Down (wrapping), Home and End move between items; Enter
+ * or Space chooses one; Escape, Tab, a press outside or losing the window closes it.
+ * Focus then returns to what had it before the menu opened, if it is still there.
+ *
+ * Items run what they were built with when the menu opened: the menu never rebuilds its
+ * subject from a newer list.
+ */
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+
+export type MenuItem =
+  | {
+      label: string;
+      onSelect: () => void;
+      disabled?: boolean;
+      /** Why it is disabled, or what it does. */
+      title?: string;
+      /** Changes or loses something; drawn in the danger colour. */
+      danger?: boolean;
+    }
+  | "separator";
+
+type Props = {
+  label: string;
+  x: number;
+  y: number;
+  items: MenuItem[];
+  onClose: () => void;
+};
+
+export function Menu({ label, x, y, items, onClose }: Props) {
+  const box = useRef<HTMLDivElement>(null);
+  const [at, setAt] = useState({ x, y });
+  const close = useRef(onClose);
+  close.current = onClose;
+  // What had focus before the menu opened; it gets it back.
+  const before = useRef<HTMLElement | null>(null);
+
+  const buttons = () => [...(box.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not(:disabled)") ?? [])];
+
+  // Kept inside the window, measured before it is painted.
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const { width, height } = el.getBoundingClientRect();
+    setAt({
+      x: Math.max(0, Math.min(x, window.innerWidth - width - 4)),
+      y: Math.max(0, Math.min(y, window.innerHeight - height - 4)),
+    });
+  }, [x, y]);
+
+  useEffect(() => {
+    const el = box.current;
+    before.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    buttons()[0]?.focus();
+    const outside = (e: PointerEvent) => {
+      if (!box.current?.contains(e.target as Node)) close.current();
+    };
+    const blur = () => close.current();
+    document.addEventListener("pointerdown", outside, true);
+    window.addEventListener("blur", blur);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("blur", blur);
+      const active = document.activeElement;
+      const stranded = !active || active === document.body || (el?.contains(active) ?? false);
+      if (stranded && before.current?.isConnected) before.current.focus();
+    };
+  }, []);
+
+  function onKeyDown(e: KeyboardEvent) {
+    const list = buttons();
+    const i = list.indexOf(document.activeElement as HTMLButtonElement);
+    let next: number | null = null;
+    if (e.key === "ArrowDown") next = (i + 1) % list.length;
+    else if (e.key === "ArrowUp") next = (i - 1 + list.length) % list.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = list.length - 1;
+    else if (e.key === "Escape" || e.key === "Tab") {
+      e.preventDefault();
+      close.current();
+      return;
+    } else return;
+    e.preventDefault();
+    list[next]?.focus();
+  }
+
+  return (
+    <div
+      ref={box}
+      role="menu"
+      aria-label={label}
+      onKeyDown={onKeyDown}
+      onContextMenu={(e) => e.preventDefault()}
+      style={{ left: at.x, top: at.y }}
+      className="fixed z-40 flex min-w-48 flex-col rounded-md border border-border bg-bg py-1 text-sm text-fg shadow-lg"
+    >
+      {items.map((item, i) =>
+        item === "separator" ? (
+          <div key={i} role="separator" className="my-1 border-t border-border" />
+        ) : (
+          <button
+            key={i}
+            role="menuitem"
+            type="button"
+            disabled={item.disabled}
+            title={item.title}
+            onClick={() => {
+              // Focus goes back first, so a dialog the item opens returns it there too.
+              if (before.current?.isConnected) before.current.focus();
+              close.current();
+              item.onSelect();
+            }}
+            className={`px-3 py-1 text-left outline-none hover:bg-surface focus:bg-surface disabled:text-fg-muted disabled:hover:bg-transparent ${
+              item.danger ? "text-danger" : ""
+            }`}
+          >
+            {item.label}
+          </button>
+        ),
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,194 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Refs_Serialize } from "../../ipc/bindings";
+
+const commands = vi.hoisted(() => ({
+  status: vi.fn(),
+  branchSwitch: vi.fn(),
+  branchDelete: vi.fn(),
+  merge: vi.fn(),
+  rebase: vi.fn(),
+  cherryPick: vi.fn(),
+  revert: vi.fn(),
+  reset: vi.fn(),
+  checkoutDetached: vi.fn(),
+  stashApply: vi.fn(),
+  stashPop: vi.fn(),
+  stashDrop: vi.fn(),
+}));
+vi.mock("../../ipc/bindings", () => ({
+  commands,
+  events: {
+    repoChanged: { listen: () => Promise.resolve(() => {}) },
+    repoGone: { listen: () => Promise.resolve(() => {}) },
+  },
+}));
+
+import { ConfirmDialog } from "../confirm/ConfirmDialog";
+import { CommitMenu } from "../graph/CommitMenu";
+import { clearNotices, Notices } from "../oplog/Notice";
+import type { Workbench } from "./actions";
+import { RefMenu, type RefTarget } from "./RefMenu";
+
+const oid = (c: string) => c.repeat(40);
+const refs: Refs_Serialize = {
+  head: { Branch: "main" },
+  locals: [
+    { name: "feat", oid: oid("b"), upstream: null, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: null, ahead: 0, behind: 0, is_head: true },
+  ],
+  remotes: [{ name: "origin/main", oid: oid("a") }],
+  tags: [],
+  stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
+};
+
+const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+
+let current: Refs_Serialize = refs;
+let watches: { still: (r: Refs_Serialize) => boolean; ctrl: AbortController }[] = [];
+const bench: Workbench = {
+  repoId: 1,
+  refs: () => current,
+  watch(still) {
+    const ctrl = new AbortController();
+    watches.push({ still, ctrl });
+    return { signal: ctrl.signal, stop: () => {} };
+  },
+  openDialog: vi.fn(),
+};
+
+/** The references change, as a refresh would report them. */
+async function refsBecome(next: Refs_Serialize) {
+  current = next;
+  for (const w of watches) if (!w.still(next)) w.ctrl.abort();
+  await settle();
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  clearNotices();
+  current = refs;
+  watches = [];
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: [], in_progress: null });
+});
+afterEach(cleanup);
+
+function showRefMenu(target: RefTarget) {
+  const onClose = vi.fn();
+  render(
+    <>
+      <Notices />
+      <RefMenu bench={bench} target={target} x={10} y={10} onClose={onClose} />
+      <ConfirmDialog />
+    </>,
+  );
+  return onClose;
+}
+
+const names = () => screen.getAllByRole("menuitem").map((m) => m.textContent);
+
+test("ref menu offers switch, merge, rebase, rename, delete for a local branch", () => {
+  showRefMenu({ kind: "Local", name: "feat", oid: oid("b"), isHead: false });
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(names()).toEqual(
+    expect.arrayContaining(["Switch to feat", "Merge feat into main", "Rebase main onto feat", "Rename feat…", "Delete feat"]),
+  );
+  // The first item has focus, and the arrow keys move through the items.
+  expect(document.activeElement?.textContent).toBe("Switch to feat");
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(document.activeElement?.textContent).toBe("Merge feat into main");
+});
+
+test("ref menu actions send full reference names where a revision is meant", async () => {
+  commands.merge.mockResolvedValue("Done");
+  const onClose = showRefMenu({ kind: "Local", name: "feat", oid: oid("b"), isHead: false });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Merge feat into main" }));
+  await settle();
+  expect(onClose).toHaveBeenCalled();
+  expect(commands.merge).toHaveBeenCalledWith(1, "refs/heads/feat");
+});
+
+test("commit menu offers cherry-pick, revert, reset (three modes), new branch here, checkout", () => {
+  render(<CommitMenu bench={bench} commit={{ oid: oid("d"), summary: "Fix it", isMerge: false }} x={0} y={0} onClose={() => {}} />);
+  const items = names();
+  expect(items).toEqual(
+    expect.arrayContaining([
+      "Cherry-pick ddddddd",
+      "Revert ddddddd",
+      "Reset main here: soft",
+      "Reset main here: mixed",
+      "Reset main here: hard…",
+      "New branch here…",
+      "Check out ddddddd",
+    ]),
+  );
+});
+
+test("hard reset, stash drop and force delete each ask for confirmation", async () => {
+  // Hard reset: the dialog names the commit and what is lost.
+  commands.reset.mockResolvedValue(null);
+  render(
+    <>
+      <CommitMenu bench={bench} commit={{ oid: oid("d"), summary: "Fix it", isMerge: false }} x={0} y={0} onClose={() => {}} />
+      <ConfirmDialog />
+    </>,
+  );
+  fireEvent.click(screen.getByRole("menuitem", { name: "Reset main here: hard…" }));
+  await settle();
+  let dialog = screen.getByRole("alertdialog");
+  expect(dialog.textContent).toContain("ddddddd");
+  expect(dialog.textContent).toContain("Fix it");
+  expect(dialog.textContent).toMatch(/uncommitted changes in the working tree and the index/);
+  expect(commands.reset).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Reset hard" }));
+  await settle();
+  expect(commands.reset).toHaveBeenCalledWith(1, oid("d"), "Hard");
+  cleanup();
+
+  // Stash drop.
+  commands.stashDrop.mockResolvedValue(null);
+  showRefMenu({ kind: "Stash", index: 0, oid: oid("c"), message: "WIP on main: tidy" });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Drop stash 0…" }));
+  await settle();
+  dialog = screen.getByRole("alertdialog");
+  expect(dialog.textContent).toContain("WIP on main: tidy");
+  expect(commands.stashDrop).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Drop" }));
+  await settle();
+  expect(commands.stashDrop).toHaveBeenCalledWith(1, 0, oid("c"));
+});
+
+test("a stash drop confirmation is withdrawn when the stash list changes", async () => {
+  showRefMenu({ kind: "Stash", index: 0, oid: oid("c"), message: "WIP on main: tidy" });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Drop stash 0…" }));
+  await settle();
+  expect(screen.getByRole("alertdialog")).toBeTruthy();
+  await refsBecome({ ...refs, stashes: [{ index: 0, message: "newer", oid: oid("e") }, { ...refs.stashes[0], index: 1 }] });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.stashDrop).not.toHaveBeenCalled();
+});
+
+test("deleting an unmerged branch shows the NotMerged explanation and offers a confirmed force delete", async () => {
+  commands.branchDelete.mockRejectedValueOnce({
+    kind: "NotMerged",
+    message: 'The branch "feat" is not fully merged. Deleting it may lose commits.',
+    detail: "error: the branch 'feat' is not fully merged",
+  });
+  commands.branchDelete.mockResolvedValueOnce(null);
+  showRefMenu({ kind: "Local", name: "feat", oid: oid("b"), isHead: false });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Delete feat" }));
+  await settle();
+  expect(commands.branchDelete).toHaveBeenCalledWith(1, "feat", false);
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog.textContent).toContain("is not fully merged");
+  expect(commands.branchDelete).toHaveBeenCalledTimes(1);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Force delete" }));
+  await settle();
+  expect(commands.branchDelete).toHaveBeenLastCalledWith(1, "feat", true);
+});
+
+test("Escape closes a menu", () => {
+  const onClose = showRefMenu({ kind: "Local", name: "feat", oid: oid("b"), isHead: false });
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  expect(onClose).toHaveBeenCalled();
+});
