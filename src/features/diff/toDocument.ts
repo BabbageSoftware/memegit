@@ -15,6 +15,9 @@ export type LineMeta = {
   hunkStart: boolean;
   /** The file's last line, with no newline after it. */
   noNewline: boolean;
+  /** Where the line is in the diff: its hunk's index, and its index in that hunk's lines. */
+  hunk: number;
+  line: number;
 };
 
 export type DiffDocument = { text: string; lineMeta: LineMeta[] };
@@ -34,6 +37,8 @@ export function toDocument(diff: FileDiff): DiffDocument {
         newNo: line.new_no ?? null,
         hunkStart: h > 0 && i === 0,
         noNewline: line.no_newline,
+        hunk: h,
+        line: i,
       });
     });
   });

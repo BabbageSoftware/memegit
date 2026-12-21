@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { GraphRow } from "../../ipc/bindings";
 
@@ -10,6 +10,7 @@ const commands = vi.hoisted(() => ({
   repoGone: vi.fn(),
   commitDetails: vi.fn(),
   diffCommitFile: vi.fn(),
+  status: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -31,6 +32,8 @@ vi.mock("../../measure/measure", () => ({
   scrollIfMeasuring: vi.fn(),
   onScrollMeasured: () => () => {},
   runDiffScript: vi.fn(),
+  stageIfMeasuring: vi.fn(),
+  stagedListPainted: vi.fn(),
 }));
 vi.mock("../diff/DiffEditor", () => ({
   default: ({ text }: { text: string }) => <pre data-testid="diff-editor">{text}</pre>,
@@ -87,6 +90,7 @@ beforeEach(() => {
     Promise.resolve({ generation: 0, index: Number(oid) < 100_000 ? Number(oid) : null }),
   );
   commands.repoGone.mockResolvedValue(false);
+  commands.status.mockResolvedValue({ staged: [], unstaged: [{ path: "w.txt", old_path: null, kind: "Modified" }], conflicted: [], in_progress: null });
   commands.commitDetails.mockImplementation((_id: number, oid: string) =>
     Promise.resolve({
       oid,
@@ -194,10 +198,22 @@ test("a reference whose commit is not in the completed graph changes nothing", a
   expect(liveText()).toContain("summary 9000");
 });
 
+test("with no commit selected the right pane shows the working changes, and returns to them", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  const changes = await screen.findByRole("complementary", { name: "Working changes" });
+  expect(await within(changes).findByText("w.txt")).toBeTruthy();
+  expect(commands.status).toHaveBeenCalledWith(5);
+  await frame();
+  fireEvent.click(await screen.findByRole("button", { name: "v2" }));
+  await frame();
+  await frame();
+  expect(screen.queryByRole("complementary", { name: "Working changes" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "← Working changes" }));
+  expect(await within(screen.getByRole("complementary", { name: "Working changes" })).findByText("w.txt")).toBeTruthy();
+});
+
 test("the selected commit's details show on the right and its file's diff in the bottom panel", async () => {
   render(<Workspace repoId={5} onError={() => {}} />);
-  const details = await screen.findByRole("complementary", { name: "Commit details" });
-  expect(details.textContent).toContain("Select a commit");
   expect(commands.commitDetails).not.toHaveBeenCalled();
   await frame();
   fireEvent.click(await screen.findByRole("button", { name: "v2" }));
@@ -205,6 +221,7 @@ test("the selected commit's details show on the right and its file's diff in the
   await frame();
   expect(commands.commitDetails).toHaveBeenCalledWith(5, oidOf(9_000));
   expect(await screen.findByText("message of 9000")).toBeTruthy();
+  const details = screen.getByRole("complementary", { name: "Commit details" });
   fireEvent.click(screen.getByRole("button", { name: /f\.txt/ }));
   const editor = await screen.findByTestId("diff-editor");
   expect(editor.textContent).toBe("line of 9000");

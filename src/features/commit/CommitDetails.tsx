@@ -143,7 +143,8 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
   );
 }
 
-const KIND_LETTER: Record<ChangeKind, string> = {
+/** One letter per kind of change, as the file lists show it. */
+export const KIND_LETTER: Record<ChangeKind, string> = {
   Added: "A",
   Modified: "M",
   Deleted: "D",

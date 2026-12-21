@@ -11,9 +11,11 @@ import {
   onScrollMeasured,
   runDiffScript,
   runScrollScript,
+  runStageScript,
   SCROLL_DURATION_MS,
   scrollIfMeasuring,
   scrollStats,
+  stagedListPainted,
 } from "./measure";
 
 /** A manual frame clock: `step(ms)` runs the callbacks queued for the next frame. */
@@ -218,4 +220,28 @@ test("runDiffScript rejects when the fixture has no 2,000-line commit", async ()
   commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [] });
   await expect(runDiffScript(4, () => {})).rejects.toThrow(DIFF_TAG);
   expect(commands.measureMark).not.toHaveBeenCalled();
+});
+
+test("runStageScript times the click on Stage until the staged list showing the file is presented", async () => {
+  const folder = document.createElement("button");
+  folder.dataset.stagePath = "new-folder/";
+  const file = document.createElement("button");
+  file.dataset.stagePath = "dir/a.txt";
+  // The staged list is repainted two frames after the click: first without the file
+  // (an older status), then with it.
+  file.onclick = () =>
+    requestAnimationFrame(() => {
+      stagedListPainted(["other.txt"]);
+      requestAnimationFrame(() => stagedListPainted(["dir/a.txt", "other.txt"]));
+    });
+  folder.onclick = () => {
+    throw new Error("an untracked folder is never the one timed");
+  };
+  document.body.append(folder, file);
+  const done = runStageScript();
+  await steps(10, 6);
+  expect(await done).toBe(40); // two frames to the repaint, two more until it is presented
+  expect(commands.measureMark.mock.calls).toEqual([["StageShown", null, 40]]);
+  folder.remove();
+  file.remove();
 });

@@ -17,3 +17,7 @@ test("measure-memory.sh sums resident memory over a known set of processes", () 
 test("measure-scroll.sh fails blank rows, slow frames, slow graphs and failed runs", () => {
   expect(selfTest("measure-scroll.sh")).toContain("self-test PASS");
 });
+
+test("measure-stage.sh fails a stage_ms of 100 or more and failed runs", () => {
+  expect(selfTest("measure-stage.sh")).toContain("self-test PASS");
+});

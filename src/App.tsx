@@ -3,6 +3,8 @@ import { commands, type CoreError, type HeadState, type RepoId, type RepoInfo, t
 import { toCoreError } from "./ipc/errors";
 import { TabBar } from "./features/tabs/TabBar";
 import { Workspace } from "./features/layout/Workspace";
+import { ConfirmDialog } from "./features/confirm/ConfirmDialog";
+import { notifyError, Notices } from "./features/oplog/Notice";
 
 type Startup = { state: "checking" } | { state: "ready" } | { state: "failed"; error: CoreError };
 
@@ -13,9 +15,8 @@ export default function App() {
   const [activeId, setActiveId] = useState<RepoId | null>(null);
   const [recent, setRecent] = useState<string[]>([]);
   const [notices, setNotices] = useState<string[]>([]);
-  const [errors, setErrors] = useState<CoreError[]>([]);
 
-  const report = (e: unknown) => setErrors((list) => [...list, toCoreError(e)]);
+  const report = (e: unknown) => notifyError(toCoreError(e));
 
   useEffect(() => {
     commands.appVersion().then(setVersion, report);
@@ -76,12 +77,9 @@ export default function App() {
         onOpen={() => commands.repoOpenDialog().then(refreshIfOpened, report)}
         onInit={() => commands.repoInitDialog().then(refreshIfOpened, report)}
       />
-      <Messages
-        notices={notices}
-        errors={errors}
-        onDismissNotice={(i) => setNotices((l) => l.filter((_, j) => j !== i))}
-        onDismissError={(i) => setErrors((l) => l.filter((_, j) => j !== i))}
-      />
+      <Messages notices={notices} onDismissNotice={(i) => setNotices((l) => l.filter((_, j) => j !== i))} />
+      <Notices />
+      <ConfirmDialog />
       {active ? (
         <main className="flex min-h-0 flex-1 flex-col">
           <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3 text-sm">
@@ -122,43 +120,22 @@ function describeHead(head: HeadState): string {
 
 type MessagesProps = {
   notices: string[];
-  errors: CoreError[];
   onDismissNotice: (index: number) => void;
-  onDismissError: (index: number) => void;
 };
 
-/** Notices (informational) and errors (a command failed), each dismissible. */
-function Messages({ notices, errors, onDismissNotice, onDismissError }: MessagesProps) {
-  if (notices.length === 0 && errors.length === 0) return null;
+/** Informational notices, each dismissible. Failures go to `notifyError`. */
+function Messages({ notices, onDismissNotice }: MessagesProps) {
+  if (notices.length === 0) return null;
   return (
-    <div className="flex flex-col gap-px border-b border-border text-sm">
-      {notices.length > 0 && (
-        <ul role="status" className="bg-surface px-3 py-1">
-          {notices.map((text, i) => (
-            <li key={i} className="flex justify-between gap-2">
-              <span>{text}</span>
-              <button aria-label="Dismiss" onClick={() => onDismissNotice(i)}>
-                ×
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {errors.length > 0 && (
-        <ul role="alert" className="bg-surface px-3 py-1 text-accent">
-          {errors.map((e, i) => (
-            <li key={i} className="flex justify-between gap-2">
-              <span>
-                {e.message}
-                {e.detail && <span className="ml-2 text-fg-muted">{e.detail}</span>}
-              </span>
-              <button aria-label="Dismiss" onClick={() => onDismissError(i)}>
-                ×
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <ul role="status" className="border-b border-border bg-surface px-3 py-1 text-sm">
+      {notices.map((text, i) => (
+        <li key={i} className="flex justify-between gap-2">
+          <span>{text}</span>
+          <button aria-label="Dismiss" onClick={() => onDismissNotice(i)}>
+            ×
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }

@@ -3,6 +3,9 @@
  * that imports CodeMirror; it is loaded with `React.lazy` by `DiffView`, so its code
  * stays out of the first bundle until a diff is shown. The view is created on mount and
  * destroyed on unmount, never hidden and kept.
+ *
+ * With `onSelectionChange` the text can be selected (still never changed), by mouse or
+ * keyboard, and every change of selection reports the document lines it covers.
  */
 import { EditorState, RangeSetBuilder, Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, gutter, GutterMarker, highlightSpecialChars } from "@codemirror/view";
@@ -15,10 +18,18 @@ type Props = {
   lineMeta: LineMeta[];
   /** The editor's accessible name. */
   label?: string;
+  /**
+   * Makes the lines selectable and reports each new selection as the first and last
+   * document line it covers (0-based); a cursor covers its own line.
+   */
+  onSelectionChange?: (fromLine: number, toLine: number) => void;
 };
 
-export default function DiffEditor({ text, lineMeta, label = "Diff" }: Props) {
+export default function DiffEditor({ text, lineMeta, label = "Diff", onSelectionChange }: Props) {
   const host = useRef<HTMLDivElement>(null);
+  const report = useRef(onSelectionChange);
+  report.current = onSelectionChange;
+  const selectable = onSelectionChange !== undefined;
 
   useEffect(() => {
     // Split on `\n` only: a lone `\r` inside a line stays in it, so the document keeps
@@ -31,7 +42,9 @@ export default function DiffEditor({ text, lineMeta, label = "Diff" }: Props) {
         extensions: [
           EditorState.lineSeparator.of("\n"),
           EditorState.readOnly.of(true),
-          EditorView.editable.of(false),
+          // Editable only so the text can be selected; read-only keeps it unchanged.
+          EditorView.editable.of(selectable),
+          selectable ? selectionReporter((from, to) => report.current?.(from, to)) : [],
           // Control characters and every bidirectional embedding, override and isolate
           // (U+202A–202E, U+2066–2069; CodeMirror's default misses some) are shown as
           // visible marks, never left to reorder or hide text from the reviewer.
@@ -42,14 +55,31 @@ export default function DiffEditor({ text, lineMeta, label = "Diff" }: Props) {
           signGutter(lineMeta),
           EditorView.decorations.of(lineDecorations(doc, lineMeta)),
           diffTheme,
+          selectable ? caretTheme : [],
         ],
       }),
     });
     diffPainted();
     return () => view.destroy();
-  }, [text, lineMeta, label]);
+  }, [text, lineMeta, label, selectable]);
 
   return <div ref={host} className="h-full" />;
+}
+
+/**
+ * Reports the document lines the main selection covers whenever it changes. A selection
+ * that ends at the very start of a line does not cover that line.
+ */
+function selectionReporter(report: (fromLine: number, toLine: number) => void) {
+  return EditorView.updateListener.of((update) => {
+    if (!update.selectionSet) return;
+    const { doc, selection } = update.state;
+    const { from, to } = selection.main;
+    const first = doc.lineAt(from);
+    let last = doc.lineAt(to);
+    if (to > from && to === last.from && last.number > first.number) last = doc.line(last.number - 1);
+    report(first.number - 1, last.number - 1);
+  });
 }
 
 class TextMarker extends GutterMarker {
@@ -117,6 +147,9 @@ function lineDecorations(doc: Text, lineMeta: LineMeta[]): DecorationSet {
   });
   return builder.finish();
 }
+
+/** A visible caret where lines can be selected with the keyboard. */
+const caretTheme = EditorView.theme({ ".cm-content": { caretColor: "var(--mg-fg)" } });
 
 /** memegit's own look, from the theme's variables: follows light and dark by itself. */
 const diffTheme = EditorView.theme({

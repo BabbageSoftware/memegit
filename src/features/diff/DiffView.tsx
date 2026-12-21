@@ -1,10 +1,16 @@
 /**
- * One file's diff, read-only: its path, a notice when there is no text to show or only
- * part of it, and the lines in a CodeMirror editor. The editor's code is loaded the
- * first time a diff with lines is shown, never before.
+ * One file's diff: its path, a notice when there is no text to show or only part of it,
+ * and the lines in a CodeMirror editor. The editor's code is loaded the first time a
+ * diff with lines is shown, never before.
+ *
+ * In `stage` or `unstage` mode the lines can be selected, and a button hands the
+ * selected changed lines to `onApply`, where line staging can take them: a whole,
+ * untruncated text diff of a file that kept its name and type (and, to unstage, is not
+ * staged for deletion), as the core requires. Otherwise it says to use the whole file.
  */
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import type { FileDiff } from "../../ipc/bindings";
+import type { FileDiff, LineSelection } from "../../ipc/bindings";
+import { selectionFromRange } from "./selection";
 import { toDocument } from "./toDocument";
 
 type EditorModule = typeof import("./DiffEditor");
@@ -37,12 +43,40 @@ const DiffEditor = lazy(() => {
   return now as Promise<EditorModule>;
 });
 
-type Props = { diff: FileDiff };
+export type DiffMode = "view" | "stage" | "unstage";
 
-export function DiffView({ diff }: Props) {
+type Props = {
+  diff: FileDiff;
+  /** `view` (the default) only shows; `stage` and `unstage` offer the selected lines. */
+  mode?: DiffMode;
+  /** Called with the selected changed lines when the person stages or unstages them. */
+  onApply?: (selection: LineSelection[]) => void;
+  /** A line operation is under way or its result not yet read: the button waits. */
+  busy?: boolean;
+};
+
+/** Why line staging cannot take this diff in `mode`; null when it can. */
+function lineStagingRefusal(diff: FileDiff, mode: DiffMode, lines: number): string | null {
+  if (lines === 0) return ""; // no editor: the notice says why
+  if (diff.truncated) return "Only part of this diff is shown, so lines cannot be chosen";
+  if (diff.kind === "Renamed" || diff.kind === "TypeChanged") return "This file changed name or type";
+  if (diff.kind === "Conflicted") return "This file has unresolved conflicts";
+  if (mode === "unstage" && diff.kind === "Deleted") return "This file is staged for deletion";
+  return null;
+}
+
+export function DiffView({ diff, mode = "view", onApply, busy = false }: Props) {
   const doc = useMemo(() => toDocument(diff), [diff]);
   const hasLines = doc.lineMeta.length > 0;
   const [editor, setEditor] = useState<"loading" | "ready" | "failed">(editorModule ? "ready" : "loading");
+  // The selected document lines, for this diff only: a new diff starts with none.
+  const [range, setRange] = useState<{ diff: FileDiff; from: number; to: number } | null>(null);
+  const refusal = mode === "view" ? null : lineStagingRefusal(diff, mode, doc.lineMeta.length);
+  const lineStaging = mode !== "view" && refusal === null;
+  const selection = useMemo(
+    () => (range && range.diff === diff ? selectionFromRange(doc.lineMeta, range.from, range.to) : []),
+    [range, diff, doc],
+  );
 
   useEffect(() => {
     if (!hasLines || editor !== "loading") return;
@@ -81,6 +115,17 @@ export function DiffView({ diff }: Props) {
         )}
         <span className="truncate font-medium">{diff.path}</span>
         {diff.crlf && <span className="shrink-0 text-fg-muted">CRLF</span>}
+        {lineStaging && (
+          <button
+            className="ml-auto shrink-0 rounded border border-border px-2 py-px hover:bg-surface disabled:opacity-50 disabled:hover:bg-transparent"
+            disabled={busy || selection.length === 0}
+            title={selection.length === 0 ? "Select changed lines first" : undefined}
+            onClick={() => onApply?.(selection)}
+          >
+            {mode === "stage" ? "Stage selected lines" : "Unstage selected lines"}
+          </button>
+        )}
+        {refusal && <span className="ml-auto shrink-0 text-fg-muted">{refusal}: use the whole file.</span>}
       </header>
       {notice && (
         <p role="note" className="shrink-0 border-b border-border bg-surface px-3 py-1 text-xs text-fg-muted">
@@ -90,7 +135,12 @@ export function DiffView({ diff }: Props) {
       {hasLines && editor === "ready" && (
         <div className="min-h-0 flex-1">
           <Suspense fallback={null}>
-            <DiffEditor text={doc.text} lineMeta={doc.lineMeta} label={`Diff of ${diff.path}`} />
+            <DiffEditor
+              text={doc.text}
+              lineMeta={doc.lineMeta}
+              label={`Diff of ${diff.path}`}
+              onSelectionChange={lineStaging ? (from, to) => setRange({ diff, from, to }) : undefined}
+            />
           </Suspense>
         </div>
       )}

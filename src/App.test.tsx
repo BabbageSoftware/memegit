@@ -17,6 +17,7 @@ const commands = vi.hoisted(() => ({
   repoGone: vi.fn(),
   measureMark: vi.fn(),
   measureConfig: vi.fn(),
+  status: vi.fn(),
 }));
 vi.mock("./ipc/bindings", () => ({
   commands,
@@ -28,11 +29,13 @@ vi.mock("./ipc/bindings", () => ({
 }));
 
 import App from "./App";
+import { clearNotices } from "./features/oplog/Notice";
 
 afterEach(cleanup);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearNotices();
   commands.appVersion.mockResolvedValue("9.8.7");
   commands.startupCheck.mockResolvedValue(null);
   commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
@@ -42,7 +45,8 @@ beforeEach(() => {
   commands.graphIndexOf.mockResolvedValue({ generation: 0, index: null });
   commands.repoGone.mockResolvedValue(false);
   commands.measureMark.mockResolvedValue(undefined);
-  commands.measureConfig.mockResolvedValue({ active: false, scroll: false });
+  commands.measureConfig.mockResolvedValue({ active: false, scroll: false, stage: false });
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: [], in_progress: null });
   // jsdom has no canvas; the graph skips drawing without a context.
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
 });
@@ -89,14 +93,15 @@ test("an opened repository appears as the active tab with its branch", async () 
   expect(screen.getByText("main (no commits yet)")).toBeTruthy();
 });
 
-test("an open repository shows its references, graph and the details pane", async () => {
+test("an open repository shows its references, graph and the working changes", async () => {
   const proj = { id: 4, name: "proj", path: "/work/proj", head: { Unborn: "main" } };
   commands.sessionRestore.mockResolvedValue({ tabs: [proj], active: 0, recent: [], dropped: [] });
   render(<App />);
   expect(await screen.findByRole("navigation", { name: "References" })).toBeTruthy();
   expect(screen.getByLabelText("Commit graph")).toBeTruthy();
   expect(screen.getAllByRole("separator")).toHaveLength(2);
-  expect(screen.getByRole("complementary", { name: "Commit details" }).textContent).toContain("Select a commit");
+  expect(screen.getByRole("complementary", { name: "Working changes" })).toBeTruthy();
+  expect(commands.status).toHaveBeenCalledWith(4);
   expect(commands.refsList).toHaveBeenCalledWith(4);
   expect(commands.graphLen).toHaveBeenCalledWith(4);
 });

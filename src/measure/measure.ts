@@ -201,3 +201,58 @@ export function scrollIfMeasuring(el: HTMLElement): void {
     if (scroll) runScrollScript(el).then(undefined, (e) => console.error("scroll script failed", e));
   });
 }
+
+/** Resolves with the time the staged list showing `path` is presented; see {@link stagedListPainted}. */
+let stageWaiter: { path: string; resolve: (at: number) => void } | null = null;
+
+/**
+ * Call after the working changes panel has rendered a status whose staged list is
+ * `staged`. Outside the stage script it does nothing.
+ */
+export function stagedListPainted(staged: string[]): void {
+  const waiter = stageWaiter;
+  if (!waiter || !staged.includes(waiter.path)) return;
+  stageWaiter = null;
+  afterNextPaint().then(() => waiter.resolve(performance.now()));
+}
+
+/**
+ * The staging timing: clicks the Stage button of the first unstaged file (an element
+ * with `data-stage-path`, not an untracked folder) and times the click until the staged
+ * list showing that file has been presented, sending it as `StageShown`. Resolves with
+ * the time.
+ */
+export async function runStageScript(): Promise<number> {
+  const button = await waitForElement(
+    () => [...document.querySelectorAll<HTMLElement>("[data-stage-path]")].find((el) => !el.dataset.stagePath!.endsWith("/")),
+    "unstaged file to stage",
+  );
+  const path = button.dataset.stagePath!;
+  const shown = new Promise<number>((resolve) => (stageWaiter = { path, resolve }));
+  const clicked = performance.now();
+  button.click();
+  const ms = (await shown) - clicked;
+  send("StageShown", null, ms);
+  return ms;
+}
+
+let stageRequested: Promise<boolean> | null = null;
+
+/**
+ * In measurement mode with `--stage`, runs {@link runStageScript} once; call it when the
+ * working changes panel shows unstaged files. Outside measurement mode it does nothing
+ * beyond asking the core once.
+ */
+export function stageIfMeasuring(): void {
+  if (stageRequested) return;
+  stageRequested = commands.measureConfig().then(
+    (config) => config.stage,
+    (e) => {
+      console.error("measure_config failed", e);
+      return false;
+    },
+  );
+  stageRequested.then((stage) => {
+    if (stage) runStageScript().then(undefined, (e) => console.error("stage script failed", e));
+  });
+}

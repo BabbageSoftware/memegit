@@ -1,0 +1,355 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { FileDiff_Serialize, Status_Serialize } from "../../ipc/bindings";
+
+const commands = vi.hoisted(() => ({
+  status: vi.fn(),
+  diffWorktreeFile: vi.fn(),
+  stage: vi.fn(),
+  unstage: vi.fn(),
+  stageLines: vi.fn(),
+  unstageLines: vi.fn(),
+  discard: vi.fn(),
+  commit: vi.fn(),
+  refsList: vi.fn(),
+  commitDetails: vi.fn(),
+}));
+type Listener = (e: { payload: unknown }) => void;
+const { listeners, event } = vi.hoisted(() => {
+  const listeners = { map: new Map<string, Listener[]>() };
+  const event = (name: string) => ({
+    listen: (cb: Listener) => {
+      listeners.map.set(name, [...(listeners.map.get(name) ?? []), cb]);
+      return Promise.resolve(() => listeners.map.set(name, (listeners.map.get(name) ?? []).filter((l) => l !== cb)));
+    },
+  });
+  return { listeners, event };
+});
+vi.mock("../../ipc/bindings", () => ({
+  commands,
+  events: { repoChanged: event("changed"), repoGone: event("gone") },
+}));
+vi.mock("../../measure/measure", () => ({ stageIfMeasuring: vi.fn(), stagedListPainted: vi.fn() }));
+// The real editor is CodeMirror; the stand-in shows the text and lets a test select
+// document lines 1 to 2, as dragging over them would.
+vi.mock("../diff/DiffEditor", () => ({
+  default: ({ text, onSelectionChange }: { text: string; onSelectionChange?: (from: number, to: number) => void }) => (
+    <div>
+      <pre data-testid="diff-editor">{text}</pre>
+      <button onClick={() => onSelectionChange?.(1, 2)}>select lines 1 to 2</button>
+    </div>
+  ),
+}));
+
+import { ConfirmDialog } from "../confirm/ConfirmDialog";
+import { clearNotices, Notices } from "../oplog/Notice";
+import { ChangesPanel } from "./ChangesPanel";
+
+const HEAD = "h".repeat(40);
+
+function status(over: Partial<Status_Serialize> = {}): Status_Serialize {
+  return {
+    staged: [{ path: "a.txt", old_path: null, kind: "Added" }],
+    unstaged: [
+      { path: "b.txt", old_path: null, kind: "Modified" },
+      { path: "c/", old_path: null, kind: "Untracked" },
+    ],
+    conflicted: [],
+    in_progress: null,
+    ...over,
+  };
+}
+
+function diff(path: string, stamp: string, last = "new"): FileDiff_Serialize {
+  return {
+    path,
+    old_path: null,
+    kind: "Modified",
+    body: {
+      Text: [
+        {
+          old_start: 1,
+          old_lines: 3,
+          new_start: 1,
+          new_lines: 3,
+          lines: [
+            { kind: "Context", old_no: 1, new_no: 1, text: "keep", no_newline: false },
+            { kind: "Del", old_no: 2, new_no: null, text: "old", no_newline: false },
+            { kind: "Add", old_no: null, new_no: 2, text: last, no_newline: false },
+            { kind: "Context", old_no: 3, new_no: 3, text: "end", no_newline: false },
+          ],
+        },
+      ],
+    },
+    truncated: false,
+    crlf: false,
+    stamp,
+  };
+}
+
+/** A promise settled by the test, to hold an answer back. */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)));
+  return { promise, resolve, reject };
+}
+
+const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+
+async function emit(name: string, payload: unknown) {
+  await act(async () => {
+    for (const l of listeners.map.get(name) ?? []) l({ payload });
+  });
+  await settle();
+}
+
+async function show() {
+  render(
+    <>
+      <Notices />
+      <ChangesPanel repoId={1} />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  listeners.map.clear();
+  clearNotices();
+  commands.status.mockResolvedValue(status());
+  commands.diffWorktreeFile.mockResolvedValue(diff("b.txt", "stamp-1"));
+  for (const write of [commands.stage, commands.unstage, commands.stageLines, commands.unstageLines, commands.discard]) {
+    write.mockResolvedValue(null);
+  }
+  commands.commit.mockResolvedValue(HEAD);
+  commands.refsList.mockResolvedValue({
+    head: { Branch: "main" },
+    locals: [{ name: "main", oid: HEAD, upstream: null, ahead: 0, behind: 0, is_head: true }],
+    remotes: [],
+    tags: [],
+    stashes: [],
+  });
+  commands.commitDetails.mockResolvedValue({
+    oid: HEAD,
+    message: "Fix the thing\n\nIt was broken.\n",
+    author: { name: "A", email: "a@example.com" },
+    committer: { name: "A", email: "a@example.com" },
+    time: 0,
+    parents: [],
+    files: [],
+  });
+});
+
+afterEach(cleanup);
+
+test("ChangesPanel lists unstaged and staged separately with counts", async () => {
+  await show();
+  const unstaged = screen.getByRole("list", { name: "Unstaged changes" });
+  const staged = screen.getByRole("list", { name: "Staged changes" });
+  expect(within(unstaged).getByText("b.txt")).toBeTruthy();
+  expect(within(unstaged).getByText("c/")).toBeTruthy();
+  expect(within(unstaged).queryByText("a.txt")).toBeNull();
+  expect(within(staged).getByText("a.txt")).toBeTruthy();
+  expect(within(staged).queryByText("b.txt")).toBeNull();
+  expect(screen.getByRole("heading", { name: /Unstaged/ }).textContent).toContain("2");
+  expect(screen.getByRole("heading", { name: /^Staged/ }).textContent).toContain("1");
+});
+
+test("refetches status only when RepoChanged includes Worktree or Index", async () => {
+  await show();
+  expect(commands.status).toHaveBeenCalledTimes(1);
+  await emit("changed", { id: 1, scopes: ["Refs"] });
+  expect(commands.status).toHaveBeenCalledTimes(1);
+  await emit("changed", { id: 2, scopes: ["Worktree", "Index"] });
+  expect(commands.status).toHaveBeenCalledTimes(1);
+  await emit("changed", { id: 1, scopes: ["Worktree"] });
+  expect(commands.status).toHaveBeenCalledTimes(2);
+  await emit("changed", { id: 1, scopes: ["Refs", "Index"] });
+  expect(commands.status).toHaveBeenCalledTimes(3);
+});
+
+test("clicking Stage on a file calls stage with its path", async () => {
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: "Stage b.txt" }));
+  await settle();
+  expect(commands.stage).toHaveBeenCalledWith(1, ["b.txt"]);
+  fireEvent.click(screen.getByRole("button", { name: "Unstage a.txt" }));
+  await settle();
+  expect(commands.unstage).toHaveBeenCalledWith(1, ["a.txt"]);
+});
+
+test("selecting lines in the diff and pressing Stage calls stage_lines with the matching LineSelection", async () => {
+  await show();
+  fireEvent.click(screen.getByText("b.txt"));
+  await settle();
+  expect(commands.diffWorktreeFile).toHaveBeenCalledWith(1, "b.txt", "Unstaged");
+  const apply = await screen.findByRole("button", { name: "Stage selected lines" });
+  expect((apply as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByText("select lines 1 to 2"));
+
+  const op = deferred<null>();
+  commands.stageLines.mockReturnValueOnce(op.promise);
+  const reread = deferred<FileDiff_Serialize>();
+  fireEvent.click(apply);
+  expect(commands.stageLines).toHaveBeenCalledWith(1, "b.txt", "stamp-1", [{ hunk: 0, lines: [1, 2] }]);
+  // One line operation per file at a time: nothing more until the diff is read again.
+  expect((screen.getByRole("button", { name: "Stage selected lines" }) as HTMLButtonElement).disabled).toBe(true);
+  commands.diffWorktreeFile.mockReturnValueOnce(reread.promise);
+  await act(async () => op.resolve(null));
+  await settle();
+  expect(commands.diffWorktreeFile).toHaveBeenLastCalledWith(1, "b.txt", "Unstaged");
+  fireEvent.click(screen.getByText("select lines 1 to 2"));
+  expect((screen.getByRole("button", { name: "Stage selected lines" }) as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => reread.resolve(diff("b.txt", "stamp-2", "newer")));
+  await settle();
+  fireEvent.click(screen.getByText("select lines 1 to 2"));
+  fireEvent.click(screen.getByRole("button", { name: "Stage selected lines" }));
+  expect(commands.stageLines).toHaveBeenLastCalledWith(1, "b.txt", "stamp-2", [{ hunk: 0, lines: [1, 2] }]);
+});
+
+test("a refused line stage shows the core's reason and reads the diff and status again", async () => {
+  await show();
+  fireEvent.click(screen.getByText("b.txt"));
+  await settle();
+  fireEvent.click(screen.getByText("select lines 1 to 2"));
+  commands.stageLines.mockRejectedValueOnce({ kind: "Internal", message: "The file changed. Refresh and select again.", detail: null });
+  const reads = commands.diffWorktreeFile.mock.calls.length;
+  const statuses = commands.status.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Stage selected lines" }));
+  await settle();
+  expect(screen.getByRole("alert").textContent).toContain("The file changed. Refresh and select again.");
+  expect(commands.diffWorktreeFile.mock.calls.length).toBe(reads + 1);
+  expect(commands.status.mock.calls.length).toBe(statuses + 1);
+  expect(screen.getByTestId("diff-editor")).toBeTruthy();
+});
+
+test("a late diff answer for a file that is no longer selected is never shown", async () => {
+  commands.status.mockResolvedValue(status({ unstaged: [
+    { path: "b.txt", old_path: null, kind: "Modified" },
+    { path: "d.txt", old_path: null, kind: "Modified" },
+  ] }));
+  await show();
+  const slow = deferred<FileDiff_Serialize>();
+  commands.diffWorktreeFile.mockReturnValueOnce(slow.promise).mockResolvedValueOnce(diff("d.txt", "d", "from d"));
+  fireEvent.click(screen.getByText("b.txt"));
+  fireEvent.click(screen.getByText("d.txt"));
+  await settle();
+  expect(screen.getByTestId("diff-editor").textContent).toContain("from d");
+  await act(async () => slow.resolve(diff("b.txt", "b", "from b")));
+  await settle();
+  expect(screen.getByTestId("diff-editor").textContent).toContain("from d");
+});
+
+test("Discard asks for confirmation and does nothing on cancel", async () => {
+  await show();
+  const button = screen.getByRole("button", { name: "Discard b.txt" });
+  button.focus();
+  fireEvent.click(button);
+  await settle();
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog.textContent).toMatch(/b\.txt/);
+  expect(dialog.textContent).toMatch(/cannot be undone/i);
+  expect(document.activeElement?.textContent).toBe("Cancel");
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.discard).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Discard b.txt" }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Discard b.txt" }));
+  await settle();
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
+  await settle();
+  expect(commands.discard).toHaveBeenCalledWith(1, ["b.txt"]);
+});
+
+test("discarding an intent-to-add file says it empties the file", async () => {
+  commands.status.mockResolvedValue(status({ staged: [], unstaged: [{ path: "later.txt", old_path: null, kind: "Added" }] }));
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: "Discard later.txt" }));
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toMatch(/empties the file/i);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await settle();
+});
+
+test("conflicted files are listed without stage or discard actions", async () => {
+  commands.status.mockResolvedValue(status({ conflicted: ["both.txt"], in_progress: "Merge" }));
+  await show();
+  const list = screen.getByRole("list", { name: "Conflicted files" });
+  expect(within(list).getByText("both.txt")).toBeTruthy();
+  expect(within(list).queryAllByRole("button")).toHaveLength(0);
+});
+
+test("Commit is disabled with nothing staged or an empty message", async () => {
+  commands.status.mockResolvedValue(status({ staged: [] }));
+  await show();
+  const commit = () => screen.getByRole("button", { name: "Commit" }) as HTMLButtonElement;
+  const message = screen.getByRole("textbox", { name: "Commit message" });
+  expect(commit().disabled).toBe(true);
+  fireEvent.change(message, { target: { value: "Add things" } });
+  expect(commit().disabled).toBe(true);
+
+  commands.status.mockResolvedValue(status());
+  await emit("changed", { id: 1, scopes: ["Index"] });
+  expect(commit().disabled).toBe(false);
+  fireEvent.change(message, { target: { value: "   \n" } });
+  expect(commit().disabled).toBe(true);
+  fireEvent.change(message, { target: { value: "Add things" } });
+  fireEvent.click(commit());
+  await settle();
+  expect(commands.commit).toHaveBeenCalledWith(1, "Add things", false);
+  expect((message as HTMLTextAreaElement).value).toBe("");
+});
+
+test("Amend prefills the last message", async () => {
+  commands.status.mockResolvedValue(status({ staged: [] }));
+  await show();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Amend last commit" }));
+  await settle();
+  const message = screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
+  expect(message.value).toBe("Fix the thing\n\nIt was broken.\n");
+  expect(commands.commitDetails).toHaveBeenCalledWith(1, HEAD);
+  // Rewording needs nothing staged.
+  const commit = screen.getByRole("button", { name: "Amend" }) as HTMLButtonElement;
+  expect(commit.disabled).toBe(false);
+  fireEvent.click(commit);
+  await settle();
+  expect(commands.commit).toHaveBeenCalledWith(1, "Fix the thing\n\nIt was broken.\n", true);
+});
+
+test("a failed commit shows Git's output", async () => {
+  commands.commit.mockRejectedValueOnce({
+    kind: "GitFailed",
+    message: "git commit failed.",
+    detail: "pre-commit: <b>lint</b> failed\nsrc/a.ts:1 error",
+  });
+  await show();
+  fireEvent.change(screen.getByRole("textbox", { name: "Commit message" }), { target: { value: "Try" } });
+  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  await settle();
+  const alert = screen.getByRole("alert");
+  expect(alert.textContent).toContain("git commit failed.");
+  expect(alert.textContent).toContain("pre-commit: <b>lint</b> failed\nsrc/a.ts:1 error");
+  expect(alert.querySelector("b")).toBeNull();
+  // The message is kept, to try again.
+  expect((screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement).value).toBe("Try");
+});
+
+test("two writes are never sent at once", async () => {
+  await show();
+  const op = deferred<null>();
+  commands.stage.mockReturnValueOnce(op.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Stage b.txt" }));
+  fireEvent.click(screen.getByRole("button", { name: "Unstage a.txt" }));
+  fireEvent.click(screen.getByRole("button", { name: "Stage all" }));
+  expect(commands.stage).toHaveBeenCalledTimes(1);
+  expect(commands.unstage).not.toHaveBeenCalled();
+  await act(async () => op.resolve(null));
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Unstage a.txt" }));
+  expect(commands.unstage).toHaveBeenCalledTimes(1);
+});

@@ -650,6 +650,8 @@ export type MeasureConfig = {
 	 *  time the 2,000-line diff.
 	 */
 	scroll: boolean,
+	/**  `--stage` was given: stage the first unstaged file by script and time it. */
+	stage: boolean,
 };
 
 /**  A moment the interface reports. */
@@ -665,7 +667,13 @@ export type MeasureMark =
  *  between the two in milliseconds, measured by the interface. Sent twice after the
  *  scroll run: the first (which loads the editor's code) and a warm one.
  */
-"DiffShown";
+"DiffShown" | 
+/**
+ *  The Stage button of an unstaged file was clicked and the staged list showing that
+ *  file has been painted; carries the time between the two in milliseconds,
+ *  measured by the interface.
+ */
+"StageShown";
 
 /**  An operation that stopped part way and waits for the person to continue or abort it. */
 export type OpKind = "Merge" | "Rebase" | "CherryPick" | "Revert";

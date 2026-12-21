@@ -1,13 +1,15 @@
-//! Measurement mode: `memegit --measure <out.json> [--repo <path>] [--scroll]`.
+//! Measurement mode: `memegit --measure <out.json> [--repo <path>] [--scroll] [--stage]`.
 //!
 //! The app records how long launch takes (process creation to the first presented
 //! frame), how long until the first graph rows are drawn, the scroll run's frame
 //! statistics and, after the scroll run, how long a 2,000-line diff takes to show
-//! (first and warm), writes them to `<out.json>`, and exits by itself: 0 when every
+//! (first and warm), and with `--stage` how long staging one file takes to show in the
+//! staged list, writes them to `<out.json>`, and exits by itself: 0 when every
 //! expected mark arrived, 1 on an error or after [`TIMEOUT`] without them.
 //!
-//! Measurement mode never reads or writes the person's settings. `--repo` and
-//! `--scroll` mean nothing without `--measure`. `--stay-open` keeps the app running
+//! Measurement mode never reads or writes the person's settings. `--repo`, `--scroll`
+//! and `--stage` mean nothing without `--measure`. `--stage` changes the repository's
+//! index: give it a copy. `--stay-open` keeps the app running
 //! after the file is written (and disables the timeout) so `measure-memory.sh` can
 //! sample it; that script stops the app itself.
 
@@ -36,6 +38,10 @@ pub enum MeasureMark {
     /// between the two in milliseconds, measured by the interface. Sent twice after the
     /// scroll run: the first (which loads the editor's code) and a warm one.
     DiffShown,
+    /// The Stage button of an unstaged file was clicked and the staged list showing that
+    /// file has been painted; carries the time between the two in milliseconds,
+    /// measured by the interface.
+    StageShown,
 }
 
 /// What the scripted scroll saw.
@@ -59,6 +65,7 @@ pub struct MeasureArgs {
     pub out: PathBuf,
     pub repo: Option<PathBuf>,
     pub scroll: bool,
+    pub stage: bool,
     pub stay_open: bool,
 }
 
@@ -67,7 +74,8 @@ pub struct MeasureArgs {
 /// `--measure` with no value is the only error; `--repo` with no value is ignored.
 /// Unknown arguments are ignored.
 pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<MeasureArgs>, String> {
-    let (mut out, mut repo, mut scroll, mut stay_open) = (None, None, false, false);
+    let (mut out, mut repo, mut scroll, mut stage, mut stay_open) =
+        (None, None, false, false, false);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -78,6 +86,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Mea
             }
             Some("--repo") => repo = args.next().map(PathBuf::from),
             Some("--scroll") => scroll = true,
+            Some("--stage") => stage = true,
             Some("--stay-open") => stay_open = true,
             _ => {}
         }
@@ -86,6 +95,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Mea
         out,
         repo,
         scroll,
+        stage,
         stay_open,
     }))
 }
@@ -110,6 +120,8 @@ struct Record {
     diff_ms: Option<f64>,
     /// The same, once more after the editor was closed: its code already loaded.
     diff_warm_ms: Option<f64>,
+    /// Click on an unstaged file's Stage button to the staged list showing it painted.
+    stage_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -138,7 +150,7 @@ impl Measurement {
     /// Records `name` at the current time. The first of each mark counts; repeats
     /// and anything after the run ended are ignored, except that `DiffShown` counts
     /// twice: first `diff_ms`, then `diff_warm_ms`. `duration_ms` is needed by
-    /// `DiffShown` only.
+    /// `DiffShown` and `StageShown` only.
     pub fn mark(
         &self,
         name: MeasureMark,
@@ -166,6 +178,12 @@ impl Measurement {
                         r.diff_warm_ms.get_or_insert(f64::from(d));
                     }
                     None => r.error = Some("DiffShown arrived without a duration".into()),
+                },
+                MeasureMark::StageShown => match duration_ms {
+                    Some(d) => {
+                        r.stage_ms.get_or_insert(f64::from(d));
+                    }
+                    None => r.error = Some("StageShown arrived without a duration".into()),
                 },
             };
         })
@@ -208,6 +226,9 @@ impl Measurement {
         }
         if self.args.scroll && (r.diff_ms.is_none() || r.diff_warm_ms.is_none()) {
             missing.push("DiffShown");
+        }
+        if self.args.stage && r.stage_ms.is_none() {
+            missing.push("StageShown");
         }
         missing
     }
@@ -282,6 +303,8 @@ pub struct MeasureConfig {
     /// `--scroll` was given: scroll the graph by script once it is complete, then
     /// time the 2,000-line diff.
     pub scroll: bool,
+    /// `--stage` was given: stage the first unstaged file by script and time it.
+    pub stage: bool,
 }
 
 impl MeasureState {
@@ -289,6 +312,7 @@ impl MeasureState {
         MeasureConfig {
             active: self.0.is_some(),
             scroll: self.0.as_ref().is_some_and(|m| m.args.scroll),
+            stage: self.0.as_ref().is_some_and(|m| m.args.stage),
         }
     }
 }
@@ -373,7 +397,12 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.out, PathBuf::from("/o.json"));
         assert_eq!(parsed.repo, Some(PathBuf::from("/r")));
-        assert!(parsed.scroll && !parsed.stay_open);
+        assert!(parsed.scroll && !parsed.stay_open && !parsed.stage);
+        let staged = parse_args(os(&["--measure", "/o.json", "--stage"]))
+            .unwrap()
+            .unwrap();
+        assert!(staged.stage && !staged.scroll);
+        assert_eq!(parse_args(os(&["--stage"])), Ok(None));
         assert!(parse_args(os(&["--measure"])).is_err());
         assert!(parse_args(os(&["--scroll", "--measure"])).is_err());
     }
@@ -461,6 +490,45 @@ mod tests {
     }
 
     #[test]
+    fn a_stage_run_waits_for_stage_shown_and_records_stage_ms() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("m.json");
+        let mut a = args(&out, Some("/r"), false);
+        a.stage = true;
+        let m = Measurement::new(a, SystemTime::now());
+        assert_eq!(
+            m.mark(MeasureMark::FirstFrame, None, None),
+            Outcome::Continue
+        );
+        assert_eq!(
+            m.mark(MeasureMark::FirstGraphRows, None, None),
+            Outcome::Continue,
+            "the stage timing is still to come"
+        );
+        assert_eq!(
+            m.mark(MeasureMark::StageShown, None, Some(42.5)),
+            Outcome::Exit(0)
+        );
+        let json = read(&out);
+        assert_eq!(json["stage_ms"], 42.5);
+        assert!(json["diff_ms"].is_null());
+    }
+
+    #[test]
+    fn stage_shown_without_a_duration_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("m.json");
+        let mut a = args(&out, None, false);
+        a.stage = true;
+        let m = Measurement::new(a, SystemTime::now());
+        assert_eq!(
+            m.mark(MeasureMark::StageShown, None, None),
+            Outcome::Exit(1)
+        );
+        assert_eq!(read(&out)["error"], "StageShown arrived without a duration");
+    }
+
+    #[test]
     fn scroll_done_without_stats_fails() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("m.json");
@@ -508,6 +576,14 @@ mod tests {
             (scroll.config().active, scroll.config().scroll),
             (true, true)
         );
+        assert!(!scroll.config().stage);
+        let mut a = args(out, Some("/r"), false);
+        a.stage = true;
+        let stage = MeasureState(Some(std::sync::Arc::new(Measurement::new(
+            a,
+            SystemTime::now(),
+        ))));
+        assert!(stage.config().stage && !stage.config().scroll);
     }
 
     fn args(out: &std::path::Path, repo: Option<&str>, scroll: bool) -> MeasureArgs {
@@ -515,6 +591,7 @@ mod tests {
             out: out.to_path_buf(),
             repo: repo.map(Into::into),
             scroll,
+            stage: false,
             stay_open: false,
         }
     }

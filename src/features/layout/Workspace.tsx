@@ -1,12 +1,14 @@
 /**
  * One open repository's window (§7.8): references on the left, the commit graph in the
- * centre, the selected commit's details on the right, and the chosen file's diff in a
- * panel along the bottom while one is open. The side panes are resizable.
+ * centre, on the right the selected commit's details or, when no commit is selected,
+ * the working changes, and the chosen file's diff in a panel along the bottom while one
+ * is open. The side panes are resizable.
  */
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { onScrollMeasured, runDiffScript } from "../../measure/measure";
+import { ChangesPanel } from "../changes/ChangesPanel";
 import { CommitDetails } from "../commit/CommitDetails";
 import { GraphCanvas, type GraphHandle } from "../graph/GraphCanvas";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
@@ -100,11 +102,25 @@ export function Workspace({ repoId, onError }: Props) {
           />
         </section>
         <Resizer label="Resize details" value={right} onChange={setRight} invert />
-        <aside aria-label="Commit details" style={{ width: right }} className="shrink-0 bg-surface">
+        <aside
+          aria-label={selectedOid ? "Commit details" : "Working changes"}
+          style={{ width: right }}
+          className="flex shrink-0 flex-col bg-surface"
+        >
           {selectedOid ? (
-            <CommitDetails repoId={repoId} oid={selectedOid} onError={onError} diffHost={diffHost} />
+            <>
+              <button
+                className="shrink-0 border-b border-border px-3 py-1 text-left text-xs text-fg-muted hover:bg-bg hover:text-fg"
+                onClick={() => setSelectedOid(null)}
+              >
+                ← Working changes
+              </button>
+              <div className="min-h-0 flex-1">
+                <CommitDetails repoId={repoId} oid={selectedOid} onError={onError} diffHost={diffHost} />
+              </div>
+            </>
           ) : (
-            <p className="p-3 text-sm text-fg-muted">Select a commit to see its message and changed files.</p>
+            <ChangesPanel repoId={repoId} diffHost={diffHost} />
           )}
         </aside>
       </div>

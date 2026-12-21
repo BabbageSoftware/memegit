@@ -57,3 +57,10 @@
   --mg-diff-add: color-mix(in srgb, var(--mg-lane-6) 16%, transparent);
   --mg-diff-del: color-mix(in srgb, var(--mg-lane-5) 16%, transparent);
 }
+
+/* File rows in the working changes: off-screen rows skip layout and painting, so a
+   status of thousands of files stays cheap without a virtualised list. */
+.mg-file-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 22px;
+}
