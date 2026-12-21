@@ -79,16 +79,19 @@ pub fn list(repo: &Repo) -> Result<Refs> {
     let iter = platform
         .local_branches()
         .map_err(|e| read_error("Could not read the branches.", e))?;
-    for reference in iter {
-        let mut reference = reference.map_err(|e| read_error("Could not read a branch.", e))?;
-        let Ok(id) = reference.peel_to_id() else {
+    // A ref file that cannot be read or decoded is skipped, as `git for-each-ref` does.
+    for mut reference in iter.flatten() {
+        // A branch whose commit is missing is still listed by its stored id, so it can be
+        // seen and deleted.
+        let stored = reference.target().try_id().map(ToOwned::to_owned);
+        let Some(id) = reference.peel_to_id().ok().map(|id| id.detach()).or(stored) else {
             continue;
         };
-        let id = id.detach();
         let name = short(reference.name());
         let (upstream, ahead, behind) = match upstream_of(&gix, reference.name()) {
             Some((upstream_name, upstream_id)) => {
-                let (ahead, behind) = ahead_behind(&mut graph, id, upstream_id)?;
+                // A commit that cannot be read leaves this one branch uncounted.
+                let (ahead, behind) = ahead_behind(&mut graph, id, upstream_id).unwrap_or((0, 0));
                 (Some(upstream_name), ahead, behind)
             }
             None => (None, 0, 0),
@@ -107,8 +110,7 @@ pub fn list(repo: &Repo) -> Result<Refs> {
     let iter = platform
         .remote_branches()
         .map_err(|e| read_error("Could not read the remote branches.", e))?;
-    for reference in iter {
-        let reference = reference.map_err(|e| read_error("Could not read a remote branch.", e))?;
+    for reference in iter.flatten() {
         // `origin/HEAD` only names another remote branch.
         if reference.target().try_name().is_some() {
             continue;
@@ -123,8 +125,7 @@ pub fn list(repo: &Repo) -> Result<Refs> {
     let iter = platform
         .tags()
         .map_err(|e| read_error("Could not read the tags.", e))?;
-    for reference in iter {
-        let reference = reference.map_err(|e| read_error("Could not read a tag.", e))?;
+    for reference in iter.flatten() {
         tags.push(RefLabel {
             name: short(reference.name()),
             kind: RefKind::Tag,

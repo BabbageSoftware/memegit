@@ -2,10 +2,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::GitLocation;
 use memegit_core::watch::Watcher;
+use memegit_core::write::{EnvSource, GitRunner, RepoWriter};
 use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result};
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +54,16 @@ pub struct AppState {
     watchers: Mutex<HashMap<RepoId, Watcher>>,
     /// Tabs whose folder disappeared.
     gone: Mutex<HashSet<RepoId>>,
+    /// Set once by [`AppState::start_writes`].
+    writes: OnceLock<Writes>,
+    /// One write queue per open repository, made on first use.
+    writers: Mutex<HashMap<RepoId, Arc<RepoWriter>>>,
+}
+
+/// What every write shares: the operation log and the runner (absent without Git).
+struct Writes {
+    oplog: Arc<OpLog>,
+    runner: Result<Arc<GitRunner>>,
 }
 
 /// See [`AppState::set_watcher`].
@@ -95,6 +107,8 @@ impl AppState {
             start_watch: OnceLock::new(),
             watchers: Mutex::new(HashMap::new()),
             gone: Mutex::new(HashSet::new()),
+            writes: OnceLock::new(),
+            writers: Mutex::new(HashMap::new()),
         }
     }
 
@@ -111,6 +125,46 @@ impl AppState {
     /// Records that tab `id`'s folder disappeared: its commands fail from now on.
     pub fn mark_gone(&self, id: RepoId) {
         lock(&self.gone).insert(id);
+    }
+
+    /// Makes writes possible: `env` is where `git` children get their environment,
+    /// `on_add` hears of each operation log entry. Later calls change nothing.
+    pub fn start_writes(
+        &self,
+        env: EnvSource,
+        on_add: impl Fn(&OpLogEntry) + Send + Sync + 'static,
+    ) {
+        self.writes.get_or_init(|| {
+            let oplog = Arc::new(OpLog::new(on_add));
+            let runner = self
+                .git()
+                .map(|git| Arc::new(GitRunner::new(git, env, oplog.clone(), None)));
+            Writes { oplog, runner }
+        });
+    }
+
+    /// The write queue of open repository `id`; `NotARepo` once its tab is closed.
+    pub fn writer(&self, id: RepoId) -> Result<Arc<RepoWriter>> {
+        // Held across the open check and the insert, so `close` (which removes the
+        // writer after the tab) can never leave a writer behind for a closed tab.
+        let mut writers = self.writers.lock().unwrap_or_else(|e| e.into_inner());
+        let repo = self.repo(id)?;
+        let writes = self.writes.get().ok_or_else(|| {
+            CoreError::new(ErrorKind::Internal, "Git commands are not ready yet.")
+        })?;
+        let runner = writes.runner.clone()?;
+        let writer = writers
+            .entry(id)
+            .or_insert_with(|| Arc::new(RepoWriter::new(repo, runner)));
+        Ok(writer.clone())
+    }
+
+    /// The operation log, oldest entry first.
+    pub fn oplog_list(&self) -> Vec<OpLogEntry> {
+        self.writes
+            .get()
+            .map(|w| w.oplog.list())
+            .unwrap_or_default()
     }
 
     /// The Git found at launch, or why there is none.
@@ -195,7 +249,13 @@ impl AppState {
                 s.active = s.active.saturating_sub(1);
             }
             Ok(())
-        })
+        })?;
+        // A command still running keeps its queue alive until it finishes.
+        self.writers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+        Ok(())
     }
 
     /// Makes tab `id` the active one.
@@ -405,6 +465,75 @@ mod tests {
 
         let after = std::fs::read(f.config().join("settings.json")).unwrap();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn both_constructors_give_a_working_writer_per_open_repository() {
+        let f = Fixture::new();
+        let a = f.repo("a");
+        for state in [
+            f.state(),
+            AppState::without_settings(memegit_core::platform::locate_git()),
+        ] {
+            let id = state.open(&a).unwrap().id;
+            assert_eq!(
+                state.writer(id).err().map(|e| e.kind),
+                Some(ErrorKind::Internal),
+                "no writes before start_writes"
+            );
+            let env: std::collections::HashMap<String, String> = std::env::vars().collect();
+            let added = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counter = added.clone();
+            state.start_writes(EnvSource::fixed(env), move |_| {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+            let writer = state.writer(id).unwrap();
+            assert!(Arc::ptr_eq(&writer, &state.writer(id).unwrap()));
+            assert_eq!(writer.repo().workdir(), a.as_path());
+
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let cmd = memegit_core::write::GitCmd::new(["rev-parse", "--git-dir"]);
+            rt.block_on(writer.run(cmd)).unwrap();
+            assert_eq!(state.oplog_list().len(), 1);
+            assert_eq!(added.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+            state.close(id).unwrap();
+            assert_eq!(
+                state.writer(id).err().map(|e| e.kind),
+                Some(ErrorKind::NotARepo)
+            );
+        }
+    }
+
+    #[test]
+    fn closing_a_tab_never_leaves_its_writer_behind() {
+        let f = Fixture::new();
+        let a = f.repo("a");
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        state.start_writes(EnvSource::fixed(env), |_| {});
+        let writers = |state: &AppState| state.writers.lock().unwrap().len();
+
+        // Sequential: a closed tab gets no writer, and close drops an existing one.
+        let id = state.open(&a).unwrap().id;
+        state.writer(id).unwrap();
+        state.close(id).unwrap();
+        assert_eq!(writers(&state), 0);
+        assert!(state.writer(id).is_err());
+        assert_eq!(writers(&state), 0);
+
+        // Racing: `writer` and `close` on the same tab from two threads.
+        for _ in 0..200 {
+            let id = state.open(&a).unwrap().id;
+            std::thread::scope(|scope| {
+                scope.spawn(|| while state.writer(id).is_ok() {});
+                scope.spawn(|| state.close(id).unwrap());
+            });
+            assert_eq!(writers(&state), 0, "a closed tab kept its writer");
+        }
     }
 
     #[test]

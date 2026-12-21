@@ -10,14 +10,16 @@ gix = { workspace = true, features = ["blob-diff", "status"] }
 serde.workspace = true
 specta.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 notify.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["rt"] }
 
 [[bench]]
 name = "status"
 harness = false
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2.192"

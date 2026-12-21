@@ -39,10 +39,13 @@ export const commands = {
 	 * `--measure`: it never writes a file or exits otherwise.
 	 */
 	measureMark: (name: MeasureMark, extra: ScrollStats | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("measure_mark", { name, extra }, options),
+	/** Every kept operation log entry, oldest first. New ones arrive as `OpLogAdded`. */
+	oplogList: (options?: InvokeOptions) => __TAURI_INVOKE<OpLogEntry_Serialize[]>("oplog_list", undefined, options),
 };
 
 /** Events */
 export const events = {
+	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
 	repoChanged: makeEvent<RepoChanged, RepoChanged>("repo-changed"),
 	repoGone: makeEvent<RepoGone, RepoGone>("repo-gone"),
 };
@@ -240,6 +243,48 @@ export type MeasureMark =
 
 /**  An operation that stopped part way and waits for the person to continue or abort it. */
 export type OpKind = "Merge" | "Rebase" | "CherryPick" | "Revert";
+
+/**  A command was added to the operation log. */
+export type OpLogAdded = OpLogAdded_Serialize | OpLogAdded_Deserialize;
+
+/**  A command was added to the operation log. */
+export type OpLogAdded_Deserialize = OpLogEntry_Deserialize;
+
+/**  A command was added to the operation log. */
+export type OpLogAdded_Serialize = OpLogEntry_Serialize;
+
+/**  One command in the log. */
+export type OpLogEntry = OpLogEntry_Serialize | OpLogEntry_Deserialize;
+
+/**  One command in the log. */
+export type OpLogEntry_Deserialize = {
+	/**  Increases by one per entry, from 1. A plain TypeScript `number`: never near 2^53. */
+	seq: number,
+	/**  The command as a person would type it, redacted. */
+	command: string,
+	/**  Milliseconds since the Unix epoch. A plain TypeScript `number`: never near 2^53. */
+	started_ms: number,
+	duration_ms: number,
+	/**  `None` when the command did not run to an exit (not started, cancelled, killed). */
+	exit_code?: number | null,
+	/**  Standard output then standard error, redacted and capped. */
+	output: string,
+};
+
+/**  One command in the log. */
+export type OpLogEntry_Serialize = {
+	/**  Increases by one per entry, from 1. A plain TypeScript `number`: never near 2^53. */
+	seq: number,
+	/**  The command as a person would type it, redacted. */
+	command: string,
+	/**  Milliseconds since the Unix epoch. A plain TypeScript `number`: never near 2^53. */
+	started_ms: number,
+	duration_ms: number,
+	/**  `None` when the command did not run to an exit (not started, cancelled, killed). */
+	exit_code: number | null,
+	/**  Standard output then standard error, redacted and capped. */
+	output: string,
+};
 
 /**  The author or committer of a commit. */
 export type Person = {

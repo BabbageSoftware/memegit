@@ -2,6 +2,7 @@
 //! which also puts it in the generated bindings.
 
 use memegit_core::Repo;
+use memegit_core::oplog::OpLogEntry;
 use memegit_core::watch::{self, ChangeScope, Watcher};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -23,9 +24,13 @@ pub struct RepoGone {
     pub id: RepoId,
 }
 
+/// A command was added to the operation log.
+#[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
+pub struct OpLogAdded(pub OpLogEntry);
+
 /// Every event the interface can listen to.
 pub fn all() -> tauri_specta::Events {
-    tauri_specta::collect_events![RepoChanged, RepoGone]
+    tauri_specta::collect_events![OpLogAdded, RepoChanged, RepoGone]
 }
 
 /// The one place a change to repository `id` is handled, whether the file watcher saw it
