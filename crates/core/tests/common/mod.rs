@@ -164,6 +164,28 @@ impl TestRepo {
     }
 }
 
+/// Creates a symbolic link at `link` (any path) pointing at `target`, as written.
+pub fn symlink(target: &str, link: &Path) {
+    let ok = Command::new("ln")
+        .arg("-s")
+        .arg(target)
+        .arg(link)
+        .status()
+        .expect("run ln")
+        .success();
+    assert!(ok, "ln -s {target} {}", link.display());
+}
+
+/// Whether `file` has its executable bit set, as `test -x` sees it.
+pub fn is_executable(file: &Path) -> bool {
+    Command::new("test")
+        .arg("-x")
+        .arg(file)
+        .status()
+        .expect("run test")
+        .success()
+}
+
 /// Writes `script` to `file` and marks it executable.
 pub fn write_executable(file: &Path, script: &str) {
     if let Some(parent) = file.parent() {

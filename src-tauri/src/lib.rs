@@ -52,6 +52,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::stash_apply,
             commands::history::stash_pop,
             commands::history::stash_drop,
+            commands::history::op_continue,
+            commands::history::op_skip,
+            commands::history::op_abort,
+            commands::history::conflict_take,
+            commands::history::conflict_mark_resolved,
+            commands::history::file_read,
+            commands::history::file_write,
             commands::remote::prompt_answer,
         ])
         .events(events::all())

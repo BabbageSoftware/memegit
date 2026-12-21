@@ -129,7 +129,9 @@ impl RepoWriter {
 /// is a `GitFailed` error carrying Git's output, and the operation stays in progress as
 /// Git left it. Callers first make sure the repository was not stopped already
 /// ([`ensure_not_stopped`], in the same turn), so the state afterwards is the command's
-/// doing. If that state cannot be read, Git's error is returned.
+/// doing; `op_continue` checks instead that no conflicted path is left, and `op_skip`
+/// runs on a stopped repository by design. If that state cannot be read, Git's error is
+/// returned.
 pub(crate) async fn run_may_stop(turn: &WriteTurn<'_>, cmd: GitCmd) -> Result<OpOutcome> {
     let err = match turn.run(cmd).await {
         Ok(_) => return Ok(OpOutcome::Done),
@@ -157,7 +159,7 @@ pub(crate) async fn run_may_stop(turn: &WriteTurn<'_>, cmd: GitCmd) -> Result<Op
 }
 
 /// The repository's status, read on the blocking pool so the async executor is free.
-async fn read_status(repo: &Repo) -> Result<Status> {
+pub(crate) async fn read_status(repo: &Repo) -> Result<Status> {
     let repo = repo.clone();
     tokio::task::spawn_blocking(move || status::status(&repo))
         .await
@@ -168,7 +170,7 @@ async fn read_status(repo: &Repo) -> Result<Status> {
         })?
 }
 
-fn op_name(kind: OpKind) -> &'static str {
+pub(crate) fn op_name(kind: OpKind) -> &'static str {
     match kind {
         OpKind::Merge => "merge",
         OpKind::Rebase => "rebase",
