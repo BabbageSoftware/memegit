@@ -140,8 +140,12 @@ export const commands = {
 	 * the conflict editor. Reads only, so it tells the interface nothing changed.
 	 */
 	fileRead: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("file_read", { id, path }, options),
-	/** Saves `contents` as the existing working-tree file `path` (repo-relative). */
-	fileWrite: (id: RepoId, path: string, contents: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("file_write", { id, path, contents, opId }, options),
+	/**
+	 * Saves `contents` as the existing working-tree file `path` (repo-relative).
+	 * `expected`: the text `file_read` returned; when given and the file on disk is no
+	 * longer exactly that, nothing is written and the save fails as `FileChanged`.
+	 */
+	fileWrite: (id: RepoId, path: string, contents: string, expected: string | null, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("file_write", { id, path, contents, expected, opId }, options),
 	/**
 	 * Answers the credential prompt shown; `null` cancels it, which fails its Git
 	 * command as `PromptRefused`. Ignored when that prompt is no longer pending.
@@ -514,7 +518,12 @@ export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "
  *  first` or `stale info`. Not set for a hook's refusal (`[remote rejected]`),
  *  authentication, the network, or a missing upstream; those stay `GitFailed`.
  */
-"PushRejected";
+"PushRejected" | 
+/**
+ *  A file save refused because the file on disk is no longer what was read (the
+ *  conflict editor's `expected` text): nothing was written.
+ */
+"FileChanged";
 
 /**
  *  One changed file. `path` is repo-relative with `/` separators; a path that is not valid

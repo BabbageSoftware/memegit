@@ -371,6 +371,8 @@ pub async fn file_read(
 }
 
 /// Saves `contents` as the existing working-tree file `path` (repo-relative).
+/// `expected`: the text `file_read` returned; when given and the file on disk is no
+/// longer exactly that, nothing is written and the save fails as `FileChanged`.
 #[tauri::command]
 pub async fn file_write(
     app: AppHandle,
@@ -378,12 +380,12 @@ pub async fn file_write(
     id: RepoId,
     path: String,
     contents: String,
+    expected: Option<String>,
     op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = state
-        .run_as_op(op_id.as_deref(), writer.file_write(&path, &contents))
-        .await;
+    let write = writer.file_write(&path, &contents, expected.as_deref());
+    let result = state.run_as_op(op_id.as_deref(), write).await;
     repo_changed(&app, id, vec![ChangeScope::Worktree]);
     result
 }

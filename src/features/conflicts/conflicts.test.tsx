@@ -221,7 +221,7 @@ test("ConflictEditor saves through file_write then mark_resolved", async () => {
   fireEvent.change(box, { target: { value: "mine and theirs\n" } });
   fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
   await settle();
-  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine and theirs\n", null);
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine and theirs\n", null, null);
   expect(commands.conflictMarkResolved).toHaveBeenCalledWith(1, "a.txt", null);
   expect(commands.fileWrite.mock.invocationCallOrder[0]).toBeLessThan(commands.conflictMarkResolved.mock.invocationCallOrder[0]);
 });
@@ -327,7 +327,7 @@ test("after Skip lands on a new conflict in the same file, the editor shows the 
   await settle();
   await settle();
   expect(commands.fileWrite).toHaveBeenCalledTimes(1);
-  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "NEW stop\n", null);
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "NEW stop\n", null, null);
 });
 
 test("a file that changes on disk while the editor shows it unedited is read again", async () => {
@@ -359,7 +359,7 @@ test("a file that changes on disk under unsaved edits keeps them, says so, and S
   await settle();
   fireEvent.click(screen.getByRole("button", { name: "Replace it" }));
   await settle();
-  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine\n", null);
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine\n", null, null);
 });
 
 test("Save reads the file first and asks when it changed since it was loaded", async () => {
@@ -510,7 +510,7 @@ test("with no reload, Save writes the editor's text once, then marks it resolved
   await settle();
   await settle();
   expect(commands.fileWrite).toHaveBeenCalledTimes(1);
-  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "resolved\n", null);
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "resolved\n", null, null);
   expect(commands.conflictMarkResolved).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("alert")).toBeNull();
 });

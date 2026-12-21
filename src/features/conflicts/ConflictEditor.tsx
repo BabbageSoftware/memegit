@@ -295,7 +295,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
             abandoned = true;
             return;
           }
-          await commands.fileWrite(repoId, path, text, null);
+          await commands.fileWrite(repoId, path, text, null, null);
           written = true;
           if (markResolved) await commands.conflictMarkResolved(repoId, path, null);
         }).then((r) => {
