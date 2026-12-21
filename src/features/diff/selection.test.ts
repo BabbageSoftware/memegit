@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { selectionFromRange } from "./selection";
+import { selectionForHunk, selectionFromRange } from "./selection";
 import type { LineMeta } from "./toDocument";
 
 /** Document lines from `[hunk, kind]` pairs, numbered within each hunk as `toDocument` does. */
@@ -37,4 +37,9 @@ test("selectionFromRange spans hunks, in either direction, and clamps to the doc
   expect(selectionFromRange(doc, 5, 99)).toEqual([{ hunk: 1, lines: [1, 2] }]);
   expect(selectionFromRange(doc, -3, 1)).toEqual([{ hunk: 0, lines: [1] }]);
   expect(selectionFromRange([], 0, 5)).toEqual([]);
+});
+
+test("a hunk's selection is every changed line of that hunk, and nothing else", () => {
+  expect(selectionForHunk(doc, 0)).toEqual([{ hunk: 0, lines: [1, 2] }]);
+  expect(selectionForHunk(doc, 7)).toEqual([]);
 });

@@ -7,6 +7,9 @@
  *
  * With `onSelectionChange` the diff can be selected (still never changed), by mouse or
  * keyboard, and every change of selection reports the document lines it covers.
+ *
+ * With `hunks` each hunk starts with a header line (its text, and a button that acts on
+ * the whole hunk: staging or unstaging it), drawn as a block above its first line.
  */
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EditorState, RangeSetBuilder, Text } from "@codemirror/state";
@@ -21,6 +24,7 @@ import {
   lineNumbers,
   ViewPlugin,
   type ViewUpdate,
+  WidgetType,
 } from "@codemirror/view";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import { diffPainted } from "../../measure/measure";
@@ -36,13 +40,34 @@ type Props = {
    * document line it covers (0-based); a cursor covers its own line.
    */
   onSelectionChange?: (fromLine: number, toLine: number) => void;
+  /** A header above each hunk, with a button acting on it. */
+  hunks?: HunkHeaders;
 };
 
-export default function DiffEditor({ text, lineMeta, label = "Diff", onSelectionChange }: Props) {
+export type HunkHeaders = {
+  /** Each hunk's header text, in hunk order. */
+  headers: string[];
+  /** The button's label: "Stage hunk". */
+  action: string;
+  onHunk: (hunk: number) => void;
+  /** The button waits. */
+  busy: boolean;
+};
+
+export default function DiffEditor({ text, lineMeta, label = "Diff", onSelectionChange, hunks }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const report = useRef(onSelectionChange);
   report.current = onSelectionChange;
   const selectable = onSelectionChange !== undefined;
+  const hunkState = useRef({ onHunk: hunks?.onHunk, busy: hunks?.busy ?? false });
+  hunkState.current = { onHunk: hunks?.onHunk, busy: hunks?.busy ?? false };
+  const headers = hunks?.headers;
+  const action = hunks?.action;
+
+  // The hunk buttons wait while a line operation runs; widgets drawn later read it too.
+  useEffect(() => {
+    for (const b of host.current?.querySelectorAll<HTMLButtonElement>(".mg-hunk-action") ?? []) b.disabled = hunks?.busy ?? false;
+  }, [hunks?.busy]);
 
   useEffect(() => {
     // Split on `\n` only: a lone `\r` inside a line stays in it, so the document keeps
@@ -67,6 +92,7 @@ export default function DiffEditor({ text, lineMeta, label = "Diff", onSelection
           numberGutter("mg-new-no", lineMeta, (m) => m.newNo),
           signGutter(lineMeta),
           EditorView.decorations.of(lineDecorations(doc, lineMeta)),
+          headers && action ? EditorView.decorations.of(hunkHeaders(doc, lineMeta, headers, action, hunkState)) : [],
           diffTheme,
           selectable ? caretTheme : [],
         ],
@@ -74,7 +100,7 @@ export default function DiffEditor({ text, lineMeta, label = "Diff", onSelection
     });
     diffPainted();
     return () => view.destroy();
-  }, [text, lineMeta, label, selectable]);
+  }, [text, lineMeta, label, selectable, headers, action]);
 
   return <div ref={host} className="h-full" />;
 }
@@ -161,6 +187,60 @@ function lineDecorations(doc: Text, lineMeta: LineMeta[]): DecorationSet {
   return builder.finish();
 }
 
+/** One hunk's header: its text and a button acting on the whole hunk. */
+class HunkHeader extends WidgetType {
+  constructor(
+    readonly hunk: number,
+    readonly text: string,
+    readonly action: string,
+    readonly state: { current: { onHunk?: (hunk: number) => void; busy: boolean } },
+  ) {
+    super();
+  }
+  eq(other: WidgetType) {
+    return other instanceof HunkHeader && other.hunk === this.hunk && other.text === this.text && other.action === this.action;
+  }
+  toDOM() {
+    const row = document.createElement("div");
+    row.className = "mg-hunk-header";
+    row.contentEditable = "false";
+    const text = document.createElement("span");
+    text.className = "mg-hunk-text";
+    text.textContent = this.text;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "mg-hunk-action";
+    button.textContent = this.action;
+    button.setAttribute("aria-label", `${this.action} ${this.hunk + 1}: ${this.text}`);
+    button.disabled = this.state.current.busy;
+    button.addEventListener("click", () => {
+      if (!this.state.current.busy) this.state.current.onHunk?.(this.hunk);
+    });
+    row.append(text, button);
+    return row;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+/** A header block above the first line of each hunk. */
+function hunkHeaders(
+  doc: Text,
+  lineMeta: LineMeta[],
+  headers: string[],
+  action: string,
+  state: { current: { onHunk?: (hunk: number) => void; busy: boolean } },
+): DecorationSet {
+  const builder = new RangeSetBuilder<Decoration>();
+  lineMeta.forEach((m, i) => {
+    if (m.line !== 0 || i >= doc.lines || headers[m.hunk] === undefined) return;
+    const from = doc.line(i + 1).from;
+    builder.add(from, from, Decoration.widget({ widget: new HunkHeader(m.hunk, headers[m.hunk], action, state), block: true, side: -1 }));
+  });
+  return builder.finish();
+}
+
 /** A visible caret where lines can be selected with the keyboard. */
 const caretTheme = EditorView.theme({ ".cm-content": { caretColor: "var(--mg-fg)" } });
 
@@ -187,6 +267,27 @@ const diffTheme = EditorView.theme({
   ".mg-add": { backgroundColor: "var(--mg-diff-add)" },
   ".mg-del": { backgroundColor: "var(--mg-diff-del)" },
   ".mg-hunk-start": { boxShadow: "inset 0 1px var(--mg-border)" },
+  ".mg-hunk-header": {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    padding: "1px 12px 1px 6px",
+    backgroundColor: "var(--mg-surface)",
+    borderTop: "1px solid var(--mg-border)",
+    borderBottom: "1px solid var(--mg-border)",
+    color: "var(--mg-fg-muted)",
+  },
+  ".mg-hunk-text": { flex: "1", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  ".mg-hunk-action": {
+    border: "1px solid var(--mg-border)",
+    borderRadius: "3px",
+    padding: "0 6px",
+    color: "var(--mg-fg)",
+    backgroundColor: "var(--mg-bg)",
+    cursor: "pointer",
+  },
+  ".mg-hunk-action:disabled": { opacity: "0.5", cursor: "default" },
+  ".mg-hunk-action:focus-visible": { outline: "2px solid var(--mg-accent)", outlineOffset: "1px" },
   ".cm-specialChar": { color: "var(--mg-accent)" },
   ".mg-no-newline::after": {
     content: '"  no newline at end of file"',

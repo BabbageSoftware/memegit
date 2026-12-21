@@ -4,9 +4,19 @@ import type { FileDiff_Serialize } from "../../ipc/bindings";
 
 // The real editor is CodeMirror; here a stand-in shows what it was given.
 vi.mock("./DiffEditor", () => ({
-  default: ({ text }: { text: string }) => <pre data-testid="diff-editor">{text}</pre>,
+  default: ({ text, hunks }: { text: string; hunks?: { headers: string[]; action: string; onHunk: (h: number) => void } }) => (
+    <div>
+      <pre data-testid="diff-editor">{text}</pre>
+      {hunks?.headers.map((h, i) => (
+        <button key={i} onClick={() => hunks.onHunk(i)}>
+          {hunks.action} {h}
+        </button>
+      ))}
+    </div>
+  ),
 }));
 
+import { fireEvent } from "@testing-library/react";
 import { DiffView } from "./DiffView";
 
 afterEach(cleanup);
@@ -60,4 +70,60 @@ test("a text diff shows the editor without a notice; a rename names both paths",
 test("a diff without line changes says so instead of showing an empty editor", () => {
   render(<DiffView diff={{ ...base, path: "mode.sh", body: { Text: [] } }} />);
   expect(screen.getByRole("note").textContent).toMatch(/no changes to the content/i);
+});
+
+const twoHunks: FileDiff_Serialize["body"] = {
+  Text: [
+    {
+      old_start: 1,
+      old_lines: 3,
+      new_start: 1,
+      new_lines: 3,
+      lines: [
+        { kind: "Context", old_no: 1, new_no: 1, text: "a", no_newline: false },
+        { kind: "Del", old_no: 2, new_no: null, text: "b", no_newline: false },
+        { kind: "Add", old_no: null, new_no: 2, text: "B", no_newline: false },
+        { kind: "Context", old_no: 3, new_no: 3, text: "c", no_newline: false },
+      ],
+    },
+    {
+      old_start: 20,
+      old_lines: 1,
+      new_start: 20,
+      new_lines: 2,
+      lines: [
+        { kind: "Context", old_no: 20, new_no: 20, text: "x", no_newline: false },
+        { kind: "Add", old_no: null, new_no: 21, text: "y", no_newline: false },
+      ],
+    },
+  ],
+};
+
+test("each hunk has a header with Stage hunk, which stages every changed line of that hunk", async () => {
+  const onApply = vi.fn();
+  render(<DiffView diff={{ ...base, path: "a.txt", body: twoHunks }} mode="stage" onApply={onApply} />);
+  await screen.findByTestId("diff-editor");
+  const buttons = screen.getAllByRole("button", { name: /^Stage hunk/ });
+  expect(buttons).toHaveLength(2);
+  expect(buttons[1].textContent).toContain("20");
+  fireEvent.click(buttons[1]);
+  expect(onApply).toHaveBeenLastCalledWith([{ hunk: 1, lines: [1] }]);
+  fireEvent.click(buttons[0]);
+  expect(onApply).toHaveBeenLastCalledWith([{ hunk: 0, lines: [1, 2] }]);
+});
+
+test("in unstage mode the hunk control unstages; while busy or when lines cannot be chosen, none is offered", async () => {
+  const onApply = vi.fn();
+  const { rerender } = render(<DiffView diff={{ ...base, path: "a.txt", body: twoHunks }} mode="unstage" onApply={onApply} />);
+  await screen.findByTestId("diff-editor");
+  fireEvent.click(screen.getAllByRole("button", { name: /^Unstage hunk/ })[0]);
+  expect(onApply).toHaveBeenCalledWith([{ hunk: 0, lines: [1, 2] }]);
+  onApply.mockClear();
+  rerender(<DiffView diff={{ ...base, path: "a.txt", body: twoHunks }} mode="unstage" onApply={onApply} busy />);
+  fireEvent.click(screen.getAllByRole("button", { name: /^Unstage hunk/ })[0]);
+  expect(onApply).not.toHaveBeenCalled();
+  rerender(<DiffView diff={{ ...base, path: "a.txt", body: twoHunks, truncated: true }} mode="stage" onApply={onApply} />);
+  expect(screen.queryByRole("button", { name: /hunk/ })).toBeNull();
+  rerender(<DiffView diff={{ ...base, path: "a.txt", body: twoHunks }} />);
+  expect(screen.queryByRole("button", { name: /hunk/ })).toBeNull();
 });

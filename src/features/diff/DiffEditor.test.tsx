@@ -69,3 +69,23 @@ test("the read-only diff editors gain no editing keys", () => {
     unmount();
   }
 });
+
+test("each hunk gets a visible header, and its button acts on that hunk", () => {
+  const meta: LineMeta[] = [
+    { kind: "Context", oldNo: 1, newNo: 1, hunkStart: false, noNewline: false, hunk: 0, line: 0 },
+    { kind: "Add", oldNo: null, newNo: 2, hunkStart: false, noNewline: false, hunk: 0, line: 1 },
+    { kind: "Del", oldNo: 9, newNo: null, hunkStart: true, noNewline: false, hunk: 1, line: 0 },
+  ];
+  const onHunk = vi.fn();
+  const { container, getAllByRole, rerender } = render(
+    <DiffEditor text={"a\nb\nc"} lineMeta={meta} hunks={{ headers: ["first", "second"], action: "Stage hunk", onHunk, busy: false }} />,
+  );
+  expect(container.querySelectorAll(".cm-line")).toHaveLength(3);
+  const headers = [...container.querySelectorAll(".mg-hunk-header")].map((h) => h.textContent);
+  expect(headers).toEqual(["firstStage hunk", "secondStage hunk"]);
+  const buttons = getAllByRole("button", { name: /Stage hunk/ });
+  buttons[1].click();
+  expect(onHunk).toHaveBeenCalledWith(1);
+  rerender(<DiffEditor text={"a\nb\nc"} lineMeta={meta} hunks={{ headers: ["first", "second"], action: "Stage hunk", onHunk, busy: true }} />);
+  expect((getAllByRole("button", { name: /Stage hunk/ })[0] as HTMLButtonElement).disabled).toBe(true);
+});

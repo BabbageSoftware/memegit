@@ -7,11 +7,13 @@
  * selected changed lines to `onApply`, where line staging can take them: a whole,
  * untruncated text diff of a file that kept its name and type (and, to unstage, is not
  * staged for deletion), as the core requires. Otherwise it says to use the whole file.
+ * Each hunk then has a header with a button that stages (or unstages) every changed line
+ * of that hunk, through the same line staging.
  */
 import { Suspense, useEffect, useMemo, useState } from "react";
 import type { FileDiff, LineSelection } from "../../ipc/bindings";
 import { LazyDiffEditor as DiffEditor, loadedEditor, loadEditor } from "./editorChunk";
-import { selectionFromRange } from "./selection";
+import { selectionForHunk, selectionFromRange } from "./selection";
 import { toDocument } from "./toDocument";
 
 export type DiffMode = "view" | "stage" | "unstage";
@@ -48,6 +50,8 @@ export function DiffView({ diff, mode = "view", onApply, busy = false }: Props) 
     () => (range && range.diff === diff ? selectionFromRange(doc.lineMeta, range.from, range.to) : []),
     [range, diff, doc],
   );
+
+  const headers = useMemo(() => hunkHeaders(diff), [diff]);
 
   useEffect(() => {
     if (!hasLines || editor !== "loading") return;
@@ -111,11 +115,34 @@ export function DiffView({ diff, mode = "view", onApply, busy = false }: Props) 
               lineMeta={doc.lineMeta}
               label={`Diff of ${diff.path}`}
               onSelectionChange={lineStaging ? (from, to) => setRange({ diff, from, to }) : undefined}
+              hunks={
+                lineStaging
+                  ? {
+                      headers,
+                      action: mode === "stage" ? "Stage hunk" : "Unstage hunk",
+                      busy,
+                      onHunk: (h) => {
+                        const lines = selectionForHunk(doc.lineMeta, h);
+                        if (!busy && lines.length > 0) onApply?.(lines);
+                      },
+                    }
+                  : undefined
+              }
             />
           </Suspense>
         </div>
       )}
     </div>
+  );
+}
+
+/** Each hunk's header: where it is in the old and new file, in words. */
+function hunkHeaders(diff: FileDiff): string[] {
+  const body = diff.body;
+  if (typeof body === "string" || !("Text" in body) || !body.Text) return [];
+  const span = (start: number, count: number) => (count === 0 ? "none" : count === 1 ? `line ${start}` : `lines ${start}–${start + count - 1}`);
+  return body.Text.map(
+    (h, i, all) => `Hunk ${i + 1} of ${all.length} · was ${span(h.old_start, h.old_lines)}, now ${span(h.new_start, h.new_lines)}`,
   );
 }
 

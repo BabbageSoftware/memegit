@@ -23,3 +23,9 @@ export function selectionFromRange(meta: LineMeta[], fromLine: number, toLine: n
   }
   return out;
 }
+
+/** Every added and removed line of hunk `hunk`, as line staging takes them. */
+export function selectionForHunk(meta: LineMeta[], hunk: number): LineSelection[] {
+  const lines = meta.filter((m) => m.hunk === hunk && m.kind !== "Context").map((m) => m.line);
+  return lines.length > 0 ? [{ hunk, lines }] : [];
+}
