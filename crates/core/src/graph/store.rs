@@ -523,9 +523,9 @@ impl<'a> Walk<'a> {
             let result = self.take(node);
             if self.inexact {
                 // This group holds the child whose parent is already placed: the walk
-                // ends with the rows placed before it.
+                // ends with the rows placed before it (and any error reading on).
                 self.group.clear();
-                return Ok(());
+                return result;
             }
             if result.is_err() {
                 self.place_group()?;
@@ -587,44 +587,31 @@ impl<'a> Walk<'a> {
         self.nodes = Default::default();
         reached.parent_oids = Packed::default();
 
-        let count = reached.oids.len();
-        let mut children = vec![0u32; count];
-        for node in 0..count {
-            for &parent in parents.get(node) {
-                children[parent as usize] += 1;
-            }
+        let shared = self.shared;
+        let stop = || shared.stop.load(Ordering::Relaxed);
+        let Some((log, order, placed)) = lay_out_exact(
+            &parents,
+            &reached.committed,
+            &reached.merges,
+            &mut self.lanes,
+            stop,
+        ) else {
+            return Ok(());
+        };
+        if result.is_ok() {
+            result = placed.map_err(too_many_lanes);
         }
-        let mut ready: BinaryHeap<(i64, Reverse<u32>)> = (0..count)
-            .filter(|&n| children[n] == 0)
-            .map(|n| (reached.committed[n], Reverse(n as u32)))
-            .collect();
-        let mut order = Vec::with_capacity(count);
-        let mut log = Log::default();
-        while let Some((_, Reverse(node))) = ready.pop() {
-            if self.stopped() {
-                return Ok(());
-            }
-            let n = node as usize;
-            self.lanes
-                .place(node, parents.get(n), reached.merges[n], &mut log)
-                .map_err(too_many_lanes)?;
-            order.push(node);
-            for &parent in parents.get(n) {
-                children[parent as usize] -= 1;
-                if children[parent as usize] == 0 {
-                    ready.push((reached.committed[parent as usize], Reverse(parent)));
-                }
-            }
+        // The rows placed before any problem are kept, as in the streaming walk.
+        if !order.is_empty() {
+            let mut data = write(self.shared);
+            data.log = log;
+            data.oids = reached.oids;
+            data.times = reached.times;
+            data.authors = reached.authors;
+            data.messages = reached.messages;
+            data.people.append(&mut self.chunk.people);
+            data.rows_to_nodes = order;
         }
-
-        let mut data = write(self.shared);
-        data.log = log;
-        data.oids = reached.oids;
-        data.times = reached.times;
-        data.authors = reached.authors;
-        data.messages = reached.messages;
-        data.people.append(&mut self.chunk.people);
-        data.rows_to_nodes = order;
         result
     }
 
@@ -988,6 +975,49 @@ struct Reached {
     parent_oids: Packed<ObjectId>,
 }
 
+/// The exact order: a commit once all its children are placed, the newest committer
+/// time first, then the lowest node. Places each in `lanes`, writing `Log` rows, and
+/// returns them with the node of each row. Stops at the first commit it cannot place;
+/// the rows before it are returned. `None` if `stop` asked it to stop.
+fn lay_out_exact(
+    parents: &Packed<u32>,
+    committed: &Column<i64>,
+    merges: &Column<bool>,
+    lanes: &mut Lanes,
+    stop: impl Fn() -> bool,
+) -> Option<(Log, Vec<u32>, Result<(), TooManyLanes>)> {
+    let count = parents.len();
+    let mut children = vec![0u32; count];
+    for node in 0..count {
+        for &parent in parents.get(node) {
+            children[parent as usize] += 1;
+        }
+    }
+    let mut ready: BinaryHeap<(i64, Reverse<u32>)> = (0..count)
+        .filter(|&n| children[n] == 0)
+        .map(|n| (committed[n], Reverse(n as u32)))
+        .collect();
+    let mut order = Vec::with_capacity(count);
+    let mut log = Log::default();
+    while let Some((_, Reverse(node))) = ready.pop() {
+        if stop() {
+            return None;
+        }
+        let n = node as usize;
+        if let Err(e) = lanes.place(node, parents.get(n), merges[n], &mut log) {
+            return Some((log, order, Err(e)));
+        }
+        order.push(node);
+        for &parent in parents.get(n) {
+            children[parent as usize] -= 1;
+            if children[parent as usize] == 0 {
+                ready.push((committed[parent as usize], Reverse(parent)));
+            }
+        }
+    }
+    Some((log, order, Ok(())))
+}
+
 fn too_many_lanes(_: TooManyLanes) -> CoreError {
     CoreError::new(
         ErrorKind::Internal,
@@ -1029,4 +1059,34 @@ fn intern(
         email: email.to_str_lossy().into(),
     });
     n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_exact_layout_keeps_the_rows_before_a_commit_it_cannot_place() {
+        // Node 0 is the tip; its parent, node 1, names more parents than a row can hold.
+        let many = 0x8000u32;
+        let mut parents = Packed::default();
+        let mut committed = Column::default();
+        let mut merges = Column::default();
+        parents.push(&[1]);
+        parents.push(&(2..2 + many).collect::<Vec<_>>());
+        for node in 0..2 + many {
+            if node >= 2 {
+                parents.push(&[]);
+            }
+            committed.push(i64::from(1_000_000 - node));
+            merges.push(node == 1);
+        }
+        let mut lanes = Lanes::default();
+        let (log, order, placed) =
+            lay_out_exact(&parents, &committed, &merges, &mut lanes, || false).unwrap();
+        assert!(placed.is_err());
+        assert_eq!(order, [0]);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log.layout(0, 1).len(), 1);
+    }
 }

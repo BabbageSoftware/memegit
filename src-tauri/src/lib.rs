@@ -62,8 +62,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<memegit_core::CoreError>()
 }
 
-/// Sends each graph's progress to the interface, logs why a walk ended early, and has a
-/// graph whose commit times defeat the streaming walk replaced by an exact one.
+/// Sends each graph's progress to the interface and hands it to the state, which logs
+/// why a walk ended early and replaces graphs as needed.
 fn graph_progress(app: tauri::AppHandle) -> impl Fn(state::RepoId, u32, GraphLen) + Send + Sync {
     move |id, generation, len| {
         let event = events::GraphProgress {
@@ -75,24 +75,9 @@ fn graph_progress(app: tauri::AppHandle) -> impl Fn(state::RepoId, u32, GraphLen
         if let Err(e) = event.emit(&app) {
             eprintln!("memegit: could not send graph progress: {e}");
         }
-        if !len.complete {
-            return;
+        if let Some(state) = app.try_state::<state::AppState>() {
+            state.graph_progressed(id, generation, len);
         }
-        let Some(state) = app.try_state::<state::AppState>() else {
-            return;
-        };
-        if let Ok(graph) = state.graph(id)
-            && graph.generation == generation
-            && let Some(e) = graph.store.error()
-        {
-            eprintln!(
-                "memegit: the graph of repository {} stopped early: {} {}",
-                id.0,
-                e.message,
-                e.detail.unwrap_or_default()
-            );
-        }
-        state.graph_completed(id, generation);
     }
 }
 

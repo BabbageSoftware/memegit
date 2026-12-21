@@ -52,11 +52,50 @@ pub struct Graph {
     pub exact: bool,
 }
 
+/// Every open tab's graph, and the first graphs being started.
+#[derive(Default)]
+struct Graphs {
+    slots: HashMap<RepoId, GraphSlot>,
+    /// Tabs whose first graph (generation 0) is starting, and whether it has already
+    /// completed.
+    starting: HashMap<RepoId, bool>,
+}
+
+impl Graphs {
+    /// Graph `generation` of `id` completed. Returns whether to replace it, and if so
+    /// whether with an exact graph. A graph still starting has its completion kept for
+    /// when it is put in place; one never put in place (superseded, closed or gone) has
+    /// it ignored.
+    fn completed(&mut self, id: RepoId, generation: u32) -> Option<bool> {
+        match self.slots.get_mut(&id) {
+            Some(slot) if slot.latest != generation => None,
+            Some(slot) if slot.starting => {
+                slot.completed_early = true;
+                None
+            }
+            Some(slot) if slot.graph.generation == generation => slot.completed(id),
+            Some(_) => None,
+            None => {
+                if generation == 0
+                    && let Some(early) = self.starting.get_mut(&id)
+                {
+                    *early = true;
+                }
+                None
+            }
+        }
+    }
+}
+
 /// An open tab's current graph and what is under way for it.
 struct GraphSlot {
     graph: Arc<Graph>,
     /// The latest generation decided on; above `graph.generation` while its store starts.
     latest: u32,
+    /// Graph `latest` is starting and not yet in place.
+    starting: bool,
+    /// Graph `latest` completed before it was put in place.
+    completed_early: bool,
     refresh: Refresh,
 }
 
@@ -65,6 +104,8 @@ impl GraphSlot {
         Self {
             latest: graph.generation,
             graph,
+            starting: false,
+            completed_early: false,
             refresh: Refresh::default(),
         }
     }
@@ -72,6 +113,30 @@ impl GraphSlot {
     /// Whether the next graph must be exact: once a graph needed it, every later one does.
     fn exact(&self) -> bool {
         self.graph.exact || self.graph.store.needs_exact()
+    }
+
+    /// The current graph completed; called once per graph put in place. Returns whether
+    /// to replace it, and if so whether with an exact graph: an exact one if the
+    /// streaming walk found commit times too far out of order, else one for a reference
+    /// change that arrived meanwhile.
+    fn completed(&mut self, id: RepoId) -> Option<bool> {
+        if let Some(e) = self.graph.store.error() {
+            eprintln!(
+                "memegit: the graph of repository {} stopped early: {} {}",
+                id.0,
+                e.message,
+                e.detail.unwrap_or_default()
+            );
+        }
+        if !self.graph.exact && self.graph.store.needs_exact() {
+            return Some(true);
+        }
+        if self.refresh.queued {
+            self.refresh.queued = false;
+            return Some(self.exact());
+        }
+        self.refresh.in_flight = false;
+        None
     }
 }
 
@@ -111,7 +176,7 @@ pub struct AppState {
     /// One graph per open tab. Lock order: `graphs`, then `session`, then `gone`; never
     /// taken while `session`, `watchers` or `writers` is held, and held while starting
     /// no store. Readers clone the `Arc` and read without the lock.
-    graphs: Mutex<HashMap<RepoId, GraphSlot>>,
+    graphs: Mutex<Graphs>,
     graph_listener: Arc<OnceLock<GraphListener>>,
 }
 
@@ -165,7 +230,7 @@ impl AppState {
             writes: OnceLock::new(),
             writers: Mutex::new(HashMap::new()),
             prompts: OnceLock::new(),
-            graphs: Mutex::new(HashMap::new()),
+            graphs: Mutex::new(Graphs::default()),
             graph_listener: Arc::new(OnceLock::new()),
         }
     }
@@ -252,13 +317,15 @@ impl AppState {
     /// The commit graph of open repository `id`; `NotARepo` once its tab is closed.
     pub fn graph(&self, id: RepoId) -> Result<Arc<Graph>> {
         self.lock_graphs()
+            .slots
             .get(&id)
             .map(|slot| slot.graph.clone())
             .ok_or_else(closed)
     }
 
     /// Replaces repository `id`'s graph with a new one read from the repository as it is
-    /// now, one generation later; the old graph's walk stops. Returns the new generation.
+    /// now, one generation later; the old graph's walk stops. Returns the generation of
+    /// the graph put in place.
     pub fn replace_graph(&self, id: RepoId) -> Result<u32> {
         self.replace_graph_if(id, |slot| {
             // This graph reads the references as they are now: nothing is left to refresh.
@@ -291,67 +358,92 @@ impl AppState {
         });
     }
 
-    /// Called when graph `generation` of repository `id` completes, if it is still the
-    /// current graph and no replacement of it is under way. If the streaming walk found
-    /// commit times too far out of order, replaces it once with an exact graph; otherwise
-    /// starts the replacement a reference change queued meanwhile, if any.
+    /// Graph progress, as every graph reports it: a completed graph goes to
+    /// [`AppState::graph_completed`].
+    pub fn graph_progressed(&self, id: RepoId, generation: u32, len: GraphLen) {
+        if len.complete {
+            self.graph_completed(id, generation);
+        }
+    }
+
+    /// Graph `generation` of repository `id` completed. Handled once for each graph put
+    /// in place, whether it completed before or after: if the streaming walk found commit
+    /// times too far out of order, the graph is replaced once with an exact one;
+    /// otherwise a reference change queued meanwhile, if any, replaces it. Ignored for a
+    /// graph never put in place.
     pub fn graph_completed(&self, id: RepoId, generation: u32) {
-        self.replace_graph_if(id, |slot| {
-            if slot.graph.generation != generation || slot.latest != generation {
-                return None;
-            }
-            if !slot.graph.exact && slot.graph.store.needs_exact() {
-                return Some(true);
-            }
-            if slot.refresh.queued {
-                slot.refresh.queued = false;
-                return Some(slot.exact());
-            }
-            slot.refresh.in_flight = false;
-            None
-        });
+        let mut graphs = self.lock_graphs();
+        if let Some(exact) = graphs.completed(id, generation) {
+            self.start_replacement(graphs, id, exact);
+        }
     }
 
     /// Replaces `id`'s graph if `decide`, run on its slot under the `graphs` lock, returns
-    /// whether the new graph is exact. The store starts with no lock held; it is put in
-    /// only if no later replacement was decided meanwhile and the tab is still open and
-    /// present. Returns the new generation.
+    /// whether the new graph is exact. Returns the generation put in place.
     fn replace_graph_if(
         &self,
         id: RepoId,
         decide: impl FnOnce(&mut GraphSlot) -> Option<bool>,
     ) -> Option<u32> {
-        let (generation, exact) = {
-            let mut graphs = self.lock_graphs();
-            let slot = graphs.get_mut(&id)?;
-            let exact = decide(slot)?;
+        let mut graphs = self.lock_graphs();
+        let exact = decide(graphs.slots.get_mut(&id)?)?;
+        self.start_replacement(graphs, id, exact)
+    }
+
+    /// Starts the next graph of `id` with `graphs` released, then puts it in place under
+    /// the lock, unless a later replacement was decided meanwhile or the tab closed or
+    /// went away. If the graph completed before it was put in place, handles that
+    /// completion, which may start one more. Returns the last generation put in place.
+    fn start_replacement<'a>(
+        &'a self,
+        mut graphs: MutexGuard<'a, Graphs>,
+        id: RepoId,
+        mut exact: bool,
+    ) -> Option<u32> {
+        // Replaced graphs, dropped after the lock is released: dropping one frees its rows.
+        let mut replaced = Vec::new();
+        let mut last = None;
+        while let Some(slot) = graphs.slots.get_mut(&id) {
             slot.latest += 1;
-            (slot.latest, exact)
-        };
-        let graph = self
-            .repo(id)
-            .ok()
-            .map(|repo| self.start_graph(id, generation, exact, &repo));
-        // Dropped after the lock is released: dropping a graph frees its rows.
-        let replaced;
-        {
-            let mut graphs = self.lock_graphs();
-            let Some(slot) = graphs.get_mut(&id).filter(|slot| slot.latest == generation) else {
-                // A later replacement was decided meanwhile and takes over.
-                return None;
+            slot.starting = true;
+            slot.completed_early = false;
+            let generation = slot.latest;
+            drop(graphs);
+            let graph = self
+                .repo(id)
+                .ok()
+                .map(|repo| self.start_graph(id, generation, exact, &repo));
+            graphs = self.lock_graphs();
+            let present = self.repo(id).is_ok();
+            let Some(slot) = graphs
+                .slots
+                .get_mut(&id)
+                .filter(|slot| slot.latest == generation)
+            else {
+                // Closed, or a later replacement was decided and takes over.
+                replaced.extend(graph);
+                break;
             };
-            replaced = match graph.filter(|_| self.repo(id).is_ok()) {
-                Some(graph) => std::mem::replace(&mut slot.graph, graph),
-                None => {
-                    // Closed or gone, which lasts: the current graph stays, with nothing
-                    // under way, and generation numbers are never reused.
-                    slot.refresh = Refresh::default();
-                    return None;
-                }
+            slot.starting = false;
+            let Some(graph) = graph.filter(|_| present) else {
+                // Gone, which lasts: the current graph stays, with nothing under way, and
+                // generation numbers are never reused.
+                slot.refresh = Refresh::default();
+                break;
             };
+            replaced.push(std::mem::replace(&mut slot.graph, graph));
+            last = Some(generation);
+            if !std::mem::take(&mut slot.completed_early) {
+                break;
+            }
+            match slot.completed(id) {
+                Some(next) => exact = next,
+                None => break,
+            }
         }
+        drop(graphs);
         drop(replaced);
-        Some(generation)
+        last
     }
 
     fn start_graph(&self, id: RepoId, generation: u32, exact: bool, repo: &Repo) -> Arc<Graph> {
@@ -380,31 +472,48 @@ impl AppState {
         let (closed, missing): (Vec<GraphSlot>, Vec<(RepoId, Repo)>) = {
             let mut graphs = self.lock_graphs();
             let open: Vec<RepoId> = tabs.iter().map(|(id, _)| *id).collect();
-            let gone: Vec<RepoId> = graphs
+            let shut: Vec<RepoId> = graphs
+                .slots
                 .keys()
                 .filter(|id| !open.contains(id))
                 .copied()
                 .collect();
-            let closed = gone.iter().filter_map(|id| graphs.remove(id)).collect();
-            let missing = tabs
-                .into_iter()
-                .filter(|(id, _)| !graphs.contains_key(id))
+            let closed = shut
+                .iter()
+                .filter_map(|id| graphs.slots.remove(id))
                 .collect();
+            let missing: Vec<(RepoId, Repo)> = tabs
+                .into_iter()
+                .filter(|(id, _)| {
+                    !graphs.slots.contains_key(id) && !graphs.starting.contains_key(id)
+                })
+                .collect();
+            for (id, _) in &missing {
+                graphs.starting.insert(*id, false);
+            }
             (closed, missing)
         };
         drop(closed);
         for (id, repo) in missing {
             let graph = self.start_graph(id, 0, false, &repo);
             let mut graphs = self.lock_graphs();
-            // The tab may have closed, or another call put its graph in, meanwhile.
+            let completed = graphs.starting.remove(&id).unwrap_or(false);
+            // The tab may have closed meanwhile.
             let open = self.lock().tabs.iter().any(|(tab, _)| *tab == id);
-            if open && !graphs.contains_key(&id) {
-                graphs.insert(id, GraphSlot::new(graph));
+            if !open {
+                drop(graphs);
+                continue;
+            }
+            let mut slot = GraphSlot::new(graph);
+            let next = if completed { slot.completed(id) } else { None };
+            graphs.slots.insert(id, slot);
+            if let Some(exact) = next {
+                self.start_replacement(graphs, id, exact);
             }
         }
     }
 
-    fn lock_graphs(&self) -> MutexGuard<'_, HashMap<RepoId, GraphSlot>> {
+    fn lock_graphs(&self) -> MutexGuard<'_, Graphs> {
         self.graphs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -945,6 +1054,119 @@ mod tests {
         // Later replacements start exact directly.
         assert_eq!(state.replace_graph(id).unwrap(), 2);
         assert!(state.graph(id).unwrap().exact);
+    }
+
+    /// A state whose graphs report progress the way the app's do, through
+    /// [`AppState::graph_progressed`], and a channel told after each report is handled.
+    fn listening(f: &Fixture) -> (Arc<AppState>, std::sync::mpsc::Receiver<()>) {
+        let state = Arc::new(f.state());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let weak = Arc::downgrade(&state);
+        state.on_graph_progress(move |id, generation, len| {
+            if let Some(state) = weak.upgrade() {
+                state.graph_progressed(id, generation, len);
+            }
+            let _ = tx.send(());
+        });
+        (state, rx)
+    }
+
+    /// Waits for `ready`, checking it again after each handled progress report. Every
+    /// change to the graphs is made either by the caller or while handling a report.
+    fn wait_until(rx: &std::sync::mpsc::Receiver<()>, what: &str, mut ready: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !ready() {
+            let left = deadline
+                .checked_duration_since(std::time::Instant::now())
+                .unwrap_or_else(|| panic!("timed out waiting for {what}"));
+            let _ = rx.recv_timeout(left);
+        }
+    }
+
+    /// Whether `id`'s graph is generation `generation`, complete, its completion handled,
+    /// and nothing under way.
+    fn settled(state: &AppState, id: RepoId, generation: u32) -> bool {
+        let graphs = state.lock_graphs();
+        graphs.slots.get(&id).is_some_and(|slot| {
+            slot.graph.generation == generation
+                && slot.latest == generation
+                && !slot.starting
+                && !slot.completed_early
+                && !slot.refresh.in_flight
+                && !slot.refresh.queued
+                && slot.graph.store.len().complete
+        }) && !graphs.starting.contains_key(&id)
+    }
+
+    #[test]
+    fn graphs_that_complete_at_once_follow_every_reference_change() {
+        let f = Fixture::new();
+        let empty = f.repo("empty");
+        let one = f.repo("one");
+        git_at(
+            &one,
+            &["commit", "-q", "--allow-empty", "-m", "one"],
+            1_600_000_000,
+        );
+        for _ in 0..200 {
+            let (state, rx) = listening(&f);
+            let ids = [state.open(&empty).unwrap().id, state.open(&one).unwrap().id];
+            for id in ids {
+                wait_until(&rx, "the first graph", || settled(&state, id, 0));
+                for generation in 1..=10 {
+                    state.repo_changed(id, &[ChangeScope::Refs]);
+                    wait_until(&rx, "the replacement", || settled(&state, id, generation));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_graph_skewed_at_its_newest_commits_becomes_exact_on_its_own() {
+        let f = Fixture::new();
+        let dir = f.repo("skewed");
+        let t = 1_600_000_000;
+        git_at(&dir, &["commit", "-q", "--allow-empty", "-m", "A"], t + 100);
+        git_at(&dir, &["tag", "a"], t + 100);
+        git_at(&dir, &["commit", "-q", "--allow-empty", "-m", "B"], t + 50);
+        git_at(&dir, &["commit", "-q", "--allow-empty", "-m", "C"], t + 200);
+        for _ in 0..200 {
+            let (state, rx) = listening(&f);
+            let id = state.open(&dir).unwrap().id;
+            wait_until(&rx, "the exact graph", || settled(&state, id, 1));
+            let graph = state.graph(id).unwrap();
+            assert!(graph.exact);
+            assert_eq!(graph.store.len().known, 3);
+        }
+    }
+
+    #[test]
+    fn closing_a_tab_while_its_graph_is_replaced_leaves_nothing_behind() {
+        let f = Fixture::new();
+        let dir = f.repo("a");
+        for _ in 0..200 {
+            let state = Arc::new(f.state());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let weak = Arc::downgrade(&state);
+            // Closes the tab on the replacement's first report, which for an empty
+            // repository is usually before the replacement is put in place.
+            state.on_graph_progress(move |id, generation, len| {
+                if let Some(state) = weak.upgrade() {
+                    if generation == 1 {
+                        let _ = state.close(id);
+                    }
+                    state.graph_progressed(id, generation, len);
+                }
+                let _ = tx.send(());
+            });
+            let id = state.open(&dir).unwrap().id;
+            wait_until(&rx, "the first graph", || settled(&state, id, 0));
+            state.repo_changed(id, &[ChangeScope::Refs]);
+            wait_until(&rx, "the tab to close", || state.graph(id).is_err());
+            let graphs = state.lock_graphs();
+            assert!(graphs.slots.is_empty());
+            assert!(graphs.starting.is_empty());
+        }
     }
 
     /// Waits until repository `id`'s current graph is generation `generation` and complete.

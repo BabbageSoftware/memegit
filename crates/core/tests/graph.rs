@@ -447,6 +447,28 @@ fn a_tagged_parent_newer_than_its_child_needs_the_exact_order() {
 }
 
 #[test]
+fn an_error_found_with_the_skew_is_kept() {
+    // B, older than its tagged first parent A, also names a second parent D whose
+    // object is gone: taking B both finds the skew and fails to read D.
+    let t = TestRepo::new();
+    let a = t.commit_at("A", T + 100);
+    t.git(&["tag", "a"]);
+    let d = t.commit_at("D", T + 10);
+    t.git(&["reset", "-q", "--hard", &a]);
+    std::fs::write(t.path().join(".git/MERGE_HEAD"), format!("{d}\n")).unwrap();
+    // Without it, `git commit` drops A as an ancestor of D.
+    std::fs::write(t.path().join(".git/MERGE_MODE"), "no-ff").unwrap();
+    t.commit_at("B", T + 50);
+    t.commit_at("C", T + 200);
+    let object = t.path().join(".git/objects").join(&d[..2]).join(&d[2..]);
+    std::fs::remove_file(object).expect("remove D's object");
+    let store = complete(&t.repo());
+    assert!(store.needs_exact());
+    let error = store.error().expect("the missing parent is reported");
+    assert!(error.message.contains(&d), "{}", error.message);
+}
+
+#[test]
 fn a_child_older_than_its_parent_on_a_plain_chain_streams_correctly() {
     // Found along the only path to the parent, so the streaming walk lowers its time.
     let t = TestRepo::new();
