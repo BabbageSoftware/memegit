@@ -509,6 +509,37 @@ fn clone_url_whose_password_holds_a_slash_is_refused_without_echoing_it() {
     );
 }
 
+/// In `host:path` with no user, a password (`user:pw@host:repo` splits at the first `:`,
+/// so `user` reads as the host) would reach Git: an `@` in the path of that form is
+/// refused, and the refusal repeats nothing of the address.
+#[test]
+fn clone_url_scp_alias_form_with_an_at_sign_in_its_path_is_refused() {
+    for (url, fragments) in [
+        ("user:pw@host:repo", ["user:", "pw@", "@host:", ":repo"]),
+        (
+            "user:pw@host:owner/repo.git",
+            ["user:", "pw@", "owner", "repo.git"],
+        ),
+        ("user:p/w@host:repo", ["user:", "p/w", "w@host", ":repo"]),
+        // The accepted cost: an alias whose path holds an `@`.
+        (
+            "alias:owner/repo@v2.git",
+            ["alias", "owner", "repo@v2", "v2.git"],
+        ),
+    ] {
+        let err = check_clone_url(url).expect_err(url);
+        assert_refused(&err, "ssh://");
+        assert_refused(&err, "password");
+        for text in fragments {
+            assert!(!err.message.contains(text), "{url:?}: {err:?}");
+        }
+        assert!(err.detail.is_none(), "{err:?}");
+    }
+    for url in ["github-work:owner/repo.git", "git@host:a@b.git"] {
+        assert!(check_clone_url(url).is_ok(), "{url:?} should be accepted");
+    }
+}
+
 /// `host:path` with no user: a host alias from the person's SSH configuration, which Git
 /// accepts. A one-letter host reads as a drive letter and stays refused.
 #[test]

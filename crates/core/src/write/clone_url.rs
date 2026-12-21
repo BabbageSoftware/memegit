@@ -22,7 +22,11 @@
 //! brackets, no port) and path are not empty, the path does not start with `-`, and a
 //! host with no user is at least two characters and not followed by `://`. So a local
 //! path (`./a@b:c`, `/x/y`), a Windows path (`C:\x`, `c:repo`: a one-letter host) or a
-//! URL of another scheme (`ftp://x`) is never taken for one; it is refused.
+//! URL of another scheme (`ftp://x`) is never taken for one; it is refused. In
+//! `host:path` (no user) the path may not hold an `@`: `user:pw@host:repo` splits at its
+//! first `:`, so it would read as host `user` and path `pw@host:repo`, and the password
+//! would reach Git. Such an address is refused; the `ssh://` form carries a user and
+//! password unambiguously. `user@host:path` may hold an `@` in its path.
 //!
 //! A password in a URL (`https://user:secret@host/x`) is never handed to Git: it is cut
 //! out, whole, before Git runs (`https://user@host/x`), and Git asks for it through the
@@ -81,7 +85,8 @@ impl CloneUrl {
         if let Some((scheme, rest)) = split_scheme(input) {
             return parse_url(scheme, rest).map_err(bad);
         }
-        if let Some(path_start) = scp_path_start(input) {
+        if let Some(found) = scp_path_start(input) {
+            let path_start = found.map_err(bad)?;
             return Ok(CloneUrl {
                 url: input.to_string(),
                 path_start,
@@ -258,19 +263,30 @@ fn split_scheme(url: &str) -> Option<(&'static str, &str)> {
 }
 
 /// Where the path starts in `user@host:path` or `host:path`, when `url` is one (see the
-/// module documentation).
-fn scp_path_start(url: &str) -> Option<usize> {
+/// module documentation); the refusal when `url` is `host:path` with an `@` in the path.
+fn scp_path_start(url: &str) -> Option<std::result::Result<usize, &'static str>> {
     let (head, path) = url.split_once(':')?;
     if head.contains(['/', '\\']) || path.is_empty() || path.starts_with('-') {
         return None;
     }
-    let ok = match head.rsplit_once('@') {
-        Some((user, host)) => is_name(user) && is_host_name(host),
+    match head.rsplit_once('@') {
+        Some((user, host)) => (is_name(user) && is_host_name(host)).then_some(Ok(head.len() + 1)),
         // A one-letter host reads as a drive letter (`C:repo`); `x://` is a URL with
         // another scheme (`ftp://host/x`).
-        None => head.len() >= 2 && is_host_name(head) && !path.starts_with("//"),
-    };
-    ok.then_some(head.len() + 1)
+        None if head.len() >= 2 && is_host_name(head) && !path.starts_with("//") => {
+            // `user:pw@host:repo` splits at its first `:`: `pw` would reach Git.
+            Some(if path.contains('@') {
+                Err(
+                    "an address of the form host:path, with no user, cannot hold a password \
+                     or an \"@\" in its path. Write it as an ssh:// address instead, \
+                     without the password: Git asks for it when it is needed.",
+                )
+            } else {
+                Ok(head.len() + 1)
+            })
+        }
+        None => None,
+    }
 }
 
 /// Letters, digits, `.`, `-` and `_`, not empty, not starting with `-`.
