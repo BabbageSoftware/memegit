@@ -121,8 +121,8 @@ impl OpLog {
     }
 }
 
-/// Removes each secret, then the user-info part of every URL
-/// (`https://user:token@host/x` becomes `https://host/x`).
+/// Removes each secret, then the user-info part, the query and the fragment of every URL
+/// (`https://user:token@host/x?private_token=t#f` becomes `https://host/x`).
 fn scrub(text: &str, secrets: &[String]) -> String {
     let mut out = text.to_string();
     for secret in secrets {
@@ -145,6 +145,14 @@ fn strip_url_credentials(text: &str) -> String {
             .unwrap_or(rest.len());
         if let Some(user_end) = rest[..authority_len].rfind('@') {
             rest = &rest[user_end + 1..];
+        }
+        // The query and fragment, which can hold a token, go to the end of the URL.
+        let url_len = rest
+            .find(|c: char| matches!(c, '"' | '\'' | '<' | '>') || c.is_whitespace())
+            .unwrap_or(rest.len());
+        if let Some(query) = rest[..url_len].find(['?', '#']) {
+            out.push_str(&rest[..query]);
+            rest = &rest[url_len..];
         }
     }
     out.push_str(rest);
@@ -229,10 +237,37 @@ mod tests {
             ),
             ("git@github.com:o/r.git", "git@github.com:o/r.git"),
             ("no url here", "no url here"),
+            (
+                "fatal: repository 'https://host/app.git?private_token=s3cret' not found",
+                "fatal: repository 'https://host/app.git' not found",
+            ),
+            (
+                "From https://u:p@host/x.git#frag\n * branch main",
+                "From https://host/x.git\n * branch main",
+            ),
+            ("https://host?t=s3cret and more", "https://host and more"),
+            ("ssh://git@host/x?a=1#b x", "ssh://host/x x"),
+            ("https://h/a https://h/b?t=1", "https://h/a https://h/b"),
         ];
         for (input, expected) in cases {
             assert_eq!(strip_url_credentials(input), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn a_query_token_never_reaches_a_log_entry() {
+        let log = log();
+        log.record(
+            "git fetch https://host/app.git?private_token=s3cret",
+            0,
+            0,
+            Some(128),
+            "fatal: unable to access 'https://host/app.git?private_token=s3cret/': 403",
+        );
+        let entry = log.list().pop().unwrap();
+        assert!(!entry.command.contains("s3cret"), "{}", entry.command);
+        assert!(!entry.output.contains("s3cret"), "{}", entry.output);
+        assert!(!log.redact("see https://h/x#s3cret").contains("s3cret"));
     }
 
     #[test]
