@@ -21,6 +21,7 @@ const commands = vi.hoisted(() => ({
   termAck: vi.fn(),
   promptCurrent: vi.fn(() => Promise.resolve([])),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
+  promptHelperMissing: vi.fn(() => Promise.resolve(null)),
 }));
 vi.mock("../../ipc/bindings", () => ({
   commands,

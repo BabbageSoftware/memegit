@@ -7,6 +7,7 @@ import type { RepoInfo_Serialize as RepoInfo, SessionState_Serialize as SessionS
 const commands = vi.hoisted(() => ({
   promptCurrent: vi.fn(() => Promise.resolve([])),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
+  promptHelperMissing: vi.fn(() => Promise.resolve(null)),
   appVersion: vi.fn(),
   startupCheck: vi.fn(),
   sessionRestore: vi.fn(),

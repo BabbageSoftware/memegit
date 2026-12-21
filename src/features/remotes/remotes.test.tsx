@@ -15,6 +15,7 @@ const commands = vi.hoisted(() => ({
   promptAnswer: vi.fn(),
   promptCurrent: vi.fn(),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
+  promptHelperMissing: vi.fn(() => Promise.resolve(null)),
   status: vi.fn(),
   // The app around the clone dialog.
   appVersion: vi.fn(),

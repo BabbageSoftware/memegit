@@ -5,6 +5,7 @@ import type { OpLogEntry } from "../../ipc/bindings";
 const commands = vi.hoisted(() => ({
   oplogList: vi.fn(),
   shellEnvFallback: vi.fn(),
+  promptHelperMissing: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const added = vi.hoisted(() => ({ listeners: [] as Listener[] }));
@@ -195,4 +196,30 @@ test("the fallback-environment notice appears when the shell environment lookup 
   render(<fresh.Notices />);
   await act(async () => fresh.checkShellEnv());
   expect(screen.queryByRole("status")).toBeNull();
+});
+
+test("the missing-helper notice appears when Git cannot ask for passwords in this run, once", async () => {
+  vi.resetModules();
+  const notice = await import("./Notice");
+  commands.promptHelperMissing.mockResolvedValue("memegit-askpass was not found beside memegit.\u202E");
+  render(<notice.Notices />);
+  await act(async () => notice.checkStartupNotices());
+  const status = screen.getByRole("status");
+  expect(status.textContent).toContain("Git cannot ask you for a password or passphrase in this run");
+  expect(status.textContent).toContain("memegit-askpass was not found beside memegit.[U+202E]");
+  await act(async () => notice.checkStartupNotices());
+  expect(commands.promptHelperMissing).toHaveBeenCalledTimes(1);
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+  fireEvent.click(within(status).getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+test("the shell-environment and missing-helper notices show together", async () => {
+  vi.resetModules();
+  const notice = await import("./Notice");
+  commands.shellEnvFallback.mockResolvedValue("shell timed out");
+  commands.promptHelperMissing.mockResolvedValue("helper missing");
+  render(<notice.Notices />);
+  await act(async () => notice.checkStartupNotices());
+  expect(screen.getAllByRole("status")).toHaveLength(2);
 });

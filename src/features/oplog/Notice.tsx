@@ -17,8 +17,10 @@
  *
  * `checkShellEnv` asks the core once per run whether Git runs without the login shell's
  * environment; if so, an informational notice says so until dismissed.
+ * `checkPromptHelper` does the same for Git being unable to ask for passwords in this run
+ * (the askpass helper is missing). `checkStartupNotices` asks both.
  */
-import { useSyncExternalStore } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { commands, type CoreError, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { entryMissing, showLogEntry, useBottomPanel } from "../layout/panelState";
@@ -45,6 +47,8 @@ const listeners = new Set<() => void>();
 /** Why Git runs without the login shell's environment, while that notice is shown. */
 let shellEnv: string | null = null;
 let shellEnvAsked = false;
+let helperMissing: string | null = null;
+let helperAsked = false;
 
 function set(next: Notice[]) {
   notices = next;
@@ -94,6 +98,24 @@ export function checkShellEnv(): Promise<void> {
   );
 }
 
+export function checkPromptHelper(): Promise<void> {
+  if (helperAsked) return Promise.resolve();
+  helperAsked = true;
+  return commands.promptHelperMissing().then(
+    (reason) => {
+      if (reason === null) return;
+      helperMissing = reason;
+      set([...notices]);
+    },
+    (e) => notifyError(toCoreError(e)),
+  );
+}
+
+/** The informational notices asked for once at startup. */
+export function checkStartupNotices(): Promise<void> {
+  return Promise.all([checkShellEnv(), checkPromptHelper()]).then(() => undefined);
+}
+
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
@@ -103,21 +125,42 @@ export function Notices() {
   const shown = useSyncExternalStore(subscribe, () => notices);
   return (
     <>
-      {shellEnv !== null && <ShellEnvNotice reason={shellEnv} />}
+      {shellEnv !== null && (
+        <StartupNotice
+          reason={shellEnv}
+          onDismiss={() => {
+            shellEnv = null;
+            set([...notices]);
+          }}
+        >
+          memegit could not read your login shell’s environment, so Git commands run with the environment memegit was
+          started with. Hooks, credential helpers and signing programs may not find their tools.
+        </StartupNotice>
+      )}
+      {helperMissing !== null && (
+        <StartupNotice
+          reason={helperMissing}
+          onDismiss={() => {
+            helperMissing = null;
+            set([...notices]);
+          }}
+        >
+          Git cannot ask you for a password or passphrase in this run, so a command that needs one fails. A credential
+          helper or an SSH agent that already holds the key still works.
+        </StartupNotice>
+      )}
       {shown.length > 0 && <ErrorList shown={shown} />}
     </>
   );
 }
 
 /** The login shell's environment could not be read: what that means, in plain words. */
-function ShellEnvNotice({ reason }: { reason: string }) {
+/** An informational notice from startup, with the core's reason, until dismissed. */
+function StartupNotice({ reason, onDismiss, children }: { reason: string; onDismiss: () => void; children: ReactNode }) {
   return (
     <div role="status" className="flex shrink-0 items-start gap-2 border-b border-border bg-surface px-3 py-1 text-sm">
       <div className="min-w-0 flex-1">
-        <p>
-          memegit could not read your login shell’s environment, so Git commands run with the environment memegit was
-          started with. Hooks, credential helpers and signing programs may not find their tools.
-        </p>
+        <p>{children}</p>
         <p className="mt-1 max-h-20 overflow-auto text-xs break-words whitespace-pre-wrap text-fg-muted">
           <bdi>{visibleText(reason)}</bdi>
         </p>
@@ -125,10 +168,7 @@ function ShellEnvNotice({ reason }: { reason: string }) {
       <button
         aria-label="Dismiss"
         className="shrink-0 rounded px-1.5 hover:bg-bg"
-        onClick={() => {
-          shellEnv = null;
-          set([...notices]);
-        }}
+        onClick={onDismiss}
       >
         ×
       </button>
