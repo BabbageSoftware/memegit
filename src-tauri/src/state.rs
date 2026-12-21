@@ -207,6 +207,9 @@ pub struct AppState {
     /// held; a session is cloned out and written to, resized or ended only after it is
     /// released, so a write blocked on a full terminal holds up nothing else.
     terminals: Mutex<Terminals>,
+    /// The folder the clone picker returned last in this run; a clone goes only there.
+    /// Lock order: taken alone, and no other lock is taken while it is held.
+    clone_dest: Mutex<Option<PathBuf>>,
 }
 
 /// The open terminal sessions by their id, each with the tab it belongs to.
@@ -394,6 +397,7 @@ impl AppState {
             prompts: OnceLock::new(),
             ops: Mutex::new(HashMap::new()),
             terminals: Mutex::new(Terminals::default()),
+            clone_dest: Mutex::new(None),
             graphs: Mutex::new(Graphs::default()),
             graph_listener: Arc::new(OnceLock::new()),
             #[cfg(test)]
@@ -544,6 +548,23 @@ impl AppState {
         if let Some(cancel) = lock(&self.ops).get(&op_id.to_ascii_lowercase()) {
             cancel.cancel();
         }
+    }
+
+    /// Remembers `dest`, the folder the clone picker just returned.
+    pub fn clone_dest_picked(&self, dest: PathBuf) {
+        *lock(&self.clone_dest) = Some(dest);
+    }
+
+    /// Refused (`PathOutsideRepo`) unless `dest` is the folder the clone picker returned
+    /// last in this run.
+    pub fn check_clone_dest(&self, dest: &Path) -> Result<()> {
+        if lock(&self.clone_dest).as_deref() == Some(dest) {
+            return Ok(());
+        }
+        Err(CoreError::new(
+            ErrorKind::PathOutsideRepo,
+            "Choose the folder to clone into with the folder picker, then clone again.",
+        ))
     }
 
     /// Cancels every running operation; at exit, before the exit hook ends their `git`

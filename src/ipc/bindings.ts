@@ -158,8 +158,9 @@ export const commands = {
 	 */
 	promptCurrent: (options?: InvokeOptions) => __TAURI_INVOKE<PromptRequest_Serialize[]>("prompt_current", undefined, options),
 	/**
-	 * Clones `url` into a new folder inside `dest`, the folder chosen with
-	 * `pick_directory`, and opens it in a tab. The new folder is named from the URL as Git
+	 * Clones `url` into a new folder inside `dest`, the folder `pick_directory` returned
+	 * last in this run (any other `dest` is refused as `PathOutsideRepo` before Git runs),
+	 * and opens it in a tab. The new folder is named from the URL as Git
 	 * names it (`https://host/team/app.git` → `app`); it must not exist yet or must be
 	 * empty. On failure or cancellation, nothing this call created is left behind.
 	 * 
@@ -190,7 +191,10 @@ export const commands = {
 	 * running.
 	 */
 	opCancel: (opId: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("op_cancel", { opId }, options),
-	/** Asks for the folder to clone into with the native dialog. `None` when cancelled. */
+	/**
+	 * Asks for the folder to clone into with the native dialog. `None` when cancelled.
+	 * The folder returned is the only one `clone` accepts until the next pick.
+	 */
 	pickDirectory: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_directory", undefined, options),
 	/**
 	 * Stages `paths` as they are in the working tree, deletions and new files included; a

@@ -38,8 +38,9 @@ pub fn prompt_current(state: State<'_, AppState>) -> Vec<PromptRequest> {
     state.prompts_pending()
 }
 
-/// Clones `url` into a new folder inside `dest`, the folder chosen with
-/// `pick_directory`, and opens it in a tab. The new folder is named from the URL as Git
+/// Clones `url` into a new folder inside `dest`, the folder `pick_directory` returned
+/// last in this run (any other `dest` is refused as `PathOutsideRepo` before Git runs),
+/// and opens it in a tab. The new folder is named from the URL as Git
 /// names it (`https://host/team/app.git` → `app`); it must not exist yet or must be
 /// empty. On failure or cancellation, nothing this call created is left behind.
 ///
@@ -70,7 +71,7 @@ pub async fn clone(
     .await
 }
 
-/// The body of [`clone`]: registers `op_id`, clones into the folder named from `url`
+/// The body of [`clone`]: checks `parent` is the picked folder, registers `op_id`, clones into the folder named from `url`
 /// inside `parent`, and opens the result in a tab. `password_ignored` is called when `url`
 /// held a password and the clone got as far as starting Git.
 async fn clone_into(
@@ -81,6 +82,7 @@ async fn clone_into(
     on_progress: impl Fn(Progress) + Send + 'static,
     password_ignored: impl FnOnce(),
 ) -> Result<RepoInfo, CoreError> {
+    state.check_clone_dest(parent)?;
     let op = state.op_begin(op_id)?;
     let runner = state.runner()?;
     let parsed = CloneUrl::parse(url)?;
@@ -187,19 +189,23 @@ pub fn op_cancel(state: State<'_, AppState>, op_id: String) {
 }
 
 /// Asks for the folder to clone into with the native dialog. `None` when cancelled.
+/// The folder returned is the only one `clone` accepts until the next pick.
 #[tauri::command]
-pub async fn pick_directory(app: AppHandle) -> Result<Option<String>, CoreError> {
-    let picked = super::repo::pick_folder(app, "Choose Where to Clone").await?;
-    picked
-        .map(|path| {
-            path.into_os_string().into_string().map_err(|_| {
-                CoreError::new(
-                    ErrorKind::Io,
-                    "The chosen folder's path cannot be used: it is not valid UTF-8.",
-                )
-            })
-        })
-        .transpose()
+pub async fn pick_directory(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, CoreError> {
+    let Some(path) = super::repo::pick_folder(app, "Choose Where to Clone").await? else {
+        return Ok(None);
+    };
+    let text = path.to_str().map(str::to_owned).ok_or_else(|| {
+        CoreError::new(
+            ErrorKind::Io,
+            "The chosen folder's path cannot be used: it is not valid UTF-8.",
+        )
+    })?;
+    state.clone_dest_picked(path);
+    Ok(Some(text))
 }
 
 /// The folder a clone of `url` goes into: `parent` (a full path to an existing folder)
@@ -250,6 +256,43 @@ mod tests {
         port
     }
 
+    /// A clone goes only into the folder the picker returned last in this run: any other
+    /// folder, or any folder before one was picked, is refused before Git runs.
+    #[test]
+    fn a_clone_into_a_folder_not_picked_in_this_run_is_refused() {
+        const OP: &str = "7e1d2c3b-4a59-4687-9a0b-c1d2e3f40516";
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let other = base.join("other");
+        std::fs::create_dir(&other).unwrap();
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let env = std::env::vars().collect();
+        state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let url = "https://example.invalid/team/app.git";
+        let attempt = |parent: &Path| {
+            rt.block_on(clone_into(&state, url, parent, OP, |_| {}, || {}))
+                .unwrap_err()
+        };
+
+        let err = attempt(&base);
+        assert_eq!(err.kind, ErrorKind::PathOutsideRepo, "{err:?}");
+        assert!(err.message.contains("Choose the folder"), "{}", err.message);
+
+        state.clone_dest_picked(other.clone());
+        let err = attempt(&base);
+        assert_eq!(err.kind, ErrorKind::PathOutsideRepo, "{err:?}");
+        assert!(!base.join("app").exists());
+        assert_eq!(state.running_ops(), 0);
+
+        // The picked folder passes the check (and fails later, at the unreachable host).
+        let err = attempt(&other);
+        assert_ne!(err.kind, ErrorKind::PathOutsideRepo, "{err:?}");
+    }
+
     /// A clone refused before Git runs (its folder is not empty) does not report the
     /// password in its address as ignored.
     #[test]
@@ -262,6 +305,7 @@ mod tests {
         let state = AppState::without_settings(memegit_core::platform::locate_git());
         let env = std::env::vars().collect();
         state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
+        state.clone_dest_picked(base.clone());
 
         let url = "https://alice:hunter2@example.invalid/team/app.git";
         let ignored = std::cell::Cell::new(false);
@@ -300,6 +344,7 @@ mod tests {
         );
         let state = AppState::without_settings(memegit_core::platform::locate_git());
         state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
+        state.clone_dest_picked(base.clone());
 
         let url = format!(
             "http://alice:hunter2@127.0.0.1:{}/team/app.git",
