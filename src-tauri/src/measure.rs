@@ -36,11 +36,13 @@ pub enum MeasureMark {
 /// What the scripted scroll saw.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, Debug, PartialEq)]
 pub struct ScrollStats {
-    /// Frames measured.
+    /// 60 fps frame slots (1000/60 ms each) the run lasted: total elapsed time over
+    /// the slot, rounded, whatever the display's refresh rate.
     pub frames: u32,
-    /// Frames that took longer than 16.7 ms.
+    /// Slots missed: for each interval `d` between frames, `round(d / slot) - 1`
+    /// (at least 0), summed. A 300 ms stall misses 17 slots, not 1.
     pub over_budget: u32,
-    /// Rows found blank, summed over every frame.
+    /// Blank rows the graph drew during the run (from its running total).
     pub blank_rows: u32,
     /// 95th percentile frame duration.
     pub p95_ms: f32,
@@ -55,8 +57,10 @@ pub struct MeasureArgs {
     pub stay_open: bool,
 }
 
-/// Reads the arguments after the program name. `Ok(None)` without `--measure`, in
-/// which case every other flag is ignored. Unknown arguments are ignored.
+/// Reads the arguments after the program name. `Ok(None)` without `--measure <file>`,
+/// in which case every other flag is ignored and the app starts normally. A bare
+/// `--measure` with no value is the only error; `--repo` with no value is ignored.
+/// Unknown arguments are ignored.
 pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<MeasureArgs>, String> {
     let (mut out, mut repo, mut scroll, mut stay_open) = (None, None, false, false);
     let mut args = args.into_iter();
@@ -67,7 +71,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Mea
                     args.next().ok_or("--measure needs an output file")?,
                 ))
             }
-            Some("--repo") => repo = Some(PathBuf::from(args.next().ok_or("--repo needs a path")?)),
+            Some("--repo") => repo = args.next().map(PathBuf::from),
             Some("--scroll") => scroll = true,
             Some("--stay-open") => stay_open = true,
             _ => {}
@@ -315,7 +319,18 @@ mod tests {
         assert_eq!(parsed.repo, Some(PathBuf::from("/r")));
         assert!(parsed.scroll && !parsed.stay_open);
         assert!(parse_args(os(&["--measure"])).is_err());
-        assert!(parse_args(os(&["--measure", "/o.json", "--repo"])).is_err());
+        assert!(parse_args(os(&["--scroll", "--measure"])).is_err());
+    }
+
+    #[test]
+    fn a_repo_flag_without_a_value_never_stops_the_app() {
+        let os = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(parse_args(os(&["--repo"])), Ok(None), "normal launch");
+        assert_eq!(parse_args(os(&["--scroll", "--repo"])), Ok(None));
+        let parsed = parse_args(os(&["--measure", "/o.json", "--repo"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.repo, None);
     }
 
     #[test]

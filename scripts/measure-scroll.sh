@@ -3,7 +3,9 @@
 # `--measure <file> --repo target/fixtures/history --scroll`. The app opens the
 # history fixture, records when the first graph rows are drawn, scrolls the whole
 # graph by script and records every frame. Fails on a failed run, any blank row,
-# fewer than 95% of frames within 16.7 ms, or first_graph_ms of 1000 or more.
+# fewer than 95% of the run's 60 fps frame slots (1000/60 ms each) on time, or
+# first_graph_ms of 1000 or more. `frames` is the slots the run lasted and
+# `over_budget` the slots missed, so a 300 ms stall counts as 17 missed slots.
 # Meaningful once the graph exists (Task 8); until then the run times out and fails.
 #
 # Usage: scripts/measure-scroll.sh
@@ -69,7 +71,7 @@ else {
   if (!(s.frames > 0)) failures.push("no frames were measured");
   else {
     within = (s.frames - s.over_budget) / s.frames;
-    if (within < 0.95) failures.push(`${(within * 100).toFixed(1)}% of frames within 16.7 ms; need 95%`);
+    if (within < 0.95) failures.push(`${(within * 100).toFixed(1)}% of 60 fps frame slots on time; need 95%`);
   }
   if (s.blank_rows !== 0) failures.push(`${s.blank_rows} blank rows`);
 }
@@ -77,7 +79,7 @@ console.log(`launch_ms: ${m.launch_ms ?? "none"}`);
 console.log(`first_graph_ms: ${fg ?? "none"}`);
 if (s) {
   const pct = within === null ? "n/a" : `${(within * 100).toFixed(1)}%`;
-  console.log(`scroll: ${s.frames} frames, ${s.over_budget} over 16.7 ms (${pct} within), p95 ${s.p95_ms} ms, ${s.blank_rows} blank rows`);
+  console.log(`scroll: ${s.frames} frame slots, ${s.over_budget} missed (${pct} on time), p95 interval ${s.p95_ms} ms, ${s.blank_rows} blank rows`);
 }
 for (const f of failures) console.error(`measure-scroll: FAIL: ${f}`);
 if (failures.length) process.exit(1);
@@ -97,14 +99,16 @@ self_test() {
       errors=$((errors + 1))
     fi
   done <<'CASES'
-pass|{"launch_ms":400,"first_graph_ms":999.9,"scroll":{"frames":1000,"over_budget":50,"blank_rows":0,"p95_ms":12}}|0|pass
-one-blank-row|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1000,"over_budget":0,"blank_rows":1,"p95_ms":8}}|0|fail
-slow-frames|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1000,"over_budget":51,"blank_rows":0,"p95_ms":17}}|0|fail
-slow-graph|{"launch_ms":400,"first_graph_ms":1000,"scroll":{"frames":1000,"over_budget":0,"blank_rows":0,"p95_ms":8}}|0|fail
+pass|{"launch_ms":400,"first_graph_ms":999.9,"scroll":{"frames":1200,"over_budget":60,"blank_rows":0,"p95_ms":12}}|0|pass
+steady-120hz|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":0,"blank_rows":0,"p95_ms":8}}|0|pass
+one-blank-row|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":0,"blank_rows":1,"p95_ms":8}}|0|fail
+one-slot-too-many|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":61,"blank_rows":0,"p95_ms":17}}|0|fail
+twenty-300ms-stalls|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":340,"blank_rows":0,"p95_ms":8}}|0|fail
+slow-graph|{"launch_ms":400,"first_graph_ms":1000,"scroll":{"frames":1200,"over_budget":0,"blank_rows":0,"p95_ms":8}}|0|fail
 no-graph|{"launch_ms":400,"first_graph_ms":null,"scroll":null,"error":"timed out after 30 s waiting for FirstGraphRows, ScrollDone"}|1|fail
 no-scroll|{"launch_ms":400,"first_graph_ms":700,"scroll":null}|0|fail
 no-frames|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":0,"over_budget":0,"blank_rows":0,"p95_ms":0}}|0|fail
-bad-exit|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1000,"over_budget":0,"blank_rows":0,"p95_ms":8}}|1|fail
+bad-exit|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":0,"blank_rows":0,"p95_ms":8}}|1|fail
 CASES
   if judge "$work/missing.json" 0 >/dev/null 2>&1; then
     echo "measure-scroll: self-test missing-file: expected fail, got pass" >&2

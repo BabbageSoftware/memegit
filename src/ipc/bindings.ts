@@ -123,11 +123,17 @@ export type RepoInfo = {
 
 /**  What the scripted scroll saw. */
 export type ScrollStats = {
-	/**  Frames measured. */
+	/**
+	 *  60 fps frame slots (1000/60 ms each) the run lasted: total elapsed time over
+	 *  the slot, rounded, whatever the display's refresh rate.
+	 */
 	frames: number,
-	/**  Frames that took longer than 16.7 ms. */
+	/**
+	 *  Slots missed: for each interval `d` between frames, `round(d / slot) - 1`
+	 *  (at least 0), summed. A 300 ms stall misses 17 slots, not 1.
+	 */
 	over_budget: number,
-	/**  Rows found blank, summed over every frame. */
+	/**  Blank rows the graph drew during the run (from its running total). */
 	blank_rows: number,
 	/**  95th percentile frame duration. */
 	p95_ms: number | null,

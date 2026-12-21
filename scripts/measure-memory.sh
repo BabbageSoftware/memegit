@@ -69,6 +69,11 @@ sum_kib() {
   awk '{ total += $2 } END { print total + 0 }'
 }
 
+# Succeeds when the snapshot on stdin has a row for <pid>.
+has_row() {
+  awk -v p="$1" '$1 == p { found = 1 } END { exit !found }'
+}
+
 # KiB to MB, one decimal.
 kib_to_mb() {
   awk -v k="$1" 'BEGIN { printf "%.1f", k * 1024 / 1000000 }'
@@ -107,6 +112,11 @@ self_test() {
   total="$(printf '%s\n' "10 1000 /a" "11 2500 /b/c d" "12 24 com.apple.WebKit.GPU" | sum_kib)"
   [ "$total" = 3524 ] || fail "self-test: sum_kib gave $total, expected 3524"
   [ "$(kib_to_mb 244141)" = "250.0" ] || fail "self-test: kib_to_mb 244141 gave $(kib_to_mb 244141)"
+
+  # The app's own row must be in the counted set.
+  printf '%s\n' "10 1000 /a" "11 2500 /b" | has_row 10 || fail "self-test: has_row missed pid 10"
+  ! printf '%s\n' "100 1000 /a" "11 2500 /b" | has_row 10 || fail "self-test: has_row matched 100 for 10"
+  ! printf '' | has_row 10 || fail "self-test: has_row matched an empty snapshot"
 
   # Helper names and new process IDs.
   is_webkit_helper /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent ||
@@ -182,6 +192,8 @@ app_tree="$app_pid $(echo $(descendants "$app_pid"))"
 helpers="$(echo $(new_pids "$settled" "$(webkit_pids)"))"
 counted="$(snapshot $app_tree $helpers)"
 started="$app_tree"
+# Without the app's own row the total is only helpers: never a pass.
+echo "$counted" | has_row "$app_pid" || fail "the app (pid $app_pid) was not running at the snapshot"
 
 echo "     pid        MB  process"
 echo "$counted" | while read -r pid rss comm; do

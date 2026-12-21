@@ -29,9 +29,39 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-test("scrollStats counts frames over 16.7 ms and the 95th percentile", () => {
-  const durations = [...Array(94).fill(8), 17, 18, 20, 30, 40, 50];
-  expect(scrollStats(durations, 2)).toEqual({ frames: 100, over_budget: 6, blank_rows: 2, p95_ms: 17 });
+/** The gate's verdict: at least 95% of 60 fps slots were not missed. */
+const passes = (s: { frames: number; over_budget: number }) => s.frames > 0 && (s.frames - s.over_budget) / s.frames >= 0.95;
+
+test("scrollStats: twenty 300 ms stalls in a 20 s run fail", () => {
+  const intervals = [...Array(20).fill(300), ...Array(1750).fill(8)]; // 6 s + 14 s
+  const stats = scrollStats(intervals, 0);
+  expect(stats.frames).toBe(1200);
+  expect(stats.over_budget).toBe(20 * 17);
+  expect(passes(stats)).toBe(false);
+});
+
+test("scrollStats: steady 60 Hz with whole-millisecond timestamps misses nothing", () => {
+  const intervals = Array.from({ length: 1200 }, (_, i) => (i % 3 === 0 ? 16 : 17));
+  const stats = scrollStats(intervals, 0);
+  expect(stats.over_budget).toBe(0);
+  expect(passes(stats)).toBe(true);
+});
+
+test("scrollStats: steady 120 Hz counts 60 fps slots, about half the callbacks", () => {
+  const stats = scrollStats(Array(2500).fill(8), 0);
+  expect(stats.frames).toBe(1200);
+  expect(stats.over_budget).toBe(0);
+  expect(passes(stats)).toBe(true);
+});
+
+test("scrollStats: one 33 ms interval misses exactly one slot", () => {
+  const stats = scrollStats([...Array(100).fill(16.7), 33], 3);
+  expect(stats.over_budget).toBe(1);
+  expect(stats.blank_rows).toBe(3);
+});
+
+test("scrollStats: p95 is the 95th percentile of the raw intervals; no intervals is no frames", () => {
+  expect(scrollStats([...Array(94).fill(8), 17, 18, 20, 30, 40, 50], 0).p95_ms).toBe(17);
   expect(scrollStats([], 0)).toEqual({ frames: 0, over_budget: 0, blank_rows: 0, p95_ms: 0 });
 });
 
@@ -52,28 +82,42 @@ function scroller() {
   return el;
 }
 
-test("runScrollScript travels the whole height in the set time and reports every frame", async () => {
+test("runScrollScript travels the whole height in the set time and counts blank rows drawn during it", async () => {
   const el = scroller();
-  el.dataset.blankRows = "0";
+  el.dataset.blankRowsTotal = "7"; // drawn before the run: not counted
   const done = runScrollScript(el);
   await steps(10, 2); // first paint at the top
-  el.dataset.blankRows = "1"; // one blank row in each of the next frames
-  const frames = SCROLL_DURATION_MS / 10;
-  await steps(10, frames + 1);
-  el.dataset.blankRows = "0";
+  const callbacks = SCROLL_DURATION_MS / 10;
+  for (let i = 0; i < callbacks + 1; i++) {
+    // A blank draw that is replaced before the script's next frame still counts.
+    if (i === 5) el.dataset.blankRowsTotal = "10";
+    await steps(10, 1);
+  }
   await steps(10, 2);
   const stats = await done;
   expect(el.scrollTop).toBe(99_000);
-  expect(stats.frames).toBe(frames);
+  expect(stats.frames).toBe(1200); // 20 s of 60 fps slots
   expect(stats.over_budget).toBe(0);
-  expect(stats.blank_rows).toBe(frames + 1);
+  expect(stats.blank_rows).toBe(3);
   expect(commands.measureMark).toHaveBeenCalledWith("ScrollDone", stats);
 });
 
-test("runScrollScript rejects when the graph does not report blank rows", async () => {
+test("runScrollScript rejects when the graph does not keep a blank-row total", async () => {
   const done = runScrollScript(scroller());
-  const rejected = expect(done).rejects.toThrow(/data-blank-rows/);
+  const rejected = expect(done).rejects.toThrow(/data-blank-rows-total/);
   await steps(10, 3);
+  await rejected;
+  expect(commands.measureMark).not.toHaveBeenCalled();
+});
+
+test("runScrollScript rejects when the blank-row total disappears by the end", async () => {
+  const el = scroller();
+  el.dataset.blankRowsTotal = "0";
+  const done = runScrollScript(el);
+  const rejected = expect(done).rejects.toThrow(/data-blank-rows-total/);
+  await steps(10, 2);
+  delete el.dataset.blankRowsTotal;
+  await steps(10, SCROLL_DURATION_MS / 10 + 4);
   await rejected;
   expect(commands.measureMark).not.toHaveBeenCalled();
 });

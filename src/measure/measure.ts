@@ -5,8 +5,8 @@
  */
 import { commands, type MeasureMark, type ScrollStats } from "../ipc/bindings";
 
-/** The frame budget at 60 frames per second. */
-export const FRAME_BUDGET_MS = 16.7;
+/** One frame slot at 60 frames per second: the budget, whatever the display's refresh rate. */
+export const FRAME_SLOT_MS = 1000 / 60;
 /** How long the scripted scroll takes to travel the whole graph. */
 export const SCROLL_DURATION_MS = 20_000;
 
@@ -39,13 +39,22 @@ export function markFirstGraphRows(): Promise<void> {
   return markAfterPaint("FirstGraphRows");
 }
 
-/** Frame statistics from every frame's duration and the blank rows seen. */
-export function scrollStats(durations: number[], blankRows: number): ScrollStats {
-  const sorted = [...durations].sort((a, b) => a - b);
+/**
+ * Frame statistics, time-weighted against 60 fps, from the intervals between
+ * consecutive frames. `frames` is the slots the run lasted, `round(total / slot)`;
+ * `over_budget` is the slots missed, `round(d / slot) - 1` (at least 0) per interval.
+ * Rounding, not ceiling: WebKit gives whole-millisecond timestamps, so a healthy
+ * frame reads 16 or 17 ms and misses nothing, 33 ms misses 1, 300 ms misses 17.
+ * `p95_ms` is the 95th percentile of the raw intervals.
+ */
+export function scrollStats(intervals: number[], blankRows: number): ScrollStats {
+  const sorted = [...intervals].sort((a, b) => a - b);
   const p95 = sorted.length === 0 ? 0 : sorted[Math.ceil(sorted.length * 0.95) - 1];
+  const total = intervals.reduce((sum, d) => sum + d, 0);
+  const missed = intervals.reduce((sum, d) => sum + Math.max(0, Math.round(d / FRAME_SLOT_MS) - 1), 0);
   return {
-    frames: durations.length,
-    over_budget: durations.filter((d) => d > FRAME_BUDGET_MS).length,
+    frames: Math.round(total / FRAME_SLOT_MS),
+    over_budget: missed,
     blank_rows: blankRows,
     p95_ms: p95,
   };
@@ -53,46 +62,44 @@ export function scrollStats(durations: number[], blankRows: number): ScrollStats
 
 /**
  * Scrolls `el` from top to bottom in {@link SCROLL_DURATION_MS}, by time rather than a
- * fixed step, so slow frames cannot slow the run down. Records every frame's duration
- * and the blank rows drawn, sends `ScrollDone` with the result, and returns it.
+ * fixed step, so slow frames cannot slow the run down. Records the interval between
+ * every pair of frames and the blank rows drawn, sends `ScrollDone` with the result
+ * (see {@link scrollStats}), and returns it.
  *
- * Contract with the graph: on every draw it sets `data-blank-rows` on `el` to the
- * number of visible rows it drew without their data. A run where that attribute is
- * missing rejects instead of reporting zero blank rows.
+ * CONTRACT WITH THE GRAPH (Task 8): `el` carries `data-blank-rows-total`, a running
+ * total that only grows. On every draw the graph adds the number of visible rows it
+ * drew without their data. The script reads the total once before the run and once
+ * after it and reports the difference, so a blank frame that is redrawn before the
+ * script looks is still counted; any miscount errs high. If the attribute is missing
+ * at the start or the end, the run rejects instead of reporting zero blank rows.
  */
 export async function runScrollScript(el: HTMLElement): Promise<ScrollStats> {
-  const blankNow = () => {
-    const value = el.dataset.blankRows;
-    if (value === undefined) throw new Error("runScrollScript: the graph does not report data-blank-rows");
+  const blankTotal = () => {
+    const value = el.dataset.blankRowsTotal;
+    if (value === undefined) throw new Error("runScrollScript: the graph does not keep data-blank-rows-total");
     return Number(value);
   };
   el.scrollTop = 0;
   await afterNextPaint();
-  const durations: number[] = [];
-  let blankRows = blankNow();
-  await new Promise<void>((resolve, reject) => {
+  const before = blankTotal();
+  const intervals: number[] = [];
+  await new Promise<void>((resolve) => {
     let start = -1;
     let previous = -1;
     const frame = (now: number) => {
-      try {
-        if (start < 0) start = now;
-        else durations.push(now - previous);
-        previous = now;
-        blankRows += blankNow();
-        const progress = Math.min(1, (now - start) / SCROLL_DURATION_MS);
-        el.scrollTop = progress * (el.scrollHeight - el.clientHeight);
-        if (progress < 1) requestAnimationFrame(frame);
-        else resolve();
-      } catch (e) {
-        reject(e);
-      }
+      if (start < 0) start = now;
+      else intervals.push(now - previous);
+      previous = now;
+      const progress = Math.min(1, (now - start) / SCROLL_DURATION_MS);
+      el.scrollTop = progress * (el.scrollHeight - el.clientHeight);
+      if (progress < 1) requestAnimationFrame(frame);
+      else resolve();
     };
     requestAnimationFrame(frame);
   });
   // The last position's rows are drawn in the next frames: count them too.
   await afterNextPaint();
-  blankRows += blankNow();
-  const stats = scrollStats(durations, blankRows);
+  const stats = scrollStats(intervals, blankTotal() - before);
   send("ScrollDone", stats);
   return stats;
 }
