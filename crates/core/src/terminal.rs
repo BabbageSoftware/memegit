@@ -202,7 +202,9 @@ impl TermSession {
         if self.has_ended() {
             return Ok(false);
         }
-        match lock(&self.writer).write_all(data) {
+        // Bound first, so the writer is free again while `shell_gone` looks.
+        let written = lock(&self.writer).write_all(data);
+        match written {
             Ok(()) => Ok(true),
             Err(_) if self.shell_gone() => Ok(false),
             Err(e) => Err(CoreError {
@@ -220,7 +222,9 @@ impl TermSession {
         if self.has_ended() {
             return Ok(false);
         }
-        match lock(&self.master).resize(size(cols, rows)) {
+        // Bound first, so the terminal is free again while `shell_gone` looks.
+        let resized = lock(&self.master).resize(size(cols, rows));
+        match resized {
             Ok(()) => Ok(true),
             Err(_) if self.shell_gone() => Ok(false),
             Err(e) => Err(CoreError {

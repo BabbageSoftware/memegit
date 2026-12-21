@@ -927,6 +927,9 @@ fn input_to_a_shell_that_exited_by_itself_is_dropped_without_an_error() {
     );
     // Not ended: its output and exit are still held back.
     assert!(!held.session().write(b"late\n").unwrap(), "input was taken");
+    // A regression guard that the call is not an error; it does not show the resize
+    // rule: whether a resize after the shell exited fails at all on macOS (and so takes
+    // the `Ok(false)` path) is not established.
     assert!(
         held.session().resize(100, 30).is_ok(),
         "a resize after the shell exited is not an error"

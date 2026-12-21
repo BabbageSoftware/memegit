@@ -156,7 +156,9 @@ pub async fn term_resize(
     let Ok(session) = state.term(term) else {
         return Ok(false);
     };
-    session.resize(dimension(cols), dimension(rows))
+    // Off the async runtime's threads: a failed resize looks for up to a moment
+    // whether the shell has exited.
+    blocking(move || session.resize(dimension(cols), dimension(rows))).await
 }
 
 /// The interface has finished processing `bytes` more bytes of session `term`'s output,
