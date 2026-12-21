@@ -132,7 +132,8 @@ impl Repo {
     /// Turns a repo-relative path from the interface into an absolute path that is
     /// guaranteed to stay inside the working tree, following existing symlinks.
     ///
-    /// `PathOutsideRepo` for absolute paths, `..`, NUL bytes, or a symlink that leaves the tree.
+    /// `PathOutsideRepo` for absolute paths, `..`, NUL bytes, the tree root itself (`""`, `.`),
+    /// any `.git` component (any case), or a symlink that leaves the tree or leads into a `.git`.
     pub fn resolve_inside(&self, rel: &str) -> Result<PathBuf> {
         let outside = || {
             CoreError::new(
@@ -144,10 +145,16 @@ impl Repo {
             return Err(outside());
         }
         let rel_path = Path::new(rel);
-        if !rel_path
-            .components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-        {
+        let mut named = 0;
+        for c in rel_path.components() {
+            match c {
+                Component::CurDir => {}
+                Component::Normal(name) if !is_dot_git(name) => named += 1,
+                _ => return Err(outside()),
+            }
+        }
+        // "", "." and "./" name the working tree itself, not a path inside it.
+        if named == 0 {
             return Err(outside());
         }
         let joined = self.inner.workdir.join(rel_path);
@@ -157,7 +164,13 @@ impl Repo {
             .find(|p| p.symlink_metadata().is_ok())
             .ok_or_else(outside)?;
         let real = existing.canonicalize().map_err(|_| outside())?;
-        if !real.starts_with(&self.inner.workdir) {
+        let Ok(inside) = real.strip_prefix(&self.inner.workdir) else {
+            return Err(outside());
+        };
+        // A symlink may lead into this repository's or a submodule's `.git`.
+        if real.starts_with(&self.inner.git_dir)
+            || inside.components().any(|c| is_dot_git(c.as_os_str()))
+        {
             return Err(outside());
         }
         Ok(joined)
@@ -175,6 +188,11 @@ impl std::fmt::Debug for Repo {
             .field("workdir", &self.inner.workdir)
             .finish_non_exhaustive()
     }
+}
+
+/// `.git` in any letter case: the file system on macOS ignores case.
+fn is_dot_git(name: &std::ffi::OsStr) -> bool {
+    name.eq_ignore_ascii_case(".git")
 }
 
 fn canonical(path: &Path) -> Result<PathBuf> {

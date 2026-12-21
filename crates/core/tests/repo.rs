@@ -62,7 +62,19 @@ fn repo_is_send_sync_and_hands_out_thread_local_handles() {
 fn resolve_inside_rejects_escapes() {
     let t = TestRepo::new();
     let r = t.repo();
-    for p in ["../x", "/etc/passwd", "a/../../x", "a/\0b"] {
+    t.write("sub/.git/x", b"x");
+    for p in [
+        "../x",
+        "/etc/passwd",
+        "a/../../x",
+        "a/\0b",
+        "",
+        ".",
+        "./",
+        ".git/config",
+        ".GIT/hooks/x",
+        "sub/.git/x",
+    ] {
         assert_eq!(
             r.resolve_inside(p).unwrap_err().kind,
             ErrorKind::PathOutsideRepo,
@@ -89,6 +101,20 @@ fn resolve_inside_rejects_a_symlink_that_leaves_the_repo() {
         r.resolve_inside("link/new.txt").unwrap_err().kind,
         ErrorKind::PathOutsideRepo
     );
+}
+
+#[test]
+fn resolve_inside_rejects_a_symlink_into_dot_git() {
+    let t = TestRepo::new();
+    std::os::unix::fs::symlink(t.path().join(".git"), t.path().join("alias")).unwrap();
+    let r = t.repo();
+    for p in ["alias/hooks/x", "alias/config", "alias"] {
+        assert_eq!(
+            r.resolve_inside(p).unwrap_err().kind,
+            ErrorKind::PathOutsideRepo,
+            "{p:?}"
+        );
+    }
 }
 
 #[test]

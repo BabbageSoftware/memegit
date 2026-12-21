@@ -58,7 +58,10 @@ test("an opened repository appears as the active tab with its branch", async () 
     head: { Unborn: "main" },
   });
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Open…" }));
+  const open = await screen.findByRole("button", { name: "Open…" });
+  const proj = { id: 4, name: "proj", path: "/work/proj", head: { Unborn: "main" } };
+  commands.sessionRestore.mockResolvedValue({ tabs: [proj], active: 0, recent: ["/work/proj"], dropped: [] });
+  fireEvent.click(open);
   expect(await screen.findByRole("tab", { name: "proj", selected: true })).toBeTruthy();
   expect(screen.getByText("main (no commits yet)")).toBeTruthy();
 });

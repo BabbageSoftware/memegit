@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { commands, type CoreError, type HeadState, type RepoId, type RepoInfo, type SessionState } from "./ipc/bindings";
 import { toCoreError } from "./ipc/errors";
-import { TabBar, activeAfterClose } from "./features/tabs/TabBar";
+import { TabBar } from "./features/tabs/TabBar";
 
 type Startup = { state: "checking" } | { state: "ready" } | { state: "failed"; error: CoreError };
 
@@ -21,36 +21,37 @@ export default function App() {
     commands.startupCheck().then(
       () => {
         setStartup({ state: "ready" });
-        commands.sessionRestore().then(applySession, report);
+        refresh();
       },
       (e) => setStartup({ state: "failed", error: toCoreError(e) }),
     );
   }, []);
 
+  /** The core owns tabs, the active tab and the recent list: show exactly what it returns. */
   function applySession(s: SessionState) {
     setTabs(s.tabs);
     setActiveId(s.tabs[s.active]?.id ?? null);
     setRecent(s.recent);
-    setNotices(s.dropped.map((p) => `${p} is no longer a repository, so its tab was removed.`));
+    // Only the first read reports dropped tabs; keep its notices across later reads.
+    const added = s.dropped.map((p) => `${p} is no longer a repository, so its tab was removed.`);
+    setNotices((list) => [...list, ...added.filter((n) => !list.includes(n))]);
   }
 
-  function showOpened(info: RepoInfo | null) {
-    if (!info) return;
-    setTabs((list) => (list.some((t) => t.id === info.id) ? list : [...list, info]));
-    setActiveId(info.id);
-    setRecent((list) => [info.path, ...list.filter((p) => p !== info.path)].slice(0, 10));
+  /** Re-reads the session after any command that changes it. */
+  function refresh() {
+    commands.sessionRestore().then(applySession, report);
   }
+
+  const refreshIfOpened = (info: unknown) => {
+    if (info) refresh();
+  };
 
   function activate(id: RepoId) {
-    setActiveId(id);
-    commands.tabActivate(id).catch(report);
+    commands.tabActivate(id).then(refresh, report);
   }
 
   function close(id: RepoId) {
-    commands.repoClose(id).then(() => {
-      setActiveId(activeAfterClose(tabs, id, activeId));
-      setTabs((list) => list.filter((t) => t.id !== id));
-    }, report);
+    commands.repoClose(id).then(refresh, report);
   }
 
   if (startup.state === "failed") {
@@ -71,8 +72,8 @@ export default function App() {
         activeId={activeId}
         onActivate={activate}
         onClose={close}
-        onOpen={() => commands.repoOpenDialog().then(showOpened, report)}
-        onInit={() => commands.repoInitDialog().then(showOpened, report)}
+        onOpen={() => commands.repoOpenDialog().then(refreshIfOpened, report)}
+        onInit={() => commands.repoInitDialog().then(refreshIfOpened, report)}
       />
       <Messages
         notices={notices}
@@ -96,7 +97,7 @@ export default function App() {
                   <li key={path}>
                     <button
                       className="text-accent hover:underline"
-                      onClick={() => commands.repoOpenRecent(i).then(showOpened, report)}
+                      onClick={() => commands.repoOpenRecent(i).then(refresh, report)}
                     >
                       {path}
                     </button>

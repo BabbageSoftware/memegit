@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { StrictMode } from "react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { RepoInfo, SessionState } from "../../ipc/bindings";
 
@@ -24,8 +25,10 @@ const tab = (id: number, name: string): RepoInfo => ({
   head: { Branch: "main" },
 });
 
-function restoring(session: Partial<SessionState>) {
-  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [], ...session });
+const session = (s: Partial<SessionState>): SessionState => ({ tabs: [], active: 0, recent: [], dropped: [], ...s });
+
+function restoring(s: Partial<SessionState>) {
+  commands.sessionRestore.mockResolvedValue(session(s));
 }
 
 afterEach(cleanup);
@@ -59,6 +62,8 @@ test("closing the active tab activates its neighbour", async () => {
   render(<App />);
   expect(await screen.findByRole("tab", { name: "beta", selected: true })).toBeTruthy();
 
+  // The core owns the neighbour rule (tested in state.rs); the interface shows its answer.
+  restoring({ tabs: [tab(1, "alpha"), tab(3, "gamma")], active: 1 });
   fireEvent.click(screen.getByRole("button", { name: "Close beta" }));
 
   expect(await screen.findByRole("tab", { name: "gamma", selected: true })).toBeTruthy();
@@ -74,4 +79,32 @@ test("a deleted repository in session_restore is dropped with a notice, not an e
   expect(notice.textContent).toContain("/work/deleted");
   expect(screen.getByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("the dropped-tab notice survives StrictMode and later session reads", async () => {
+  commands.sessionRestore
+    .mockResolvedValueOnce(session({ tabs: [tab(1, "alpha")], dropped: ["/work/deleted"] }))
+    .mockResolvedValue(session({ tabs: [tab(1, "alpha")] }));
+  render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+  await waitFor(() => expect(commands.sessionRestore).toHaveBeenCalledTimes(2));
+  expect((await screen.findByRole("status")).textContent).toContain("/work/deleted");
+
+  fireEvent.click(screen.getByRole("tab", { name: "alpha" }));
+  await waitFor(() => expect(commands.sessionRestore).toHaveBeenCalledTimes(3));
+  expect(screen.getByRole("status").textContent).toContain("/work/deleted");
+});
+
+test("tabs and recent list are what the core returns after each change", async () => {
+  restoring({ recent: ["/work/a", "/work/b"] });
+  render(<App />);
+  const recentB = await screen.findByRole("button", { name: "/work/b" });
+  commands.repoOpenRecent.mockResolvedValue(tab(7, "b"));
+  restoring({ tabs: [tab(7, "b")], recent: ["/work/b", "/work/a"] });
+  fireEvent.click(recentB);
+  expect(commands.repoOpenRecent).toHaveBeenCalledWith(1);
+  expect(await screen.findByRole("tab", { name: "b", selected: true })).toBeTruthy();
 });

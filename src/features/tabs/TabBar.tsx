@@ -51,12 +51,3 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit }: 
   );
 }
 
-/**
- * The tab to activate after closing `closed`: unchanged unless it was the active one,
- * then the tab to its right, else to its left, else none. The core applies the same rule.
- */
-export function activeAfterClose(tabs: RepoInfo[], closed: RepoId, activeId: RepoId | null): RepoId | null {
-  if (closed !== activeId) return activeId;
-  const i = tabs.findIndex((t) => t.id === closed);
-  return (tabs[i + 1] ?? tabs[i - 1])?.id ?? null;
-}
