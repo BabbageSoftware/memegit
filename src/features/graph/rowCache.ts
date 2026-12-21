@@ -11,13 +11,13 @@
 import type { GraphPage, GraphRow, RepoId } from "../../ipc/bindings";
 
 /** Rows per request. */
-export const PAGE_SIZE = 500;
+export const PAGE_SIZE = 200;
 /** Pages fetched beyond each end of the range asked for. */
 export const LOOK_AHEAD_PAGES = 1;
 /**
  * Pages kept in memory: the at most four a viewport and its look-ahead need, plus two
- * just left behind. A page of the 100,000-commit fixture is 586 KB as JSON (29 lines
- * per row on average), so this bounds the cache to about 3,000 rows.
+ * just left behind. A page of the 100,000-commit fixture is about 234 KB as JSON (29
+ * lines per row on average), so this bounds the cache to about 1,200 rows.
  */
 export const MAX_PAGES = 6;
 /**

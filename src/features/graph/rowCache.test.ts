@@ -196,11 +196,11 @@ test("a page that arrived short is fetched again once more rows are known", asyn
   expect(cache.get(99)).toBeDefined();
   cache.ensure(0, 30);
   expect(fetch).toHaveBeenCalledTimes(1);
-  total = 700;
-  cache.setKnown(700);
+  total = PAGE_SIZE + 200;
+  cache.setKnown(total);
   cache.ensure(0, 30);
   await flush();
-  expect(cache.get(450)?.oid).toBe("a450");
+  expect(cache.get(PAGE_SIZE - 50)?.oid).toBe(`a${PAGE_SIZE - 50}`);
 });
 
 test("the cache keeps a bounded number of pages", async () => {
