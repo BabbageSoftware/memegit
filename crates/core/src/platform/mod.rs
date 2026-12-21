@@ -1,11 +1,16 @@
 //! Everything that differs between operating systems lives under this module.
 //!
-//! This file holds the portable part of locating Git; `unix.rs` supplies the
-//! places to look and how to tell a file is executable, and `macos.rs` the
-//! process start time.
+//! This file holds the portable part of locating Git and of reading the login
+//! shell's environment; `unix.rs` supplies the places to look, how to tell a file
+//! is executable, and how children are grouped and killed; `macos.rs` the process
+//! start time.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime};
 
 use crate::{CoreError, ErrorKind, Result};
 
@@ -77,6 +82,118 @@ pub fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     macos::open_no_follow(path)
 }
 
+/// The environment of the user's login shell (`$SHELL -ilc`), so `git` children
+/// find the tools a terminal would. Fails after `timeout`, ending the shell.
+pub fn login_shell_env(timeout: Duration) -> Result<HashMap<String, String>> {
+    login_shell_env_from(&imp::user_shell(), timeout)
+}
+
+/// [`login_shell_env`] with the shell given, so tests never run the user's own.
+///
+/// The shell runs `env -0` between two markers; only the text between them is read,
+/// so banners and prompts printed by startup files are ignored, and values may
+/// contain newlines.
+pub fn login_shell_env_from(shell: &Path, timeout: Duration) -> Result<HashMap<String, String>> {
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let marker = format!("_memegit_env_{}_{nanos}_", std::process::id());
+    let script = format!("printf '%s' {marker}; command env -0; printf '%s' {marker}");
+    let mut child = imp::spawn_login_shell(shell, &script).map_err(|e| CoreError {
+        kind: ErrorKind::Io,
+        message: format!("Could not start the login shell {}.", shell.display()),
+        detail: Some(e.to_string()),
+    })?;
+    let pid = child.id();
+    let (tx, rx) = mpsc::channel();
+    if let Some(mut stdout) = child.stdout.take() {
+        let marker = marker.clone();
+        std::thread::spawn(move || {
+            let (mut buf, mut chunk) = (Vec::new(), [0u8; 8192]);
+            // Stop at the closing marker: a daemon started by a startup file may keep
+            // the pipe open long after the shell has printed what we need.
+            while let Ok(n @ 1..) = stdout.read(&mut chunk) {
+                buf.extend_from_slice(&chunk[..n]);
+                if parse_marked_env(&buf, &marker).is_some() {
+                    break;
+                }
+            }
+            let _ = tx.send(buf);
+        });
+    }
+    match rx.recv_timeout(timeout) {
+        Ok(out) => {
+            // Let the shell finish its logout files on its own; reap it off this thread.
+            std::thread::spawn(move || child.wait());
+            parse_marked_env(&out, &marker).ok_or_else(|| {
+                CoreError::new(
+                    ErrorKind::Io,
+                    format!(
+                        "The login shell {} printed no environment.",
+                        shell.display()
+                    ),
+                )
+            })
+        }
+        Err(_) => {
+            imp::kill_group(pid);
+            let _ = child.wait();
+            Err(CoreError::new(
+                ErrorKind::Io,
+                format!(
+                    "The login shell {} did not answer within {} ms.",
+                    shell.display(),
+                    timeout.as_millis()
+                ),
+            ))
+        }
+    }
+}
+
+/// Reads the `KEY=VALUE` records, separated by NUL, between the first two `marker`s.
+/// `None` until both markers have arrived.
+fn parse_marked_env(out: &[u8], marker: &str) -> Option<HashMap<String, String>> {
+    let marker = marker.as_bytes();
+    let start = find(out, marker)? + marker.len();
+    let len = find(&out[start..], marker)?;
+    Some(
+        out[start..start + len]
+            .split(|b| *b == 0)
+            .filter_map(|record| {
+                let record = String::from_utf8_lossy(record);
+                let (key, value) = record.split_once('=')?;
+                (!key.is_empty()).then(|| (key.to_string(), value.to_string()))
+            })
+            .collect(),
+    )
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Ends `child` and every process it started (its whole process group, which it
+/// leads when started through [`lead_own_group`]). The caller still waits for it.
+pub fn kill_tree(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        imp::kill_group(pid);
+    }
+    let _ = child.start_kill();
+}
+
+/// Starts the child as the leader of its own process group, with no terminal, so
+/// [`kill_tree`] reaches its children and grandchildren.
+pub fn lead_own_group(cmd: &mut tokio::process::Command) {
+    imp::lead_own_group(cmd);
+}
+
+/// A program that prints nothing and exits non-zero: the prompt helper used when
+/// no prompt may be answered.
+pub fn no_answer_program() -> PathBuf {
+    PathBuf::from(imp::NO_ANSWER)
+}
+
 /// Reads `major.minor.patch` from `git --version` output; extra parts are ignored
 /// (`2.35.1.windows.2`) and a missing patch counts as 0.
 pub fn parse_git_version(s: &str) -> Option<(u32, u32, u32)> {
@@ -108,6 +225,22 @@ fn git_version(path: &std::path::Path) -> Option<(u32, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn marked_env_skips_banners_and_keeps_newlines() {
+        let out = b"Welcome!\nlast login\nMARKA=1\0B=two\nlines\0C=x=y\0MARK trailing prompt$ ";
+        let env = super::parse_marked_env(out, "MARK").unwrap();
+        assert_eq!(env.len(), 3);
+        assert_eq!(env["A"], "1");
+        assert_eq!(env["B"], "two\nlines");
+        assert_eq!(env["C"], "x=y");
+    }
+
+    #[test]
+    fn marked_env_needs_both_markers() {
+        assert!(super::parse_marked_env(b"banner MARKA=1\0", "MARK").is_none());
+        assert!(super::parse_marked_env(b"no markers", "MARK").is_none());
+    }
 
     #[test]
     #[cfg(target_os = "macos")]
