@@ -27,6 +27,10 @@ printf 'stack 3\n' > stack3.txt && git add . && git commit -qm "Stack 3"
 # A branch that deletes a file main will change (delete/modify conflict).
 git switch -q main && git switch -qc remover
 git rm -q gone-or-changed.txt && git commit -qm "Remove the shared file"
+# A branch whose two commits both conflict with main in story.txt.
+git switch -q main && git switch -qc twice
+printf 'one\nTWO twice A\nthree\n' > story.txt && git commit -qam "Twice A"
+printf 'one\nTWO twice B\nthree\n' > story.txt && git commit -qam "Twice B"
 # A branch nobody merged.
 git switch -q main && git switch -qc unmerged
 printf 'only here\n' > unmerged.txt && git add . && git commit -qm "Only on unmerged"
@@ -102,8 +106,8 @@ Open `memegit-smoke-4` with **Open…**.
   conflicted part to `TWO from both`, deleting the marker lines. “unsaved
   edits” appears. Click a commit in the graph, then **← Working changes**: the
   editor closed, and `story.txt` in the
-  Conflicted list says “unsaved edits”. Switch to another tab and back: still
-  there. Open it again: your text is back with
+  Conflicted list says “unsaved edits”. If another repository is open in a
+  second tab, switch to it and back: still there. Open it again: your text is back with
   “Your unsaved edits are restored.”
 - [ ] 14. Click **Save and mark resolved**. `story.txt` leaves the Conflicted list
   and shows as staged. **Continue** is enabled; click it. The banner goes and
@@ -139,6 +143,24 @@ Open `memegit-smoke-4` with **Open…**.
   `stack` at the same commit as before the rebase; the graph shows Stack 3 as
   the tip again.
 
+- [ ] 19a. Right-click `twice` → **Switch to twice**, then right-click `main` →
+  **Rebase twice onto main**. Open `story.txt`: the conflicting part shows
+  `TWO twice A`. Type something into it (do not save). Click **Skip**: the
+  confirmation names `story.txt` among the unsaved edits that are discarded.
+  Confirm **Skip commit**. The rebase stops again on “Twice B”, in the same
+  file: the editor is open afresh, shows `TWO twice B` in the conflict, and your
+  typed text is gone (as the confirmation said). **Abort** the rebase.
+- [ ] 19b. Merge `feature` into `main` again and open `story.txt`. Type a word, then
+  press Cmd+Z: the word goes; Cmd+Shift+Z brings it back. Press Tab: focus leaves
+  the editor for the next button (Tab never types a tab here). Undo back to the
+  original text so “unsaved edits” disappears.
+- [ ] 19c. With `story.txt` open and unedited, run in Terminal
+  `cd ~/Desktop/memegit-smoke-4 && printf 'changed outside\n' >> story.txt`: the
+  editor shows the new last line by itself. Now type something in the editor and
+  run the same command again: your text stays, the header says “changed on
+  disk” and a note explains it. Click **Save**: a confirmation says the newer
+  content on disk would be replaced; **Cancel** writes nothing. Abort the merge.
+
 ## A cherry-pick that becomes empty
 
 - [ ] 20. Switch to `main`. Right-click the “Stack 1” commit → **Cherry-pick …**,
@@ -171,7 +193,8 @@ Open `memegit-smoke-4` with **Open…**.
 - [ ] 23. Make an unstaged edit to `notes.txt`. Right-click the “Start” commit →
   **Reset main here: hard…**. The confirmation names the commit (`…` and
   “Start”), says that all uncommitted changes in the working tree and the index
-  are lost and untracked files are kept; the button is **Reset hard**. Cancel.
+  are lost, and that untracked files are kept except those in the way of the
+  commit's files, which Git overwrites or removes; the button is **Reset hard**. Cancel.
   (Soft and mixed reset ask nothing; they keep your changes.)
 
 ## A delete/modify conflict

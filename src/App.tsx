@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { commands, type CoreError, type HeadState, type RepoId, type RepoInfo, type SessionState } from "./ipc/bindings";
 import { toCoreError } from "./ipc/errors";
 import { onRepoChanged } from "./ipc/events";
@@ -6,6 +6,7 @@ import { TabBar } from "./features/tabs/TabBar";
 import { Workspace } from "./features/layout/Workspace";
 import { ConfirmDialog } from "./features/confirm/ConfirmDialog";
 import { notifyError, Notices } from "./features/oplog/Notice";
+import { discardAll } from "./features/conflicts/drafts";
 
 type Startup = { state: "checking" } | { state: "ready" } | { state: "failed"; error: CoreError };
 
@@ -54,14 +55,30 @@ export default function App() {
   }
 
   function close(id: RepoId) {
-    commands.repoClose(id).then(refresh, report);
+    commands.repoClose(id).then(() => {
+      // Its conflict-editor drafts and notes go with the tab.
+      discardAll(id);
+      refresh();
+    }, report);
   }
 
-  // The header shows the active tab's HEAD: read it again when its references change.
+  // The header shows the active tab's HEAD. When its references change, HEAD is read
+  // again with the read-only references list; only the newest answer is used, and only
+  // for the tab it was asked for.
+  const [headNow, setHeadNow] = useState<{ id: RepoId; head: HeadState } | null>(null);
+  const headRequest = useRef(0);
   useEffect(() => {
+    headRequest.current++;
+    setHeadNow(null);
     if (activeId === null) return;
-    return onRepoChanged(activeId, (scopes) => {
-      if (scopes.includes("Refs")) refresh();
+    const id = activeId;
+    return onRepoChanged(id, (scopes) => {
+      if (!scopes.includes("Refs")) return;
+      const asked = ++headRequest.current;
+      commands.refsList(id).then(
+        (refs) => asked === headRequest.current && setHeadNow({ id, head: refs.head }),
+        (e) => asked === headRequest.current && report(e),
+      );
     });
   }, [activeId]);
 
@@ -93,7 +110,7 @@ export default function App() {
         <main className="flex min-h-0 flex-1 flex-col">
           <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3 text-sm">
             <h1 className="font-semibold">{active.name}</h1>
-            <p className="text-fg-muted">{describeHead(active.head)}</p>
+            <p className="text-fg-muted">{describeHead(headNow?.id === active.id ? headNow.head : active.head)}</p>
           </header>
           <Workspace key={active.id} repoId={active.id} onError={report} />
         </main>

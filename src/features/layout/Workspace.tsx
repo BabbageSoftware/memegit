@@ -18,6 +18,7 @@ import { onScrollMeasured, runDiffScript } from "../../measure/measure";
 import { ChangesPanel } from "../changes/ChangesPanel";
 import { CommitDetails } from "../commit/CommitDetails";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
+import { discardAll } from "../conflicts/drafts";
 import { CommitMenu } from "../graph/CommitMenu";
 import { GraphCanvas, type GraphHandle } from "../graph/GraphCanvas";
 import type { CommitTarget, DialogRequest, Watch, Workbench } from "../refs/actions";
@@ -138,6 +139,7 @@ export function Workspace({ repoId, onError }: Props) {
       }),
       onRepoGone(repoId, () => {
         setGone(true);
+        discardAll(repoId);
         // Nothing asked about this repository can be answered now.
         lifetime.current.abort();
         for (const w of watches.current) w.ctrl.abort();

@@ -66,9 +66,14 @@ export function ConflictBanner({ repoId }: Props) {
     });
   }
 
+  /**
+   * Runs `call`; when it succeeds, the stop has ended: its editor edits go (they were
+   * named in the confirmation, or none can exist after a Continue) and a new stop begins.
+   */
   function run<T>(label: string, call: () => Promise<T>) {
     return runWrite(repoId, label, call).then((r) => {
       if (r && !r.ok) notifyError(r.error);
+      if (r?.ok) discardAll(repoId);
       refreshStatus(repoId);
       return r;
     });
@@ -90,9 +95,7 @@ export function ConflictBanner({ repoId }: Props) {
       action: "Skip commit",
     }).then((yes) => {
       if (!yes) return;
-      run(`Skipping a commit of the ${name}`, () => commands.opSkip(repoId)).then((r) => {
-        if (r?.ok) discardAll(repoId);
-      });
+      run(`Skipping a commit of the ${name}`, () => commands.opSkip(repoId));
     });
   }
 
@@ -110,7 +113,6 @@ export function ConflictBanner({ repoId }: Props) {
       if (!yes) return;
       run(`Aborting the ${name}`, () => commands.opAbort(repoId)).then((r) => {
         if (!r?.ok) return;
-        discardAll(repoId);
         whereIsHead(repoId, name).then(
           (text) => alive.current && setAfterAbort(text),
           (e) => notifyError(toCoreError(e)),

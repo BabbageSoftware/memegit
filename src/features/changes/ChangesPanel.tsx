@@ -22,7 +22,8 @@
  *
  * A conflicted file opens in the conflict editor, in the same place as a diff: one
  * editor at a time, so opening one closes the other. Unsaved edits there are kept as a
- * draft (see `ConflictEditor`), and the file's row says so.
+ * draft (see `ConflictEditor`), and the file's row says so. The editor is keyed by its
+ * stop: the operation in progress and the stop number, so a new stop opens it afresh.
  *
  * A Discard confirmation is withdrawn, and nothing is discarded, when the panel closes,
  * when the repository goes away, or when a status read while it is open shows the file
@@ -37,7 +38,7 @@ import { stageIfMeasuring, stagedListPainted } from "../../measure/measure";
 import { KIND_LETTER } from "../commit/CommitDetails";
 import { confirm } from "../confirm/confirm";
 import { ConflictEditor } from "../conflicts/ConflictEditor";
-import { draftPaths, dropDraft, getDraft } from "../conflicts/drafts";
+import { dropDraft, getDraft, storedDraftPaths, useStopNumber } from "../conflicts/drafts";
 import { DiffView } from "../diff/DiffView";
 import { runWrite as gateWrite, useWriteInFlight, writeInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
@@ -69,6 +70,8 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
   // The conflicted file open in the conflict editor; never at the same time as a diff.
   const [conflict, setConflict] = useState<string | null>(null);
   const statusNow = useRef<Status | null>(null);
+  // Changes after every Continue, Skip or Abort: the conflict editor is per stop.
+  const stop = useStopNumber(repoId);
   const [lineBusy, setLineBusy] = useState(false);
 
   const alive = useRef(true);
@@ -102,7 +105,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
     if (c && !listed(s, c)) close();
     setConflict((open) => (open && !s.conflicted.includes(open) ? null : open));
     // Drafts of files no longer conflicted (resolved or ended elsewhere) cannot be used.
-    for (const path of draftPaths(repoId)) {
+    for (const path of storedDraftPaths(repoId)) {
       if (s.conflicted.includes(path)) continue;
       dropDraft(repoId, path);
       notifyError({
@@ -308,7 +311,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
   const bottom =
     conflict !== null ? (
       <ConflictEditor
-        key={conflict}
+        key={`${conflict}\u0000${status.in_progress ?? ""}\u0000${stop}`}
         repoId={repoId}
         path={conflict}
         op={status.in_progress ?? null}

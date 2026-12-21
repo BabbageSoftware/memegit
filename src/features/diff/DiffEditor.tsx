@@ -8,6 +8,7 @@
  * With `onSelectionChange` the diff can be selected (still never changed), by mouse or
  * keyboard, and every change of selection reports the document lines it covers.
  */
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EditorState, RangeSetBuilder, Text } from "@codemirror/state";
 import {
   Decoration,
@@ -16,6 +17,7 @@ import {
   gutter,
   GutterMarker,
   highlightSpecialChars,
+  keymap,
   lineNumbers,
   ViewPlugin,
   type ViewUpdate,
@@ -220,6 +222,7 @@ type TextEditorProps = {
  * An editable view of one text file. The file's line endings are kept: a file with
  * `\r\n` endings is split and joined on `\r\n` only, any other on `\n` only, so saving
  * changes only what was edited. Lines that look like conflict markers are marked.
+ * Edits can be undone and redone (Cmd+Z, Cmd+Shift+Z or Cmd+Y).
  */
 export function TextEditor({ initial, base, label, onDirty, onUnmount, handle }: TextEditorProps) {
   const host = useRef<HTMLDivElement>(null);
@@ -245,6 +248,12 @@ export function TextEditor({ initial, base, label, onDirty, onUnmount, handle }:
       extensions: [
         EditorState.lineSeparator.of(separator),
         lineNumbers(),
+        // Editing keys and undo/redo, in this editable view only; the diff views keep
+        // none. The default keymap leaves Tab alone, so Tab and Shift+Tab move focus
+        // out of the editor as anywhere else, and Escape only collapses a multiple
+        // selection, otherwise passing on.
+        history(),
+        keymap.of([...historyKeymap, ...defaultKeymap]),
         highlightSpecialChars({ addSpecialChars: /[\u202a-\u202e\u2066-\u2069]/ }),
         EditorView.contentAttributes.of({ "aria-label": label, "aria-multiline": "true" }),
         markerLines,
