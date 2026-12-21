@@ -178,8 +178,9 @@ pub async fn push_target(state: State<'_, AppState>, id: RepoId) -> Result<PushT
         .await
 }
 
-/// Cancels running operation `op_id`, which then fails as `Cancelled`. Does nothing
-/// when no such operation is running.
+/// Cancels running operation `op_id` (a clone, fetch, pull or push, or any write given
+/// an `op_id`), which then fails as `Cancelled`. Does nothing when no such operation is
+/// running.
 #[tauri::command]
 pub fn op_cancel(state: State<'_, AppState>, op_id: String) {
     state.op_cancel(&op_id);

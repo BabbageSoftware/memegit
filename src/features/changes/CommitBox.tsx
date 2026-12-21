@@ -72,7 +72,7 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
 
   function commit() {
     const sent = message;
-    write(() => commands.commit(repoId, sent, amend)).then((ok) => {
+    write(() => commands.commit(repoId, sent, amend, null)).then((ok) => {
       if (!ok) return;
       if (messageNow.current === sent) setMessage("");
       amendRequest.current++;

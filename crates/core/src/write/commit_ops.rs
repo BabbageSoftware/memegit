@@ -47,7 +47,7 @@ impl RepoWriter {
         // Exit code 1 is both "nothing to commit" and a refusing hook: told apart below.
         cmd.ok_codes = vec![0, 1];
         // One turn: the id read afterwards is this commit's.
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         let out = turn.run(cmd).await.map_err(explain)?;
         if out.code != 0 {
             let stdout = String::from_utf8_lossy(&out.stdout);

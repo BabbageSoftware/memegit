@@ -38,7 +38,7 @@ impl RepoWriter {
     /// path (a failing hook, an empty commit) is a `GitFailed` error and the operation
     /// stays in progress.
     pub async fn op_continue(&self) -> Result<OpOutcome> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         let status = read_status(turn.repo()).await?;
         let kind = in_progress(&status, "continue")?;
         if !status.conflicted.is_empty() {
@@ -62,7 +62,7 @@ impl RepoWriter {
     /// as is a repository with nothing in progress. The outcome as for
     /// [`RepoWriter::op_continue`].
     pub async fn op_skip(&self) -> Result<OpOutcome> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         let status = read_status(turn.repo()).await?;
         let kind = in_progress(&status, "skip")?;
         if kind == OpKind::Merge {
@@ -84,7 +84,7 @@ impl RepoWriter {
     /// not rewound past a commit made by hand since its last pick (Git warns "You seem to
     /// have moved HEAD" and only ends the sequence). Refused when nothing is in progress.
     pub async fn op_abort(&self) -> Result<()> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         let status = read_status(turn.repo()).await?;
         let kind = in_progress(&status, "abort")?;
         turn.run(GitCmd::new([command(kind), "--abort"]))
@@ -102,7 +102,7 @@ impl RepoWriter {
     /// a submodule (resolve those in a terminal), when the working tree holds a folder at
     /// `path`, or when a parent folder of `path` is a symbolic link.
     pub async fn conflict_take(&self, path: &str, side: ConflictSide) -> Result<()> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         let repo = turn.repo();
         let stages = conflict_stages(repo, path)?;
         if stages.iter().flatten().any(|e| e.mode.is_submodule()) {
@@ -161,7 +161,7 @@ impl RepoWriter {
     /// as Git allows; the interface warns about them. Refused, with nothing changed,
     /// when `path` is not conflicted.
     pub async fn conflict_mark_resolved(&self, path: &str) -> Result<()> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         let repo = turn.repo();
         conflict_stages(repo, path)?;
         if matches!(tree_entry(repo, path)?, TreeEntry::Blocked) {
@@ -199,7 +199,7 @@ impl RepoWriter {
                 ),
             ));
         }
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         let repo = turn.repo().clone();
         let path = path.to_owned();
         let bytes = contents.as_bytes().to_vec();

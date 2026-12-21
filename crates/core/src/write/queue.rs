@@ -1,5 +1,10 @@
 //! One write queue per open repository: commands run one at a time, in the order
 //! they arrived (§7.2).
+//!
+//! Any write can be cancelled: run it inside [`cancellable`] and cancel the token. The
+//! token stops the write while it waits for its turn and ends the `git` command it is
+//! running (see [`GitRunner::run`]); the write then fails as `Cancelled` and its turn is
+//! released.
 
 use std::sync::Arc;
 
@@ -7,6 +12,26 @@ use crate::Result;
 use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
 use crate::repo::Repo;
 use crate::write::runner::{CancelToken, GitCmd, GitOutput, GitRunner};
+
+tokio::task_local! {
+    /// The token that cancels the writes run inside [`cancellable`].
+    static WRITE_CANCEL: CancelToken;
+}
+
+/// Runs `write`, any write of a [`RepoWriter`] (one method call, with every command and
+/// turn it takes), so that `cancel` can stop it: waiting for a turn, and every command
+/// the turn runs, end as `Cancelled` once `cancel` fires. Writes started outside this
+/// cannot be cancelled, except those that take a token themselves (fetch, pull, push).
+pub async fn cancellable<F: Future>(cancel: CancelToken, write: F) -> F::Output {
+    WRITE_CANCEL.scope(cancel, write).await
+}
+
+/// The token of the enclosing [`cancellable`], else one that never fires.
+fn current_cancel() -> CancelToken {
+    WRITE_CANCEL
+        .try_with(CancelToken::clone)
+        .unwrap_or_default()
+}
 
 /// Runs `git` commands in one repository, one at a time.
 pub struct RepoWriter {
@@ -32,6 +57,8 @@ pub struct RepoWriter {
 /// that same turn and never finishes; debug builds panic instead.
 pub struct WriteTurn<'a> {
     writer: &'a RepoWriter,
+    /// Stops the commands [`WriteTurn::run`] runs: the token the turn was taken with.
+    cancel: CancelToken,
     _turn: tokio::sync::MutexGuard<'a, ()>,
 }
 
@@ -48,9 +75,10 @@ impl RepoWriter {
         }
     }
 
-    /// Runs `cmd` in the working tree once every earlier command has finished.
+    /// Runs `cmd` in the working tree once every earlier command has finished;
+    /// cancellable inside [`cancellable`].
     pub async fn run(&self, cmd: GitCmd) -> Result<GitOutput> {
-        self.run_cancellable(cmd, &CancelToken::new()).await
+        self.run_cancellable(cmd, &current_cancel()).await
     }
 
     /// [`RepoWriter::run`] that `cancel` can stop, while waiting for its turn or
@@ -61,13 +89,14 @@ impl RepoWriter {
     }
 
     /// Waits for this repository's write turn and holds it until the result is dropped.
-    pub async fn turn(&self) -> WriteTurn<'_> {
-        self.assert_not_holding();
-        let guard = self.turn.lock().await;
-        self.take(guard)
+    /// Inside [`cancellable`], its token stops the wait (`Cancelled`) and every command
+    /// the turn runs.
+    pub async fn turn(&self) -> Result<WriteTurn<'_>> {
+        self.turn_cancellable(&current_cancel()).await
     }
 
-    /// [`RepoWriter::turn`] that `cancel` can stop while it waits.
+    /// [`RepoWriter::turn`] that `cancel` can stop while it waits; the turn's commands
+    /// run with `cancel` too.
     pub async fn turn_cancellable(&self, cancel: &CancelToken) -> Result<WriteTurn<'_>> {
         self.assert_not_holding();
         let guard = tokio::select! {
@@ -79,13 +108,18 @@ impl RepoWriter {
                 ));
             }
         };
-        Ok(self.take(guard))
+        Ok(self.take(guard, cancel.clone()))
     }
 
-    fn take<'a>(&'a self, guard: tokio::sync::MutexGuard<'a, ()>) -> WriteTurn<'a> {
+    fn take<'a>(
+        &'a self,
+        guard: tokio::sync::MutexGuard<'a, ()>,
+        cancel: CancelToken,
+    ) -> WriteTurn<'a> {
         *self.holder.lock().unwrap_or_else(|e| e.into_inner()) = tokio::task::try_id();
         WriteTurn {
             writer: self,
+            cancel,
             _turn: guard,
         }
     }
@@ -116,9 +150,10 @@ impl RepoWriter {
 }
 
 impl WriteTurn<'_> {
-    /// Runs `cmd` in the working tree within this turn.
+    /// Runs `cmd` in the working tree within this turn; the token the turn was taken
+    /// with can stop it.
     pub async fn run(&self, cmd: GitCmd) -> Result<GitOutput> {
-        self.run_cancellable(cmd, &CancelToken::new()).await
+        self.run_cancellable(cmd, &self.cancel).await
     }
 
     /// [`WriteTurn::run`] that `cancel` can stop. A prompt it raises says
@@ -155,6 +190,11 @@ impl WriteTurn<'_> {
     /// The repository this turn writes to.
     pub fn repo(&self) -> &Repo {
         &self.writer.repo
+    }
+
+    /// The token the turn was taken with, which stops its commands.
+    pub fn cancel(&self) -> &CancelToken {
+        &self.cancel
     }
 
     /// See [`GitRunner::failure`].

@@ -295,9 +295,9 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
             abandoned = true;
             return;
           }
-          await commands.fileWrite(repoId, path, text);
+          await commands.fileWrite(repoId, path, text, null);
           written = true;
-          if (markResolved) await commands.conflictMarkResolved(repoId, path);
+          if (markResolved) await commands.conflictMarkResolved(repoId, path, null);
         }).then((r) => {
           end();
           // Reads that may have started before the write ended are not used.
@@ -332,7 +332,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
       : Promise.resolve(true);
     check.then((yes) => {
       if (!yes) return;
-      runWrite(repoId, `Taking “${name}” for ${path}`, () => commands.conflictTake(repoId, path, side)).then((r) => {
+      runWrite(repoId, `Taking “${name}” for ${path}`, () => commands.conflictTake(repoId, path, side, null)).then((r) => {
         if (r === null) notifyError({ kind: "Busy", message: "Another change is still running. Try again when it has finished.", detail: null });
         else if (!r.ok) notifyError(r.error);
         else {
@@ -347,7 +347,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   }
 
   function markAsIs() {
-    runWrite(repoId, `Resolving ${path}`, () => commands.conflictMarkResolved(repoId, path)).then((r) => {
+    runWrite(repoId, `Resolving ${path}`, () => commands.conflictMarkResolved(repoId, path, null)).then((r) => {
       if (r === null) notifyError({ kind: "Busy", message: "Another change is still running. Try again when it has finished.", detail: null });
       else if (!r.ok) notifyError(r.error);
       refreshStatus(repoId);

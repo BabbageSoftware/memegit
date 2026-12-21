@@ -2,6 +2,10 @@
 //! operation that stopped: continue, skip, abort and resolving conflicts. Each write runs
 //! through the repository's write queue, then tells the interface what may have
 //! changed, whether it succeeded or not.
+//!
+//! `op_id`, when given, names the write as an operation (a UUID the interface makes, as
+//! for fetch): `op_cancel` then stops it, ending it as `Cancelled`. Without one the write
+//! cannot be cancelled.
 
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::{ConflictSide, OpOutcome, ResetMode};
@@ -28,9 +32,15 @@ pub async fn branch_create(
     name: String,
     start: String,
     checkout: bool,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.branch_create(&name, &start, checkout).await;
+    let result = state
+        .run_as_op(
+            op_id.as_deref(),
+            writer.branch_create(&name, &start, checkout),
+        )
+        .await;
     let scopes = if checkout { ALL } else { REFS };
     repo_changed(&app, id, scopes.to_vec());
     result
@@ -44,9 +54,12 @@ pub async fn branch_switch(
     state: State<'_, AppState>,
     id: RepoId,
     name: String,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.branch_switch(&name).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.branch_switch(&name))
+        .await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
@@ -58,9 +71,12 @@ pub async fn checkout_detached(
     state: State<'_, AppState>,
     id: RepoId,
     oid: String,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.checkout_detached(&oid).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.checkout_detached(&oid))
+        .await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
@@ -73,9 +89,12 @@ pub async fn branch_rename(
     id: RepoId,
     old: String,
     new: String,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.branch_rename(&old, &new).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.branch_rename(&old, &new))
+        .await;
     repo_changed(&app, id, REFS.to_vec());
     result
 }
@@ -88,9 +107,12 @@ pub async fn branch_delete(
     id: RepoId,
     name: String,
     force: bool,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.branch_delete(&name, force).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.branch_delete(&name, force))
+        .await;
     repo_changed(&app, id, REFS.to_vec());
     result
 }
@@ -102,9 +124,10 @@ pub async fn merge(
     state: State<'_, AppState>,
     id: RepoId,
     rev: String,
+    op_id: Option<String>,
 ) -> Result<OpOutcome, CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.merge(&rev).await;
+    let result = state.run_as_op(op_id.as_deref(), writer.merge(&rev)).await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
@@ -116,9 +139,12 @@ pub async fn rebase(
     state: State<'_, AppState>,
     id: RepoId,
     onto: String,
+    op_id: Option<String>,
 ) -> Result<OpOutcome, CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.rebase(&onto).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.rebase(&onto))
+        .await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
@@ -130,9 +156,12 @@ pub async fn cherry_pick(
     state: State<'_, AppState>,
     id: RepoId,
     oid: String,
+    op_id: Option<String>,
 ) -> Result<OpOutcome, CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.cherry_pick(&oid).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.cherry_pick(&oid))
+        .await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
@@ -144,9 +173,10 @@ pub async fn revert(
     state: State<'_, AppState>,
     id: RepoId,
     oid: String,
+    op_id: Option<String>,
 ) -> Result<OpOutcome, CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.revert(&oid).await;
+    let result = state.run_as_op(op_id.as_deref(), writer.revert(&oid)).await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
@@ -159,9 +189,12 @@ pub async fn reset(
     id: RepoId,
     oid: String,
     mode: ResetMode,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.reset(&oid, mode).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.reset(&oid, mode))
+        .await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
@@ -173,9 +206,12 @@ pub async fn stash_save(
     state: State<'_, AppState>,
     id: RepoId,
     message: Option<String>,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.stash_save(message.as_deref()).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.stash_save(message.as_deref()))
+        .await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
@@ -188,9 +224,12 @@ pub async fn stash_apply(
     id: RepoId,
     index: u32,
     oid: String,
+    op_id: Option<String>,
 ) -> Result<OpOutcome, CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.stash_apply(index, &oid).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.stash_apply(index, &oid))
+        .await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
@@ -204,9 +243,12 @@ pub async fn stash_pop(
     id: RepoId,
     index: u32,
     oid: String,
+    op_id: Option<String>,
 ) -> Result<OpOutcome, CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.stash_pop(index, &oid).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.stash_pop(index, &oid))
+        .await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
@@ -220,9 +262,12 @@ pub async fn stash_drop(
     id: RepoId,
     index: u32,
     oid: String,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.stash_drop(index, &oid).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.stash_drop(index, &oid))
+        .await;
     repo_changed(&app, id, REFS.to_vec());
     result
 }
@@ -233,9 +278,12 @@ pub async fn op_continue(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
+    op_id: Option<String>,
 ) -> Result<OpOutcome, CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.op_continue().await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.op_continue())
+        .await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
@@ -246,9 +294,10 @@ pub async fn op_skip(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
+    op_id: Option<String>,
 ) -> Result<OpOutcome, CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.op_skip().await;
+    let result = state.run_as_op(op_id.as_deref(), writer.op_skip()).await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
@@ -259,9 +308,10 @@ pub async fn op_abort(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.op_abort().await;
+    let result = state.run_as_op(op_id.as_deref(), writer.op_abort()).await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
@@ -274,9 +324,12 @@ pub async fn conflict_take(
     id: RepoId,
     path: String,
     side: ConflictSide,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.conflict_take(&path, side).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.conflict_take(&path, side))
+        .await;
     repo_changed(&app, id, FILES.to_vec());
     result
 }
@@ -288,9 +341,12 @@ pub async fn conflict_mark_resolved(
     state: State<'_, AppState>,
     id: RepoId,
     path: String,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.conflict_mark_resolved(&path).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.conflict_mark_resolved(&path))
+        .await;
     repo_changed(&app, id, vec![ChangeScope::Index]);
     result
 }
@@ -322,9 +378,12 @@ pub async fn file_write(
     id: RepoId,
     path: String,
     contents: String,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.file_write(&path, &contents).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.file_write(&path, &contents))
+        .await;
     repo_changed(&app, id, vec![ChangeScope::Worktree]);
     result
 }

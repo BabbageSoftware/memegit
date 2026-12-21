@@ -81,59 +81,59 @@ export const commands = {
 	 * Creates branch `name` at `start` (branch, remote branch, tag or full commit id),
 	 * switching to it when `checkout`.
 	 */
-	branchCreate: (id: RepoId, name: string, start: string, checkout: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_create", { id, name, start, checkout }, options),
+	branchCreate: (id: RepoId, name: string, start: string, checkout: boolean, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_create", { id, name, start, checkout, opId }, options),
 	/**
 	 * Switches to a local branch, or to the local branch for a remote one (creating it,
 	 * tracking the remote branch, when there is none).
 	 */
-	branchSwitch: (id: RepoId, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_switch", { id, name }, options),
+	branchSwitch: (id: RepoId, name: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_switch", { id, name, opId }, options),
 	/** Detaches HEAD at the full commit id `oid`. */
-	checkoutDetached: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("checkout_detached", { id, oid }, options),
+	checkoutDetached: (id: RepoId, oid: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("checkout_detached", { id, oid, opId }, options),
 	/** Renames local branch `old` to `new`. */
-	branchRename: (id: RepoId, old: string, _new: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_rename", { id, old, new: _new }, options),
+	branchRename: (id: RepoId, old: string, _new: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_rename", { id, old, new: _new, opId }, options),
 	/** Deletes local branch `name`; `NotMerged` when it is unmerged and `force` is false. */
-	branchDelete: (id: RepoId, name: string, force: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_delete", { id, name, force }, options),
+	branchDelete: (id: RepoId, name: string, force: boolean, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_delete", { id, name, force, opId }, options),
 	/** Merges `rev` (branch, remote branch, tag or full commit id) into HEAD. */
-	merge: (id: RepoId, rev: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("merge", { id, rev }, options),
+	merge: (id: RepoId, rev: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("merge", { id, rev, opId }, options),
 	/** Rebases the current branch onto `onto` (branch, remote branch, tag or full commit id). */
-	rebase: (id: RepoId, onto: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("rebase", { id, onto }, options),
+	rebase: (id: RepoId, onto: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("rebase", { id, onto, opId }, options),
 	/** Applies the commit `oid` (full id, not a merge) on top of HEAD. */
-	cherryPick: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("cherry_pick", { id, oid }, options),
+	cherryPick: (id: RepoId, oid: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("cherry_pick", { id, oid, opId }, options),
 	/** Commits the inverse of commit `oid` (full id, not a merge). */
-	revert: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("revert", { id, oid }, options),
+	revert: (id: RepoId, oid: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("revert", { id, oid, opId }, options),
 	/** Moves HEAD's branch to commit `oid`. `Hard` discards changes: confirm first. */
-	reset: (id: RepoId, oid: string, mode: ResetMode, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset", { id, oid, mode }, options),
+	reset: (id: RepoId, oid: string, mode: ResetMode, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset", { id, oid, mode, opId }, options),
 	/** Stashes all changes, untracked files included, with an optional message. */
-	stashSave: (id: RepoId, message: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_save", { id, message }, options),
+	stashSave: (id: RepoId, message: string | null, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_save", { id, message, opId }, options),
 	/** Applies stash entry `index`, whose commit is `oid` as listed, and keeps it. */
-	stashApply: (id: RepoId, index: number, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("stash_apply", { id, index, oid }, options),
+	stashApply: (id: RepoId, index: number, oid: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("stash_apply", { id, index, oid, opId }, options),
 	/**
 	 * Applies stash entry `index` (commit `oid` as listed) and drops it, unless the
 	 * apply conflicts.
 	 */
-	stashPop: (id: RepoId, index: number, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("stash_pop", { id, index, oid }, options),
+	stashPop: (id: RepoId, index: number, oid: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("stash_pop", { id, index, oid, opId }, options),
 	/**
 	 * Deletes stash entry `index` (commit `oid` as listed) without applying it: confirm
 	 * first.
 	 */
-	stashDrop: (id: RepoId, index: number, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_drop", { id, index, oid }, options),
+	stashDrop: (id: RepoId, index: number, oid: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_drop", { id, index, oid, opId }, options),
 	/** Continues the merge, rebase, cherry-pick or revert in progress. */
-	opContinue: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("op_continue", { id }, options),
+	opContinue: (id: RepoId, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("op_continue", { id, opId }, options),
 	/** Skips the commit the rebase, cherry-pick or revert in progress stopped at. */
-	opSkip: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("op_skip", { id }, options),
+	opSkip: (id: RepoId, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("op_skip", { id, opId }, options),
 	/** Aborts the operation in progress with Git's own abort. */
-	opAbort: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<null>("op_abort", { id }, options),
+	opAbort: (id: RepoId, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("op_abort", { id, opId }, options),
 	/** Resolves the conflicted `path` (repo-relative) by taking one side whole. */
-	conflictTake: (id: RepoId, path: string, side: ConflictSide, options?: InvokeOptions) => __TAURI_INVOKE<null>("conflict_take", { id, path, side }, options),
+	conflictTake: (id: RepoId, path: string, side: ConflictSide, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("conflict_take", { id, path, side, opId }, options),
 	/** Resolves the conflicted `path` (repo-relative) with its working-tree content. */
-	conflictMarkResolved: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("conflict_mark_resolved", { id, path }, options),
+	conflictMarkResolved: (id: RepoId, path: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("conflict_mark_resolved", { id, path, opId }, options),
 	/**
 	 * The text of the working-tree file `path` (repo-relative), exactly as on disk, for
 	 * the conflict editor. Reads only, so it tells the interface nothing changed.
 	 */
 	fileRead: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("file_read", { id, path }, options),
 	/** Saves `contents` as the existing working-tree file `path` (repo-relative). */
-	fileWrite: (id: RepoId, path: string, contents: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("file_write", { id, path, contents }, options),
+	fileWrite: (id: RepoId, path: string, contents: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("file_write", { id, path, contents, opId }, options),
 	/**
 	 * Answers the credential prompt shown; `null` cancels it, which fails its Git
 	 * command as `PromptRefused`. Ignored when that prompt is no longer pending.
@@ -173,8 +173,9 @@ export const commands = {
 	 */
 	pushTarget: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PushTarget_Serialize>("push_target", { id }, options),
 	/**
-	 * Cancels running operation `op_id`, which then fails as `Cancelled`. Does nothing
-	 * when no such operation is running.
+	 * Cancels running operation `op_id` (a clone, fetch, pull or push, or any write given
+	 * an `op_id`), which then fails as `Cancelled`. Does nothing when no such operation is
+	 * running.
 	 */
 	opCancel: (opId: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("op_cancel", { opId }, options),
 	/** Asks for the folder to clone into with the native dialog. `None` when cancelled. */
@@ -183,26 +184,26 @@ export const commands = {
 	 * Stages `paths` as they are in the working tree, deletions and new files included; a
 	 * path ending in `/` (an untracked folder) stages the files inside it.
 	 */
-	stage: (id: RepoId, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("stage", { id, paths }, options),
+	stage: (id: RepoId, paths: string[], opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("stage", { id, paths, opId }, options),
 	/** Returns `paths` in the index to their state in HEAD. */
-	unstage: (id: RepoId, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("unstage", { id, paths }, options),
+	unstage: (id: RepoId, paths: string[], opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("unstage", { id, paths, opId }, options),
 	/**
 	 * Stages the chosen lines of `path`'s unstaged diff. `stamp` is that diff's `stamp`:
 	 * if the file has changed since, nothing is staged.
 	 */
-	stageLines: (id: RepoId, path: string, stamp: string, selection: LineSelection[], options?: InvokeOptions) => __TAURI_INVOKE<null>("stage_lines", { id, path, stamp, selection }, options),
+	stageLines: (id: RepoId, path: string, stamp: string, selection: LineSelection[], opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("stage_lines", { id, path, stamp, selection, opId }, options),
 	/** Unstages the chosen lines of `path`'s staged diff; `stamp` as for `stage_lines`. */
-	unstageLines: (id: RepoId, path: string, stamp: string, selection: LineSelection[], options?: InvokeOptions) => __TAURI_INVOKE<null>("unstage_lines", { id, path, stamp, selection }, options),
+	unstageLines: (id: RepoId, path: string, stamp: string, selection: LineSelection[], opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("unstage_lines", { id, path, stamp, selection, opId }, options),
 	/**
 	 * Throws away the working-tree changes of `paths`: tracked files return to their staged
 	 * content, named untracked files and folders are deleted. The interface confirms first.
 	 */
-	discard: (id: RepoId, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("discard", { id, paths }, options),
+	discard: (id: RepoId, paths: string[], opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard", { id, paths, opId }, options),
 	/**
 	 * Commits the index with `message` (or rewrites the last commit with `amend`) and returns
 	 * the new commit's id.
 	 */
-	commit: (id: RepoId, message: string, amend: boolean, options?: InvokeOptions) => __TAURI_INVOKE<string>("commit", { id, message, amend }, options),
+	commit: (id: RepoId, message: string, amend: boolean, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("commit", { id, message, amend, opId }, options),
 	/**
 	 * Starts a terminal for repository `id` in its root, `cols` × `rows` in size, with
 	 * the user's login shell and environment. A session the tab already has is replaced

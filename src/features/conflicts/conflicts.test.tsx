@@ -157,7 +157,7 @@ test("Continue is disabled while conflicted files remain", async () => {
   commands.opContinue.mockResolvedValue("Done");
   fireEvent.click(cont);
   await settle();
-  expect(commands.opContinue).toHaveBeenCalledWith(1);
+  expect(commands.opContinue).toHaveBeenCalledWith(1, null);
 });
 
 test("a stop with nothing conflicted still shows the banner with what applies", async () => {
@@ -180,7 +180,7 @@ test("Abort asks first, then reports where HEAD is", async () => {
   commands.status.mockResolvedValue(status());
   fireEvent.click(within(dialog).getByRole("button", { name: "Abort the rebase" }));
   await settle();
-  expect(commands.opAbort).toHaveBeenCalledWith(1);
+  expect(commands.opAbort).toHaveBeenCalledWith(1, null);
   await settle();
   expect(screen.getByRole("status").textContent).toContain("The rebase was aborted. HEAD is on main at aaaaaaa.");
 });
@@ -221,8 +221,8 @@ test("ConflictEditor saves through file_write then mark_resolved", async () => {
   fireEvent.change(box, { target: { value: "mine and theirs\n" } });
   fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
   await settle();
-  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine and theirs\n");
-  expect(commands.conflictMarkResolved).toHaveBeenCalledWith(1, "a.txt");
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine and theirs\n", null);
+  expect(commands.conflictMarkResolved).toHaveBeenCalledWith(1, "a.txt", null);
   expect(commands.fileWrite.mock.invocationCallOrder[0]).toBeLessThan(commands.conflictMarkResolved.mock.invocationCallOrder[0]);
 });
 
@@ -280,7 +280,7 @@ test("a file the editor cannot show offers taking a side and says what it does",
   expect(screen.getByText(/deleted if that side deleted it/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Take Your commit" }));
   await settle();
-  expect(commands.conflictTake).toHaveBeenCalledWith(1, "img.png", "Theirs");
+  expect(commands.conflictTake).toHaveBeenCalledWith(1, "img.png", "Theirs", null);
 });
 
 async function emitChanged(scopes: string[]) {
@@ -327,7 +327,7 @@ test("after Skip lands on a new conflict in the same file, the editor shows the 
   await settle();
   await settle();
   expect(commands.fileWrite).toHaveBeenCalledTimes(1);
-  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "NEW stop\n");
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "NEW stop\n", null);
 });
 
 test("a file that changes on disk while the editor shows it unedited is read again", async () => {
@@ -359,7 +359,7 @@ test("a file that changes on disk under unsaved edits keeps them, says so, and S
   await settle();
   fireEvent.click(screen.getByRole("button", { name: "Replace it" }));
   await settle();
-  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine\n");
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine\n", null);
 });
 
 test("Save reads the file first and asks when it changed since it was loaded", async () => {
@@ -418,7 +418,7 @@ test("after an abort and a new conflict, taking a side does not claim earlier ed
   fireEvent.click(screen.getByRole("button", { name: "Take Current branch" }));
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
-  expect(commands.conflictTake).toHaveBeenCalledWith(1, "a.txt", "Ours");
+  expect(commands.conflictTake).toHaveBeenCalledWith(1, "a.txt", "Ours", null);
 });
 
 /** A promise settled by the test. */
@@ -510,7 +510,7 @@ test("with no reload, Save writes the editor's text once, then marks it resolved
   await settle();
   await settle();
   expect(commands.fileWrite).toHaveBeenCalledTimes(1);
-  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "resolved\n");
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "resolved\n", null);
   expect(commands.conflictMarkResolved).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("alert")).toBeNull();
 });

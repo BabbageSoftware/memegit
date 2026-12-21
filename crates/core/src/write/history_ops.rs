@@ -42,7 +42,7 @@ impl RepoWriter {
     /// commit with Git's default message. Something already merged is `Done` and changes
     /// nothing.
     pub async fn merge(&self, rev: &str) -> Result<OpOutcome> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         ensure_not_stopped(turn.repo()).await?;
         let target = revision_arg(turn.repo(), rev)?;
         run_may_stop(
@@ -56,7 +56,7 @@ impl RepoWriter {
     /// of it. Like Git without `--rebase-merges`, merge commits are not replayed: the
     /// commits they brought in are replayed one by one, so the result is linear.
     pub async fn rebase(&self, onto: &str) -> Result<OpOutcome> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         ensure_not_stopped(turn.repo()).await?;
         let target = revision_arg(turn.repo(), onto)?;
         run_may_stop(
@@ -70,7 +70,7 @@ impl RepoWriter {
     /// parent, which memegit does not offer.
     pub async fn cherry_pick(&self, oid: &str) -> Result<OpOutcome> {
         let id = parse_oid(oid)?;
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         ensure_not_stopped(turn.repo()).await?;
         single_parent_commit(turn.repo(), id, "cherry-pick")?;
         run_may_stop(
@@ -84,7 +84,7 @@ impl RepoWriter {
     /// choice of parent, which memegit does not offer.
     pub async fn revert(&self, oid: &str) -> Result<OpOutcome> {
         let id = parse_oid(oid)?;
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         ensure_not_stopped(turn.repo()).await?;
         single_parent_commit(turn.repo(), id, "revert")?;
         run_may_stop(
@@ -103,7 +103,7 @@ impl RepoWriter {
     /// without asking: the interface confirms first.
     pub async fn reset(&self, oid: &str, mode: ResetMode) -> Result<()> {
         parse_oid(oid)?;
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         let id = commit_id(turn.repo(), oid)?;
         let mode = match mode {
             ResetMode::Soft => "--soft",
@@ -134,7 +134,7 @@ impl RepoWriter {
 /// runs on a stopped repository by design. If that state cannot be read, Git's error is
 /// returned.
 pub(crate) async fn run_may_stop(turn: &WriteTurn<'_>, cmd: GitCmd) -> Result<OpOutcome> {
-    run_may_stop_cancellable(turn, cmd, &CancelToken::new()).await
+    run_may_stop_cancellable(turn, cmd, turn.cancel()).await
 }
 
 /// [`run_may_stop`] that `cancel` can stop; a cancelled command is `Cancelled`.

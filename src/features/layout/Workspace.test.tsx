@@ -266,7 +266,7 @@ test("while one write runs, the others wait and the workspace says what is runni
   fireEvent.contextMenu(await screen.findByRole("button", { name: "feat/x" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Merge feat/x into main" }));
   await act(async () => new Promise((r) => setTimeout(r, 0)));
-  expect(commands.merge).toHaveBeenCalledWith(6, "refs/heads/feat/x");
+  expect(commands.merge).toHaveBeenCalledWith(6, "refs/heads/feat/x", null);
   expect(screen.getByRole("status").textContent).toContain("Merging feat/x…");
   // The working changes and the toolbar wait.
   const stage = await screen.findByRole("button", { name: "Stage w.txt" });

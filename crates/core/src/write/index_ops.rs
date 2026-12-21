@@ -45,7 +45,7 @@ impl RepoWriter {
             return Ok(());
         }
         // One turn: HEAD cannot change between the choice and the command.
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         // `restore` needs HEAD; `reset` also works on an unborn branch, but refreshes the
         // whole index afterwards, which costs tens of milliseconds in a large repository.
         let args: &[&str] = match turn.repo().head()? {
@@ -91,7 +91,7 @@ impl RepoWriter {
     /// folder, or a separate repository, nothing is discarded and the error names it.
     pub async fn discard(&self, paths: &[String]) -> Result<()> {
         // One turn from the plan to the last command, so the plan stays true.
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         let repo = turn.repo().clone();
         let owned = paths.to_vec();
         let plan = blocking(move || plan_discard(&repo, &owned)).await?;
@@ -126,7 +126,7 @@ impl RepoWriter {
         selection: &[LineSelection],
         reverse: bool,
     ) -> Result<()> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         let repo = turn.repo().clone();
         let (path, stamp, selection) = (path.to_owned(), stamp.to_owned(), selection.to_vec());
         let patch = blocking(move || line_patch(&repo, &path, &stamp, &selection, reverse)).await?;
@@ -542,7 +542,7 @@ mod tests {
         // As if Git had written other content than proven.
         std::fs::write(dir.join("f.txt"), "wrong\n").unwrap();
         git(&dir, &["add", "f.txt", "new.txt"]);
-        let turn = writer.turn().await;
+        let turn = writer.turn().await.unwrap();
         let err = keep_or_put_back(&turn, "f.txt", before, elsewhere)
             .await
             .unwrap_err();
@@ -567,7 +567,7 @@ mod tests {
 
         // The right content is kept.
         git(&dir, &["add", "f.txt"]);
-        let turn = writer.turn().await;
+        let turn = writer.turn().await.unwrap();
         let now = index_entry(&repo, "f.txt").unwrap().unwrap().id;
         keep_or_put_back(&turn, "f.txt", before, now).await.unwrap();
     }
@@ -590,7 +590,7 @@ mod tests {
         // A held index lock makes `update-index` fail.
         std::fs::write(dir.join(".git/index.lock"), "").unwrap();
 
-        let turn = writer.turn().await;
+        let turn = writer.turn().await.unwrap();
         let err = keep_or_put_back(&turn, "f.txt", before, elsewhere)
             .await
             .unwrap_err();

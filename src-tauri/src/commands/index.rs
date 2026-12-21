@@ -1,6 +1,10 @@
 //! Staging, unstaging, discarding and committing. Paths are repo-relative. Each command
 //! reports the views it may have changed as soon as it returns, whether it succeeded or
 //! failed, so the interface refetches real state and never predicts it.
+//!
+//! `op_id`, when given, names the write as an operation (a UUID the interface makes, as
+//! for fetch): `op_cancel` then stops it, ending it as `Cancelled`. Without one the write
+//! cannot be cancelled.
 
 use memegit_core::CoreError;
 use memegit_core::watch::ChangeScope;
@@ -18,9 +22,12 @@ pub async fn stage(
     state: State<'_, AppState>,
     id: RepoId,
     paths: Vec<String>,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.stage(&paths).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.stage(&paths))
+        .await;
     repo_changed(&app, id, vec![ChangeScope::Index]);
     result
 }
@@ -32,9 +39,12 @@ pub async fn unstage(
     state: State<'_, AppState>,
     id: RepoId,
     paths: Vec<String>,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.unstage(&paths).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.unstage(&paths))
+        .await;
     repo_changed(&app, id, vec![ChangeScope::Index]);
     result
 }
@@ -49,9 +59,15 @@ pub async fn stage_lines(
     path: String,
     stamp: String,
     selection: Vec<LineSelection>,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.stage_lines(&path, &stamp, &selection).await;
+    let result = state
+        .run_as_op(
+            op_id.as_deref(),
+            writer.stage_lines(&path, &stamp, &selection),
+        )
+        .await;
     repo_changed(&app, id, vec![ChangeScope::Index]);
     result
 }
@@ -65,9 +81,15 @@ pub async fn unstage_lines(
     path: String,
     stamp: String,
     selection: Vec<LineSelection>,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.unstage_lines(&path, &stamp, &selection).await;
+    let result = state
+        .run_as_op(
+            op_id.as_deref(),
+            writer.unstage_lines(&path, &stamp, &selection),
+        )
+        .await;
     repo_changed(&app, id, vec![ChangeScope::Index]);
     result
 }
@@ -80,9 +102,12 @@ pub async fn discard(
     state: State<'_, AppState>,
     id: RepoId,
     paths: Vec<String>,
+    op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.discard(&paths).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.discard(&paths))
+        .await;
     // Restoring files also rewrites their entries' file times in the index.
     repo_changed(&app, id, vec![ChangeScope::Worktree, ChangeScope::Index]);
     result
@@ -97,9 +122,12 @@ pub async fn commit(
     id: RepoId,
     message: String,
     amend: bool,
+    op_id: Option<String>,
 ) -> Result<String, CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.commit(&message, amend).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.commit(&message, amend))
+        .await;
     // Hooks may change files as well as the index and HEAD.
     repo_changed(
         &app,

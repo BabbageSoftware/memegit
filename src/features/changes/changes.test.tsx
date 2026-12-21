@@ -194,10 +194,10 @@ test("clicking Stage on a file calls stage with its path", async () => {
   await show();
   fireEvent.click(screen.getByRole("button", { name: "Stage b.txt" }));
   await settle();
-  expect(commands.stage).toHaveBeenCalledWith(1, ["b.txt"]);
+  expect(commands.stage).toHaveBeenCalledWith(1, ["b.txt"], null);
   fireEvent.click(screen.getByRole("button", { name: "Unstage a.txt" }));
   await settle();
-  expect(commands.unstage).toHaveBeenCalledWith(1, ["a.txt"]);
+  expect(commands.unstage).toHaveBeenCalledWith(1, ["a.txt"], null);
 });
 
 test("selecting lines in the diff and pressing Stage calls stage_lines with the matching LineSelection", async () => {
@@ -213,7 +213,7 @@ test("selecting lines in the diff and pressing Stage calls stage_lines with the 
   commands.stageLines.mockReturnValueOnce(op.promise);
   const reread = deferred<FileDiff_Serialize>();
   fireEvent.click(apply);
-  expect(commands.stageLines).toHaveBeenCalledWith(1, "b.txt", "stamp-1", [{ hunk: 0, lines: [1, 2] }]);
+  expect(commands.stageLines).toHaveBeenCalledWith(1, "b.txt", "stamp-1", [{ hunk: 0, lines: [1, 2] }], null);
   // One line operation per file at a time: nothing more until the diff is read again.
   expect((screen.getByRole("button", { name: "Stage selected lines" }) as HTMLButtonElement).disabled).toBe(true);
   commands.diffWorktreeFile.mockReturnValueOnce(reread.promise);
@@ -226,7 +226,7 @@ test("selecting lines in the diff and pressing Stage calls stage_lines with the 
   await settle();
   fireEvent.click(screen.getByText("select lines 1 to 2"));
   fireEvent.click(screen.getByRole("button", { name: "Stage selected lines" }));
-  expect(commands.stageLines).toHaveBeenLastCalledWith(1, "b.txt", "stamp-2", [{ hunk: 0, lines: [1, 2] }]);
+  expect(commands.stageLines).toHaveBeenLastCalledWith(1, "b.txt", "stamp-2", [{ hunk: 0, lines: [1, 2] }], null);
 });
 
 test("a refused line stage shows the core's reason and reads the diff and status again", async () => {
@@ -282,7 +282,7 @@ test("Discard asks for confirmation and does nothing on cancel", async () => {
   await settle();
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
   await settle();
-  expect(commands.discard).toHaveBeenCalledWith(1, ["b.txt"]);
+  expect(commands.discard).toHaveBeenCalledWith(1, ["b.txt"], null);
 });
 
 test("discarding an intent-to-add file says it empties the file", async () => {
@@ -331,7 +331,7 @@ test("Commit is disabled with nothing staged or an empty message", async () => {
   fireEvent.change(message, { target: { value: "Add things" } });
   fireEvent.click(commit());
   await settle();
-  expect(commands.commit).toHaveBeenCalledWith(1, "Add things", false);
+  expect(commands.commit).toHaveBeenCalledWith(1, "Add things", false, null);
   expect((message as HTMLTextAreaElement).value).toBe("");
 });
 
@@ -348,7 +348,7 @@ test("Amend prefills the last message", async () => {
   expect(commit.disabled).toBe(false);
   fireEvent.click(commit);
   await settle();
-  expect(commands.commit).toHaveBeenCalledWith(1, "Fix the thing\n\nIt was broken.\n", true);
+  expect(commands.commit).toHaveBeenCalledWith(1, "Fix the thing\n\nIt was broken.\n", true, null);
 });
 
 test("a failed commit shows Git's output", async () => {
@@ -443,7 +443,7 @@ test("an unrelated status refresh keeps the Discard dialog, which then discards"
   await emit("changed", { id: 1, scopes: ["Worktree"] });
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
   await settle();
-  expect(commands.discard).toHaveBeenCalledWith(1, ["b.txt"]);
+  expect(commands.discard).toHaveBeenCalledWith(1, ["b.txt"], null);
 });
 
 test("a closed tab's commit message draft is forgotten", () => {

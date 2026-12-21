@@ -161,7 +161,7 @@ export function StashDialog({ bench, onClose }: StashDialogProps) {
       busy={busy}
       onClose={onClose}
       onSubmit={(message) =>
-        write(bench, "Stashing changes", () => commands.stashSave(bench.repoId, message === "" ? null : message)).then((r) => r?.ok === true)
+        write(bench, "Stashing changes", () => commands.stashSave(bench.repoId, message === "" ? null : message, null)).then((r) => r?.ok === true)
       }
     />
   );

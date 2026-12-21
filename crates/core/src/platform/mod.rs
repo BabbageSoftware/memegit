@@ -1,8 +1,9 @@
 //! Everything that differs between operating systems lives under this module.
 //!
 //! This file holds the portable part of locating Git, of reading the login shell's
-//! environment, of ending shells (the probe's and the terminal's) and of the
-//! credential-prompt transport; `unix.rs` supplies the places to look, how to tell a
+//! environment, of ending shells (the probe's and the terminal's) and `git` children
+//! (one exit hook ends what is left of both), and of the credential-prompt transport;
+//! `unix.rs` supplies the places to look, how to tell a
 //! file is executable, how children are grouped and killed, the terminal's descriptors
 //! and the prompt socket; `macos.rs` the process start time and the process list.
 
@@ -290,8 +291,7 @@ impl ShellGroup {
     /// Keeps `child` (whose process id is `pid`) until it is reaped, ending what
     /// `reach` covers if this process exits first.
     fn register(pid: u32, child: Box<dyn Reap>, reach: Reach) -> std::sync::Arc<ShellGroup> {
-        static AT_EXIT: std::sync::Once = std::sync::Once::new();
-        AT_EXIT.call_once(|| imp::at_exit(end_shells_at_exit));
+        ensure_exit_hook();
         let group = std::sync::Arc::new(ShellGroup {
             pid,
             child: std::sync::Mutex::new(Some(child)),
@@ -438,9 +438,9 @@ fn wait_then_end(group: &ShellGroup, grace: Duration) -> ShellEnd {
     end
 }
 
-/// Kills the group (or session) of every shell not yet reaped; registered with
-/// `atexit`, so no probe or terminal outlives the app's ordinary exit. Never panics
-/// (it runs inside `exit`).
+/// Kills the group (or session) of every shell not yet reaped; run by the exit hook
+/// ([`end_children_at_exit`]), so no probe or terminal outlives the app's ordinary exit.
+/// Never panics (it runs inside `exit`).
 ///
 /// Every shell is marked as ending before any is killed, so every terminal's reader
 /// stops waiting for its consumer and drains its terminal at once, whatever the
@@ -450,7 +450,7 @@ fn wait_then_end(group: &ShellGroup, grace: Duration) -> ShellEnd {
 /// [`crate::terminal::DISCARD_LIMIT`]. Not enforced: reaping (`wait4`) has no time
 /// limit. Expected: a few milliseconds per shell, since `SIGKILL` cannot be caught and
 /// the only thing a killed process could wait on, its terminal output, is being read.
-extern "C" fn end_shells_at_exit() {
+fn end_shells_at_exit() {
     let shells = std::mem::take(&mut *lock(&SHELLS));
     for group in &shells {
         group
@@ -579,19 +579,150 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// Ends `child` and every process it started (its whole process group, which it
-/// leads when started through [`lead_own_group`]). The caller still waits for it.
-pub fn kill_tree(child: &mut tokio::process::Child) {
-    if let Some(pid) = child.id() {
-        imp::kill_group(pid);
-    }
-    let _ = child.start_kill();
-}
-
 /// Starts the child as the leader of its own process group, with no terminal, so
-/// [`kill_tree`] reaches its children and grandchildren.
+/// [`ChildGroup`] reaches its children and grandchildren.
 pub fn lead_own_group(cmd: &mut tokio::process::Command) {
     imp::lead_own_group(cmd);
+}
+
+/// How long a child's group has between `SIGTERM` and `SIGKILL` when it is ended: Git
+/// removes its lock files when asked to end, so a cancelled command leaves none behind.
+pub const CHILD_TERM_GRACE: Duration = Duration::from_millis(500);
+
+/// Children started through [`lead_own_group`] (every `git` child of the runner) that
+/// have not been reaped: their groups are ended when this process exits.
+static CHILD_GROUPS: std::sync::Mutex<Vec<std::sync::Arc<ChildEntry>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// A child that leads a process group of its own ([`lead_own_group`]), registered so the
+/// exit hook ends its group if this process exits first; unregistered when dropped.
+///
+/// The rule is the shells' rule: the group is signalled only while the child is
+/// unreaped, under `unreaped`'s lock, and the child is reaped only under that lock (by
+/// [`ChildGroup::wait`]), so its process id, which is also its group's id, cannot have
+/// been given to another process when a signal is sent.
+pub struct ChildGroup(std::sync::Arc<ChildEntry>);
+
+struct ChildEntry {
+    pid: u32,
+    /// True until the child has been reaped.
+    unreaped: std::sync::Mutex<bool>,
+}
+
+impl ChildEntry {
+    /// Sends `signal` to the child's group, unless the child has been reaped.
+    fn signal(&self, signal: GroupSignal) {
+        let unreaped = lock(&self.unreaped);
+        if *unreaped {
+            match signal {
+                GroupSignal::Terminate => imp::terminate_group(self.pid),
+                GroupSignal::Kill => imp::kill_group(self.pid),
+            }
+        }
+    }
+
+    /// True while a process of the group, other than an exited leader, is running.
+    fn has_live_member(&self) -> bool {
+        *lock(&self.unreaped) && imp::group_has_live_member(self.pid)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GroupSignal {
+    Terminate,
+    Kill,
+}
+
+impl ChildGroup {
+    /// Registers `child`, started through [`lead_own_group`]. `None` when it has no
+    /// process id (it has been reaped already).
+    pub fn adopt(child: &tokio::process::Child) -> Option<ChildGroup> {
+        let pid = child.id()?;
+        ensure_exit_hook();
+        let entry = std::sync::Arc::new(ChildEntry {
+            pid,
+            unreaped: std::sync::Mutex::new(true),
+        });
+        lock(&CHILD_GROUPS).push(entry.clone());
+        Some(ChildGroup(entry))
+    }
+
+    /// Waits for `child` (the one adopted) to exit and reaps it, under the lock that
+    /// signalling takes.
+    pub async fn wait(
+        &self,
+        child: &mut tokio::process::Child,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        std::future::poll_fn(|cx| {
+            let mut unreaped = lock(&self.0.unreaped);
+            // A fresh `wait` future each time: it only polls the child's reaper, which
+            // keeps its own state, and reaps (if at all) within this call.
+            let wait = std::pin::pin!(child.wait());
+            let polled = wait.poll(cx);
+            if polled.is_ready() {
+                *unreaped = false;
+            }
+            polled
+        })
+        .await
+    }
+
+    /// Ends the child's whole group and reaps the child: `SIGTERM`, then `SIGKILL` to
+    /// whatever still runs once the group has emptied or `grace` has passed. No signal is
+    /// sent once the child has been reaped.
+    pub async fn end(&self, child: &mut tokio::process::Child, grace: Duration) {
+        self.0.signal(GroupSignal::Terminate);
+        let deadline = tokio::time::Instant::now() + grace;
+        while self.0.has_live_member() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.0.signal(GroupSignal::Kill);
+        let _ = self.wait(child).await;
+    }
+
+    /// Sends `SIGKILL` to the child's group at once, unless it has been reaped; for a
+    /// caller that cannot wait (a destructor). Whoever owns the child reaps it.
+    pub fn kill(&self) {
+        self.0.signal(GroupSignal::Kill);
+    }
+}
+
+impl Drop for ChildGroup {
+    fn drop(&mut self) {
+        lock(&CHILD_GROUPS).retain(|e| !std::sync::Arc::ptr_eq(e, &self.0));
+    }
+}
+
+/// Registers [`end_children_at_exit`] with `atexit`, once.
+fn ensure_exit_hook() {
+    static AT_EXIT: std::sync::Once = std::sync::Once::new();
+    AT_EXIT.call_once(|| imp::at_exit(exit_hook));
+}
+
+extern "C" fn exit_hook() {
+    end_children_at_exit();
+}
+
+/// What the exit hook does: ends every registered child's group and every shell not yet
+/// reaped. Public so a test can run it without exiting; the app never calls it.
+///
+/// Children's groups are asked to end first (`SIGTERM`, so Git removes its lock files),
+/// given at most [`CHILD_TERM_GRACE`] together, then killed; shells are ended as
+/// [`end_shells_at_exit`] says. Never panics (it runs inside `exit`).
+#[doc(hidden)]
+pub fn end_children_at_exit() {
+    let children = std::mem::take(&mut *lock(&CHILD_GROUPS));
+    for child in &children {
+        child.signal(GroupSignal::Terminate);
+    }
+    let deadline = std::time::Instant::now() + CHILD_TERM_GRACE;
+    while children.iter().any(|c| c.has_live_member()) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for child in &children {
+        child.signal(GroupSignal::Kill);
+    }
+    end_shells_at_exit();
 }
 
 /// A program that prints nothing and exits non-zero: the prompt helper used when

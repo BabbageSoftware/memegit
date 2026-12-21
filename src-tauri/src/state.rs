@@ -187,7 +187,8 @@ pub struct AppState {
     /// with no lock held, given the repository and the graph's generation.
     #[cfg(test)]
     before_install: OnceLock<Box<dyn Fn(RepoId, u32) + Send + Sync>>,
-    /// The cancel token of each running clone, fetch, pull or push, by its `op_id`.
+    /// The cancel token of each running operation (a clone, fetch, pull or push, or any
+    /// write given an `op_id`), by its `op_id`.
     /// Lock order: taken alone, never while another `AppState` lock is held, and no
     /// other lock is taken while it is held.
     ops: Mutex<HashMap<String, CancelToken>>,
@@ -483,6 +484,30 @@ impl AppState {
         if let Some(cancel) = lock(&self.ops).get(&op_id.to_ascii_lowercase()) {
             cancel.cancel();
         }
+    }
+
+    /// Cancels every running operation; at exit, before the exit hook ends their `git`
+    /// children.
+    pub fn cancel_all_ops(&self) {
+        for cancel in lock(&self.ops).values() {
+            cancel.cancel();
+        }
+    }
+
+    /// Runs `write` as operation `op_id` when there is one, so [`AppState::op_cancel`]
+    /// can stop it (it then fails as `Cancelled` and its write turn is released); without
+    /// one it runs as before and cannot be cancelled. `op_id` is checked as for
+    /// [`AppState::op_begin`] before `write` starts.
+    pub async fn run_as_op<T>(
+        &self,
+        op_id: Option<&str>,
+        write: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let Some(op_id) = op_id else {
+            return write.await;
+        };
+        let op = self.op_begin(op_id)?;
+        memegit_core::write::cancellable(op.cancel_token().clone(), write).await
     }
 
     /// How many operations are registered (running).
@@ -1917,6 +1942,101 @@ mod tests {
         );
         state.op_cancel(&OP.to_uppercase());
         assert!(running.cancel_token().is_cancelled());
+    }
+
+    /// A state with writes started and repository `a` open, whose `pre-commit` hook
+    /// writes its process id to `hook.pid` and then hangs.
+    fn hung_commit(f: &Fixture) -> (AppState, RepoId, PathBuf) {
+        let a = f.repo("a");
+        let pid = a.join("hook.pid");
+        let hook = a.join(".git/hooks/pre-commit");
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\necho $$ > '{}'\nsleep 60\n", pid.display()),
+        )
+        .unwrap();
+        let ok = Command::new("chmod").arg("+x").arg(&hook).status().unwrap();
+        assert!(ok.success());
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        env.insert("GIT_AUTHOR_NAME".into(), "Test".into());
+        env.insert("GIT_AUTHOR_EMAIL".into(), "test@example.com".into());
+        env.insert("GIT_COMMITTER_NAME".into(), "Test".into());
+        env.insert("GIT_COMMITTER_EMAIL".into(), "test@example.com".into());
+        state.start_writes(EnvSource::fixed(env), |_| {});
+        let id = state.open(&a).unwrap().id;
+        (state, id, pid)
+    }
+
+    /// Runs `commit --allow-empty` in `id` as operation `op_id`, calling `cancel` once
+    /// the hook runs; returns the commit's result.
+    fn commit_cancelled_by(
+        state: &AppState,
+        id: RepoId,
+        pid: &Path,
+        op_id: Option<&str>,
+        cancel: impl FnOnce(),
+    ) -> Result<String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let writer = state.writer(id).unwrap();
+        rt.block_on(async {
+            let (result, ()) = tokio::join!(
+                state.run_as_op(op_id, writer.commit("held", false)),
+                async {
+                    while !pid.exists() {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                    cancel();
+                }
+            );
+            result
+        })
+    }
+
+    #[test]
+    fn a_write_given_an_op_id_is_cancelled_by_op_cancel_and_its_id_freed() {
+        let f = Fixture::new();
+        let (state, id, pid) = hung_commit(&f);
+        let err =
+            commit_cancelled_by(&state, id, &pid, Some(OP), || state.op_cancel(OP)).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        assert_eq!(state.running_ops(), 0, "the id is free again");
+        let last = state.oplog_list().pop().unwrap();
+        assert!(last.output.contains("cancelled"), "{}", last.output);
+    }
+
+    #[test]
+    fn running_writes_are_cancelled_at_exit() {
+        let f = Fixture::new();
+        let (state, id, pid) = hung_commit(&f);
+        let err =
+            commit_cancelled_by(&state, id, &pid, Some(OP), || state.cancel_all_ops()).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+    }
+
+    #[test]
+    fn a_write_op_id_is_checked_like_a_remote_one() {
+        let f = Fixture::new();
+        let (state, id, _) = hung_commit(&f);
+        let writer = state.writer(id).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(state.run_as_op(Some("not-a-uuid"), writer.commit("x", false)))
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Internal);
+        assert!(!pid_written(&f), "nothing ran");
+    }
+
+    fn pid_written(f: &Fixture) -> bool {
+        f.base().join("a/hook.pid").exists()
     }
 
     #[test]
