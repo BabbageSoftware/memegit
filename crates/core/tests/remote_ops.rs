@@ -461,51 +461,73 @@ fn clone_url_forms() {
     }
 }
 
-/// A password holding a raw `/` ends the authority early, so its rest reads as a path:
-/// `https://u:12345/rest@host/x` would be host `u`, port 12345. Refused, and the refusal
-/// does not repeat the address.
+/// Any `@` after a URL's authority, or after the first `:` of the scp form, is refused:
+/// a password's closing `@` that lies there would leave part of the password where the
+/// host or path is read. The refusal repeats nothing of the address.
 #[test]
-fn clone_url_whose_password_holds_a_slash_is_refused_without_echoing_it() {
-    for (url, secret) in [
-        ("https://u:12345/rest@host/x", ["12345", "rest", "host/x"]),
-        ("https://u:1/x@host/y", ["u:1", "x@host", "host/y"]),
-        ("https://u:12345/a/b@host/x", ["12345", "a/b", "host/x"]),
-        ("https://u:123?x@host/y", ["123", "x@host", "host/y"]),
-        ("ssh://u:4/x@host/y", ["u:4", "x@host", "host/y"]),
-        ("https://u:p@ss/x@host/y", ["ss/x", "x@host", "host/y"]),
-        ("https://u:p@h:1/a/b@host/y", ["a/b", "b@host", "host/y"]),
-        // A password holding `@` and then `/`: `h/a/b` would read as host and path.
-        ("https://u:p@h/a/b@host/x", ["h/a", "a/b", "host/x"]),
-        // No password, but an `@` after a port reads like the end of one.
+fn clone_url_with_an_at_sign_after_the_host_is_refused_without_echoing_it() {
+    let cases: &[(&str, &[&str])] = &[
         (
-            "https://host:8443/a/repo@v2.git",
-            ["8443", "repo@v2", "a/repo"],
+            "https://me@corp.com:2024/Winter@git.corp.com/team/repo.git",
+            &["me@", "corp.com", "2024", "Winter", "team/repo"],
         ),
-        // A raw `/` in the user name pushed `user:password@` into the path.
-        ("https://us/e/r:pw@host/x", ["e/r", "r:pw", "pw@host"]),
-        ("https://host/a:b/repo@v2.git", ["a:b", "repo@v2", "v2.git"]),
-    ] {
+        (
+            "https://me@corp.com:2024#Winter@git.corp.com/team/repo.git",
+            &["me@", "corp.com", "2024", "Winter", "team/repo"],
+        ),
+        (
+            "https://me@corp.com:2024?Winter@git.corp.com/team/repo.git",
+            &["me@", "corp.com", "2024", "Winter", "team/repo"],
+        ),
+        (
+            "me@corp.com:hunter2@git.corp.com:team/repo.git",
+            &["me@", "corp.com", "hunter2", "team/repo"],
+        ),
+        ("git@host:pw@other:repo", &["git@", "pw@", "other", ":repo"]),
+        (
+            "https://[ab:cd]/ef/gh@host/x",
+            &["[ab", "cd]", "ef/gh", "gh@"],
+        ),
+        ("ssh://a@b/c:pw@host/x", &["a@b", "c:pw", "pw@", "host/x"]),
+        (
+            "ssh://git@host#:pw@evil/x",
+            &["git@", "#:pw", "pw@", "evil"],
+        ),
+        ("https://u:p@h/a/b@host/x", &["u:p", "p@h", "a/b", "b@host"]),
+        (
+            "https://u:12345/rest@host/x",
+            &["u:1", "12345", "rest", "t@host"],
+        ),
+        (
+            "https://u:12345/a/b@host/x",
+            &["u:1", "12345", "a/b", "b@host"],
+        ),
+        (
+            "https://us/e/r:pw@host/x",
+            &["us/e", "r:pw", "pw@", "host/x"],
+        ),
+        ("user:pw@host:repo", &["user:", "pw@", "@host", ":repo"]),
+        ("user:p/w@host:repo", &["user:", "p/w", "w@host", ":repo"]),
+        (
+            "https://host/owner/repo@v2.git",
+            &["owner", "repo@v2", "v2.git"],
+        ),
+        ("ssh://git@host/a@b.git", &["git@", "a@b", "b.git"]),
+        ("git@host:a@b.git", &["git@", "a@b", "b.git"]),
+        (
+            "alias:owner/repo@v2.git",
+            &["alias", "owner", "repo@v2", "v2.git"],
+        ),
+    ];
+    for &(url, fragments) in cases {
         let err = check_clone_url(url).expect_err(url);
-        assert_refused(&err, "password");
-        assert_refused(&err, "Remove the password from the address");
-        for text in secret {
+        assert_refused(&err, "is not accepted");
+        assert_refused(&err, "asks for it");
+        for text in fragments {
             assert!(!err.message.contains(text), "{url:?}: {err:?}");
         }
         assert!(err.detail.is_none(), "{err:?}");
     }
-    // An `@` further down the path of an address with no port is an ordinary path.
-    assert_eq!(
-        clone_folder_name("https://host/owner/repo@v2.git").unwrap(),
-        "repo@v2"
-    );
-    // A user with no password and an `@` in the path: nothing secret to lose.
-    for url in ["ssh://git@host/a@b.git", "https://alice@host/@scope/x"] {
-        assert!(check_clone_url(url).is_ok(), "{url:?} should be accepted");
-    }
-    // An `@` written %40 after a port is an ordinary path.
-    assert!(check_clone_url("https://host:8443/a/repo%40v2.git").is_ok());
-    // A `:` in the path with no `@` after it is an ordinary path.
-    assert!(check_clone_url("https://host/a:b/c").is_ok());
     // The folder-name refusal does not repeat the address either.
     let err = clone_folder_name("https://alice@example.com/team/..").unwrap_err();
     assert!(
@@ -514,34 +536,25 @@ fn clone_url_whose_password_holds_a_slash_is_refused_without_echoing_it() {
     );
 }
 
-/// In `host:path` with no user, a password (`user:pw@host:repo` splits at the first `:`,
-/// so `user` reads as the host) would reach Git: an `@` in the path of that form is
-/// refused, and the refusal repeats nothing of the address.
+/// Accepted addresses and exactly the text handed to Git.
 #[test]
-fn clone_url_scp_alias_form_with_an_at_sign_in_its_path_is_refused() {
-    for (url, fragments) in [
-        ("user:pw@host:repo", ["user:", "pw@", "@host:", ":repo"]),
-        (
-            "user:pw@host:owner/repo.git",
-            ["user:", "pw@", "owner", "repo.git"],
-        ),
-        ("user:p/w@host:repo", ["user:", "p/w", "w@host", ":repo"]),
-        // The accepted cost: an alias whose path holds an `@`.
-        (
-            "alias:owner/repo@v2.git",
-            ["alias", "owner", "repo@v2", "v2.git"],
-        ),
+fn clone_url_accepted_forms_reach_git_as_expected() {
+    let parsed = CloneUrl::parse("https://alice:pw@host/owner/repo.git").unwrap();
+    assert_eq!(parsed.as_str(), "https://alice@host/owner/repo.git");
+    assert!(parsed.password_removed());
+    for url in [
+        "https://alice@host/owner/repo.git",
+        "https://host:8443/a/b.git",
+        "ssh://git@host:2222/~user/repo",
+        "git@github.com:owner/repo.git",
+        "github-work:owner/repo.git",
+        "https://host/owner/repo%40v2.git",
+        "ssh://git@host/team/repo%40v2.git",
+        "https://host/a:b/c",
     ] {
-        let err = check_clone_url(url).expect_err(url);
-        assert_refused(&err, "ssh://");
-        assert_refused(&err, "password");
-        for text in fragments {
-            assert!(!err.message.contains(text), "{url:?}: {err:?}");
-        }
-        assert!(err.detail.is_none(), "{err:?}");
-    }
-    for url in ["github-work:owner/repo.git", "git@host:a@b.git"] {
-        assert!(check_clone_url(url).is_ok(), "{url:?} should be accepted");
+        let parsed = CloneUrl::parse(url).unwrap_or_else(|e| panic!("{url:?}: {e:?}"));
+        assert_eq!(parsed.as_str(), url);
+        assert!(!parsed.password_removed(), "{url:?}");
     }
 }
 
