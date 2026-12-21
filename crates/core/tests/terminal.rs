@@ -442,14 +442,14 @@ fn dropping_the_session_ends_a_shell_and_job_that_ignore_the_hang_up() {
 }
 
 #[test]
-fn an_ended_session_refuses_input_and_resizing() {
+fn an_ended_session_drops_input_and_resizing_without_an_error() {
     let _serial = serial();
     let repo = TestRepo::new();
     let started = Started::sh(repo.path());
     let session = started.session();
     session.end();
-    assert!(session.write(b"echo late\n").is_err());
-    assert!(session.resize(100, 30).is_err());
+    assert!(!session.write(b"echo late\n").unwrap(), "input was taken");
+    assert!(!session.resize(100, 30).unwrap(), "a resize was taken");
 }
 
 #[test]
@@ -603,6 +603,10 @@ fn an_app_exiting_with_a_terminal_open_ends_its_shell_and_job() {
     );
 }
 
+/// A bounded guard, not a failing-first test: on macOS a process killed with `SIGKILL`
+/// does not wait for its terminal output to drain, so this passes even without the
+/// reader's discarding once a session ends. The test that does fail without it is
+/// `ending_a_session_whose_consumer_never_returns_completes_and_leaves_nothing`.
 #[test]
 fn an_app_exiting_while_its_terminal_floods_a_stuck_consumer_quits_at_once() {
     let _serial = serial();

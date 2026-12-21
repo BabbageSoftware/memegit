@@ -107,7 +107,7 @@ fn open_terminal(
     send: impl FnMut(Vec<u8>) -> bool + Send + 'static,
     exited: impl FnOnce(u32) + Send + 'static,
 ) -> Result<u32, CoreError> {
-    state.term_open(id, |root, term, window| {
+    state.term_open(id, |root, term, window, exit_seen| {
         let tx = spawn_pump(window, send)?;
         let exit_tx = tx.clone();
         start(
@@ -118,6 +118,8 @@ fn open_terminal(
             }),
             Box::new(move || {
                 let _ = exit_tx.send(None);
+                // Before `exited` looks the session up: see `ExitSeen`.
+                exit_seen.mark();
                 exited(term);
             }),
         )
@@ -126,25 +128,35 @@ fn open_terminal(
 
 /// Sends `data` to session `term` as typed input, off the async runtime's threads: it
 /// waits while the terminal's input buffer is full.
+///
+/// False when the session has ended (its shell exited, or it was closed or replaced):
+/// the input is dropped and no later input will be taken. Its output may still be on
+/// its way, up to the exit marker. An error is any other failure.
 #[tauri::command]
 pub async fn term_write(
     state: State<'_, AppState>,
     term: u32,
     data: Vec<u8>,
-) -> Result<(), CoreError> {
-    let session = state.term(term)?;
+) -> Result<bool, CoreError> {
+    let Ok(session) = state.term(term) else {
+        return Ok(false);
+    };
     blocking(move || session.write(&data)).await
 }
 
-/// Sets session `term`'s size in columns and rows.
+/// Sets session `term`'s size in columns and rows. False when the session has ended, as
+/// for [`term_write`].
 #[tauri::command]
 pub async fn term_resize(
     state: State<'_, AppState>,
     term: u32,
     cols: u32,
     rows: u32,
-) -> Result<(), CoreError> {
-    state.term(term)?.resize(dimension(cols), dimension(rows))
+) -> Result<bool, CoreError> {
+    let Ok(session) = state.term(term) else {
+        return Ok(false);
+    };
+    session.resize(dimension(cols), dimension(rows))
 }
 
 /// The interface has finished processing `bytes` more bytes of session `term`'s output,
@@ -448,7 +460,8 @@ mod tests {
 
     /// Opens a terminal, through the real wiring, on a stand-in that writes
     /// [`PAST_WINDOW`] bytes then exits; nothing is acknowledged.
-    fn open_exiting() -> Exiting {
+    /// A state with one tab open on a fresh repository in a temp folder.
+    fn one_tab() -> (tempfile::TempDir, Arc<AppState>, RepoId) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap().join("repo");
         std::fs::create_dir_all(&root).unwrap();
@@ -464,6 +477,11 @@ mod tests {
             memegit_core::platform::locate_git(),
         ));
         let id = state.open(&root).unwrap().id;
+        (dir, state, id)
+    }
+
+    fn open_exiting() -> Exiting {
+        let (dir, state, id) = one_tab();
         let sent = Arc::new(Mutex::new(Vec::new()));
         let exits = Arc::new(AtomicUsize::new(0));
         let pump_alive = Arc::new(());
@@ -584,6 +602,152 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(1), "ending waited");
         assert!(within(|| Arc::strong_count(&t.pump_alive) == 1));
         assert!(t.state.term(t.term).is_err());
+    }
+
+    /// A gate threads wait at until it is opened.
+    #[derive(Clone, Default)]
+    struct Gate(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+    impl Gate {
+        fn open(&self) {
+            *self.0.0.lock().unwrap() = true;
+            self.0.1.notify_all();
+        }
+        fn wait(&self) {
+            let mut open = self.0.0.lock().unwrap();
+            while !*open {
+                open = self.0.1.wait(open).unwrap();
+            }
+        }
+    }
+
+    /// Which comes first for a shell that exits at once.
+    #[derive(Clone, Copy)]
+    enum First {
+        /// The exit callback runs (finding nothing registered), then the registration.
+        ExitCallback,
+        /// The shell has exited, but the registration comes before its output and exit
+        /// are passed on.
+        Registration,
+    }
+
+    /// Opens, through the real wiring, a stand-in that prints its last words and exits
+    /// at once, forcing `first`; returns what reached the interface once the marker did.
+    fn exits_at_once(first: First) {
+        let _watchdog = watchdog(Duration::from_secs(60), "a shell that exits at once");
+        let (dir, state, id) = one_tab();
+        let pid_file = dir.path().join("shell.pid");
+        let script = format!(
+            "echo $$ > '{}'; echo last-words; exit 3",
+            pid_file.display()
+        );
+        let env = HashMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+        let sent = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let exits = Arc::new(AtomicUsize::new(0));
+        let gate = Gate::default();
+        let (record, counted, exit_state) = (sent.clone(), exits.clone(), state.clone());
+        let (exit_ran_tx, exit_ran) = std::sync::mpsc::channel::<()>();
+        let delivery_gate = gate.clone();
+        let term = open_terminal(
+            &state,
+            id,
+            |root, on_data, on_exit| {
+                let (data_gate, exit_gate) = (delivery_gate.clone(), delivery_gate);
+                let gated = matches!(first, First::Registration);
+                let session = TermSession::open_shell(
+                    Path::new("/bin/sh"),
+                    &["-c", &script],
+                    root,
+                    &env,
+                    80,
+                    24,
+                    move |bytes| {
+                        if gated {
+                            data_gate.wait();
+                        }
+                        on_data(bytes);
+                    },
+                    move || {
+                        if gated {
+                            exit_gate.wait();
+                        }
+                        on_exit();
+                        let _ = exit_ran_tx.send(());
+                    },
+                )?;
+                match first {
+                    First::ExitCallback => exit_ran
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("the exit callback never ran"),
+                    First::Registration => {
+                        let deadline = Instant::now() + Duration::from_secs(10);
+                        while !session.exited() {
+                            assert!(Instant::now() < deadline, "the shell never exited");
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    }
+                }
+                Ok(session)
+            },
+            move |m| {
+                record.lock().unwrap().push(m);
+                true
+            },
+            move |term| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                exit_state.term_exited(term);
+            },
+        )
+        .unwrap();
+        gate.open();
+        let marker_seen = || sent.lock().unwrap().last().is_some_and(Vec::is_empty);
+        assert!(within(marker_seen), "the exit marker never arrived");
+        let sent = sent.lock().unwrap().clone();
+        let (marker, output) = sent.split_last().unwrap();
+        assert!(marker.is_empty());
+        let output = String::from_utf8_lossy(&output.concat()).into_owned();
+        assert!(
+            output.contains("last-words"),
+            "its last output was lost: {output:?}"
+        );
+        assert!(!output.is_empty() && sent.iter().filter(|m| m.is_empty()).count() == 1);
+        assert_eq!(
+            exits.load(Ordering::SeqCst),
+            1,
+            "on_exit ran more than once"
+        );
+        // Ended (input is dropped, not an error) and reaped.
+        let session = state.term(term).expect("dropped before the tab closed");
+        assert!(
+            !session.write(b"x").unwrap(),
+            "the exited session took input"
+        );
+        let shell: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            within(|| {
+                let out = std::process::Command::new("ps")
+                    .args(["-o", "ppid=", "-p", &shell.to_string()])
+                    .output()
+                    .unwrap();
+                String::from_utf8_lossy(&out.stdout).trim() != std::process::id().to_string()
+            }),
+            "the exited shell was never reaped"
+        );
+        state.end_all_terminals();
+    }
+
+    #[test]
+    fn a_shell_that_exits_at_once_delivers_its_last_output_when_its_exit_is_seen_first() {
+        exits_at_once(First::ExitCallback);
+    }
+
+    #[test]
+    fn a_shell_that_exits_at_once_delivers_its_last_output_when_registered_first() {
+        exits_at_once(First::Registration);
     }
 
     #[test]

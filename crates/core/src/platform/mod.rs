@@ -442,10 +442,12 @@ fn wait_then_end(group: &ShellGroup, grace: Duration) -> ShellEnd {
 ///
 /// Every shell is marked as ending before any is killed, so every terminal's reader
 /// stops waiting for its consumer and drains its terminal at once, whatever the
-/// consumer does. Reaping a killed shell waits only for its processes to finish
-/// exiting, which needs no more than that drain: a few milliseconds each in practice,
-/// and in all, at most about [`crate::terminal::DISCARD_LIMIT`] (5 s), after which every
-/// reader has closed its side of its terminal.
+/// consumer does.
+///
+/// Enforced: nothing here waits on a consumer, and each reader drains for at most
+/// [`crate::terminal::DISCARD_LIMIT`]. Not enforced: reaping (`wait4`) has no time
+/// limit. Expected: a few milliseconds per shell, since `SIGKILL` cannot be caught and
+/// the only thing a killed process could wait on, its terminal output, is being read.
 extern "C" fn end_shells_at_exit() {
     let shells = std::mem::take(&mut *lock(&SHELLS));
     for group in &shells {

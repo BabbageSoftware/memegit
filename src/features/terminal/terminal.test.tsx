@@ -95,6 +95,7 @@ vi.mock("../layout/Workspace", async () => {
 });
 
 import App from "../../App";
+import { clearNotices } from "../oplog/Notice";
 
 const tab = (id: number, name: string): RepoInfo => ({ id, name, path: `/work/${name}`, head: { Branch: "main" } });
 
@@ -109,6 +110,7 @@ afterEach(cleanup);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearNotices();
   channels.length = 0;
   xterm.written = [];
   xterm.io = null;
@@ -120,8 +122,8 @@ beforeEach(() => {
   commands.startupCheck.mockResolvedValue(null);
   commands.repoClose.mockResolvedValue(null);
   commands.tabActivate.mockResolvedValue(null);
-  commands.termWrite.mockResolvedValue(null);
-  commands.termResize.mockResolvedValue(null);
+  commands.termWrite.mockResolvedValue(true);
+  commands.termResize.mockResolvedValue(true);
   commands.termClose.mockResolvedValue(null);
   commands.termAck.mockResolvedValue(null);
 });
@@ -212,7 +214,7 @@ test("after the exit marker, typing sends nothing and shows no error", async () 
   await waitFor(() => expect(commands.termOpen).toHaveBeenCalledTimes(1));
   await act(async () => {});
 
-  // A keystroke in flight as the shell exits is refused by the core.
+  // A keystroke in flight as the shell exits fails.
   let refuse = () => {};
   commands.termWrite.mockImplementationOnce(
     () =>
@@ -232,6 +234,46 @@ test("after the exit marker, typing sends nothing and shows no error", async () 
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+test("a session the core says has ended takes no more input, without an error, until its marker", async () => {
+  restoring([tab(13, "kappa")]);
+  commands.termOpen.mockResolvedValueOnce(131);
+  render(<App />);
+  await screen.findByRole("tab", { name: "kappa" });
+  fireEvent.click(toggle());
+  await waitFor(() => expect(commands.termOpen).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+
+  // The shell has exited; its last output and marker are still on their way.
+  commands.termWrite.mockResolvedValueOnce(false);
+  const io = xterm.io!;
+  await act(async () => io.input(new TextEncoder().encode("a")));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
+
+  await act(async () => io.input(new TextEncoder().encode("b")));
+  expect(commands.termWrite).toHaveBeenCalledTimes(1);
+
+  act(() => channels[0].onmessage(bytes(108, 97, 115, 116)));
+  expect(xterm.written.slice(-4)).toEqual([108, 97, 115, 116]);
+  act(() => channels[0].onmessage(new ArrayBuffer(0)));
+  expect(screen.getByRole("status").textContent).toBe("The shell has exited.");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("any other failed write is reported", async () => {
+  restoring([tab(14, "lambda")]);
+  commands.termOpen.mockResolvedValueOnce(141);
+  render(<App />);
+  await screen.findByRole("tab", { name: "lambda" });
+  fireEvent.click(toggle());
+  await waitFor(() => expect(commands.termOpen).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+
+  commands.termWrite.mockRejectedValueOnce({ kind: "Io", message: "Could not send input to the terminal.", detail: null });
+  await act(async () => xterm.io!.input(new TextEncoder().encode("a")));
+  expect((await screen.findByRole("alert")).textContent).toContain("Could not send input");
+});
+
 test("typed input is sent in order, one write at a time", async () => {
   restoring([tab(5, "epsilon")]);
   commands.termOpen.mockResolvedValue(51);
@@ -242,7 +284,7 @@ test("typed input is sent in order, one write at a time", async () => {
   await act(async () => {});
 
   let finish = () => {};
-  commands.termWrite.mockImplementationOnce(() => new Promise<null>((r) => (finish = () => r(null))));
+  commands.termWrite.mockImplementationOnce(() => new Promise<boolean>((r) => (finish = () => r(true))));
   const io = xterm.io!;
   io.input(new TextEncoder().encode("a"));
   io.input(new TextEncoder().encode("b"));

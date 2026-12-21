@@ -221,6 +221,24 @@ impl Terminal {
     }
 }
 
+/// Whether a terminal's exit callback has run: given to the session's start by
+/// [`AppState::term_open`], marked by the exit callback after the exit marker is queued
+/// and before it calls [`AppState::term_exited`]. Whichever of the callback and the
+/// registration comes second ends the session, so it is ended exactly when all its
+/// output and the marker are on their way.
+#[derive(Clone, Default)]
+pub struct ExitSeen(Arc<std::sync::atomic::AtomicBool>);
+
+impl ExitSeen {
+    pub fn mark(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn seen(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 impl Terminals {
     /// Removes the sessions of tab `id` and returns them, to be ended after the lock.
     fn take_tab(&mut self, id: RepoId) -> Vec<Terminal> {
@@ -803,7 +821,7 @@ impl AppState {
     pub fn term_open(
         &self,
         id: RepoId,
-        start: impl FnOnce(&Path, u32, Arc<OutputWindow>) -> Result<TermSession>,
+        start: impl FnOnce(&Path, u32, Arc<OutputWindow>, ExitSeen) -> Result<TermSession>,
     ) -> Result<u32> {
         let root = self.repo(id)?.workdir().to_path_buf();
         let term = {
@@ -812,7 +830,8 @@ impl AppState {
             terminals.last
         };
         let window = Arc::new(OutputWindow::new(OUTPUT_WINDOW));
-        let session = Arc::new(start(&root, term, window.clone())?);
+        let exit_seen = ExitSeen::default();
+        let session = Arc::new(start(&root, term, window.clone(), exit_seen.clone())?);
         let terminal = Terminal {
             repo: id,
             session,
@@ -827,7 +846,11 @@ impl AppState {
         for old in replaced {
             old.end();
         }
-        if terminal.session.exited() {
+        // The session's exit callback may have run before the insert above, finding
+        // nothing to end: end it here. Not merely because the shell has exited: its
+        // output and exit marker may not have been passed on yet, and ending the session
+        // would drop them; the exit callback, which follows them, finds it registered.
+        if exit_seen.seen() {
             self.term_exited(term);
             return Ok(term);
         }
@@ -1864,7 +1887,7 @@ mod tests {
             let state = f.state();
             let id = state.open(&root).unwrap().id;
             let first = state
-                .term_open(id, |cwd, _, _| {
+                .term_open(id, |cwd, _, _, _| {
                     assert_eq!(cwd, root.as_path());
                     sh(cwd, &f.base().join("first.pid"))
                 })
@@ -1875,7 +1898,7 @@ mod tests {
 
             // A second open replaces the first, which is ended.
             let second = state
-                .term_open(id, |cwd, _, _| sh(cwd, &f.base().join("second.pid")))
+                .term_open(id, |cwd, _, _, _| sh(cwd, &f.base().join("second.pid")))
                 .unwrap();
             assert_ne!(first, second);
             assert!(state.term(first).is_err());
@@ -1895,7 +1918,7 @@ mod tests {
             let state = f.state();
             let id = state.open(&root).unwrap().id;
             let term = state
-                .term_open(id, |cwd, _, _| sh(cwd, &f.base().join("shell.pid")))
+                .term_open(id, |cwd, _, _, _| sh(cwd, &f.base().join("shell.pid")))
                 .unwrap();
             let shell = pid(&f.base().join("shell.pid"));
             state.term_close(term).unwrap();
@@ -1911,13 +1934,13 @@ mod tests {
             let state = f.state();
             let id = state.open(&root).unwrap().id;
             let term = state
-                .term_open(id, |cwd, _, _| sh(cwd, &f.base().join("shell.pid")))
+                .term_open(id, |cwd, _, _, _| sh(cwd, &f.base().join("shell.pid")))
                 .unwrap();
             let shell = pid(&f.base().join("shell.pid"));
             state.mark_gone(id);
             assert!(state.term(term).is_err());
             assert!(gone_within(shell));
-            let again = state.term_open(id, |_, _, _| panic!("no session for a gone tab"));
+            let again = state.term_open(id, |_, _, _, _| panic!("no session for a gone tab"));
             assert_eq!(again.err().map(|e| e.kind), Some(ErrorKind::NotARepo));
         }
 
@@ -1927,7 +1950,7 @@ mod tests {
             let root = f.repo("a");
             let state = f.state();
             let id = state.open(&root).unwrap().id;
-            let opened = state.term_open(id, |cwd, _, _| {
+            let opened = state.term_open(id, |cwd, _, _, _| {
                 let session = sh(cwd, &f.base().join("shell.pid"));
                 state.close(id).unwrap();
                 session
@@ -1944,7 +1967,7 @@ mod tests {
             let id = state.open(&root).unwrap().id;
             let mut window = None;
             let term = state
-                .term_open(id, |cwd, _, w| {
+                .term_open(id, |cwd, _, w, _| {
                     window = Some(w);
                     sh(cwd, &f.base().join("shell.pid"))
                 })
@@ -1967,7 +1990,7 @@ mod tests {
         }
 
         #[test]
-        fn a_shell_that_exits_before_its_session_is_registered_is_ended_and_kept_until_closed() {
+        fn a_shell_whose_exit_callback_ran_before_registration_is_ended_and_kept_until_closed() {
             let f = Fixture::new();
             let root = f.repo("a");
             let state = f.state();
@@ -1975,8 +1998,9 @@ mod tests {
             let pid_file = f.base().join("shell.pid");
             let script = format!("echo $$ > '{}'; exit 0", pid_file.display());
             let term = state
-                .term_open(id, |cwd, _, _| {
+                .term_open(id, |cwd, _, _, exit_seen| {
                     let env = HashMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+                    let mark = exit_seen.clone();
                     let session = TermSession::open_shell(
                         Path::new("/bin/sh"),
                         &["-c", &script],
@@ -1985,10 +2009,11 @@ mod tests {
                         80,
                         24,
                         |_| {},
-                        || {},
+                        move || mark.mark(),
                     )?;
+                    // The exit callback runs, and finds nothing registered.
                     let deadline = Instant::now() + WITHIN;
-                    while !session.exited() {
+                    while !exit_seen.seen() {
                         assert!(Instant::now() < deadline, "the shell never exited");
                         std::thread::sleep(Duration::from_millis(20));
                     }
@@ -1999,7 +2024,7 @@ mod tests {
             // drain to the interface.
             let session = state.term(term).expect("the exited session was dropped");
             assert!(
-                session.write(b"x").is_err(),
+                !session.write(b"x").unwrap(),
                 "the exited session took input"
             );
             assert!(

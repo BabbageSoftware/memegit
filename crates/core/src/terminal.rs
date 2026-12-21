@@ -11,10 +11,11 @@
 //! shell still running through [`platform::TermProcess`]) ends the shell's whole session
 //! of processes, jobs included. From then on the reader never waits for `on_data`: it
 //! reads and drops the output until the shell has been reaped (a killed process that
-//! holds the terminal finishes exiting only once its output has been read), for at most
-//! [`DISCARD_LIMIT`], so ending never depends on the consumer. `on_data` should still
-//! return once the session has ended; the delivery thread passes nothing more to it and
-//! ends when it does.
+//! holds the terminal may finish exiting only once its output has been read), so ending
+//! never depends on the consumer. The reader stops draining after [`DISCARD_LIMIT`] even
+//! if the shell is still not reaped; that is the only limit enforced here: reaping
+//! itself (`wait4`) has none. `on_data` should still return once the session has ended;
+//! the delivery thread passes nothing more to it and ends when it does.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -187,25 +188,40 @@ impl TermSession {
 
     /// Sends `data` to the shell as typed input. Waits while the terminal's input buffer
     /// is full; ending the session ends the wait.
-    pub fn write(&self, data: &[u8]) -> Result<()> {
-        self.check_open()?;
-        lock(&self.writer).write_all(data).map_err(|e| CoreError {
-            kind: ErrorKind::Io,
-            message: "Could not send input to the terminal.".into(),
-            detail: Some(e.to_string()),
-        })
+    ///
+    /// `Ok(false)` once the session has ended (also when it ends during the wait): the
+    /// input is dropped, and so will all later input be. That is not a failure: it
+    /// happens to input typed as the shell exits. An error is any other failure.
+    pub fn write(&self, data: &[u8]) -> Result<bool> {
+        if self.has_ended() {
+            return Ok(false);
+        }
+        match lock(&self.writer).write_all(data) {
+            Ok(()) => Ok(true),
+            Err(_) if self.has_ended() => Ok(false),
+            Err(e) => Err(CoreError {
+                kind: ErrorKind::Io,
+                message: "Could not send input to the terminal.".into(),
+                detail: Some(e.to_string()),
+            }),
+        }
     }
 
     /// Sets the terminal's size; the shell and the program in front get `SIGWINCH`.
-    pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
-        self.check_open()?;
-        lock(&self.master)
-            .resize(size(cols, rows))
-            .map_err(|e| CoreError {
+    /// `Ok(false)` once the session has ended, as for [`TermSession::write`].
+    pub fn resize(&self, cols: u16, rows: u16) -> Result<bool> {
+        if self.has_ended() {
+            return Ok(false);
+        }
+        match lock(&self.master).resize(size(cols, rows)) {
+            Ok(()) => Ok(true),
+            Err(_) if self.has_ended() => Ok(false),
+            Err(e) => Err(CoreError {
                 kind: ErrorKind::Io,
                 message: "Could not resize the terminal.".into(),
                 detail: Some(e.to_string()),
-            })
+            }),
+        }
     }
 
     /// True once the shell has exited by itself (the session may still hold it unreaped
@@ -223,11 +239,8 @@ impl TermSession {
         }
     }
 
-    fn check_open(&self) -> Result<()> {
-        if self.ended.load(Ordering::SeqCst) {
-            return Err(CoreError::new(ErrorKind::Io, "This terminal has ended."));
-        }
-        Ok(())
+    fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
 }
 

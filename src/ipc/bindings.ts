@@ -199,10 +199,17 @@ export const commands = {
 	/**
 	 * Sends `data` to session `term` as typed input, off the async runtime's threads: it
 	 * waits while the terminal's input buffer is full.
+	 * 
+	 * False when the session has ended (its shell exited, or it was closed or replaced):
+	 * the input is dropped and no later input will be taken. Its output may still be on
+	 * its way, up to the exit marker. An error is any other failure.
 	 */
-	termWrite: (term: number, data: number[], options?: InvokeOptions) => __TAURI_INVOKE<null>("term_write", { term, data }, options),
-	/** Sets session `term`'s size in columns and rows. */
-	termResize: (term: number, cols: number, rows: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("term_resize", { term, cols, rows }, options),
+	termWrite: (term: number, data: number[], options?: InvokeOptions) => __TAURI_INVOKE<boolean>("term_write", { term, data }, options),
+	/**
+	 * Sets session `term`'s size in columns and rows. False when the session has ended, as
+	 * for [`term_write`].
+	 */
+	termResize: (term: number, cols: number, rows: number, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("term_resize", { term, cols, rows }, options),
 	/**
 	 * The interface has finished processing `bytes` more bytes of session `term`'s output,
 	 * so as much more may be sent. More than is outstanding counts as all of it.

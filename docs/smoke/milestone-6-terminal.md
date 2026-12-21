@@ -5,6 +5,21 @@ minutes. You need one Git repository open in a tab, and the Terminal app (or
 another terminal outside memegit) for the `ps` checks. Tick each box when you
 see what it describes; if something looks different, write down what you saw.
 
+How memegit's processes look in `ps`: the shell memegit starts is your login
+shell's path followed by `-l`, for example `/bin/zsh -l` or
+`/opt/homebrew/bin/fish -l`, and its parent id is memegit's (`pgrep -x memegit`
+prints it). The shells of your own Terminal-app windows look different (`-zsh`,
+with `login` as parent), so never count those. The steps below find memegit's
+processes by the ids its shell prints, which works whatever your shell is.
+After memegit has quit, anything it left behind has parent id 1; this command
+lists such leftovers (a shell ending in `sh` run with `-l`, `yes`,
+`sleep 1000`, or a `_memegit_env_` probe):
+
+    ps -axo pid,ppid,command | awk '$2 == 1 && (($3 ~ /sh$/ && $4 == "-l" && NF == 4) || / yes$/ || /sleep 1000/ || /_memegit_env_/)'
+
+A clean run prints nothing. (`ssh-agent -l` is not matched, and is not
+memegit's.)
+
 ## Terminal
 
 - [ ] 1. At the bottom of the window, click **Terminal**. The diff area is
@@ -39,13 +54,19 @@ see what it describes; if something looks different, write down what you saw.
 - [ ] 12. Type `exit` and press Return. The panel says **The shell has
   exited.** and offers **Start a new session**; nothing restarts by itself.
   Click **Start a new session**: a new prompt appears.
-- [ ] 13. Type `sleep 1000 &` and press Return. In the Terminal app run
-  `ps -axo pid,ppid,command | grep -E 'sleep 1000|-zsh'` and note the ids.
-  Close the repository's tab in memegit. Run the `ps` command again within
-  a few seconds: the `sleep 1000` and the shell memegit started are gone.
-- [ ] 14. Open the repository again, show the terminal, run `sleep 1000 &`
-  again, and quit memegit with ⌘Q. Run the `ps` command again: nothing
-  memegit started is left.
+- [ ] 13. In memegit's terminal type `sleep 1000 & echo shell=$$ job=$!`
+  and press Return (in fish: `sleep 1000 & echo shell=$fish_pid job=$last_pid`).
+  Note the two numbers, here called SHELL and JOB. In the Terminal app run
+  `ps -o pid,ppid,command -p SHELL,JOB` (with the numbers). It shows two
+  lines: your shell with `-l` (its parent is memegit's id) and `sleep 1000`
+  (its parent is SHELL). Close the repository's tab in memegit. Within a few
+  seconds run the same `ps -o …` command again. A clean run prints only the
+  header line `  PID  PPID COMMAND`.
+- [ ] 14. Open the repository again, show the terminal, run
+  `sleep 1000 & echo shell=$$ job=$!` again and note the new numbers. Quit
+  memegit with ⌘Q. Run `ps -o pid,ppid,command -p SHELL,JOB` with them: only
+  the header line. Run the leftovers command from the top of this section:
+  it prints nothing.
 - [ ] 15. Open the repository again and show the terminal. Type
   `echo hello` and press Return: the small output appears at once, in full.
 - [ ] 16. Type `seq 1 200000` and press Return. The numbers scroll and the
@@ -61,9 +82,10 @@ see what it describes; if something looks different, write down what you saw.
   All of it is shown, ending at `300000`, and only then does the panel say
   **The shell has exited.** Typing in the panel now shows no error message.
   Click **Start a new session**.
-- [ ] 19. Type `yes` and press Return, and while the lines scroll quit
-  memegit with ⌘Q. The app quits at once, without a spinning cursor. In the
-  Terminal app run
-  `ps -axo pid,ppid,command | grep -E 'yes$|-zsh|_memegit_env_' | grep -v grep`:
-  no `yes`, no shell memegit started (its parent id would be 1 now) and no
-  `_memegit_env_` line is left.
+- [ ] 19. Type `echo shell=$$` (fish: `echo shell=$fish_pid`), press Return
+  and note the number SHELL. Type `yes` and press Return. While the lines
+  scroll, in the Terminal app run `pgrep -P SHELL`: it prints the id of
+  `yes`; note it as YES. Quit memegit with ⌘Q: the app quits at once,
+  without a spinning cursor. Run `ps -o pid,ppid,command -p SHELL,YES`: a
+  clean run prints only the header line `  PID  PPID COMMAND`. Run the
+  leftovers command from the top of this section: it prints nothing.

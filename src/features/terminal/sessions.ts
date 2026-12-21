@@ -41,6 +41,11 @@ type Entry = {
   /** Typed input not yet sent; one write is in flight at a time, so input stays in order. */
   pending: number[];
   writing: boolean;
+  /**
+   * False once the core said the session has ended (its shell exited): typed input is
+   * dropped from then on, while its last output and the exit marker still arrive.
+   */
+  accepting: boolean;
 };
 
 const entries = new Map<RepoId, Entry>();
@@ -49,7 +54,7 @@ const listeners = new Set<() => void>();
 function entry(repoId: RepoId): Entry {
   let e = entries.get(repoId);
   if (!e) {
-    e = { shown: false, status: "idle", term: null, sink: null, size: { cols: 80, rows: 24 }, pending: [], writing: false };
+    e = { shown: false, status: "idle", term: null, sink: null, size: { cols: 80, rows: 24 }, pending: [], writing: false, accepting: true };
     entries.set(repoId, e);
   }
   return e;
@@ -100,7 +105,7 @@ export function restartTerminal(repoId: RepoId): void {
 
 function open(repoId: RepoId) {
   const { cols, rows } = entry(repoId).size;
-  update(repoId, { status: "starting", term: null, pending: [], writing: false });
+  update(repoId, { status: "starting", term: null, pending: [], writing: false, accepting: true });
   const onData = new Channel<ArrayBuffer>();
   let term: number | null = null;
   let exited = false;
@@ -172,7 +177,7 @@ function open(repoId: RepoId) {
 /** Sends typed or pasted input; in order, joined while a write is in flight. */
 export function sendInput(repoId: RepoId, bytes: Uint8Array): void {
   const e = entries.get(repoId);
-  if (!e || e.term === null) return;
+  if (!e || e.term === null || !e.accepting) return;
   for (const b of bytes) e.pending.push(b);
   flush(repoId);
 }
@@ -180,14 +185,22 @@ export function sendInput(repoId: RepoId, bytes: Uint8Array): void {
 function flush(repoId: RepoId) {
   const e = entries.get(repoId);
   if (!e || e.term === null || e.writing || e.pending.length === 0) return;
+  const term = e.term;
   const data = e.pending;
   e.pending = [];
   e.writing = true;
-  commands.termWrite(e.term, data).then(
-    () => {
+  commands.termWrite(term, data).then(
+    (taken) => {
       const now = entries.get(repoId);
       if (!now) return;
       now.writing = false;
+      // The session has ended (the shell exited; its marker may still be on its way
+      // behind its last output): not a failure, and nothing more is sent to it.
+      if (!taken && now.term === term) {
+        now.accepting = false;
+        now.pending = [];
+        return;
+      }
       flush(repoId);
     },
     (err) => {
