@@ -118,7 +118,7 @@ pub fn details(repo: &Repo, oid: &str) -> Result<CommitDetails> {
 }
 
 /// Accepts only a full 40-character lowercase hexadecimal object id.
-fn parse_oid(oid: &str) -> Result<ObjectId> {
+pub(crate) fn parse_oid(oid: &str) -> Result<ObjectId> {
     let valid = oid.len() == 40 && oid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     let invalid = || {
         CoreError::new(

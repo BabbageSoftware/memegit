@@ -1,0 +1,371 @@
+mod common;
+
+use common::TestRepo;
+use memegit_core::read::status::{self, OpKind};
+use memegit_core::write::{OpOutcome, ResetMode};
+use memegit_core::{ErrorKind, HeadState};
+
+fn read(repo: &TestRepo, rel: &str) -> String {
+    std::fs::read_to_string(repo.path().join(rel)).unwrap()
+}
+
+fn head_oid(repo: &TestRepo) -> String {
+    repo.git(&["rev-parse", "HEAD"])
+}
+
+/// `main` with `a.txt` = "base", then branch `other` changing `a.txt` to "other", and
+/// `main` changing it to "main": merging either way conflicts.
+fn diverged_with_conflict() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "other"]);
+    repo.write("a.txt", b"other\n");
+    repo.commit("other change");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("a.txt", b"main\n");
+    repo.commit("main change");
+    repo
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn merge_fast_forwards_when_possible() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "feature"]);
+    repo.write("b.txt", b"b\n");
+    let feature = repo.commit("feature");
+    repo.git(&["switch", "-q", "main"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.merge("feature").await.unwrap(), OpOutcome::Done);
+    assert_eq!(head_oid(&repo), feature);
+    assert_eq!(
+        repo.repo().head().unwrap(),
+        HeadState::Branch("main".into())
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn merge_of_diverged_histories_makes_a_merge_commit() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "feature"]);
+    repo.write("b.txt", b"b\n");
+    let feature = repo.commit("feature");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("c.txt", b"c\n");
+    let main = repo.commit("main");
+    repo.hook("post-merge", "#!/bin/sh\necho ran > .git/post-merge-ran\n");
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.merge("feature").await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        repo.git(&["rev-parse", "HEAD^1", "HEAD^2"]),
+        format!("{main}\n{feature}")
+    );
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%s"]),
+        "Merge branch 'feature'"
+    );
+    assert!(repo.path().join(".git/post-merge-ran").exists());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn merge_of_something_already_merged_is_done_and_changes_nothing() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    repo.git(&["branch", "old"]);
+    repo.write("a.txt", b"newer\n");
+    let main = repo.commit("newer");
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.merge("old").await.unwrap(), OpOutcome::Done);
+    assert_eq!(head_oid(&repo), main);
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn merge_with_conflict_returns_conflicts() {
+    let repo = diverged_with_conflict();
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    let status = status::status(&repo.repo()).unwrap();
+    assert_eq!(status.in_progress, Some(OpKind::Merge));
+    assert_eq!(status.conflicted, vec!["a.txt".to_string()]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn operations_refuse_to_start_while_another_is_in_progress() {
+    let repo = diverged_with_conflict();
+    let other = repo.git(&["rev-parse", "other"]);
+    let base = repo.git(&["rev-parse", "main~1"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    let merge_head = read(&repo, ".git/MERGE_HEAD");
+    let worktree = read(&repo, "a.txt");
+    let head = head_oid(&repo);
+
+    let errors = [
+        writer.merge("other").await.unwrap_err(),
+        writer.rebase("other").await.unwrap_err(),
+        writer.cherry_pick(&other).await.unwrap_err(),
+        writer.revert(&base).await.unwrap_err(),
+    ];
+    for err in errors {
+        assert_eq!(err.kind, ErrorKind::GitFailed);
+        assert!(
+            err.message.contains("merge is in progress"),
+            "{}",
+            err.message
+        );
+    }
+    assert_eq!(read(&repo, ".git/MERGE_HEAD"), merge_head);
+    assert_eq!(read(&repo, "a.txt"), worktree);
+    assert_eq!(head_oid(&repo), head);
+
+    // A hard reset is how the person gets out; the queue is still usable.
+    writer.reset(&head, ResetMode::Hard).await.unwrap();
+    assert_eq!(status::status(&repo.repo()).unwrap().in_progress, None);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn merge_of_an_unknown_name_fails_before_git_runs() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    let (writer, oplog) = repo.writer();
+    for rev in ["nope", "--abort", "-s", "HEAD~1", ""] {
+        let err = writer.merge(rev).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{rev:?}");
+        assert!(
+            err.message.contains("no branch, tag or commit"),
+            "{}",
+            err.message
+        );
+    }
+    assert!(oplog.list().is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rebase_replays_the_branch_onto_another() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "topic"]);
+    repo.write("t.txt", b"t\n");
+    repo.commit("topic work");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("m.txt", b"m\n");
+    let main = repo.commit("main work");
+    repo.git(&["switch", "-q", "topic"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.rebase("main").await.unwrap(), OpOutcome::Done);
+    assert_eq!(repo.git(&["rev-parse", "HEAD~1"]), main);
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "topic work");
+    assert_eq!(
+        repo.repo().head().unwrap(),
+        HeadState::Branch("topic".into())
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rebase_with_conflict_returns_conflicts() {
+    let repo = diverged_with_conflict();
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.rebase("other").await.unwrap(), OpOutcome::Conflicts);
+    let status = status::status(&repo.repo()).unwrap();
+    assert_eq!(status.in_progress, Some(OpKind::Rebase));
+    assert_eq!(status.conflicted, vec!["a.txt".to_string()]);
+}
+
+/// As Git without `--rebase-merges`: a merge commit on the rebased branch is not kept;
+/// the commits it brought in are replayed one by one.
+#[tokio::test(flavor = "current_thread")]
+async fn rebase_of_a_branch_with_a_merge_commit_makes_it_linear() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "topic"]);
+    repo.write("t.txt", b"t\n");
+    repo.commit("topic work");
+    repo.git(&["switch", "-q", "-c", "side", "main"]);
+    repo.write("s.txt", b"s\n");
+    repo.commit("side work");
+    repo.git(&["switch", "-q", "topic"]);
+    repo.git(&["merge", "-q", "--no-ff", "--no-edit", "side"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("m.txt", b"m\n");
+    let main = repo.commit("main work");
+    repo.git(&["switch", "-q", "topic"]);
+    let (writer, _) = repo.writer();
+
+    assert_eq!(writer.rebase("main").await.unwrap(), OpOutcome::Done);
+    assert_eq!(repo.git(&["rev-list", "--merges", "main..HEAD"]), "");
+    assert_eq!(repo.git(&["rev-list", "--count", "main..HEAD"]), "2");
+    assert_eq!(repo.git(&["merge-base", "main", "HEAD"]), main);
+    for file in ["t.txt", "s.txt", "m.txt"] {
+        assert!(repo.path().join(file).exists(), "{file}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failing_pre_rebase_hook_stops_the_rebase_and_reaches_the_detail() {
+    let repo = diverged_with_conflict();
+    repo.hook("pre-rebase", "#!/bin/sh\necho not today >&2\nexit 1\n");
+    let head = head_oid(&repo);
+    let (writer, _) = repo.writer();
+    let err = writer.rebase("other").await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert!(
+        err.detail.as_deref().unwrap_or("").contains("not today"),
+        "{err:?}"
+    );
+    assert_eq!(head_oid(&repo), head);
+    assert_eq!(status::status(&repo.repo()).unwrap().in_progress, None);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cherry_pick_applies_a_commit() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "other"]);
+    repo.write("b.txt", b"b\n");
+    let pick = repo.commit("add b");
+    repo.git(&["switch", "-q", "main"]);
+    let main = head_oid(&repo);
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.cherry_pick(&pick).await.unwrap(), OpOutcome::Done);
+    assert_eq!(repo.git(&["rev-parse", "HEAD~1"]), main);
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "add b");
+    assert_eq!(read(&repo, "b.txt"), "b\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn revert_undoes_a_commit() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    repo.write("a.txt", b"changed\n");
+    let change = repo.commit("change");
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.revert(&change).await.unwrap(), OpOutcome::Done);
+    assert_eq!(read(&repo, "a.txt"), "base\n");
+    assert_eq!(repo.git(&["rev-parse", "HEAD~1"]), change);
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Revert \"change\"");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cherry_pick_and_revert_with_conflict_return_conflicts() {
+    let repo = diverged_with_conflict();
+    let other = repo.git(&["rev-parse", "other"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer.cherry_pick(&other).await.unwrap(),
+        OpOutcome::Conflicts
+    );
+    let status = status::status(&repo.repo()).unwrap();
+    assert_eq!(status.in_progress, Some(OpKind::CherryPick));
+    assert_eq!(status.conflicted, vec!["a.txt".to_string()]);
+    repo.git(&["cherry-pick", "--abort"]);
+
+    // Reverting "main change" conflicts with the later change to the same line.
+    repo.write("a.txt", b"main again\n");
+    repo.commit("main again");
+    let change = repo.git(&["rev-parse", "main~1"]);
+    assert_eq!(writer.revert(&change).await.unwrap(), OpOutcome::Conflicts);
+    let status = status::status(&repo.repo()).unwrap();
+    assert_eq!(status.in_progress, Some(OpKind::Revert));
+    assert_eq!(status.conflicted, vec!["a.txt".to_string()]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cherry_pick_and_revert_of_a_merge_commit_are_refused() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "side"]);
+    repo.write("s.txt", b"s\n");
+    repo.commit("side");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("m.txt", b"m\n");
+    repo.commit("main");
+    repo.git(&["merge", "-q", "--no-edit", "side"]);
+    let merge = head_oid(&repo);
+    repo.git(&["switch", "-q", "-c", "elsewhere", "main~1"]);
+    let before = head_oid(&repo);
+    let (writer, oplog) = repo.writer();
+
+    for err in [
+        writer.cherry_pick(&merge).await.unwrap_err(),
+        writer.revert(&merge).await.unwrap_err(),
+    ] {
+        assert_eq!(err.kind, ErrorKind::GitFailed);
+        assert!(err.message.contains("merge commit"), "{}", err.message);
+    }
+    assert!(oplog.list().is_empty());
+    assert_eq!(head_oid(&repo), before);
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cherry_pick_revert_and_reset_take_only_full_commit_ids() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    let base = repo.commit("base");
+    let (writer, oplog) = repo.writer();
+    for bad in [&base[..12], "main", "HEAD", "--hard", ""] {
+        assert_eq!(
+            writer.cherry_pick(bad).await.unwrap_err().kind,
+            ErrorKind::Internal
+        );
+        assert_eq!(
+            writer.revert(bad).await.unwrap_err().kind,
+            ErrorKind::Internal
+        );
+        let err = writer.reset(bad, ResetMode::Hard).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Internal);
+    }
+    assert!(oplog.list().is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn reset_hard_discards_and_soft_keeps_index() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    let base = repo.commit("base");
+    repo.write("a.txt", b"second\n");
+    let second = repo.commit("second");
+    let (writer, _) = repo.writer();
+
+    writer.reset(&base, ResetMode::Soft).await.unwrap();
+    assert_eq!(head_oid(&repo), base);
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "a.txt");
+    assert_eq!(read(&repo, "a.txt"), "second\n");
+
+    writer.reset(&second, ResetMode::Hard).await.unwrap();
+    repo.write("a.txt", b"uncommitted\n");
+    repo.git(&["add", "a.txt"]);
+    writer.reset(&base, ResetMode::Hard).await.unwrap();
+    assert_eq!(head_oid(&repo), base);
+    assert_eq!(read(&repo, "a.txt"), "base\n");
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn reset_mixed_unstages_and_keeps_the_working_tree() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    let base = repo.commit("base");
+    repo.write("a.txt", b"second\n");
+    repo.commit("second");
+    // A file named like the target commit cannot turn the commit into a path.
+    repo.write(&base, b"decoy\n");
+    let (writer, _) = repo.writer();
+    writer.reset(&base, ResetMode::Mixed).await.unwrap();
+    assert_eq!(head_oid(&repo), base);
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
+    assert_eq!(repo.git(&["diff", "--name-only"]), "a.txt");
+    assert_eq!(read(&repo, "a.txt"), "second\n");
+}
