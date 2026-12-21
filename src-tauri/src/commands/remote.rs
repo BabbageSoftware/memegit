@@ -62,8 +62,8 @@ pub async fn clone(
 }
 
 /// The body of [`clone`]: registers `op_id`, clones into the folder named from `url`
-/// inside `parent`, and opens the result in a tab. `password_ignored` is called before
-/// Git runs when `url` held a password.
+/// inside `parent`, and opens the result in a tab. `password_ignored` is called when `url`
+/// held a password and the clone got as far as starting Git.
 async fn clone_into(
     state: &AppState,
     url: &str,
@@ -76,10 +76,20 @@ async fn clone_into(
     let runner = state.runner()?;
     let parsed = CloneUrl::parse(url)?;
     let target = clone_target(&parsed, parent)?;
-    if parsed.password_removed() {
-        password_ignored();
-    }
-    let repo = remote_ops::clone(&runner, url, &target, on_progress, op.cancel_token()).await?;
+    let started = |url: &CloneUrl| {
+        if url.password_removed() {
+            password_ignored();
+        }
+    };
+    let repo = remote_ops::clone_with_start(
+        &runner,
+        url,
+        &target,
+        started,
+        on_progress,
+        op.cancel_token(),
+    )
+    .await?;
     state.open(repo.workdir())
 }
 
@@ -214,6 +224,39 @@ mod tests {
             }
         });
         port
+    }
+
+    /// A clone refused before Git runs (its folder is not empty) does not report the
+    /// password in its address as ignored.
+    #[test]
+    fn a_clone_refused_before_git_runs_does_not_report_the_password() {
+        const OP: &str = "5d0e9a41-7c2b-4f3e-9a8d-1b2c3d4e5f60";
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(base.join("app")).unwrap();
+        std::fs::write(base.join("app/keep.txt"), "mine\n").unwrap();
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let env = std::env::vars().collect();
+        state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
+
+        let url = "https://alice:hunter2@example.invalid/team/app.git";
+        let ignored = std::cell::Cell::new(false);
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(clone_into(
+                &state,
+                url,
+                &base,
+                OP,
+                |_| {},
+                || ignored.set(true),
+            ));
+        assert_eq!(result.unwrap_err().kind, ErrorKind::GitFailed);
+        assert!(!ignored.get(), "no clone started, so nothing is reported");
+        assert_eq!(std::fs::read(base.join("app/keep.txt")).unwrap(), b"mine\n");
+        assert_eq!(state.running_ops(), 0);
     }
 
     /// A cancelled clone through the command's body: `Cancelled`, no folder left, the

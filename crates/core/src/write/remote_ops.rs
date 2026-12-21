@@ -60,6 +60,19 @@ pub async fn clone(
     on_progress: impl Fn(Progress) + Send + 'static,
     cancel: &CancelToken,
 ) -> Result<Repo> {
+    clone_with_start(runner, url, dest, |_| {}, on_progress, cancel).await
+}
+
+/// [`clone`], calling `on_start` with the checked address once the destination is claimed
+/// and prepared, just before Git runs; never when the clone is refused before that.
+pub async fn clone_with_start(
+    runner: &GitRunner,
+    url: &str,
+    dest: &Path,
+    on_start: impl FnOnce(&CloneUrl),
+    on_progress: impl Fn(Progress) + Send + 'static,
+    cancel: &CancelToken,
+) -> Result<Repo> {
     let url = CloneUrl::parse(url)?;
     let claim = claim_destination(dest)?;
     let dest = claim.dest.clone();
@@ -72,6 +85,7 @@ pub async fn clone(
     let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
     args.extend(["clone", "--progress", "--", url.as_str(), dest_arg]);
     let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+    on_start(&url);
     let result = runner.run(parent, cmd, cancel).await;
     flush(&pacer);
     let mut err = match result {
