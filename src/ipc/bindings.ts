@@ -86,6 +86,12 @@ export const commands = {
 	 */
 	shellEnvFallback: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("shell_env_fallback", undefined, options),
 	/**
+	 * Why Git cannot ask for a password or passphrase in this run (the askpass helper was
+	 * not found beside memegit, or the prompt service did not start), for a notice at
+	 * startup like [`shell_env_fallback`]'s; `None` when prompts work.
+	 */
+	promptHelperMissing: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("prompt_helper_missing", undefined, options),
+	/**
 	 * Creates branch `name` at `start` (branch, remote branch, tag or full commit id),
 	 * switching to it when `checkout`.
 	 */

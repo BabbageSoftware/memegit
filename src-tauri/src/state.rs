@@ -411,6 +411,24 @@ impl AppState {
         let _ = self.prompts.set((hub, askpass));
     }
 
+    /// Why Git cannot ask for a password or passphrase in this run, for a notice at
+    /// startup: the prompt service did not start, or the askpass helper was not found
+    /// beside memegit. `None` when prompts work.
+    pub fn prompt_notice(&self) -> Option<String> {
+        const FAILS: &str = "so Git cannot ask for a password or passphrase: a fetch, pull, \
+                             push or clone that needs one fails.";
+        match self.prompts.get() {
+            None => Some(format!(
+                "memegit could not start its credential prompt service, {FAILS}"
+            )),
+            Some((_, None)) => Some(format!(
+                "The credential helper memegit-askpass was not found beside memegit, {FAILS} \
+                 Reinstall memegit to restore it."
+            )),
+            Some((_, Some(_))) => None,
+        }
+    }
+
     /// The credential prompts waiting for an answer, oldest first; empty without a hub.
     /// Lock order: `prompts` is a `OnceLock` (no lock); the hub's own lock is taken
     /// alone, with no `AppState` lock held.
@@ -1386,6 +1404,28 @@ mod tests {
         fn state(&self) -> AppState {
             AppState::new(self.config(), memegit_core::platform::locate_git())
         }
+    }
+
+    /// Without the askpass helper, or without the prompt service, Git cannot ask for a
+    /// password: that is said at startup, not left to a failing `/usr/bin/false`.
+    #[test]
+    fn a_missing_credential_helper_is_reported() {
+        let parent = tempfile::tempdir().unwrap();
+        let no_service = AppState::without_settings(memegit_core::platform::locate_git());
+        let notice = no_service.prompt_notice().expect("no service");
+        assert!(notice.contains("could not start"), "{notice}");
+
+        let missing = AppState::without_settings(memegit_core::platform::locate_git());
+        let hub = PromptHub::start(parent.path(), |_| {}).unwrap();
+        missing.use_prompts(hub.clone(), None);
+        let notice = missing.prompt_notice().expect("no helper");
+        assert!(notice.contains("memegit-askpass"), "{notice}");
+        assert!(notice.contains("password"), "{notice}");
+
+        let found = AppState::without_settings(memegit_core::platform::locate_git());
+        found.use_prompts(hub.clone(), Some(PathBuf::from("/bin/sh")));
+        assert_eq!(found.prompt_notice(), None);
+        hub.shutdown();
     }
 
     #[test]

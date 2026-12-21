@@ -48,6 +48,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::misc::settings_get,
             commands::misc::settings_set_theme,
             commands::misc::shell_env_fallback,
+            commands::misc::prompt_helper_missing,
             commands::history::branch_create,
             commands::history::branch_switch,
             commands::history::checkout_detached,
@@ -150,7 +151,12 @@ pub fn run() {
                 };
             });
             match &prompts {
-                Ok(service) => state.use_prompts(service.hub(), prompts::askpass_path()),
+                Ok(service) => {
+                    state.use_prompts(service.hub(), prompts::askpass_path());
+                    if let Some(notice) = state.prompt_notice() {
+                        eprintln!("memegit: {notice}");
+                    }
+                }
                 // Git still runs; any prompt it raises is refused.
                 Err(e) => eprintln!("memegit: credential prompts unavailable: {}", e.message),
             }

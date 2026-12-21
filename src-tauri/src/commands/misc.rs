@@ -59,3 +59,11 @@ pub async fn shell_env_fallback(state: State<'_, AppState>) -> Result<Option<Str
         Err(_) => Ok(None),
     }
 }
+
+/// Why Git cannot ask for a password or passphrase in this run (the askpass helper was
+/// not found beside memegit, or the prompt service did not start), for a notice at
+/// startup like [`shell_env_fallback`]'s; `None` when prompts work.
+#[tauri::command]
+pub fn prompt_helper_missing(state: State<'_, AppState>) -> Option<String> {
+    state.prompt_notice()
+}
