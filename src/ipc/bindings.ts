@@ -46,6 +46,8 @@ export const commands = {
 	 * `--measure`: it never writes a file or exits otherwise.
 	 */
 	measureMark: (name: MeasureMark, extra: ScrollStats | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("measure_mark", { name, extra }, options),
+	/** What measurement mode asks of the interface; both false outside measurement mode. */
+	measureConfig: (options?: InvokeOptions) => __TAURI_INVOKE<MeasureConfig>("measure_config", undefined, options),
 };
 
 /** Events */
@@ -283,6 +285,14 @@ export type HeadState =
 ({ Detached: string }) & { Branch?: never; Unborn?: never } | 
 /**  On a branch with no commits yet: its short name. */
 ({ Unborn: string }) & { Branch?: never; Detached?: never };
+
+/**  What measurement mode asks of the interface. */
+export type MeasureConfig = {
+	/**  The app was started with `--measure`. */
+	active: boolean,
+	/**  `--scroll` was given: scroll the graph by script once it is complete. */
+	scroll: boolean,
+};
 
 /**  A moment the interface reports. */
 export type MeasureMark = 

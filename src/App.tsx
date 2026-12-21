@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { commands, type CoreError, type HeadState, type RepoId, type RepoInfo, type SessionState } from "./ipc/bindings";
 import { toCoreError } from "./ipc/errors";
 import { TabBar } from "./features/tabs/TabBar";
+import { Workspace } from "./features/layout/Workspace";
 
 type Startup = { state: "checking" } | { state: "ready" } | { state: "failed"; error: CoreError };
 
@@ -81,33 +82,34 @@ export default function App() {
         onDismissNotice={(i) => setNotices((l) => l.filter((_, j) => j !== i))}
         onDismissError={(i) => setErrors((l) => l.filter((_, j) => j !== i))}
       />
-      <main className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1">
-        {active ? (
-          <>
-            <h1 className="text-2xl font-semibold">{active.name}</h1>
-            <p className="text-sm text-fg-muted">{describeHead(active.head)}</p>
-          </>
-        ) : (
-          <>
-            <h1 className="text-2xl font-semibold">memegit</h1>
-            {version && <p className="text-sm text-fg-muted">{version}</p>}
-            {startup.state === "ready" && recent.length > 0 && (
-              <ul aria-label="Recent repositories" className="mt-4 flex flex-col items-center gap-1 text-sm">
-                {recent.map((path, i) => (
-                  <li key={path}>
-                    <button
-                      className="text-accent hover:underline"
-                      onClick={() => commands.repoOpenRecent(i).then(refresh, report)}
-                    >
-                      {path}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
-        )}
-      </main>
+      {active ? (
+        <main className="flex min-h-0 flex-1 flex-col">
+          <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3 text-sm">
+            <h1 className="font-semibold">{active.name}</h1>
+            <p className="text-fg-muted">{describeHead(active.head)}</p>
+          </header>
+          <Workspace key={active.id} repoId={active.id} onError={report} />
+        </main>
+      ) : (
+        <main className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1">
+          <h1 className="text-2xl font-semibold">memegit</h1>
+          {version && <p className="text-sm text-fg-muted">{version}</p>}
+          {startup.state === "ready" && recent.length > 0 && (
+            <ul aria-label="Recent repositories" className="mt-4 flex flex-col items-center gap-1 text-sm">
+              {recent.map((path, i) => (
+                <li key={path}>
+                  <button
+                    className="text-accent hover:underline"
+                    onClick={() => commands.repoOpenRecent(i).then(refresh, report)}
+                  >
+                    {path}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </main>
+      )}
     </div>
   );
 }

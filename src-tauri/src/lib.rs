@@ -36,6 +36,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::read::graph_len,
             commands::read::graph_search,
             measure::measure_mark,
+            measure::measure_config,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()

@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-const commands = vi.hoisted(() => ({ measureMark: vi.fn() }));
+const commands = vi.hoisted(() => ({ measureMark: vi.fn(), measureConfig: vi.fn() }));
 vi.mock("../ipc/bindings", () => ({ commands }));
 
-import { markFirstFrame, runScrollScript, SCROLL_DURATION_MS, scrollStats } from "./measure";
+import { markFirstFrame, runScrollScript, SCROLL_DURATION_MS, scrollIfMeasuring, scrollStats } from "./measure";
 
 /** A manual frame clock: `step(ms)` runs the callbacks queued for the next frame. */
 let queued: FrameRequestCallback[] = [];
@@ -120,4 +120,18 @@ test("runScrollScript rejects when the blank-row total disappears by the end", a
   await steps(10, SCROLL_DURATION_MS / 10 + 4);
   await rejected;
   expect(commands.measureMark).not.toHaveBeenCalled();
+});
+
+test("scrollIfMeasuring runs the scroll script once when --scroll was given", async () => {
+  commands.measureConfig.mockResolvedValue({ active: true, scroll: true });
+  const el = document.createElement("div");
+  el.dataset.blankRowsTotal = "0";
+  el.scrollTop = 50;
+  scrollIfMeasuring(el);
+  scrollIfMeasuring(el);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(commands.measureConfig).toHaveBeenCalledTimes(1);
+  expect(el.scrollTop).toBe(0);
+  expect(queued.length).toBe(1);
 });

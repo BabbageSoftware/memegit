@@ -10,8 +10,17 @@ const commands = vi.hoisted(() => ({
   repoInitDialog: vi.fn(),
   repoClose: vi.fn(),
   tabActivate: vi.fn(),
+  refsList: vi.fn(),
+  graphLen: vi.fn(),
+  graphRows: vi.fn(),
+  graphSearch: vi.fn(),
+  measureMark: vi.fn(),
+  measureConfig: vi.fn(),
 }));
-vi.mock("./ipc/bindings", () => ({ commands }));
+vi.mock("./ipc/bindings", () => ({
+  commands,
+  events: { graphProgress: { listen: () => Promise.resolve(() => {}) } },
+}));
 
 import App from "./App";
 
@@ -22,6 +31,14 @@ beforeEach(() => {
   commands.appVersion.mockResolvedValue("9.8.7");
   commands.startupCheck.mockResolvedValue(null);
   commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
+  commands.refsList.mockResolvedValue({ head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [] });
+  commands.graphLen.mockResolvedValue({ generation: 0, known: 0, complete: true });
+  commands.graphRows.mockResolvedValue([]);
+  commands.graphSearch.mockResolvedValue([]);
+  commands.measureMark.mockResolvedValue(undefined);
+  commands.measureConfig.mockResolvedValue({ active: false, scroll: false });
+  // jsdom has no canvas; the graph skips drawing without a context.
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
 });
 
 test("App renders the app name and version from app_version()", async () => {
@@ -64,4 +81,16 @@ test("an opened repository appears as the active tab with its branch", async () 
   fireEvent.click(open);
   expect(await screen.findByRole("tab", { name: "proj", selected: true })).toBeTruthy();
   expect(screen.getByText("main (no commits yet)")).toBeTruthy();
+});
+
+test("an open repository shows its references, graph and the details pane", async () => {
+  const proj = { id: 4, name: "proj", path: "/work/proj", head: { Unborn: "main" } };
+  commands.sessionRestore.mockResolvedValue({ tabs: [proj], active: 0, recent: [], dropped: [] });
+  render(<App />);
+  expect(await screen.findByRole("navigation", { name: "References" })).toBeTruthy();
+  expect(screen.getByLabelText("Commit graph")).toBeTruthy();
+  expect(screen.getAllByRole("separator")).toHaveLength(2);
+  expect(screen.getByText("Changes and commit details will appear here.")).toBeTruthy();
+  expect(commands.refsList).toHaveBeenCalledWith(4);
+  expect(commands.graphLen).toHaveBeenCalledWith(4);
 });

@@ -246,6 +246,30 @@ pub fn measure_mark(
     }
 }
 
+/// What measurement mode asks of the interface.
+#[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MeasureConfig {
+    /// The app was started with `--measure`.
+    pub active: bool,
+    /// `--scroll` was given: scroll the graph by script once it is complete.
+    pub scroll: bool,
+}
+
+impl MeasureState {
+    pub fn config(&self) -> MeasureConfig {
+        MeasureConfig {
+            active: self.0.is_some(),
+            scroll: self.0.as_ref().is_some_and(|m| m.args.scroll),
+        }
+    }
+}
+
+/// What measurement mode asks of the interface; both false outside measurement mode.
+#[tauri::command]
+pub fn measure_config(state: State<'_, MeasureState>) -> MeasureConfig {
+    state.config()
+}
+
 /// Exits the app if the run is over.
 pub fn finish(app: &AppHandle, outcome: Outcome) {
     if let Outcome::Exit(code) = outcome {
@@ -397,6 +421,29 @@ mod tests {
         assert_eq!(m.mark(MeasureMark::FirstFrame, None), Outcome::Continue);
         assert!(read(&out)["launch_ms"].is_f64());
         assert_eq!(m.fail("boom".into()), Outcome::Continue);
+    }
+
+    #[test]
+    fn measure_config_tells_the_interface_whether_to_scroll() {
+        let none = MeasureState(None).config();
+        assert_eq!((none.active, none.scroll), (false, false));
+        let out = std::path::Path::new("/o.json");
+        let plain = MeasureState(Some(std::sync::Arc::new(Measurement::new(
+            args(out, None, false),
+            SystemTime::now(),
+        ))));
+        assert_eq!(
+            (plain.config().active, plain.config().scroll),
+            (true, false)
+        );
+        let scroll = MeasureState(Some(std::sync::Arc::new(Measurement::new(
+            args(out, Some("/r"), true),
+            SystemTime::now(),
+        ))));
+        assert_eq!(
+            (scroll.config().active, scroll.config().scroll),
+            (true, true)
+        );
     }
 
     fn args(out: &std::path::Path, repo: Option<&str>, scroll: bool) -> MeasureArgs {

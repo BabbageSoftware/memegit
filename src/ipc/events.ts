@@ -1,0 +1,31 @@
+/**
+ * Typed listeners for the events the core sends. Each returns a function that stops
+ * listening; it is safe to call before the listener is in place.
+ */
+import { events, type GraphProgress, type RepoId } from "./bindings";
+
+export type Unlisten = () => void;
+
+/** Calls `cb` with every graph progress report for repository `id`. */
+export function onGraphProgress(id: RepoId, cb: (p: GraphProgress) => void): Unlisten {
+  return listen(events.graphProgress.listen(({ payload }) => {
+    if (payload.id === id) cb(payload);
+  }));
+}
+
+/** Turns Tauri's promised unlisten function into one that can be called at once. */
+function listen(started: Promise<() => void>): Unlisten {
+  let stopped = false;
+  let stop: (() => void) | null = null;
+  started.then(
+    (fn) => {
+      if (stopped) fn();
+      else stop = fn;
+    },
+    (e) => console.error("could not listen to a core event", e),
+  );
+  return () => {
+    stopped = true;
+    stop?.();
+  };
+}

@@ -20,6 +20,16 @@
   --mg-fg: #1f1d1a;
   --mg-fg-muted: #6b665c;
   --mg-accent: #c2410c;
+  --mg-selection: #c2410c24;
+  /* Graph lanes: colours are numbered by the core and taken modulo this list. */
+  --mg-lane-0: #d9480f;
+  --mg-lane-1: #0f7b6c;
+  --mg-lane-2: #7048e8;
+  --mg-lane-3: #a86a00;
+  --mg-lane-4: #1971c2;
+  --mg-lane-5: #c2255c;
+  --mg-lane-6: #2b8a3e;
+  --mg-lane-7: #5c6b7a;
 }
 
 :root[data-theme="dark"] {
@@ -30,4 +40,13 @@
   --mg-fg: #ecebe8;
   --mg-fg-muted: #9a978f;
   --mg-accent: #fb923c;
+  --mg-selection: #fb923c33;
+  --mg-lane-0: #ff8a4c;
+  --mg-lane-1: #3dc9b0;
+  --mg-lane-2: #a98bfa;
+  --mg-lane-3: #f2c14e;
+  --mg-lane-4: #63a4f5;
+  --mg-lane-5: #f06595;
+  --mg-lane-6: #69db7c;
+  --mg-lane-7: #a3b1c2;
 }

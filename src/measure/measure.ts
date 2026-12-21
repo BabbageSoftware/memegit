@@ -103,3 +103,24 @@ export async function runScrollScript(el: HTMLElement): Promise<ScrollStats> {
   send("ScrollDone", stats);
   return stats;
 }
+
+let scrollRequested: Promise<boolean> | null = null;
+
+/**
+ * In measurement mode with `--scroll`, runs {@link runScrollScript} on `el` once; call it
+ * when the graph is complete and its rows are drawn. Outside measurement mode it does
+ * nothing beyond asking the core once.
+ */
+export function scrollIfMeasuring(el: HTMLElement): void {
+  if (scrollRequested) return;
+  scrollRequested = commands.measureConfig().then(
+    (config) => config.scroll,
+    (e) => {
+      console.error("measure_config failed", e);
+      return false;
+    },
+  );
+  scrollRequested.then((scroll) => {
+    if (scroll) runScrollScript(el).then(undefined, (e) => console.error("scroll script failed", e));
+  });
+}
