@@ -1,0 +1,10 @@
+[package]
+name = "memegit-fixtures"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "memegit-fixtures"
+path = "src/main.rs"
