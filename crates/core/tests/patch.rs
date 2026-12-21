@@ -35,6 +35,7 @@ fn text_diff(path: &str, kind: ChangeKind, hunks: Vec<Hunk>) -> FileDiff {
         body: DiffBody::Text(hunks),
         truncated: false,
         crlf: false,
+        stamp: String::new(),
     }
 }
 
@@ -205,4 +206,33 @@ fn diffs_that_are_not_complete_text_are_refused() {
     let mut conflicted = two_hunks();
     conflicted.kind = ChangeKind::Conflicted;
     assert!(refused(&conflicted, &[sel(0, &[1])]).contains("conflict"));
+}
+
+#[test]
+fn an_unterminated_line_followed_by_kept_lines_is_given_its_newline() {
+    // Index `x` (no newline); working tree `x\ny` (no newline).
+    let mut removed = del(1, "x");
+    removed.no_newline = true;
+    let mut last = add(2, "y");
+    last.no_newline = true;
+    let diff = text_diff(
+        "f.txt",
+        ChangeKind::Modified,
+        vec![Hunk {
+            old_start: 1,
+            old_lines: 1,
+            new_start: 1,
+            new_lines: 2,
+            lines: vec![removed, add(1, "x"), last],
+        }],
+    );
+
+    let patch = patch::build(&diff, &[sel(0, &[2])], false).unwrap();
+
+    assert!(
+        patch.ends_with(
+            "@@ -1,1 +1,2 @@\n-x\n\\ No newline at end of file\n+x\n+y\n\\ No newline at end of file\n"
+        ),
+        "{patch}"
+    );
 }

@@ -97,10 +97,13 @@ export const commands = {
 	stage: (id: RepoId, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("stage", { id, paths }, options),
 	/** Returns `paths` in the index to their state in HEAD. */
 	unstage: (id: RepoId, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("unstage", { id, paths }, options),
-	/** Stages the chosen lines of `path`'s unstaged diff. */
-	stageLines: (id: RepoId, path: string, selection: LineSelection[], options?: InvokeOptions) => __TAURI_INVOKE<null>("stage_lines", { id, path, selection }, options),
-	/** Unstages the chosen lines of `path`'s staged diff. */
-	unstageLines: (id: RepoId, path: string, selection: LineSelection[], options?: InvokeOptions) => __TAURI_INVOKE<null>("unstage_lines", { id, path, selection }, options),
+	/**
+	 * Stages the chosen lines of `path`'s unstaged diff. `stamp` is that diff's `stamp`:
+	 * if the file has changed since, nothing is staged.
+	 */
+	stageLines: (id: RepoId, path: string, stamp: string, selection: LineSelection[], options?: InvokeOptions) => __TAURI_INVOKE<null>("stage_lines", { id, path, stamp, selection }, options),
+	/** Unstages the chosen lines of `path`'s staged diff; `stamp` as for `stage_lines`. */
+	unstageLines: (id: RepoId, path: string, stamp: string, selection: LineSelection[], options?: InvokeOptions) => __TAURI_INVOKE<null>("unstage_lines", { id, path, stamp, selection }, options),
 	/**
 	 * Throws away the working-tree changes of `paths`: tracked files return to their staged
 	 * content, named untracked files and folders are deleted. The interface confirms first.
@@ -387,6 +390,12 @@ export type FileDiff_Deserialize = {
 	 *  `git diff` compares it). The `\r` is removed from each line's `text`.
 	 */
 	crlf: boolean,
+	/**
+	 *  An opaque fingerprint of the two sides compared: equal stamps mean the same content
+	 *  on both sides. Line staging is given it back and refuses when the file has changed
+	 *  since this diff was read, so a selection never lands on other lines.
+	 */
+	stamp: string,
 };
 
 /**  One file's diff. */
@@ -404,6 +413,12 @@ export type FileDiff_Serialize = {
 	 *  `git diff` compares it). The `\r` is removed from each line's `text`.
 	 */
 	crlf: boolean,
+	/**
+	 *  An opaque fingerprint of the two sides compared: equal stamps mean the same content
+	 *  on both sides. Line staging is given it back and refuses when the file has changed
+	 *  since this diff was read, so a selection never lands on other lines.
+	 */
+	stamp: string,
 };
 
 /**  What HEAD points at. */

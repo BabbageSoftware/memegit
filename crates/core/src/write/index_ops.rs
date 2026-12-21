@@ -8,12 +8,14 @@
 use std::path::Path;
 
 use gix::bstr::ByteSlice;
+use gix::hash::ObjectId;
+use gix::index::entry::Stage;
 use gix::objs::tree::EntryKind;
 
 use crate::read::commits::ChangeKind;
 use crate::read::diff::{self, FileDiff, WorktreeSide};
 use crate::write::patch::{self, LineSelection};
-use crate::write::{GitCmd, RepoWriter};
+use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, HeadState, Repo, Result, platform};
 
 /// Makes every pathspec Git reads a literal path.
@@ -42,24 +44,39 @@ impl RepoWriter {
         if paths.is_empty() {
             return Ok(());
         }
+        // One turn: HEAD cannot change between the choice and the command.
+        let turn = self.turn().await;
         // `restore` needs HEAD; `reset` also works on an unborn branch, but refreshes the
         // whole index afterwards, which costs tens of milliseconds in a large repository.
-        let args: &[&str] = match self.repo().head()? {
+        let args: &[&str] = match turn.repo().head()? {
             HeadState::Unborn(_) => &["reset", "--quiet"],
             _ => &["restore", "--staged"],
         };
-        self.run(from_stdin(args, paths)).await?;
+        turn.run(from_stdin(args, paths)).await?;
         Ok(())
     }
 
-    /// Stages the chosen lines of `path`'s unstaged diff, read now.
-    pub async fn stage_lines(&self, path: &str, selection: &[LineSelection]) -> Result<()> {
-        self.apply_lines(path, selection, false).await
+    /// Stages the chosen lines of `path`'s unstaged diff. `stamp` is the [`FileDiff::stamp`]
+    /// of the diff the lines were chosen from: when the file has changed since, nothing is
+    /// staged.
+    pub async fn stage_lines(
+        &self,
+        path: &str,
+        stamp: &str,
+        selection: &[LineSelection],
+    ) -> Result<()> {
+        self.apply_lines(path, stamp, selection, false).await
     }
 
-    /// Unstages the chosen lines of `path`'s staged diff, read now.
-    pub async fn unstage_lines(&self, path: &str, selection: &[LineSelection]) -> Result<()> {
-        self.apply_lines(path, selection, true).await
+    /// Unstages the chosen lines of `path`'s staged diff; `stamp` as for
+    /// [`RepoWriter::stage_lines`].
+    pub async fn unstage_lines(
+        &self,
+        path: &str,
+        stamp: &str,
+        selection: &[LineSelection],
+    ) -> Result<()> {
+        self.apply_lines(path, stamp, selection, true).await
     }
 
     /// Throws away working-tree changes. A tracked file returns to its content in the
@@ -69,22 +86,24 @@ impl RepoWriter {
     /// never followed.
     ///
     /// Every path is checked first; if any is outside the repository, reached through a
-    /// symbolic link, neither tracked nor present, or a separate repository, nothing is
-    /// discarded and the error names it.
+    /// symbolic link or a file, neither tracked nor present, a tracked file that is now a
+    /// folder, or a separate repository, nothing is discarded and the error names it.
     pub async fn discard(&self, paths: &[String]) -> Result<()> {
-        let repo = self.repo().clone();
+        // One turn from the plan to the last command, so the plan stays true.
+        let turn = self.turn().await;
+        let repo = turn.repo().clone();
         let owned = paths.to_vec();
         let plan = blocking(move || plan_discard(&repo, &owned)).await?;
         if !plan.tracked.is_empty() {
-            self.run(from_stdin(&["restore", "--worktree"], &plan.tracked))
+            turn.run(from_stdin(&["restore", "--worktree"], &plan.tracked))
                 .await?;
         }
         // A named file goes even when ignored (`-x`); a named folder keeps its ignored files.
         for group in arg_groups(&plan.files) {
-            self.run(literal(clean_args(&["-x"], group))).await?;
+            turn.run(literal(clean_args(&["-x"], group))).await?;
         }
         for group in arg_groups(&plan.folders) {
-            self.run(literal(clean_args(&["-d"], group))).await?;
+            turn.run(literal(clean_args(&["-d"], group))).await?;
         }
         Ok(())
     }
@@ -97,15 +116,20 @@ impl RepoWriter {
         Ok(())
     }
 
+    /// Reads the diff, proves the patch and applies it within one write turn, then checks
+    /// the index holds exactly the expected bytes, putting the entry back if not.
     async fn apply_lines(
         &self,
         path: &str,
+        stamp: &str,
         selection: &[LineSelection],
         reverse: bool,
     ) -> Result<()> {
-        let repo = self.repo().clone();
-        let (path, selection) = (path.to_owned(), selection.to_vec());
-        let patch = blocking(move || line_patch(&repo, &path, &selection, reverse)).await?;
+        let turn = self.turn().await;
+        let repo = turn.repo().clone();
+        let (path, stamp, selection) = (path.to_owned(), stamp.to_owned(), selection.to_vec());
+        let patch = blocking(move || line_patch(&repo, &path, &stamp, &selection, reverse)).await?;
+
         let mut args = vec![
             "apply",
             "--cached",
@@ -115,31 +139,68 @@ impl RepoWriter {
         if reverse {
             args.push("--reverse");
         }
-        // Proven first, so a patch that does not apply leaves the index untouched.
-        let mut check = args.clone();
-        check.push("--check");
-        for args in [check, args] {
-            let mut cmd = GitCmd::new(args.iter().copied().chain(["-"]));
-            cmd.stdin = Some(patch.text.clone().into_bytes());
-            self.run(cmd)
-                .await
-                .map_err(|e| patch::not_exact(&patch.path, e.detail))?;
-        }
-        Ok(())
+        let mut cmd = GitCmd::new(args.into_iter().chain(["-"]));
+        cmd.stdin = Some(patch.text.into_bytes());
+        // Git's own reason, if it refuses: the patch itself was proven exact.
+        turn.run(cmd).await?;
+
+        keep_or_put_back(&turn, &patch.path, patch.before, patch.expected).await
     }
 }
 
-/// A checked patch for one file's lines.
+/// Keeps the index entry for `path` if its blob is `expected`; otherwise puts `before` back
+/// (removes the entry when there was none) and fails. Never expected to put anything
+/// back: this is the guard that keeps a wrong index from staying. The command that puts
+/// the entry back is recorded in the operation log like every other.
+async fn keep_or_put_back(
+    turn: &WriteTurn<'_>,
+    path: &str,
+    before: Option<IndexEntry>,
+    expected: ObjectId,
+) -> Result<()> {
+    let repo = turn.repo().clone();
+    let owned = path.to_owned();
+    let now = blocking(move || index_entry(&repo, &owned)).await?;
+    if now.map(|e| e.id) == Some(expected) {
+        return Ok(());
+    }
+    let restore = match before {
+        Some(e) => GitCmd::new([
+            "update-index".to_owned(),
+            "--cacheinfo".to_owned(),
+            format!("{:06o},{},{path}", e.mode, e.id),
+        ]),
+        None => GitCmd::new(["update-index", "--force-remove", "--", path]),
+    };
+    let put_back = turn.run(restore).await;
+    Err(CoreError {
+        kind: ErrorKind::Internal,
+        message: format!(
+            "Nothing was staged: Git's result for {path:?} differed from the expected \
+             content, so its index entry was put back. Stage the whole file instead."
+        ),
+        detail: put_back
+            .err()
+            .map(|e| format!("Putting the entry back failed: {e}")),
+    })
+}
+
+/// A proven patch for one file's lines.
 struct LinePatch {
     path: String,
     text: String,
+    /// The index entry before the patch, to put back if the result is wrong.
+    before: Option<IndexEntry>,
+    /// The blob id the index entry must have afterwards.
+    expected: ObjectId,
 }
 
-/// Reads `path`'s diff now, builds the patch for `selection`, and proves it reproduces the
-/// lines it names exactly.
+/// Reads `path`'s diff now, checks it is the one the lines were chosen from, builds the
+/// patch for `selection`, and proves it gives exactly the expected bytes.
 fn line_patch(
     repo: &Repo,
     path: &str,
+    stamp: &str,
     selection: &[LineSelection],
     reverse: bool,
 ) -> Result<LinePatch> {
@@ -149,6 +210,15 @@ fn line_patch(
         WorktreeSide::Unstaged
     };
     let (diff, sides) = diff::worktree_file_sides(repo, path, side)?;
+    let changed = || {
+        CoreError::new(
+            ErrorKind::Internal,
+            "The file changed. Refresh and select again.",
+        )
+    };
+    if diff.stamp != stamp {
+        return Err(changed());
+    }
     let refuse = |message: String| Err(CoreError::new(ErrorKind::Internal, message));
     let plain = |kind: Option<EntryKind>| {
         matches!(
@@ -168,11 +238,56 @@ fn line_patch(
     }
     let mode = new_file_mode(repo, &diff)?;
     let text = patch::build_with_mode(&diff, selection, reverse, mode)?;
-    patch::prove_exact(&diff, selection, reverse, &sides.old, &sides.new)?;
+    let expected = patch::prove(&diff, selection, reverse, &text, &sides.old, &sides.new)?;
+
+    // The index entry the patch applies to must be the one the diff was read from.
+    let hash = repo.gix().object_hash();
+    let (index_kind, index_bytes) = if reverse {
+        (sides.new_kind, &sides.new)
+    } else {
+        (sides.old_kind, &sides.old)
+    };
+    let before = index_entry(repo, path)?;
+    let read_id = match index_kind {
+        Some(_) => Some(diff::blob_id(hash, index_bytes)?),
+        None => None,
+    };
+    if before.map(|e| e.id) != read_id {
+        return Err(changed());
+    }
     Ok(LinePatch {
         path: path.to_owned(),
         text,
+        before,
+        expected: diff::blob_id(hash, &expected)?,
     })
+}
+
+/// One unconflicted index entry.
+#[derive(Clone, Copy)]
+struct IndexEntry {
+    mode: u32,
+    id: ObjectId,
+}
+
+/// `path`'s entry in the index as it is on disk now (not a cached copy); `None` when the
+/// index or the entry does not exist.
+fn index_entry(repo: &Repo, path: &str) -> Result<Option<IndexEntry>> {
+    let gix = repo.gix();
+    if !gix.index_path().exists() {
+        return Ok(None);
+    }
+    let index = gix.open_index().map_err(|e| CoreError {
+        kind: ErrorKind::Io,
+        message: "Could not read the index.".into(),
+        detail: Some(e.to_string()),
+    })?;
+    Ok(index
+        .entry_by_path_and_stage(path.as_bytes().as_bstr(), Stage::Unconflicted)
+        .map(|e| IndexEntry {
+            mode: e.mode.bits(),
+            id: e.id,
+        }))
 }
 
 /// The mode `git add` would give the untracked file `diff` describes.
@@ -204,34 +319,45 @@ struct DiscardPlan {
 }
 
 fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
-    let index = repo.gix().index_or_empty().map_err(|e| CoreError {
-        kind: ErrorKind::Io,
-        message: "Could not read the index.".into(),
-        detail: Some(e.to_string()),
-    })?;
+    let gix = repo.gix();
+    let index = if gix.index_path().exists() {
+        Some(gix.open_index().map_err(|e| CoreError {
+            kind: ErrorKind::Io,
+            message: "Could not read the index.".into(),
+            detail: Some(e.to_string()),
+        })?)
+    } else {
+        None
+    };
     let mut plan = DiscardPlan {
         tracked: Vec::new(),
         files: Vec::new(),
         folders: Vec::new(),
     };
-    let unknown = |path: &str| {
-        CoreError::new(
-            ErrorKind::Internal,
-            format!(
-                "{path:?} is neither a tracked file nor in the working tree; nothing was discarded."
-            ),
-        )
-    };
+    let refuse = |message: String| Err(CoreError::new(ErrorKind::Internal, message));
     for path in paths {
         let (name, is_folder) = folder_name(path);
         repo.check_relative(name)?;
-        let tracked = index.entry_by_path(name.as_bytes().as_bstr()).is_some();
-        if tracked && !is_folder {
-            plan.tracked.push(name.to_owned());
-            continue;
-        }
-        match on_disk(repo.workdir(), name) {
-            Some(OnDisk::Folder) if is_folder => {
+        let tracked = index
+            .as_ref()
+            .is_some_and(|i| i.entry_by_path(name.as_bytes().as_bstr()).is_some());
+        let disk = on_disk(repo.workdir(), name);
+        match (tracked && !is_folder, disk) {
+            // Restoring would first delete what is there, or write through it.
+            (true, OnDisk::Folder) => {
+                return refuse(format!(
+                    "{path:?} is tracked as a file but is now a folder; memegit does not \
+                     delete its contents. Nothing was discarded."
+                ));
+            }
+            (_, OnDisk::Blocked) => {
+                return refuse(format!(
+                    "{path:?} is inside something that is no longer a folder (a file or a \
+                     symbolic link); memegit does not replace it. Nothing was discarded."
+                ));
+            }
+            (true, OnDisk::Missing | OnDisk::Other) => plan.tracked.push(name.to_owned()),
+            (false, OnDisk::Folder) if is_folder => {
                 if repo
                     .workdir()
                     .join(name)
@@ -239,49 +365,56 @@ fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
                     .symlink_metadata()
                     .is_ok()
                 {
-                    return Err(CoreError::new(
-                        ErrorKind::Internal,
-                        format!(
-                            "{path:?} is a separate Git repository; memegit does not delete \
-                             it. Nothing was discarded."
-                        ),
+                    return refuse(format!(
+                        "{path:?} is a separate Git repository; memegit does not delete \
+                         it. Nothing was discarded."
                     ));
                 }
                 plan.folders.push(format!("{name}/"));
             }
-            Some(OnDisk::Other) if !is_folder => plan.files.push(name.to_owned()),
-            _ => return Err(unknown(path)),
+            (false, OnDisk::Other) if !is_folder => plan.files.push(name.to_owned()),
+            _ => {
+                return refuse(format!(
+                    "{path:?} is neither a tracked file nor in the working tree; nothing \
+                     was discarded."
+                ));
+            }
         }
     }
     Ok(plan)
 }
 
+/// What the working tree holds at a path, found without following any symbolic link.
 enum OnDisk {
+    Missing,
+    /// A folder on the way is a file or a symbolic link (Git never looks beyond one).
+    Blocked,
     /// A real folder, not a symbolic link to one.
     Folder,
     /// A file, symbolic link or other entry.
     Other,
 }
 
-/// What is at `rel` without following any symbolic link: `None` when nothing is there, or
-/// when a folder on the way is a symbolic link (Git never looks beyond one).
-fn on_disk(workdir: &Path, rel: &str) -> Option<OnDisk> {
+fn on_disk(workdir: &Path, rel: &str) -> OnDisk {
     let mut full = workdir.to_path_buf();
     let mut names = rel.split('/').peekable();
     while let Some(name) = names.next() {
         full.push(name);
-        let file_type = full.symlink_metadata().ok()?.file_type();
+        let Ok(meta) = full.symlink_metadata() else {
+            return OnDisk::Missing;
+        };
+        let file_type = meta.file_type();
         if names.peek().is_some() {
             if !file_type.is_dir() {
-                return None;
+                return OnDisk::Blocked;
             }
         } else if file_type.is_dir() {
-            return Some(OnDisk::Folder);
+            return OnDisk::Folder;
         } else {
-            return Some(OnDisk::Other);
+            return OnDisk::Other;
         }
     }
-    None
+    OnDisk::Missing
 }
 
 /// `path` without one trailing `/`, and whether it had one (an untracked folder entry).
@@ -359,6 +492,72 @@ async fn blocking<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::Arc;
+
+    use crate::oplog::OpLog;
+    use crate::write::{EnvSource, GitRunner};
+
+    /// `git args` in `dir` with no user or system config; returns trimmed stdout.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_wrong_index_entry_is_put_back_and_logged() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("f.txt"), "before\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        git(&dir, &["add", "f.txt"]);
+        let repo = Repo::open(&dir).unwrap();
+        let before = index_entry(&repo, "f.txt").unwrap();
+        let oplog = Arc::new(OpLog::new(|_| {}));
+        let env = std::env::vars().collect();
+        let git_at = platform::locate_git().unwrap();
+        let runner = GitRunner::new(git_at, EnvSource::fixed(env), oplog.clone(), None, None);
+        let writer = RepoWriter::new(repo.clone(), Arc::new(runner));
+        let elsewhere = diff::blob_id(gix::hash::Kind::Sha1, b"expected\n").unwrap();
+
+        // As if Git had written other content than proven.
+        std::fs::write(dir.join("f.txt"), "wrong\n").unwrap();
+        git(&dir, &["add", "f.txt", "new.txt"]);
+        let turn = writer.turn().await;
+        let err = keep_or_put_back(&turn, "f.txt", before, elsewhere)
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("Nothing was staged"), "{err:?}");
+        let err = keep_or_put_back(&turn, "new.txt", None, elsewhere)
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("put back"), "{err:?}");
+        drop(turn);
+
+        assert_eq!(git(&dir, &["show", ":f.txt"]), "before");
+        assert!(index_entry(&repo, "new.txt").unwrap().is_none());
+        let log: Vec<String> = oplog.list().into_iter().map(|e| e.command).collect();
+        assert!(
+            log.iter()
+                .any(|c| c.starts_with("git update-index --cacheinfo")),
+            "{log:?}"
+        );
+        assert!(log.iter().any(|c| c.contains("--force-remove")), "{log:?}");
+
+        // The right content is kept.
+        git(&dir, &["add", "f.txt"]);
+        let turn = writer.turn().await;
+        let now = index_entry(&repo, "f.txt").unwrap().unwrap().id;
+        keep_or_put_back(&turn, "f.txt", before, now).await.unwrap();
+    }
 
     #[test]
     fn arg_groups_stay_under_the_limit_and_keep_every_path_in_order() {

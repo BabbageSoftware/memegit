@@ -15,7 +15,10 @@ const NO_IDENTITY: [&str; 4] = [
     "auto-detection is disabled",
 ];
 
-/// What Git prints (on standard output) when there is nothing to commit.
+/// Git's line when the message is empty after its clean-up.
+const EMPTY_MESSAGE: &str = "Aborting commit due to empty commit message.";
+
+/// How Git's line (on standard output) begins when there is nothing to commit.
 const NOTHING_TO_COMMIT: [&str; 3] = [
     "nothing to commit",
     "nothing added to commit",
@@ -32,10 +35,7 @@ impl RepoWriter {
     /// output is in the error's `detail`.
     pub async fn commit(&self, message: &str, amend: bool) -> Result<String> {
         if message.trim().is_empty() {
-            return Err(CoreError::new(
-                ErrorKind::Internal,
-                "The commit message is empty; write a message first.",
-            ));
+            return Err(empty_message());
         }
         let mut args = vec!["commit", "-F", "-"];
         if amend {
@@ -46,14 +46,24 @@ impl RepoWriter {
         cmd.stdin = Some(message.as_bytes().to_vec());
         // Exit code 1 is both "nothing to commit" and a refusing hook: told apart below.
         cmd.ok_codes = vec![0, 1];
-        let out = self.run(cmd).await.map_err(explain)?;
+        // One turn: the id read afterwards is this commit's.
+        let turn = self.turn().await;
+        let out = turn.run(cmd).await.map_err(explain)?;
         if out.code != 0 {
             let stdout = String::from_utf8_lossy(&out.stdout);
-            if NOTHING_TO_COMMIT.iter().any(|s| stdout.contains(s)) {
+            // Git's own line, at the start of a line of its standard output.
+            if stdout
+                .lines()
+                .any(|line| NOTHING_TO_COMMIT.iter().any(|s| line.starts_with(s)))
+            {
                 return Err(CoreError::new(
                     ErrorKind::GitFailed,
                     "Nothing is staged to commit; stage changes first.",
                 ));
+            }
+            // The cleaned-up message was empty (only comments, say).
+            if out.stderr.lines().any(|l| l == EMPTY_MESSAGE) {
+                return Err(empty_message());
             }
             let output = self.redact(&format!("{stdout}{}", out.stderr));
             return Err(explain(CoreError {
@@ -62,19 +72,26 @@ impl RepoWriter {
                 detail: Some(output),
             }));
         }
-        self.head_id()
+        head_id(turn.repo())
     }
+}
 
-    /// HEAD's commit id, read from the repository.
-    fn head_id(&self) -> Result<String> {
-        let gix = self.repo().gix();
-        let id = gix.head_id().map_err(|e| CoreError {
-            kind: ErrorKind::Io,
-            message: "The commit was made, but HEAD could not be read.".into(),
-            detail: Some(e.to_string()),
-        })?;
-        Ok(id.to_string())
-    }
+/// HEAD's commit id, read from the repository.
+fn head_id(repo: &crate::Repo) -> Result<String> {
+    let gix = repo.gix();
+    let id = gix.head_id().map_err(|e| CoreError {
+        kind: ErrorKind::Io,
+        message: "The commit was made, but HEAD could not be read.".into(),
+        detail: Some(e.to_string()),
+    })?;
+    Ok(id.to_string())
+}
+
+fn empty_message() -> CoreError {
+    CoreError::new(
+        ErrorKind::Internal,
+        "The commit message is empty; write a message first.",
+    )
 }
 
 /// The summary for a commit Git refused with exit code 1: its own `fatal:` or `error:`

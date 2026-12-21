@@ -36,6 +36,11 @@ pub fn build(diff: &FileDiff, selection: &[LineSelection], reverse: bool) -> Res
 }
 
 /// [`build`], creating a new file with `new_file_mode` (`100644` or `100755`).
+///
+/// A line with no newline after it may only be the last line of its side. When lines the
+/// patch keeps follow such a line on one side, that side gets the line with a newline
+/// (CRLF in a CRLF file): a kept, unterminated last line is written as removed, then added
+/// back with its newline, so the lines after it start on a line of their own.
 pub(crate) fn build_with_mode(
     diff: &FileDiff,
     selection: &[LineSelection],
@@ -53,22 +58,60 @@ pub(crate) fn build_with_mode(
     }
     out.push_str(&format!("+++ {}\n", name("b/")));
 
+    // Every line the patch writes, in order, with its hunk's position in `chosen`.
+    let written: Vec<(usize, char, &DiffLine)> = chosen
+        .iter()
+        .enumerate()
+        .flat_map(|(h, (hunk, picked))| {
+            hunk.lines.iter().enumerate().filter_map(move |(i, line)| {
+                emitted(line.kind, picked.contains(&i), reverse).map(|sign| (h, sign, line))
+            })
+        })
+        .collect();
+    // Whether a line written later is on the old side, and on the new side.
+    let mut later = vec![(false, false); written.len()];
+    let (mut old_after, mut new_after) = (false, false);
+    for (k, &(_, sign, _)) in written.iter().enumerate().rev() {
+        later[k] = (old_after, new_after);
+        old_after |= sign != '+';
+        new_after |= sign != '-';
+    }
+    let newline = terminator(diff.crlf);
+
     // How far the new side has moved from the old side, over the hunks written so far.
     let mut shift: i64 = 0;
-    for (hunk, picked) in chosen {
+    let mut next = 0;
+    for (h, (hunk, _)) in chosen.iter().enumerate() {
         let mut body = String::new();
         let (mut old_count, mut new_count) = (0i64, 0i64);
-        for (i, line) in hunk.lines.iter().enumerate() {
-            let Some(sign) = emitted(line.kind, picked.contains(&i), reverse) else {
-                continue;
-            };
+        while let Some(&(_, sign, line)) = written.get(next).filter(|w| w.0 == h) {
+            let (old_later, new_later) = later[next];
+            next += 1;
             old_count += i64::from(sign != '+');
             new_count += i64::from(sign != '-');
-            body.push(sign);
-            body.push_str(&line.text);
-            body.push_str(ending(line, diff.crlf));
-            if line.no_newline {
-                body.push_str("\n\\ No newline at end of file\n");
+            if !line.no_newline {
+                body.push(sign);
+                body.push_str(&line.text);
+                body.push_str(newline);
+                continue;
+            }
+            let mut push = |sign: char, last: bool| {
+                body.push(sign);
+                body.push_str(&line.text);
+                body.push_str(if last {
+                    "\n\\ No newline at end of file\n"
+                } else {
+                    newline
+                });
+            };
+            match sign {
+                '-' => push('-', !old_later),
+                '+' => push('+', !new_later),
+                _ if old_later == new_later => push(' ', !old_later),
+                _ => {
+                    push('-', !old_later);
+                    push('+', !new_later);
+                }
             }
         }
         // The side the patch is applied to keeps its numbers; the other follows.
@@ -89,35 +132,160 @@ pub(crate) fn build_with_mode(
     Ok(out)
 }
 
-/// Checks that every line the patch for `selection` writes is byte for byte the line the
-/// file holds: `old` and `new` are the two sides `diff` compared. A line decoded lossily,
-/// cut short, or with a line ending other than the one `diff.crlf` gives all lines fails.
-pub(crate) fn prove_exact(
+/// Proves `patch` (from [`build_with_mode`]) exact before Git sees it, and returns the
+/// bytes the index entry must hold once it is applied.
+///
+/// The expected bytes come from the two sides `diff` compared (`old`, `new`) and the
+/// selection alone, never from the patch text: the side the index holds now, with chosen
+/// lines removed and inserted, every line keeping its own bytes and ending. A line with no
+/// newline that is no longer last gets one (CRLF in a CRLF file). The patch is then applied
+/// here to that side, strictly (at its stated lines only, no searching, no fuzz); unless
+/// the result is the expected bytes, nothing may run.
+pub(crate) fn prove(
+    diff: &FileDiff,
+    selection: &[LineSelection],
+    reverse: bool,
+    patch: &str,
+    old: &[u8],
+    new: &[u8],
+) -> Result<Vec<u8>> {
+    let expected = expected(diff, selection, reverse, old, new)?;
+    let base = if reverse { new } else { old };
+    match apply_strict(patch, base, reverse) {
+        Some(result) if result == expected => Ok(expected),
+        _ => Err(not_exact(&diff.path, None)),
+    }
+}
+
+/// What the index entry holds after the chosen lines are applied, from the raw sides.
+fn expected(
     diff: &FileDiff,
     selection: &[LineSelection],
     reverse: bool,
     old: &[u8],
     new: &[u8],
-) -> Result<()> {
+) -> Result<Vec<u8>> {
     let (old_lines, new_lines) = (split_lines(old), split_lines(new));
+    // The index holds `base`; chosen lines of `other` are inserted into it.
+    let (base, other) = if reverse {
+        (&new_lines, &old_lines)
+    } else {
+        (&old_lines, &new_lines)
+    };
+    let missing = || not_exact(&diff.path, None);
+    let mut out: Vec<&[u8]> = Vec::new();
+    let mut next = 0;
     for (hunk, picked) in choose(diff, selection)? {
         for (i, line) in hunk.lines.iter().enumerate() {
-            if emitted(line.kind, picked.contains(&i), reverse).is_none() {
-                continue;
-            }
-            let actual = match (line.kind, line.old_no, line.new_no) {
-                (LineKind::Add, _, Some(n)) => new_lines.get(n as usize - 1),
-                (_, Some(n), _) => old_lines.get(n as usize - 1),
-                _ => None,
+            let (base_no, other_no) = if reverse {
+                (line.new_no, line.old_no)
+            } else {
+                (line.old_no, line.new_no)
             };
-            let mut expected = line.text.clone().into_bytes();
-            expected.extend_from_slice(ending(line, diff.crlf).as_bytes());
-            if actual != Some(&expected.as_slice()) {
-                return Err(not_exact(&diff.path, None));
+            let chosen = picked.contains(&i);
+            if let Some(n) = base_no {
+                let n = n as usize;
+                if n == 0 || n <= next || n > base.len() {
+                    return Err(missing());
+                }
+                out.extend(&base[next..n - 1]);
+                if line.kind == LineKind::Context || !chosen {
+                    out.push(base[n - 1]);
+                }
+                next = n;
+            } else if chosen {
+                let n = other_no.ok_or_else(missing)? as usize;
+                out.push(other.get(n.wrapping_sub(1)).ok_or_else(missing)?);
             }
         }
     }
-    Ok(())
+    out.extend(&base[next..]);
+    let newline = terminator(diff.crlf).as_bytes();
+    let mut bytes = Vec::new();
+    let last = out.len().saturating_sub(1);
+    for (k, line) in out.iter().enumerate() {
+        bytes.extend_from_slice(line);
+        if k < last && !line.ends_with(b"\n") {
+            bytes.extend_from_slice(newline);
+        }
+    }
+    Ok(bytes)
+}
+
+/// Applies a single-file unified diff to `base` (in reverse when `reverse`), matching each
+/// hunk only at the line its header states. `None` when any hunk does not match exactly or
+/// the patch is malformed.
+fn apply_strict(patch: &str, base: &[u8], reverse: bool) -> Option<Vec<u8>> {
+    let base = split_lines(base);
+    let lines = split_lines(patch.as_bytes());
+    let mut at = lines.iter().position(|l| l.starts_with(b"@@ "))?;
+    let mut out: Vec<u8> = Vec::new();
+    let mut next = 0;
+    while at < lines.len() {
+        let (old_start, old_count, new_start, new_count) = hunk_header(lines[at])?;
+        at += 1;
+        let (mut old_side, mut new_side) = (Vec::new(), Vec::new());
+        while at < lines.len() && !lines[at].starts_with(b"@@ ") {
+            let (&sign, rest) = lines[at].split_first()?;
+            let mut text = rest.to_vec();
+            if lines.get(at + 1).is_some_and(|l| l.starts_with(b"\\")) {
+                // "\ No newline at end of file": the line before has no newline.
+                text.pop().filter(|&b| b == b'\n')?;
+                at += 1;
+            }
+            match sign {
+                b' ' => {
+                    old_side.push(text.clone());
+                    new_side.push(text);
+                }
+                b'-' => old_side.push(text),
+                b'+' => new_side.push(text),
+                _ => return None,
+            }
+            at += 1;
+        }
+        if old_side.len() != old_count || new_side.len() != new_count {
+            return None;
+        }
+        let (from, start, to) = if reverse {
+            (new_side, new_start, old_side)
+        } else {
+            (old_side, old_start, new_side)
+        };
+        let pos = start.checked_sub(usize::from(!from.is_empty()))?;
+        if pos < next || pos + from.len() > base.len() {
+            return None;
+        }
+        out.extend(base[next..pos].iter().flat_map(|l| l.iter()));
+        if base[pos..pos + from.len()]
+            .iter()
+            .zip(&from)
+            .any(|(have, want)| *have != want.as_slice())
+        {
+            return None;
+        }
+        out.extend(to.iter().flatten());
+        next = pos + from.len();
+    }
+    out.extend(base[next..].iter().flat_map(|l| l.iter()));
+    Some(out)
+}
+
+/// `@@ -a,b +c,d @@` as `(a, b, c, d)`.
+fn hunk_header(line: &[u8]) -> Option<(usize, usize, usize, usize)> {
+    let text = std::str::from_utf8(line).ok()?;
+    let inner = text.strip_prefix("@@ -")?.split(" @@").next()?;
+    let (old, new) = inner.split_once(" +")?;
+    let pair = |s: &str| -> Option<(usize, usize)> {
+        let (start, count) = s.split_once(',')?;
+        Some((start.parse().ok()?, count.parse().ok()?))
+    };
+    let ((a, b), (c, d)) = (pair(old)?, pair(new)?);
+    Some((a, b, c, d))
+}
+
+fn terminator(crlf: bool) -> &'static str {
+    if crlf { "\r\n" } else { "\n" }
 }
 
 /// The error for lines that cannot be written back exactly; `detail` is Git's reason.
@@ -215,14 +383,6 @@ fn emitted(kind: LineKind, chosen: bool, reverse: bool) -> Option<char> {
         // Not chosen: the line stays as the index has it.
         (LineKind::Del, false, false) | (LineKind::Add, false, true) => Some(' '),
         (LineKind::Add, false, false) | (LineKind::Del, false, true) => None,
-    }
-}
-
-fn ending(line: &DiffLine, crlf: bool) -> &'static str {
-    match (line.no_newline, crlf) {
-        (true, _) => "",
-        (false, true) => "\r\n",
-        (false, false) => "\n",
     }
 }
 

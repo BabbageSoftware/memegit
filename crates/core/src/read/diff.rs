@@ -101,6 +101,10 @@ pub struct FileDiff {
     /// The compared text has CRLF line endings (after Git's line-ending conversion, as
     /// `git diff` compares it). The `\r` is removed from each line's `text`.
     pub crlf: bool,
+    /// An opaque fingerprint of the two sides compared: equal stamps mean the same content
+    /// on both sides. Line staging is given it back and refuses when the file has changed
+    /// since this diff was read, so a selection never lands on other lines.
+    pub stamp: String,
 }
 
 /// Which pair a working-tree diff compares.
@@ -175,9 +179,10 @@ pub fn commit_file(repo: &Repo, oid: &str, path: &str) -> Result<FileDiff> {
     } else {
         kind
     };
+    let stamp = stamp(entry_mark(old), entry_mark(new));
     let old = object_content(&gix, old)?;
     let new = object_content(&gix, new)?;
-    Ok(file_diff(path, old_path, kind, &old, &new))
+    Ok(file_diff(path, old_path, kind, &old, &new, stamp))
 }
 
 /// The diff of `path` between HEAD and the index ([`WorktreeSide::Staged`]) or between the
@@ -244,6 +249,7 @@ pub(crate) fn worktree_file_sides(
             body: DiffBody::Text(Vec::new()),
             truncated: false,
             crlf: false,
+            stamp: "conflicted".into(),
         };
         let sides = DiffSides::new(None, None, Content::Absent, Content::Absent);
         return Ok((diff, sides));
@@ -263,9 +269,10 @@ pub(crate) fn worktree_file_sides(
             let head = head_entry(&gix, path)?;
             let kind =
                 change_kind(head.map(|e| e.kind), staged.map(|e| e.kind)).ok_or_else(absent)?;
+            let stamp = stamp(entry_mark(head), entry_mark(staged));
             let old = object_content(&gix, head)?;
             let new = object_content(&gix, staged)?;
-            let diff = file_diff(path, None, kind, &old, &new);
+            let diff = file_diff(path, None, kind, &old, &new, stamp);
             let sides = DiffSides::new(head.map(|e| e.kind), staged.map(|e| e.kind), old, new);
             Ok((diff, sides))
         }
@@ -307,7 +314,9 @@ pub(crate) fn worktree_file_sides(
                 Some(kind) => kind,
                 None => return Err(absent()),
             };
-            let diff = file_diff(path, None, kind, &old, &new);
+            // Only the working-tree side has no id yet: it is hashed as Git would store it.
+            let stamp = stamp(entry_mark(staged), content_mark(&gix, &new)?);
+            let diff = file_diff(path, None, kind, &old, &new, stamp);
             Ok((
                 diff,
                 DiffSides::new(staged.map(|e| e.kind), new_kind, old, new),
@@ -561,6 +570,31 @@ fn to_git_form(
     Ok(converted.unwrap_or(data))
 }
 
+fn stamp(old: String, new: String) -> String {
+    format!("{old} {new}")
+}
+
+/// A side's part of a stamp: its object id, or `-` when absent.
+fn entry_mark(entry: Option<Entry>) -> String {
+    entry.map_or_else(|| "-".into(), |e| e.id.to_string())
+}
+
+/// A working-tree side's part of a stamp: the blob id of the bytes compared.
+fn content_mark(gix: &gix::Repository, content: &Content) -> Result<String> {
+    Ok(match content {
+        Content::Absent => "-".into(),
+        Content::Bytes(data) => blob_id(gix.object_hash(), data)?.to_string(),
+        Content::Special => "special".into(),
+        Content::TooLarge(size) => format!("large:{size}"),
+    })
+}
+
+/// The id Git gives a blob holding `data`.
+pub(crate) fn blob_id(hash: gix::hash::Kind, data: &[u8]) -> Result<ObjectId> {
+    gix::objs::compute_hash(hash, gix::objs::Kind::Blob, data)
+        .map_err(|e| read_error("Could not hash file content.", e))
+}
+
 /// Builds the diff of two sides, applying the size and binary guards.
 fn file_diff(
     path: &str,
@@ -568,6 +602,7 @@ fn file_diff(
     kind: ChangeKind,
     old: &Content,
     new: &Content,
+    stamp: String,
 ) -> FileDiff {
     let mut diff = FileDiff {
         path: path.into(),
@@ -576,6 +611,7 @@ fn file_diff(
         body: DiffBody::Binary,
         truncated: false,
         crlf: false,
+        stamp,
     };
     diff.body = match (old, new) {
         (Content::TooLarge(a), Content::TooLarge(b)) => DiffBody::TooLarge { bytes: *a.max(b) },

@@ -185,7 +185,7 @@ async fn staging_a_file_named_dash_dash_force_and_one_with_quotes() {
     repo.write("say \"hi\".txt", b"one\ntwo\nthree\n");
     let d = unstaged(&repo, "say \"hi\".txt");
     writer
-        .stage_lines("say \"hi\".txt", &[pick(&d, 0, &["three"])])
+        .stage_lines("say \"hi\".txt", &d.stamp, &[pick(&d, 0, &["three"])])
         .await
         .unwrap();
     assert_eq!(repo.index_content("say \"hi\".txt"), b"one\nthree\n");
@@ -239,7 +239,7 @@ async fn stage_one_hunk_of_two_leaves_the_other_unstaged() {
     let (writer, _) = repo.writer();
 
     writer
-        .stage_lines("f.txt", &[whole_hunk(&d, 0)])
+        .stage_lines("f.txt", &d.stamp, &[whole_hunk(&d, 0)])
         .await
         .unwrap();
 
@@ -265,7 +265,7 @@ async fn stage_single_added_line_among_several() {
     let (writer, _) = repo.writer();
 
     writer
-        .stage_lines("f.txt", &[pick(&d, 0, &["new 2"])])
+        .stage_lines("f.txt", &d.stamp, &[pick(&d, 0, &["new 2"])])
         .await
         .unwrap();
 
@@ -282,7 +282,7 @@ async fn stage_single_deleted_line_keeps_others_as_context() {
     let (writer, _) = repo.writer();
 
     writer
-        .stage_lines("f.txt", &[pick(&d, 0, &["c"])])
+        .stage_lines("f.txt", &d.stamp, &[pick(&d, 0, &["c"])])
         .await
         .unwrap();
 
@@ -303,6 +303,7 @@ async fn unstage_lines_reverses_stage_lines() {
     writer
         .stage_lines(
             "f.txt",
+            &d.stamp,
             &[
                 pick(&d, 0, &["line 3", "THREE", "extra"]),
                 whole_hunk(&d, 1),
@@ -316,7 +317,11 @@ async fn unstage_lines_reverses_stage_lines() {
     let s = staged(&repo, "f.txt");
     assert_eq!(hunk_count(&s), 2);
     writer
-        .unstage_lines("f.txt", &[pick(&s, 0, &["extra"]), whole_hunk(&s, 1)])
+        .unstage_lines(
+            "f.txt",
+            &s.stamp,
+            &[pick(&s, 0, &["extra"]), whole_hunk(&s, 1)],
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -327,7 +332,7 @@ async fn unstage_lines_reverses_stage_lines() {
     // And the rest: the index is back at HEAD.
     let s = staged(&repo, "f.txt");
     writer
-        .unstage_lines("f.txt", &[whole_hunk(&s, 0)])
+        .unstage_lines("f.txt", &s.stamp, &[whole_hunk(&s, 0)])
         .await
         .unwrap();
     assert_eq!(repo.index_content("f.txt"), numbered(1..=20).as_bytes());
@@ -344,7 +349,7 @@ async fn partial_stage_of_a_new_untracked_file() {
 
     let d = unstaged(&repo, "new.txt");
     writer
-        .stage_lines("new.txt", &[pick(&d, 0, &["one", "three"])])
+        .stage_lines("new.txt", &d.stamp, &[pick(&d, 0, &["one", "three"])])
         .await
         .unwrap();
     assert_eq!(repo.index_content("new.txt"), b"one\nthree\n");
@@ -355,7 +360,7 @@ async fn partial_stage_of_a_new_untracked_file() {
 
     let d = unstaged(&repo, "run.sh");
     writer
-        .stage_lines("run.sh", &[pick(&d, 0, &["#!/bin/sh"])])
+        .stage_lines("run.sh", &d.stamp, &[pick(&d, 0, &["#!/bin/sh"])])
         .await
         .unwrap();
     assert_eq!(repo.index_content("run.sh"), b"#!/bin/sh\n");
@@ -376,7 +381,7 @@ async fn partial_stage_preserves_crlf() {
     let (writer, _) = repo.writer();
 
     writer
-        .stage_lines("f.txt", &[pick(&d, 0, &["B"])])
+        .stage_lines("f.txt", &d.stamp, &[pick(&d, 0, &["B"])])
         .await
         .unwrap();
 
@@ -394,7 +399,7 @@ async fn partial_stage_handles_missing_trailing_newline() {
     repo.write("f.txt", b"zero\none\ntwo\nthree");
     let d = unstaged(&repo, "f.txt");
     writer
-        .stage_lines("f.txt", &[pick(&d, 0, &["zero"])])
+        .stage_lines("f.txt", &d.stamp, &[pick(&d, 0, &["zero"])])
         .await
         .unwrap();
     assert_eq!(repo.index_content("f.txt"), b"zero\none\ntwo\nthree");
@@ -403,7 +408,7 @@ async fn partial_stage_handles_missing_trailing_newline() {
     repo.write("f.txt", b"zero\none\ntwo\nTHREE");
     let d = unstaged(&repo, "f.txt");
     writer
-        .stage_lines("f.txt", &[pick(&d, 0, &["three", "THREE"])])
+        .stage_lines("f.txt", &d.stamp, &[pick(&d, 0, &["three", "THREE"])])
         .await
         .unwrap();
     assert_eq!(repo.index_content("f.txt"), b"zero\none\ntwo\nTHREE");
@@ -412,7 +417,7 @@ async fn partial_stage_handles_missing_trailing_newline() {
     repo.write("f.txt", b"zero\none\ntwo\nTHREE\n");
     let d = unstaged(&repo, "f.txt");
     writer
-        .stage_lines("f.txt", &[whole_hunk(&d, 0)])
+        .stage_lines("f.txt", &d.stamp, &[whole_hunk(&d, 0)])
         .await
         .unwrap();
     assert_eq!(repo.index_content("f.txt"), b"zero\none\ntwo\nTHREE\n");
@@ -430,6 +435,7 @@ async fn line_staging_a_binary_file_is_refused() {
     let err = writer
         .stage_lines(
             "bin.dat",
+            &unstaged(&repo, "bin.dat").stamp,
             &[LineSelection {
                 hunk: 0,
                 lines: vec![0],
@@ -456,7 +462,10 @@ async fn mixed_line_endings_are_staged_exactly_or_refused_safely() {
     let (writer, _) = repo.writer();
     let index = index_file(&repo);
 
-    match writer.stage_lines("f.txt", &[pick(&d, 0, &["new"])]).await {
+    match writer
+        .stage_lines("f.txt", &d.stamp, &[pick(&d, 0, &["new"])])
+        .await
+    {
         Ok(()) => assert_eq!(repo.index_content("f.txt"), b"a\r\nb\nnew\nc\r\nd\n"),
         Err(err) => {
             assert!(err.message.contains("stage the whole file"), "{err:?}");
@@ -477,7 +486,10 @@ async fn mixed_line_endings_are_staged_exactly_or_refused_safely() {
     repo.write("g.txt", b"a\r\nb\r\nnew\nc\r\n");
     let d = unstaged(&repo, "g.txt");
     let index = index_file(&repo);
-    match writer.stage_lines("g.txt", &[pick(&d, 0, &["new"])]).await {
+    match writer
+        .stage_lines("g.txt", &d.stamp, &[pick(&d, 0, &["new"])])
+        .await
+    {
         Ok(()) => assert_eq!(repo.index_content("g.txt"), b"a\r\nb\r\nnew\nc\r\n"),
         Err(err) => {
             assert!(err.message.contains("stage the whole file"), "{err:?}");
@@ -497,7 +509,7 @@ async fn lines_that_are_not_valid_utf8_are_refused_safely() {
     let index = index_file(&repo);
 
     let err = writer
-        .stage_lines("f.txt", &[whole_hunk(&d, 0)])
+        .stage_lines("f.txt", &d.stamp, &[whole_hunk(&d, 0)])
         .await
         .unwrap_err();
 
@@ -516,6 +528,7 @@ async fn a_selection_that_no_longer_matches_the_index_changes_nothing() {
     let err = writer
         .stage_lines(
             "f.txt",
+            &unstaged(&repo, "f.txt").stamp,
             &[LineSelection {
                 hunk: 0,
                 lines: vec![0],
@@ -527,6 +540,7 @@ async fn a_selection_that_no_longer_matches_the_index_changes_nothing() {
     let err = writer
         .stage_lines(
             "f.txt",
+            &unstaged(&repo, "f.txt").stamp,
             &[LineSelection {
                 hunk: 5,
                 lines: vec![1],
@@ -538,7 +552,453 @@ async fn a_selection_that_no_longer_matches_the_index_changes_nothing() {
     assert!(repo.git(&["diff", "--cached", "--name-only"]).is_empty());
 }
 
+#[tokio::test]
+async fn part_of_a_hunk_after_an_unterminated_last_line_stages_exactly() {
+    let repo = TestRepo::new();
+    repo.write("f.txt", b"x");
+    repo.commit("init");
+    repo.write("f.txt", b"x\ny");
+    let (writer, _) = repo.writer();
+    let d = unstaged(&repo, "f.txt");
+
+    // Only the appended line: `x` keeps its place and gains the newline `y` needs.
+    writer
+        .stage_lines("f.txt", &d.stamp, &[pick(&d, 0, &["y"])])
+        .await
+        .unwrap();
+    assert_eq!(repo.index_content("f.txt"), b"x\ny");
+    repo.git(&["reset", "-q", "--", "f.txt"]);
+
+    // Only the new `x` line, after the old one.
+    let d = unstaged(&repo, "f.txt");
+    let DiffBody::Text(hunks) = &d.body else {
+        panic!("text");
+    };
+    let added_x = hunks[0]
+        .lines
+        .iter()
+        .position(|l| l.kind == LineKind::Add && l.text == "x")
+        .unwrap() as u32;
+    writer
+        .stage_lines(
+            "f.txt",
+            &d.stamp,
+            &[LineSelection {
+                hunk: 0,
+                lines: vec![added_x],
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(repo.index_content("f.txt"), b"x\nx\n");
+}
+
+#[tokio::test]
+async fn unstaging_part_of_a_hunk_after_an_unterminated_last_line_is_exact() {
+    let repo = TestRepo::new();
+    repo.write("f.txt", b"x");
+    repo.commit("init");
+    repo.write("f.txt", b"x\ny");
+    repo.git(&["add", "f.txt"]);
+    let (writer, _) = repo.writer();
+
+    // Unstage only `y`: the index keeps the new `x` line with its newline.
+    let s = staged(&repo, "f.txt");
+    writer
+        .unstage_lines("f.txt", &s.stamp, &[pick(&s, 0, &["y"])])
+        .await
+        .unwrap();
+    assert_eq!(repo.index_content("f.txt"), b"x\n");
+
+    // Unstage only the removal of the unterminated `x`: it comes back before the rest.
+    repo.git(&["add", "f.txt"]);
+    let s = staged(&repo, "f.txt");
+    let DiffBody::Text(hunks) = &s.body else {
+        panic!("text");
+    };
+    let removed_x = hunks[0]
+        .lines
+        .iter()
+        .position(|l| l.kind == LineKind::Del)
+        .unwrap() as u32;
+    writer
+        .unstage_lines(
+            "f.txt",
+            &s.stamp,
+            &[LineSelection {
+                hunk: 0,
+                lines: vec![removed_x],
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(repo.index_content("f.txt"), b"x\nx\ny");
+}
+
+/// A tiny deterministic generator, so a failure names a case that can be rerun.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+/// A small file as `(text, ending)` lines; the last line's ending may be empty.
+fn generate(rng: &mut Rng, style: u64, lines: usize) -> Vec<(&'static str, &'static str)> {
+    const TEXTS: [&str; 6] = ["a", "b", "", "}", "a", "x y"];
+    (0..lines)
+        .map(|_| {
+            let text = TEXTS[rng.below(TEXTS.len() as u64) as usize];
+            let ending = match style {
+                0 => "\n",
+                1 => "\r\n",
+                _ if rng.below(2) == 0 => "\n",
+                _ => "\r\n",
+            };
+            (text, ending)
+        })
+        .collect()
+}
+
+fn render(lines: &[(&str, &str)], final_newline: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (i, (text, ending)) in lines.iter().enumerate() {
+        out.extend_from_slice(text.as_bytes());
+        if i + 1 < lines.len() || final_newline {
+            out.extend_from_slice(ending.as_bytes());
+        }
+    }
+    out
+}
+
+fn split(data: &[u8]) -> Vec<&[u8]> {
+    data.split_inclusive(|&b| b == b'\n').collect()
+}
+
+/// What the index must hold after the `picked` lines of hunk 0 are applied, worked out
+/// here from the file contents the test wrote: base lines that are kept, with the chosen
+/// lines of the other side inserted after the base line they follow. A line with no
+/// newline that is no longer last gets one.
+fn model(d: &FileDiff, picked: &[u32], reverse: bool, old: &[u8], new: &[u8]) -> Vec<u8> {
+    let DiffBody::Text(hunks) = &d.body else {
+        panic!("text");
+    };
+    let hunk = &hunks[0];
+    let (base, other) = if reverse {
+        (split(new), split(old))
+    } else {
+        (split(old), split(new))
+    };
+    let (start, count) = if reverse {
+        (hunk.new_start, hunk.new_lines)
+    } else {
+        (hunk.old_start, hunk.old_lines)
+    };
+    let mut keep = vec![true; base.len()];
+    let mut inserts: Vec<(usize, &[u8])> = Vec::new();
+    let mut after = (start - u32::from(count > 0)) as usize;
+    for (i, line) in hunk.lines.iter().enumerate() {
+        let chosen = picked.contains(&(i as u32));
+        let (base_no, other_no) = if reverse {
+            (line.new_no, line.old_no)
+        } else {
+            (line.old_no, line.new_no)
+        };
+        match base_no {
+            Some(n) => {
+                if chosen {
+                    keep[n as usize - 1] = false;
+                }
+                after = n as usize;
+            }
+            None if chosen => inserts.push((after, other[other_no.unwrap() as usize - 1])),
+            None => {}
+        }
+    }
+    let mut lines: Vec<&[u8]> = Vec::new();
+    for p in 0..=base.len() {
+        if p > 0 && keep[p - 1] {
+            lines.push(base[p - 1]);
+        }
+        lines.extend(inserts.iter().filter(|(at, _)| *at == p).map(|(_, l)| *l));
+    }
+    let newline: &[u8] = if d.crlf { b"\r\n" } else { b"\n" };
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        out.extend_from_slice(line);
+        if i + 1 < lines.len() && !line.ends_with(b"\n") {
+            out.extend_from_slice(newline);
+        }
+    }
+    out
+}
+
+/// For generated small files (LF, CRLF and mixed endings, with and without a final
+/// newline, empty and repeated lines) and every subset of the changed lines of the first
+/// hunk, staging and unstaging lines either gives exactly the expected index content or is
+/// refused with the index unchanged.
+#[tokio::test]
+async fn every_line_subset_of_generated_files_stages_exactly_or_not_at_all() {
+    let repo = TestRepo::new();
+    repo.commit("init");
+    let (writer, _) = repo.writer();
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let (mut exact, mut refused) = (0, 0);
+    for case in 0..48 {
+        let reverse = case % 2 == 1;
+        let style = rng.below(3);
+        let count = rng.below(5) as usize;
+        let old_lines = generate(&mut rng, style, count);
+        let mut new_lines = old_lines.clone();
+        for _ in 0..1 + rng.below(3) {
+            let edit = rng.below(3);
+            let at = rng.below(new_lines.len() as u64 + 1) as usize;
+            let fresh = generate(&mut rng, style, 1)[0];
+            match edit {
+                0 => new_lines.insert(at, fresh),
+                1 if at < new_lines.len() => {
+                    new_lines.remove(at);
+                }
+                _ if at < new_lines.len() => new_lines[at] = fresh,
+                _ => new_lines.push(fresh),
+            }
+        }
+        let old = render(&old_lines, rng.below(2) == 0);
+        let new = render(&new_lines, rng.below(2) == 0);
+        if old == new {
+            continue;
+        }
+        let path = format!("case-{case}.txt");
+        repo.write(&path, &old);
+        repo.git(&["add", "--", &path]);
+        repo.git(&["commit", "-q", "-m", &path]);
+        repo.write(&path, &new);
+        if reverse {
+            repo.git(&["add", "--", &path]);
+        }
+        let d = if reverse {
+            staged(&repo, &path)
+        } else {
+            unstaged(&repo, &path)
+        };
+        let DiffBody::Text(hunks) = &d.body else {
+            panic!("case {case}: not text");
+        };
+        let changed: Vec<u32> = hunks[0]
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.kind != LineKind::Context)
+            .map(|(i, _)| i as u32)
+            .take(5)
+            .collect();
+        for mask in 1u32..(1 << changed.len()) {
+            let picked: Vec<u32> = (0..changed.len())
+                .filter(|b| mask & (1 << b) != 0)
+                .map(|b| changed[b])
+                .collect();
+            let before = repo.index_content(&path);
+            let selection = [LineSelection {
+                hunk: 0,
+                lines: picked.clone(),
+            }];
+            let result = if reverse {
+                writer.unstage_lines(&path, &d.stamp, &selection).await
+            } else {
+                writer.stage_lines(&path, &d.stamp, &selection).await
+            };
+            let context = format!("case {case} {old:?} -> {new:?}, lines {picked:?}");
+            match result {
+                Ok(()) => {
+                    let want = model(&d, &picked, reverse, &old, &new);
+                    assert_eq!(repo.index_content(&path), want, "{context}");
+                    exact += 1;
+                }
+                Err(err) => {
+                    // Only mixed line endings may be beyond an exact patch.
+                    assert_eq!(style, 2, "{context}: {err:?}");
+                    assert!(
+                        err.message.contains("stage the whole file"),
+                        "{context}: {err:?}"
+                    );
+                    assert_eq!(repo.index_content(&path), before, "{context}");
+                    refused += 1;
+                }
+            }
+            // Back to the state the diff was read from.
+            if reverse {
+                repo.git(&["add", "--", &path]);
+            } else {
+                repo.git(&["reset", "-q", "--", &path]);
+            }
+        }
+    }
+    println!("exact: {exact}, refused (mixed line endings): {refused}");
+    assert!(exact > 200, "exact {exact}, refused {refused}");
+}
+
+#[tokio::test]
+async fn a_line_inserted_above_the_choice_since_it_was_read_is_refused() {
+    let repo = TestRepo::new();
+    repo.write("f.txt", b"a\nb\n");
+    repo.commit("init");
+    repo.write("f.txt", b"a\nX\nb\n");
+    let (writer, _) = repo.writer();
+    let d = unstaged(&repo, "f.txt");
+    let choice = pick(&d, 0, &["X"]);
+    // An editor saves before the selection arrives: the same index now means `W`.
+    repo.write("f.txt", b"a\nW\nX\nb\n");
+    let index = index_file(&repo);
+
+    let err = writer
+        .stage_lines("f.txt", &d.stamp, &[choice])
+        .await
+        .unwrap_err();
+
+    assert_eq!(err.message, "The file changed. Refresh and select again.");
+    assert_eq!(index_file(&repo), index);
+    // Read again, the same choice of `X` stages `X`.
+    let d = unstaged(&repo, "f.txt");
+    writer
+        .stage_lines("f.txt", &d.stamp, &[pick(&d, 0, &["X"])])
+        .await
+        .unwrap();
+    assert_eq!(repo.index_content("f.txt"), b"a\nX\nb\n");
+}
+
+#[tokio::test]
+async fn a_stage_queued_before_stage_lines_makes_it_refuse_not_misapply() {
+    let repo = TestRepo::new();
+    repo.write("f.txt", numbered(1..=10).as_bytes());
+    repo.commit("init");
+    let changed = numbered(1..=10)
+        .replace("line 2\n", "TWO\n")
+        .replace("line 9\n", "NINE\n");
+    repo.write("f.txt", changed.as_bytes());
+    let (writer, _) = repo.writer();
+    let d = unstaged(&repo, "f.txt");
+    let paths = paths(&["f.txt"]);
+
+    // The whole-file stage is queued first; the line stage reads inside its own turn.
+    let hunk = [whole_hunk(&d, 0)];
+    let (staged_all, lines) = tokio::join!(
+        writer.stage(&paths),
+        writer.stage_lines("f.txt", &d.stamp, &hunk),
+    );
+
+    staged_all.unwrap();
+    assert_eq!(
+        lines.unwrap_err().message,
+        "The file changed. Refresh and select again."
+    );
+    assert_eq!(repo.index_content("f.txt"), changed.as_bytes());
+
+    // The other order: the lines are staged, then the whole file.
+    repo.git(&["reset", "-q", "--", "f.txt"]);
+    let d = unstaged(&repo, "f.txt");
+    let hunk = [whole_hunk(&d, 0)];
+    let (lines, staged_all) = tokio::join!(
+        writer.stage_lines("f.txt", &d.stamp, &hunk),
+        writer.stage(&paths),
+    );
+    lines.unwrap();
+    staged_all.unwrap();
+    assert_eq!(repo.index_content("f.txt"), changed.as_bytes());
+}
+
+#[tokio::test]
+async fn two_line_stages_issued_together_never_both_apply_to_a_stale_read() {
+    let repo = TestRepo::new();
+    repo.write("f.txt", numbered(1..=20).as_bytes());
+    repo.commit("init");
+    let changed = numbered(1..=20)
+        .replace("line 2\n", "TWO\n")
+        .replace("line 18\n", "EIGHTEEN\n");
+    repo.write("f.txt", changed.as_bytes());
+    let (writer, _) = repo.writer();
+    let d = unstaged(&repo, "f.txt");
+
+    let (one, two) = ([whole_hunk(&d, 0)], [whole_hunk(&d, 1)]);
+    let (first, second) = tokio::join!(
+        writer.stage_lines("f.txt", &d.stamp, &one),
+        writer.stage_lines("f.txt", &d.stamp, &two),
+    );
+
+    // The first changes the index, so the second's selection no longer describes it.
+    first.unwrap();
+    assert_eq!(
+        second.unwrap_err().message,
+        "The file changed. Refresh and select again."
+    );
+    let first_only = numbered(1..=20).replace("line 2\n", "TWO\n");
+    assert_eq!(repo.index_content("f.txt"), first_only.as_bytes());
+    // Selected again from a fresh read, the rest stages.
+    let d = unstaged(&repo, "f.txt");
+    writer
+        .stage_lines("f.txt", &d.stamp, &[whole_hunk(&d, 0)])
+        .await
+        .unwrap();
+    assert_eq!(repo.index_content("f.txt"), changed.as_bytes());
+}
+
 // ---- discard ----
+
+#[tokio::test]
+async fn discard_refuses_a_tracked_file_that_is_now_a_folder() {
+    let repo = TestRepo::new();
+    repo.write("a", b"tracked file\n");
+    repo.commit("init");
+    std::fs::remove_file(repo.path().join("a")).unwrap();
+    repo.write("a/.env", b"SECRET=1\n");
+    repo.write("a/new.txt", b"new\n");
+    let (writer, oplog) = repo.writer();
+
+    let err = writer.discard(&paths(&["a"])).await.unwrap_err();
+
+    assert!(err.message.contains("\"a\""), "{err:?}");
+    assert!(oplog.list().is_empty(), "no Git command may run");
+    assert_eq!(repo.read("a/.env"), b"SECRET=1\n");
+    assert_eq!(repo.read("a/new.txt"), b"new\n");
+}
+
+#[tokio::test]
+async fn discard_refuses_a_tracked_file_whose_folder_is_now_a_file_or_a_link() {
+    let repo = TestRepo::new();
+    repo.write("d/f", b"tracked\n");
+    repo.write("e/f", b"tracked\n");
+    repo.commit("init");
+    std::fs::remove_dir_all(repo.path().join("d")).unwrap();
+    repo.write("d", b"a file where the folder was\n");
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("f"), b"outside\n").unwrap();
+    std::fs::remove_dir_all(repo.path().join("e")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), repo.path().join("e")).unwrap();
+    let (writer, oplog) = repo.writer();
+
+    for path in ["d/f", "e/f"] {
+        let err = writer.discard(&paths(&[path])).await.unwrap_err();
+        assert!(err.message.contains(path), "{err:?}");
+    }
+
+    assert!(oplog.list().is_empty(), "no Git command may run");
+    assert_eq!(repo.read("d"), b"a file where the folder was\n");
+    assert!(
+        repo.path()
+            .join("e")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        std::fs::read(outside.path().join("f")).unwrap(),
+        b"outside\n"
+    );
+}
 
 #[tokio::test]
 async fn discard_restores_tracked_and_deletes_untracked() {
@@ -819,7 +1279,7 @@ async fn first_commit_in_an_empty_repository() {
     assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "a.txt");
     let s = staged(&repo, "a.txt");
     writer
-        .unstage_lines("a.txt", &[pick(&s, 0, &["two"])])
+        .unstage_lines("a.txt", &s.stamp, &[pick(&s, 0, &["two"])])
         .await
         .unwrap();
     assert_eq!(repo.index_content("a.txt"), b"one\n");
@@ -905,7 +1365,7 @@ async fn stage_timing_on_the_50000_file_fixture() {
         let d = diff::worktree_file(&repo, &file, WorktreeSide::Unstaged).unwrap();
         let t = Instant::now();
         writer
-            .stage_lines(&file, &[whole_hunk(&d, 0)])
+            .stage_lines(&file, &d.stamp, &[whole_hunk(&d, 0)])
             .await
             .unwrap();
         lines.push(t.elapsed());

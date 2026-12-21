@@ -39,32 +39,35 @@ pub async fn unstage(
     result
 }
 
-/// Stages the chosen lines of `path`'s unstaged diff.
+/// Stages the chosen lines of `path`'s unstaged diff. `stamp` is that diff's `stamp`:
+/// if the file has changed since, nothing is staged.
 #[tauri::command]
 pub async fn stage_lines(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
     path: String,
+    stamp: String,
     selection: Vec<LineSelection>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.stage_lines(&path, &selection).await;
+    let result = writer.stage_lines(&path, &stamp, &selection).await;
     repo_changed(&app, id, vec![ChangeScope::Index]);
     result
 }
 
-/// Unstages the chosen lines of `path`'s staged diff.
+/// Unstages the chosen lines of `path`'s staged diff; `stamp` as for `stage_lines`.
 #[tauri::command]
 pub async fn unstage_lines(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
     path: String,
+    stamp: String,
     selection: Vec<LineSelection>,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.unstage_lines(&path, &selection).await;
+    let result = writer.unstage_lines(&path, &stamp, &selection).await;
     repo_changed(&app, id, vec![ChangeScope::Index]);
     result
 }
@@ -80,7 +83,8 @@ pub async fn discard(
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
     let result = writer.discard(&paths).await;
-    repo_changed(&app, id, vec![ChangeScope::Worktree]);
+    // Restoring files also rewrites their entries' file times in the index.
+    repo_changed(&app, id, vec![ChangeScope::Worktree, ChangeScope::Index]);
     result
 }
 
