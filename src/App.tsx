@@ -6,7 +6,7 @@ import { TabBar } from "./features/tabs/TabBar";
 import { Workspace } from "./features/layout/Workspace";
 import { ConfirmDialog } from "./features/confirm/ConfirmDialog";
 import { checkShellEnv, forgetNotices, notifyError, Notices } from "./features/oplog/Notice";
-import { oneLine } from "./features/oplog/text";
+import { oneLine, visibleText } from "./features/oplog/text";
 import { forgetCommitDraft } from "./features/changes/CommitBox";
 import { BottomPanel } from "./features/layout/BottomPanel";
 import { forgetPanel } from "./features/layout/panelState";
@@ -14,7 +14,7 @@ import { forgetView } from "./features/layout/viewState";
 import { confirm } from "./features/confirm/confirm";
 import { discardAll, draftPaths } from "./features/conflicts/drafts";
 import { writeInFlight } from "./features/layout/writeGate";
-import { CloneDialog } from "./features/remotes/CloneDialog";
+import { CloneDialog, type CloneRequest } from "./features/remotes/CloneDialog";
 import { cancelRepoOps, remoteOps } from "./features/remotes/ops";
 import { ProgressToast } from "./features/remotes/ProgressToast";
 import { PromptLayer } from "./features/remotes/PromptDialog";
@@ -31,13 +31,14 @@ export default function App() {
   const [activeId, setActiveId] = useState<RepoId | null>(null);
   const [recent, setRecent] = useState<string[]>([]);
   const [notices, setNotices] = useState<string[]>([]);
-  const [cloning, setCloning] = useState(false);
+  // The clone dialog: closed, or open with what it starts from.
+  const [cloning, setCloning] = useState<CloneRequest | null>(null);
   const [settings, setSettings] = useState(false);
 
   const report = (e: unknown) => notifyError(toCoreError(e));
 
-  useEffect(() => {
-    commands.appVersion().then(setVersion, report);
+  function checkStartup() {
+    setStartup({ state: "checking" });
     commands.startupCheck().then(
       () => {
         setStartup({ state: "ready" });
@@ -46,6 +47,11 @@ export default function App() {
       },
       (e) => setStartup({ state: "failed", error: toCoreError(e) }),
     );
+  }
+
+  useEffect(() => {
+    commands.appVersion().then(setVersion, report);
+    checkStartup();
   }, []);
 
   /** The core owns tabs, the active tab and the recent list: show exactly what it returns. */
@@ -53,7 +59,8 @@ export default function App() {
     setTabs(s.tabs);
     setActiveId(s.tabs[s.active]?.id ?? null);
     setRecent(s.recent);
-    // Only the first read reports dropped tabs; keep its notices across later reads.
+    // Any read may report dropped tabs (at startup, or a tab whose folder went since);
+    // their notices are kept across later reads, each said once.
     const added = s.dropped.map((p) => `${p} is no longer a repository, so its tab was removed.`);
     setNotices((list) => [...list, ...added.filter((n) => !list.includes(n))]);
   }
@@ -136,11 +143,25 @@ export default function App() {
   }, [activeId]);
 
   if (startup.state === "failed") {
+    const { kind, message, detail } = startup.error;
+    // Only a Git problem is said to be one; the core's message says the rest, once.
+    const heading =
+      kind === "GitTooOld" ? "memegit needs Git 2.35 or newer"
+      : kind === "GitMissing" ? "memegit cannot find Git"
+      : "memegit could not start";
     return (
       <main className="flex h-screen flex-col items-center justify-center gap-2 bg-bg p-8 text-center text-fg">
-        <h1 className="text-xl font-semibold">memegit needs Git 2.35 or newer.</h1>
-        <p className="text-sm text-fg-muted">{startup.error.message}</p>
-        {startup.error.detail && <p className="text-xs text-fg-muted">{startup.error.detail}</p>}
+        <h1 className="text-xl font-semibold">{heading}</h1>
+        <p className="max-w-xl text-sm break-words text-fg-muted">{visibleText(message)}</p>
+        {detail && detail !== message && (
+          <p className="max-h-40 max-w-xl overflow-y-auto text-xs break-words whitespace-pre-wrap text-fg-muted">{visibleText(detail)}</p>
+        )}
+        {(kind === "GitTooOld" || kind === "GitMissing") && (
+          <p className="max-w-xl text-sm">Install or update Git, then choose Retry.</p>
+        )}
+        <button className="mt-2 rounded border border-border px-3 py-1 text-sm hover:bg-surface" onClick={checkStartup}>
+          Retry
+        </button>
       </main>
     );
   }
@@ -155,7 +176,7 @@ export default function App() {
         onClose={close}
         onOpen={() => commands.repoOpenDialog().then(refreshIfOpened, report)}
         onInit={() => commands.repoInitDialog().then(refreshIfOpened, report)}
-        onClone={() => setCloning(true)}
+        onClone={() => setCloning({ address: "", dest: null })}
         onSettings={() => setSettings(true)}
       />
       <Messages notices={notices} onDismissNotice={(i) => setNotices((l) => l.filter((_, j) => j !== i))} />
@@ -163,7 +184,16 @@ export default function App() {
       <ConfirmDialog />
       <PromptLayer />
       <ProgressToast />
-      {cloning && <CloneDialog onClose={() => setCloning(false)} onCloned={() => refresh()} />}
+      {cloning && (
+        <CloneDialog
+          // A retry opens a fresh dialog with what the failed clone was asked for.
+          key={`${cloning.address}\u0000${cloning.dest ?? ""}`}
+          initial={cloning}
+          onClose={() => setCloning(null)}
+          onCloned={() => refresh()}
+          onRetry={setCloning}
+        />
+      )}
       {settings && (
         <Suspense fallback={null}>
           <SettingsDialog onClose={() => setSettings(false)} />

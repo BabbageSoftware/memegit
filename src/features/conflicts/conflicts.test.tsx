@@ -553,3 +553,35 @@ test("the banner is a live region that is there before the stop, so the stop is 
   expect(live).not.toBeNull();
   expect(live!.textContent).toBe("");
 });
+
+test("taking a side over a file that changed on disk since the editor read it asks first", async () => {
+  await showEditor("<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> feat\n");
+  commands.conflictTake.mockResolvedValue(null);
+  // Resolved in another editor meanwhile; no change event has arrived yet.
+  commands.fileRead.mockResolvedValue("resolved by hand\n");
+  fireEvent.click(screen.getByRole("button", { name: "Take Current branch" }));
+  await settle();
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog.textContent).toContain("a.txt changed on disk");
+  expect(commands.conflictTake).not.toHaveBeenCalled();
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  await settle();
+  expect(commands.conflictTake).not.toHaveBeenCalled();
+
+  // Unchanged on disk and unedited: taken at once.
+  cleanup();
+  await showEditor("x\n");
+  fireEvent.click(screen.getByRole("button", { name: "Take Current branch" }));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.conflictTake).toHaveBeenCalledWith(1, "a.txt", "Ours");
+});
+
+test("taking a side when the file cannot be read again says so and takes nothing", async () => {
+  await showEditor("x\n");
+  commands.fileRead.mockRejectedValue({ kind: "Io", message: "a.txt cannot be read.", detail: null });
+  fireEvent.click(screen.getByRole("button", { name: "Take Current branch" }));
+  await settle();
+  expect(screen.getByRole("alert").textContent).toContain("a.txt cannot be read.");
+  expect(commands.conflictTake).not.toHaveBeenCalled();
+});

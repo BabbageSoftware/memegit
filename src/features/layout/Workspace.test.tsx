@@ -346,3 +346,22 @@ test("switching tabs keeps the working-changes file that was open", async () => 
   rerender(<Workspace key={5} repoId={5} onError={() => {}} />);
   expect((await screen.findByTestId("diff-editor")).textContent).toBe("worktree line");
 });
+
+test("a failed check of whether the repository is still there is said in place, with Retry", async () => {
+  commands.repoGone.mockRejectedValueOnce({ kind: "Io", message: "no answer", detail: null });
+  const onError = vi.fn();
+  render(<Workspace repoId={5} onError={onError} />);
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  expect(screen.getByText(/could not check whether this repository is still available/i)).toBeTruthy();
+  expect(onError).toHaveBeenCalled();
+  fireEvent.click(retry);
+  await screen.findByText("feat/x");
+  expect(commands.repoGone).toHaveBeenCalledTimes(2);
+});
+
+test("the gone state says what to do next", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  await emit("gone", { id: 5 });
+  expect(screen.getByText(/close this tab/i)).toBeTruthy();
+});

@@ -320,16 +320,45 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
       });
   }
 
+  /**
+   * Takes one side for the whole file. It asks first when that loses something: edits
+   * made here, or (when the editor holds the file's text) content on disk that is not
+   * what the editor read, such as the file resolved in another editor. The file is read
+   * again for that; a failed read is shown and nothing is taken.
+   */
   function take(side: ConflictSide) {
     const name = side === "Ours" ? labels.ours : labels.theirs;
     const edited = dirtyNow.current || hasSavedEdits(repoId, path);
-    const check = edited
-      ? ask({
-          title: `Replace ${shown} with “${oneLine(name)}”?`,
-          body: `${shown} becomes the “${oneLine(name)}” version, whole, and is marked resolved. The edits you made to it are lost.`,
+    const base = baseNow.current;
+    const disk: Promise<"same" | "changed" | "failed"> =
+      phase.k !== "text"
+        ? Promise.resolve("same")
+        : commands.fileRead(repoId, path).then(
+            (now) => (now === base && !diskChangedNow.current ? "same" : "changed"),
+            (e) => {
+              if (alive.current) notifyError(toCoreError(e));
+              return "failed";
+            },
+          );
+    const check = disk.then((on) => {
+      if (on === "failed" || !alive.current) return false;
+      if (on === "changed") {
+        return ask({
+          title: `${shown} changed on disk. Replace it with “${oneLine(name)}”?`,
+          body:
+            `${shown} is no longer the text this editor read: something changed it since (Git, a terminal, another editor). ` +
+            `Taking “${oneLine(name)}” replaces it, whole, and marks it resolved; what is on disk now is lost` +
+            (edited ? `, and so are the edits you made to it here.` : "."),
           action: `Take ${name}`,
-        })
-      : Promise.resolve(true);
+        });
+      }
+      if (!edited) return true;
+      return ask({
+        title: `Replace ${shown} with “${oneLine(name)}”?`,
+        body: `${shown} becomes the “${oneLine(name)}” version, whole, and is marked resolved. The edits you made to it are lost.`,
+        action: `Take ${name}`,
+      });
+    });
     check.then((yes) => {
       if (!yes) return;
       gatedWrite(repoId, `Taking “${name}” for ${path}`, () => commands.conflictTake(repoId, path, side)).then((r) => {

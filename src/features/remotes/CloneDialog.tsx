@@ -7,7 +7,8 @@
  * re-reads the tabs. On failure or cancel the core leaves nothing behind.
  *
  * The address is sent with surrounding spaces trimmed and otherwise as typed. Mounted
- * only while open.
+ * only while open. When the clone fails, its notice offers to open this dialog again
+ * with the same address and folder (`onRetry`), so nothing has to be typed again.
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands } from "../../ipc/bindings";
@@ -16,10 +17,16 @@ import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
 import { cloneRepo } from "./ops";
 
+/** What the dialog starts with: empty, or what a failed clone was asked for. */
+export type CloneRequest = { address: string; dest: string | null };
+
 type Props = {
   onClose: () => void;
   /** A clone finished and the core opened it in a tab. */
   onCloned: () => void;
+  initial?: CloneRequest;
+  /** The clone failed and the person asked to try again with `request`. */
+  onRetry?: (request: CloneRequest) => void;
 };
 
 /** What the address carries before the `@` of an `http(s)://` authority, if anything. */
@@ -29,9 +36,9 @@ export function userInfoShape(address: string): "none" | "user" | "password" {
   return m[1].includes(":") ? "password" : "user";
 }
 
-export function CloneDialog({ onClose, onCloned }: Props) {
-  const [address, setAddress] = useState("");
-  const [dest, setDest] = useState<string | null>(null);
+export function CloneDialog({ onClose, onCloned, initial, onRetry }: Props) {
+  const [address, setAddress] = useState(initial?.address ?? "");
+  const [dest, setDest] = useState<string | null>(initial?.dest ?? null);
   const [picking, setPicking] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const alive = useRef(true);
@@ -67,7 +74,8 @@ export function CloneDialog({ onClose, onCloned }: Props) {
     e.preventDefault();
     if (url === "" || dest === null) return;
     onClose();
-    cloneRepo(url, dest).then((info) => {
+    const asked = { address, dest };
+    cloneRepo(url, dest, onRetry && (() => onRetry(asked))).then((info) => {
       if (info) onCloned();
     });
   }

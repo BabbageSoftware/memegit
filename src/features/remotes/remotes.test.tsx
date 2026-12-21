@@ -785,3 +785,27 @@ test("the toast's spoken progress changes at most once a second; the visible tex
   expect(spoken()).toContain("Receiving objects 30%");
   await act(async () => run.resolve(null));
 });
+
+test("a clone the core refuses can be tried again from its notice, with the address and folder kept", async () => {
+  commands.appVersion.mockResolvedValue("memegit 0.1.0");
+  commands.startupCheck.mockResolvedValue(null);
+  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
+  render(<App />);
+  await settle();
+  fireEvent.click(button("Clone…"));
+  fireEvent.change(within(screen.getByRole("dialog")).getByRole("textbox"), { target: { value: "ext::sh -c touch% /tmp/x" } });
+  commands.pickDirectory.mockResolvedValueOnce("/Users/me/src");
+  fireEvent.click(button("Choose folder…"));
+  await settle();
+  commands.clone.mockRejectedValueOnce({ kind: "Internal", message: "This address cannot be cloned safely.", detail: null });
+  fireEvent.click(button("Clone"));
+  await settle();
+  const notice = screen.getByRole("alert");
+  expect(notice.textContent).toContain("This address cannot be cloned safely.");
+  expect(screen.queryByRole("dialog", { name: "Clone a repository" })).toBeNull();
+  fireEvent.click(within(notice).getByRole("button", { name: "Edit and try again…" }));
+  const dialog = screen.getByRole("dialog", { name: "Clone a repository" });
+  expect((within(dialog).getByRole("textbox") as HTMLInputElement).value).toBe("ext::sh -c touch% /tmp/x");
+  expect(dialog.textContent).toContain("/Users/me/src");
+  expect(screen.queryByRole("alert")).toBeNull();
+});

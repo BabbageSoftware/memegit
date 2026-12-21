@@ -89,6 +89,9 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
   // `RepoGone` event comes only once and this view is remounted on each tab switch.
   // Nothing else is asked for until the answer is in.
   const [gone, setGone] = useState<boolean | null>(null);
+  // The question whether the folder is gone failed; Retry asks again.
+  const [goneUnknown, setGoneUnknown] = useState(false);
+  const [goneAsk, setGoneAsk] = useState(0);
   // The bottom panel the commit details put the diff in; hidden while it is empty.
   const [diffHost, setDiffHost] = useState<HTMLElement | null>(null);
   const [refsShown, setRefsShown] = useState<Refs_Serialize | null>(null);
@@ -145,14 +148,19 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
 
   useEffect(() => {
     let current = true;
+    setGoneUnknown(false);
     commands.repoGone(repoId).then(
       (g) => current && setGone((was) => was || g),
-      (e) => current && onError(e),
+      (e) => {
+        if (!current) return;
+        setGoneUnknown(true);
+        onError(e);
+      },
     );
     return () => {
       current = false;
     };
-  }, [repoId]);
+  }, [repoId, goneAsk]);
 
   useEffect(() => {
     // The graph follows reference changes by itself: the core replaces it and its
@@ -192,13 +200,24 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
     graph.current?.reveal(oid);
   }
 
+  if (gone === null && goneUnknown) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-8 text-sm text-fg-muted">
+        <p>memegit could not check whether this repository is still available.</p>
+        <button className="rounded border border-border px-3 py-1 text-fg hover:bg-surface" onClick={() => setGoneAsk((n) => n + 1)}>
+          Retry
+        </button>
+      </div>
+    );
+  }
   if (gone === null) return <div className="min-h-0 flex-1" />;
   if (gone) {
     // The panes are gone with their requests; the tab can still be closed.
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <div role="status" className="flex min-h-0 flex-1 items-center justify-center p-8 text-sm text-fg-muted">
-          This repository is no longer available.
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 p-8 text-center text-sm text-fg-muted">
+          <p role="status">This repository is no longer available.</p>
+          <p>Its folder was moved or deleted. Close this tab; if the folder is somewhere else now, open it from there.</p>
         </div>
         <BottomPanel />
       </div>

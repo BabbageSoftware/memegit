@@ -30,8 +30,8 @@ export const MAX_NOTICES = 5;
 /** Something the person can do about a notice: a button on it. */
 export type NoticeAction = {
   label: string;
-  /** The repository it acts on. */
-  repoId: RepoId;
+  /** The repository it acts on (its notice goes with its tab), or null for none. */
+  repoId: RepoId | null;
   /** Runs when pressed; `dismiss` removes the notice. */
   run: (dismiss: () => void) => void;
 };

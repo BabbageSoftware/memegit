@@ -210,13 +210,29 @@ export const pushRepo = (repoId: RepoId, name: string, lease: string | null, han
 /**
  * Clones `url` into a new folder inside `dest`. The core opens the result in a tab;
  * resolves with it, or null when the clone failed (shown as a notice) or was cancelled.
+ * The notice of a failure (the core refusing the address, or Git failing) offers
+ * `retry`, which should let the person edit what they asked for and try again.
  */
-export function cloneRepo(url: string, dest: string): Promise<RepoInfo | null> {
+export function cloneRepo(url: string, dest: string, retry?: () => void): Promise<RepoInfo | null> {
   return track("Clone", null, `Cloning into ${dest}`, (opId) => commands.clone(url, dest, opId)).then(
     (info) => info,
     (e) => {
       const err = toCoreError(e);
-      if (err.kind !== "Cancelled") notifyError(err);
+      if (err.kind !== "Cancelled") {
+        notifyError(
+          err,
+          retry
+            ? {
+                label: "Edit and try again…",
+                repoId: null,
+                run: (dismiss) => {
+                  dismiss();
+                  retry();
+                },
+              }
+            : null,
+        );
+      }
       return null;
     },
   );

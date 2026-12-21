@@ -278,3 +278,23 @@ test("the header's repository name and HEAD are cut to their room", async () => 
   expect(heading.className).toContain("truncate");
   expect(screen.getByText("b".repeat(500), { selector: "header p" }).className).toContain("truncate");
 });
+
+test("a startup failure that is not about Git's version says what it is once, and Retry checks again", async () => {
+  commands.startupCheck.mockRejectedValueOnce({ kind: "Io", message: "The settings folder cannot be created.", detail: "permission denied" });
+  render(<App />);
+  expect(await screen.findByRole("heading", { name: "memegit could not start" })).toBeTruthy();
+  expect(screen.queryByText(/Git 2\.35/)).toBeNull();
+  expect(screen.getAllByText("The settings folder cannot be created.")).toHaveLength(1);
+  expect(screen.getByText("permission denied")).toBeTruthy();
+  commands.startupCheck.mockResolvedValueOnce(null);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("button", { name: "Open…" })).toBeTruthy();
+  expect(commands.sessionRestore).toHaveBeenCalled();
+});
+
+test("a missing Git is named as missing, not as too old", async () => {
+  commands.startupCheck.mockRejectedValue({ kind: "GitMissing", message: "git was not found on PATH.", detail: null });
+  render(<App />);
+  expect(await screen.findByRole("heading", { name: /memegit cannot find Git/ })).toBeTruthy();
+  expect(screen.queryByText(/2\.35 or newer/)).toBeNull();
+});
