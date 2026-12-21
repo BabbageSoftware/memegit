@@ -155,3 +155,58 @@ test("the diff goes to the host element when one is given", async () => {
   expect(host.querySelector("[data-testid=diff-editor]")).toBeTruthy();
   host.remove();
 });
+
+test("a rejected diff shows a failure line instead of loading, and another file still opens", async () => {
+  const onError = vi.fn();
+  commands.diffCommitFile.mockRejectedValueOnce({ kind: "Io", message: "gone", detail: null });
+  render(<CommitDetails repoId={3} oid={A} onError={onError} />);
+  fireEvent.click(await screen.findByRole("button", { name: /src\/a\.ts/ }));
+  await settle();
+  expect(onError).toHaveBeenCalledWith({ kind: "Io", message: "gone", detail: null });
+  expect(screen.queryByText("Loading diff…")).toBeNull();
+  expect(screen.getByRole("note").textContent).toBe("Could not read this diff.");
+  fireEvent.click(screen.getByRole("button", { name: /src\/b\.ts/ }));
+  expect((await screen.findByTestId("diff-editor")).textContent).toBe("a:src/b.ts");
+  expect(screen.queryByText("Could not read this diff.")).toBeNull();
+});
+
+test("clicking a file whose diff failed tries again", async () => {
+  commands.diffCommitFile.mockRejectedValueOnce({ kind: "Io", message: "gone", detail: null });
+  render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: /src\/a\.ts/ }));
+  await screen.findByText("Could not read this diff.");
+  fireEvent.click(screen.getByRole("button", { name: /src\/a\.ts/ }));
+  expect((await screen.findByTestId("diff-editor")).textContent).toBe("a:src/a.ts");
+});
+
+test("rejected details show a failure line; selecting another commit shows that commit", async () => {
+  const onError = vi.fn();
+  commands.commitDetails.mockRejectedValueOnce({ kind: "Io", message: "no such commit", detail: null });
+  const { rerender } = render(<CommitDetails repoId={3} oid={A} onError={onError} />);
+  expect(await screen.findByText("Could not read this commit.")).toBeTruthy();
+  expect(screen.queryByText("Loading commit…")).toBeNull();
+  expect(onError).toHaveBeenCalledTimes(1);
+  rerender(<CommitDetails repoId={3} oid={B} onError={onError} />);
+  expect(screen.queryByText("Could not read this commit.")).toBeNull();
+  expect(await screen.findByText("src/z.ts")).toBeTruthy();
+});
+
+test("a late rejection of an older request changes nothing on screen", async () => {
+  const oldDetails = deferred<CommitDetails_Serialize>();
+  const oldDiff = deferred<FileDiff_Serialize>();
+  commands.diffCommitFile.mockImplementationOnce(() => oldDiff.promise);
+  const { rerender } = render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: /src\/a\.ts/ }));
+  fireEvent.click(screen.getByRole("button", { name: /src\/b\.ts/ }));
+  await screen.findByTestId("diff-editor");
+  await act(async () => oldDiff.reject({ kind: "Io", message: "late", detail: null }));
+  expect(screen.getByTestId("diff-editor").textContent).toBe("a:src/b.ts");
+  expect(screen.queryByText("Could not read this diff.")).toBeNull();
+  commands.commitDetails.mockImplementationOnce(() => oldDetails.promise);
+  rerender(<CommitDetails repoId={3} oid={A + "x"} onError={() => {}} />);
+  rerender(<CommitDetails repoId={3} oid={B} onError={() => {}} />);
+  await screen.findByText("src/z.ts");
+  await act(async () => oldDetails.reject({ kind: "Io", message: "late", detail: null }));
+  expect(screen.queryByText("Could not read this commit.")).toBeNull();
+  expect(screen.getByText("src/z.ts")).toBeTruthy();
+});

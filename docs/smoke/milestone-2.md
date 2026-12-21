@@ -91,21 +91,28 @@ A second paragraph, with <i>tags</i> that stay as text.'
   shows the files of a commit other than the one highlighted, and no diff from
   an earlier commit appears. After you release the key, the pane shows the
   highlighted commit's details. Click one of its files: its own diff appears.
-- [ ] 16. Press Up and Down quickly, alternating, about ten times while a diff
+- [ ] 16. In the large repository, select a commit that changes a big file (in
+  the history fixture, the commit tagged `fixture/diff-2000` and its file
+  `data/big.txt`; elsewhere, any commit with a file of thousands of changed
+  lines). Click the file and press Down immediately, before its diff appears.
+  No diff appears for the newly selected commit (its files are listed and none
+  is chosen), and the previous commit's diff is never shown under it, not even
+  for an instant. Repeat three times.
+- [ ] 17. Press Up and Down quickly, alternating, about ten times while a diff
   is open. The panel ends showing nothing stale: either no diff, or the diff of
   a file you clicked in the commit now highlighted.
 
 ## A repository folder that disappears
 
-- [ ] 17. With `memegit-smoke` open in its tab, a commit selected and a diff
+- [ ] 18. With `memegit-smoke` open in its tab, a commit selected and a diff
   showing, move the `memegit-smoke` folder to the Trash in Finder. Within a few
   seconds the window says the repository is no longer available; the graph,
   details and diff panel are gone, and no error messages keep appearing.
-- [ ] 18. Switch to the other tab and back. The `memegit-smoke` tab still says
+- [ ] 19. Switch to the other tab and back. The `memegit-smoke` tab still says
   the repository is no longer available. Close the tab with its **×**.
   (Put the folder back from the Trash, or empty it, afterwards.)
 
 ## How it felt
 
-- [ ] 19. Nothing froze, flickered, or showed garbled text. Diffs appeared about
+- [ ] 20. Nothing froze, flickered, or showed garbled text. Diffs appeared about
   as soon as you clicked. Note anything that felt slow or looked wrong.

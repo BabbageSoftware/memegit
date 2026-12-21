@@ -21,8 +21,10 @@ type Props = {
   diffHost?: HTMLElement | null;
 };
 
-type Loaded = { oid: string; details: Details };
-type Shown = { oid: string; path: string; diff: FileDiff | null };
+/** `details` is null when reading them failed. */
+type Loaded = { oid: string; details: Details | null };
+/** `diff` is null while it is read; `failed` when reading it failed. */
+type Shown = { oid: string; path: string; diff: FileDiff | null; failed?: boolean };
 
 export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -39,7 +41,11 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
     setShown(null);
     commands.commitDetails(repoId, oid).then(
       (details) => current && setLoaded({ oid, details }),
-      (e) => current && report.current(e),
+      (e) => {
+        if (!current) return;
+        setLoaded({ oid, details: null });
+        report.current(e);
+      },
     );
     return () => {
       current = false;
@@ -52,7 +58,11 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
     setShown({ oid, path, diff: null });
     commands.diffCommitFile(repoId, oid, path).then(
       (diff) => request === diffRequest.current && setShown({ oid, path, diff }),
-      (e) => request === diffRequest.current && report.current(e),
+      (e) => {
+        if (request !== diffRequest.current) return;
+        setShown({ oid, path, diff: null, failed: true });
+        report.current(e);
+      },
     );
   }
 
@@ -62,18 +72,21 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
   }
 
   // Never another commit's: until this one's answer is in, nothing is shown.
-  const details = loaded?.oid === oid ? loaded.details : null;
+  const ours = loaded?.oid === oid ? loaded : null;
+  const details = ours?.details ?? null;
   const current = shown?.oid === oid ? shown : null;
 
   const diffPanel = current && (
     <section aria-label="Diff" className="flex h-full min-h-0 flex-col">
       <div className="flex h-7 shrink-0 items-center justify-between border-b border-border bg-surface pr-1 pl-3 text-xs text-fg-muted">
         <span>
-          {!current.diff
-            ? "Loading diff…"
-            : details && details.parents.length === 0
-              ? "Compared with an empty tree: this is the first commit"
-              : "Compared with the first parent"}
+          {current.failed
+            ? current.path
+            : !current.diff
+              ? "Loading diff…"
+              : details && details.parents.length === 0
+                ? "Compared with an empty tree: this is the first commit"
+                : "Compared with the first parent"}
         </span>
         <button
           aria-label="Close diff"
@@ -84,7 +97,14 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
           ×
         </button>
       </div>
-      <div className="min-h-0 flex-1">{current.diff && <DiffView diff={current.diff} />}</div>
+      <div className="min-h-0 flex-1">
+        {current.diff && <DiffView diff={current.diff} />}
+        {current.failed && (
+          <p role="note" className="px-3 py-1 text-xs text-fg-muted">
+            Could not read this diff.
+          </p>
+        )}
+      </div>
     </section>
   );
 
@@ -116,7 +136,7 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
           </ul>
         </>
       ) : (
-        <p className="p-3 text-fg-muted">Loading commit…</p>
+        <p className="p-3 text-fg-muted">{ours ? "Could not read this commit." : "Loading commit…"}</p>
       )}
       {diffPanel && (diffHost ? createPortal(diffPanel, diffHost) : <div className="h-1/2 shrink-0 border-t border-border">{diffPanel}</div>)}
     </div>

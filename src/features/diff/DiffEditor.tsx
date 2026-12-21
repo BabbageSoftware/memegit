@@ -5,7 +5,7 @@
  * destroyed on unmount, never hidden and kept.
  */
 import { EditorState, RangeSetBuilder, Text } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView, gutter, GutterMarker } from "@codemirror/view";
+import { Decoration, type DecorationSet, EditorView, gutter, GutterMarker, highlightSpecialChars } from "@codemirror/view";
 import { useEffect, useRef } from "react";
 import { diffPainted } from "../../measure/measure";
 import type { LineMeta } from "./toDocument";
@@ -32,6 +32,10 @@ export default function DiffEditor({ text, lineMeta, label = "Diff" }: Props) {
           EditorState.lineSeparator.of("\n"),
           EditorState.readOnly.of(true),
           EditorView.editable.of(false),
+          // Control characters and every bidirectional embedding, override and isolate
+          // (U+202A–202E, U+2066–2069; CodeMirror's default misses some) are shown as
+          // visible marks, never left to reorder or hide text from the reviewer.
+          highlightSpecialChars({ addSpecialChars: /[\u202a-\u202e\u2066-\u2069]/ }),
           EditorView.contentAttributes.of({ tabindex: "0", "aria-label": label, "aria-readonly": "true" }),
           numberGutter("mg-old-no", lineMeta, (m) => m.oldNo),
           numberGutter("mg-new-no", lineMeta, (m) => m.newNo),
@@ -137,6 +141,7 @@ const diffTheme = EditorView.theme({
   ".mg-add": { backgroundColor: "var(--mg-diff-add)" },
   ".mg-del": { backgroundColor: "var(--mg-diff-del)" },
   ".mg-hunk-start": { boxShadow: "inset 0 1px var(--mg-border)" },
+  ".cm-specialChar": { color: "var(--mg-accent)" },
   ".mg-no-newline::after": {
     content: '"  no newline at end of file"',
     color: "var(--mg-fg-muted)",
