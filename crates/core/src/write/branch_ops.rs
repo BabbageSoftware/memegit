@@ -3,10 +3,11 @@
 //! Every branch name is refused when it starts with `-` and is checked with
 //! `git check-ref-format --branch` before the command that uses it runs; names are passed
 //! after `--end-of-options`, so none can be read as an option. Nothing here discards
-//! local changes: Git refuses a switch that would overwrite them.
+//! local changes: Git refuses a switch that would overwrite them. Each method holds one
+//! write turn for its checks and its command.
 
 use crate::write::history_ops::{commit_id, refused, revision_arg};
-use crate::write::{GitCmd, RepoWriter};
+use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, HeadState, Repo, Result};
 
 impl RepoWriter {
@@ -14,14 +15,15 @@ impl RepoWriter {
     /// then switches to it when `checkout`. From a remote branch, the new branch tracks
     /// it when Git's `branch.autoSetupMerge` says so (by default it does).
     pub async fn branch_create(&self, name: &str, start: &str, checkout: bool) -> Result<()> {
-        self.check_new_branch_name(name).await?;
-        let start = revision_arg(self.repo(), start)?;
+        let turn = self.turn().await;
+        check_new_branch_name(&turn, name).await?;
+        let start = revision_arg(turn.repo(), start)?;
         let args: &[&str] = if checkout {
             &["switch", "--create", name, "--end-of-options", &start]
         } else {
             &["branch", "--end-of-options", name, &start]
         };
-        self.run(GitCmd::new(args.iter().copied()))
+        turn.run(GitCmd::new(args.iter().copied()))
             .await
             .map(|_| ())
     }
@@ -31,10 +33,11 @@ impl RepoWriter {
     /// points), otherwise creates `x` tracking `origin/x` and switches to it. Fails, and
     /// changes nothing, when local changes would be overwritten.
     pub async fn branch_switch(&self, name: &str) -> Result<()> {
-        self.check_branch_name(name).await?;
-        let repo = self.repo();
+        let turn = self.turn().await;
+        check_branch_name(&turn, name).await?;
+        let repo = turn.repo();
         if has_ref(repo, &format!("refs/heads/{name}")) {
-            return self.switch_to_local(name).await;
+            return switch_to_local(&turn, name).await;
         }
         let remote_ref = format!("refs/remotes/{name}");
         if !has_ref(repo, &remote_ref) {
@@ -46,11 +49,11 @@ impl RepoWriter {
                 "{name:?} only names the remote's default branch. Switch to that branch instead."
             )));
         }
-        self.check_new_branch_name(local).await?;
+        check_new_branch_name(&turn, local).await?;
         if has_ref(repo, &format!("refs/heads/{local}")) {
-            return self.switch_to_local(local).await;
+            return switch_to_local(&turn, local).await;
         }
-        self.run(GitCmd::new([
+        turn.run(GitCmd::new([
             "switch",
             "--create",
             local,
@@ -65,8 +68,9 @@ impl RepoWriter {
     /// Detaches HEAD at commit `oid` (a full 40-character id). Fails, and changes
     /// nothing, when local changes would be overwritten.
     pub async fn checkout_detached(&self, oid: &str) -> Result<()> {
-        let id = commit_id(self.repo(), oid)?;
-        self.run(GitCmd::new([
+        let turn = self.turn().await;
+        let id = commit_id(turn.repo(), oid)?;
+        turn.run(GitCmd::new([
             "switch",
             "--detach",
             "--end-of-options",
@@ -76,14 +80,18 @@ impl RepoWriter {
         .map(|_| ())
     }
 
-    /// Renames local branch `old` to `new`; refuses when `new` exists.
+    /// Renames local branch `old` to `new`; refuses when `new` exists. As in Git, the
+    /// current branch can be renamed before it has commits.
     pub async fn branch_rename(&self, old: &str, new: &str) -> Result<()> {
-        self.check_branch_name(old).await?;
-        self.check_new_branch_name(new).await?;
-        if !has_ref(self.repo(), &format!("refs/heads/{old}")) {
+        let turn = self.turn().await;
+        check_branch_name(&turn, old).await?;
+        check_new_branch_name(&turn, new).await?;
+        let repo = turn.repo();
+        let unborn_current = repo.head()? == HeadState::Unborn(old.to_string());
+        if !unborn_current && !has_ref(repo, &format!("refs/heads/{old}")) {
             return Err(refused(format!("There is no branch named {old:?}.")));
         }
-        self.run(GitCmd::new([
+        turn.run(GitCmd::new([
             "branch",
             "--move",
             "--end-of-options",
@@ -98,8 +106,9 @@ impl RepoWriter {
     /// merged (into its upstream, or HEAD when it has none) is refused with `NotMerged`.
     /// The branch that is checked out is always refused.
     pub async fn branch_delete(&self, name: &str, force: bool) -> Result<()> {
-        self.check_branch_name(name).await?;
-        let repo = self.repo();
+        let turn = self.turn().await;
+        check_branch_name(&turn, name).await?;
+        let repo = turn.repo();
         if !has_ref(repo, &format!("refs/heads/{name}")) {
             return Err(refused(format!("There is no branch named {name:?}.")));
         }
@@ -109,7 +118,7 @@ impl RepoWriter {
             )));
         }
         let flag = if force { "-D" } else { "-d" };
-        match self
+        match turn
             .run(GitCmd::new(["branch", flag, "--end-of-options", name]))
             .await
         {
@@ -132,43 +141,43 @@ impl RepoWriter {
             Err(e) => Err(e),
         }
     }
+}
 
-    async fn switch_to_local(&self, name: &str) -> Result<()> {
-        self.run(GitCmd::new([
-            "switch",
-            "--no-guess",
-            "--end-of-options",
-            name,
-        ]))
+async fn switch_to_local(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
+    turn.run(GitCmd::new([
+        "switch",
+        "--no-guess",
+        "--end-of-options",
+        name,
+    ]))
+    .await
+    .map(|_| ())
+}
+
+/// Refuses a name for a branch about to be made: [`check_branch_name`], and not `HEAD`
+/// or a name that starts with `refs/`.
+async fn check_new_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
+    if name == "HEAD" || name.starts_with("refs/") {
+        return Err(invalid_name(name, None));
+    }
+    check_branch_name(turn, name).await
+}
+
+/// Refuses `name` unless `git check-ref-format --branch` accepts it unchanged (it
+/// expands `@{-1}` and the like, which are refused) and it does not start with `-`.
+async fn check_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
+    if name.is_empty() || name.starts_with('-') {
+        return Err(invalid_name(name, None));
+    }
+    let out = turn
+        .run(GitCmd::new(["check-ref-format", "--branch", name]))
         .await
-        .map(|_| ())
+        .map_err(|e| invalid_name(name, e.detail))?;
+    let normalized = String::from_utf8_lossy(&out.stdout);
+    if normalized.trim_end_matches('\n') != name {
+        return Err(invalid_name(name, None));
     }
-
-    /// Refuses a name for a branch about to be made: [`RepoWriter::check_branch_name`],
-    /// and not `HEAD` or a name that starts with `refs/`.
-    async fn check_new_branch_name(&self, name: &str) -> Result<()> {
-        if name == "HEAD" || name.starts_with("refs/") {
-            return Err(invalid_name(name, None));
-        }
-        self.check_branch_name(name).await
-    }
-
-    /// Refuses `name` unless `git check-ref-format --branch` accepts it unchanged (it
-    /// expands `@{-1}` and the like, which are refused) and it does not start with `-`.
-    async fn check_branch_name(&self, name: &str) -> Result<()> {
-        if name.is_empty() || name.starts_with('-') {
-            return Err(invalid_name(name, None));
-        }
-        let out = self
-            .run(GitCmd::new(["check-ref-format", "--branch", name]))
-            .await
-            .map_err(|e| invalid_name(name, e.detail))?;
-        let normalized = String::from_utf8_lossy(&out.stdout);
-        if normalized.trim_end_matches('\n') != name {
-            return Err(invalid_name(name, None));
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 /// Whether the reference `full_name` exists.

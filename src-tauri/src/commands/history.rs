@@ -177,44 +177,49 @@ pub async fn stash_save(
     result
 }
 
-/// Applies stash entry `index` and keeps it.
+/// Applies stash entry `index`, whose commit is `oid` as listed, and keeps it.
 #[tauri::command]
 pub async fn stash_apply(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
     index: u32,
+    oid: String,
 ) -> Result<OpOutcome, CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.stash_apply(index).await;
+    let result = writer.stash_apply(index, &oid).await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
 
-/// Applies stash entry `index` and drops it, unless the apply conflicts.
+/// Applies stash entry `index` (commit `oid` as listed) and drops it, unless the
+/// apply conflicts.
 #[tauri::command]
 pub async fn stash_pop(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
     index: u32,
+    oid: String,
 ) -> Result<OpOutcome, CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.stash_pop(index).await;
+    let result = writer.stash_pop(index, &oid).await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
 
-/// Deletes stash entry `index` without applying it: confirm first.
+/// Deletes stash entry `index` (commit `oid` as listed) without applying it: confirm
+/// first.
 #[tauri::command]
 pub async fn stash_drop(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
     index: u32,
+    oid: String,
 ) -> Result<(), CoreError> {
     let writer = state.writer(id)?;
-    let result = writer.stash_drop(index).await;
+    let result = writer.stash_drop(index, &oid).await;
     repo_changed(&app, id, REFS.to_vec());
     result
 }

@@ -350,3 +350,65 @@ async fn post_checkout_hook_runs_on_switch_and_its_failure_reaches_the_detail() 
     // As from the command line: the switch happened, the hook's failure is reported.
     assert_eq!(head(&repo), HeadState::Branch("topic".into()));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn switching_to_a_remote_branch_with_slashes_keeps_the_whole_branch_name() {
+    let (upstream, repo, _) = with_remote();
+    upstream.git(&["switch", "-q", "-c", "feature/x"]);
+    upstream.write("fx.txt", b"fx\n");
+    let fx = upstream.commit("feature x");
+    repo.git(&["fetch", "-q", "origin"]);
+    let (writer, _) = repo.writer();
+    writer.branch_switch("origin/feature/x").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("feature/x".into()));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), fx);
+    assert_eq!(repo.git(&["config", "branch.feature/x.remote"]), "origin");
+    assert_eq!(
+        repo.git(&["config", "branch.feature/x.merge"]),
+        "refs/heads/feature/x"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_on_two_remotes_is_never_guessed() {
+    let (upstream, repo, _) = with_remote();
+    repo.git(&["remote", "add", "fork", upstream.path().to_str().unwrap()]);
+    repo.git(&["fetch", "-q", "fork"]);
+    let refs_before = repo.git(&["for-each-ref"]);
+    let (writer, _) = repo.writer();
+
+    // The bare name matches origin/x and fork/x: refused, nothing created.
+    let err = writer.branch_switch("x").await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert!(err.message.contains("no branch named"), "{}", err.message);
+    assert_eq!(repo.git(&["for-each-ref"]), refs_before);
+    assert_eq!(head(&repo), HeadState::Branch("main".into()));
+
+    // Naming the remote is not a guess.
+    writer.branch_switch("fork/x").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Branch("x".into()));
+    assert_eq!(repo.git(&["config", "branch.x.remote"]), "fork");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn branch_methods_in_a_repository_without_commits_follow_git() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"new\n");
+    let (writer, _) = repo.writer();
+    let missing = "1".repeat(40);
+    for err in [
+        writer.branch_create("x", "main", false).await.unwrap_err(),
+        writer.branch_create("x", "HEAD", true).await.unwrap_err(),
+        writer.branch_switch("main").await.unwrap_err(),
+        writer.checkout_detached(&missing).await.unwrap_err(),
+        writer.branch_delete("main", true).await.unwrap_err(),
+    ] {
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    }
+    assert_eq!(repo.git(&["for-each-ref"]), "");
+
+    // As in Git, the unborn current branch can be renamed.
+    writer.branch_rename("main", "trunk").await.unwrap();
+    assert_eq!(head(&repo), HeadState::Unborn("trunk".into()));
+    assert!(repo.path().join("a.txt").exists());
+}

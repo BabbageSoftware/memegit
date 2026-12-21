@@ -73,12 +73,18 @@ export const commands = {
 	reset: (id: RepoId, oid: string, mode: ResetMode, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset", { id, oid, mode }, options),
 	/** Stashes all changes, untracked files included, with an optional message. */
 	stashSave: (id: RepoId, message: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_save", { id, message }, options),
-	/** Applies stash entry `index` and keeps it. */
-	stashApply: (id: RepoId, index: number, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("stash_apply", { id, index }, options),
-	/** Applies stash entry `index` and drops it, unless the apply conflicts. */
-	stashPop: (id: RepoId, index: number, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("stash_pop", { id, index }, options),
-	/** Deletes stash entry `index` without applying it: confirm first. */
-	stashDrop: (id: RepoId, index: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_drop", { id, index }, options),
+	/** Applies stash entry `index`, whose commit is `oid` as listed, and keeps it. */
+	stashApply: (id: RepoId, index: number, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("stash_apply", { id, index, oid }, options),
+	/**
+	 * Applies stash entry `index` (commit `oid` as listed) and drops it, unless the
+	 * apply conflicts.
+	 */
+	stashPop: (id: RepoId, index: number, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("stash_pop", { id, index, oid }, options),
+	/**
+	 * Deletes stash entry `index` (commit `oid` as listed) without applying it: confirm
+	 * first.
+	 */
+	stashDrop: (id: RepoId, index: number, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_drop", { id, index, oid }, options),
 	/**
 	 * Answers the credential prompt shown; `null` cancels it, which fails its Git
 	 * command as `PromptRefused`. Ignored when that prompt is no longer pending.
@@ -480,10 +486,7 @@ export type OpLogEntry_Serialize = {
 
 /**  How an operation that can stop part way ended. */
 export type OpOutcome = "Done" | 
-/**
- *  Git stopped with conflicts (or otherwise waiting for the person to continue or
- *  abort); the status shows what is left to do.
- */
+/**  Git stopped with at least one conflicted path; the status shows what is left. */
 "Conflicts";
 
 /**  The author or committer of a commit. */

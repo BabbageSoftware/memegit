@@ -10,5 +10,5 @@ pub mod stash_ops;
 
 pub use env::EnvSource;
 pub use history_ops::{OpOutcome, ResetMode};
-pub use queue::RepoWriter;
+pub use queue::{RepoWriter, WriteTurn};
 pub use runner::{CancelToken, GitCmd, GitOutput, GitRunner, LineCallback};

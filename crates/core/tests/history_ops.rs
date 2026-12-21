@@ -369,3 +369,129 @@ async fn reset_mixed_unstages_and_keeps_the_working_tree() {
     assert_eq!(repo.git(&["diff", "--name-only"]), "a.txt");
     assert_eq!(read(&repo, "a.txt"), "second\n");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn failing_pre_merge_commit_hook_is_an_error_and_the_merge_stays_in_progress() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "feature"]);
+    repo.write("b.txt", b"b\n");
+    repo.commit("feature");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("c.txt", b"c\n");
+    let main = repo.commit("main");
+    repo.hook(
+        "pre-merge-commit",
+        "#!/bin/sh\necho merge hook refuses >&2\nexit 1\n",
+    );
+    let (writer, _) = repo.writer();
+    let err = writer.merge("feature").await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert!(
+        err.message.contains("merge is still in progress"),
+        "{}",
+        err.message
+    );
+    assert!(
+        err.detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("merge hook refuses"),
+        "{err:?}"
+    );
+    let status = status::status(&repo.repo()).unwrap();
+    assert_eq!(status.in_progress, Some(OpKind::Merge));
+    assert!(status.conflicted.is_empty());
+    assert_eq!(head_oid(&repo), main);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn empty_cherry_pick_is_an_error_and_stays_in_progress() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "other"]);
+    repo.write("b.txt", b"b\n");
+    let pick = repo.commit("add b");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("b.txt", b"b\n");
+    let main = repo.commit("add b too");
+    let (writer, _) = repo.writer();
+    let err = writer.cherry_pick(&pick).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert!(
+        err.message.contains("cherry-pick is still in progress"),
+        "{}",
+        err.message
+    );
+    assert!(
+        err.detail.as_deref().unwrap_or("").contains("empty"),
+        "{err:?}"
+    );
+    let status = status::status(&repo.repo()).unwrap();
+    assert_eq!(status.in_progress, Some(OpKind::CherryPick));
+    assert_eq!(head_oid(&repo), main);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn two_merges_issued_together_stop_once_and_refuse_once() {
+    let repo = diverged_with_conflict();
+    let (writer, _) = repo.writer();
+    let (a, b) = tokio::join!(writer.merge("other"), writer.merge("other"));
+    let results = [a, b];
+    let conflicts = results
+        .iter()
+        .filter(|r| matches!(r, Ok(OpOutcome::Conflicts)))
+        .count();
+    assert_eq!(conflicts, 1, "{results:?}");
+    let err = results.into_iter().find_map(Result::err).unwrap();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert!(
+        err.message.contains("merge is in progress"),
+        "{}",
+        err.message
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_queue_is_usable_after_a_method_fails_while_holding_its_turn() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    repo.git(&["branch", "old"]);
+    let (writer, _) = repo.writer();
+    assert!(writer.merge("nope").await.is_err());
+    assert!(writer.branch_create("a..b", "main", false).await.is_err());
+    assert_eq!(writer.merge("old").await.unwrap(), OpOutcome::Done);
+    writer.branch_create("fine", "main", false).await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn history_methods_in_a_repository_without_commits_fail_clearly() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"new\n");
+    let (writer, oplog) = repo.writer();
+    let missing = "1".repeat(40);
+    for err in [
+        writer.merge("main").await.unwrap_err(),
+        writer.merge("HEAD").await.unwrap_err(),
+        writer.rebase("main").await.unwrap_err(),
+        writer.cherry_pick(&missing).await.unwrap_err(),
+        writer.revert(&missing).await.unwrap_err(),
+        writer.reset(&missing, ResetMode::Hard).await.unwrap_err(),
+    ] {
+        assert_eq!(err.kind, ErrorKind::GitFailed);
+        assert!(
+            err.message.contains("no branch, tag or commit") || err.message.contains("no commit"),
+            "{}",
+            err.message
+        );
+    }
+    assert!(oplog.list().is_empty());
+    assert_eq!(
+        repo.repo().head().unwrap(),
+        HeadState::Unborn("main".into())
+    );
+    assert!(repo.path().join("a.txt").exists());
+}
