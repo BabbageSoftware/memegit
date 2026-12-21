@@ -39,11 +39,18 @@ export const commands = {
 	measureMark: (name: MeasureMark, extra: ScrollStats | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("measure_mark", { name, extra }, options),
 	/** Every kept operation log entry, oldest first. New ones arrive as `OpLogAdded`. */
 	oplogList: (options?: InvokeOptions) => __TAURI_INVOKE<OpLogEntry_Serialize[]>("oplog_list", undefined, options),
+	/**
+	 * Answers the credential prompt shown; `null` cancels it, which fails its Git
+	 * command as `PromptRefused`. Ignored when that prompt is no longer pending.
+	 */
+	promptAnswer: (promptId: PromptId, answer: string | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("prompt_answer", { promptId, answer }, options),
 };
 
 /** Events */
 export const events = {
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
+	promptRequested: makeEvent<PromptRequested, PromptRequested>("prompt-requested"),
+	promptWithdrawn: makeEvent<PromptWithdrawn, PromptWithdrawn>("prompt-withdrawn"),
 };
 
 /** Built-in Tauri events */
@@ -274,6 +281,43 @@ export type OpLogEntry_Serialize = {
 export type Person = {
 	name: string,
 	email: string,
+};
+
+/**
+ *  A credential prompt's id, from `PromptRequested`. A plain TypeScript `number`:
+ *  never near 2^32.
+ */
+export type PromptId = number;
+
+/**  A prompt to show the person. */
+export type PromptRequest = {
+	/**
+	 *  Names the prompt in [`PromptHub::answer`]. Increases by one from 1. A plain
+	 *  TypeScript `number`: never near 2^32.
+	 */
+	prompt_id: number,
+	/**
+	 *  What Git or SSH asked, as plain text: at most [`MAX_TEXT_CHARS`] characters,
+	 *  no control characters except line breaks.
+	 */
+	text: string,
+	/**  True when the answer should be typed hidden (a password or passphrase). */
+	secret: boolean,
+};
+
+/**
+ *  Git or SSH asks for a username, password or passphrase: show this prompt and
+ *  answer it with `prompt_answer`. Only one is shown at a time.
+ */
+export type PromptRequested = PromptRequest;
+
+/**
+ *  The prompt shown is no longer wanted (its Git command ended or it timed out):
+ *  close it without answering.
+ */
+export type PromptWithdrawn = {
+	/**  A plain TypeScript `number`: never near 2^32. */
+	prompt_id: number,
 };
 
 /**  What a reference label stands for. */
