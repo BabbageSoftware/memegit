@@ -16,8 +16,11 @@ const refs: Refs_Serialize = {
     { name: "feat/x", oid: oid("b"), upstream: null, ahead: 0, behind: 0, is_head: false },
     { name: "main", oid: oid("a"), upstream: "origin/main", ahead: 2, behind: 1, is_head: true },
   ],
-  remotes: [{ name: "origin/main", kind: "Remote" }],
-  tags: [{ name: "v1.0", kind: "Tag" }],
+  remotes: [{ name: "origin/main", oid: oid("a") }],
+  tags: [
+    { name: "v1.0", oid: oid("f") },
+    { name: "on-a-blob", oid: null },
+  ],
   stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
 };
 
@@ -60,6 +63,16 @@ test("choosing a branch jumps to its commit", async () => {
   expect(onJump).toHaveBeenCalledWith(oid("b"));
 });
 
+test("remote branches and tags jump to their commit; a tag with none is plain text", async () => {
+  const onJump = vi.fn();
+  render(<RefsPanel repoId={2} onJump={onJump} />);
+  fireEvent.click(await screen.findByRole("button", { name: "origin/main" }));
+  fireEvent.click(screen.getByRole("button", { name: "v1.0" }));
+  expect(onJump.mock.calls).toEqual([[oid("a")], [oid("f")]]);
+  expect(screen.getByText("on-a-blob")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "on-a-blob" })).toBeNull();
+});
+
 test("a detached HEAD is shown and marked", async () => {
   commands.refsList.mockResolvedValue({ ...refs, head: { Detached: oid("e") } });
   render(<RefsPanel repoId={2} onJump={() => {}} />);
@@ -80,7 +93,7 @@ test("refresh re-reads the references and a failure is reported", async () => {
 });
 
 test("a long list keeps only the lines in view in the document", async () => {
-  const tags = Array.from({ length: 2000 }, (_, i) => ({ name: `tag-${String(i).padStart(4, "0")}`, kind: "Tag" as const }));
+  const tags = Array.from({ length: 2000 }, (_, i) => ({ name: `tag-${String(i).padStart(4, "0")}`, oid: null }));
   commands.refsList.mockResolvedValue({ ...refs, tags });
   render(<RefsPanel repoId={2} onJump={() => {}} />);
   const group = await screen.findByRole("group", { name: "Tags (2000)" });

@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import type { GraphRow } from "../../ipc/bindings";
+import type { GraphPage, GraphRow } from "../../ipc/bindings";
 import { createRowCache, MAX_IN_FLIGHT, MAX_PAGES, PAGE_SIZE, RETRY_MS } from "./rowCache";
 
 function row(index: number, tag = "a"): GraphRow {
@@ -16,19 +16,23 @@ function row(index: number, tag = "a"): GraphRow {
   };
 }
 
-/** A fetch whose replies the test releases by hand. */
-function manualFetch(total = 100_000, tag = () => "a") {
+const page = (rows: GraphRow[], generation = 0): GraphPage => ({ generation, rows });
+
+/**
+ * A fetch whose replies the test releases by hand. The graph that answers is the one
+ * current when the reply is released: `current.generation`, rows tagged `current.tag`.
+ */
+function manualFetch(total = 100_000, current = { generation: 0, tag: "a" }) {
   const pending: { start: number; end: number; resolve: () => void; reject: (e: unknown) => void }[] = [];
   const fetch = vi.fn((_id: number, start: number, end: number) => {
-    return new Promise<GraphRow[]>((resolve, reject) => {
-      const t = tag();
+    return new Promise<GraphPage>((resolve, reject) => {
       pending.push({
         start,
         end,
         resolve: () => {
           const rows = [];
-          for (let i = start; i < Math.min(end, total); i++) rows.push(row(i, t));
-          resolve(rows);
+          for (let i = start; i < Math.min(end, total); i++) rows.push(row(i, current.tag));
+          resolve(page(rows, current.generation));
         },
         reject,
       });
@@ -84,32 +88,97 @@ test("rowCache never asks past the rows known", () => {
 });
 
 test("invalidate drops pages and refetches the visible range", async () => {
-  let generation = "old";
-  const { fetch, pending, flush } = manualFetch(100_000, () => generation);
+  const { fetch, flush } = manualFetch();
   const cache = createRowCache(1, fetch);
   cache.setKnown(100_000);
   cache.ensure(0, 30);
   await flush();
-  expect(cache.get(3)?.oid).toBe("old3");
-
-  // A request of the old graph is still on its way when the graph is replaced.
-  cache.ensure(3 * PAGE_SIZE, 3 * PAGE_SIZE + 30);
-  const stale = pending.splice(0);
-  generation = "new";
   fetch.mockClear();
   cache.invalidate();
   expect(cache.get(3)).toBeUndefined();
-  expect(ranges(fetch).sort((a, b) => a[0] - b[0])).toEqual([
-    [2 * PAGE_SIZE, 3 * PAGE_SIZE],
+  expect(ranges(fetch)).toEqual([
+    [0, PAGE_SIZE],
+    [PAGE_SIZE, 2 * PAGE_SIZE],
+  ]);
+  await flush();
+  expect(cache.get(3)?.oid).toBe("a3");
+});
+
+test("a reply from an older generation is dropped", async () => {
+  const current = { generation: 4, tag: "old" };
+  const { fetch, pending, flush } = manualFetch(100_000, current);
+  const cache = createRowCache(1, fetch);
+  cache.setKnown(100_000);
+  cache.setGeneration(5);
+  cache.ensure(0, 30);
+  // The core answers from generation 4 (the request crossed the replacement).
+  const held = pending.splice(0);
+  held.forEach((p) => p.resolve());
+  await new Promise((r) => setTimeout(r, 0));
+  expect(cache.get(3)).toBeUndefined();
+  expect(cache.view(0, 30).row(3)).toBeUndefined();
+  // Its slot is free again and the page is still wanted: asked for once more.
+  current.generation = 5;
+  current.tag = "new";
+  cache.ensure(0, 30);
+  await flush();
+  expect(cache.get(3)?.oid).toBe("new3");
+});
+
+test("a new generation refetches the range in view and keeps the old rows until it is covered", async () => {
+  const current = { generation: 0, tag: "old" };
+  const { fetch, pending, flush } = manualFetch(100_000, current);
+  const cache = createRowCache(1, fetch);
+  cache.setKnown(100_000);
+  cache.setGeneration(0);
+  cache.ensure(3 * PAGE_SIZE + 10, 3 * PAGE_SIZE + 40);
+  await flush();
+  expect(cache.view(3 * PAGE_SIZE + 10, 3 * PAGE_SIZE + 40).row(3 * PAGE_SIZE + 12)?.oid).toBe(`old${3 * PAGE_SIZE + 12}`);
+
+  fetch.mockClear();
+  current.generation = 1;
+  current.tag = "new";
+  cache.setGeneration(1);
+  expect(cache.generation()).toBe(1);
+  expect(cache.get(3 * PAGE_SIZE + 12)).toBeUndefined();
+  expect(ranges(fetch)).toEqual([
     [3 * PAGE_SIZE, 4 * PAGE_SIZE],
     [4 * PAGE_SIZE, 5 * PAGE_SIZE],
+    [2 * PAGE_SIZE, 3 * PAGE_SIZE],
   ]);
-  // The old reply arrives late and is dropped.
-  stale.forEach((p) => p.resolve());
+  // Until the new rows arrive, the old ones are drawn, all from the old generation.
+  let v = cache.view(3 * PAGE_SIZE + 10, 3 * PAGE_SIZE + 40);
+  expect(v.stale).toBe(true);
+  expect(v.row(3 * PAGE_SIZE + 12)?.oid).toBe(`old${3 * PAGE_SIZE + 12}`);
+  // Only a look-ahead page has arrived: the range in view is not covered yet.
+  pending.splice(1, 1)[0].resolve();
   await new Promise((r) => setTimeout(r, 0));
-  expect(cache.get(3 * PAGE_SIZE + 1)).toBeUndefined();
+  expect(cache.view(3 * PAGE_SIZE + 10, 3 * PAGE_SIZE + 40).stale).toBe(true);
   await flush();
-  expect(cache.get(3 * PAGE_SIZE + 1)?.oid).toBe(`new${3 * PAGE_SIZE + 1}`);
+  v = cache.view(3 * PAGE_SIZE + 10, 3 * PAGE_SIZE + 40);
+  expect(v.stale).toBe(false);
+  expect(v.row(3 * PAGE_SIZE + 12)?.oid).toBe(`new${3 * PAGE_SIZE + 12}`);
+});
+
+test("a reply from a newer generation moves the cache to it", async () => {
+  const current = { generation: 0, tag: "old" };
+  const { fetch, pending, flush } = manualFetch(100_000, current);
+  const onNewerGeneration = vi.fn();
+  const cache = createRowCache(1, fetch, { onNewerGeneration });
+  cache.setKnown(100_000);
+  cache.setGeneration(0);
+  cache.ensure(0, 30);
+  await flush();
+  cache.ensure(10 * PAGE_SIZE, 10 * PAGE_SIZE + 30);
+  current.generation = 2;
+  current.tag = "new";
+  pending.shift()!.resolve();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(onNewerGeneration).toHaveBeenCalledWith(2);
+  expect(cache.generation()).toBe(2);
+  expect(cache.get(3)).toBeUndefined();
+  await flush();
+  expect(cache.get(10 * PAGE_SIZE + 3)?.oid).toBe(`new${10 * PAGE_SIZE + 3}`);
 });
 
 test("a page that arrived short is fetched again once more rows are known", async () => {
@@ -118,7 +187,7 @@ test("a page that arrived short is fetched again once more rows are known", asyn
   fetch.mockImplementation((_id, start, end) => {
     const rows = [];
     for (let i = start; i < Math.min(end, total); i++) rows.push(row(i));
-    return Promise.resolve(rows);
+    return Promise.resolve(page(rows));
   });
   const cache = createRowCache(1, fetch);
   cache.setKnown(100);
@@ -195,7 +264,7 @@ test("a failed page is retried after the backoff and the owner is asked to redra
   try {
     const onError = vi.fn();
     const onRows = vi.fn();
-    const fetch = vi.fn().mockRejectedValueOnce({ kind: "Internal", message: "x" }).mockResolvedValue([row(0)]);
+    const fetch = vi.fn().mockRejectedValueOnce({ kind: "Internal", message: "x" }).mockResolvedValue(page([row(0)]));
     const cache = createRowCache(1, fetch, { onError, onRows });
     cache.setKnown(1);
     cache.ensure(0, 1);

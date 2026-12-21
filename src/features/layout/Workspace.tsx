@@ -2,8 +2,9 @@
  * One open repository's window (§7.8): references on the left, the commit graph in the
  * centre, and a right-hand pane that later tasks fill. The side panes are resizable.
  */
-import { useRef, useState, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import type { RepoId } from "../../ipc/bindings";
+import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { GraphCanvas, type GraphHandle } from "../graph/GraphCanvas";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 
@@ -22,11 +23,39 @@ export function Workspace({ repoId, onError }: Props) {
   // Refresh entry points for the "repository changed" event of a later task.
   const refs = useRef<RefsHandle>(null);
   const graph = useRef<GraphHandle>(null);
+  const [gone, setGone] = useState(false);
+
+  useEffect(() => {
+    // The graph follows reference changes by itself: the core replaces it and its
+    // progress events carry the new generation.
+    const stops = [
+      onRepoChanged(repoId, (scopes) => {
+        if (scopes.includes("Refs")) refs.current?.refresh();
+      }),
+      onRepoGone(repoId, () => setGone(true)),
+    ];
+    return () => stops.forEach((stop) => stop());
+  }, [repoId]);
+
+  /** A reference was chosen: select its commit and scroll the graph to it. */
+  function jump(oid: string) {
+    setSelectedOid(oid);
+    graph.current?.reveal(oid);
+  }
+
+  if (gone) {
+    // The panes are gone with their requests; the tab can still be closed.
+    return (
+      <div role="status" className="flex min-h-0 flex-1 items-center justify-center p-8 text-sm text-fg-muted">
+        This repository is no longer available.
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-0 flex-1">
       <aside style={{ width: left }} className="shrink-0 bg-surface">
-        <RefsPanel ref={refs} repoId={repoId} onJump={setSelectedOid} onError={onError} />
+        <RefsPanel ref={refs} repoId={repoId} onJump={jump} onError={onError} />
       </aside>
       <Resizer label="Resize references" value={left} onChange={setLeft} />
       <section aria-label="History" className="flex min-w-0 flex-1 flex-col">

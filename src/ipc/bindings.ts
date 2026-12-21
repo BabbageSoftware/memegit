@@ -32,8 +32,8 @@ export const commands = {
 	refsList: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<Refs_Serialize>("refs_list", { id }, options),
 	/** One commit's message, people, parents and changed files. `oid` is a full 40-character id. */
 	commitDetails: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<CommitDetails_Serialize>("commit_details", { id, oid }, options),
-	/** Graph rows `start..end`, clamped to the rows known. */
-	graphRows: (id: RepoId, start: number, end: number, options?: InvokeOptions) => __TAURI_INVOKE<GraphRow[]>("graph_rows", { id, start, end }, options),
+	/** Graph rows `start..end`, clamped to the rows known, with the generation they belong to. */
+	graphRows: (id: RepoId, start: number, end: number, options?: InvokeOptions) => __TAURI_INVOKE<GraphPage>("graph_rows", { id, start, end }, options),
 	/** How many graph rows are known, whether the walk is complete, and the graph's generation. */
 	graphLen: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<GraphLength>("graph_len", { id }, options),
 	/**
@@ -41,6 +41,8 @@ export const commands = {
 	 * id starts with it (4 or more hexadecimal digits).
 	 */
 	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<number[]>("graph_search", { id, query }, options),
+	/** The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet. */
+	graphIndexOf: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphIndex_Serialize>("graph_index_of", { id, oid }, options),
 	/** One file's diff in commit `oid` against its first parent. `path` is repo-relative. */
 	diffCommitFile: (id: RepoId, oid: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<FileDiff_Serialize>("diff_commit_file", { id, oid, path }, options),
 	/** One file's staged (HEAD to index) or unstaged (index to working tree) diff. */
@@ -429,6 +431,25 @@ export type FileDiff_Serialize = {
 	crlf: boolean,
 };
 
+/**  Where a commit is in one generation of a repository's commit graph. */
+export type GraphIndex = GraphIndex_Serialize | GraphIndex_Deserialize;
+
+/**  Where a commit is in one generation of a repository's commit graph. */
+export type GraphIndex_Deserialize = {
+	/**  The generation of the graph that answered. */
+	generation: number,
+	/**  The commit's row; `None` when it is not among the rows known yet. */
+	index?: number | null,
+};
+
+/**  Where a commit is in one generation of a repository's commit graph. */
+export type GraphIndex_Serialize = {
+	/**  The generation of the graph that answered. */
+	generation: number,
+	/**  The commit's row; `None` when it is not among the rows known yet. */
+	index: number | null,
+};
+
 /**  How much of a repository's commit graph is known, and which graph that is. */
 export type GraphLength = {
 	/**  The graph's number; see the `GraphProgress` event. */
@@ -437,6 +458,13 @@ export type GraphLength = {
 	known: number,
 	/**  `known` will not grow. */
 	complete: boolean,
+};
+
+/**  Rows of one generation of a repository's commit graph. */
+export type GraphPage = {
+	/**  The generation of the graph that answered; rows of an older one are stale. */
+	generation: number,
+	rows: GraphRow[],
 };
 
 /**
@@ -646,6 +674,31 @@ export type RefLabel = {
 	kind: RefKind,
 };
 
+/**  A remote branch or tag and the commit it points at, for the sidebar. */
+export type RefTarget = RefTarget_Serialize | RefTarget_Deserialize;
+
+/**  A remote branch or tag and the commit it points at, for the sidebar. */
+export type RefTarget_Deserialize = {
+	/**  The short name, e.g. "origin/main" or "v1.0". */
+	name: string,
+	/**
+	 *  The commit, after peeling annotated tags. `None` when the reference ends at
+	 *  something other than a commit (a tag on a blob or tree) or cannot be read.
+	 */
+	oid?: string | null,
+};
+
+/**  A remote branch or tag and the commit it points at, for the sidebar. */
+export type RefTarget_Serialize = {
+	/**  The short name, e.g. "origin/main" or "v1.0". */
+	name: string,
+	/**
+	 *  The commit, after peeling annotated tags. `None` when the reference ends at
+	 *  something other than a commit (a tag on a blob or tree) or cannot be read.
+	 */
+	oid: string | null,
+};
+
 /**  Every reference the sidebar shows. Lists are sorted by name; stashes newest first. */
 export type Refs = Refs_Serialize | Refs_Deserialize;
 
@@ -653,8 +706,8 @@ export type Refs = Refs_Serialize | Refs_Deserialize;
 export type Refs_Deserialize = {
 	head: HeadState,
 	locals: BranchInfo_Deserialize[],
-	remotes: RefLabel[],
-	tags: RefLabel[],
+	remotes: RefTarget_Deserialize[],
+	tags: RefTarget_Deserialize[],
 	stashes: StashInfo[],
 };
 
@@ -662,8 +715,8 @@ export type Refs_Deserialize = {
 export type Refs_Serialize = {
 	head: HeadState,
 	locals: BranchInfo_Serialize[],
-	remotes: RefLabel[],
-	tags: RefLabel[],
+	remotes: RefTarget_Serialize[],
+	tags: RefTarget_Serialize[],
 	stashes: StashInfo[],
 };
 

@@ -13,13 +13,17 @@ const commands = vi.hoisted(() => ({
   refsList: vi.fn(),
   graphLen: vi.fn(),
   graphRows: vi.fn(),
-  graphSearch: vi.fn(),
+  graphIndexOf: vi.fn(),
   measureMark: vi.fn(),
   measureConfig: vi.fn(),
 }));
 vi.mock("./ipc/bindings", () => ({
   commands,
-  events: { graphProgress: { listen: () => Promise.resolve(() => {}) } },
+  events: {
+    graphProgress: { listen: () => Promise.resolve(() => {}) },
+    repoChanged: { listen: () => Promise.resolve(() => {}) },
+    repoGone: { listen: () => Promise.resolve(() => {}) },
+  },
 }));
 
 import App from "./App";
@@ -33,8 +37,8 @@ beforeEach(() => {
   commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
   commands.refsList.mockResolvedValue({ head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [] });
   commands.graphLen.mockResolvedValue({ generation: 0, known: 0, complete: true });
-  commands.graphRows.mockResolvedValue([]);
-  commands.graphSearch.mockResolvedValue([]);
+  commands.graphRows.mockResolvedValue({ generation: 0, rows: [] });
+  commands.graphIndexOf.mockResolvedValue({ generation: 0, index: null });
   commands.measureMark.mockResolvedValue(undefined);
   commands.measureConfig.mockResolvedValue({ active: false, scroll: false });
   // jsdom has no canvas; the graph skips drawing without a context.

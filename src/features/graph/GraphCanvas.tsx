@@ -15,6 +15,11 @@ import { createRowCache, type RowCache } from "./rowCache";
 export type GraphHandle = {
   /** Re-reads the graph's length and generation; a replaced graph is fetched afresh. */
   refresh(): void;
+  /**
+   * Scrolls to commit `oid`, now or when the walk reaches it; does nothing if the walk
+   * completes without it.
+   */
+  reveal(oid: string): void;
 };
 
 type Props = {
@@ -58,7 +63,14 @@ export function GraphCanvas({ repoId, selectedOid, onSelect, onError, ref }: Pro
     viewRef.current?.select(selectedOid);
   }, [selectedOid]);
 
-  useImperativeHandle(ref, () => ({ refresh: () => viewRef.current?.refresh() }), []);
+  useImperativeHandle(
+    ref,
+    () => ({
+      refresh: () => viewRef.current?.refresh(),
+      reveal: (oid: string) => viewRef.current?.reveal(oid),
+    }),
+    [],
+  );
 
   return (
     <div className="relative min-h-0 min-w-0 flex-1">
@@ -89,6 +101,12 @@ class GraphView {
   private generation = -1;
   private known = 0;
   private complete = false;
+  /**
+   * Rows the scroll height keeps after a replacement while the previous generation is
+   * still drawn, so a new graph that is still being laid out never shortens the view.
+   */
+  private held = 0;
+  private shownRows = 0;
   /** Rows drawn without their data, ever: the scroll script's `data-blank-rows-total`. */
   private blankTotal = 0;
   private lanes = 1;
@@ -96,8 +114,10 @@ class GraphView {
   private selectedOid: string | null = null;
   /** The selected commit's row in the current generation; -1 while unknown. */
   private selectedIndex = -1;
-  /** Look for the selected commit again once the replaced graph is complete. */
-  private relocate = false;
+  /** A commit to scroll to once its row is known. */
+  private revealOid: string | null = null;
+  /** A `graph_index_of` is on its way. */
+  private locating = false;
   private frame = 0;
   private disposed = false;
   private theme: Theme;
@@ -115,6 +135,8 @@ class GraphView {
     this.cache = createRowCache(id, (repo, start, end) => commands.graphRows(repo, start, end), {
       onRows: () => this.schedule(),
       onError: (e) => this.report(e),
+      // A reply from a newer graph: read its length to follow it.
+      onNewerGeneration: () => this.refresh(),
     });
     this.theme = this.readTheme();
     this.stops.push(onGraphProgress(id, (p) => this.apply(p)));
@@ -152,22 +174,26 @@ class GraphView {
     if (this.disposed || len.generation < this.generation) return;
     const replaced = this.generation >= 0 && len.generation > this.generation;
     if (!replaced && len.generation === this.generation && len.known < this.known) return;
+    if (replaced) this.held = Math.max(this.held, this.shownRows);
     this.generation = len.generation;
     this.known = len.known;
     this.complete = len.complete;
     this.cache.setKnown(len.known);
-    if (replaced) {
-      this.lanes = 1;
-      this.selectedIndex = -1;
-      this.relocate = this.selectedOid !== null;
-      this.cache.invalidate();
-    }
-    if (this.relocate && this.complete) {
-      this.relocate = false;
-      if (this.selectedOid) this.locate(this.selectedOid, { deselectIfMissing: true, reveal: false });
-    }
-    this.hooks.current.onKnown(len.known);
+    this.cache.setGeneration(len.generation);
+    if (replaced) this.selectedIndex = -1;
+    // Find the selected commit in this graph, or the one to scroll to, until it is known
+    // or the walk completes without it.
+    if ((this.selectedOid && this.selectedIndex < 0) || this.revealOid) this.locate();
+    this.setShownRows();
     this.schedule();
+  }
+
+  private setShownRows() {
+    const rows = Math.max(this.known, this.held);
+    if (rows !== this.shownRows) {
+      this.shownRows = rows;
+      this.hooks.current.onKnown(rows);
+    }
   }
 
   /** The selection as the owner holds it. */
@@ -177,28 +203,63 @@ class GraphView {
     this.selectedIndex = -1;
     this.hooks.current.onLive("");
     this.schedule();
-    if (oid) this.locate(oid, { deselectIfMissing: false, reveal: true });
+    if (oid) this.locate();
   }
 
-  /** Finds the selected commit's row, reveals it, and drops the selection if it is gone. */
-  private locate(oid: string, how: { deselectIfMissing: boolean; reveal: boolean }) {
-    const generation = this.generation;
-    const current = () => !this.disposed && generation === this.generation && oid === this.selectedOid;
-    const find = async () => {
-      // A full id also matches messages that mention it (a revert): check each row.
-      const candidates = await commands.graphSearch(this.id, oid);
-      for (const index of candidates.slice(0, 8)) {
-        const row = this.cache.get(index) ?? (await commands.graphRows(this.id, index, index + 1))[0];
-        if (!current()) return;
-        if (row?.oid === oid) {
-          this.found(index, row);
-          if (how.reveal) this.reveal(index);
-          return;
+  reveal(oid: string) {
+    this.revealOid = oid;
+    this.locate();
+  }
+
+  /**
+   * Asks the core where the selected commit and the commit to reveal are. One question
+   * at a time; progress events ask again while the walk has not reached them.
+   */
+  private locate() {
+    if (this.locating || this.disposed || this.generation < 0) return;
+    const oid = this.revealOid ?? (this.selectedIndex < 0 ? this.selectedOid : null);
+    if (!oid) return;
+    this.locating = true;
+    commands.graphIndexOf(this.id, oid).then(
+      ({ generation, index }) => {
+        this.locating = false;
+        if (this.disposed) return;
+        if (generation > this.generation) return this.refresh();
+        if (generation < this.generation) return this.locate();
+        if (index !== null) {
+          if (oid === this.selectedOid) this.foundAt(index);
+          if (oid === this.revealOid) {
+            this.revealOid = null;
+            this.revealRow(index);
+          }
+        } else if (this.complete) {
+          // The walk is over and the commit is not in this graph.
+          if (oid === this.revealOid) this.revealOid = null;
+          if (oid === this.selectedOid) this.hooks.current.onSelect(null);
         }
-      }
-      if (current() && how.deselectIfMissing) this.hooks.current.onSelect(null);
-    };
-    find().then(undefined, (e) => this.report(e));
+        // The other commit may still need finding.
+        if (oid !== (this.revealOid ?? (this.selectedIndex < 0 ? this.selectedOid : null))) this.locate();
+      },
+      (e) => {
+        this.locating = false;
+        this.report(e);
+      },
+    );
+  }
+
+  /** The selected commit is at `index` in the current generation. */
+  private foundAt(index: number) {
+    const row = this.cache.get(index);
+    if (row) return this.found(index, row);
+    this.selectedIndex = index;
+    const generation = this.generation;
+    commands.graphRows(this.id, index, index + 1).then(
+      (page) => {
+        const r = page.rows[0];
+        if (!this.disposed && page.generation === generation && r?.oid === this.selectedOid) this.found(index, r);
+      },
+      (e) => this.report(e),
+    );
   }
 
   private found(index: number, row: GraphRow) {
@@ -262,7 +323,7 @@ class GraphView {
   }
 
   /** Scrolls row `index` to the middle unless it is already in view. */
-  private reveal(index: number) {
+  private revealRow(index: number) {
     const s = this.scroller;
     const top = index * ROW_HEIGHT;
     if (top >= s.scrollTop && top + ROW_HEIGHT <= s.scrollTop + s.clientHeight) return;
@@ -294,16 +355,23 @@ class GraphView {
     const ctx = this.canvas.getContext("2d");
     if (!ctx) return;
     const scrollTop = s.scrollTop;
-    const [first, last] = visibleRange(scrollTop, height, this.known);
+    const [first, last] = visibleRange(scrollTop, height, this.shownRows);
     this.cache.ensure(Math.max(0, first - 1), last);
+    // The current graph's rows once it has all of them for this range (up to its end if
+    // it is complete); until then the previous graph's, if they cover it. Never a mix.
+    const view = this.cache.view(first, last, this.complete ? Math.min(last, this.known) : last);
+    if (!view.stale && this.held) {
+      this.held = 0;
+      this.setShownRows();
+    }
     const result = drawGraph({
       ctx,
       width,
       height,
       dpr,
       scrollTop,
-      rowCount: this.known,
-      row: (i) => this.cache.get(i),
+      rowCount: view.stale ? this.shownRows : this.known,
+      row: view.row,
       selectedOid: this.selectedOid,
       theme: this.theme,
       lanes: this.lanes,

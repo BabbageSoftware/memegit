@@ -13,7 +13,7 @@ use memegit_core::{CoreError, ErrorKind, Repo};
 use serde::Serialize;
 use tauri::State;
 
-use crate::state::{AppState, RepoId};
+use crate::state::{AppState, Graph, RepoId};
 
 /// How much of a repository's commit graph is known, and which graph that is.
 #[derive(Serialize, specta::Type, Clone, Copy, Debug)]
@@ -24,6 +24,23 @@ pub struct GraphLength {
     pub known: u32,
     /// `known` will not grow.
     pub complete: bool,
+}
+
+/// Rows of one generation of a repository's commit graph.
+#[derive(Serialize, specta::Type, Clone, Debug)]
+pub struct GraphPage {
+    /// The generation of the graph that answered; rows of an older one are stale.
+    pub generation: u32,
+    pub rows: Vec<GraphRow>,
+}
+
+/// Where a commit is in one generation of a repository's commit graph.
+#[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GraphIndex {
+    /// The generation of the graph that answered.
+    pub generation: u32,
+    /// The commit's row; `None` when it is not among the rows known yet.
+    pub index: Option<u32>,
 }
 
 /// HEAD, branches with their upstream counts, remote branches, tags and stashes.
@@ -44,16 +61,41 @@ pub async fn commit_details(
     blocking(repo, move |repo| commits::details(&repo, &oid)).await
 }
 
-/// Graph rows `start..end`, clamped to the rows known.
+/// Graph rows `start..end`, clamped to the rows known, with the generation they belong to.
 #[tauri::command]
 pub async fn graph_rows(
     state: State<'_, AppState>,
     id: RepoId,
     start: u32,
     end: u32,
-) -> Result<Vec<GraphRow>, CoreError> {
+) -> Result<GraphPage, CoreError> {
     let graph = state.graph(id)?;
-    off_runtime(move || Ok(graph.store.rows(start, end))).await
+    off_runtime(move || Ok(page(&graph, start, end))).await
+}
+
+/// The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet.
+#[tauri::command]
+pub async fn graph_index_of(
+    state: State<'_, AppState>,
+    id: RepoId,
+    oid: String,
+) -> Result<GraphIndex, CoreError> {
+    let graph = state.graph(id)?;
+    off_runtime(move || Ok(index_of(&graph, &oid))).await
+}
+
+fn page(graph: &Graph, start: u32, end: u32) -> GraphPage {
+    GraphPage {
+        generation: graph.generation,
+        rows: graph.store.rows(start, end),
+    }
+}
+
+fn index_of(graph: &Graph, oid: &str) -> GraphIndex {
+    GraphIndex {
+        generation: graph.generation,
+        index: graph.store.index_of(oid),
+    }
 }
 
 /// How many graph rows are known, whether the walk is complete, and the graph's generation.
@@ -275,6 +317,71 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// A complete graph, generation `generation`, of a new repository with `messages`
+    /// committed in order; returns it and the commit ids, newest first.
+    fn graph_of(generation: u32, messages: &[&str]) -> (tempfile::TempDir, Graph, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(dir.path())
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for m in messages {
+            git(&["commit", "-q", "--allow-empty", "-m", m]);
+        }
+        let oids: Vec<String> = git(&["rev-list", "HEAD"]).lines().map(Into::into).collect();
+        let repo = Repo::open(dir.path()).unwrap();
+        let store = memegit_core::graph::GraphStore::start(&repo, |_| {});
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !store.len().complete {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "graph did not complete"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let graph = Graph {
+            generation,
+            store,
+            exact: false,
+        };
+        (dir, graph, oids)
+    }
+
+    #[test]
+    fn graph_rows_carry_the_generation_that_answered() {
+        let (_dir, graph, oids) = graph_of(7, &["one", "two", "three"]);
+        let p = page(&graph, 1, 10);
+        assert_eq!(p.generation, 7);
+        let got: Vec<_> = p.rows.iter().map(|r| r.oid.as_str()).collect();
+        assert_eq!(got, [oids[1].as_str(), oids[2].as_str()]);
+    }
+
+    #[test]
+    fn graph_index_of_finds_a_commit_or_says_it_is_not_known() {
+        let (_dir, graph, oids) = graph_of(3, &["one", "two", "three"]);
+        assert_eq!(
+            index_of(&graph, &oids[2]),
+            GraphIndex {
+                generation: 3,
+                index: Some(2)
+            }
+        );
+        assert_eq!(index_of(&graph, &"0".repeat(40)).index, None);
+        assert_eq!(index_of(&graph, "not an id").index, None);
+        assert_eq!(index_of(&graph, &oids[0][..8]).index, None, "full ids only");
+    }
 
     /// How many callers wait on the run queued for `id` (0 if none is queued).
     fn waiting(runs: &SharedRuns<u32>, id: RepoId) -> usize {

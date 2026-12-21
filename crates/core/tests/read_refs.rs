@@ -6,13 +6,13 @@ use std::time::{Duration, Instant};
 
 use common::TestRepo;
 use memegit_core::read::commits::{self, ChangeKind, FileChange};
-use memegit_core::read::refs::{self, RefKind, RefLabel};
+use memegit_core::read::refs::{self, RefTarget};
 use memegit_core::{ErrorKind, HeadState};
 
-fn label(name: &str, kind: RefKind) -> RefLabel {
-    RefLabel {
+fn target(name: &str, oid: Option<&str>) -> RefTarget {
+    RefTarget {
         name: name.into(),
-        kind,
+        oid: oid.map(Into::into),
     }
 }
 
@@ -83,12 +83,12 @@ fn lists_locals_remotes_tags_and_stashes() {
     );
     assert_eq!(
         r.remotes,
-        [label("origin/main", RefKind::Remote)],
+        [target("origin/main", Some(&first))],
         "the symbolic origin/HEAD is not listed"
     );
     assert_eq!(
         r.tags,
-        [label("v1.0", RefKind::Tag), label("v1.1", RefKind::Tag)]
+        [target("v1.0", Some(&first)), target("v1.1", Some(&first))]
     );
     let stashes: Vec<_> = r
         .stashes
@@ -100,6 +100,43 @@ fn lists_locals_remotes_tags_and_stashes() {
         [
             (0, "On main: newer", newest.as_str()),
             (1, "On main: older", oldest.as_str())
+        ]
+    );
+}
+
+#[test]
+fn remote_branches_and_tags_carry_the_commit_they_point_at() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"one\n");
+    let first = t.commit("first");
+    t.write("a.txt", b"two\n");
+    let second = t.commit("second");
+    add_origin(&t);
+    t.git(&["update-ref", "refs/remotes/origin/old", &first]);
+    // Annotated (pointing at the older commit), lightweight, and on a blob.
+    t.git(&["tag", "-a", "annotated", "-m", "a tag object", &first]);
+    t.git(&["tag", "light"]);
+    let blob = t.git(&["rev-parse", "HEAD:a.txt"]);
+    t.git(&["tag", "on-blob", &blob]);
+    t.git(&[
+        "tag",
+        "-a",
+        "annotated-blob",
+        "-m",
+        "a tag of a blob",
+        &blob,
+    ]);
+
+    let r = refs::list(&t.repo()).unwrap();
+
+    assert_eq!(r.remotes, [target("origin/old", Some(&first))]);
+    assert_eq!(
+        r.tags,
+        [
+            target("annotated", Some(&first)),
+            target("annotated-blob", None),
+            target("light", Some(&second)),
+            target("on-blob", None),
         ]
     );
 }
@@ -171,7 +208,7 @@ fn branch_without_upstream_or_with_a_missing_one_has_none() {
 #[test]
 fn broken_ref_files_are_skipped_not_fatal() {
     let t = TestRepo::new();
-    t.commit("base");
+    let base = t.commit("base");
     t.git(&["branch", "feature"]);
     t.git(&["tag", "v1.0"]);
     // What a crash or a full disk can leave behind.
@@ -182,7 +219,7 @@ fn broken_ref_files_are_skipped_not_fatal() {
 
     let locals: Vec<_> = r.locals.iter().map(|b| b.name.as_str()).collect();
     assert_eq!(locals, ["feature", "main"]);
-    assert_eq!(r.tags, [label("v1.0", RefKind::Tag)]);
+    assert_eq!(r.tags, [target("v1.0", Some(&base))]);
 }
 
 #[test]

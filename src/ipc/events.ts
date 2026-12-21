@@ -2,7 +2,7 @@
  * Typed listeners for the events the core sends. Each returns a function that stops
  * listening; it is safe to call before the listener is in place.
  */
-import { events, type GraphProgress, type RepoId } from "./bindings";
+import { events, type ChangeScope, type GraphProgress, type RepoId } from "./bindings";
 
 export type Unlisten = () => void;
 
@@ -28,4 +28,18 @@ function listen(started: Promise<() => void>): Unlisten {
     stopped = true;
     stop?.();
   };
+}
+
+/** Calls `cb` with the scopes of every change to repository `id`. */
+export function onRepoChanged(id: RepoId, cb: (scopes: ChangeScope[]) => void): Unlisten {
+  return listen(events.repoChanged.listen(({ payload }) => {
+    if (payload.id === id) cb(payload.scopes);
+  }));
+}
+
+/** Calls `cb` when repository `id`'s folder disappears. */
+export function onRepoGone(id: RepoId, cb: () => void): Unlisten {
+  return listen(events.repoGone.listen(({ payload }) => {
+    if (payload.id === id) cb();
+  }));
 }

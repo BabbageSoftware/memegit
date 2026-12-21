@@ -180,13 +180,14 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void): Record<Sect
   }
   return {
     Local: local,
+    // A tag on something other than a commit has no commit to show.
     Remote: refs.remotes.map((r) => () => (
-      <Item>
+      <Item onClick={r.oid ? () => onJump(r.oid!) : undefined}>
         <span className="truncate">{r.name}</span>
       </Item>
     )),
     Tags: refs.tags.map((t) => () => (
-      <Item>
+      <Item onClick={t.oid ? () => onJump(t.oid!) : undefined}>
         <span className="truncate">{t.name}</span>
       </Item>
     )),

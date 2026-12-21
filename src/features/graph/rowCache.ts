@@ -2,11 +2,13 @@
  * The interface's window onto a repository's commit graph: rows are fetched from the
  * core a page at a time, kept in a bounded set of pages, and served from memory.
  *
- * Rows are addressed by index. Indexes belong to one generation of the graph; when the
- * core replaces the graph the owner calls {@link RowCache.invalidate}, which drops every
- * page and discards any reply still on its way.
+ * Rows are addressed by index, and an index means something only within one generation
+ * of the graph. Every reply says which generation answered it: an older one is dropped,
+ * a newer one moves the cache to that generation. When the cache moves, the pages of the
+ * generation on screen are kept aside, so the owner can keep drawing them until the new
+ * generation's rows for the same range have arrived. The two are never mixed.
  */
-import type { GraphRow, RepoId } from "../../ipc/bindings";
+import type { GraphPage, GraphRow, RepoId } from "../../ipc/bindings";
 
 /** Rows per request. */
 export const PAGE_SIZE = 500;
@@ -26,7 +28,7 @@ export const MAX_IN_FLIGHT = 4;
 /** After a page fails, it is not asked for again for this long. */
 export const RETRY_MS = 1000;
 
-export type FetchRows = (id: RepoId, start: number, end: number) => Promise<GraphRow[]>;
+export type FetchRows = (id: RepoId, start: number, end: number) => Promise<GraphPage>;
 
 export type RowCacheOptions = {
   /** Called after a page arrives, or when a failed page may be retried, so the owner can redraw. */
@@ -36,17 +38,40 @@ export type RowCacheOptions = {
    * retried after {@link RETRY_MS}.
    */
   onError?: (e: unknown) => void;
+  /** A reply came from a generation newer than any seen; the cache has moved to it. */
+  onNewerGeneration?: (generation: number) => void;
+};
+
+/** The rows to draw for a range: all from one generation. */
+export type RowView = {
+  row: (index: number) => GraphRow | undefined;
+  /** The rows are the previous generation's, kept until the current one's arrive. */
+  stale: boolean;
 };
 
 export type RowCache = {
-  /** The row at `index`, if its page has arrived. */
+  /** The row at `index` in the current generation, if its page has arrived. */
   get(index: number): GraphRow | undefined;
+  /**
+   * The rows to draw for `first..last`: the current generation's if it has every one of
+   * them (up to `currentLast`, where the current generation ends), else the previous
+   * generation's if those cover the range, else the current generation's with gaps.
+   */
+  view(first: number, last: number, currentLast?: number): RowView;
   /**
    * Plans rows `start..end` and one page either side: the visible pages first, then the
    * look-ahead. Pages planned earlier and no longer wanted are not asked for.
    */
   ensure(start: number, end: number): void;
-  /** Drops every page and every reply on its way, then fetches the last range ensured. */
+  /** The newest generation seen; -1 before any. */
+  generation(): number;
+  /**
+   * Moves to generation `g` if it is newer: the current pages are kept aside for drawing,
+   * replies on their way are dropped unless they turn out to be of `g`, and the last
+   * range planned is asked for again.
+   */
+  setGeneration(g: number): void;
+  /** Drops the current generation's pages and requests on their way, then fetches the last range again. */
   invalidate(): void;
   /**
    * Tells the cache how many rows the core knows. A page that arrived short, while the
@@ -60,12 +85,17 @@ export type RowCache = {
 type Page = { rows: GraphRow[]; used: number };
 
 export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOptions = {}): RowCache {
-  const pages = new Map<number, Page>();
+  let pages = new Map<number, Page>();
+  /** The previous generation's pages, while they may still be drawn. */
+  let stale: Map<number, Page> | null = null;
   const inFlight = new Set<number>();
   /** Pages that failed, until they may be asked for again. */
   const resting = new Map<number, ReturnType<typeof setTimeout>>();
-  // Replies are tagged with the epoch they were asked in; `invalidate` moves to the next.
+  let generation = -1;
+  // Requests are tagged with the epoch they were sent in; moving generation or
+  // invalidating starts a new one, so the bookkeeping of older requests is ignored.
   let epoch = 0;
+  let disposed = false;
   let known = Infinity;
   let clock = 0;
   /** The pages wanted now, in the order to ask for them. */
@@ -97,20 +127,26 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
     const asked = epoch;
     const start = page * PAGE_SIZE;
     fetch(id, start, start + PAGE_SIZE).then(
-      (rows) => {
-        if (asked !== epoch) return;
-        inFlight.delete(page);
+      (reply) => {
+        if (disposed) return;
+        if (asked === epoch) inFlight.delete(page);
+        // Rows of a replaced graph. Not asked for again here: the next `ensure` will.
+        if (reply.generation < generation) return;
+        if (reply.generation > generation) {
+          moveTo(reply.generation);
+          options.onNewerGeneration?.(reply.generation);
+        }
         reported = false;
         // A page the view has moved past is not worth a slot in a full cache.
         if (plan.includes(page) || pages.size < MAX_PAGES) {
-          pages.set(page, { rows, used: ++clock });
+          pages.set(page, { rows: reply.rows, used: ++clock });
           evict();
         }
         pump();
         options.onRows?.();
       },
       (e) => {
-        if (asked !== epoch) return;
+        if (disposed || asked !== epoch) return;
         inFlight.delete(page);
         resting.set(
           page,
@@ -141,17 +177,14 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
     }
   }
 
-  function ensure(start: number, end: number) {
+  function plan_(start: number, end: number) {
     lastRange = [start, end];
     const end_ = Math.min(end, known);
-    if (end_ <= start) {
-      plan = [];
-      return;
-    }
+    plan = [];
+    if (end_ <= start) return;
     const lastPage = Math.floor((known - 1) / PAGE_SIZE);
     const first = Math.floor(start / PAGE_SIZE);
     const last = Math.floor((end_ - 1) / PAGE_SIZE);
-    plan = [];
     for (let page = first; page <= last; page++) plan.push(page);
     for (let k = 1; k <= LOOK_AHEAD_PAGES; k++) {
       if (last + k <= lastPage) plan.push(last + k);
@@ -161,7 +194,24 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
       const have = pages.get(page);
       if (have) have.used = ++clock;
     }
+  }
+
+  function ensure(start: number, end: number) {
+    plan_(start, end);
     pump();
+  }
+
+  function rowIn(set: Map<number, Page>, index: number) {
+    return set.get(Math.floor(index / PAGE_SIZE))?.rows[index % PAGE_SIZE];
+  }
+
+  function covers(set: Map<number, Page>, first: number, last: number) {
+    for (let i = first; i < last; i += PAGE_SIZE - (i % PAGE_SIZE)) {
+      const page = set.get(Math.floor(i / PAGE_SIZE));
+      const lastInPage = Math.min(last, (Math.floor(i / PAGE_SIZE) + 1) * PAGE_SIZE) - 1;
+      if (!page || page.rows.length <= lastInPage % PAGE_SIZE) return false;
+    }
+    return true;
   }
 
   function clearResting() {
@@ -169,28 +219,58 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
     resting.clear();
   }
 
+  /** Starts a new epoch: requests on their way no longer hold slots or rest. */
+  function restart() {
+    epoch++;
+    inFlight.clear();
+    clearResting();
+    reported = false;
+  }
+
+  function moveTo(g: number) {
+    // Keep what is on screen: the current pages if they cover the range in view, or the
+    // older pages already kept aside if the current ones never did.
+    const range = lastRange;
+    if (pages.size > 0 && (!stale || (range && covers(pages, range[0], Math.min(range[1], known))))) {
+      stale = pages;
+    }
+    pages = new Map();
+    generation = g;
+    restart();
+  }
+
   return {
-    get(index) {
-      const page = pages.get(Math.floor(index / PAGE_SIZE));
-      return page?.rows[index % PAGE_SIZE];
+    get: (index) => rowIn(pages, index),
+    view(first, last, currentLast = last) {
+      const current = covers(pages, first, currentLast);
+      if (stale && !current && covers(stale, first, last)) {
+        const old = stale;
+        return { row: (i) => rowIn(old, i), stale: true };
+      }
+      // The current generation is drawn from now on: the old rows are no longer needed.
+      if (current) stale = null;
+      return { row: (i) => rowIn(pages, i), stale: false };
     },
     ensure,
+    generation: () => generation,
+    setGeneration(g) {
+      if (g <= generation) return;
+      moveTo(g);
+      if (lastRange) ensure(lastRange[0], lastRange[1]);
+    },
     invalidate() {
-      epoch++;
       pages.clear();
-      inFlight.clear();
-      clearResting();
-      reported = false;
+      restart();
       if (lastRange) ensure(lastRange[0], lastRange[1]);
     },
     setKnown(n) {
       known = n;
     },
     dispose() {
-      epoch++;
-      inFlight.clear();
-      clearResting();
+      disposed = true;
+      restart();
       plan = [];
+      stale = null;
     },
   };
 }

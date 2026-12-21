@@ -5,7 +5,7 @@ import type { GraphProgress, GraphRow } from "../../ipc/bindings";
 const commands = vi.hoisted(() => ({
   graphLen: vi.fn(),
   graphRows: vi.fn(),
-  graphSearch: vi.fn(),
+  graphIndexOf: vi.fn(),
 }));
 const measure = vi.hoisted(() => ({ markFirstGraphRows: vi.fn(), scrollIfMeasuring: vi.fn() }));
 vi.mock("../../measure/measure", () => measure);
@@ -22,7 +22,8 @@ vi.mock("../../ipc/bindings", () => ({
   },
 }));
 
-import { GraphCanvas } from "./GraphCanvas";
+import { createRef } from "react";
+import { GraphCanvas, type GraphHandle } from "./GraphCanvas";
 import { ROW_HEIGHT } from "./draw";
 import { PAGE_SIZE } from "./rowCache";
 
@@ -39,6 +40,14 @@ function row(index: number, tag = ""): GraphRow {
     refs: [],
   };
 }
+
+/** The graph the fake core serves. */
+let core: { generation: number; rowAt: (i: number) => GraphRow; indexOf: (oid: string) => number | null };
+const plainIndex = (oid: string) => (/^\d{40}$/.test(oid) ? Number(oid) : null);
+
+/** What the canvas showed in the last frame. */
+let texts: string[] = [];
+const shown = (s: string) => texts.some((t) => t.includes(s));
 
 const VIEWPORT = 600;
 let frames: FrameRequestCallback[] = [];
@@ -62,16 +71,28 @@ beforeEach(() => {
   const ctx = new Proxy(
     {},
     {
-      get: (_t, name) => (name === "measureText" ? (s: string) => ({ width: s.length * 7 }) : () => {}),
+      get: (_t, name) => {
+        if (name === "measureText") return (s: string) => ({ width: s.length * 7 });
+        if (name === "clearRect") return () => (texts = []);
+        if (name === "fillText") return (s: string) => texts.push(s);
+        return () => {};
+      },
       set: () => true,
     },
   );
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
   commands.graphLen.mockResolvedValue({ generation: 0, known: 100_000, complete: true });
+  texts = [];
+  core = { generation: 0, rowAt: (i) => row(i), indexOf: plainIndex };
   commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
-    Promise.resolve(Array.from({ length: Math.min(end, 100_000) - start }, (_, i) => row(start + i))),
+    Promise.resolve({
+      generation: core.generation,
+      rows: Array.from({ length: Math.max(0, Math.min(end, 100_000) - start) }, (_, i) => core.rowAt(start + i)),
+    }),
   );
-  commands.graphSearch.mockResolvedValue([]);
+  commands.graphIndexOf.mockImplementation((_id: number, oid: string) =>
+    Promise.resolve({ generation: core.generation, index: core.indexOf(oid) }),
+  );
 });
 afterEach(() => {
   cleanup();
@@ -121,7 +142,7 @@ test("blank rows are counted on the scroll element and the first real rows are m
   commands.graphRows.mockImplementation(
     (_id: number, start: number, end: number) =>
       new Promise((resolve) => {
-        releases.push(() => resolve(Array.from({ length: end - start }, (_, i) => row(start + i))));
+        releases.push(() => resolve({ generation: 0, rows: Array.from({ length: end - start }, (_, i) => row(start + i)) }));
       }),
   );
   render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
@@ -154,38 +175,130 @@ test("Down moves the selection and the selected summary is announced", async () 
   expect(liveText()).toContain("summary 5");
 });
 
-test("a new generation drops the old rows and keeps the selected commit selected", async () => {
+/** The core replaces the graph and says so. */
+async function replaceGraph(generation: number, known = 100_000, complete = true) {
+  await act(async () => {
+    for (const l of progress.listeners) l({ payload: { id: 3, generation, known, complete } });
+  });
+}
+
+test("a new generation refetches the range in view; the old rows stay drawn until the new ones arrive", async () => {
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await frame();
+  await frame();
+  expect(shown("summary 3")).toBe(true);
+  const scroller = screen.getByLabelText("Commit graph");
+  const blank = Number(scroller.dataset.blankRowsTotal);
+
+  // The new graph's rows are held back by the core for now.
+  const held: (() => void)[] = [];
+  commands.graphRows.mockClear();
+  commands.graphRows.mockImplementation(
+    (_id: number, start: number, end: number) =>
+      new Promise((resolve) =>
+        held.push(() =>
+          resolve({ generation: 1, rows: Array.from({ length: end - start }, (_, i) => row(start + i, "n")) }),
+        ),
+      ),
+  );
+  await replaceGraph(1);
+  await frame();
+  await frame();
+  expect(ranges()).toEqual([
+    [0, PAGE_SIZE],
+    [PAGE_SIZE, 2 * PAGE_SIZE],
+  ]);
+  // No blank flash: the old graph is still drawn, and only the old graph.
+  expect(shown("summary 3")).toBe(true);
+  expect(shown("summary n")).toBe(false);
+  expect(Number(scroller.dataset.blankRowsTotal)).toBe(blank);
+
+  await act(async () => held.forEach((r) => r()));
+  await frame();
+  expect(shown("summary n3")).toBe(true);
+  expect(shown("summary 3")).toBe(false);
+  expect(Number(scroller.dataset.blankRowsTotal)).toBe(blank);
+});
+
+test("a reply from an older generation is never drawn", async () => {
+  core.generation = 2;
+  commands.graphLen.mockResolvedValue({ generation: 2, known: 100_000, complete: true });
+  commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+    Promise.resolve({ generation: 1, rows: Array.from({ length: end - start }, (_, i) => row(start + i, "o")) }),
+  );
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await frame();
+  await frame();
+  expect(shown("summary o")).toBe(false);
+});
+
+test("the selection survives a new generation through graph_index_of", async () => {
   const onSelect = vi.fn();
   render(<GraphCanvas repoId={3} selectedOid={row(2).oid} onSelect={onSelect} />);
   await frame();
   await frame();
-  // The graph is replaced: rows now carry other ids, except the selected one.
-  commands.graphRows.mockClear();
-  commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
-    Promise.resolve(Array.from({ length: end - start }, (_, i) => (start + i === 7 ? row(2) : row(start + i, "f")))),
-  );
-  commands.graphSearch.mockResolvedValue([7]);
-  await act(async () => {
-    for (const l of progress.listeners) l({ payload: { id: 3, generation: 1, known: 100_000, complete: true } });
-  });
+  // In the new graph the selected commit sits at row 7.
+  core = {
+    generation: 1,
+    rowAt: (i) => (i === 7 ? row(2) : row(i, "f")),
+    indexOf: (oid) => (oid === row(2).oid ? 7 : null),
+  };
+  commands.graphIndexOf.mockClear();
+  await replaceGraph(1);
   await frame();
   await frame();
-  expect(ranges()[0]).toEqual([0, PAGE_SIZE]);
-  expect(commands.graphSearch).toHaveBeenCalledWith(3, row(2).oid);
+  expect(commands.graphIndexOf).toHaveBeenCalledWith(3, row(2).oid);
   expect(onSelect).not.toHaveBeenCalled();
   expect(liveText()).toContain("summary 2");
+  // Down moves from the commit's new row.
+  fireEvent.keyDown(screen.getByLabelText("Commit graph"), { key: "ArrowDown" });
+  expect(onSelect).toHaveBeenCalledWith(row(8, "f").oid);
 });
 
 test("a selected commit that is gone after a new generation is deselected", async () => {
   const onSelect = vi.fn();
   render(<GraphCanvas repoId={3} selectedOid={row(2).oid} onSelect={onSelect} />);
   await frame();
-  commands.graphSearch.mockResolvedValue([]);
-  await act(async () => {
-    for (const l of progress.listeners) l({ payload: { id: 3, generation: 1, known: 100_000, complete: true } });
-  });
+  core = { generation: 1, rowAt: (i) => row(i, "f"), indexOf: () => null };
+  // Still being laid out: the commit may yet appear.
+  await replaceGraph(1, 600, false);
+  await frame();
+  expect(onSelect).not.toHaveBeenCalled();
+  await replaceGraph(1, 100_000, true);
   await frame();
   expect(onSelect).toHaveBeenCalledWith(null);
+});
+
+test("reveal scrolls to a commit, waiting for the walk to reach it", async () => {
+  const handle = createRef<GraphHandle>();
+  commands.graphLen.mockResolvedValue({ generation: 0, known: 1000, complete: false });
+  core.indexOf = () => null;
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  const scroller = screen.getByLabelText("Commit graph");
+  await act(async () => handle.current!.reveal(row(40_000).oid));
+  expect(scroller.scrollTop).toBe(0);
+  // The walk reaches it.
+  core.indexOf = plainIndex;
+  await replaceGraph(0, 50_000, false);
+  await frame();
+  expect(scroller.scrollTop).toBe(40_000 * ROW_HEIGHT - VIEWPORT / 2);
+  // Revealing the same commit again after scrolling away goes back to it.
+  scroller.scrollTop = 0;
+  await act(async () => handle.current!.reveal(row(40_000).oid));
+  expect(scroller.scrollTop).toBe(40_000 * ROW_HEIGHT - VIEWPORT / 2);
+});
+
+test("reveal does nothing for a commit the completed walk never reached", async () => {
+  const handle = createRef<GraphHandle>();
+  core.indexOf = () => null;
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await act(async () => handle.current!.reveal("f".repeat(40)));
+  await replaceGraph(0, 100_000, true);
+  expect(screen.getByLabelText("Commit graph").scrollTop).toBe(0);
 });
 
 test("progress of another repository is ignored", async () => {
