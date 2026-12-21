@@ -13,7 +13,19 @@
  * Unsaved edits are never written without the person's action and never lost silently:
  * Close asks before dropping them; anything else that closes the editor (choosing
  * another file or a commit, switching tab) keeps them as a draft, restored when the file
- * is opened again. Taking a side over edits asks first.
+ * is opened again. Taking a side over edits asks first. While the editor has unsaved
+ * edits they are registered in `drafts.ts`, so a Skip or Abort confirmation names them.
+ *
+ * The editor belongs to one stop of one operation: the working changes key it by the
+ * path, the operation in progress and the stop number (`drafts.ts`), so after a
+ * Continue, Skip or Abort, or when the operation changes, it is a new editor that reads
+ * the file afresh. Within a stop the file is read again on every working-tree or index
+ * change: an unedited editor shows the new content; one with unsaved edits keeps them,
+ * says the file changed on disk, and Save asks before replacing the newer content.
+ * Every save reads the file first and asks the same when it is not the text the editor
+ * was loaded from. That narrows the window but cannot close it: `file_write` replaces
+ * the file atomically, not conditionally, so a change made between that read and the
+ * write is overwritten.
  *
  * A file the editor cannot show (binary, too large, not UTF-8, absent from the working
  * tree) still offers taking a side, and marking it resolved as the working tree has it.
@@ -21,13 +33,14 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { commands, type ConflictSide, type OpKind, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
+import { onRepoChanged } from "../../ipc/events";
 import { refreshStatus } from "../changes/statusStore";
 import { confirm } from "../confirm/confirm";
 import type { TextHandle } from "../diff/DiffEditor";
 import { LazyTextEditor, loadedEditor, loadEditor } from "../diff/editorChunk";
 import { runWrite, useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
-import { discardEpoch, dropDraft, getDraft, setDraft } from "./drafts";
+import { dropDraft, getDraft, hasSavedEdits, setDraft, setLiveEdits, setSavedEdits, stopNumber } from "./drafts";
 import { conflictLabels } from "./labels";
 
 type Props = {
@@ -46,60 +59,108 @@ type Props = {
 
 type Phase =
   | { k: "reading" }
-  | { k: "text"; base: string; initial: string; note: string | null }
+  /** `version` changes when the file is shown afresh, so the editor starts over. */
+  | { k: "text"; base: string; initial: string; note: string | null; version: number }
   | { k: "unreadable"; reason: string };
 
 /** A line that looks like a conflict marker. */
 const MARKER = /^(<{7}|={7}|>{7}|\|{7})(\s|$)/m;
 
-/** Edits saved here and not yet resolved: taking a side over them asks first. */
-const savedEdits = new Set<string>();
-
 export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Props) {
   const [phase, setPhase] = useState<Phase>({ k: "reading" });
   const [editorCode, setEditorCode] = useState<"loading" | "ready" | "failed">(loadedEditor() ? "ready" : "loading");
   const [dirty, setDirty] = useState(false);
+  // The file on disk is no longer the text the editor was loaded from.
+  const [diskChanged, setDiskChanged] = useState(false);
   const running = useWriteInFlight(repoId);
   const editor = useRef<TextHandle>(null);
   const dirtyNow = useRef(false);
+  const diskChangedNow = useRef(false);
   const alive = useRef(true);
   // Withdraws this editor's confirmations when it goes.
   const lifetime = useRef(new AbortController());
+  // The file's text the editor was loaded from (or last saved).
   const baseNow = useRef("");
+  // Increases with every read of the file and around every save: only the newest
+  // read's answer is used, and none that may have started before a save ended.
+  const readRequest = useRef(0);
+  // Increases every time the file is shown afresh (loaded, reloaded): a save is bound
+  // to the number at its click and abandoned once it changes.
+  const loaded = useRef(0);
+  // The saves under way; aborted by a reload, which withdraws their questions.
+  const attempts = useRef(new Set<AbortController>());
   const stillConflicted = useRef(isConflicted);
   stillConflicted.current = isConflicted;
+  // The stop this editor was opened in.
+  const stop = useRef(stopNumber(repoId));
   const labels = conflictLabels(op);
-  const key = `${repoId}\u0000${path}`;
+
+  function markDiskChanged(changed: boolean) {
+    diskChangedNow.current = changed;
+    setDiskChanged(changed);
+  }
+
+  /** Shows `text`, the file as on disk now, from scratch. */
+  function load(text: string, note: string | null = null, initial = text) {
+    // What the editor shows is no longer what any save under way was asked for.
+    loaded.current++;
+    for (const attempt of attempts.current) attempt.abort();
+    attempts.current.clear();
+    baseNow.current = text;
+    markDiskChanged(false);
+    setPhase((was) => ({ k: "text", base: text, initial, note, version: was.k === "text" ? was.version + 1 : 0 }));
+  }
 
   useEffect(() => {
     alive.current = true;
     const life = new AbortController();
     lifetime.current = life;
-    let current = true;
+    const request = ++readRequest.current;
     commands.fileRead(repoId, path).then(
       (text) => {
-        if (!current) return;
-        baseNow.current = text;
+        if (!alive.current || request !== readRequest.current) return;
         const draft = getDraft(repoId, path);
-        if (!draft) return setPhase({ k: "text", base: text, initial: text, note: null });
-        setPhase({
-          k: "text",
-          base: text,
-          initial: draft.text,
-          note:
-            draft.base === text
-              ? "Your unsaved edits are restored."
-              : "Your unsaved edits are restored, but the file changed on disk since you made them: saving replaces what is on disk with them.",
-        });
+        if (!draft) return load(text);
+        load(
+          text,
+          draft.base === text
+            ? "Your unsaved edits are restored."
+            : "Your unsaved edits are restored, but the file changed on disk since you made them: saving replaces what is on disk with them.",
+          draft.text,
+        );
+        if (draft.base !== text) markDiskChanged(true);
       },
-      (e) => current && setPhase({ k: "unreadable", reason: toCoreError(e).message }),
+      (e) => alive.current && request === readRequest.current && setPhase({ k: "unreadable", reason: toCoreError(e).message }),
     );
+    // The file changed on disk (Git, a terminal, another editor): read it again.
+    const stopListening = onRepoChanged(repoId, (scopes) => {
+      if (scopes.includes("Worktree") || scopes.includes("Index")) reread();
+    });
     return () => {
-      current = false;
       alive.current = false;
       life.abort();
+      stopListening();
+      setLiveEdits(repoId, path, false);
     };
   }, [repoId, path]);
+
+  /**
+   * Reads the file again. Unedited, the editor shows it; with unsaved edits, their text
+   * stays and the editor says the file changed on disk, and Save asks first.
+   */
+  function reread() {
+    const request = ++readRequest.current;
+    commands.fileRead(repoId, path).then(
+      (text) => {
+        if (!alive.current || request !== readRequest.current || text === baseNow.current) return;
+        if (dirtyNow.current) markDiskChanged(true);
+        else load(text);
+      },
+      // The file may be gone or unreadable now; the status says whether it is still
+      // conflicted, and Save reads it again before writing.
+      () => {},
+    );
+  }
 
   useEffect(() => {
     if (editorCode !== "loading") return;
@@ -116,11 +177,10 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
     };
   }, [editorCode]);
 
-  const epoch = useRef(discardEpoch(repoId));
-
   /** The editor went away: its unsaved edits become a draft, or are dropped, said so. */
   function keep(text: string) {
-    if (!dirtyNow.current || discardEpoch(repoId) !== epoch.current) return dropDraft(repoId, path);
+    // A stop that has ended took its edits with it, as its confirmation said.
+    if (!dirtyNow.current || stopNumber(repoId) !== stop.current) return dropDraft(repoId, path);
     if (stillConflicted.current && !stillConflicted.current()) {
       dropDraft(repoId, path);
       notifyError({
@@ -136,6 +196,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   function onDirty(d: boolean) {
     dirtyNow.current = d;
     setDirty(d);
+    if (stopNumber(repoId) === stop.current) setLiveEdits(repoId, path, d);
   }
 
   function ask(options: { title: string; body: string; action: string }) {
@@ -157,10 +218,40 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
     });
   }
 
+  /**
+   * Saves the text in the editor, as one attempt bound to the editor as it was at the
+   * click: its text, the file content it was loaded from, and the load number. If the
+   * file is shown afresh at any later step (a reload while a question of this save is
+   * open withdraws the question), the attempt is abandoned with a notice and nothing is
+   * written or marked. Before writing, the file is read and compared with the content
+   * captured at the click; a difference asks first, a failed read is shown and ends it.
+   */
   function save(markResolved: boolean) {
     const text = editor.current?.text();
     if (text === undefined) return;
-    const check =
+    const base = baseNow.current;
+    const version = loaded.current;
+    const attempt = new AbortController();
+    const life = lifetime.current;
+    const end = () => {
+      attempts.current.delete(attempt);
+      life.signal.removeEventListener("abort", follow);
+    };
+    const follow = () => attempt.abort();
+    life.signal.addEventListener("abort", follow, { once: true });
+    attempts.current.add(attempt);
+
+    /** Whether the attempt still stands; says so when a reload ended it. */
+    const current = () => {
+      if (!alive.current || life.signal.aborted) return false;
+      if (loaded.current === version && !attempt.signal.aborted) return true;
+      notifyError({ kind: "Internal", message: "The file changed while you were saving. Nothing was written.", detail: null });
+      return false;
+    };
+    const ask = (options: { title: string; body: string; action: string }) =>
+      confirm({ ...options, danger: true, signal: attempt.signal }).then((yes) => (current() ? yes : false));
+
+    const markers =
       markResolved && MARKER.test(text)
         ? ask({
             title: `Mark ${path} resolved with conflict markers in it?`,
@@ -170,33 +261,68 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
             action: "Mark resolved anyway",
           })
         : Promise.resolve(true);
-    check.then((yes) => {
-      if (!yes) return;
-      let written = false;
-      runWrite(repoId, markResolved ? `Resolving ${path}` : `Saving ${path}`, async () => {
-        await commands.fileWrite(repoId, path, text);
-        written = true;
-        if (markResolved) await commands.conflictMarkResolved(repoId, path);
-      }).then((r) => {
-        if (r === null) notifyError({ kind: "Busy", message: "Another change is still running. Save again when it has finished.", detail: null });
-        if (written) {
-          baseNow.current = text;
-          savedEdits.add(key);
-          if (alive.current) editor.current?.saved(text);
-        }
-        if (r && !r.ok) notifyError(r.error);
-        if (r?.ok && markResolved) {
-          savedEdits.delete(key);
-          dropDraft(repoId, path);
-        }
-        refreshStatus(repoId);
+    markers
+      .then((yes) => {
+        if (!yes) return false;
+        // The file as on disk now, compared with what the editor was loaded from.
+        return commands.fileRead(repoId, path).then(
+          (disk) => {
+            if (!current()) return false;
+            if (disk === base && !diskChangedNow.current) return true;
+            markDiskChanged(true);
+            return ask({
+              title: `${path} changed on disk. Replace it?`,
+              body:
+                `${path} is no longer the text this editor was loaded from: something changed it since (Git, a terminal, ` +
+                `another editor). Saving replaces the newer content on disk with the text in the editor; that newer content is lost.`,
+              action: "Replace it",
+            });
+          },
+          (e) => {
+            if (alive.current) notifyError(toCoreError(e));
+            return false;
+          },
+        );
+      })
+      .then((yes) => {
+        if (!yes || !current()) return end();
+        let written = false;
+        let abandoned = false;
+        readRequest.current++;
+        runWrite(repoId, markResolved ? `Resolving ${path}` : `Saving ${path}`, async () => {
+          // The last moment before anything is sent.
+          if (loaded.current !== version || attempt.signal.aborted) {
+            abandoned = true;
+            return;
+          }
+          await commands.fileWrite(repoId, path, text);
+          written = true;
+          if (markResolved) await commands.conflictMarkResolved(repoId, path);
+        }).then((r) => {
+          end();
+          // Reads that may have started before the write ended are not used.
+          readRequest.current++;
+          if (abandoned) current();
+          if (r === null) notifyError({ kind: "Busy", message: "Another change is still running. Save again when it has finished.", detail: null });
+          if (written) {
+            baseNow.current = text;
+            markDiskChanged(false);
+            setSavedEdits(repoId, path, true);
+            if (alive.current) editor.current?.saved(text);
+          }
+          if (r && !r.ok) notifyError(r.error);
+          if (r?.ok && !abandoned && markResolved) {
+            setSavedEdits(repoId, path, false);
+            dropDraft(repoId, path);
+          }
+          refreshStatus(repoId);
+        });
       });
-    });
   }
 
   function take(side: ConflictSide) {
     const name = side === "Ours" ? labels.ours : labels.theirs;
-    const edited = dirtyNow.current || savedEdits.has(key);
+    const edited = dirtyNow.current || hasSavedEdits(repoId, path);
     const check = edited
       ? ask({
           title: `Replace ${path} with “${name}”?`,
@@ -211,7 +337,8 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
         else if (!r.ok) notifyError(r.error);
         else {
           dirtyNow.current = false;
-          savedEdits.delete(key);
+          setLiveEdits(repoId, path, false);
+          setSavedEdits(repoId, path, false);
           dropDraft(repoId, path);
         }
         refreshStatus(repoId);
@@ -249,6 +376,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           {path}
         </span>
         {dirty && <span className="shrink-0 text-accent">unsaved edits</span>}
+        {diskChanged && <span className="shrink-0 text-danger">changed on disk</span>}
         <span className="ml-auto flex shrink-0 items-center gap-1">
           {phase.k !== "reading" && takeButtons}
           {phase.k === "text" && (
@@ -290,6 +418,11 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           </>
         )}
         {phase.k === "text" && phase.note && <span className="block text-accent">{phase.note}</span>}
+        {phase.k === "text" && diskChanged && !phase.note && (
+          <span className="block text-danger">
+            The file changed on disk since it was opened here. Your edits are kept; saving asks before it replaces the newer content.
+          </span>
+        )}
       </p>
       <div className="min-h-0 flex-1">
         {phase.k === "reading" && <p className="px-3 py-1 text-xs text-fg-muted">Reading {path}…</p>}
@@ -299,6 +432,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
         {phase.k === "text" && editorCode === "ready" && (
           <Suspense fallback={null}>
             <LazyTextEditor
+              key={phase.version}
               handle={editor}
               initial={phase.initial}
               base={phase.base}

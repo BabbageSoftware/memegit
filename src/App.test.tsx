@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({
@@ -18,12 +18,19 @@ const commands = vi.hoisted(() => ({
   measureMark: vi.fn(),
   measureConfig: vi.fn(),
   status: vi.fn(),
+  fileRead: vi.fn(),
 }));
+const changed = vi.hoisted(() => ({ listeners: [] as ((e: { payload: unknown }) => void)[] }));
 vi.mock("./ipc/bindings", () => ({
   commands,
   events: {
     graphProgress: { listen: () => Promise.resolve(() => {}) },
-    repoChanged: { listen: () => Promise.resolve(() => {}) },
+    repoChanged: {
+      listen: (cb: (e: { payload: unknown }) => void) => {
+        changed.listeners.push(cb);
+        return Promise.resolve(() => (changed.listeners = changed.listeners.filter((l) => l !== cb)));
+      },
+    },
     repoGone: { listen: () => Promise.resolve(() => {}) },
   },
 }));
@@ -35,6 +42,7 @@ afterEach(cleanup);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  changed.listeners = [];
   clearNotices();
   commands.appVersion.mockResolvedValue("9.8.7");
   commands.startupCheck.mockResolvedValue(null);
@@ -104,4 +112,48 @@ test("an open repository shows its references, graph and the working changes", a
   expect(commands.status).toHaveBeenCalledWith(4);
   expect(commands.refsList).toHaveBeenCalledWith(4);
   expect(commands.graphLen).toHaveBeenCalledWith(4);
+});
+
+test("the header follows HEAD through the read-only references list, never by restoring the session", async () => {
+  const proj = { id: 4, name: "proj", path: "/work/proj", head: { Branch: "main" } };
+  commands.sessionRestore.mockResolvedValue({ tabs: [proj], active: 0, recent: [], dropped: [] });
+  render(<App />);
+  expect(await screen.findByText("main", { selector: "header p" })).toBeTruthy();
+  const restores = commands.sessionRestore.mock.calls.length;
+  // Every references read from now on waits; the test answers them out of order.
+  const pending: ((v: unknown) => void)[] = [];
+  commands.refsList.mockImplementation(() => new Promise((r) => pending.push(r)));
+  const emit = () => act(async () => changed.listeners.forEach((l) => l({ payload: { id: 4, scopes: ["Refs"] } })));
+  await emit();
+  const older = pending.length;
+  await emit();
+  const refs = (name: string) => ({ head: { Branch: name }, locals: [], remotes: [], tags: [], stashes: [] });
+  await act(async () => pending.slice(older).forEach((r) => r(refs("feature"))));
+  expect(screen.getByText("feature", { selector: "header p" })).toBeTruthy();
+  // The older answers, arriving late, are dropped.
+  await act(async () => pending.slice(0, older).forEach((r) => r(refs("stale"))));
+  expect(screen.getByText("feature", { selector: "header p" })).toBeTruthy();
+  expect(commands.sessionRestore.mock.calls.length).toBe(restores);
+});
+
+test("closing the active tab with the conflict editor open asks nothing more of its repository", async () => {
+  const proj = { id: 4, name: "proj", path: "/work/proj", head: { Branch: "main" } };
+  commands.sessionRestore.mockResolvedValue({ tabs: [proj], active: 0, recent: [], dropped: [] });
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Merge" });
+  commands.fileRead.mockResolvedValue("x\n");
+  render(<App />);
+  fireEvent.click(await screen.findByTitle("Resolve a.txt"));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(commands.fileRead).toHaveBeenCalledWith(4, "a.txt");
+
+  commands.repoClose.mockResolvedValue(null);
+  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
+  const before = Object.values(commands).map((c) => c.mock.calls.length);
+  fireEvent.click(screen.getByRole("button", { name: "Close proj" }));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  const after = Object.entries(commands).flatMap(([name, c], i) =>
+    c.mock.calls.slice(before[i]).filter((args) => args[0] === 4 && name !== "repoClose").map(() => name),
+  );
+  expect(after).toEqual([]);
 });

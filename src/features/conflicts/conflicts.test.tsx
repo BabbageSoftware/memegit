@@ -13,6 +13,7 @@ const commands = vi.hoisted(() => ({
   fileWrite: vi.fn(),
   conflictMarkResolved: vi.fn(),
   conflictTake: vi.fn(),
+  diffWorktreeFile: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -29,6 +30,7 @@ vi.mock("../../ipc/bindings", () => ({
   commands,
   events: { repoChanged: event("changed"), repoGone: event("gone") },
 }));
+vi.mock("../../measure/measure", () => ({ stageIfMeasuring: vi.fn(), stagedListPainted: vi.fn() }));
 
 // The real editor is CodeMirror; the stand-in is a text box with the same contract.
 type StandInProps = {
@@ -67,6 +69,7 @@ vi.mock("../diff/DiffEditor", () => ({
   },
 }));
 
+import { ChangesPanel } from "../changes/ChangesPanel";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { clearNotices, Notices } from "../oplog/Notice";
 import { ConflictBanner } from "./ConflictBanner";
@@ -278,4 +281,236 @@ test("a file the editor cannot show offers taking a side and says what it does",
   fireEvent.click(screen.getByRole("button", { name: "Take Your commit" }));
   await settle();
   expect(commands.conflictTake).toHaveBeenCalledWith(1, "img.png", "Theirs");
+});
+
+async function emitChanged(scopes: string[]) {
+  await act(async () => {
+    for (const l of listeners.map.get("changed") ?? []) l({ payload: { id: 1, scopes } });
+  });
+  await settle();
+  await settle();
+}
+
+const box = () => screen.getByRole("textbox", { name: "Resolve a.txt" }) as HTMLTextAreaElement;
+
+/** The working changes and the banner, as the workspace shows them, with a.txt open. */
+async function showResolving(op: "Rebase" | "Merge", text: string) {
+  commands.status.mockResolvedValue(status({ in_progress: op, conflicted: ["a.txt"] }));
+  commands.fileRead.mockResolvedValue(text);
+  render(
+    <>
+      <Notices />
+      <ConflictBanner repoId={1} />
+      <ChangesPanel repoId={1} />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+  fireEvent.click(screen.getByTitle("Resolve a.txt"));
+  await settle();
+  await settle();
+}
+
+test("after Skip lands on a new conflict in the same file, the editor shows the new text and saves only that", async () => {
+  await showResolving("Rebase", "OLD stop\n");
+  expect(box().value).toBe("OLD stop\n");
+  commands.opSkip.mockResolvedValue("Conflicts");
+  commands.fileRead.mockResolvedValue("NEW stop\n");
+  fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Skip commit" }));
+  await settle();
+  await settle();
+  expect(commands.opSkip).toHaveBeenCalled();
+  expect(box().value).toBe("NEW stop\n");
+  fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+  await settle();
+  await settle();
+  expect(commands.fileWrite).toHaveBeenCalledTimes(1);
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "NEW stop\n");
+});
+
+test("a file that changes on disk while the editor shows it unedited is read again", async () => {
+  await showEditor("first\n");
+  expect(box().value).toBe("first\n");
+  commands.fileRead.mockResolvedValue("second\n");
+  await emitChanged(["Worktree"]);
+  expect(box().value).toBe("second\n");
+  expect(screen.queryByText(/changed on disk/)).toBeNull();
+});
+
+test("a file that changes on disk under unsaved edits keeps them, says so, and Save asks first", async () => {
+  await showEditor("first\n");
+  fireEvent.change(box(), { target: { value: "mine\n" } });
+  commands.fileRead.mockResolvedValue("theirs on disk\n");
+  await emitChanged(["Worktree"]);
+  expect(box().value).toBe("mine\n");
+  expect(screen.getByText(/The file changed on disk since it was opened here/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  await settle();
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog.textContent).toContain("newer content on disk");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(commands.fileWrite).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Replace it" }));
+  await settle();
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine\n");
+});
+
+test("Save reads the file first and asks when it changed since it was loaded", async () => {
+  await showEditor("first\n");
+  fireEvent.change(box(), { target: { value: "mine\n" } });
+  // Changed without an event reaching the editor yet.
+  commands.fileRead.mockResolvedValue("changed quietly\n");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain("newer content on disk");
+  expect(commands.fileWrite).not.toHaveBeenCalled();
+});
+
+test("Abort with the editor open and edited names the file; cancelled keeps the edits, confirmed closes it writing nothing", async () => {
+  await showResolving("Merge", "conflicted\n");
+  fireEvent.change(box(), { target: { value: "half done\n" } });
+  fireEvent.click(screen.getByRole("button", { name: "Abort" }));
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain("a.txt");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(box().value).toBe("half done\n");
+
+  commands.opAbort.mockResolvedValue(null);
+  fireEvent.click(screen.getByRole("button", { name: "Abort" }));
+  await settle();
+  commands.status.mockResolvedValue(status());
+  fireEvent.click(screen.getByRole("button", { name: "Abort the merge" }));
+  await settle();
+  await settle();
+  expect(screen.queryByRole("textbox", { name: "Resolve a.txt" })).toBeNull();
+  expect(commands.fileWrite).not.toHaveBeenCalled();
+  // Dropped as the confirmation said: no later notice about them.
+  expect(screen.queryByText(/were dropped/)).toBeNull();
+});
+
+test("after an abort and a new conflict, taking a side does not claim earlier edits are lost", async () => {
+  await showResolving("Merge", "conflicted\n");
+  fireEvent.change(box(), { target: { value: "saved here\n" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  await settle();
+  expect(commands.fileWrite).toHaveBeenCalled();
+  commands.opAbort.mockResolvedValue(null);
+  fireEvent.click(screen.getByRole("button", { name: "Abort" }));
+  await settle();
+  commands.status.mockResolvedValue(status());
+  fireEvent.click(screen.getByRole("button", { name: "Abort the merge" }));
+  await settle();
+  await settle();
+  cleanup();
+
+  commands.conflictTake.mockResolvedValue(null);
+  await showResolving("Merge", "conflicted again\n");
+  fireEvent.click(screen.getByRole("button", { name: "Take Current branch" }));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.conflictTake).toHaveBeenCalledWith(1, "a.txt", "Ours");
+});
+
+/** A promise settled by the test. */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)));
+  return { promise, resolve, reject };
+}
+
+const MARKED = "<<<<<<< HEAD\nold mine\n=======\nold theirs\n>>>>>>> feat\n";
+const NEXT = "<<<<<<< HEAD\nnew mine\n=======\nnew theirs\n>>>>>>> feat\n";
+
+test("a reload while the markers question is open withdraws it, and nothing is written", async () => {
+  await showEditor(MARKED);
+  fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain("conflict markers");
+  commands.fileRead.mockResolvedValue(NEXT);
+  await emitChanged(["Worktree", "Index"]);
+  expect(box().value).toBe(NEXT);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("The file changed while you were saving. Nothing was written.");
+  expect(commands.fileWrite).not.toHaveBeenCalled();
+  expect(commands.conflictMarkResolved).not.toHaveBeenCalled();
+});
+
+test("a reload after the markers answer, before the pre-save read returns, writes nothing", async () => {
+  await showEditor(MARKED);
+  fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+  await settle();
+  const preSave = deferred<string>();
+  commands.fileRead.mockReturnValueOnce(preSave.promise).mockResolvedValue(NEXT);
+  fireEvent.click(screen.getByRole("button", { name: "Mark resolved anyway" }));
+  await settle();
+  await emitChanged(["Worktree"]);
+  expect(box().value).toBe(NEXT);
+  // The pre-save read sees the new stop's text, which is the editor's new base.
+  await act(async () => preSave.resolve(NEXT));
+  await settle();
+  expect(commands.fileWrite).not.toHaveBeenCalled();
+  expect(commands.conflictMarkResolved).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toContain("Nothing was written.");
+});
+
+test("a reload between the pre-save read and the write writes nothing", async () => {
+  await showEditor("plain\n");
+  const preSave = deferred<string>();
+  commands.fileRead.mockReturnValueOnce(preSave.promise).mockResolvedValue("replaced\n");
+  fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+  await settle();
+  await emitChanged(["Worktree"]);
+  expect(box().value).toBe("replaced\n");
+  // The pre-save read had seen the text from the click: alone, it would allow the save.
+  await act(async () => preSave.resolve("plain\n"));
+  await settle();
+  expect(commands.fileWrite).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toContain("Nothing was written.");
+});
+
+test("a reload while “Replace it?” is open withdraws it, and nothing is written", async () => {
+  await showEditor("plain\n");
+  commands.fileRead.mockResolvedValue("changed quietly\n");
+  fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+  await settle();
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain("Replace it?");
+  await emitChanged(["Worktree"]);
+  expect(box().value).toBe("changed quietly\n");
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.fileWrite).not.toHaveBeenCalled();
+});
+
+test("a failed pre-save read is shown and offers no write", async () => {
+  await showEditor("plain\n");
+  commands.fileRead.mockRejectedValueOnce({ kind: "Io", message: "\"a.txt\" is not in the working tree.", detail: null });
+  fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+  await settle();
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("is not in the working tree");
+  expect(commands.fileWrite).not.toHaveBeenCalled();
+});
+
+test("with no reload, Save writes the editor's text once, then marks it resolved", async () => {
+  await showEditor("plain\n");
+  fireEvent.change(box(), { target: { value: "resolved\n" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+  await settle();
+  await settle();
+  expect(commands.fileWrite).toHaveBeenCalledTimes(1);
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "resolved\n");
+  expect(commands.conflictMarkResolved).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("alert")).toBeNull();
 });

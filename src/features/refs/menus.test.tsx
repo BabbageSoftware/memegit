@@ -139,6 +139,8 @@ test("hard reset, stash drop and force delete each ask for confirmation", async 
   expect(dialog.textContent).toContain("ddddddd");
   expect(dialog.textContent).toContain("Fix it");
   expect(dialog.textContent).toMatch(/uncommitted changes in the working tree and the index/);
+  // Git's hard reset removes untracked files in the way of the commit's files: said so.
+  expect(dialog.textContent).toMatch(/Untracked files are kept, except those in the way of files in ddddddd/);
   expect(commands.reset).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole("button", { name: "Reset hard" }));
   await settle();

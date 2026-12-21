@@ -38,3 +38,34 @@ test("the text editor keeps the file's line endings, reports edits and marks con
   unmount();
   expect(onUnmount).toHaveBeenCalledWith("both\r\n");
 });
+
+/** Presses `key` with Ctrl (CodeMirror's Mod outside macOS, as in jsdom). */
+function press(view: EditorView, key: string, extra: Partial<KeyboardEventInit> = {}) {
+  act(() => {
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true, ...extra }));
+  });
+}
+
+test("the text editor undoes and redoes edits", () => {
+  const handle = createRef<TextHandle>();
+  const { container } = render(<TextEditor initial={"a\n"} base={"a\n"} label="Resolve a.txt" onDirty={() => {}} handle={handle} />);
+  const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+  act(() => view.dispatch({ changes: { from: 1, insert: " typed" }, userEvent: "input.type" }));
+  expect(handle.current!.text()).toBe("a typed\n");
+  press(view, "z");
+  expect(handle.current!.text()).toBe("a\n");
+  press(view, "y");
+  expect(handle.current!.text()).toBe("a typed\n");
+});
+
+test("the read-only diff editors gain no editing keys", () => {
+  const meta: LineMeta[] = [{ kind: "Context", oldNo: 1, newNo: 1, hunkStart: false, noNewline: false, hunk: 0, line: 0 }];
+  for (const onSelectionChange of [undefined, () => {}]) {
+    const { container, unmount } = render(<DiffEditor text="line" lineMeta={meta} onSelectionChange={onSelectionChange} />);
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    for (const key of ["Enter", "Backspace", "Delete", "z", "y"]) press(view, key, { ctrlKey: key === "z" || key === "y" });
+    press(view, "ArrowUp", { altKey: true, ctrlKey: false });
+    expect(view.state.doc.toString()).toBe("line");
+    unmount();
+  }
+});

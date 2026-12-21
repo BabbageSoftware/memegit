@@ -158,7 +158,8 @@ export function reset(bench: Workbench, c: CommitTarget, mode: ResetMode) {
     body:
       `${branch} moves to commit ${short(c.oid)} “${c.summary}”.\n\n` +
       `All uncommitted changes in the working tree and the index are lost: every staged change, and every ` +
-      `unstaged change to a tracked file. Untracked files are kept. Commits on ${branch} that ` +
+      `unstaged change to a tracked file. Untracked files are kept, except those in the way of files ` +
+        `in ${short(c.oid)}: Git overwrites or removes them. Commits on ${branch} that ` +
       `${short(c.oid)} does not contain are no longer on it.`,
     action: "Reset hard",
   }).then((yes) => {
