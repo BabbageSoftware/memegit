@@ -1,0 +1,461 @@
+//! The commit graph: walk order, lanes, edges, labels and search, on real repositories.
+
+mod common;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use common::TestRepo;
+use memegit_core::Repo;
+use memegit_core::graph::{GraphLen, GraphRow, GraphStore};
+use memegit_core::read::refs::{RefKind, RefLabel};
+
+/// Starts a store on `repo` and waits until its walk is complete.
+fn complete(repo: &Repo) -> GraphStore {
+    let store = GraphStore::start(repo, |_| {});
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !store.len().complete {
+        assert!(Instant::now() < deadline, "graph walk did not complete");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    store
+}
+
+fn all_rows(store: &GraphStore) -> Vec<GraphRow> {
+    store.rows(0, store.len().known)
+}
+
+/// A 3,000-commit history from the fixture generator, made once and kept in Cargo's
+/// temporary folder for later runs (the generator keeps a repository that exists).
+fn history() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("graph-history-3000");
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let status = Command::new(cargo)
+            .args([
+                "run",
+                "--quiet",
+                "--release",
+                "-p",
+                "memegit-fixtures",
+                "--",
+            ])
+            .arg("history")
+            .arg(&path)
+            .args(["--commits", "3000", "--refs", "60", "--seed", "1"])
+            .status()
+            .expect("run the fixture generator");
+        assert!(status.success(), "fixture generator failed");
+        path
+    })
+}
+
+/// `git rev-list --parents` over everything the graph walks: each commit and its parents.
+fn parents_of_everything(dir: &Path) -> Vec<Vec<String>> {
+    let out = Command::new("git")
+        .args(["rev-list", "--parents", "--all"])
+        .current_dir(dir)
+        .output()
+        .expect("run git rev-list");
+    assert!(out.status.success());
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| line.split(' ').map(String::from).collect())
+        .collect()
+}
+
+#[test]
+fn linear_history_uses_one_lane() {
+    let t = TestRepo::new();
+    for i in 0..5 {
+        t.commit(&format!("commit {i}"));
+    }
+    let store = complete(&t.repo());
+    assert_eq!(
+        store.len(),
+        GraphLen {
+            known: 5,
+            complete: true
+        }
+    );
+    let rows = all_rows(&store);
+    assert_eq!(rows.len(), 5);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.lane, 0, "row {i}");
+        assert!(!row.is_merge);
+        assert_eq!(row.summary, format!("commit {}", 4 - i));
+        assert_eq!(row.author, "Test");
+        let lanes: Vec<(u16, u16)> = row.edges.iter().map(|e| (e.from, e.to)).collect();
+        if i == 4 {
+            assert!(lanes.is_empty(), "the root commit has no edges");
+        } else {
+            assert_eq!(lanes, [(0, 0)], "row {i}");
+            assert_eq!(row.edges[0].color, row.color);
+        }
+    }
+}
+
+#[test]
+fn children_always_precede_parents() {
+    let dir = history();
+    let store = complete(&Repo::open(dir).unwrap());
+    let commits = parents_of_everything(dir);
+    assert_eq!(store.len().known as usize, commits.len());
+    for ids in &commits {
+        let child = store.index_of(&ids[0]).expect("every commit has a row");
+        for parent in &ids[1..] {
+            let parent = store.index_of(parent).expect("every parent has a row");
+            assert!(child < parent, "{} is above its parent", ids[0]);
+        }
+    }
+    let rows = all_rows(&store);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(store.index_of(&row.oid), Some(i as u32));
+    }
+}
+
+#[test]
+fn merge_row_has_an_edge_to_each_parent_lane() {
+    let t = TestRepo::new();
+    t.commit("base");
+    t.git(&["checkout", "-q", "-b", "feature"]);
+    let side = t.commit("side");
+    t.git(&["checkout", "-q", "main"]);
+    let main = t.commit("main work");
+    t.git(&["merge", "-q", "--no-ff", "-m", "merge feature", "feature"]);
+    let store = complete(&t.repo());
+    let rows = all_rows(&store);
+    assert_eq!(rows.len(), 4);
+    let merge = &rows[0];
+    assert!(merge.is_merge);
+    let lane_of = |oid: &str| rows[store.index_of(oid).unwrap() as usize].lane;
+    let mut leaving: Vec<u16> = merge
+        .edges
+        .iter()
+        .filter(|e| e.from == merge.lane)
+        .map(|e| e.to)
+        .collect();
+    leaving.sort();
+    let mut parents = vec![lane_of(&main), lane_of(&side)];
+    parents.sort();
+    assert_eq!(leaving, parents);
+    assert_ne!(parents[0], parents[1]);
+    assert!(rows[1..].iter().all(|r| !r.is_merge));
+}
+
+#[test]
+fn lanes_are_reused_after_a_branch_ends() {
+    let store = complete(&Repo::open(history()).unwrap());
+    let rows = all_rows(&store);
+    let max = rows
+        .iter()
+        .flat_map(|r| std::iter::once(r.lane).chain(r.edges.iter().flat_map(|e| [e.from, e.to])))
+        .max()
+        .unwrap();
+    assert!(max <= 31, "max lane {max}");
+}
+
+#[test]
+fn rows_carry_ref_labels() {
+    let t = TestRepo::new();
+    let first = t.commit("first");
+    t.git(&["tag", "v1"]);
+    t.git(&["tag", "-a", "v1-annotated", "-m", "annotated"]);
+    t.git(&["update-ref", "refs/remotes/origin/main", &first]);
+    t.commit("second");
+    let store = complete(&t.repo());
+    let rows = all_rows(&store);
+    let label = |name: &str, kind| RefLabel {
+        name: name.into(),
+        kind,
+    };
+    assert_eq!(
+        rows[0].refs,
+        [label("HEAD", RefKind::Head), label("main", RefKind::Local)]
+    );
+    assert_eq!(
+        rows[1].refs,
+        [
+            label("origin/main", RefKind::Remote),
+            label("v1", RefKind::Tag),
+            label("v1-annotated", RefKind::Tag),
+        ]
+    );
+}
+
+#[test]
+fn detached_head_has_a_head_label_alone() {
+    let t = TestRepo::new();
+    let first = t.commit("first");
+    t.commit("second");
+    t.git(&["checkout", "-q", "--detach", &first]);
+    let store = complete(&t.repo());
+    let rows = all_rows(&store);
+    assert_eq!(
+        rows[0].refs,
+        [RefLabel {
+            name: "main".into(),
+            kind: RefKind::Local
+        }]
+    );
+    assert_eq!(
+        rows[1].refs,
+        [RefLabel {
+            name: "HEAD".into(),
+            kind: RefKind::Head
+        }]
+    );
+}
+
+#[test]
+fn rows_are_clamped_to_known_length() {
+    let t = TestRepo::new();
+    for i in 0..3 {
+        t.commit(&format!("c{i}"));
+    }
+    let store = complete(&t.repo());
+    let known = store.len().known;
+    assert_eq!(known, 3);
+    assert!(store.rows(known, known + 50).is_empty());
+    assert_eq!(store.rows(1, known + 50).len(), 2);
+    assert!(store.rows(2, 1).is_empty());
+}
+
+#[test]
+fn empty_repository_yields_a_complete_empty_graph() {
+    let t = TestRepo::new();
+    let (tx, rx) = mpsc::channel();
+    let store = GraphStore::start(&t.repo(), move |len| {
+        let _ = tx.send(len);
+    });
+    let last = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("progress is reported");
+    assert_eq!(
+        last,
+        GraphLen {
+            known: 0,
+            complete: true
+        }
+    );
+    assert_eq!(store.len(), last);
+    assert!(store.rows(0, 10).is_empty());
+    assert!(store.search("anything").is_empty());
+    assert!(store.error().is_none());
+}
+
+#[test]
+fn search_matches_message_author_and_hash_prefix() {
+    let t = TestRepo::new();
+    let base = t.commit("Base commit");
+    t.git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "Fix parser\n\nThe NEEDLE was in the body.",
+        "--author",
+        "Zed Quux <zed@quux.example>",
+    ]);
+    t.commit("Third: needle in the title");
+    t.commit("Fourth");
+    let store = complete(&t.repo());
+    // Rows: 0 Fourth, 1 Third, 2 Fix parser, 3 Base.
+    assert_eq!(store.search("needle"), [1, 2], "full message, any case");
+    assert_eq!(store.search("zed q"), [2], "author name");
+    assert_eq!(store.search("QUUX.EXAMPLE"), [2], "author email");
+    assert_eq!(store.search(&base[..4]), [3], "4-character hash prefix");
+    assert_eq!(store.search(&base[..10].to_uppercase()), [3]);
+    assert!(store.search("").is_empty());
+    assert!(store.search("no such text").is_empty());
+}
+
+#[test]
+fn index_of_finds_rows_and_rejects_unknown_ids() {
+    let t = TestRepo::new();
+    let first = t.commit("first");
+    let second = t.commit("second");
+    let store = complete(&t.repo());
+    assert_eq!(store.index_of(&second), Some(0));
+    assert_eq!(store.index_of(&first), Some(1));
+    assert_eq!(store.index_of(&"0".repeat(40)), None);
+    assert_eq!(store.index_of(&first[..10]), None);
+    assert_eq!(store.index_of("not an id"), None);
+}
+
+#[test]
+fn the_same_repository_always_gives_the_same_rows() {
+    let dir = history();
+    let a = all_rows(&complete(&Repo::open(dir).unwrap()));
+    let b = all_rows(&complete(&Repo::open(dir).unwrap()));
+    assert_eq!(a.len(), 3000);
+    assert!(a == b);
+}
+
+#[test]
+fn rows_read_in_pages_match_rows_read_at_once() {
+    let store = complete(&Repo::open(history()).unwrap());
+    let whole = all_rows(&store);
+    let mut paged = Vec::new();
+    for start in (0..3000).step_by(77) {
+        paged.extend(store.rows(start, start + 77));
+    }
+    assert!(whole == paged);
+}
+
+#[test]
+fn every_line_drawn_ends_where_the_next_row_begins() {
+    // Lines leave a row's bottom and arrive at the next row's top: an edge that arrives at
+    // the next row's lane is a line into that commit; every other edge passes the row by and
+    // must leave it again at the same lane.
+    let store = complete(&Repo::open(history()).unwrap());
+    let rows = all_rows(&store);
+    for (i, pair) in rows.windows(2).enumerate() {
+        let (row, next) = (&pair[0], &pair[1]);
+        for edge in &row.edges {
+            if edge.to != next.lane {
+                assert!(
+                    next.edges
+                        .iter()
+                        .any(|e| e.from == edge.to && e.from != next.lane),
+                    "row {i}: line into lane {} goes nowhere",
+                    edge.to
+                );
+            }
+        }
+        let arriving = row.edges.iter().any(|e| e.to == next.lane);
+        let is_tip = !next.refs.is_empty();
+        assert!(arriving || is_tip, "row {} has no line into it", i + 1);
+    }
+    let last = rows.last().unwrap();
+    assert!(last.edges.is_empty(), "the root commit has no edges");
+}
+
+#[test]
+fn rows_carry_author_time() {
+    let t = TestRepo::new();
+    t.git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "dated",
+        "--date",
+        "2001-02-03T04:05:06Z",
+    ]);
+    let store = complete(&t.repo());
+    assert_eq!(store.rows(0, 1)[0].time, 981_173_106);
+}
+
+#[test]
+fn messages_that_are_not_utf8_are_shown_lossily() {
+    let t = TestRepo::new();
+    t.git(&["config", "i18n.commitEncoding", "ISO-8859-1"]);
+    t.git_with_stdin(
+        &["commit", "-q", "--allow-empty", "-F", "-"],
+        b"caf\xe9 au lait\n",
+    );
+    let store = complete(&t.repo());
+    let row = &store.rows(0, 1)[0];
+    assert_eq!(row.summary, "caf\u{fffd} au lait");
+    assert_eq!(store.search("au lait"), [0]);
+}
+
+#[test]
+fn a_missing_object_ends_the_walk_with_what_is_known() {
+    let t = TestRepo::new();
+    let first = t.commit("first");
+    t.commit("second");
+    t.commit("third");
+    let object = t
+        .path()
+        .join(".git/objects")
+        .join(&first[..2])
+        .join(&first[2..]);
+    std::fs::remove_file(object).expect("remove the root commit's object");
+    let store = complete(&t.repo());
+    let rows = all_rows(&store);
+    let summaries: Vec<&str> = rows.iter().map(|r| r.summary.as_str()).collect();
+    assert_eq!(summaries, ["third", "second"]);
+    let error = store.error().expect("the walk reports what went wrong");
+    assert!(error.message.contains(&first), "{}", error.message);
+}
+
+#[test]
+fn a_reference_to_a_missing_commit_is_skipped_and_reported() {
+    let t = TestRepo::new();
+    t.commit("first");
+    t.commit("second");
+    let ghost = "1234567890123456789012345678901234567890";
+    std::fs::write(t.path().join(".git/refs/heads/ghost"), format!("{ghost}\n")).unwrap();
+    let store = complete(&t.repo());
+    assert_eq!(store.len().known, 2);
+    let error = store.error().expect("the missing commit is reported");
+    assert!(error.message.contains(ghost), "{}", error.message);
+}
+
+#[test]
+fn dropping_the_store_stops_the_walk() {
+    let (tx, rx) = mpsc::channel::<GraphLen>();
+    let store = GraphStore::start(&Repo::open(history()).unwrap(), move |len| {
+        let _ = tx.send(len);
+    });
+    drop(store);
+    // The walk thread owns the callback; it is dropped when the thread ends.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            _ => assert!(Instant::now() < deadline, "the walk is still running"),
+        }
+    }
+}
+
+#[test]
+fn progress_is_throttled_and_ends_complete() {
+    let (tx, rx) = mpsc::channel::<(Instant, GraphLen)>();
+    let store = GraphStore::start(&Repo::open(history()).unwrap(), move |len| {
+        let _ = tx.send((Instant::now(), len));
+    });
+    let mut reports = Vec::new();
+    while let Ok(report) = rx.recv_timeout(Duration::from_secs(30)) {
+        let done = report.1.complete;
+        reports.push(report);
+        if done {
+            break;
+        }
+    }
+    let (_, last) = reports.last().expect("progress is reported");
+    assert_eq!(*last, store.len());
+    assert!(last.complete);
+    assert_eq!(reports.iter().filter(|(_, l)| l.complete).count(), 1);
+    for pair in reports.windows(2) {
+        assert!(pair[1].0 - pair[0].0 >= Duration::from_millis(100));
+        assert!(pair[1].1.known >= pair[0].1.known);
+    }
+}
+
+#[test]
+fn edges_and_rows_agree_on_colors() {
+    let store = complete(&Repo::open(history()).unwrap());
+    let rows = all_rows(&store);
+    // A commit's line continues in its own lane with its own colour.
+    let mut colors: HashMap<u16, u16> = HashMap::new();
+    for row in &rows {
+        if let Some(e) = row
+            .edges
+            .iter()
+            .find(|e| e.from == row.lane && e.to == row.lane)
+        {
+            assert_eq!(e.color, row.color);
+        }
+        colors.insert(row.lane, row.color);
+    }
+    assert!(colors.len() > 1);
+}

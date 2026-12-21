@@ -1,8 +1,10 @@
 //! What the app holds between commands: the located Git, the settings, and the open tabs.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use memegit_core::graph::{GraphLen, GraphStore};
 use memegit_core::platform::GitLocation;
 use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result};
 use serde::{Deserialize, Serialize};
@@ -36,6 +38,16 @@ pub struct SessionState {
     pub dropped: Vec<String>,
 }
 
+/// An open repository's commit graph. `generation` counts from 0 and goes up by one each
+/// time the graph is replaced, so the interface can drop pages of a replaced graph.
+pub struct Graph {
+    pub generation: u32,
+    pub store: GraphStore,
+}
+
+/// Receives graph progress: repository, graph generation, rows known.
+type GraphListener = Box<dyn Fn(RepoId, u32, GraphLen) + Send + Sync>;
+
 /// Shared state behind every command.
 pub struct AppState {
     /// Where `settings.json` lives; `None` in measurement mode, which never reads
@@ -43,6 +55,10 @@ pub struct AppState {
     config_dir: Option<PathBuf>,
     git: Result<GitLocation>,
     session: Mutex<Session>,
+    /// One graph per open tab. Locked after `session` when both are held, and only
+    /// briefly: readers clone the `Arc` and read without the lock.
+    graphs: Mutex<HashMap<RepoId, Arc<Graph>>>,
+    graph_listener: Arc<OnceLock<GraphListener>>,
 }
 
 /// Tabs in order plus the settings they persist to. Cloned, changed, saved, then
@@ -80,7 +96,59 @@ impl AppState {
                 next_id: 1,
                 restored: false,
             }),
+            graphs: Mutex::new(HashMap::new()),
+            graph_listener: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// Sets where every graph's progress goes. Only the first call has an effect.
+    pub fn on_graph_progress(
+        &self,
+        listener: impl Fn(RepoId, u32, GraphLen) + Send + Sync + 'static,
+    ) {
+        let _ = self.graph_listener.set(Box::new(listener));
+    }
+
+    /// The commit graph of open repository `id`; `NotARepo` once its tab is closed.
+    pub fn graph(&self, id: RepoId) -> Result<Arc<Graph>> {
+        self.lock_graphs().get(&id).cloned().ok_or_else(closed)
+    }
+
+    /// Replaces repository `id`'s graph with a new one read from the repository as it is
+    /// now, one generation later; the old graph's walk stops. Returns the new generation.
+    pub fn replace_graph(&self, id: RepoId) -> Result<u32> {
+        let repo = self.repo(id)?;
+        let mut graphs = self.lock_graphs();
+        // The tab may have closed since `repo` was looked up.
+        let generation = graphs.get(&id).ok_or_else(closed)?.generation + 1;
+        graphs.insert(id, self.start_graph(id, generation, &repo));
+        Ok(generation)
+    }
+
+    fn start_graph(&self, id: RepoId, generation: u32, repo: &Repo) -> Arc<Graph> {
+        let listener = self.graph_listener.clone();
+        let store = GraphStore::start(repo, move |len| {
+            if let Some(listener) = listener.get() {
+                listener(id, generation, len);
+            }
+        });
+        Arc::new(Graph { generation, store })
+    }
+
+    /// Starts a graph for every tab that has none and drops the graphs of closed tabs.
+    fn sync_graphs(&self, tabs: &[(RepoId, Repo)]) {
+        let mut graphs = self.lock_graphs();
+        graphs.retain(|id, _| tabs.iter().any(|(tab, _)| tab == id));
+        for (id, repo) in tabs {
+            if !graphs.contains_key(id) {
+                let graph = self.start_graph(*id, 0, repo);
+                graphs.insert(*id, graph);
+            }
+        }
+    }
+
+    fn lock_graphs(&self) -> MutexGuard<'_, HashMap<RepoId, Arc<Graph>>> {
+        self.graphs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The Git found at launch, or why there is none.
@@ -248,6 +316,7 @@ impl AppState {
             settings::save(dir, &next.settings)?;
         }
         *session = next;
+        self.sync_graphs(&session.tabs);
         Ok(out)
     }
 }
@@ -368,6 +437,54 @@ mod tests {
         let s = state.restore().unwrap();
         assert_eq!(s.tabs[s.active as usize].id, ids[0]);
         assert_eq!(state.repo(ids[1]).unwrap_err().kind, ErrorKind::NotARepo);
+    }
+
+    #[test]
+    fn each_open_tab_has_a_graph_until_it_closes() {
+        let f = Fixture::new();
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap();
+        assert_eq!(state.graph(a.id).unwrap().generation, 0);
+        assert_eq!(state.replace_graph(a.id).unwrap(), 1);
+        assert_eq!(state.replace_graph(a.id).unwrap(), 2);
+        assert_eq!(state.graph(a.id).unwrap().generation, 2);
+        // Opening it again activates the tab and keeps its graph.
+        state.open(&f.repo("a")).unwrap();
+        assert_eq!(state.graph(a.id).unwrap().generation, 2);
+        state.close(a.id).unwrap();
+        assert!(matches!(state.graph(a.id), Err(e) if e.kind == ErrorKind::NotARepo));
+        assert_eq!(
+            state.replace_graph(a.id).unwrap_err().kind,
+            ErrorKind::NotARepo
+        );
+    }
+
+    #[test]
+    fn restored_tabs_get_graphs_that_report_progress() {
+        let f = Fixture::new();
+        let (a, b) = (f.repo("a"), f.repo("b"));
+        {
+            let state = f.state();
+            state.open(&a).unwrap();
+            state.open(&b).unwrap();
+        }
+        let state = f.state();
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.on_graph_progress(move |id, generation, len| {
+            let _ = tx.send((id, generation, len));
+        });
+        let tabs = state.restore().unwrap().tabs;
+        let mut done: Vec<RepoId> = (0..2)
+            .map(|_| {
+                let (id, generation, len) =
+                    rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+                assert_eq!(generation, 0);
+                assert!(len.complete, "empty repositories complete at once");
+                id
+            })
+            .collect();
+        done.sort_by_key(|id| id.0);
+        assert_eq!(done, [tabs[0].id, tabs[1].id]);
     }
 
     #[test]
