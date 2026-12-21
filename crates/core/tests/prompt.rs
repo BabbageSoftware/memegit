@@ -126,7 +126,7 @@ fn unknown_token_is_refused_and_no_request_is_raised() {
         wrong.as_bytes(),
         b"",
         &[0xff; 2000],
-        real.value()[..8].as_bytes(),
+        &real.value().as_bytes()[..8],
     ] {
         let path = h.hub.socket_path();
         assert_eq!(ask(path, token, b"Password: ").unwrap(), None);

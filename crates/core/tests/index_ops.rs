@@ -18,8 +18,11 @@ fn numbered(lines: std::ops::RangeInclusive<u32>) -> String {
     lines.map(|n| format!("line {n}\n")).collect()
 }
 
+/// `(path, kind)` of some changes.
+type Changes = Vec<(String, ChangeKind)>;
+
 /// `(path, kind)` of the staged and of the unstaged changes.
-fn changes(repo: &TestRepo) -> (Vec<(String, ChangeKind)>, Vec<(String, ChangeKind)>) {
+fn changes(repo: &TestRepo) -> (Changes, Changes) {
     let status = status::status(&repo.repo()).unwrap();
     let list = |v: Vec<memegit_core::read::commits::FileChange>| {
         let mut out: Vec<_> = v.into_iter().map(|c| (c.path, c.kind)).collect();
