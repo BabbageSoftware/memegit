@@ -172,16 +172,27 @@ async fn keep_or_put_back(
         ]),
         None => GitCmd::new(["update-index", "--force-remove", "--", path]),
     };
-    let put_back = turn.run(restore).await;
+    let (message, detail) = match turn.run(restore).await {
+        Ok(_) => (
+            format!(
+                "Nothing was staged: Git's result for {path:?} differed from the expected \
+                 content, so its index entry was put back. Stage the whole file instead."
+            ),
+            None,
+        ),
+        Err(e) => (
+            format!(
+                "Staging went wrong: Git's result for {path:?} differed from the expected \
+                 content, and its index entry could not be restored. Check what is staged \
+                 for {path:?} before committing."
+            ),
+            Some(format!("Putting the entry back failed: {e}")),
+        ),
+    };
     Err(CoreError {
         kind: ErrorKind::Internal,
-        message: format!(
-            "Nothing was staged: Git's result for {path:?} differed from the expected \
-             content, so its index entry was put back. Stage the whole file instead."
-        ),
-        detail: put_back
-            .err()
-            .map(|e| format!("Putting the entry back failed: {e}")),
+        message,
+        detail,
     })
 }
 
@@ -525,6 +536,8 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.message.contains("Nothing was staged"), "{err:?}");
+        assert!(err.message.contains("was put back"), "{err:?}");
+        assert!(err.detail.is_none(), "{err:?}");
         let err = keep_or_put_back(&turn, "new.txt", None, elsewhere)
             .await
             .unwrap_err();
@@ -546,6 +559,40 @@ mod tests {
         let turn = writer.turn().await;
         let now = index_entry(&repo, "f.txt").unwrap().unwrap().id;
         keep_or_put_back(&turn, "f.txt", before, now).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_put_back_says_the_entry_could_not_be_restored() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("f.txt"), "wrong\n").unwrap();
+        git(&dir, &["add", "f.txt"]);
+        let repo = Repo::open(&dir).unwrap();
+        let oplog = Arc::new(OpLog::new(|_| {}));
+        let env = std::env::vars().collect();
+        let git_at = platform::locate_git().unwrap();
+        let runner = GitRunner::new(git_at, EnvSource::fixed(env), oplog, None, None);
+        let writer = RepoWriter::new(repo.clone(), Arc::new(runner));
+        let elsewhere = diff::blob_id(gix::hash::Kind::Sha1, b"expected\n").unwrap();
+        let before = index_entry(&repo, "f.txt").unwrap();
+        // A held index lock makes `update-index` fail.
+        std::fs::write(dir.join(".git/index.lock"), "").unwrap();
+
+        let turn = writer.turn().await;
+        let err = keep_or_put_back(&turn, "f.txt", before, elsewhere)
+            .await
+            .unwrap_err();
+        assert!(!err.message.contains("was put back"), "{err:?}");
+        assert!(err.message.contains("could not be restored"), "{err:?}");
+        assert!(err.message.contains("\"f.txt\""), "{err:?}");
+        assert!(err.message.contains("Check"), "{err:?}");
+        assert!(
+            err.detail
+                .as_deref()
+                .is_some_and(|d| d.starts_with("Putting the entry back failed:")),
+            "{err:?}"
+        );
     }
 
     #[test]
