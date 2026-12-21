@@ -1167,6 +1167,12 @@ async fn two_clones_whose_folder_names_differ_only_by_case_run_one_at_a_time() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn two_clones_whose_folder_names_differ_only_by_case_folding_run_one_at_a_time() {
+    // "straße" and "strasse": one folder on the macOS default volume.
+    one_of_two_spellings_proceeds("stra\u{df}e", "strasse").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn two_clones_whose_folder_names_differ_only_by_unicode_form_run_one_at_a_time() {
     // "café" composed (U+00E9) and decomposed (e + U+0301).
     one_of_two_spellings_proceeds("caf\u{e9}", "cafe\u{301}").await;

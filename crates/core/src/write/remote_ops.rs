@@ -26,7 +26,7 @@ pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
 use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_cancellable};
 use crate::write::progress::{Progress, Throttle, parse_line};
 use crate::write::{CancelToken, GitCmd, GitRunner, RepoWriter, WriteTurn};
-use crate::{CoreError, ErrorKind, HeadState, Repo, Result};
+use crate::{CoreError, ErrorKind, HeadState, Repo, Result, platform};
 
 /// Placed before the subcommand of every command here.
 const NO_PROGRAM_TRANSPORTS: [&str; 4] = [
@@ -36,10 +36,19 @@ const NO_PROGRAM_TRANSPORTS: [&str; 4] = [
     "protocol.fd.allow=never",
 ];
 
-/// Destinations of the clones running now in this process, as canonical parent plus
-/// folder name, folded (see [`claim_key`]), so two clones can never share one folder
-/// (see [`claim_destination`]).
-static CLONING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Destinations of the clones running now in this process, so two clones can never share
+/// one folder: each held by name (see [`claim_destination`]) and, once the folder exists,
+/// by its identity on disk (see [`Claim::claim_identity`]).
+static CLONING: Mutex<BTreeSet<Held>> = Mutex::new(BTreeSet::new());
+
+/// One entry in [`CLONING`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Held {
+    /// Canonical parent plus folder name, folded (see [`claim_key`]).
+    Name(String),
+    /// The folder's device and inode ([`platform::dir_identity`]).
+    Dir(u64, u64),
+}
 
 /// Clones `url` into the folder `dest`, which must not exist (its parent must) or must
 /// be an empty folder that is not a symbolic link. `url` passes [`CloneUrl::parse`]
@@ -48,7 +57,7 @@ static CLONING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 ///
 /// Refused while another clone in this process goes into the same folder, however its
 /// path is spelled, or into a folder of the same parent whose name differs only by letter
-/// case or Unicode normalisation form.
+/// case or Unicode normalisation form. A clone refused this way removes nothing.
 ///
 /// On failure or cancellation, removes what this call created and nothing else: `dest`
 /// itself when it did not exist before, otherwise only what is now inside it. Symbolic
@@ -73,14 +82,48 @@ pub async fn clone_with_start(
     on_progress: impl Fn(Progress) + Send + 'static,
     cancel: &CancelToken,
 ) -> Result<Repo> {
+    clone_claiming(
+        runner,
+        url,
+        dest,
+        ClaimName::Yes,
+        on_start,
+        on_progress,
+        cancel,
+    )
+    .await
+}
+
+/// Whether [`clone_claiming`] claims the destination's name; only tests of the identity
+/// claim on its own say `No`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClaimName {
+    Yes,
+    #[cfg_attr(not(test), allow(dead_code))]
+    No,
+}
+
+/// The body of [`clone_with_start`].
+async fn clone_claiming(
+    runner: &GitRunner,
+    url: &str,
+    dest: &Path,
+    claim_name: ClaimName,
+    on_start: impl FnOnce(&CloneUrl),
+    on_progress: impl Fn(Progress) + Send + 'static,
+    cancel: &CancelToken,
+) -> Result<Repo> {
     let url = CloneUrl::parse(url)?;
-    let claim = claim_destination(dest)?;
+    let mut claim = claim_destination(dest, claim_name)?;
     let dest = claim.dest.clone();
     let parent = dest.parent().expect("a claimed destination has a parent");
     let dest_arg = dest
         .to_str()
         .ok_or_else(|| refused("The destination folder's path is not valid UTF-8."))?;
     let made = prepare_destination(&dest)?;
+    // Refused here, this call removes nothing, not even a folder it just created: another
+    // clone that found that folder empty holds it now.
+    claim.claim_identity()?;
 
     let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
     args.extend(["clone", "--progress", "--", url.as_str(), dest_arg]);
@@ -116,31 +159,61 @@ pub async fn clone_with_start(
 struct Claim {
     /// The canonical parent joined with the folder name as given.
     dest: PathBuf,
-    /// The entry in [`CLONING`].
-    key: String,
+    /// The entries in [`CLONING`] this claim holds.
+    held: Vec<Held>,
+}
+
+impl Claim {
+    /// Also holds the identity of the folder at `dest`, which exists now; refused when
+    /// another clone holds it. Holds nothing more where the platform gives no identity.
+    fn claim_identity(&mut self) -> Result<()> {
+        let Some((device, inode)) = platform::dir_identity(&self.dest) else {
+            return Ok(());
+        };
+        let entry = Held::Dir(device, inode);
+        let mut cloning = CLONING.lock().unwrap_or_else(|e| e.into_inner());
+        if !cloning.insert(entry.clone()) {
+            return Err(busy(&self.dest));
+        }
+        self.held.push(entry);
+        Ok(())
+    }
 }
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        CLONING
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.key);
+        let mut cloning = CLONING.lock().unwrap_or_else(|e| e.into_inner());
+        for entry in &self.held {
+            cloning.remove(entry);
+        }
     }
 }
 
 /// `dest` folded so that spellings a case- or normalisation-insensitive volume (the macOS
-/// default) reads as one folder give one key: Unicode-decomposed, lower-cased, then
+/// default) reads as one folder give one key: Unicode-decomposed, case-folded (lower,
+/// upper, then lower case again, so `ß` and `ss`, `ς` and `σ`, `ſ` and `s` meet), then
 /// composed. Applied on every volume, so on a sensitive one two clones into folders whose
-/// names differ only that way also run one at a time.
+/// names differ only that way also run one at a time. An approximation of what a volume
+/// treats as equal; the identity claim ([`Claim::claim_identity`]) is the exact one.
 fn claim_key(dest: &Path) -> String {
     let decomposed: String = dest.to_string_lossy().nfd().collect();
-    decomposed.to_lowercase().nfc().collect()
+    let folded = decomposed.to_lowercase().to_uppercase().to_lowercase();
+    folded.nfc().collect()
+}
+
+/// The refusal for a destination another clone holds.
+fn busy(dest: &Path) -> CoreError {
+    refused(format!(
+        "Another clone into {} is already running. Wait for it to finish, or choose \
+         another folder.",
+        dest.display()
+    ))
 }
 
 /// Records `dest` (an absolute path) as being cloned into, keyed by its canonical parent
-/// and its folder name (see [`claim_key`]); refused when another clone holds it.
-fn claim_destination(dest: &Path) -> Result<Claim> {
+/// and its folder name (see [`claim_key`]) unless `claim_name` is `No`; refused when
+/// another clone holds it.
+fn claim_destination(dest: &Path, claim_name: ClaimName) -> Result<Claim> {
     let full_path = || refused("The destination must be a full path to a folder.");
     let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else {
         return Err(full_path());
@@ -154,16 +227,21 @@ fn claim_destination(dest: &Path) -> Result<Claim> {
         detail: Some(e.to_string()),
     })?;
     let dest = parent.join(name);
-    let key = claim_key(&dest);
+    if claim_name == ClaimName::No {
+        return Ok(Claim {
+            dest,
+            held: Vec::new(),
+        });
+    }
+    let key = Held::Name(claim_key(&dest));
     let mut cloning = CLONING.lock().unwrap_or_else(|e| e.into_inner());
     if !cloning.insert(key.clone()) {
-        return Err(refused(format!(
-            "Another clone into {} is already running. Wait for it to finish, or choose \
-             another folder.",
-            dest.display()
-        )));
+        return Err(busy(&dest));
     }
-    Ok(Claim { dest, key })
+    Ok(Claim {
+        dest,
+        held: vec![key],
+    })
 }
 
 impl RepoWriter {
@@ -508,5 +586,174 @@ fn remove_created(dest: &Path, made: Made) -> std::io::Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::oplog::OpLog;
+    use crate::write::EnvSource;
+
+    /// `git args` in `dir` with no user or system config.
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    }
+
+    /// A runner with no user or system config.
+    fn runner() -> GitRunner {
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        let oplog = Arc::new(OpLog::new(|_| {}));
+        GitRunner::new(
+            platform::locate_git().unwrap(),
+            EnvSource::fixed(env),
+            oplog,
+            None,
+            None,
+        )
+    }
+
+    /// Runs `future` on a runtime of its own.
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    /// A repository with one commit in `base/source`; its `file://` address.
+    fn source(base: &Path) -> String {
+        let src = base.join("source");
+        std::fs::create_dir(&src).unwrap();
+        git(&src, &["init", "-q", "-b", "main"]);
+        std::fs::write(src.join("a.txt"), "a\n").unwrap();
+        git(&src, &["add", "a.txt"]);
+        git(
+            &src,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "a",
+            ],
+        );
+        format!("file://{}", src.display())
+    }
+
+    /// Names a case-insensitive APFS volume reads as one folder get one name key.
+    #[test]
+    fn the_name_key_folds_case_beyond_lower_case() {
+        let key = |name: &str| claim_key(&Path::new("/p").join(name));
+        for (a, b) in [
+            ("stra\u{df}e", "strasse"),
+            ("\u{3c2}", "\u{3c3}"),
+            ("\u{b5}", "\u{3bc}"),
+            ("\u{17f}", "s"),
+            ("\u{3d0}", "\u{3b2}"),
+            ("\u{3d1}", "\u{3b8}"),
+            ("\u{fb00}", "ff"),
+            ("\u{345}", "\u{3b9}"),
+            ("\u{1e9b}", "\u{1e61}"),
+            ("Repo", "repo"),
+            ("caf\u{e9}", "cafe\u{301}"),
+        ] {
+            assert_eq!(key(a), key(b), "{a:?} and {b:?}");
+        }
+        assert_ne!(key("repo"), key("repos"));
+    }
+
+    /// The identity claim on its own (no name claim): a clone issued, through another
+    /// spelling of the same folder, while the first holds it and before its Git starts,
+    /// finds the folder empty and is refused; it removes nothing and the first finishes.
+    #[test]
+    fn the_identity_claim_alone_lets_one_of_two_clones_into_one_folder_proceed() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let url = source(&base);
+        std::fs::create_dir(base.join("sub")).unwrap();
+        let dest = base.join("repo");
+        let other = base.join("sub/../repo");
+        let runner = runner();
+        let second = std::cell::RefCell::new(None);
+
+        let first = run(clone_claiming(
+            &runner,
+            &url,
+            &dest,
+            ClaimName::No,
+            |_| {
+                // The first holds its claims and has made the folder; Git has not run.
+                let result = std::thread::scope(|s| {
+                    s.spawn(|| {
+                        run(clone_claiming(
+                            &runner,
+                            &url,
+                            &other,
+                            ClaimName::No,
+                            |_| panic!("the second clone must not start"),
+                            |_| {},
+                            &CancelToken::new(),
+                        ))
+                    })
+                    .join()
+                    .unwrap()
+                });
+                assert!(dest.is_dir(), "the refused clone removed nothing");
+                assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+                *second.borrow_mut() = Some(result);
+            },
+            |_| {},
+            &CancelToken::new(),
+        ));
+
+        let first = first.unwrap();
+        assert!(first.workdir().join("a.txt").exists());
+        let err = second.into_inner().unwrap().unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+        assert!(err.message.contains("already running"), "{err:?}");
+    }
+
+    /// The other order: A creates the folder, B finds it empty and claims its identity
+    /// first, so A is refused, and A's folder stays (B now owns it).
+    #[test]
+    fn a_clone_refused_at_the_identity_claim_keeps_the_folder_it_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(base.join("sub")).unwrap();
+        let dest = base.join("repo");
+
+        let mut a = claim_destination(&dest, ClaimName::No).unwrap();
+        assert!(matches!(prepare_destination(&dest).unwrap(), Made::Folder));
+        let mut b = claim_destination(&base.join("sub/../repo"), ClaimName::No).unwrap();
+        assert!(matches!(
+            prepare_destination(&b.dest).unwrap(),
+            Made::Contents
+        ));
+        b.claim_identity().unwrap();
+
+        let err = a.claim_identity().unwrap_err();
+        assert!(err.message.contains("already running"), "{err:?}");
+        drop(a);
+        assert!(dest.is_dir());
+
+        // Free again once B's claim is released.
+        drop(b);
+        let mut again = claim_destination(&dest, ClaimName::No).unwrap();
+        again.claim_identity().unwrap();
     }
 }

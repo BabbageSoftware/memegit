@@ -89,6 +89,13 @@ pub fn is_executable(path: &Path) -> bool {
     imp::is_executable(path)
 }
 
+/// The identity of the folder at `path` (device and inode), read without following a
+/// symbolic link: two paths with the same identity are one folder on disk. `None` when
+/// `path` is not a real folder, cannot be read, or the platform gives no identity.
+pub fn dir_identity(path: &Path) -> Option<(u64, u64)> {
+    imp::dir_identity(path)
+}
+
 /// The environment of the user's login shell (`$SHELL -ilc`), so `git` children
 /// find the tools a terminal would. Fails after `timeout`, ending the shell.
 pub fn login_shell_env(timeout: Duration) -> Result<HashMap<String, String>> {
