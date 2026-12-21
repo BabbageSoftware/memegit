@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::GitLocation;
+use memegit_core::prompt::PromptHub;
 use memegit_core::watch::Watcher;
 use memegit_core::write::{EnvSource, GitRunner, RepoWriter};
 use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result};
@@ -58,6 +59,9 @@ pub struct AppState {
     writes: OnceLock<Writes>,
     /// One write queue per open repository, made on first use.
     writers: Mutex<HashMap<RepoId, Arc<RepoWriter>>>,
+    /// Set once by [`AppState::use_prompts`]: the credential prompt hub and the
+    /// askpass helper that talks to it.
+    prompts: OnceLock<(Arc<PromptHub>, Option<PathBuf>)>,
 }
 
 /// What every write shares: the operation log and the runner (absent without Git).
@@ -109,6 +113,21 @@ impl AppState {
             gone: Mutex::new(HashSet::new()),
             writes: OnceLock::new(),
             writers: Mutex::new(HashMap::new()),
+            prompts: OnceLock::new(),
+        }
+    }
+
+    /// Lets Git commands ask for credentials through `hub`, run by the helper at
+    /// `askpass`. Call before [`AppState::start_writes`]; later calls change nothing.
+    pub fn use_prompts(&self, hub: Arc<PromptHub>, askpass: Option<PathBuf>) {
+        let _ = self.prompts.set((hub, askpass));
+    }
+
+    /// Answers credential prompt `prompt_id`; `None` cancels it. Ignored when that
+    /// prompt is not pending.
+    pub fn prompt_answer(&self, prompt_id: u64, answer: Option<String>) {
+        if let Some((hub, _)) = self.prompts.get() {
+            hub.answer(prompt_id, answer);
         }
     }
 
@@ -136,9 +155,11 @@ impl AppState {
     ) {
         self.writes.get_or_init(|| {
             let oplog = Arc::new(OpLog::new(on_add));
-            let runner = self
-                .git()
-                .map(|git| Arc::new(GitRunner::new(git, env, oplog.clone(), None)));
+            let (hub, askpass) = self.prompts.get().cloned().unzip();
+            let runner = self.git().map(|git| {
+                let askpass = askpass.flatten();
+                Arc::new(GitRunner::new(git, env, oplog.clone(), askpass, hub))
+            });
             Writes { oplog, runner }
         });
     }

@@ -3,11 +3,13 @@
 mod commands;
 mod events;
 mod measure;
+mod prompts;
 mod settings;
 pub mod state;
 
 use std::sync::Arc;
 
+use memegit_core::prompt::PromptEvent;
 use tauri::Manager;
 use tauri_specta::{Builder, Event, collect_commands};
 
@@ -36,6 +38,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::read::status,
             measure::measure_mark,
             commands::misc::oplog_list,
+            commands::remote::prompt_answer,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()
@@ -65,6 +68,22 @@ pub fn run() {
                 None => state::AppState::new(app.path().app_config_dir()?, git),
             };
             let handle = app.handle().clone();
+            let prompts = prompts::PromptService::start(&std::env::temp_dir(), move |event| {
+                // Only fails once the window is gone.
+                let _ = match event {
+                    PromptEvent::Requested(r) => events::PromptRequested(r).emit(&handle),
+                    PromptEvent::Withdrawn { prompt_id } => {
+                        events::PromptWithdrawn { prompt_id }.emit(&handle)
+                    }
+                };
+            });
+            match &prompts {
+                Ok(service) => state.use_prompts(service.hub(), prompts::askpass_path()),
+                // Git still runs; any prompt it raises is refused.
+                Err(e) => eprintln!("memegit: credential prompts unavailable: {}", e.message),
+            }
+            app.manage(prompts.ok());
+            let handle = app.handle().clone();
             state.start_writes(memegit_core::write::EnvSource::start(), move |entry| {
                 // Only fails once the window is gone; the entry stays in the log.
                 let _ = events::OpLogAdded(entry.clone()).emit(&handle);
@@ -84,8 +103,16 @@ pub fn run() {
             app.manage(measure::MeasureState(measurement.clone()));
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running memegit");
+        .build(tauri::generate_context!())
+        .expect("error while building memegit")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event
+                && let Some(prompts) = app.try_state::<Option<prompts::PromptService>>()
+                && let Some(service) = prompts.inner()
+            {
+                service.stop();
+            }
+        });
 }
 
 #[cfg(test)]
