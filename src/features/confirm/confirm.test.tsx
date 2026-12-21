@@ -92,3 +92,65 @@ test("focus returns to the pressed control even when pressing it did not focus i
   await settle();
   expect(document.activeElement).toBe(button);
 });
+
+test("an already-aborted signal settles false and shows nothing", async () => {
+  invoker();
+  const controller = new AbortController();
+  controller.abort();
+  let answer: boolean | undefined;
+  act(() => void confirm({ title: "Never", body: "b", action: "Delete", danger: true, signal: controller.signal }).then((a) => (answer = a)));
+  await settle();
+  expect(answer).toBe(false);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
+test("aborting the open confirmation withdraws it: it settles false and a late press cannot confirm it", async () => {
+  const button = invoker();
+  const controller = new AbortController();
+  let answer: boolean | undefined;
+  act(() => void confirm({ title: "Open", body: "b", action: "Delete", danger: true, signal: controller.signal }).then((a) => (answer = a)));
+  await settle();
+  const action = screen.getByRole("button", { name: "Delete" });
+  act(() => controller.abort());
+  // A press already on its way when it was withdrawn.
+  fireEvent.click(action);
+  await settle();
+  expect(answer).toBe(false);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(document.activeElement).toBe(button);
+});
+
+test("aborting a queued confirmation leaves the open one and updates the count", async () => {
+  invoker();
+  const controller = new AbortController();
+  const answers: [string, boolean][] = [];
+  act(() => {
+    void ask("Open").then((a) => answers.push(["Open", a]));
+    void confirm({ title: "Queued", body: "b", action: "Delete", danger: true, signal: controller.signal }).then((a) => answers.push(["Queued", a]));
+    void ask("Last").then((a) => answers.push(["Last", a]));
+  });
+  await settle();
+  expect(screen.getByRole("alertdialog", { name: "Open" }).textContent).toMatch(/2 more waiting/);
+  act(() => controller.abort());
+  await settle();
+  expect(answers).toEqual([["Queued", false]]);
+  expect(screen.getByRole("alertdialog", { name: "Open" }).textContent).toMatch(/1 more waiting/);
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  await settle();
+  expect(screen.getByRole("alertdialog", { name: "Last" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(answers).toEqual([["Queued", false], ["Open", true], ["Last", false]]);
+});
+
+test("the danger action looks different and is described as destructive", async () => {
+  invoker();
+  act(() => void ask("Danger"));
+  await settle();
+  const action = screen.getByRole("button", { name: "Delete" });
+  expect(action.className).toContain("bg-danger");
+  const described = document.getElementById(action.getAttribute("aria-describedby") ?? "");
+  expect(described?.textContent).toMatch(/cannot be undone/i);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await settle();
+});

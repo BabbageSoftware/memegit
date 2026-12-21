@@ -17,12 +17,16 @@
  * diff and the status are read again, and no further line operation is offered until
  * that diff is in, because the core accepts lines only against the diff they were
  * chosen from (`stamp`).
+ *
+ * A Discard confirmation is withdrawn, and nothing is discarded, when the panel closes,
+ * when the repository goes away, or when a status read while it is open shows the file
+ * is no longer the one the person was asked about (see `sameTarget`).
  */
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { commands, type FileChange, type FileDiff, type LineSelection, type OpKind, type RepoId, type Status } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
-import { onRepoChanged } from "../../ipc/events";
+import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { stageIfMeasuring, stagedListPainted } from "../../measure/measure";
 import { KIND_LETTER } from "../commit/CommitDetails";
 import { confirm } from "../confirm/confirm";
@@ -41,6 +45,9 @@ type Chosen = { side: Side; path: string };
 /** `diff` is null while it is read, and for an untracked folder; `failed` when reading failed. */
 type Shown = Chosen & { diff: FileDiff | null; failed?: boolean };
 
+/** A Discard confirmation that is open or waiting: what it asked about, and its withdrawal. */
+type PendingDiscard = { file: FileChange; staged: boolean; withdraw: AbortController };
+
 /** An untracked folder entry: it has no diff of its own. */
 const isFolder = (path: string) => path.endsWith("/");
 
@@ -52,6 +59,9 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
   const [lineBusy, setLineBusy] = useState(false);
 
   const alive = useRef(true);
+  // Aborted when the panel closes or the repository goes away: withdraws its confirmations.
+  const lifetime = useRef<AbortController>(new AbortController());
+  const pendingDiscards = useRef(new Set<PendingDiscard>());
   const writingNow = useRef(false);
   const chosen = useRef<Chosen | null>(null);
   const statusRead = useRef({ running: false, again: false });
@@ -75,6 +85,16 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
           if (!alive.current) return;
           setStatus(s);
           setStatusFailed(false);
+          for (const p of pendingDiscards.current) {
+            if (sameTarget(p, s)) continue;
+            pendingDiscards.current.delete(p);
+            p.withdraw.abort();
+            notifyError({
+              kind: "Internal",
+              message: `${p.file.path} changed while you were deciding, so nothing was discarded. Look at it again.`,
+              detail: null,
+            });
+          }
           const c = chosen.current;
           if (c && !listed(s, c)) close();
         },
@@ -148,13 +168,24 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
 
   useEffect(() => {
     alive.current = true;
-    readStatus();
-    const stop = onRepoChanged(repoId, (scopes) => {
-      if (scopes.includes("Worktree") || scopes.includes("Index")) refresh();
-    });
-    return () => {
+    const life = new AbortController();
+    lifetime.current = life;
+    // Nothing more is asked or written, and open confirmations are withdrawn.
+    const end = () => {
       alive.current = false;
-      stop();
+      life.abort();
+      pendingDiscards.current.clear();
+    };
+    readStatus();
+    const stops = [
+      onRepoChanged(repoId, (scopes) => {
+        if (alive.current && (scopes.includes("Worktree") || scopes.includes("Index"))) refresh();
+      }),
+      onRepoGone(repoId, end),
+    ];
+    return () => {
+      end();
+      stops.forEach((stop) => stop());
     };
   }, [repoId]);
 
@@ -171,7 +202,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
    * ran and succeeded, and with the diff request made afterwards.
    */
   function runWrite(op: () => Promise<unknown>): Promise<{ ok: boolean; diffRequest: number | null } | null> {
-    if (writingNow.current) return Promise.resolve(null);
+    if (writingNow.current || !alive.current) return Promise.resolve(null);
     writingNow.current = true;
     setWriting(true);
     return op()
@@ -213,9 +244,20 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
   }
 
   function discard(f: FileChange) {
-    if (!status) return;
-    confirm(discardWording(f, status)).then((yes) => {
-      if (yes) write(() => commands.discard(repoId, [f.path]));
+    if (!status || !alive.current) return;
+    const life = lifetime.current;
+    const withdraw = new AbortController();
+    const pending: PendingDiscard = { file: f, staged: isStaged(status, f.path), withdraw };
+    const stopFollowing = () => withdraw.abort();
+    life.signal.addEventListener("abort", stopFollowing, { once: true });
+    pendingDiscards.current.add(pending);
+    confirm({ ...discardWording(f, status), signal: withdraw.signal }).then((yes) => {
+      life.signal.removeEventListener("abort", stopFollowing);
+      pendingDiscards.current.delete(pending);
+      // Answered for this file as it was asked about, in this live panel only.
+      if (yes && alive.current && !life.signal.aborted && !withdraw.signal.aborted) {
+        write(() => commands.discard(repoId, [f.path]));
+      }
     });
   }
 
@@ -371,6 +413,23 @@ const IN_PROGRESS: Record<OpKind, string> = {
   Revert: "A revert is in progress.",
 };
 
+const isStaged = (s: Status, path: string) => s.staged.some((g) => g.path === path);
+
+/**
+ * Whether the file a Discard confirmation asked about is still that file in status `s`:
+ * listed as unstaged under the same path with the same kind and former path, and still
+ * staged (or still not staged), since that decides what the confirmation said is kept.
+ */
+function sameTarget(p: PendingDiscard, s: Status): boolean {
+  const now = s.unstaged.find((g) => g.path === p.file.path);
+  return (
+    now !== undefined &&
+    now.kind === p.file.kind &&
+    (now.old_path ?? null) === (p.file.old_path ?? null) &&
+    isStaged(s, p.file.path) === p.staged
+  );
+}
+
 /** Whether `c` is still among the files `s` lists on its side. */
 function listed(s: Status, c: Chosen): boolean {
   return (c.side === "Unstaged" ? s.unstaged : s.staged).some((f) => f.path === c.path);
@@ -383,7 +442,7 @@ function listed(s: Status, c: Chosen): boolean {
  * entry in the index, so restoring it empties the file, which stays, still added.
  */
 function discardWording(f: FileChange, s: Status) {
-  const staged = s.staged.some((g) => g.path === f.path);
+  const staged = isStaged(s, f.path);
   const base = { action: "Discard", danger: true as const };
   const never = "This cannot be undone.";
   if (f.kind === "Untracked" && isFolder(f.path)) {

@@ -73,18 +73,22 @@ printf '<b>not bold</b>\n' > 'name with spaces.txt'
   `git diff --cached no-newline.txt` shows the change and
   `\ No newline at end of file` exactly as Git would write it.
 - [ ] 12. A file changed by another program between selecting and staging:
-  click `numbers.txt` in Unstaged (unstage it first if needed), select a changed
-  line, then, before pressing Stage, run
+  click `numbers.txt` in Unstaged (unstage it first if needed) and select a
+  changed line. Then, before pressing Stage, run
   `printf 'extra\n' >> ~/Desktop/memegit-smoke-3/numbers.txt` in Terminal and
-  press **Stage selected lines** at once. A notice says "The file changed.
-  Refresh and select again.", nothing was staged, and the diff now shows the
-  `extra` line. Selecting again and staging works.
+  switch back to memegit. Usually memegit has noticed the change by then: the
+  diff updates to show the `extra` line, your selection is cleared and
+  **Stage selected lines** is greyed out. If your press beats that refresh, a
+  notice says "The file changed. Refresh and select again." and the diff
+  updates. Either way nothing was staged (Staged does not list `numbers.txt`
+  for this), and selecting a line again and pressing Stage then works.
 
 ## Discarding
 
 - [ ] 13. Click **↺** on `numbers.txt` in Unstaged. A dialog asks before
-  discarding and says what is lost. Focus is on **Cancel** (it has the focus
-  ring). Press Return: the dialog closes and nothing changed. Click **↺**
+  discarding and says what is lost. It is marked "⚠ This cannot be undone.",
+  and its **Discard** button is filled red, unlike every other button, in both
+  Light and Dark. Focus is on **Cancel** (it has the focus ring). Press Return: the dialog closes and nothing changed. Click **↺**
   again and press Escape: same. Focus is back on the **↺** button each time.
 - [ ] 14. Click **↺** again, press Tab to move to **Discard**, press Return: the
   file's unstaged changes are gone (any staged lines stay staged).
@@ -101,6 +105,12 @@ printf '<b>not bold</b>\n' > 'name with spaces.txt'
   Unstaged lists `new-name.txt` as deleted. Discard it: a notice explains that it
   is tracked as a file but is now a folder and that nothing was discarded; the
   folder and `x` are still there. Undo with `rm -r new-name.txt && git checkout -- new-name.txt`.
+
+- [ ] 17a. Click **↺** on `untracked.txt` (re-create it with
+  `printf 'x\n' > ~/Desktop/memegit-smoke-3/untracked.txt` if needed) and leave
+  the dialog open. In Terminal run `rm ~/Desktop/memegit-smoke-3/untracked.txt`.
+  Within a moment the dialog closes by itself, a notice says the file changed
+  while you were deciding and nothing was discarded.
 
 ## Committing
 

@@ -6,6 +6,11 @@
  * shown one at a time, in the order asked: one asked while another is open waits, and
  * the open one says how many are waiting, so none is lost or hidden behind another.
  * Nothing is shown unless a `<ConfirmDialog />` is mounted (the app mounts one).
+ *
+ * A confirmation that has lost its subject (its panel closed, its repository went away,
+ * its file changed) is withdrawn by aborting `signal`: it leaves the queue, or closes if
+ * it is open, and settles `false`. Once withdrawn it can no longer be answered, not even
+ * by a press already on its way.
  */
 
 export type ConfirmOptions = {
@@ -17,6 +22,8 @@ export type ConfirmOptions = {
   action: string;
   /** Every confirmation is for something that cannot be undone. */
   danger: true;
+  /** Aborting it withdraws the confirmation, which then settles `false`. */
+  signal?: AbortSignal;
 };
 
 export type ConfirmRequest = {
@@ -60,17 +67,27 @@ function changed() {
 }
 
 export function confirm(options: ConfirmOptions): Promise<boolean> {
+  const { signal } = options;
+  if (signal?.aborted) return Promise.resolve(false);
   return new Promise((resolve) => {
+    const withdraw = () => {
+      if (!queue.includes(request)) return;
+      queue = queue.filter((r) => r !== request);
+      changed();
+      resolve(false);
+    };
     const request: ConfirmRequest = {
       options,
       returnFocus: invoker(),
       answer: (yes) => {
-        if (queue[0] !== request) return; // answered already
+        if (queue[0] !== request) return; // answered or withdrawn already
+        signal?.removeEventListener("abort", withdraw);
         queue = queue.slice(1);
         changed();
         resolve(yes);
       },
     };
+    signal?.addEventListener("abort", withdraw, { once: true });
     queue = [...queue, request];
     changed();
   });

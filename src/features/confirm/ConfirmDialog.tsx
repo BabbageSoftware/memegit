@@ -2,7 +2,11 @@
  * Shows the open confirmation from `confirm` as a modal dialog. Focus starts on Cancel;
  * Escape cancels; Tab and Shift+Tab stay inside the dialog; Enter acts only on the
  * button that has focus, so it confirms only when the action itself is focused. When
- * answered, focus goes back to the control that asked, if it is still on screen.
+ * answered or withdrawn, focus goes back to the control that asked, if it is still on
+ * screen; otherwise it is left where it falls (the page), never on another control.
+ *
+ * The action is drawn as destructive (filled in the theme's danger colour), and the
+ * dialog and its action button are described as "cannot be undone" for screen readers.
  */
 import { useEffect, useId, useRef, useSyncExternalStore, type KeyboardEvent } from "react";
 import { confirmQueue, subscribeConfirm, type ConfirmRequest } from "./confirm";
@@ -25,22 +29,25 @@ function requestKey(r: ConfirmRequest): number {
 function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const act = useRef<HTMLButtonElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const bodyId = useId();
+  const dangerId = useId();
   const { options } = request;
 
   useEffect(() => {
     cancel.current?.focus();
-  }, []);
+    const dialog = box.current;
+    // Answered or withdrawn: focus goes back to the control that asked, unless it moved
+    // elsewhere meanwhile. A next confirmation then takes focus in its own mount effect.
+    return () => {
+      const active = document.activeElement;
+      const stranded = !active || active === document.body || (dialog?.contains(active) ?? false);
+      if (stranded && request.returnFocus?.isConnected) request.returnFocus.focus();
+    };
+  }, [request]);
 
-  function answer(yes: boolean) {
-    const back = request.returnFocus;
-    request.answer(yes);
-    // After the dialog has gone; a later confirmation takes focus itself.
-    queueMicrotask(() => {
-      if (back?.isConnected && !document.querySelector("[data-confirm-dialog]")) back.focus();
-    });
-  }
+  const answer = (yes: boolean) => request.answer(yes);
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape") {
@@ -57,14 +64,19 @@ function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number
     // A press outside the dialog leaves focus inside it, so Escape still cancels.
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-fg/30 p-6" onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}>
       <div
+        ref={box}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        aria-describedby={bodyId}
+        aria-describedby={`${dangerId} ${bodyId}`}
         data-confirm-dialog=""
         onKeyDown={onKeyDown}
         className="flex max-h-full w-full max-w-md flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
       >
+        <p id={dangerId} className="flex items-center gap-1.5 text-xs font-semibold text-danger">
+          <span aria-hidden="true">⚠</span>
+          This cannot be undone.
+        </p>
         <h2 id={titleId} className="font-semibold break-words">
           {options.title}
         </h2>
@@ -88,7 +100,8 @@ function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number
           <button
             ref={act}
             type="button"
-            className="rounded border border-accent px-3 py-1 font-medium text-accent hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent"
+            aria-describedby={dangerId}
+            className="rounded border border-danger bg-danger px-3 py-1 font-semibold text-bg hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-danger"
             onClick={() => answer(true)}
           >
             {options.action}

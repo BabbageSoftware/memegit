@@ -353,3 +353,65 @@ test("two writes are never sent at once", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Unstage a.txt" }));
   expect(commands.unstage).toHaveBeenCalledTimes(1);
 });
+
+test("RepoGone while the Discard dialog is open withdraws it, and no discard can be sent", async () => {
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: "Discard b.txt" }));
+  await settle();
+  const action = within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" });
+  await emit("gone", { id: 1 });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  fireEvent.click(action);
+  await settle();
+  expect(commands.discard).not.toHaveBeenCalled();
+});
+
+test("unmounting the panel while the Discard dialog is open withdraws it and writes nothing", async () => {
+  const { rerender } = render(
+    <>
+      <ChangesPanel repoId={1} />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Discard b.txt" }));
+  await settle();
+  const action = within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" });
+  rerender(<ConfirmDialog />);
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  fireEvent.click(action);
+  await settle();
+  expect(commands.discard).not.toHaveBeenCalled();
+});
+
+test("a file that leaves the unstaged list while its Discard dialog is open is not discarded", async () => {
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: "Discard b.txt" }));
+  await settle();
+  commands.status.mockResolvedValue(status({ unstaged: [{ path: "c/", old_path: null, kind: "Untracked" }] }));
+  await emit("changed", { id: 1, scopes: ["Worktree"] });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.getByRole("alert").textContent).toMatch(/b\.txt changed .*nothing was discarded/i);
+  expect(commands.discard).not.toHaveBeenCalled();
+});
+
+test("a file whose kind changes while its Discard dialog is open is not discarded", async () => {
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: "Discard b.txt" }));
+  await settle();
+  commands.status.mockResolvedValue(status({ unstaged: [{ path: "b.txt", old_path: null, kind: "Deleted" }] }));
+  await emit("changed", { id: 1, scopes: ["Worktree"] });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.discard).not.toHaveBeenCalled();
+});
+
+test("an unrelated status refresh keeps the Discard dialog, which then discards", async () => {
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: "Discard b.txt" }));
+  await settle();
+  await emit("changed", { id: 1, scopes: ["Worktree"] });
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
+  await settle();
+  expect(commands.discard).toHaveBeenCalledWith(1, ["b.txt"]);
+});

@@ -10,6 +10,7 @@
   --color-fg: var(--mg-fg);
   --color-fg-muted: var(--mg-fg-muted);
   --color-accent: var(--mg-accent);
+  --color-danger: var(--mg-danger);
 }
 
 :root[data-theme="light"] {
@@ -53,6 +54,8 @@
 
 /* Derived from the lane colours above, so they follow the theme. */
 :root {
+  /* Destructive actions: the lane red, distinct from the orange accent. */
+  --mg-danger: var(--mg-lane-5);
   --mg-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
   --mg-diff-add: color-mix(in srgb, var(--mg-lane-6) 16%, transparent);
   --mg-diff-del: color-mix(in srgb, var(--mg-lane-5) 16%, transparent);
