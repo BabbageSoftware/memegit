@@ -1,0 +1,33 @@
+@import "tailwindcss";
+
+/* Only memegit's own colours exist: Tailwind's palette is cleared and every
+   colour utility reads a variable set per theme below. */
+@theme inline {
+  --color-*: initial;
+  --color-bg: var(--mg-bg);
+  --color-surface: var(--mg-surface);
+  --color-border: var(--mg-border);
+  --color-fg: var(--mg-fg);
+  --color-fg-muted: var(--mg-fg-muted);
+  --color-accent: var(--mg-accent);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --mg-bg: #fbfaf7;
+  --mg-surface: #f1efe9;
+  --mg-border: #dcd8ce;
+  --mg-fg: #1f1d1a;
+  --mg-fg-muted: #6b665c;
+  --mg-accent: #c2410c;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --mg-bg: #18171a;
+  --mg-surface: #222125;
+  --mg-border: #34323a;
+  --mg-fg: #ecebe8;
+  --mg-fg-muted: #9a978f;
+  --mg-accent: #fb923c;
+}
