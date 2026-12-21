@@ -217,7 +217,7 @@ fn change(path: &[u8], old: Option<&[u8]>, kind: ChangeKind) -> FileChange {
 /// files is split into several directory walks that run at once, each limited by
 /// pathspec to its share of the tree, while tracked files are checked on other threads.
 pub fn status_with_gix(repo: &Repo) -> Result<Status> {
-    let gix = repo.gix();
+    let gix = repo.gix_for_read()?;
     let index = gix.index_or_empty().map_err(|e| failed(&e))?;
     let precompose = gix
         .filesystem_options()
@@ -227,7 +227,12 @@ pub fn status_with_gix(repo: &Repo) -> Result<Status> {
     let (tracked, untracked) = std::thread::scope(|scope| {
         let walks: Vec<_> = groups
             .iter()
-            .map(|patterns| scope.spawn(|| untracked_in(repo, &index, patterns)))
+            .map(|patterns| {
+                // A handle per walk thread, sharing this read's object store.
+                let walker = gix.clone();
+                let index = &index;
+                scope.spawn(move || untracked_in(&walker, index, patterns))
+            })
             .collect();
         let tracked = tracked_changes(&gix, index.clone());
         let untracked: Result<Vec<Vec<FileChange>>> = walks
@@ -340,11 +345,10 @@ fn tracked_changes(gix: &gix::Repository, index: gix::worktree::Index) -> Result
 
 /// Untracked files and folders matched by `patterns`.
 fn untracked_in(
-    repo: &Repo,
+    gix: &gix::Repository,
     index: &gix::index::State,
     patterns: &[BString],
 ) -> Result<Vec<FileChange>> {
-    let gix = repo.gix();
     let options = gix
         .dirwalk_options()
         .map_err(|e| failed(&e))?

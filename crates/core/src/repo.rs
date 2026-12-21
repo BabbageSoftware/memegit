@@ -8,13 +8,16 @@ use crate::platform::GitLocation;
 use crate::{CoreError, ErrorKind, Result};
 
 /// An open, non-bare repository. Cheap to clone and safe to share between threads;
-/// [`Repo::gix`] hands out a `gix::Repository` for the calling thread.
+/// [`Repo::gix_for_read`] hands out a `gix::Repository` of its own for one read.
 #[derive(Clone)]
 pub struct Repo {
     inner: Arc<Inner>,
 }
 
 struct Inner {
+    /// The repository as discovered, kept only for the options it was opened with, so that
+    /// [`Repo::gix_for_read`] opens it again the same way. Never used to read objects: its
+    /// object store would keep every pack it loads mapped until the repository is closed.
     sync: gix::ThreadSafeRepository,
     /// Canonical working tree root.
     workdir: PathBuf,
@@ -112,21 +115,7 @@ impl Repo {
 
     /// Where HEAD points now, read fresh from disk.
     pub fn head(&self) -> Result<HeadState> {
-        let repo = self.gix();
-        let head = repo.head().map_err(|e| CoreError {
-            kind: ErrorKind::Io,
-            message: "Could not read HEAD.".into(),
-            detail: Some(e.to_string()),
-        })?;
-        let short = |name: &gix::refs::FullNameRef| name.shorten().to_string();
-        Ok(match (head.referent_name(), head.id()) {
-            (Some(name), _) if head.is_unborn() => HeadState::Unborn(short(name)),
-            (Some(name), _) => HeadState::Branch(short(name)),
-            (None, Some(id)) => HeadState::Detached(id.to_string()),
-            (None, None) => {
-                return Err(CoreError::new(ErrorKind::Io, "HEAD points at nothing."));
-            }
-        })
+        head_state(&self.gix_for_read()?)
     }
 
     /// Turns a repo-relative path from the interface into an absolute path that is
@@ -199,9 +188,24 @@ impl Repo {
         }
     }
 
-    /// A `gix` handle for the calling thread.
-    pub fn gix(&self) -> gix::Repository {
-        self.inner.sync.to_thread_local()
+    /// A new `gix` handle with an object store of its own, opened with the options the
+    /// repository was first opened with. Take one per read and drop it when the read ends:
+    /// the pack and index files the read maps are unmapped with it, so no read leaves them
+    /// resident. A read that looks up many objects uses one handle for all of them.
+    ///
+    /// `Io` when the repository can no longer be opened (moved, deleted, or its
+    /// configuration made unreadable).
+    pub fn gix_for_read(&self) -> Result<gix::Repository> {
+        let mut gix = self.inner.sync.to_thread_local();
+        gix.reload().map_err(|e| CoreError {
+            kind: ErrorKind::Io,
+            message: format!(
+                "Could not open the repository at {}.",
+                self.inner.workdir.display()
+            ),
+            detail: Some(e.to_string()),
+        })?;
+        Ok(gix)
     }
 }
 
@@ -211,6 +215,24 @@ impl std::fmt::Debug for Repo {
             .field("workdir", &self.inner.workdir)
             .finish_non_exhaustive()
     }
+}
+
+/// Where HEAD points in `repo`.
+pub(crate) fn head_state(repo: &gix::Repository) -> Result<HeadState> {
+    let head = repo.head().map_err(|e| CoreError {
+        kind: ErrorKind::Io,
+        message: "Could not read HEAD.".into(),
+        detail: Some(e.to_string()),
+    })?;
+    let short = |name: &gix::refs::FullNameRef| name.shorten().to_string();
+    Ok(match (head.referent_name(), head.id()) {
+        (Some(name), _) if head.is_unborn() => HeadState::Unborn(short(name)),
+        (Some(name), _) => HeadState::Branch(short(name)),
+        (None, Some(id)) => HeadState::Detached(id.to_string()),
+        (None, None) => {
+            return Err(CoreError::new(ErrorKind::Io, "HEAD points at nothing."));
+        }
+    })
 }
 
 /// `.git` in any letter case: the file system on macOS ignores case.

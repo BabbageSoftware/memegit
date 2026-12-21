@@ -78,7 +78,7 @@ impl RepoWriter {
 
 /// HEAD's commit id, read from the repository.
 fn head_id(repo: &crate::Repo) -> Result<String> {
-    let gix = repo.gix();
+    let gix = repo.gix_for_read()?;
     let id = gix.head_id().map_err(|e| CoreError {
         kind: ErrorKind::Io,
         message: "The commit was made, but HEAD could not be read.".into(),

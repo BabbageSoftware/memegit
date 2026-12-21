@@ -182,17 +182,25 @@ async fn check_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
 
 /// Whether the reference `full_name` exists.
 fn has_ref(repo: &Repo, full_name: &str) -> bool {
-    matches!(repo.gix().try_find_reference(full_name), Ok(Some(_)))
+    repo.gix_for_read()
+        .is_ok_and(|gix| matches!(gix.try_find_reference(full_name), Ok(Some(_))))
 }
 
 /// The local branch name for remote branch `name` (`origin/x` → `x`): the part after
 /// the longest configured remote name it starts with, or after its first `/`.
 fn local_name_for_remote<'a>(repo: &Repo, name: &'a str) -> &'a str {
-    let gix = repo.gix();
-    let remote = gix
-        .remote_names()
+    // Unreadable configuration names no remote, as a repository without remotes.
+    let remotes = repo
+        .gix_for_read()
+        .map(|gix| {
+            gix.remote_names()
+                .into_iter()
+                .filter_map(|r| std::str::from_utf8(r.as_ref()).ok().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let remote = remotes
         .into_iter()
-        .filter_map(|r| std::str::from_utf8(r.as_ref()).ok().map(str::to_string))
         .filter(|r| name.len() > r.len() + 1 && name.starts_with(&format!("{r}/")))
         .max_by_key(String::len);
     match remote {

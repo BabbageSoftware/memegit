@@ -21,7 +21,8 @@ fn main() {
     let repo = Repo::open(Path::new(FIXTURE))
         .unwrap_or_else(|e| panic!("open {FIXTURE} (run `npm run fixtures`): {e}"));
     let oid = repo
-        .gix()
+        .gix_for_read()
+        .expect("open a handle")
         .find_reference(format!("refs/tags/{TAG}").as_str())
         .and_then(|mut tag| tag.peel_to_commit())
         .unwrap_or_else(|e| panic!("resolve {TAG}: {e}"))

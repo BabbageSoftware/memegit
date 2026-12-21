@@ -65,7 +65,7 @@ pub struct CommitDetails {
 /// Reads commit `oid`, which must be a full 40-character hexadecimal object id.
 pub fn details(repo: &Repo, oid: &str) -> Result<CommitDetails> {
     let id = parse_oid(oid)?;
-    let gix = repo.gix();
+    let gix = repo.gix_for_read()?;
     let not_a_commit = || {
         CoreError::new(
             ErrorKind::Internal,

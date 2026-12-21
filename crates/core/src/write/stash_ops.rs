@@ -82,7 +82,7 @@ fn stash_entry(turn: &WriteTurn<'_>, index: u32, oid: &str) -> Result<String> {
 
 /// The stash entries' commits, newest (`stash@{0}`) first: the stash reflog.
 fn stash_ids(repo: &Repo) -> Result<Vec<gix::ObjectId>> {
-    let gix = repo.gix();
+    let gix = repo.gix_for_read()?;
     let Some(reference) = gix
         .try_find_reference("refs/stash")
         .map_err(|e| read_error("Could not read the stash.", e))?

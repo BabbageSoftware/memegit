@@ -52,9 +52,15 @@ fn repo_is_send_sync_and_hands_out_thread_local_handles() {
     let t = TestRepo::new();
     let r = t.repo();
     let clone = r.clone();
-    let workdir = std::thread::spawn(move || clone.gix().workdir().map(|p| p.to_path_buf()))
-        .join()
-        .unwrap();
+    let workdir = std::thread::spawn(move || {
+        clone
+            .gix_for_read()
+            .unwrap()
+            .workdir()
+            .map(|p| p.to_path_buf())
+    })
+    .join()
+    .unwrap();
     assert!(workdir.is_some());
 }
 
@@ -177,4 +183,14 @@ fn locate_git_finds_a_new_enough_git() {
     let git = locate_git().unwrap();
     assert!(git.path.is_absolute(), "{:?}", git.path);
     assert!(git.version >= MIN_GIT, "{:?}", git.version);
+}
+
+#[test]
+fn each_read_handle_has_an_object_store_of_its_own() {
+    let t = TestRepo::new();
+    let r = t.repo();
+    let (a, b) = (r.gix_for_read().unwrap(), r.gix_for_read().unwrap());
+    assert!(!std::ptr::eq(a.objects.store_ref(), b.objects.store_ref()));
+    assert_eq!(a.git_dir(), b.git_dir());
+    assert_eq!(a.workdir(), b.workdir());
 }

@@ -214,7 +214,7 @@ pub(crate) fn revision_arg(repo: &Repo, rev: &str) -> Result<String> {
     if let Ok(id) = parse_oid(rev) {
         return commit_id(repo, rev).map(|_| id.to_string());
     }
-    let gix = repo.gix();
+    let gix = repo.gix_for_read()?;
     let unknown = || refused(format!("There is no branch, tag or commit named {rev:?}."));
     // Names that start with "-" are never looked up: Git could read them as options.
     if rev.is_empty() || rev.starts_with('-') {
@@ -250,7 +250,7 @@ pub(crate) fn revision_arg(repo: &Repo, rev: &str) -> Result<String> {
 /// `oid`, a full 40-character commit id, checked to name a commit in the repository.
 pub(crate) fn commit_id(repo: &Repo, oid: &str) -> Result<ObjectId> {
     let id = parse_oid(oid)?;
-    repo.gix()
+    repo.gix_for_read()?
         .find_commit(id)
         .map_err(|_| refused(format!("There is no commit {oid} in this repository.")))?;
     Ok(id)
@@ -258,7 +258,7 @@ pub(crate) fn commit_id(repo: &Repo, oid: &str) -> Result<ObjectId> {
 
 /// Checks that `id` is a commit and not a merge commit, which `action` refuses.
 fn single_parent_commit(repo: &Repo, id: ObjectId, action: &str) -> Result<()> {
-    let gix = repo.gix();
+    let gix = repo.gix_for_read()?;
     let commit = gix
         .find_commit(id)
         .map_err(|_| refused(format!("There is no commit {id} in this repository.")))?;

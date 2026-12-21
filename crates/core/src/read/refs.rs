@@ -73,8 +73,8 @@ pub struct Refs {
 
 /// Reads HEAD, the local branches with their upstream counts, remote branches, tags and stashes.
 pub fn list(repo: &Repo) -> Result<Refs> {
-    let head = repo.head()?;
-    let gix = repo.gix();
+    let gix = repo.gix_for_read()?;
+    let head = crate::repo::head_state(&gix)?;
     let platform = gix
         .references()
         .map_err(|e| read_error("Could not read the references.", e))?;
