@@ -28,6 +28,10 @@ export const commands = {
 	sessionRestore: (options?: InvokeOptions) => __TAURI_INVOKE<SessionState>("session_restore", undefined, options),
 	/** Records which tab is active, so it is active again next launch. */
 	tabActivate: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<null>("tab_activate", { id }, options),
+	/** HEAD, branches with their upstream counts, remote branches, tags and stashes. */
+	refsList: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<Refs_Serialize>("refs_list", { id }, options),
+	/** One commit's message, people, parents and changed files. `oid` is a full 40-character id. */
+	commitDetails: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<CommitDetails_Serialize>("commit_details", { id, oid }, options),
 	/**
 	 * Records a measurement mark. Does nothing unless the app was started with
 	 * `--measure`: it never writes a file or exits otherwise.
@@ -79,6 +83,85 @@ export const tauriEvents = {
 };
 
 /* Types */
+/**  A local branch and where it stands against its upstream. */
+export type BranchInfo = BranchInfo_Serialize | BranchInfo_Deserialize;
+
+/**  A local branch and where it stands against its upstream. */
+export type BranchInfo_Deserialize = {
+	name: string,
+	oid: string,
+	/**
+	 *  The short name of the configured upstream, e.g. "origin/main". `None` when no upstream
+	 *  is configured or the configured upstream reference does not exist; `ahead` and
+	 *  `behind` are then 0.
+	 */
+	upstream?: string | null,
+	/**  Commits on this branch that are not on its upstream. */
+	ahead: number,
+	/**  Commits on the upstream that are not on this branch. */
+	behind: number,
+	is_head: boolean,
+};
+
+/**  A local branch and where it stands against its upstream. */
+export type BranchInfo_Serialize = {
+	name: string,
+	oid: string,
+	/**
+	 *  The short name of the configured upstream, e.g. "origin/main". `None` when no upstream
+	 *  is configured or the configured upstream reference does not exist; `ahead` and
+	 *  `behind` are then 0.
+	 */
+	upstream: string | null,
+	/**  Commits on this branch that are not on its upstream. */
+	ahead: number,
+	/**  Commits on the upstream that are not on this branch. */
+	behind: number,
+	is_head: boolean,
+};
+
+/**  How a file changed. */
+export type ChangeKind = "Added" | "Modified" | "Deleted" | "Renamed" | 
+/**  Changed between a file, a symbolic link and a submodule. */
+"TypeChanged" | "Untracked" | "Conflicted";
+
+/**  Everything the commit panel shows about one commit. */
+export type CommitDetails = CommitDetails_Serialize | CommitDetails_Deserialize;
+
+/**  Everything the commit panel shows about one commit. */
+export type CommitDetails_Deserialize = {
+	oid: string,
+	/**  The full message, decoded lossily. */
+	message: string,
+	author: Person,
+	committer: Person,
+	/**  Author time, seconds since the Unix epoch. */
+	time: number,
+	parents: string[],
+	/**
+	 *  Files changed against the first parent (against nothing for a root commit),
+	 *  sorted by path. Renames are detected at Git's default 50% similarity.
+	 */
+	files: FileChange_Deserialize[],
+};
+
+/**  Everything the commit panel shows about one commit. */
+export type CommitDetails_Serialize = {
+	oid: string,
+	/**  The full message, decoded lossily. */
+	message: string,
+	author: Person,
+	committer: Person,
+	/**  Author time, seconds since the Unix epoch. */
+	time: number,
+	parents: string[],
+	/**
+	 *  Files changed against the first parent (against nothing for a root commit),
+	 *  sorted by path. Renames are detected at Git's default 50% similarity.
+	 */
+	files: FileChange_Serialize[],
+};
+
 /**  An error the core reports to the interface. */
 export type CoreError = CoreError_Serialize | CoreError_Deserialize;
 
@@ -98,6 +181,34 @@ export type CoreError_Serialize = {
 
 /**  What went wrong, so the interface can choose how to present it. */
 export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "PathOutsideRepo" | "GitFailed" | "NotMerged" | "Cancelled" | "PromptRefused" | "Busy" | "Io" | "Internal";
+
+/**
+ *  One changed file. `path` is repo-relative with `/` separators; a path that is not valid
+ *  UTF-8 is shown lossily.
+ */
+export type FileChange = FileChange_Serialize | FileChange_Deserialize;
+
+/**
+ *  One changed file. `path` is repo-relative with `/` separators; a path that is not valid
+ *  UTF-8 is shown lossily.
+ */
+export type FileChange_Deserialize = {
+	path: string,
+	/**  The path before a rename. */
+	old_path?: string | null,
+	kind: ChangeKind,
+};
+
+/**
+ *  One changed file. `path` is repo-relative with `/` separators; a path that is not valid
+ *  UTF-8 is shown lossily.
+ */
+export type FileChange_Serialize = {
+	path: string,
+	/**  The path before a rename. */
+	old_path: string | null,
+	kind: ChangeKind,
+};
 
 /**  What HEAD points at. */
 export type HeadState = 
@@ -159,6 +270,44 @@ export type OpLogEntry_Serialize = {
 	output: string,
 };
 
+/**  The author or committer of a commit. */
+export type Person = {
+	name: string,
+	email: string,
+};
+
+/**  What a reference label stands for. */
+export type RefKind = 
+/**  The commit HEAD points at. A detached HEAD has this label and no `Local` one. */
+"Head" | "Local" | "Remote" | "Tag";
+
+/**  A reference by its short name, e.g. "main", "origin/main", "v1.0". */
+export type RefLabel = {
+	name: string,
+	kind: RefKind,
+};
+
+/**  Every reference the sidebar shows. Lists are sorted by name; stashes newest first. */
+export type Refs = Refs_Serialize | Refs_Deserialize;
+
+/**  Every reference the sidebar shows. Lists are sorted by name; stashes newest first. */
+export type Refs_Deserialize = {
+	head: HeadState,
+	locals: BranchInfo_Deserialize[],
+	remotes: RefLabel[],
+	tags: RefLabel[],
+	stashes: StashInfo[],
+};
+
+/**  Every reference the sidebar shows. Lists are sorted by name; stashes newest first. */
+export type Refs_Serialize = {
+	head: HeadState,
+	locals: BranchInfo_Serialize[],
+	remotes: RefLabel[],
+	tags: RefLabel[],
+	stashes: StashInfo[],
+};
+
 /**  The interface's handle for an open repository. Issued on open; never reused. */
 export type RepoId = number;
 
@@ -196,6 +345,13 @@ export type SessionState = {
 	recent: string[],
 	/**  Saved tab paths that no longer open; already removed from the settings. */
 	dropped: string[],
+};
+
+/**  One entry of the stash, `stash@{index}`. */
+export type StashInfo = {
+	index: number,
+	message: string,
+	oid: string,
 };
 
 /* Tauri Specta runtime */

@@ -3,6 +3,7 @@
 pub mod error;
 pub mod oplog;
 pub mod platform;
+pub mod read;
 pub mod repo;
 pub mod write;
 
