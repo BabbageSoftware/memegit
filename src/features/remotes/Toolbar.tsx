@@ -21,6 +21,7 @@ import { toCoreError } from "../../ipc/errors";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { confirm } from "../confirm/confirm";
 import { notifyError } from "../oplog/Notice";
+import { oneLine } from "../oplog/text";
 import { headName, headOid, short, write, type Workbench } from "../refs/actions";
 import { NameDialog } from "../refs/BranchDialog";
 import { useBusyTitle } from "../refs/RefMenu";
@@ -91,8 +92,8 @@ function offerForce(repoId: RepoId, name: string, refused: CoreError, dismiss: (
       }
       const head = JSON.stringify(refs.head);
       const local = headOid(refs);
-      const branch = headName(refs.head);
-      const remoteBranch = `${target.remote}/${target.branch}`;
+      const branch = oneLine(headName(refs.head));
+      const remoteBranch = oneLine(`${target.remote}/${target.branch}`);
       // Withdrawn when the subject moves: HEAD, the branch, or the remote-tracking branch.
       const watch = watchRefs(
         repoId,
@@ -112,9 +113,9 @@ function offerForce(repoId: RepoId, name: string, refused: CoreError, dismiss: (
           `are removed from it, including commits other people pushed there.
 
 ` +
-          `The lease: the push goes ahead only if ${remoteBranch} is still at ${short(lease)}, where ${target.tracking} ` +
+          `The lease: the push goes ahead only if ${remoteBranch} is still at ${short(lease)}, where ${oneLine(target.tracking)} ` +
           `shows it now. If anyone has pushed since, the push is refused and nothing is overwritten. It does not protect ` +
-          `the commits at ${short(lease)} that ${branch} does not contain: look at ${target.tracking} in the graph first.`,
+          `the commits at ${short(lease)} that ${branch} does not contain: look at ${oneLine(target.tracking)} in the graph first.`,
         action: "Force push",
         danger: true,
         signal: watch.signal,

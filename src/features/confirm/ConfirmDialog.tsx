@@ -6,6 +6,10 @@
  * that asked, if it is still on screen; otherwise it is left where it falls (the page),
  * never on another control.
  *
+ * The title is one line of text (a line break or hidden character in a name from the
+ * repository is shown as a code point) and scrolls within bounds; the body shows hidden
+ * characters the same way and keeps its own line breaks.
+ *
  * The action is drawn as destructive (filled in the theme's danger colour), and the
  * dialog and its action button are described as "cannot be undone" for screen readers.
  * The action does nothing until the dialog has been on top for `ARMING_MS`, by pointer
@@ -17,6 +21,7 @@
  */
 import { useId, useRef, useSyncExternalStore } from "react";
 import { Modal } from "../layout/Modal";
+import { oneLine, visibleText } from "../oplog/text";
 import { confirmQueue, subscribeConfirm, type ConfirmRequest } from "./confirm";
 
 export function ConfirmDialog() {
@@ -61,11 +66,11 @@ function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number
             <span aria-hidden="true">⚠</span>
             This cannot be undone.
           </p>
-          <h2 id={titleId} className="font-semibold break-words">
-            {options.title}
+          <h2 id={titleId} className="max-h-24 min-h-0 shrink-0 overflow-y-auto font-semibold break-words">
+            {oneLine(options.title)}
           </h2>
           <p id={bodyId} className="min-h-0 overflow-y-auto break-words whitespace-pre-wrap">
-            {options.body}
+            {visibleText(options.body)}
           </p>
           {waiting > 0 && (
             <p className="text-xs text-fg-muted">

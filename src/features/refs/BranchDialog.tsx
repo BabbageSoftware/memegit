@@ -72,7 +72,7 @@ export function NameDialog({ title, label, initial = "", action, optional, optio
         onSubmit={submit}
         className="flex w-full max-w-md flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
       >
-        <h2 id={titleId} className="font-semibold break-words">
+        <h2 id={titleId} className="max-h-24 shrink-0 overflow-y-auto font-semibold break-words">
           {title}
         </h2>
         <label className="flex flex-col gap-1">

@@ -269,3 +269,12 @@ test("closing a tab with unsaved conflict edits, a live shell and a running writ
   expect(commands.repoClose).toHaveBeenCalledWith(4);
   await act(async () => finish());
 });
+
+test("the header's repository name and HEAD are cut to their room", async () => {
+  const long = { id: 4, name: "n".repeat(500), path: "/work/long", head: { Branch: "b".repeat(500) } };
+  commands.sessionRestore.mockResolvedValue({ tabs: [long], active: 0, recent: [], dropped: [] });
+  render(<App />);
+  const heading = await screen.findByRole("heading", { name: "n".repeat(500) });
+  expect(heading.className).toContain("truncate");
+  expect(screen.getByText("b".repeat(500), { selector: "header p" }).className).toContain("truncate");
+});

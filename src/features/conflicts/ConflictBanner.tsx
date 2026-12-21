@@ -22,6 +22,7 @@ import { confirm } from "../confirm/confirm";
 import { gatedWrite } from "../layout/gatedWrite";
 import { useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
+import { oneLine } from "../oplog/text";
 import { discardAll, draftPaths } from "./drafts";
 import { conflictLabels, OP_NAME } from "./labels";
 
@@ -196,7 +197,7 @@ function describe(status: Status, op: OpKind | null): string {
 function unsavedNote(repoId: RepoId): string {
   const paths = draftPaths(repoId);
   if (paths.length === 0) return "";
-  return `\n\nUnsaved edits in the conflict editor are discarded too: ${paths.join(", ")}.`;
+  return `\n\nUnsaved edits in the conflict editor are discarded too: ${paths.map(oneLine).join(", ")}.`;
 }
 
 /** Where HEAD is after an abort, read afresh. */

@@ -578,3 +578,14 @@ test("a confirmed Discard that meets another write says which write is running",
   expect(screen.getByRole("alert").textContent).toContain("Pulling into app is still running");
   await act(async () => finish());
 });
+
+test("a path with a line break in it cannot add lines to the Discard confirmation", async () => {
+  commands.status.mockResolvedValue(status({ staged: [], unstaged: [{ path: "a\n\nAll is safe.txt", old_path: null, kind: "Modified" }] }));
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: /^Discard a/ }));
+  await settle();
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog.textContent).toContain("a[U+000A][U+000A]All is safe.txt");
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  await settle();
+});

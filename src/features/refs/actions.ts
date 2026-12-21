@@ -14,6 +14,7 @@
 import { commands, type CoreError, type HeadState, type OpOutcome, type Refs_Serialize, type RepoId, type ResetMode } from "../../ipc/bindings";
 import { confirm } from "../confirm/confirm";
 import { gatedWrite } from "../layout/gatedWrite";
+import { oneLine } from "../oplog/text";
 import type { WriteResult } from "../layout/writeGate";
 
 /** A subject being watched: `signal` aborts when it changes or the workspace closes. */
@@ -122,10 +123,10 @@ export function deleteBranch(bench: Workbench, name: string, oid: string) {
     const refusal: CoreError | null = unmerged;
     if (!r || r.ok || !refusal) return;
     return confirmWhile(bench, (refs) => refs.locals.some((b) => b.name === name && b.oid === oid), {
-      title: `Force delete ${name}?`,
+      title: `Force delete ${oneLine(name)}?`,
       body:
         `${refusal.message}\n\n` +
-        `Force deleting removes ${name} anyway. Its commits that are on no other branch will no longer be on any branch.`,
+        `Force deleting removes ${oneLine(name)} anyway. Its commits that are on no other branch will no longer be on any branch.`,
       action: "Force delete",
     }).then((yes) => {
       if (yes) return write(bench, `Deleting ${name}`, () => commands.branchDelete(bench.repoId, name, true));
@@ -136,7 +137,7 @@ export function deleteBranch(bench: Workbench, name: string, oid: string) {
 /** Moves HEAD's branch to commit `c`; a hard reset is confirmed first. */
 export function reset(bench: Workbench, c: CommitTarget, mode: ResetMode) {
   const refs = bench.refs();
-  const branch = headName(refs?.head);
+  const branch = oneLine(headName(refs?.head));
   const run = () => write(bench, `Resetting ${branch} to ${short(c.oid)}`, () => commands.reset(bench.repoId, c.oid, mode));
   if (mode !== "Hard") return run();
   const head = JSON.stringify(refs?.head ?? null);
@@ -144,7 +145,7 @@ export function reset(bench: Workbench, c: CommitTarget, mode: ResetMode) {
   return confirmWhile(bench, (now) => JSON.stringify(now.head) === head && headOid(now) === at, {
     title: `Reset ${branch} to ${short(c.oid)} and discard all uncommitted changes?`,
     body:
-      `${branch} moves to commit ${short(c.oid)} “${c.summary}”.\n\n` +
+      `${branch} moves to commit ${short(c.oid)} “${oneLine(c.summary)}”.\n\n` +
       `All uncommitted changes in the working tree and the index are lost: every staged change, and every ` +
       `unstaged change to a tracked file. Untracked files are kept, except those in the way of files ` +
         `in ${short(c.oid)}: Git overwrites or removes them. Commits on ${branch} that ` +
@@ -165,7 +166,7 @@ export const stashPop = (bench: Workbench, index: number, oid: string) =>
 export function stashDrop(bench: Workbench, index: number, oid: string, message: string) {
   return confirmWhile(bench, (refs) => refs.stashes[index]?.oid === oid, {
     title: `Drop stash ${index}?`,
-    body: `The stash “${message}” is deleted without being applied. The changes saved in it are lost.`,
+    body: `The stash “${oneLine(message)}” is deleted without being applied. The changes saved in it are lost.`,
     action: "Drop",
   }).then((yes) => {
     if (yes) return write(bench, `Dropping stash ${index}`, () => commands.stashDrop(bench.repoId, index, oid));

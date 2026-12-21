@@ -161,3 +161,17 @@ test("the danger action looks different and is described as destructive", async 
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await settle();
 });
+
+test("a confirmation's title is neutralised and bounded, and its body shows hidden characters", async () => {
+  invoker();
+  act(() => void confirm({ title: "Drop stash 0\n\u202Eok?" + "y".repeat(3000), body: "The stash “a\u2066b” is lost.\n\nGone.", action: "Drop", danger: true }));
+  await settle();
+  const title = screen.getByRole("heading");
+  expect(title.textContent).toContain("Drop stash 0[U+000A][U+202E]ok?");
+  expect(title.className).toContain("max-h-24");
+  expect(title.className).toContain("overflow-y-auto");
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog.textContent).toContain("The stash “a[U+2066]b” is lost.\n\nGone.");
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  await settle();
+});

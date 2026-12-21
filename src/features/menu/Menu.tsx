@@ -100,7 +100,7 @@ export function Menu({ label, x, y, items, onClose }: Props) {
       onKeyDown={onKeyDown}
       onContextMenu={(e) => e.preventDefault()}
       style={{ left: at.x, top: at.y }}
-      className="fixed z-40 flex min-w-48 flex-col rounded-md border border-border bg-bg py-1 text-sm text-fg shadow-lg"
+      className="fixed z-40 flex max-w-md min-w-48 flex-col rounded-md border border-border bg-bg py-1 text-sm text-fg shadow-lg"
     >
       {items.map((item, i) =>
         item === "separator" ? (
@@ -118,7 +118,7 @@ export function Menu({ label, x, y, items, onClose }: Props) {
               close.current();
               item.onSelect();
             }}
-            className={`px-3 py-1 text-left outline-none hover:bg-surface focus:bg-surface disabled:text-fg-muted disabled:hover:bg-transparent ${
+            className={`truncate px-3 py-1 text-left outline-none hover:bg-surface focus:bg-surface disabled:text-fg-muted disabled:hover:bg-transparent ${
               item.danger ? "text-danger" : ""
             }`}
           >

@@ -48,6 +48,7 @@ import { saveView, viewOf } from "../layout/viewState";
 import { gatedWrite } from "../layout/gatedWrite";
 import { useWriteInFlight, writeInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
+import { oneLine } from "../oplog/text";
 import { CommitBox } from "./CommitBox";
 import { FileList } from "./FileList";
 import { refreshStatus, subscribeStatus } from "./statusStore";
@@ -488,8 +489,10 @@ function listed(s: Status, c: Chosen): boolean {
  * or folder is deleted; a file added with intent to add (`git add -N`) has an empty
  * entry in the index, so restoring it empties the file, which stays, still added.
  */
-function discardWording(f: FileChange, s: Status) {
-  const staged = isStaged(s, f.path);
+function discardWording(file: FileChange, s: Status) {
+  const staged = isStaged(s, file.path);
+  // The path as shown in the sentences: it cannot add lines or reorder them.
+  const f = { ...file, path: oneLine(file.path) };
   const base = { action: "Discard", danger: true as const };
   const never = "This cannot be undone.";
   if (f.kind === "Untracked" && isFolder(f.path)) {

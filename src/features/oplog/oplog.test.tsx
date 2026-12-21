@@ -24,7 +24,7 @@ import { BottomPanel } from "../layout/BottomPanel";
 import { resetBottomPanel } from "../layout/panelState";
 import { clearNotices, Notices, notifyError } from "./Notice";
 import { OpLogPanel } from "./OpLogPanel";
-import { visibleText } from "./text";
+import { oneLine, visibleText } from "./text";
 
 function entry(seq: number, over: Partial<OpLogEntry> = {}): OpLogEntry {
   return {
@@ -135,6 +135,16 @@ test("notice details and the shell reason show invisible characters as code poin
   act(() => notifyError({ kind: "GitFailed", message: "push failed", detail: "remote: \u202Eok\u200B\uFEFF\u2028done" }));
   expect(screen.getByRole("alert").querySelector("pre")!.textContent).toBe("remote: [U+202E]ok[U+200B][U+FEFF][U+2028]done");
   expect(visibleText("a\u2060b\u200Dc\u2029")).toBe("a[U+2060]b[U+200D]c[U+2029]");
+});
+
+test("a notice's message shows invisible characters as code points, and is bounded", async () => {
+  render(<Notices />);
+  act(() => notifyError({ kind: "GitFailed", message: "branch \u202Eevil" + "x".repeat(5000), detail: null }));
+  const message = screen.getByRole("alert").querySelector("p")!;
+  expect(message.textContent).toContain("branch [U+202E]evil");
+  expect(message.className).toContain("max-h-24");
+  expect(message.className).toContain("overflow-y-auto");
+  expect(oneLine("a\nb\tc\u2066d")).toBe("a[U+000A]b[U+0009]c[U+2066]d");
 });
 
 test("log output renders as text", async () => {

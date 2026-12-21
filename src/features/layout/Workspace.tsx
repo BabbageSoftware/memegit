@@ -210,7 +210,7 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
       <Toolbar bench={bench} refs={refsShown} name={name} />
       <ConflictBanner repoId={repoId} />
       {running && (
-        <div role="status" className="relative shrink-0 overflow-hidden border-b border-border bg-surface px-3 py-0.5 text-xs text-fg-muted">
+        <div role="status" className="relative shrink-0 truncate overflow-hidden border-b border-border bg-surface px-3 py-0.5 text-xs text-fg-muted">
           {running}…
           <span aria-hidden="true" className="mg-working" />
         </div>

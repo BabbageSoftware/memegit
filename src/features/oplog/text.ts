@@ -24,6 +24,17 @@ const INVISIBLE = new RegExp(
   "gu",
 );
 
+const mark = (c: string) => `[U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}]`;
+
 export function visibleText(text: string): string {
-  return text.replace(/\r\n?/g, "\n").replace(INVISIBLE, (c) => `[U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}]`);
+  return text.replace(/\r\n?/g, "\n").replace(INVISIBLE, mark);
+}
+
+/**
+ * A name from the repository (a branch, a path, a stash message, a remote) to put in a
+ * sentence: as `visibleText`, and its line breaks and tabs are shown as code points too,
+ * so a name can never add lines to what is around it.
+ */
+export function oneLine(name: string): string {
+  return name.replace(INVISIBLE, mark).replace(/[\n\r\t]/g, mark);
 }

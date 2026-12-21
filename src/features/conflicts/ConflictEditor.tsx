@@ -40,6 +40,7 @@ import { LazyTextEditor, loadedEditor, loadEditor } from "../diff/editorChunk";
 import { gatedWrite } from "../layout/gatedWrite";
 import { useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
+import { oneLine } from "../oplog/text";
 import { dropDraft, getDraft, hasSavedEdits, setDraft, setLiveEdits, setSavedEdits, stopNumber } from "./drafts";
 import { conflictLabels } from "./labels";
 
@@ -94,6 +95,8 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   // The stop this editor was opened in.
   const stop = useRef(stopNumber(repoId));
   const labels = conflictLabels(op);
+  // The path as confirmations show it: it cannot add lines or reorder them.
+  const shown = oneLine(path);
 
   function markDiskChanged(changed: boolean) {
     diskChangedNow.current = changed;
@@ -207,8 +210,8 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   function close() {
     if (!dirtyNow.current) return onClose();
     ask({
-      title: `Discard your unsaved edits to ${path}?`,
-      body: `The editor closes and your unsaved edits to ${path} are lost. The file on disk stays as it is, still conflicted.`,
+      title: `Discard your unsaved edits to ${shown}?`,
+      body: `The editor closes and your unsaved edits to ${shown} are lost. The file on disk stays as it is, still conflicted.`,
       action: "Discard edits",
     }).then((yes) => {
       if (!yes) return;
@@ -254,9 +257,9 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
     const markers =
       markResolved && MARKER.test(text)
         ? ask({
-            title: `Mark ${path} resolved with conflict markers in it?`,
+            title: `Mark ${shown} resolved with conflict markers in it?`,
             body:
-              `${path} still has lines that look like conflict markers (<<<<<<<, =======, >>>>>>>). ` +
+              `${shown} still has lines that look like conflict markers (<<<<<<<, =======, >>>>>>>). ` +
               `Marking it resolved records them as part of the file. Git allows it, but it is rarely what you want.`,
             action: "Mark resolved anyway",
           })
@@ -271,9 +274,9 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
             if (disk === base && !diskChangedNow.current) return true;
             markDiskChanged(true);
             return ask({
-              title: `${path} changed on disk. Replace it?`,
+              title: `${shown} changed on disk. Replace it?`,
               body:
-                `${path} is no longer the text this editor was loaded from: something changed it since (Git, a terminal, ` +
+                `${shown} is no longer the text this editor was loaded from: something changed it since (Git, a terminal, ` +
                 `another editor). Saving replaces the newer content on disk with the text in the editor; that newer content is lost.`,
               action: "Replace it",
             });
@@ -322,8 +325,8 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
     const edited = dirtyNow.current || hasSavedEdits(repoId, path);
     const check = edited
       ? ask({
-          title: `Replace ${path} with “${name}”?`,
-          body: `${path} becomes the “${name}” version, whole, and is marked resolved. The edits you made to it are lost.`,
+          title: `Replace ${shown} with “${oneLine(name)}”?`,
+          body: `${shown} becomes the “${oneLine(name)}” version, whole, and is marked resolved. The edits you made to it are lost.`,
           action: `Take ${name}`,
         })
       : Promise.resolve(true);

@@ -6,6 +6,7 @@ import { TabBar } from "./features/tabs/TabBar";
 import { Workspace } from "./features/layout/Workspace";
 import { ConfirmDialog } from "./features/confirm/ConfirmDialog";
 import { checkShellEnv, forgetNotices, notifyError, Notices } from "./features/oplog/Notice";
+import { oneLine } from "./features/oplog/text";
 import { forgetCommitDraft } from "./features/changes/CommitBox";
 import { BottomPanel } from "./features/layout/BottomPanel";
 import { forgetPanel } from "./features/layout/panelState";
@@ -86,7 +87,7 @@ export default function App() {
    * shell that has not exited, a write still running), it asks first and names each.
    */
   function close(id: RepoId) {
-    const name = tabs.find((t) => t.id === id)?.name ?? "this repository";
+    const name = oneLine(tabs.find((t) => t.id === id)?.name ?? "this repository");
     const losses = closingLosses(id);
     if (losses.length === 0) return closeNow(id);
     const leaves = new AbortController();
@@ -171,8 +172,10 @@ export default function App() {
       {active ? (
         <main className="flex min-h-0 flex-1 flex-col">
           <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3 text-sm">
-            <h1 className="font-semibold">{active.name}</h1>
-            <p className="text-fg-muted">{describeHead(headNow?.id === active.id ? headNow.head : active.head)}</p>
+            <h1 className="min-w-0 shrink truncate font-semibold" title={active.name}>
+              {active.name}
+            </h1>
+            <p className="min-w-0 flex-1 truncate text-fg-muted">{describeHead(headNow?.id === active.id ? headNow.head : active.head)}</p>
           </header>
           <Workspace key={active.id} repoId={active.id} name={active.name} onError={report} />
         </main>
@@ -208,12 +211,13 @@ const closeAsks = new Map<RepoId, AbortController>();
 function closingLosses(id: RepoId): string[] {
   const losses: string[] = [];
   const drafts = draftPaths(id);
-  if (drafts.length > 0) losses.push(`unsaved edits in the conflict editor: ${drafts.join(", ")}`);
+  if (drafts.length > 0) losses.push(`unsaved edits in the conflict editor: ${drafts.map(oneLine).join(", ")}`);
   if (terminalRunning(id)) losses.push("the terminal's shell, and any program running in it, is ended");
   const running = writeInFlight(id);
   if (running !== null) {
     const remote = remoteOps().some((o) => o.repoId === id && o.ended === null);
-    losses.push(remote ? `“${running}” is cancelled` : `“${running}” has not finished; its result will not be shown`);
+    const what = oneLine(running);
+    losses.push(remote ? `“${what}” is cancelled` : `“${what}” has not finished; its result will not be shown`);
   }
   return losses;
 }

@@ -154,7 +154,7 @@ function ErrorList({ shown }: { shown: Notice[] }) {
       {shown.map(({ id, error, logEntry, action }) => (
         <li key={id} role="alert" className="flex items-start gap-2 bg-surface px-3 py-1">
           <div className="min-w-0 flex-1">
-            <p className="break-words whitespace-pre-wrap text-accent">{error.message}</p>
+            <p className="max-h-24 overflow-y-auto break-words whitespace-pre-wrap text-accent">{visibleText(error.message)}</p>
             {error.detail && (
               <pre className="mt-1 max-h-40 overflow-auto font-mono text-xs break-words whitespace-pre-wrap text-fg-muted">
                 {visibleText(error.detail)}
