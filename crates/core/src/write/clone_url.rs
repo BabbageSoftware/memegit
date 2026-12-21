@@ -37,11 +37,13 @@
 //! would be read as the host or the path (`https://u:12345/rest@host/x` is host `u`,
 //! port 12345). A URL is refused when an `@` comes after the authority and either the
 //! user-info holds a `:` (a password), or the authority has no `@` and that `@` is in the
-//! first path segment or follows a numeric port (see `cut_user_info`). Every password
-//! holding those characters meets one of these rules, so none reaches Git. A path with
-//! an `@` still passes when the address has a user and no password
-//! (`ssh://git@host/a@b.git`), or has no user and no port and the `@` is past the first
-//! segment (`https://host/owner/repo@v2.git`). No refusal repeats the address.
+//! first path segment, or the authority holds a `:` (a port), or a `:` comes before that
+//! `@` after the authority (see `cut_user_info`). Every password holding those
+//! characters, or behind a user name holding them, meets one of these rules, so none
+//! reaches Git. A path with an `@` still passes when the address has a user and no
+//! password (`ssh://git@host/a@b.git`), or has no user, no port, no `:` before the `@`,
+//! and the `@` past the first segment (`https://host/owner/repo@v2.git`). No refusal
+//! repeats the address.
 
 use crate::Result;
 use crate::write::history_ops::refused;
@@ -198,9 +200,9 @@ fn parse_url(scheme: &str, rest: &str) -> std::result::Result<CloneUrl, &'static
     })
 }
 
-/// Why the address is refused, when a raw `/`, `?` or `#` in a password may have cut
-/// the user-info short, leaving part of the password where the host or path is read.
-/// `after` is the text after `authority`. Three rules:
+/// Why the address is refused, when a raw `/`, `?` or `#` in the user-info may have cut
+/// it short, leaving part of a password where the host or path is read. `after` is the
+/// text after `authority`. Four rules:
 ///
 /// 1. The user-info holds a `:` (so a password) and an `@` comes anywhere in `after`:
 ///    a password `p@h/a/b` in `https://u:p@h/a/b@host/x` would leave `h/a/b` as host
@@ -208,13 +210,18 @@ fn parse_url(scheme: &str, rest: &str) -> std::result::Result<CloneUrl, &'static
 /// 2. The authority has no `@` and the first segment of `after` (without one leading
 ///    `/`, up to the next `/`, so a `?` or `#` in it counts) holds an `@`:
 ///    `https://u:1/x@host/y`.
-/// 3. The authority has no `@`, its host ends in a numeric port, and an `@` comes
-///    anywhere in `after`: `https://u:12345/a/b@host/x`.
+/// 3. The authority has no `@`, it holds a `:` outside any `[…]` (a port: anything else
+///    after that `:` is refused later as a bad port), and an `@` comes anywhere in
+///    `after`: `https://u:12345/a/b@host/x`.
+/// 4. The authority has no `@`, and `after` holds a `:` followed later by an `@`: a raw
+///    `/` in the user name pushed `user:password@` into the path
+///    (`https://us/e/r:pw@host/x`).
 ///
 /// A password with a raw `/`, `?` or `#` and no `@` of its own leaves `user:` and its
 /// first characters as an authority with no `@`, which passes only as `host:port`; rule
 /// 3 catches it. One with an `@` before the cut leaves a `:` in the user-info; rule 1
-/// catches it. So none passes.
+/// catches it. A user name cut before its `:` leaves the `:` and the `@` after the
+/// authority; rule 4 catches it. So none passes.
 fn cut_user_info(authority: &str, after: &str) -> Option<&'static str> {
     if !after.contains('@') {
         return None;
@@ -232,12 +239,15 @@ fn cut_user_info(authority: &str, after: &str) -> Option<&'static str> {
             let after_brackets = authority
                 .rsplit_once(']')
                 .map_or(authority, |(_, tail)| tail);
-            (first_segment.contains('@') || after_brackets.contains(':')).then_some(
-                "an \"@\" in its path (in the first part of the path, or anywhere after a \
-                 port) reads like the end of a password that holds \"/\", \"?\" or \"#\". \
-                 Remove the password from the address: Git asks for it when it is needed. \
-                 If the \"@\" belongs to the path, write it as %40.",
-            )
+            let colon_then_at = after.find(':').is_some_and(|i| after[i..].contains('@'));
+            (first_segment.contains('@') || after_brackets.contains(':') || colon_then_at)
+                .then_some(
+                    "an \"@\" in its path (in the first part of the path, after a port, or \
+                     after a \":\" in the path) reads like the end of a user name or password \
+                     that holds \"/\", \"?\" or \"#\". Remove the password from the address: \
+                     Git asks for it when it is needed. If the \"@\" belongs to the path, \
+                     write it as %40.",
+                )
         }
     }
 }

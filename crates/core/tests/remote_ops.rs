@@ -481,6 +481,9 @@ fn clone_url_whose_password_holds_a_slash_is_refused_without_echoing_it() {
             "https://host:8443/a/repo@v2.git",
             ["8443", "repo@v2", "a/repo"],
         ),
+        // A raw `/` in the user name pushed `user:password@` into the path.
+        ("https://us/e/r:pw@host/x", ["e/r", "r:pw", "pw@host"]),
+        ("https://host/a:b/repo@v2.git", ["a:b", "repo@v2", "v2.git"]),
     ] {
         let err = check_clone_url(url).expect_err(url);
         assert_refused(&err, "password");
@@ -501,6 +504,8 @@ fn clone_url_whose_password_holds_a_slash_is_refused_without_echoing_it() {
     }
     // An `@` written %40 after a port is an ordinary path.
     assert!(check_clone_url("https://host:8443/a/repo%40v2.git").is_ok());
+    // A `:` in the path with no `@` after it is an ordinary path.
+    assert!(check_clone_url("https://host/a:b/c").is_ok());
     // The folder-name refusal does not repeat the address either.
     let err = clone_folder_name("https://alice@example.com/team/..").unwrap_err();
     assert!(
