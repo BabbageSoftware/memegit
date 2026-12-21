@@ -39,17 +39,35 @@ vi.mock("./ipc/bindings", () => ({
   },
 }));
 
+const terminal = vi.hoisted(() => ({ running: new Set<number>(), closed: [] as number[] }));
+vi.mock("./features/terminal/sessions", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./features/terminal/sessions")>();
+  return {
+    ...real,
+    terminalRunning: (id: number) => terminal.running.has(id),
+    closeTerminal: (id: number) => void terminal.closed.push(id),
+  };
+});
+
 import App from "./App";
 import { clearNotices } from "./features/oplog/Notice";
 import { CommitBox } from "./features/changes/CommitBox";
-import { getDraft, setDraft } from "./features/conflicts/drafts";
+import { clearDrafts, getDraft, setDraft } from "./features/conflicts/drafts";
+import { runWrite } from "./features/layout/writeGate";
+import { passArming } from "./test/clock";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
   changed.listeners = [];
   clearNotices();
+  clearDrafts();
+  terminal.running.clear();
+  terminal.closed = [];
   commands.appVersion.mockResolvedValue("9.8.7");
   commands.startupCheck.mockResolvedValue(null);
   commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
@@ -183,4 +201,69 @@ test("a tab that leaves the session is forgotten, also when its re-opened folder
   cleanup();
   render(<CommitBox repoId={4} hasStaged busy={false} write={() => Promise.resolve(true)} />);
   expect((screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement).value).toBe("");
+});
+
+const proj = { id: 4, name: "proj", path: "/work/proj", head: { Branch: "main" } };
+const tick = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+
+async function openProj() {
+  commands.sessionRestore.mockResolvedValue({ tabs: [proj], active: 0, recent: [], dropped: [] });
+  render(<App />);
+  await screen.findByRole("tab", { name: "proj" });
+  await tick();
+  commands.repoClose.mockResolvedValue(null);
+}
+
+test("closing a tab that would lose nothing closes it at once, and its terminal only after the core closed it", async () => {
+  await openProj();
+  let closeRepo!: () => void;
+  commands.repoClose.mockReturnValue(new Promise((r) => (closeRepo = () => r(null))));
+  fireEvent.click(screen.getByRole("button", { name: "Close proj" }));
+  await tick();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.repoClose).toHaveBeenCalledWith(4);
+  expect(terminal.closed).toEqual([]);
+  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
+  await act(async () => closeRepo());
+  await tick();
+  expect(terminal.closed).toContain(4);
+});
+
+test("a tab whose core close fails keeps its terminal", async () => {
+  await openProj();
+  commands.repoClose.mockRejectedValue({ kind: "Internal", message: "could not close", detail: null });
+  fireEvent.click(screen.getByRole("button", { name: "Close proj" }));
+  await tick();
+  expect(terminal.closed).toEqual([]);
+  expect(screen.getByRole("alert").textContent).toContain("could not close");
+});
+
+test("closing a tab with unsaved conflict edits, a live shell and a running write asks first and names each", async () => {
+  await openProj();
+  setDraft(4, "src/a.txt", { base: "", text: "edited" });
+  terminal.running.add(4);
+  let finish!: () => void;
+  void runWrite(4, "Committing", () => new Promise<null>((r) => (finish = () => r(null))));
+  await tick();
+  fireEvent.click(screen.getByRole("button", { name: "Close proj" }));
+  await tick();
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog.textContent).toContain("Close proj?");
+  expect(dialog.textContent).toContain("src/a.txt");
+  expect(dialog.textContent).toContain("shell");
+  expect(dialog.textContent).toContain("Committing");
+  // Cancelled: nothing is closed or forgotten.
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await tick();
+  expect(commands.repoClose).not.toHaveBeenCalled();
+  expect(getDraft(4, "src/a.txt")).toBeDefined();
+  expect(terminal.closed).toEqual([]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Close proj" }));
+  await tick();
+  passArming();
+  fireEvent.click(screen.getByRole("button", { name: "Close tab" }));
+  await tick();
+  expect(commands.repoClose).toHaveBeenCalledWith(4);
+  await act(async () => finish());
 });

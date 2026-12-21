@@ -78,6 +78,12 @@ export function useTerminalStatus(repoId: RepoId): Status {
   return useSyncExternalStore(subscribe, () => entries.get(repoId)?.status ?? "idle");
 }
 
+/** Whether tab `repoId` has a shell that has not exited (starting or open). */
+export function terminalRunning(repoId: RepoId): boolean {
+  const status = entries.get(repoId)?.status;
+  return status === "starting" || status === "open";
+}
+
 /**
  * The panel's terminal is ready at `cols` × `rows`, writing output to `sink`. Starts the
  * tab's session the first time; later calls (the panel shown again) only take the sink.

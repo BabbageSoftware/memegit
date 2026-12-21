@@ -87,6 +87,7 @@ vi.mock("../layout/Workspace", async () => {
   };
 });
 
+import { passArming } from "../../test/clock";
 import App from "../../App";
 import { resetBottomPanel } from "../layout/panelState";
 import { clearNotices } from "../oplog/Notice";
@@ -100,7 +101,10 @@ function restoring(tabs: RepoInfo[], active = 0) {
 
 const toggle = () => screen.getByRole("button", { name: "Terminal" });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -163,7 +167,7 @@ test("panel opens a session on first show only", async () => {
   expect(commands.termClose).not.toHaveBeenCalled();
 });
 
-test("closing the tab closes the session", async () => {
+test("closing the tab with a live shell asks first, then closes the session once the core closed the tab", async () => {
   restoring([tab(2, "beta"), tab(3, "gamma")]);
   commands.termOpen.mockResolvedValue(22);
   render(<App />);
@@ -174,10 +178,15 @@ test("closing the tab closes the session", async () => {
 
   restoring([tab(3, "gamma")]);
   fireEvent.click(screen.getByRole("button", { name: "Close beta" }));
-  expect(commands.termClose).toHaveBeenCalledWith(22);
+  await act(async () => {});
+  expect(screen.getByRole("alertdialog").textContent).toContain("shell");
+  expect(commands.repoClose).not.toHaveBeenCalled();
+  passArming();
+  fireEvent.click(screen.getByRole("button", { name: "Close tab" }));
+  await waitFor(() => expect(commands.termClose).toHaveBeenCalledWith(22));
   expect(xterm.disposeTerminal).toHaveBeenCalledWith(2);
   expect(commands.repoClose).toHaveBeenCalledWith(2);
-  expect(commands.termClose.mock.invocationCallOrder[0]).toBeLessThan(commands.repoClose.mock.invocationCallOrder[0]);
+  expect(commands.repoClose.mock.invocationCallOrder[0]).toBeLessThan(commands.termClose.mock.invocationCallOrder[0]);
   await screen.findByRole("tab", { name: "gamma", selected: true });
 });
 

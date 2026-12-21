@@ -9,12 +9,14 @@ import { checkShellEnv, forgetNotices, notifyError, Notices } from "./features/o
 import { forgetCommitDraft } from "./features/changes/CommitBox";
 import { BottomPanel } from "./features/layout/BottomPanel";
 import { forgetPanel } from "./features/layout/panelState";
-import { discardAll } from "./features/conflicts/drafts";
+import { confirm } from "./features/confirm/confirm";
+import { discardAll, draftPaths } from "./features/conflicts/drafts";
+import { writeInFlight } from "./features/layout/writeGate";
 import { CloneDialog } from "./features/remotes/CloneDialog";
-import { cancelRepoOps } from "./features/remotes/ops";
+import { cancelRepoOps, remoteOps } from "./features/remotes/ops";
 import { ProgressToast } from "./features/remotes/ProgressToast";
 import { PromptLayer } from "./features/remotes/PromptDialog";
-import { closeTerminal } from "./features/terminal/sessions";
+import { closeTerminal, terminalRunning } from "./features/terminal/sessions";
 
 const SettingsDialog = lazy(() => import("./features/settings/SettingsDialog"));
 
@@ -78,12 +80,37 @@ export default function App() {
     commands.tabActivate(id).then(refresh, report);
   }
 
+  /**
+   * Closes tab `id`. When that would lose something (unsaved conflict-editor edits, a
+   * shell that has not exited, a write still running), it asks first and names each.
+   */
   function close(id: RepoId) {
-    closeTerminal(id);
+    const name = tabs.find((t) => t.id === id)?.name ?? "this repository";
+    const losses = closingLosses(id);
+    if (losses.length === 0) return closeNow(id);
+    const leaves = new AbortController();
+    closeAsks.set(id, leaves);
+    confirm({
+      title: `Close ${name}?`,
+      body: `Closing this tab loses:\n\n${losses.map((l) => `• ${l}`).join("\n")}`,
+      action: "Close tab",
+      danger: true,
+      signal: leaves.signal,
+    }).then((yes) => {
+      if (closeAsks.get(id) === leaves) closeAsks.delete(id);
+      if (yes) closeNow(id);
+    });
+  }
+
+  function closeNow(id: RepoId) {
     // A fetch, pull or push still running for the tab is cancelled: nothing would show it.
     cancelRepoOps(id);
-    // What else is kept for the tab is forgotten once the session no longer lists it.
-    commands.repoClose(id).then(refresh, report);
+    // The terminal goes once the core has closed the tab; what else is kept for the tab
+    // is forgotten once the session no longer lists it.
+    commands.repoClose(id).then(() => {
+      closeTerminal(id);
+      return refresh();
+    }, report);
   }
 
   // The header shows the active tab's HEAD. When its references change, HEAD is read
@@ -173,8 +200,27 @@ export default function App() {
   );
 }
 
+/** Open "close this tab?" confirmations, withdrawn when the tab leaves another way. */
+const closeAsks = new Map<RepoId, AbortController>();
+
+/** What closing tab `id` now would lose, in words; empty when nothing. */
+function closingLosses(id: RepoId): string[] {
+  const losses: string[] = [];
+  const drafts = draftPaths(id);
+  if (drafts.length > 0) losses.push(`unsaved edits in the conflict editor: ${drafts.join(", ")}`);
+  if (terminalRunning(id)) losses.push("the terminal's shell, and any program running in it, is ended");
+  const running = writeInFlight(id);
+  if (running !== null) {
+    const remote = remoteOps().some((o) => o.repoId === id && o.ended === null);
+    losses.push(remote ? `“${running}” is cancelled` : `“${running}” has not finished; its result will not be shown`);
+  }
+  return losses;
+}
+
 /** Drops what the interface keeps for tab `id`, which has left the session. */
 function forgetTab(id: RepoId) {
+  closeAsks.get(id)?.abort();
+  closeAsks.delete(id);
   closeTerminal(id);
   forgetPanel(id);
   cancelRepoOps(id);
