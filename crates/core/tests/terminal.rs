@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use common::TestRepo;
-use memegit_core::terminal::TermSession;
+use memegit_core::terminal::{OutputWindow, TermSession};
 
 /// Long enough for a busy machine; every wait polls and returns as soon as it can.
 const WITHIN: Duration = Duration::from_secs(10);
@@ -134,10 +134,15 @@ impl Started {
     /// apart from any other process) that loops until killed, after `trap`. Returns
     /// its process id.
     fn start_job(&self, trap: &str) -> libc::pid_t {
+        self.start_job_running(trap, "sleep 1")
+    }
+
+    /// [`Started::start_job`] whose loop runs `body`.
+    fn start_job_running(&self, trap: &str, body: &str) -> libc::pid_t {
         let script = self.file("job");
         std::fs::write(
             &script,
-            format!("#!/bin/sh\n{trap}\nwhile :; do sleep 1; done\n"),
+            format!("#!/bin/sh\n{trap}\nwhile :; do {body}; done\n"),
         )
         .unwrap();
         assert!(
@@ -153,7 +158,16 @@ impl Started {
             script.display(),
             self.file("job.pid").display()
         ));
-        self.pid("job.pid")
+        let job = self.pid("job.pid");
+        // The shell runs job control, so the job has a process group of its own: ending
+        // the shell's group alone would not reach it.
+        let shell = self.pid("shell.pid");
+        assert_ne!(
+            process_group(job),
+            process_group(shell),
+            "the job shares the shell's process group"
+        );
+        job
     }
 
     /// The process id written to `name`, waiting for it.
@@ -240,6 +254,22 @@ fn ps_line(pid: libc::pid_t) -> Option<(String, libc::pid_t, String)> {
     let stat = parts.next()?.to_string();
     let ppid = parts.next()?.parse().ok()?;
     Some((stat, ppid, parts.collect::<Vec<_>>().join(" ")))
+}
+
+/// The process group of `pid`.
+fn process_group(pid: libc::pid_t) -> libc::pid_t {
+    let deadline = Instant::now() + WITHIN;
+    loop {
+        let out = Command::new("ps")
+            .args(["-o", "pgid=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        if let Ok(group) = String::from_utf8_lossy(&out.stdout).trim().parse() {
+            return group;
+        }
+        assert!(Instant::now() < deadline, "no process group for {pid}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Polls `done` until it holds; false if it still does not after `limit`.
@@ -514,28 +544,152 @@ fn an_app_exiting_with_a_terminal_open_ends_its_shell_and_job() {
             .parse()
             .ok()
     };
-    let (shell, job) = (read("shell.pid"), read("job.pid"));
-    let marker = dir_path.to_string_lossy().into_owned();
-    let job_runs = |pid: libc::pid_t| {
-        ps_line(pid)
-            .is_some_and(|(stat, _, command)| !stat.starts_with('Z') && command.contains(&marker))
+    let leftovers = Leftovers {
+        marker: dir_path.to_string_lossy().into_owned(),
+        shell: read("shell.pid"),
+        job: read("job.pid"),
     };
-    let gone = within(WITHIN, || job.is_none_or(|pid| !job_runs(pid)));
-    if !gone && let Some(pid) = job {
-        // SAFETY: the stand-in job this test started, checked just above.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-    }
     assert!(
-        shell.is_some() && job.is_some(),
+        leftovers.shell.is_some() && leftovers.job.is_some(),
         "the helper never started its job"
     );
-    assert!(gone, "the job outlived the app");
-    // The shell was the helper's child; once the helper is gone it is reaped by the
-    // system, so only its absence from the process table can be checked.
-    let shell = shell.unwrap();
     assert!(
-        within(WITHIN, || ps_line(shell)
-            .is_none_or(|(_, ppid, _)| ppid != 1)),
+        within(WITHIN, || !leftovers.job_runs()),
+        "the job outlived the app"
+    );
+    assert!(
+        within(WITHIN, || !leftovers.shell_runs()),
         "the shell outlived the app"
     );
+}
+
+/// What [`exit_helper`] started, killed on drop if still running (a failed assertion).
+struct Leftovers {
+    marker: String,
+    shell: Option<libc::pid_t>,
+    job: Option<libc::pid_t>,
+}
+
+impl Leftovers {
+    /// The job runs the script in the test's folder, so a reused id is never taken for it.
+    fn job_runs(&self) -> bool {
+        self.job.is_some_and(|pid| {
+            ps_line(pid).is_some_and(|(stat, _, command)| {
+                !stat.starts_with('Z') && command.contains(&self.marker)
+            })
+        })
+    }
+
+    /// The shell was the helper's child: once the helper is gone, a shell still running
+    /// is an orphan (adopted by process 1) running `/bin/sh`.
+    fn shell_runs(&self) -> bool {
+        self.shell.is_some_and(|pid| {
+            ps_line(pid).is_some_and(|(stat, ppid, command)| {
+                !stat.starts_with('Z') && ppid == 1 && command.starts_with("/bin/sh")
+            })
+        })
+    }
+}
+
+impl Drop for Leftovers {
+    fn drop(&mut self) {
+        for (pid, runs) in [(self.job, self.job_runs()), (self.shell, self.shell_runs())] {
+            if let (Some(pid), true) = (pid, runs) {
+                // SAFETY: a process this test started, checked just above.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shell_that_exits_while_its_job_keeps_printing_calls_on_exit() {
+    let _serial = serial();
+    let repo = TestRepo::new();
+    let mut started = Started::sh(repo.path());
+    let shell = started.shell_pid();
+    // The job prints without pause, so the reader never waits long enough to time out.
+    let job = started.start_job_running("", "echo job-output");
+    started.seen.wait_for("job-output");
+    started.type_line("exit");
+    started
+        .exited
+        .recv_timeout(WITHIN)
+        .expect("on_exit was never called while the job printed");
+    assert!(
+        started.job_runs(job),
+        "the job ended before the session was ended"
+    );
+    started.drop_session();
+    assert!(
+        within(WITHIN, || !Started::shell_exists(shell)
+            && !started.job_runs(job)),
+        "still running: shell {} job {}",
+        Started::shell_exists(shell),
+        started.job_runs(job)
+    );
+}
+
+#[test]
+fn a_shell_that_exits_at_once_is_seen_as_exited() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let session = TermSession::open_shell(
+        Path::new("/bin/sh"),
+        &["-c", "exit 0"],
+        dir.path(),
+        &clean_env(dir.path()),
+        80,
+        24,
+        |_| {},
+        move || {
+            let _ = tx.send(());
+        },
+    )
+    .unwrap();
+    rx.recv_timeout(WITHIN).expect("on_exit was never called");
+    assert!(session.exited());
+}
+
+#[test]
+fn the_output_window_holds_the_sender_until_acknowledged() {
+    let window = Arc::new(OutputWindow::new(100));
+    assert!(window.take(60));
+    assert!(window.take(40));
+    assert_eq!(window.outstanding(), 100);
+    let blocked = window.clone();
+    let sender = std::thread::spawn(move || blocked.take(30));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!sender.is_finished(), "sent beyond the window");
+    window.ack(30);
+    assert!(sender.join().unwrap());
+    assert_eq!(window.outstanding(), 100);
+}
+
+#[test]
+fn acknowledgements_are_clamped_to_what_is_outstanding() {
+    let window = OutputWindow::new(100);
+    assert!(window.take(50));
+    window.ack(1_000_000);
+    assert_eq!(window.outstanding(), 0);
+    window.ack(10);
+    assert_eq!(window.outstanding(), 0, "never below zero");
+    // An over-large acknowledgement does not open the window beyond its size.
+    assert!(window.take(100));
+    let window = Arc::new(window);
+    let blocked = window.clone();
+    let sender = std::thread::spawn(move || blocked.take(1));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!sender.is_finished(), "the window opened beyond its size");
+    window.close();
+    assert!(!sender.join().unwrap(), "a closed window sends nothing");
+}
+
+#[test]
+fn a_message_larger_than_the_window_goes_alone() {
+    let window = OutputWindow::new(100);
+    assert!(window.take(150), "nothing outstanding: it may go");
+    window.ack(150);
+    assert_eq!(window.outstanding(), 0);
 }

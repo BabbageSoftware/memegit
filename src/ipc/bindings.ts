@@ -179,9 +179,10 @@ export const commands = {
 	/**
 	 * Starts a terminal for repository `id` in its root, `cols` × `rows` in size, with
 	 * the user's login shell and environment. A session the tab already has is replaced
-	 * and ended. Returns the new session's id.
+	 * and ended. Returns the new session's id. Output arrives on `on_data` as an
+	 * `ArrayBuffer` per message (empty: the shell exited); acknowledge it with `term_ack`.
 	 */
-	termOpen: (id: RepoId, cols: number, rows: number, onData: Channel<number[]>, options?: InvokeOptions) => __TAURI_INVOKE<number>("term_open", { id, cols, rows, onData }, options),
+	termOpen: (id: RepoId, cols: number, rows: number, onData: Channel<ArrayBuffer>, options?: InvokeOptions) => __TAURI_INVOKE<number>("term_open", { id, cols, rows, onData }, options),
 	/**
 	 * Sends `data` to session `term` as typed input, off the async runtime's threads: it
 	 * waits while the terminal's input buffer is full.
@@ -189,6 +190,11 @@ export const commands = {
 	termWrite: (term: number, data: number[], options?: InvokeOptions) => __TAURI_INVOKE<null>("term_write", { term, data }, options),
 	/** Sets session `term`'s size in columns and rows. */
 	termResize: (term: number, cols: number, rows: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("term_resize", { term, cols, rows }, options),
+	/**
+	 * The interface has finished processing `bytes` more bytes of session `term`'s output,
+	 * so as much more may be sent. More than is outstanding counts as all of it.
+	 */
+	termAck: (term: number, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("term_ack", { term, bytes }, options),
 	/** Ends session `term` and everything its shell started. */
 	termClose: (term: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("term_close", { term }, options),
 };

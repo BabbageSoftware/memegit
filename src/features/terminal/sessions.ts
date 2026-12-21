@@ -14,8 +14,20 @@ import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
 import { loadedXterm } from "./xtermChunk";
 
-/** Where a session's output goes: the tab's xterm.js instance. */
-export type Sink = { write: (bytes: Uint8Array) => void };
+/**
+ * Where a session's output goes: the tab's xterm.js instance. `done` is called once
+ * xterm.js has processed `bytes`; only then are they acknowledged to the core.
+ */
+export type Sink = { write: (bytes: Uint8Array, done: () => void) => void };
+
+/**
+ * Acknowledgements are joined: sent once this many bytes are processed, or
+ * {@link ACK_DELAY_MS} after the first unsent one, whichever comes first. A timer, not an
+ * animation frame: a hidden panel or an occluded window gets no frames, and its shell
+ * must not stall (xterm.js processes writes on timers too).
+ */
+export const ACK_BATCH = 64 * 1024;
+export const ACK_DELAY_MS = 16;
 
 export type Status = "idle" | "starting" | "open" | "exited" | "failed";
 
@@ -89,17 +101,51 @@ export function restartTerminal(repoId: RepoId): void {
 function open(repoId: RepoId) {
   const { cols, rows } = entry(repoId).size;
   update(repoId, { status: "starting", term: null, pending: [], writing: false });
-  const onData = new Channel<number[]>();
+  const onData = new Channel<ArrayBuffer>();
   let term: number | null = null;
   let exited = false;
-  onData.onmessage = (bytes) => {
+  // Processed bytes not yet acknowledged, and the timer that will send them.
+  let unacked = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const sendAck = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    // Held until the session id is in: output can arrive before `termOpen` answers.
+    if (term === null || unacked === 0) return;
+    const bytes = unacked;
+    unacked = 0;
+    // Its only refusal is "no longer open": the session ended, and nothing waits.
+    commands.termAck(term, bytes).then(undefined, () => {});
+  };
+  const processed = (n: number) => {
+    unacked += n;
+    if (unacked >= ACK_BATCH) sendAck();
+    else timer ??= setTimeout(sendAck, ACK_DELAY_MS);
+  };
+  onData.onmessage = (buffer) => {
     // An empty message: the shell exited, and the core has ended its session.
-    if (bytes.length === 0) {
+    if (buffer.byteLength === 0) {
       exited = true;
       if (term !== null && entries.get(repoId)?.term === term) update(repoId, { status: "exited", term: null });
       return;
     }
-    entries.get(repoId)?.sink?.write(Uint8Array.from(bytes));
+    const bytes = new Uint8Array(buffer);
+    const sink = entries.get(repoId)?.sink;
+    if (!sink) return; // the tab closed: its session is ended
+    let acked = false;
+    const done = () => {
+      if (acked) return;
+      acked = true;
+      processed(bytes.length);
+    };
+    try {
+      sink.write(bytes, done);
+    } catch (e) {
+      // xterm.js refuses input beyond its own limit by throwing; the window keeps it far
+      // below that. Never an uncaught exception, and never a stalled shell.
+      console.error("the terminal dropped output", e);
+      done();
+    }
   };
   commands.termOpen(repoId, cols, rows, onData).then(
     (id) => {
@@ -112,6 +158,7 @@ function open(repoId: RepoId) {
         return;
       }
       update(repoId, { status: "open", term: id });
+      sendAck();
       // The panel may have been resized while the session started.
       if (now.size.cols !== cols || now.size.rows !== rows) resizeTerminal(repoId, now.size.cols, now.size.rows);
     },

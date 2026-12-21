@@ -17,6 +17,7 @@ const commands = vi.hoisted(() => ({
   termWrite: vi.fn(),
   termResize: vi.fn(),
   termClose: vi.fn(),
+  termAck: vi.fn(),
 }));
 vi.mock("../../ipc/bindings", () => ({
   commands,
@@ -24,21 +25,28 @@ vi.mock("../../ipc/bindings", () => ({
 }));
 
 /** Every channel the interface made for a session's output. */
-const channels = vi.hoisted(() => [] as { onmessage: (m: number[]) => void }[]);
+const channels = vi.hoisted(() => [] as { onmessage: (m: ArrayBuffer) => void }[]);
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
-    onmessage: (m: number[]) => void = () => {};
+    onmessage: (m: ArrayBuffer) => void = () => {};
     constructor() {
       channels.push(this);
     }
   },
 }));
 
-/** Stands in for xterm.js (which needs a real browser): an 80×24 screen. */
+/**
+ * Stands in for xterm.js (which needs a real browser): an 80×24 screen. Its writes
+ * finish at once, unless `hold` is set: then their `done` callbacks wait in `held`.
+ * `fail` makes the next write throw, as xterm.js does past its discard limit.
+ */
 const xterm = vi.hoisted(() => ({
   loaded: false,
   io: null as TerminalIo | null,
   written: [] as number[],
+  hold: false,
+  fail: false,
+  held: [] as (() => void)[],
   disposeTerminal: (() => {}) as (id: number) => void,
 }));
 vi.mock("./XtermHost", () => {
@@ -48,7 +56,17 @@ vi.mock("./XtermHost", () => {
     default: function FakeXterm({ io }: { io: TerminalIo }) {
       useEffect(() => {
         xterm.io = io;
-        io.ready(80, 24, { write: (bytes) => xterm.written.push(...bytes) });
+        io.ready(80, 24, {
+          write: (bytes, done) => {
+            if (xterm.fail) {
+              xterm.fail = false;
+              throw new Error("write data discarded, use flow control to avoid losing data");
+            }
+            xterm.written.push(...bytes);
+            if (xterm.hold) xterm.held.push(done);
+            else done();
+          },
+        });
       }, [io]);
       return <div data-testid="screen" />;
     },
@@ -90,6 +108,9 @@ beforeEach(() => {
   xterm.written = [];
   xterm.io = null;
   xterm.disposeTerminal = vi.fn();
+  xterm.hold = false;
+  xterm.fail = false;
+  xterm.held = [];
   commands.appVersion.mockResolvedValue("0.1.0");
   commands.startupCheck.mockResolvedValue(null);
   commands.repoClose.mockResolvedValue(null);
@@ -97,7 +118,21 @@ beforeEach(() => {
   commands.termWrite.mockResolvedValue(null);
   commands.termResize.mockResolvedValue(null);
   commands.termClose.mockResolvedValue(null);
+  commands.termAck.mockResolvedValue(null);
 });
+
+const bytes = (...b: number[]) => new Uint8Array(b).buffer;
+
+/** Renders the app with tab `id` and shows its terminal, whose session is `term`. */
+async function showTerminal(id: number, term: number) {
+  restoring([tab(id, `repo${id}`)]);
+  commands.termOpen.mockResolvedValue(term);
+  render(<App />);
+  await screen.findByRole("tab", { name: `repo${id}` });
+  fireEvent.click(toggle());
+  await waitFor(() => expect(commands.termOpen).toHaveBeenCalledTimes(1));
+  await act(async () => {}); // the session id is in
+}
 
 test("panel opens a session on first show only", async () => {
   restoring([tab(1, "alpha")]);
@@ -114,7 +149,7 @@ test("panel opens a session on first show only", async () => {
   expect(commands.termOpen).toHaveBeenCalledWith(1, 80, 24, channels[0]);
 
   // Output arrives as bytes and is written as bytes.
-  act(() => channels[0].onmessage([104, 105]));
+  act(() => channels[0].onmessage(bytes(104, 105)));
   expect(xterm.written).toEqual([104, 105]);
 
   // Hidden and shown again: the same session goes on.
@@ -153,7 +188,7 @@ test("an exited shell is reported and a new session starts only when asked", asy
   await waitFor(() => expect(commands.termOpen).toHaveBeenCalledTimes(1));
   await act(async () => {});
 
-  act(() => channels[0].onmessage([]));
+  act(() => channels[0].onmessage(new ArrayBuffer(0)));
   expect(screen.getByRole("status").textContent).toBe("The shell has exited.");
   await act(async () => {});
   expect(commands.termOpen).toHaveBeenCalledTimes(1);
@@ -202,4 +237,51 @@ test("a session that cannot start is reported, and can be tried again", async ()
   expect(screen.getByText("The terminal did not start.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Start a new session" }));
   await waitFor(() => expect(commands.termOpen).toHaveBeenCalledTimes(2));
+});
+
+test("acknowledgements are sent as xterm finishes, coalesced", async () => {
+  await showTerminal(7, 71);
+  xterm.hold = true;
+  act(() => {
+    channels[0].onmessage(bytes(1, 2, 3));
+    channels[0].onmessage(bytes(4, 5));
+    channels[0].onmessage(bytes(6));
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  expect(commands.termAck).not.toHaveBeenCalled(); // nothing processed yet
+
+  // Only what xterm.js has processed is acknowledged, so it never holds more than the
+  // core lets out unacknowledged (the window).
+  xterm.held.splice(0, 2).forEach((done) => done());
+  await waitFor(() => expect(commands.termAck).toHaveBeenCalledTimes(1));
+  expect(commands.termAck).toHaveBeenCalledWith(71, 5);
+  xterm.held.splice(0).forEach((done) => done());
+  await waitFor(() => expect(commands.termAck).toHaveBeenCalledTimes(2));
+  expect(commands.termAck).toHaveBeenLastCalledWith(71, 1);
+
+  // A full batch goes at once, without waiting for the timer.
+  xterm.hold = false;
+  act(() => channels[0].onmessage(new Uint8Array(64 * 1024).buffer));
+  expect(commands.termAck).toHaveBeenCalledTimes(3);
+  expect(commands.termAck).toHaveBeenLastCalledWith(71, 64 * 1024);
+});
+
+test("a hidden panel keeps acknowledging", async () => {
+  await showTerminal(8, 81);
+  fireEvent.click(toggle());
+  expect(screen.queryByTestId("screen")).toBeNull();
+
+  act(() => channels[0].onmessage(bytes(98, 117, 105, 108, 100)));
+  expect(xterm.written).toEqual([98, 117, 105, 108, 100]);
+  await waitFor(() => expect(commands.termAck).toHaveBeenCalledWith(81, 5));
+});
+
+test("a write xterm refuses is not an uncaught exception, and is acknowledged", async () => {
+  await showTerminal(9, 91);
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  xterm.fail = true;
+  expect(() => channels[0].onmessage(bytes(1, 2, 3, 4))).not.toThrow();
+  await waitFor(() => expect(commands.termAck).toHaveBeenCalledWith(91, 4));
+  expect(logged).toHaveBeenCalledTimes(1);
+  logged.mockRestore();
 });

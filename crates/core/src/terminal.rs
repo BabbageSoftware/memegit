@@ -4,8 +4,9 @@
 //! One thread per session reads the output, at most [`READ_CHUNK`] bytes at a time, and
 //! hands each chunk to `on_data` before reading the next: a slow `on_data` makes the
 //! shell wait (the terminal's own buffer fills and its writes block), so nothing here
-//! queues output. The thread ends when the session ends or the shell exits, closing its
-//! descriptor; it never outlives the session by more than [`POLL`].
+//! queues output. The thread ends when the shell exits, or once the session has ended and
+//! the shell has been reaped (it reads and drops output meanwhile, so killed processes
+//! can finish exiting), closing its descriptor; at most [`DISCARD_LIMIT`] after the end.
 //!
 //! Ending a session (drop or [`TermSession::end`]) ends the shell's whole session of
 //! processes, jobs included, through [`platform::TermProcess`]; the app's exit hook does
@@ -15,7 +16,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
@@ -26,13 +27,21 @@ use crate::{CoreError, ErrorKind, Result};
 /// The most output handed to `on_data` at once.
 pub const READ_CHUNK: usize = 16 * 1024;
 
-/// How often the reader looks up from waiting for output: to stop once the session has
-/// ended, and to notice a shell that exited while a job it left holds the terminal open.
+/// The longest the reader waits for output before looking up: to stop once the session
+/// has ended, and to notice a shell that exited while a job it left holds the terminal
+/// open. It also checks whether the shell has exited after every read.
 const POLL: Duration = Duration::from_millis(100);
 
 /// After the shell exits, how many more reads of output already written are passed on
 /// before `on_exit`; bounded, so a job left flooding the terminal cannot hold it off.
 const DRAIN_READS: usize = 16;
+
+/// After the session ends, the longest the reader goes on draining output so the shell's
+/// processes can finish exiting: past the ending's grace period and kill, with room.
+const DISCARD_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long each wait for output lasts while draining.
+const DISCARD_POLL: Duration = Duration::from_millis(20);
 
 /// What the terminal is, for programs run in it.
 const TERM: &str = "xterm-256color";
@@ -177,6 +186,12 @@ impl TermSession {
             })
     }
 
+    /// True once the shell has exited by itself (the session may still hold it unreaped
+    /// until it is ended).
+    pub fn exited(&self) -> bool {
+        self.process.exited()
+    }
+
     /// Ends the session now: the shell and everything it started are ended (see
     /// [`TermProcess::end`]) and the reader stops. Later calls do nothing; dropping
     /// the session calls this.
@@ -214,29 +229,46 @@ impl Reader {
         let mut buf = vec![0u8; READ_CHUNK];
         loop {
             if self.ended.load(Ordering::SeqCst) {
+                self.discard_until_reaped(&mut buf);
                 return;
             }
             match self.reader.read_within(&mut buf, POLL) {
                 Ok(Some(0)) => break,
                 Ok(Some(n)) => on_data(buf[..n].to_vec()),
-                // A job the shell left may hold the terminal open after the shell exits.
-                Ok(None) if self.process.exited() => {
-                    for _ in 0..DRAIN_READS {
-                        match self.reader.read_within(&mut buf, Duration::ZERO) {
-                            Ok(Some(n)) if n > 0 => on_data(buf[..n].to_vec()),
-                            _ => break,
-                        }
-                    }
-                    break;
-                }
                 Ok(None) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 // The terminal hung up: nothing holds its other side any more.
                 Err(_) => break,
             }
+            // Asked after every read, not only when output pauses: a job the shell left
+            // may keep printing after the shell exits.
+            if self.process.exited() {
+                for _ in 0..DRAIN_READS {
+                    match self.reader.read_within(&mut buf, Duration::ZERO) {
+                        Ok(Some(n)) if n > 0 => on_data(buf[..n].to_vec()),
+                        _ => break,
+                    }
+                }
+                break;
+            }
         }
         if !self.ended.load(Ordering::SeqCst) {
             on_exit();
+        }
+    }
+
+    /// The session has ended: reads and drops what the shell's processes still write
+    /// until the shell has been reaped, or for at most [`DISCARD_LIMIT`]. A killed
+    /// process that holds the terminal finishes exiting only once its output has been
+    /// read; without this the shell could never be reaped.
+    fn discard_until_reaped(&mut self, buf: &mut [u8]) {
+        let deadline = std::time::Instant::now() + DISCARD_LIMIT;
+        while !self.process.reaped() && std::time::Instant::now() < deadline {
+            match self.reader.read_within(buf, DISCARD_POLL) {
+                Ok(Some(0)) => return,
+                Err(e) if e.kind() != std::io::ErrorKind::Interrupted => return,
+                _ => {}
+            }
         }
     }
 }
@@ -253,4 +285,67 @@ fn size(cols: u16, rows: u16) -> PtySize {
 /// Locks `mutex`, also after a thread panicked holding it.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The usual size of an [`OutputWindow`]: output sent and not yet acknowledged.
+pub const OUTPUT_WINDOW: usize = 1024 * 1024;
+
+/// Flow control between a session's output and whoever displays it: at most `size`
+/// bytes may be sent and not yet acknowledged. A sender that would go beyond waits for
+/// acknowledgements (and so, through the session's reader, does the shell), which bounds
+/// every queue on the way to the display by the window.
+pub struct OutputWindow {
+    size: usize,
+    state: Mutex<WindowState>,
+    room: Condvar,
+}
+
+#[derive(Default)]
+struct WindowState {
+    outstanding: usize,
+    closed: bool,
+}
+
+impl OutputWindow {
+    pub fn new(size: usize) -> OutputWindow {
+        OutputWindow {
+            size,
+            state: Mutex::new(WindowState::default()),
+            room: Condvar::new(),
+        }
+    }
+
+    /// Waits until `n` more bytes fit in the window, then counts them as sent. A
+    /// message larger than the window goes alone, once nothing is outstanding. False
+    /// (nothing counted) once the window is closed.
+    pub fn take(&self, n: usize) -> bool {
+        let mut state = lock(&self.state);
+        while !state.closed && state.outstanding > 0 && state.outstanding + n > self.size {
+            state = self.room.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        if state.closed {
+            return false;
+        }
+        state.outstanding += n;
+        true
+    }
+
+    /// `n` bytes have been displayed. Clamped to what is outstanding: an acknowledgement
+    /// never opens the window beyond its size.
+    pub fn ack(&self, n: usize) {
+        let mut state = lock(&self.state);
+        state.outstanding -= n.min(state.outstanding);
+        self.room.notify_all();
+    }
+
+    /// Bytes sent and not yet acknowledged.
+    pub fn outstanding(&self) -> usize {
+        lock(&self.state).outstanding
+    }
+
+    /// Ends the flow: a waiting sender returns at once, and nothing more is sent.
+    pub fn close(&self) {
+        lock(&self.state).closed = true;
+        self.room.notify_all();
+    }
 }

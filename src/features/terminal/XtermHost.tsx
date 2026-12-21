@@ -3,7 +3,9 @@
  * loaded through `xtermChunk.ts` the first time the terminal panel is shown.
  *
  * Each tab has one xterm.js instance, kept here while the tab is open, so hiding the
- * panel or switching tabs keeps its scrollback ({@link SCROLLBACK} lines). Output is
+ * panel or switching tabs keeps its scrollback ({@link SCROLLBACK} lines), and keeps it
+ * processing output: xterm.js parses writes on timers, not animation frames, so a
+ * hidden terminal still finishes its writes and they are acknowledged. Output is
  * written as bytes (xterm.js decodes UTF-8 across chunk boundaries) and drawn by
  * xterm.js as text; nothing from the terminal becomes HTML, and links it prints
  * (OSC 8) open nothing.
@@ -150,7 +152,7 @@ export default function XtermHost({ repoId, io }: Props) {
       t.opened = true;
     }
     fitNow(t);
-    io.ready(t.term.cols, t.term.rows, { write: (bytes) => t.term.write(bytes) });
+    io.ready(t.term.cols, t.term.rows, { write: (bytes, done) => t.term.write(bytes, done) });
     // Shown from its toggle (or nothing else has focus): type straight away.
     const active = document.activeElement;
     if (!active || active === document.body || active.hasAttribute("data-terminal-toggle")) t.term.focus();

@@ -305,16 +305,39 @@ impl ShellGroup {
     /// expectation, elsewhere (its id may then have been reused, so it is dropped and
     /// never signalled again).
     fn exited(&self) -> bool {
-        let mut child = lock(&self.child);
+        Self::exited_in(self.pid, &mut lock(&self.child))
+    }
+
+    /// [`ShellGroup::exited`] without waiting for the lock: `None` while another thread
+    /// holds it (ending the shell, which may wait long in `wait`).
+    fn try_exited(&self) -> Option<bool> {
+        let mut child = match self.child.try_lock() {
+            Ok(child) => child,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        Some(Self::exited_in(self.pid, &mut child))
+    }
+
+    fn exited_in(pid: u32, child: &mut Option<Box<dyn Reap>>) -> bool {
         if child.is_none() {
             return true;
         }
-        match imp::child_exited(self.pid) {
+        match imp::child_exited(pid) {
             Ok(exited) => exited,
             Err(_) => {
                 *child = None;
                 true
             }
+        }
+    }
+
+    /// True once the shell has been reaped; false while another thread holds it.
+    fn try_reaped(&self) -> bool {
+        match self.child.try_lock() {
+            Ok(child) => child.is_none(),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner().is_none(),
+            Err(std::sync::TryLockError::WouldBlock) => false,
         }
     }
 
@@ -446,8 +469,16 @@ impl TermProcess {
     }
 
     /// True once the shell has exited (it stays unreaped until [`TermProcess::end`]).
+    /// Never waits: false while the shell is being ended. The thread ending it holds the
+    /// shell while it waits for it, and a killed shell may not finish exiting until its
+    /// last output has been read, so a reader must never wait for that thread.
     pub fn exited(&self) -> bool {
-        self.0.exited()
+        self.0.try_exited().unwrap_or(false)
+    }
+
+    /// True once the shell has been reaped (after [`TermProcess::end`]). Never waits.
+    pub fn reaped(&self) -> bool {
+        self.0.try_reaped()
     }
 
     /// Ends the shell's whole session on a thread of its own, so the caller does not

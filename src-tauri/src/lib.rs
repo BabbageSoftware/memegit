@@ -82,6 +82,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::terminal::term_open,
             commands::terminal::term_write,
             commands::terminal::term_resize,
+            commands::terminal::term_ack,
             commands::terminal::term_close,
         ])
         .events(events::all())
