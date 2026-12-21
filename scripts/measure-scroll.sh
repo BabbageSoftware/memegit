@@ -6,6 +6,10 @@
 # fewer than 95% of the run's 60 fps frame slots (1000/60 ms each) on time, or
 # first_graph_ms of 1000 or more. `frames` is the slots the run lasted and
 # `over_budget` the slots missed, so a 300 ms stall counts as 17 missed slots.
+# After the scroll run the app selects the commit tagged `fixture/diff-2000` and
+# times a click on its 2,000-line file until the diff editor is painted, twice:
+# `diff_ms` (first, loading the editor's code) fails at 150 or more;
+# `diff_warm_ms` (the editor's code already loaded) is reported only.
 # Meaningful once the graph exists (Task 8); until then the run times out and fails.
 #
 # Usage: scripts/measure-scroll.sh
@@ -75,12 +79,17 @@ else {
   }
   if (s.blank_rows !== 0) failures.push(`${s.blank_rows} blank rows`);
 }
+const diff = m.diff_ms;
+if (typeof diff !== "number") failures.push("no diff_ms");
+else if (diff >= 150) failures.push(`diff_ms ${diff.toFixed(1)} is not under 150`);
 console.log(`launch_ms: ${m.launch_ms ?? "none"}`);
 console.log(`first_graph_ms: ${fg ?? "none"}`);
 if (s) {
   const pct = within === null ? "n/a" : `${(within * 100).toFixed(1)}%`;
   console.log(`scroll: ${s.frames} frame slots, ${s.over_budget} missed (${pct} on time), p95 interval ${s.p95_ms} ms, ${s.blank_rows} blank rows`);
 }
+const ms = (v) => (typeof v === "number" ? v.toFixed(1) : "none");
+console.log(`diff_ms: ${ms(diff)} (first, editor code loaded); diff_warm_ms: ${ms(m.diff_warm_ms)}`);
 for (const f of failures) console.error(`measure-scroll: FAIL: ${f}`);
 if (failures.length) process.exit(1);
 console.log("measure-scroll: PASS");
@@ -99,16 +108,19 @@ self_test() {
       errors=$((errors + 1))
     fi
   done <<'CASES'
-pass|{"launch_ms":400,"first_graph_ms":999.9,"scroll":{"frames":1200,"over_budget":60,"blank_rows":0,"p95_ms":12}}|0|pass
-steady-120hz|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":0,"blank_rows":0,"p95_ms":8}}|0|pass
-one-blank-row|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":0,"blank_rows":1,"p95_ms":8}}|0|fail
-one-slot-too-many|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":61,"blank_rows":0,"p95_ms":17}}|0|fail
-twenty-300ms-stalls|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":340,"blank_rows":0,"p95_ms":8}}|0|fail
-slow-graph|{"launch_ms":400,"first_graph_ms":1000,"scroll":{"frames":1200,"over_budget":0,"blank_rows":0,"p95_ms":8}}|0|fail
+pass|{"launch_ms":400,"first_graph_ms":999.9,"scroll":{"frames":1200,"over_budget":60,"blank_rows":0,"p95_ms":12},"diff_ms":120,"diff_warm_ms":30}|0|pass
+steady-120hz|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":0,"blank_rows":0,"p95_ms":8},"diff_ms":120,"diff_warm_ms":30}|0|pass
+one-blank-row|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":0,"blank_rows":1,"p95_ms":8},"diff_ms":120,"diff_warm_ms":30}|0|fail
+one-slot-too-many|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":61,"blank_rows":0,"p95_ms":17},"diff_ms":120,"diff_warm_ms":30}|0|fail
+twenty-300ms-stalls|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":340,"blank_rows":0,"p95_ms":8},"diff_ms":120,"diff_warm_ms":30}|0|fail
+slow-graph|{"launch_ms":400,"first_graph_ms":1000,"scroll":{"frames":1200,"over_budget":0,"blank_rows":0,"p95_ms":8},"diff_ms":120,"diff_warm_ms":30}|0|fail
 no-graph|{"launch_ms":400,"first_graph_ms":null,"scroll":null,"error":"timed out after 30 s waiting for FirstGraphRows, ScrollDone"}|1|fail
 no-scroll|{"launch_ms":400,"first_graph_ms":700,"scroll":null}|0|fail
-no-frames|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":0,"over_budget":0,"blank_rows":0,"p95_ms":0}}|0|fail
-bad-exit|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":0,"blank_rows":0,"p95_ms":8}}|1|fail
+no-frames|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":0,"over_budget":0,"blank_rows":0,"p95_ms":0},"diff_ms":120,"diff_warm_ms":30}|0|fail
+bad-exit|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":0,"blank_rows":0,"p95_ms":8},"diff_ms":120,"diff_warm_ms":30}|1|fail
+diff-just-in-time|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":0,"blank_rows":0,"p95_ms":8},"diff_ms":149.9,"diff_warm_ms":30}|0|pass
+slow-diff|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":0,"blank_rows":0,"p95_ms":8},"diff_ms":150,"diff_warm_ms":30}|0|fail
+no-diff|{"launch_ms":400,"first_graph_ms":700,"scroll":{"frames":1200,"over_budget":0,"blank_rows":0,"p95_ms":8},"diff_ms":null,"diff_warm_ms":null}|0|fail
 CASES
   if judge "$work/missing.json" 0 >/dev/null 2>&1; then
     echo "measure-scroll: self-test missing-file: expected fail, got pass" >&2

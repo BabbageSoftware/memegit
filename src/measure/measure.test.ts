@@ -1,9 +1,20 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-const commands = vi.hoisted(() => ({ measureMark: vi.fn(), measureConfig: vi.fn() }));
+const commands = vi.hoisted(() => ({ measureMark: vi.fn(), measureConfig: vi.fn(), refsList: vi.fn() }));
 vi.mock("../ipc/bindings", () => ({ commands }));
 
-import { markFirstFrame, runScrollScript, SCROLL_DURATION_MS, scrollIfMeasuring, scrollStats } from "./measure";
+import {
+  DIFF_PATH,
+  DIFF_TAG,
+  diffPainted,
+  markFirstFrame,
+  onScrollMeasured,
+  runDiffScript,
+  runScrollScript,
+  SCROLL_DURATION_MS,
+  scrollIfMeasuring,
+  scrollStats,
+} from "./measure";
 
 /** A manual frame clock: `step(ms)` runs the callbacks queued for the next frame. */
 let queued: FrameRequestCallback[] = [];
@@ -26,8 +37,13 @@ beforeEach(() => {
   clock = 0;
   commands.measureMark.mockReset().mockResolvedValue(undefined);
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => queued.push(cb));
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  document.body.replaceChildren();
+});
 
 /** The gate's verdict: at least 95% of 60 fps slots were not missed. */
 const passes = (s: { frames: number; over_budget: number }) => s.frames > 0 && (s.frames - s.over_budget) / s.frames >= 0.95;
@@ -72,7 +88,7 @@ test("markFirstFrame sends FirstFrame once, only after a frame is presented", as
   expect(commands.measureMark).not.toHaveBeenCalled();
   await steps(16, 1);
   expect(commands.measureMark).toHaveBeenCalledTimes(1);
-  expect(commands.measureMark).toHaveBeenCalledWith("FirstFrame", null);
+  expect(commands.measureMark).toHaveBeenCalledWith("FirstFrame", null, null);
 });
 
 function scroller() {
@@ -99,7 +115,7 @@ test("runScrollScript travels the whole height in the set time and counts blank 
   expect(stats.frames).toBe(1200); // 20 s of 60 fps slots
   expect(stats.over_budget).toBe(0);
   expect(stats.blank_rows).toBe(3);
-  expect(commands.measureMark).toHaveBeenCalledWith("ScrollDone", stats);
+  expect(commands.measureMark).toHaveBeenCalledWith("ScrollDone", stats, null);
 });
 
 test("runScrollScript rejects when the graph does not keep a blank-row total", async () => {
@@ -134,4 +150,72 @@ test("scrollIfMeasuring runs the scroll script once when --scroll was given", as
   expect(commands.measureConfig).toHaveBeenCalledTimes(1);
   expect(el.scrollTop).toBe(0);
   expect(queued.length).toBe(1);
+});
+
+test("runScrollScript tells onScrollMeasured listeners once ScrollDone is sent", async () => {
+  const heard = vi.fn(() => expect(commands.measureMark).toHaveBeenCalledWith("ScrollDone", expect.anything(), null));
+  const stop = onScrollMeasured(heard);
+  const el = scroller();
+  el.dataset.blankRowsTotal = "0";
+  const done = runScrollScript(el);
+  await steps(10, SCROLL_DURATION_MS / 10 + 6);
+  await done;
+  expect(heard).toHaveBeenCalledTimes(1);
+  stop();
+  const again = runScrollScript(el);
+  await steps(10, SCROLL_DURATION_MS / 10 + 6);
+  await again;
+  expect(heard).toHaveBeenCalledTimes(1);
+});
+
+test("runDiffScript selects the 2,000-line commit and times click to painted editor, first and warm", async () => {
+  commands.refsList.mockResolvedValue({
+    head: { Branch: "main" },
+    locals: [],
+    remotes: [],
+    tags: [
+      { name: "v1", oid: "1".repeat(40) },
+      { name: DIFF_TAG, oid: "d".repeat(40) },
+    ],
+    stashes: [],
+  });
+  const opened: string[] = [];
+  let closes = 0;
+  const select = vi.fn(() => {
+    // The details panel appears a frame later; clicking its file paints an editor.
+    requestAnimationFrame(() => {
+      const other = document.createElement("button");
+      other.dataset.diffFile = "data/other.txt";
+      const file = document.createElement("button");
+      file.dataset.diffFile = DIFF_PATH;
+      file.onclick = () => {
+        opened.push(file.dataset.diffFile!);
+        diffPainted();
+      };
+      const close = document.createElement("button");
+      close.dataset.diffClose = "";
+      close.onclick = () => closes++;
+      document.body.append(other, file, close);
+    });
+  });
+  const done = runDiffScript(4, select);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(commands.refsList).toHaveBeenCalledWith(4);
+  expect(select).toHaveBeenCalledWith("d".repeat(40));
+  await steps(10, 12);
+  const times = await done;
+  expect(opened).toEqual([DIFF_PATH, DIFF_PATH]);
+  expect(closes).toBe(1); // the warm diff stays open
+  expect(times).toEqual([20, 20]); // click, then two frames until the editor is presented
+  expect(commands.measureMark.mock.calls).toEqual([
+    ["DiffShown", null, 20],
+    ["DiffShown", null, 20],
+  ]);
+});
+
+test("runDiffScript rejects when the fixture has no 2,000-line commit", async () => {
+  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [] });
+  await expect(runDiffScript(4, () => {})).rejects.toThrow(DIFF_TAG);
+  expect(commands.measureMark).not.toHaveBeenCalled();
 });

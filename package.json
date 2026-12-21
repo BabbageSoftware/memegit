@@ -13,6 +13,8 @@
     "check": "tsc --noEmit && vitest run && vite build && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && scripts/check-bundle.sh"
   },
   "dependencies": {
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.3",
     "@tauri-apps/api": "2.13.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"

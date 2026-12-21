@@ -8,6 +8,8 @@ const commands = vi.hoisted(() => ({
   graphRows: vi.fn(),
   graphIndexOf: vi.fn(),
   repoGone: vi.fn(),
+  commitDetails: vi.fn(),
+  diffCommitFile: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -24,7 +26,15 @@ vi.mock("../../ipc/bindings", () => ({
   commands,
   events: { graphProgress: event("progress"), repoChanged: event("changed"), repoGone: event("gone") },
 }));
-vi.mock("../../measure/measure", () => ({ markFirstGraphRows: vi.fn(), scrollIfMeasuring: vi.fn() }));
+vi.mock("../../measure/measure", () => ({
+  markFirstGraphRows: vi.fn(),
+  scrollIfMeasuring: vi.fn(),
+  onScrollMeasured: () => () => {},
+  runDiffScript: vi.fn(),
+}));
+vi.mock("../diff/DiffEditor", () => ({
+  default: ({ text }: { text: string }) => <pre data-testid="diff-editor">{text}</pre>,
+}));
 
 import { ROW_HEIGHT } from "../graph/draw";
 import { Workspace } from "./Workspace";
@@ -77,6 +87,28 @@ beforeEach(() => {
     Promise.resolve({ generation: 0, index: Number(oid) < 100_000 ? Number(oid) : null }),
   );
   commands.repoGone.mockResolvedValue(false);
+  commands.commitDetails.mockImplementation((_id: number, oid: string) =>
+    Promise.resolve({
+      oid,
+      message: `message of ${Number(oid)}`,
+      author: { name: "a", email: "a@x" },
+      committer: { name: "a", email: "a@x" },
+      time: 0,
+      parents: [],
+      files: [{ path: "f.txt", old_path: null, kind: "Added" }],
+    }),
+  );
+  commands.diffCommitFile.mockImplementation((_id: number, oid: string, path: string) =>
+    Promise.resolve({
+      path,
+      old_path: null,
+      kind: "Added",
+      body: { Text: [{ old_start: 0, old_lines: 0, new_start: 1, new_lines: 1, lines: [{ kind: "Add", old_no: null, new_no: 1, text: `line of ${Number(oid)}`, no_newline: false }] }] },
+      truncated: false,
+      crlf: false,
+      stamp: "s",
+    }),
+  );
 });
 afterEach(() => {
   cleanup();
@@ -160,4 +192,40 @@ test("a reference whose commit is not in the completed graph changes nothing", a
   expect(commands.graphIndexOf).toHaveBeenCalledWith(5, oidOf(500_000));
   expect(graph().scrollTop).toBe(top);
   expect(liveText()).toContain("summary 9000");
+});
+
+test("the selected commit's details show on the right and its file's diff in the bottom panel", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  const details = await screen.findByRole("complementary", { name: "Commit details" });
+  expect(details.textContent).toContain("Select a commit");
+  expect(commands.commitDetails).not.toHaveBeenCalled();
+  await frame();
+  fireEvent.click(await screen.findByRole("button", { name: "v2" }));
+  await frame();
+  await frame();
+  expect(commands.commitDetails).toHaveBeenCalledWith(5, oidOf(9_000));
+  expect(await screen.findByText("message of 9000")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /f\.txt/ }));
+  const editor = await screen.findByTestId("diff-editor");
+  expect(editor.textContent).toBe("line of 9000");
+  expect(details.contains(editor)).toBe(false);
+  expect(screen.getByRole("region", { name: "History" }).contains(editor)).toBe(false);
+});
+
+test("RepoGone removes the details and diff and asks for nothing more", async () => {
+  let late: (d: unknown) => void = () => {};
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  fireEvent.click(await screen.findByRole("button", { name: "v2" }));
+  await frame();
+  await frame();
+  commands.diffCommitFile.mockImplementationOnce(() => new Promise((r) => (late = r)));
+  fireEvent.click(await screen.findByRole("button", { name: /f\.txt/ }));
+  await emit("gone", { id: 5 });
+  expect(screen.queryByText("message of 9000")).toBeNull();
+  vi.clearAllMocks();
+  await act(async () => late({ path: "f.txt", old_path: null, kind: "Added", body: "Binary", truncated: false, crlf: false, stamp: "s" }));
+  await frame();
+  expect(screen.queryByRole("note")).toBeNull();
+  for (const c of Object.values(commands)) expect(c).not.toHaveBeenCalled();
 });

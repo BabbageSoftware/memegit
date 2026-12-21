@@ -1,0 +1,157 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { CommitDetails_Serialize, FileDiff_Serialize } from "../../ipc/bindings";
+
+const commands = vi.hoisted(() => ({ commitDetails: vi.fn(), diffCommitFile: vi.fn() }));
+vi.mock("../../ipc/bindings", () => ({ commands }));
+vi.mock("../diff/DiffEditor", () => ({
+  default: ({ text }: { text: string }) => <pre data-testid="diff-editor">{text}</pre>,
+}));
+
+import { CommitDetails } from "./CommitDetails";
+
+const A = "a".repeat(40);
+const B = "b".repeat(40);
+
+function details(oid: string, message: string, paths: string[]): CommitDetails_Serialize {
+  return {
+    oid,
+    message,
+    author: { name: "Ana Author", email: "ana@example.com" },
+    committer: { name: "Ana Author", email: "ana@example.com" },
+    time: 1_700_000_000,
+    parents: ["c".repeat(40)],
+    files: paths.map((path) => ({ path, old_path: null, kind: "Modified" })),
+  };
+}
+
+function diff(path: string, line: string): FileDiff_Serialize {
+  return {
+    path,
+    old_path: null,
+    kind: "Modified",
+    body: { Text: [{ old_start: 1, old_lines: 0, new_start: 1, new_lines: 1, lines: [{ kind: "Add", old_no: null, new_no: 1, text: line, no_newline: false }] }] },
+    truncated: false,
+    crlf: false,
+    stamp: "s",
+  };
+}
+
+/** A promise settled by the test, to hold an answer back. */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)));
+  return { promise, resolve, reject };
+}
+
+const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  commands.commitDetails.mockImplementation((_id: number, oid: string) =>
+    Promise.resolve(oid === A ? details(A, "First\n\nbody", ["src/a.ts", "src/b.ts"]) : details(B, "Second", ["src/z.ts"])),
+  );
+  commands.diffCommitFile.mockImplementation((_id: number, oid: string, path: string) => Promise.resolve(diff(path, `${oid[0]}:${path}`)));
+});
+afterEach(cleanup);
+
+const files = () => screen.getByRole("list", { name: "Changed files" });
+
+test("CommitDetails lists files and requests a diff on click", async () => {
+  render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  expect(commands.commitDetails).toHaveBeenCalledWith(3, A);
+  const b = await screen.findByRole("button", { name: /src\/b\.ts/ });
+  expect(within(files()).getAllByRole("button").map((el) => el.textContent)).toEqual(["Msrc/a.ts", "Msrc/b.ts"]);
+  expect(screen.getByText(/Ana Author/)).toBeTruthy();
+  expect(commands.diffCommitFile).not.toHaveBeenCalled();
+  fireEvent.click(b);
+  expect(commands.diffCommitFile).toHaveBeenCalledWith(3, A, "src/b.ts");
+  expect((await screen.findByTestId("diff-editor")).textContent).toBe("a:src/b.ts");
+  expect(b.getAttribute("aria-current")).toBe("true");
+});
+
+test("commit message renders as text", async () => {
+  const message = '<img src=x onerror="alert(1)"> <b>bold</b>\n\n<script>x()</script>';
+  commands.commitDetails.mockResolvedValue({ ...details(A, message, []), oid: A });
+  const { container } = render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  await screen.findByText(/<b>bold<\/b>/);
+  expect(container.querySelector("img, b, script")).toBeNull();
+  expect(container.textContent).toContain("<script>x()</script>");
+});
+
+test("details for a commit that is no longer selected are dropped", async () => {
+  const slow = deferred<CommitDetails_Serialize>();
+  commands.commitDetails.mockImplementationOnce(() => slow.promise);
+  const { rerender } = render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  rerender(<CommitDetails repoId={3} oid={B} onError={() => {}} />);
+  await screen.findByRole("button", { name: /src\/z\.ts/ });
+  await act(async () => slow.resolve(details(A, "First", ["src/a.ts"])));
+  expect(screen.queryByText("src/a.ts")).toBeNull();
+  expect(screen.getByText("src/z.ts")).toBeTruthy();
+});
+
+test("a newer selection never shows an older commit's files or diff", async () => {
+  const slowDiff = deferred<FileDiff_Serialize>();
+  commands.diffCommitFile.mockImplementationOnce(() => slowDiff.promise);
+  const later = deferred<CommitDetails_Serialize>();
+  const onError = vi.fn();
+  const { rerender } = render(<CommitDetails repoId={3} oid={A} onError={onError} />);
+  fireEvent.click(await screen.findByRole("button", { name: /src\/a\.ts/ }));
+  commands.commitDetails.mockImplementationOnce(() => later.promise);
+  rerender(<CommitDetails repoId={3} oid={B} onError={onError} />);
+  // B's details are not in yet: nothing of A's remains on screen.
+  expect(screen.queryByText("src/a.ts")).toBeNull();
+  await act(async () => slowDiff.resolve(diff("src/a.ts", "stale")));
+  await settle();
+  expect(screen.queryByTestId("diff-editor")).toBeNull();
+  await act(async () => later.resolve(details(B, "Second", ["src/z.ts"])));
+  expect(screen.getByText("src/z.ts")).toBeTruthy();
+  expect(screen.queryByTestId("diff-editor")).toBeNull();
+  expect(onError).not.toHaveBeenCalled();
+});
+
+test("only the last file clicked shows its diff", async () => {
+  const first = deferred<FileDiff_Serialize>();
+  commands.diffCommitFile.mockImplementationOnce(() => first.promise);
+  render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: /src\/a\.ts/ }));
+  fireEvent.click(screen.getByRole("button", { name: /src\/b\.ts/ }));
+  expect((await screen.findByTestId("diff-editor")).textContent).toBe("a:src/b.ts");
+  await act(async () => first.resolve(diff("src/a.ts", "stale")));
+  await settle();
+  expect(screen.getByTestId("diff-editor").textContent).toBe("a:src/b.ts");
+});
+
+test("closing the diff removes the editor; failures are reported", async () => {
+  const onError = vi.fn();
+  render(<CommitDetails repoId={3} oid={A} onError={onError} />);
+  fireEvent.click(await screen.findByRole("button", { name: /src\/a\.ts/ }));
+  await screen.findByTestId("diff-editor");
+  fireEvent.click(screen.getByRole("button", { name: "Close diff" }));
+  expect(screen.queryByTestId("diff-editor")).toBeNull();
+  commands.diffCommitFile.mockRejectedValueOnce({ kind: "Io", message: "gone", detail: null });
+  fireEvent.click(screen.getByRole("button", { name: /src\/b\.ts/ }));
+  await settle();
+  expect(onError).toHaveBeenCalledWith({ kind: "Io", message: "gone", detail: null });
+});
+
+test("an unmounted panel drops answers still on their way", async () => {
+  const slow = deferred<CommitDetails_Serialize>();
+  commands.commitDetails.mockImplementationOnce(() => slow.promise);
+  const onError = vi.fn();
+  const { unmount } = render(<CommitDetails repoId={3} oid={A} onError={onError} />);
+  unmount();
+  await act(async () => slow.reject({ kind: "Io", message: "late", detail: null }));
+  expect(onError).not.toHaveBeenCalled();
+});
+
+test("the diff goes to the host element when one is given", async () => {
+  const host = document.createElement("section");
+  document.body.append(host);
+  render(<CommitDetails repoId={3} oid={A} onError={() => {}} diffHost={host} />);
+  fireEvent.click(await screen.findByRole("button", { name: /src\/a\.ts/ }));
+  await screen.findByTestId("diff-editor");
+  expect(host.querySelector("[data-testid=diff-editor]")).toBeTruthy();
+  host.remove();
+});

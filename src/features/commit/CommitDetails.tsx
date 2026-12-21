@@ -1,0 +1,164 @@
+/**
+ * The selected commit: its message, author, parents and changed files. Choosing a file
+ * reads its diff and shows it, in `diffHost` when one is given (the workspace's bottom
+ * panel), else below the files.
+ *
+ * Answers can arrive after the selection has moved on. Each answer is kept with the
+ * commit (and file) it was asked for and shown only while that is still the selection,
+ * and an answer that a newer request has replaced is dropped, so a newer selection
+ * never shows an older commit's files or diff. Only the diff on screen is held.
+ */
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { commands, type ChangeKind, type CommitDetails as Details, type FileDiff, type RepoId } from "../../ipc/bindings";
+import { DiffView } from "../diff/DiffView";
+
+type Props = {
+  repoId: RepoId;
+  oid: string;
+  onError: (e: unknown) => void;
+  /** Where the diff is shown; below the files when absent. */
+  diffHost?: HTMLElement | null;
+};
+
+type Loaded = { oid: string; details: Details };
+type Shown = { oid: string; path: string; diff: FileDiff | null };
+
+export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [shown, setShown] = useState<Shown | null>(null);
+  // Increases with every diff request and every change of commit: an answer is used
+  // only if no request was made after it.
+  const diffRequest = useRef(0);
+  const report = useRef(onError);
+  report.current = onError;
+
+  useEffect(() => {
+    let current = true;
+    diffRequest.current++;
+    setShown(null);
+    commands.commitDetails(repoId, oid).then(
+      (details) => current && setLoaded({ oid, details }),
+      (e) => current && report.current(e),
+    );
+    return () => {
+      current = false;
+      diffRequest.current++;
+    };
+  }, [repoId, oid]);
+
+  function open(path: string) {
+    const request = ++diffRequest.current;
+    setShown({ oid, path, diff: null });
+    commands.diffCommitFile(repoId, oid, path).then(
+      (diff) => request === diffRequest.current && setShown({ oid, path, diff }),
+      (e) => request === diffRequest.current && report.current(e),
+    );
+  }
+
+  function close() {
+    diffRequest.current++;
+    setShown(null);
+  }
+
+  // Never another commit's: until this one's answer is in, nothing is shown.
+  const details = loaded?.oid === oid ? loaded.details : null;
+  const current = shown?.oid === oid ? shown : null;
+
+  const diffPanel = current && (
+    <section aria-label="Diff" className="flex h-full min-h-0 flex-col">
+      <div className="flex h-7 shrink-0 items-center justify-between border-b border-border bg-surface pr-1 pl-3 text-xs text-fg-muted">
+        <span>
+          {!current.diff
+            ? "Loading diff…"
+            : details && details.parents.length === 0
+              ? "Compared with an empty tree: this is the first commit"
+              : "Compared with the first parent"}
+        </span>
+        <button
+          aria-label="Close diff"
+          data-diff-close=""
+          className="rounded px-1.5 hover:bg-bg hover:text-fg"
+          onClick={close}
+        >
+          ×
+        </button>
+      </div>
+      <div className="min-h-0 flex-1">{current.diff && <DiffView diff={current.diff} />}</div>
+    </section>
+  );
+
+  return (
+    <div className="flex h-full min-h-0 flex-col text-sm">
+      {details ? (
+        <>
+          <Header details={details} />
+          <h2 className="shrink-0 px-3 pt-2 pb-1 text-xs font-semibold tracking-wider text-fg-muted uppercase">
+            Changed files <span className="font-normal tabular-nums">{details.files.length}</span>
+          </h2>
+          <ul aria-label="Changed files" className="min-h-0 flex-1 overflow-y-auto pb-2">
+            {details.files.map((f) => (
+              <li key={f.path}>
+                <button
+                  data-diff-file={f.path}
+                  aria-current={current?.path === f.path ? "true" : undefined}
+                  title={f.old_path ? `${f.old_path} → ${f.path}` : f.path}
+                  className="flex w-full items-center gap-2 px-3 py-0.5 text-left hover:bg-bg aria-[current=true]:bg-bg aria-[current=true]:text-accent"
+                  onClick={() => open(f.path)}
+                >
+                  <span aria-label={f.kind} className="w-3 shrink-0 text-center font-mono text-xs text-fg-muted">
+                    {KIND_LETTER[f.kind]}
+                  </span>
+                  <span className="truncate">{f.path}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="p-3 text-fg-muted">Loading commit…</p>
+      )}
+      {diffPanel && (diffHost ? createPortal(diffPanel, diffHost) : <div className="h-1/2 shrink-0 border-t border-border">{diffPanel}</div>)}
+    </div>
+  );
+}
+
+const KIND_LETTER: Record<ChangeKind, string> = {
+  Added: "A",
+  Modified: "M",
+  Deleted: "D",
+  Renamed: "R",
+  TypeChanged: "T",
+  Untracked: "?",
+  Conflicted: "!",
+};
+
+/** Message, author and commit ids. Everything from the repository is plain text. */
+function Header({ details }: { details: Details }) {
+  const newline = details.message.indexOf("\n");
+  const summary = newline < 0 ? details.message : details.message.slice(0, newline);
+  const body = newline < 0 ? "" : details.message.slice(newline + 1).trim();
+  const { author, committer } = details;
+  return (
+    <header className="flex max-h-[45%] shrink-0 flex-col gap-1 overflow-y-auto border-b border-border p-3">
+      <p className="font-semibold break-words whitespace-pre-wrap text-fg">{summary}</p>
+      {body && <p className="text-xs break-words whitespace-pre-wrap text-fg">{body}</p>}
+      <p className="text-xs text-fg-muted">
+        {author.name} &lt;{author.email}&gt; · {formatTime(details.time)}
+      </p>
+      {(committer.name !== author.name || committer.email !== author.email) && (
+        <p className="text-xs text-fg-muted">
+          committed by {committer.name} &lt;{committer.email}&gt;
+        </p>
+      )}
+      <p className="font-mono text-xs text-fg-muted">
+        {details.oid.slice(0, 10)}
+        {details.parents.length > 0 && ` ← ${details.parents.map((p) => p.slice(0, 7)).join(", ")}`}
+      </p>
+    </header>
+  );
+}
+
+function formatTime(seconds: number): string {
+  return new Date(seconds * 1000).toLocaleString("en", { dateStyle: "medium", timeStyle: "short" });
+}

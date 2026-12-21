@@ -1,10 +1,13 @@
 /**
  * One open repository's window (§7.8): references on the left, the commit graph in the
- * centre, and a right-hand pane that later tasks fill. The side panes are resizable.
+ * centre, the selected commit's details on the right, and the chosen file's diff in a
+ * panel along the bottom while one is open. The side panes are resizable.
  */
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
+import { onScrollMeasured, runDiffScript } from "../../measure/measure";
+import { CommitDetails } from "../commit/CommitDetails";
 import { GraphCanvas, type GraphHandle } from "../graph/GraphCanvas";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 
@@ -27,6 +30,8 @@ export function Workspace({ repoId, onError }: Props) {
   // `RepoGone` event comes only once and this view is remounted on each tab switch.
   // Nothing else is asked for until the answer is in.
   const [gone, setGone] = useState<boolean | null>(null);
+  // The bottom panel the commit details put the diff in; hidden while it is empty.
+  const [diffHost, setDiffHost] = useState<HTMLElement | null>(null);
 
   useEffect(() => {
     let current = true;
@@ -51,6 +56,15 @@ export function Workspace({ repoId, onError }: Props) {
     return () => stops.forEach((stop) => stop());
   }, [repoId]);
 
+  // Measurement mode only: after the scripted scroll, time the 2,000-line diff.
+  useEffect(
+    () =>
+      onScrollMeasured(() => {
+        runDiffScript(repoId, jump).then(undefined, (e) => console.error("diff script failed", e));
+      }),
+    [repoId],
+  );
+
   /**
    * A reference was chosen: the graph selects its commit and scrolls to it once it
    * finds it, and changes nothing if the commit is not in the graph.
@@ -70,24 +84,32 @@ export function Workspace({ repoId, onError }: Props) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1">
-      <aside style={{ width: left }} className="shrink-0 bg-surface">
-        <RefsPanel ref={refs} repoId={repoId} onJump={jump} onError={onError} />
-      </aside>
-      <Resizer label="Resize references" value={left} onChange={setLeft} />
-      <section aria-label="History" className="flex min-w-0 flex-1 flex-col">
-        <GraphCanvas
-          ref={graph}
-          repoId={repoId}
-          selectedOid={selectedOid}
-          onSelect={setSelectedOid}
-          onError={onError}
-        />
-      </section>
-      <Resizer label="Resize details" value={right} onChange={setRight} invert />
-      <aside style={{ width: right }} className="shrink-0 bg-surface p-3 text-sm text-fg-muted">
-        Changes and commit details will appear here.
-      </aside>
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1">
+        <aside style={{ width: left }} className="shrink-0 bg-surface">
+          <RefsPanel ref={refs} repoId={repoId} onJump={jump} onError={onError} />
+        </aside>
+        <Resizer label="Resize references" value={left} onChange={setLeft} />
+        <section aria-label="History" className="flex min-w-0 flex-1 flex-col">
+          <GraphCanvas
+            ref={graph}
+            repoId={repoId}
+            selectedOid={selectedOid}
+            onSelect={setSelectedOid}
+            onError={onError}
+          />
+        </section>
+        <Resizer label="Resize details" value={right} onChange={setRight} invert />
+        <aside aria-label="Commit details" style={{ width: right }} className="shrink-0 bg-surface">
+          {selectedOid ? (
+            <CommitDetails repoId={repoId} oid={selectedOid} onError={onError} diffHost={diffHost} />
+          ) : (
+            <p className="p-3 text-sm text-fg-muted">Select a commit to see its message and changed files.</p>
+          )}
+        </aside>
+      </div>
+      {/* The diff panel: filled by the commit details while a diff is open. */}
+      <div ref={setDiffHost} className="h-2/5 min-h-32 shrink-0 border-t border-border bg-bg empty:hidden" />
     </div>
   );
 }

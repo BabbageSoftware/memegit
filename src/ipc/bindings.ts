@@ -58,7 +58,7 @@ export const commands = {
 	 * Records a measurement mark. Does nothing unless the app was started with
 	 * `--measure`: it never writes a file or exits otherwise.
 	 */
-	measureMark: (name: MeasureMark, extra: ScrollStats | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("measure_mark", { name, extra }, options),
+	measureMark: (name: MeasureMark, extra: ScrollStats | null, durationMs: number | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("measure_mark", { name, extra, durationMs }, options),
 	/** What measurement mode asks of the interface; both false outside measurement mode. */
 	measureConfig: (options?: InvokeOptions) => __TAURI_INVOKE<MeasureConfig>("measure_config", undefined, options),
 	/** Every kept operation log entry, oldest first. New ones arrive as `OpLogAdded`. */
@@ -645,7 +645,10 @@ export type LineSelection = {
 export type MeasureConfig = {
 	/**  The app was started with `--measure`. */
 	active: boolean,
-	/**  `--scroll` was given: scroll the graph by script once it is complete. */
+	/**
+	 *  `--scroll` was given: scroll the graph by script once it is complete, then
+	 *  time the 2,000-line diff.
+	 */
 	scroll: boolean,
 };
 
@@ -656,7 +659,13 @@ export type MeasureMark =
 /**  The first frame that draws real graph rows has been presented. */
 "FirstGraphRows" | 
 /**  The scripted scroll through the whole graph has finished; carries its stats. */
-"ScrollDone";
+"ScrollDone" | 
+/**
+ *  A file's diff was clicked and its editor has been painted; carries the time
+ *  between the two in milliseconds, measured by the interface. Sent twice after the
+ *  scroll run: the first (which loads the editor's code) and a warm one.
+ */
+"DiffShown";
 
 /**  An operation that stopped part way and waits for the person to continue or abort it. */
 export type OpKind = "Merge" | "Rebase" | "CherryPick" | "Revert";

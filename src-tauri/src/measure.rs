@@ -1,8 +1,9 @@
 //! Measurement mode: `memegit --measure <out.json> [--repo <path>] [--scroll]`.
 //!
 //! The app records how long launch takes (process creation to the first presented
-//! frame), how long until the first graph rows are drawn, and the scroll run's frame
-//! statistics, writes them to `<out.json>`, and exits by itself: 0 when every
+//! frame), how long until the first graph rows are drawn, the scroll run's frame
+//! statistics and, after the scroll run, how long a 2,000-line diff takes to show
+//! (first and warm), writes them to `<out.json>`, and exits by itself: 0 when every
 //! expected mark arrived, 1 on an error or after [`TIMEOUT`] without them.
 //!
 //! Measurement mode never reads or writes the person's settings. `--repo` and
@@ -31,6 +32,10 @@ pub enum MeasureMark {
     FirstGraphRows,
     /// The scripted scroll through the whole graph has finished; carries its stats.
     ScrollDone,
+    /// A file's diff was clicked and its editor has been painted; carries the time
+    /// between the two in milliseconds, measured by the interface. Sent twice after the
+    /// scroll run: the first (which loads the editor's code) and a warm one.
+    DiffShown,
 }
 
 /// What the scripted scroll saw.
@@ -100,6 +105,11 @@ struct Record {
     launch_ms: Option<f64>,
     first_graph_ms: Option<f64>,
     scroll: Option<ScrollStats>,
+    /// Click on the 2,000-line diff's file to its editor painted, the editor's code
+    /// loaded for the first time included.
+    diff_ms: Option<f64>,
+    /// The same, once more after the editor was closed: its code already loaded.
+    diff_warm_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -126,8 +136,15 @@ impl Measurement {
     }
 
     /// Records `name` at the current time. The first of each mark counts; repeats
-    /// and anything after the run ended are ignored.
-    pub fn mark(&self, name: MeasureMark, extra: Option<ScrollStats>) -> Outcome {
+    /// and anything after the run ended are ignored, except that `DiffShown` counts
+    /// twice: first `diff_ms`, then `diff_warm_ms`. `duration_ms` is needed by
+    /// `DiffShown` only.
+    pub fn mark(
+        &self,
+        name: MeasureMark,
+        extra: Option<ScrollStats>,
+        duration_ms: Option<f32>,
+    ) -> Outcome {
         let ms = elapsed_ms(self.start, SystemTime::now());
         self.update(|r| {
             match name {
@@ -142,6 +159,13 @@ impl Measurement {
                         r.scroll.get_or_insert(stats);
                     }
                     None => r.error = Some("ScrollDone arrived without scroll stats".into()),
+                },
+                MeasureMark::DiffShown => match duration_ms {
+                    Some(d) if r.diff_ms.is_none() => r.diff_ms = Some(f64::from(d)),
+                    Some(d) => {
+                        r.diff_warm_ms.get_or_insert(f64::from(d));
+                    }
+                    None => r.error = Some("DiffShown arrived without a duration".into()),
                 },
             };
         })
@@ -181,6 +205,9 @@ impl Measurement {
         }
         if self.args.scroll && r.scroll.is_none() {
             missing.push("ScrollDone");
+        }
+        if self.args.scroll && (r.diff_ms.is_none() || r.diff_warm_ms.is_none()) {
+            missing.push("DiffShown");
         }
         missing
     }
@@ -240,9 +267,10 @@ pub fn measure_mark(
     state: State<'_, MeasureState>,
     name: MeasureMark,
     extra: Option<ScrollStats>,
+    duration_ms: Option<f32>,
 ) {
     if let Some(m) = &state.0 {
-        finish(&app, m.mark(name, extra));
+        finish(&app, m.mark(name, extra, duration_ms));
     }
 }
 
@@ -251,7 +279,8 @@ pub fn measure_mark(
 pub struct MeasureConfig {
     /// The app was started with `--measure`.
     pub active: bool,
-    /// `--scroll` was given: scroll the graph by script once it is complete.
+    /// `--scroll` was given: scroll the graph by script once it is complete, then
+    /// time the 2,000-line diff.
     pub scroll: bool,
 }
 
@@ -308,7 +337,10 @@ mod tests {
         let out = dir.path().join("measure.json");
         let start = SystemTime::now() - Duration::from_millis(250);
         let m = Measurement::new(args(&out, None, false), start);
-        assert_eq!(m.mark(MeasureMark::FirstFrame, None), Outcome::Exit(0));
+        assert_eq!(
+            m.mark(MeasureMark::FirstFrame, None, None),
+            Outcome::Exit(0)
+        );
         let json: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
         let launch = json["launch_ms"].as_f64().unwrap();
@@ -362,8 +394,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("m.json");
         let m = Measurement::new(args(&out, Some("/r"), true), SystemTime::now());
-        assert_eq!(m.mark(MeasureMark::FirstFrame, None), Outcome::Continue);
-        assert_eq!(m.mark(MeasureMark::FirstGraphRows, None), Outcome::Continue);
+        assert_eq!(
+            m.mark(MeasureMark::FirstFrame, None, None),
+            Outcome::Continue
+        );
+        assert_eq!(
+            m.mark(MeasureMark::FirstGraphRows, None, None),
+            Outcome::Continue
+        );
         let stats = ScrollStats {
             frames: 1200,
             over_budget: 3,
@@ -371,15 +409,26 @@ mod tests {
             p95_ms: 9.5,
         };
         assert_eq!(
-            m.mark(MeasureMark::ScrollDone, Some(stats)),
+            m.mark(MeasureMark::ScrollDone, Some(stats), None),
+            Outcome::Continue,
+            "the diff timings are still to come"
+        );
+        assert_eq!(
+            m.mark(MeasureMark::DiffShown, None, Some(120.0)),
+            Outcome::Continue
+        );
+        assert_eq!(
+            m.mark(MeasureMark::DiffShown, None, Some(40.0)),
             Outcome::Exit(0)
         );
         let json = read(&out);
         assert!(json["launch_ms"].as_f64().unwrap() <= json["first_graph_ms"].as_f64().unwrap());
         assert_eq!(json["scroll"]["frames"], 1200);
         assert_eq!(json["scroll"]["p95_ms"], 9.5);
+        assert_eq!(json["diff_ms"], 120.0);
+        assert_eq!(json["diff_warm_ms"], 40.0);
         assert_eq!(
-            m.mark(MeasureMark::FirstFrame, None),
+            m.mark(MeasureMark::FirstFrame, None, None),
             Outcome::Continue,
             "run is over"
         );
@@ -390,7 +439,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("m.json");
         let m = Measurement::new(args(&out, Some("/r"), false), SystemTime::now());
-        m.mark(MeasureMark::FirstFrame, None);
+        m.mark(MeasureMark::FirstFrame, None, None);
         assert_eq!(m.timeout(), Outcome::Exit(1));
         let json = read(&out);
         assert!(json["launch_ms"].is_f64());
@@ -403,11 +452,23 @@ mod tests {
     }
 
     #[test]
+    fn diff_shown_without_a_duration_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("m.json");
+        let m = Measurement::new(args(&out, None, true), SystemTime::now());
+        assert_eq!(m.mark(MeasureMark::DiffShown, None, None), Outcome::Exit(1));
+        assert_eq!(read(&out)["error"], "DiffShown arrived without a duration");
+    }
+
+    #[test]
     fn scroll_done_without_stats_fails() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("m.json");
         let m = Measurement::new(args(&out, None, true), SystemTime::now());
-        assert_eq!(m.mark(MeasureMark::ScrollDone, None), Outcome::Exit(1));
+        assert_eq!(
+            m.mark(MeasureMark::ScrollDone, None, None),
+            Outcome::Exit(1)
+        );
         assert!(read(&out)["error"].is_string());
     }
 
@@ -418,7 +479,10 @@ mod tests {
         let mut a = args(&out, None, false);
         a.stay_open = true;
         let m = Measurement::new(a, SystemTime::now());
-        assert_eq!(m.mark(MeasureMark::FirstFrame, None), Outcome::Continue);
+        assert_eq!(
+            m.mark(MeasureMark::FirstFrame, None, None),
+            Outcome::Continue
+        );
         assert!(read(&out)["launch_ms"].is_f64());
         assert_eq!(m.fail("boom".into()), Outcome::Continue);
     }

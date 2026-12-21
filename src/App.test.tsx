@@ -96,7 +96,7 @@ test("an open repository shows its references, graph and the details pane", asyn
   expect(await screen.findByRole("navigation", { name: "References" })).toBeTruthy();
   expect(screen.getByLabelText("Commit graph")).toBeTruthy();
   expect(screen.getAllByRole("separator")).toHaveLength(2);
-  expect(screen.getByText("Changes and commit details will appear here.")).toBeTruthy();
+  expect(screen.getByRole("complementary", { name: "Commit details" }).textContent).toContain("Select a commit");
   expect(commands.refsList).toHaveBeenCalledWith(4);
   expect(commands.graphLen).toHaveBeenCalledWith(4);
 });

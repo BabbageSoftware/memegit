@@ -3,7 +3,7 @@
  * only after a frame has really been presented; the core records the time and, when
  * not in measurement mode, ignores the mark.
  */
-import { commands, type MeasureMark, type ScrollStats } from "../ipc/bindings";
+import { commands, type MeasureMark, type RepoId, type ScrollStats } from "../ipc/bindings";
 
 /** One frame slot at 60 frames per second: the budget, whatever the display's refresh rate. */
 export const FRAME_SLOT_MS = 1000 / 60;
@@ -17,8 +17,8 @@ function afterNextPaint(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 }
 
-function send(name: MeasureMark, extra: ScrollStats | null) {
-  commands.measureMark(name, extra).then(undefined, (e) => console.error("measure_mark failed", e));
+function send(name: MeasureMark, extra: ScrollStats | null, durationMs: number | null = null) {
+  commands.measureMark(name, extra, durationMs).then(undefined, (e) => console.error("measure_mark failed", e));
 }
 
 /** Sends `name` once, after the frame now being prepared has been presented. */
@@ -101,7 +101,84 @@ export async function runScrollScript(el: HTMLElement): Promise<ScrollStats> {
   await afterNextPaint();
   const stats = scrollStats(intervals, blankTotal() - before);
   send("ScrollDone", stats);
+  for (const cb of [...scrollListeners]) cb();
   return stats;
+}
+
+const scrollListeners = new Set<() => void>();
+
+/** Calls `cb` each time a scroll run has sent `ScrollDone`, until the returned function is called. */
+export function onScrollMeasured(cb: () => void): () => void {
+  scrollListeners.add(cb);
+  return () => scrollListeners.delete(cb);
+}
+
+/** The history fixture's tag on the commit that changes {@link DIFF_PATH} by 2,000 lines. */
+export const DIFF_TAG = "fixture/diff-2000";
+export const DIFF_PATH = "data/big.txt";
+/** How long the diff script waits for the file list before giving up. */
+const DIFF_WAIT_MS = 5_000;
+
+/** Resolves with the time the next diff editor is presented; see {@link diffPainted}. */
+let paintWaiter: ((at: number) => void) | null = null;
+
+/**
+ * Call when a diff editor's first render has committed. Outside the diff script it does
+ * nothing but wait for a frame.
+ */
+export function diffPainted(): void {
+  afterNextPaint().then(() => {
+    const waiter = paintWaiter;
+    paintWaiter = null;
+    waiter?.(performance.now());
+  });
+}
+
+/** Resolves with the element `find` returns, checking once a frame for up to {@link DIFF_WAIT_MS}. */
+function waitForElement(find: () => HTMLElement | undefined, what: string): Promise<HTMLElement> {
+  const start = performance.now();
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      const el = find();
+      if (el) resolve(el);
+      else if (performance.now() - start > DIFF_WAIT_MS) reject(new Error(`runDiffScript: no ${what} appeared`));
+      else requestAnimationFrame(check);
+    };
+    check();
+  });
+}
+
+const diffFile = () =>
+  [...document.querySelectorAll<HTMLElement>("[data-diff-file]")].find((el) => el.dataset.diffFile === DIFF_PATH);
+
+/**
+ * The diff timing of the scroll run: selects the commit tagged {@link DIFF_TAG} in
+ * repository `id` through `select`, then twice clicks {@link DIFF_PATH} in the details
+ * panel (an element with `data-diff-file`) and times the click until the editor has
+ * been presented, sending each as `DiffShown`. Between the two it closes the diff (the
+ * element with `data-diff-close`), so the first includes loading the editor's code and
+ * the second does not. The second diff stays open. Resolves with both times.
+ */
+export async function runDiffScript(id: RepoId, select: (oid: string) => void): Promise<number[]> {
+  const refs = await commands.refsList(id);
+  const oid = refs.tags.find((t) => t.name === DIFF_TAG)?.oid;
+  if (!oid) throw new Error(`runDiffScript: the repository has no tag ${DIFF_TAG}`);
+  select(oid);
+  const times: number[] = [];
+  for (let run = 0; run < 2; run++) {
+    if (run > 0) {
+      document.querySelector<HTMLElement>("[data-diff-close]")?.click();
+      await afterNextPaint();
+    }
+    const file = await waitForElement(diffFile, `${DIFF_PATH} in the changed files`);
+    const shown = new Promise<number>((resolve) => (paintWaiter = resolve));
+    const clicked = performance.now();
+    file.click();
+    const ms = (await shown) - clicked;
+    times.push(ms);
+    send("DiffShown", null, ms);
+  }
+  return times;
 }
 
 let scrollRequested: Promise<boolean> | null = null;

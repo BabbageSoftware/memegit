@@ -50,3 +50,10 @@
   --mg-lane-6: #69db7c;
   --mg-lane-7: #a3b1c2;
 }
+
+/* Derived from the lane colours above, so they follow the theme. */
+:root {
+  --mg-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --mg-diff-add: color-mix(in srgb, var(--mg-lane-6) 16%, transparent);
+  --mg-diff-del: color-mix(in srgb, var(--mg-lane-5) 16%, transparent);
+}
