@@ -56,7 +56,7 @@ export function Modal(props: Props) {
     <div
       ref={scrim}
       data-mg-layer=""
-      className={`fixed inset-0 ${Z[props.rank]} flex items-center justify-center bg-fg/30 p-6`}
+      className={`fixed inset-0 ${Z[props.rank]} flex items-center justify-center bg-fg/30 p-6 pt-14`}
       onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}
     >
       {props.children({ top: onTop, armed: () => id !== null && armed(id) })}

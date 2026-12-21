@@ -245,3 +245,32 @@ test("the progress toast's Cancel stays reachable above every layer", async () =
   await settle();
   expect(commands.opCancel).toHaveBeenCalled();
 });
+
+test("while a layer is open the toast is docked in the top band, which no dialog box reaches", async () => {
+  commands.clone.mockReturnValue(new Promise(() => {}));
+  const { rerender } = render(<ProgressToast />);
+  act(() => void cloneRepo("https://git.example.com/team/app.git", "/tmp/dest"));
+  await settle();
+  const list = () => screen.getByRole("list", { name: "Running operations" });
+  // No layer: the bottom-right corner.
+  expect(list().dataset.placement).toBe("corner");
+  rerender(
+    <>
+      <Name />
+      <ProgressToast />
+    </>,
+  );
+  await settle();
+  expect(list().dataset.placement).toBe("top-band");
+  // The band is 40 px high; every layer keeps its box 56 px below the top, and within its bounds.
+  expect(list().className).toContain("h-10");
+  expect(list().className).toContain("top-0");
+  const layer = document.querySelector("[data-mg-layer]")!;
+  expect(layer.className).toContain("pt-14");
+  expect((layer.firstElementChild as HTMLElement).className).toContain("max-h-full");
+  // The Cancel button is still there and reachable.
+  expect(inert(within(list()).getByRole("button", { name: "Cancel" }))).toBe(false);
+  rerender(<ProgressToast />);
+  await settle();
+  expect(list().dataset.placement).toBe("corner");
+});

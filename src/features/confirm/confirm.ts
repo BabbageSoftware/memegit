@@ -102,3 +102,8 @@ export function subscribeConfirm(cb: () => void): () => void {
 export function confirmQueue(): ConfirmQueue {
   return snapshot;
 }
+
+/** Tests only: answers every waiting confirmation no, so none outlives its test. */
+export function resetConfirmsForTests(): void {
+  while (queue.length > 0) queue[0].answer(false);
+}

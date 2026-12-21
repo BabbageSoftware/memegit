@@ -70,7 +70,7 @@ export function NameDialog({ title, label, initial = "", action, optional, optio
         aria-modal="true"
         aria-labelledby={titleId}
         onSubmit={submit}
-        className="flex w-full max-w-md flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
+        className="flex max-h-full w-full overflow-y-auto max-w-md flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
       >
         <h2 id={titleId} className="max-h-24 shrink-0 overflow-y-auto font-semibold break-words">
           {title}

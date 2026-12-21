@@ -44,7 +44,7 @@ export function SettingsDialog({ onClose, onError }: Props) {
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="flex w-full max-w-sm flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
+        className="flex max-h-full w-full overflow-y-auto max-w-sm flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
       >
         <h2 id={titleId} className="font-semibold">
           Settings

@@ -48,6 +48,7 @@ vi.mock("../layout/Workspace", () => ({ Workspace: () => null }));
 
 import { passArming } from "../../test/clock";
 import App from "../../App";
+import { resetConfirmsForTests } from "../confirm/confirm";
 import { confirm } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
@@ -141,6 +142,7 @@ beforeEach(() => {
   watches.clear();
   resetOpsForTests();
   resetPromptsForTests();
+  resetConfirmsForTests();
   clearNotices();
   commands.status.mockResolvedValue(status());
   commands.opCancel.mockResolvedValue(null);
@@ -808,4 +810,46 @@ test("a clone the core refuses can be tried again from its notice, with the addr
   expect((within(dialog).getByRole("textbox") as HTMLInputElement).value).toBe("ext::sh -c touch% /tmp/x");
   expect(dialog.textContent).toContain("/Users/me/src");
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("an entry that ends cancelled while its spoken text waits leaves no timer of its own behind", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  render(<Repo />);
+  await act(async () => {});
+  const run = deferred<null>();
+  commands.fetch.mockReturnValueOnce(run.promise);
+  fireEvent.click(button("Fetch"));
+  await act(async () => {});
+  const opId = commands.fetch.mock.calls[0][1];
+  const idle = vi.getTimerCount();
+  await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 10 });
+  // The spoken text waits for its second.
+  expect(vi.getTimerCount()).toBe(idle + 1);
+  await act(async () => run.reject({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
+  await act(async () => {});
+  expect(within(toast()!).getByText(/cancelled\./)).toBeTruthy();
+  // Only the removal of the cancelled entry is pending.
+  expect(vi.getTimerCount()).toBe(idle + 1);
+  await act(async () => vi.advanceTimersByTime(10_000));
+  expect(toast()).toBeNull();
+});
+
+test("a clone retried from its notice never shows or keeps a password typed in the address", async () => {
+  commands.appVersion.mockResolvedValue("memegit 0.1.0");
+  commands.startupCheck.mockResolvedValue(null);
+  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [], notices: [], seq: 1 });
+  render(<App />);
+  await settle();
+  fireEvent.click(button("Clone…"));
+  fireEvent.change(within(screen.getByRole("dialog")).getByRole("textbox"), { target: { value: "https://alice:s3cret@git.example.com/team/app.git" } });
+  commands.pickDirectory.mockResolvedValueOnce("/Users/me/src");
+  fireEvent.click(button("Choose folder…"));
+  await settle();
+  commands.clone.mockRejectedValueOnce({ kind: "GitFailed", message: "Authentication failed", detail: null });
+  fireEvent.click(button("Clone"));
+  await settle();
+  fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Edit and try again…" }));
+  const field = within(screen.getByRole("dialog", { name: "Clone a repository" })).getByRole("textbox") as HTMLInputElement;
+  expect(field.value).toBe("https://alice@git.example.com/team/app.git");
+  expect(document.body.innerHTML).not.toContain("s3cret");
 });

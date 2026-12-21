@@ -36,6 +36,24 @@ export function userInfoShape(address: string): "none" | "user" | "password" {
   return m[1].includes(":") ? "password" : "user";
 }
 
+/**
+ * `address` with the password of an `http(s)://user:password@` authority taken out (the
+ * user name and the rest kept), so a retry never shows or holds it.
+ */
+export function withoutPassword(address: string): string {
+  return address.replace(/^(\s*https?:\/\/)([^/@]*)@/i, (whole, scheme: string, info: string) => {
+    const colon = info.indexOf(":");
+    if (colon < 0) return whole;
+    const user = info.slice(0, colon);
+    return user === "" ? scheme : `${scheme}${user}@`;
+  });
+}
+
+/** The retry, made outside the dialog so that it holds only what it is given. */
+function retryWith(onRetry: (request: CloneRequest) => void, request: CloneRequest): () => void {
+  return () => onRetry(request);
+}
+
 export function CloneDialog({ onClose, onCloned, initial, onRetry }: Props) {
   const [address, setAddress] = useState(initial?.address ?? "");
   const [dest, setDest] = useState<string | null>(initial?.dest ?? null);
@@ -74,8 +92,7 @@ export function CloneDialog({ onClose, onCloned, initial, onRetry }: Props) {
     e.preventDefault();
     if (url === "" || dest === null) return;
     onClose();
-    const asked = { address, dest };
-    cloneRepo(url, dest, onRetry && (() => onRetry(asked))).then((info) => {
+    cloneRepo(url, dest, onRetry && retryWith(onRetry, { address: withoutPassword(address), dest })).then((info) => {
       if (info) onCloned();
     });
   }
@@ -88,7 +105,7 @@ export function CloneDialog({ onClose, onCloned, initial, onRetry }: Props) {
         aria-modal="true"
         aria-labelledby={titleId}
         onSubmit={submit}
-        className="flex w-full max-w-md flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
+        className="flex max-h-full w-full overflow-y-auto max-w-md flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
       >
         <h2 id={titleId} className="font-semibold">
           Clone a repository
