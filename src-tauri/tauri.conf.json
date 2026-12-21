@@ -24,7 +24,13 @@
     }
   },
   "bundle": {
-    "active": false,
-    "externalBin": ["binaries/memegit-askpass"]
+    "active": true,
+    "targets": ["app"],
+    "category": "DeveloperTool",
+    "icon": ["icons/icon.icns", "icons/icon.png"],
+    "externalBin": ["binaries/memegit-askpass"],
+    "macOS": {
+      "minimumSystemVersion": "13.3"
+    }
   }
 }
