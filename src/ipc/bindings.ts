@@ -94,6 +94,23 @@ export const commands = {
 	 * first.
 	 */
 	stashDrop: (id: RepoId, index: number, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_drop", { id, index, oid }, options),
+	/** Continues the merge, rebase, cherry-pick or revert in progress. */
+	opContinue: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("op_continue", { id }, options),
+	/** Skips the commit the rebase, cherry-pick or revert in progress stopped at. */
+	opSkip: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("op_skip", { id }, options),
+	/** Aborts the operation in progress with Git's own abort. */
+	opAbort: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<null>("op_abort", { id }, options),
+	/** Resolves the conflicted `path` (repo-relative) by taking one side whole. */
+	conflictTake: (id: RepoId, path: string, side: ConflictSide, options?: InvokeOptions) => __TAURI_INVOKE<null>("conflict_take", { id, path, side }, options),
+	/** Resolves the conflicted `path` (repo-relative) with its working-tree content. */
+	conflictMarkResolved: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("conflict_mark_resolved", { id, path }, options),
+	/**
+	 * The text of the working-tree file `path` (repo-relative), exactly as on disk, for
+	 * the conflict editor. Reads only, so it tells the interface nothing changed.
+	 */
+	fileRead: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("file_read", { id, path }, options),
+	/** Saves `contents` as the existing working-tree file `path` (repo-relative). */
+	fileWrite: (id: RepoId, path: string, contents: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("file_write", { id, path, contents }, options),
 	/**
 	 * Answers the credential prompt shown; `null` cancels it, which fails its Git
 	 * command as `PromptRefused`. Ignored when that prompt is no longer pending.
@@ -237,6 +254,14 @@ export type CommitDetails_Serialize = {
 	 */
 	files: FileChange_Serialize[],
 };
+
+/**
+ *  One side of a conflict, in Git's own meaning: `Ours` is the branch that was checked
+ *  out when the operation started (during a rebase, the branch being rebased onto) and
+ *  `Theirs` the commit being merged, picked or reverted (during a rebase, the commit
+ *  being replayed). The interface relabels them for a rebase.
+ */
+export type ConflictSide = "Ours" | "Theirs";
 
 /**  An error the core reports to the interface. */
 export type CoreError = CoreError_Serialize | CoreError_Deserialize;

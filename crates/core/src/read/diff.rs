@@ -288,7 +288,7 @@ impl Entry {
 
 /// One side's content, as far as it was read.
 #[derive(Clone)]
-enum Content {
+pub(crate) enum Content {
     /// The file does not exist on this side.
     Absent,
     Bytes(Vec<u8>),
@@ -299,7 +299,7 @@ enum Content {
 }
 
 /// What the working tree holds at a path, found without following any symbolic link.
-enum Disk {
+pub(crate) enum Disk {
     Absent,
     Folder,
     /// A symbolic link's target, as bytes.
@@ -388,42 +388,63 @@ fn object_content(gix: &gix::Repository, entry: Option<Entry>) -> Result<Content
     Ok(Content::Bytes(std::mem::take(&mut blob.data)))
 }
 
-/// Finds what the working tree holds at `path` without following a symbolic link anywhere
-/// on the way: a path below a symlinked folder counts as absent, as it does for Git.
-fn read_worktree(workdir: &Path, path: &str) -> Result<Disk> {
-    let failed =
-        |e: &dyn std::fmt::Display| read_error(format!("Could not read {path:?} from disk."), e);
+/// What a no-follow walk finds at a repo-relative path in the working tree.
+pub(crate) enum TreeEntry {
+    /// Nothing is there.
+    Missing,
+    /// A parent on the way is not a real folder (a symbolic link or a file): for Git
+    /// the path is not in the working tree.
+    Blocked,
+    /// Something is there; its metadata, not following a symbolic link.
+    Found(std::fs::Metadata),
+}
+
+/// Looks at `path` (`/`-separated, already checked) below `workdir` without following a
+/// symbolic link anywhere on the way.
+pub(crate) fn tree_entry_at(workdir: &Path, path: &str) -> std::io::Result<TreeEntry> {
     let mut full = workdir.to_path_buf();
     let mut names = path.split('/').peekable();
     while let Some(name) = names.next() {
         full.push(name);
         let meta = match std::fs::symlink_metadata(&full) {
             Ok(meta) => meta,
-            Err(e) if is_missing(&e) => return Ok(Disk::Absent),
-            Err(e) => return Err(failed(&e)),
+            Err(e) if is_missing(&e) => return Ok(TreeEntry::Missing),
+            Err(e) => return Err(e),
         };
-        let file_type = meta.file_type();
-        if names.peek().is_some() {
-            if file_type.is_dir() {
-                continue;
-            }
-            return Ok(Disk::Absent);
+        if names.peek().is_none() {
+            return Ok(TreeEntry::Found(meta));
         }
-        return if file_type.is_symlink() {
-            let target = std::fs::read_link(&full).map_err(|e| failed(&e))?;
-            let target = gix::path::into_bstr(target).map_err(|e| failed(&e))?;
-            Ok(Disk::Link(target.into_owned().into()))
-        } else if file_type.is_dir() {
-            Ok(Disk::Folder)
-        } else if file_type.is_file() {
-            read_file(&full, meta.len())
-                .map(Disk::File)
-                .map_err(|e| failed(&e))
-        } else {
-            Ok(Disk::Special)
-        };
+        if !meta.file_type().is_dir() {
+            return Ok(TreeEntry::Blocked);
+        }
     }
-    Ok(Disk::Absent)
+    Ok(TreeEntry::Missing)
+}
+
+/// Finds what the working tree holds at `path` without following a symbolic link anywhere
+/// on the way: a path below a symlinked folder counts as absent, as it does for Git.
+pub(crate) fn read_worktree(workdir: &Path, path: &str) -> Result<Disk> {
+    let failed =
+        |e: &dyn std::fmt::Display| read_error(format!("Could not read {path:?} from disk."), e);
+    let meta = match tree_entry_at(workdir, path).map_err(|e| failed(&e))? {
+        TreeEntry::Missing | TreeEntry::Blocked => return Ok(Disk::Absent),
+        TreeEntry::Found(meta) => meta,
+    };
+    let full = workdir.join(path);
+    let file_type = meta.file_type();
+    if file_type.is_symlink() {
+        let target = std::fs::read_link(&full).map_err(|e| failed(&e))?;
+        let target = gix::path::into_bstr(target).map_err(|e| failed(&e))?;
+        Ok(Disk::Link(target.into_owned().into()))
+    } else if file_type.is_dir() {
+        Ok(Disk::Folder)
+    } else if file_type.is_file() {
+        read_file(&full, meta.len())
+            .map(Disk::File)
+            .map_err(|e| failed(&e))
+    } else {
+        Ok(Disk::Special)
+    }
 }
 
 fn is_missing(e: &std::io::Error) -> bool {
@@ -571,7 +592,7 @@ fn too_many_lines(data: &[u8]) -> bool {
 }
 
 /// Git's test: a NUL byte within the first 8,000 bytes.
-fn is_binary(data: &[u8]) -> bool {
+pub(crate) fn is_binary(data: &[u8]) -> bool {
     data[..data.len().min(BINARY_PROBE_BYTES)].contains(&0)
 }
 
