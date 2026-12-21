@@ -8,6 +8,7 @@ const commands = vi.hoisted(() => ({
   pull: vi.fn(),
   push: vi.fn(),
   pushTarget: vi.fn(),
+  refsList: vi.fn(),
   opCancel: vi.fn(),
   clone: vi.fn(),
   pickDirectory: vi.fn(),
@@ -94,17 +95,6 @@ const REFS: Refs_Serialize = {
 /** Subjects watched by repository 1's actions, as the workspace keeps them. */
 const watches = new Set<{ still: (r: Refs_Serialize) => boolean; ctrl: AbortController }>();
 
-/** A references read, as the workspace handles it: watches whose subject moved are aborted. */
-async function refsRead(r: Refs_Serialize) {
-  await act(async () => {
-    for (const w of [...watches]) {
-      if (w.still(r)) continue;
-      w.ctrl.abort();
-      watches.delete(w);
-    }
-  });
-}
-
 /** The toolbar of repository 1 with what shows its results, as the app mounts them. */
 function Repo() {
   const bench: Workbench = {
@@ -156,6 +146,7 @@ beforeEach(() => {
   commands.opCancel.mockResolvedValue(null);
   commands.promptAnswer.mockResolvedValue(null);
   commands.promptCurrent.mockResolvedValue([]);
+  commands.refsList.mockResolvedValue(REFS);
 });
 
 afterEach(() => {
@@ -497,7 +488,10 @@ test("a prompt over an open confirmation takes every key, and the confirmation n
   expect(answered).toHaveBeenCalledWith(false);
 });
 
-test("Push offers force only after a rejection and asks for confirmation naming --force-with-lease", async () => {
+/** The notice of a rejected push. */
+const rejection = () => screen.getAllByRole("alert").find((n) => n.textContent?.includes("refused"))!;
+
+test("Push offers force only after a rejection, as a button on its notice, and asks for confirmation naming --force-with-lease", async () => {
   render(<Repo />);
   await settle();
   // An accepted push offers nothing.
@@ -505,6 +499,7 @@ test("Push offers force only after a rejection and asks for confirmation naming 
   fireEvent.click(button("Push"));
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
   expect(commands.pushTarget).not.toHaveBeenCalled();
 
   // Any other failure is a notice, without force.
@@ -512,15 +507,24 @@ test("Push offers force only after a rejection and asks for confirmation naming 
   fireEvent.click(button("Push"));
   await settle();
   expect(screen.getByRole("alert").textContent).toContain("pre-receive hook declined");
+  expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
   expect(screen.queryByRole("alertdialog")).toBeNull();
   clearNotices();
 
-  // A rejection as behind: the confirmation names the command and the leased commit.
+  // A rejection as behind: a notice naming the repository and the branch; nothing opens by itself.
   commands.push.mockRejectedValueOnce({ kind: "PushRejected", message: "The push was refused: origin/main has commits that this branch does not have.", detail: "! [rejected] main -> main (fetch first)" });
   commands.pushTarget.mockResolvedValueOnce({ remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: TRACKING, sets_upstream: false });
   fireEvent.click(button("Push"));
   await settle();
-  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(rejection().textContent).toContain("app");
+  expect(rejection().textContent).toContain("main");
+  expect(rejection().textContent).toContain("origin/main has commits that this branch does not have");
+  expect(commands.pushTarget).not.toHaveBeenCalled();
+
+  // The person presses Force push…: the confirmation names the command and the leased commit.
+  fireEvent.click(within(rejection()).getByRole("button", { name: "Force push…" }));
+  await settle();
   const dialog = screen.getByRole("alertdialog");
   expect(dialog.textContent).toContain("Force push main to origin/main?");
   expect(dialog.textContent).toContain("git push --force-with-lease");
@@ -537,20 +541,29 @@ test("Push offers force only after a rejection and asks for confirmation naming 
   expect(forced[2]).toMatch(UUID);
   // A refused forced push is shown, and force is not offered again.
   expect(screen.getByRole("alert").textContent).toContain("no longer at");
+  expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(commands.pushTarget).toHaveBeenCalledTimes(1);
 });
 
-/** Pushes, is rejected as behind, and opens the force confirmation. */
-async function openForceConfirmation() {
+/** Pushes and is rejected as behind; returns the rejection notice. */
+async function rejectPush() {
   commands.push.mockRejectedValueOnce({ kind: "PushRejected", message: "The push was refused.", detail: null });
-  commands.pushTarget.mockResolvedValueOnce({ remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: TRACKING, sets_upstream: false });
   fireEvent.click(button("Push"));
+  await settle();
+  return rejection();
+}
+
+/** Pushes, is rejected as behind, and opens the force confirmation from the notice. */
+async function openForceConfirmation() {
+  const notice = await rejectPush();
+  commands.pushTarget.mockResolvedValueOnce({ remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: TRACKING, sets_upstream: false });
+  fireEvent.click(within(notice).getByRole("button", { name: "Force push…" }));
   await settle();
   return screen.getByRole("alertdialog");
 }
 
-test("cancelling the force confirmation sends nothing", async () => {
+test("cancelling the force confirmation sends nothing, and the notice still offers it", async () => {
   render(<Repo />);
   await settle();
   const dialog = await openForceConfirmation();
@@ -558,7 +571,15 @@ test("cancelling the force confirmation sends nothing", async () => {
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(commands.push).toHaveBeenCalledTimes(1);
+  expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
 });
+
+/** A references change of repository 1, read as `r`. */
+async function refsChange(r: Refs_Serialize) {
+  commands.refsList.mockResolvedValue(r);
+  await emit("changed", { id: 1, scopes: ["Refs"] });
+  await settle();
+}
 
 test("the force confirmation is withdrawn when HEAD, the branch or the remote-tracking branch moves", async () => {
   render(<Repo />);
@@ -569,17 +590,59 @@ test("the force confirmation is withdrawn when HEAD, the branch or the remote-tr
     { ...REFS, head: { Branch: "other" } },
   ];
   for (const refs of moved) {
+    commands.refsList.mockResolvedValue(REFS);
     await openForceConfirmation();
     // A read that shows nothing moved keeps it open.
-    await refsRead(REFS);
+    await refsChange(REFS);
     expect(screen.getByRole("alertdialog")).toBeTruthy();
-    await refsRead(refs);
-    await settle();
+    await refsChange(refs);
     expect(screen.queryByRole("alertdialog")).toBeNull();
+    clearNotices();
   }
   // Only the three rejected pushes were sent; nothing was forced.
   expect(commands.push).toHaveBeenCalledTimes(3);
   expect(commands.push.mock.calls.every((c) => c[1] === null)).toBe(true);
+});
+
+test("a push rejected while its toolbar is gone (another tab shown) is still told, and force can still be asked for", async () => {
+  const run = deferred<null>();
+  commands.push.mockReturnValueOnce(run.promise);
+  const { rerender } = render(<Repo />);
+  await settle();
+  fireEvent.click(button("Push"));
+  await settle();
+  // Another tab is shown: this repository's toolbar and workspace are gone.
+  rerender(
+    <>
+      <Notices />
+      <ConfirmDialog />
+    </>,
+  );
+  await act(async () => run.reject({ kind: "PushRejected", message: "The push was refused.", detail: null }));
+  await settle();
+  const notice = rejection();
+  expect(notice.textContent).toContain("app");
+  expect(notice.textContent).toContain("main");
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  commands.pushTarget.mockResolvedValueOnce({ remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: TRACKING, sets_upstream: false });
+  fireEvent.click(within(notice).getByRole("button", { name: "Force push…" }));
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain("Force push main to origin/main?");
+  fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+  await settle();
+});
+
+test("after a rejection the references change: the notice stays and its confirmation leases on the new commit", async () => {
+  render(<Repo />);
+  await settle();
+  const notice = await rejectPush();
+  const fetched = { ...REFS, remotes: [{ name: "origin/main", oid: "e".repeat(40) }] };
+  await refsChange(fetched);
+  expect(rejection()).toBe(notice);
+  commands.pushTarget.mockResolvedValueOnce({ remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: "e".repeat(40), sets_upstream: false });
+  fireEvent.click(within(notice).getByRole("button", { name: "Force push…" }));
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain(`still at ${"e".repeat(7)}`);
 });
 
 test("toolbar buttons are disabled while an operation runs on that repository", async () => {

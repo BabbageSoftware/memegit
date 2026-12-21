@@ -5,7 +5,7 @@ import { onRepoChanged } from "./ipc/events";
 import { TabBar } from "./features/tabs/TabBar";
 import { Workspace } from "./features/layout/Workspace";
 import { ConfirmDialog } from "./features/confirm/ConfirmDialog";
-import { checkShellEnv, notifyError, Notices } from "./features/oplog/Notice";
+import { checkShellEnv, forgetNotices, notifyError, Notices } from "./features/oplog/Notice";
 import { forgetCommitDraft } from "./features/changes/CommitBox";
 import { BottomPanel } from "./features/layout/BottomPanel";
 import { forgetPanel } from "./features/layout/panelState";
@@ -180,6 +180,7 @@ function forgetTab(id: RepoId) {
   cancelRepoOps(id);
   discardAll(id);
   forgetCommitDraft(id);
+  forgetNotices(id);
 }
 
 function describeHead(head: HeadState): string {

@@ -5,15 +5,20 @@
  * repository runs, a fetch, pull or push included (see `ops.ts`); that run's progress
  * and Cancel are in the progress display.
  *
- * Push offers force only after the remote rejected a push because its branch has
- * commits this one does not (`PushRejected`), and only through a confirmation that
- * names `--force-with-lease` and leases on the remote-tracking commit shown in it. The
- * confirmation is withdrawn when the repository goes away, HEAD or the branch moves, or
- * the remote-tracking branch moves while it is open. A forced push that fails is never
+ * A push the remote rejects because its branch has commits this one does not
+ * (`PushRejected`) is always told in a notice naming the repository and the branch,
+ * whichever tab is shown and whether or not this toolbar is still mounted. Force is
+ * offered only as a button on that notice ("Force push…"), which the person presses;
+ * nothing opens by itself. Pressed, it reads the references and the push target afresh
+ * and asks through a confirmation that names `--force-with-lease` and leases on the
+ * remote-tracking commit shown in it. The confirmation is withdrawn when the repository
+ * goes away, or HEAD, the branch or the remote-tracking branch moves while it is open (a
+ * references read of its own, not the workspace's). A forced push that fails is never
  * offered again as is.
  */
-import { commands, type CoreError, type Refs_Serialize } from "../../ipc/bindings";
+import { commands, type CoreError, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
+import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { confirm } from "../confirm/confirm";
 import { notifyError } from "../oplog/Notice";
 import { headName, headOid, short, write, type Workbench } from "../refs/actions";
@@ -38,37 +43,59 @@ function pushTitle(refs: Refs_Serialize | null): string {
 }
 
 /**
- * Pushes; when the remote rejects it as behind, asks whether to force it with a lease
- * on the remote-tracking commit the person is shown.
+ * Pushes; when the remote rejects it as behind, says so in a notice that offers force
+ * with a lease on the remote-tracking commit the person is then shown.
  */
 export function pushWithForceOffer(bench: Workbench, name: string): Promise<void> {
-  let rejection: CoreError | null = null;
-  return pushRepo(bench.repoId, name, null, (e) => {
+  const repoId = bench.repoId;
+  // Named now: the workspace may be gone by the time the remote answers.
+  const branch = headName(bench.refs()?.head);
+  return pushRepo(repoId, name, null, (e) => {
     if (e.kind !== "PushRejected") return false;
-    rejection = e;
+    notifyError(
+      { ...e, message: `Pushing ${branch} in ${name} was refused. ${e.message}` },
+      { label: "Force push…", repoId, run: (dismiss) => offerForce(repoId, name, e, dismiss) },
+    );
     return true;
-  }).then((r) => {
-    const refused: CoreError | null = rejection;
-    if (!r || r.ok || !refused) return;
-    return offerForce(bench, name, refused);
-  });
+  }).then(() => undefined);
 }
 
-function offerForce(bench: Workbench, name: string, refused: CoreError): Promise<void> {
-  const refs = bench.refs();
-  const head = JSON.stringify(refs?.head ?? null);
-  const local = headOid(refs);
-  return commands.pushTarget(bench.repoId).then(
-    (target) => {
+/** Aborted when a references read of `repoId` no longer satisfies `still`, or it goes. */
+function watchRefs(repoId: RepoId, still: (r: Refs_Serialize) => boolean): { signal: AbortSignal; stop: () => void } {
+  const ctrl = new AbortController();
+  let asked = 0;
+  const stops = [
+    onRepoChanged(repoId, (scopes) => {
+      if (!scopes.includes("Refs")) return;
+      const n = ++asked;
+      commands.refsList(repoId).then(
+        (now) => n === asked && !still(now) && ctrl.abort(),
+        (e) => {
+          ctrl.abort();
+          notifyError(toCoreError(e));
+        },
+      );
+    }),
+    onRepoGone(repoId, () => ctrl.abort()),
+  ];
+  return { signal: ctrl.signal, stop: () => stops.forEach((s) => s()) };
+}
+
+function offerForce(repoId: RepoId, name: string, refused: CoreError, dismiss: () => void): void {
+  Promise.all([commands.refsList(repoId), commands.pushTarget(repoId)]).then(
+    ([refs, target]) => {
       const lease = target.tracking_oid ?? null;
       if (lease === null) {
         notifyError({ ...refused, message: `${refused.message} There is no copy of ${target.tracking} to lease on: fetch first.` });
         return;
       }
-      const branch = headName(refs?.head);
+      const head = JSON.stringify(refs.head);
+      const local = headOid(refs);
+      const branch = headName(refs.head);
       const remoteBranch = `${target.remote}/${target.branch}`;
       // Withdrawn when the subject moves: HEAD, the branch, or the remote-tracking branch.
-      const watch = bench.watch(
+      const watch = watchRefs(
+        repoId,
         (now) =>
           JSON.stringify(now.head) === head &&
           headOid(now) === local &&
@@ -93,7 +120,9 @@ function offerForce(bench: Workbench, name: string, refused: CoreError): Promise
         signal: watch.signal,
       }).then((yes) => {
         watch.stop();
-        if (yes && !watch.signal.aborted) return pushRepo(bench.repoId, name, lease).then(() => undefined);
+        if (!yes || watch.signal.aborted) return;
+        dismiss();
+        return pushRepo(repoId, name, lease).then(() => undefined);
       });
     },
     (e) => notifyError(toCoreError(e)),

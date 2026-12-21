@@ -11,11 +11,15 @@
  * its notice links to that entry, which opens the bottom panel on the operation log
  * with the entry marked. If the log no longer keeps it, the link says so instead.
  *
+ * A notice may carry one action the person can take about it (`NoticeAction`), shown as
+ * a button on it: a rejected push offers "Force push…" this way, so nothing opens by
+ * itself. An action belongs to a repository; its notices go when that tab is forgotten.
+ *
  * `checkShellEnv` asks the core once per run whether Git runs without the login shell's
  * environment; if so, an informational notice says so until dismissed.
  */
 import { useSyncExternalStore } from "react";
-import { commands, type CoreError } from "../../ipc/bindings";
+import { commands, type CoreError, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { entryMissing, showLogEntry, useBottomPanel } from "../layout/panelState";
 import { visibleText } from "./text";
@@ -23,7 +27,16 @@ import { visibleText } from "./text";
 /** How many notices are kept at once; the oldest go first. */
 export const MAX_NOTICES = 5;
 
-type Notice = { id: number; error: CoreError; logEntry: number | null };
+/** Something the person can do about a notice: a button on it. */
+export type NoticeAction = {
+  label: string;
+  /** The repository it acts on. */
+  repoId: RepoId;
+  /** Runs when pressed; `dismiss` removes the notice. */
+  run: (dismiss: () => void) => void;
+};
+
+type Notice = { id: number; error: CoreError; logEntry: number | null; action: NoticeAction | null };
 
 let notices: Notice[] = [];
 let nextId = 1;
@@ -42,15 +55,21 @@ function set(next: Notice[]) {
  * Shows `err`'s message and, when present, its detail and a link to its operation log
  * entry. The same failure again links to its newest entry.
  */
-export function notifyError(err: CoreError): void {
+export function notifyError(err: CoreError, action: NoticeAction | null = null): void {
   const detail = err.detail ?? null;
   const logEntry = typeof err.log_entry === "number" ? err.log_entry : null;
   const same = notices.find((n) => n.error.message === err.message && (n.error.detail ?? null) === detail);
   if (same) {
-    if (logEntry !== null && logEntry !== same.logEntry) set(notices.map((n) => (n === same ? { ...n, logEntry } : n)));
+    const newer = { ...same, logEntry: logEntry ?? same.logEntry, action: action ?? same.action };
+    if (newer.logEntry !== same.logEntry || newer.action !== same.action) set(notices.map((n) => (n === same ? newer : n)));
     return;
   }
-  set([...notices, { id: nextId++, error: { kind: err.kind, message: err.message, detail }, logEntry }].slice(-MAX_NOTICES));
+  set([...notices, { id: nextId++, error: { kind: err.kind, message: err.message, detail }, logEntry, action }].slice(-MAX_NOTICES));
+}
+
+/** Removes the notices whose action acts on repository `repoId` (its tab has gone). */
+export function forgetNotices(repoId: RepoId): void {
+  if (notices.some((n) => n.action?.repoId === repoId)) set(notices.filter((n) => n.action?.repoId !== repoId));
 }
 
 /** Removes every notice. */
@@ -132,7 +151,7 @@ function ErrorList({ shown }: { shown: Notice[] }) {
   const { missing } = useBottomPanel();
   return (
     <ul aria-label="Errors" className="flex shrink-0 flex-col gap-px border-b border-border text-sm">
-      {shown.map(({ id, error, logEntry }) => (
+      {shown.map(({ id, error, logEntry, action }) => (
         <li key={id} role="alert" className="flex items-start gap-2 bg-surface px-3 py-1">
           <div className="min-w-0 flex-1">
             <p className="break-words whitespace-pre-wrap text-accent">{error.message}</p>
@@ -149,6 +168,14 @@ function ErrorList({ shown }: { shown: Notice[] }) {
                   Show in operation log
                 </button>
               ))}
+            {action && (
+              <button
+                className="mt-1 block rounded border border-border px-2 py-0.5 text-xs hover:bg-bg"
+                onClick={() => action.run(() => set(notices.filter((n) => n.id !== id)))}
+              >
+                {action.label}
+              </button>
+            )}
           </div>
           <button
             aria-label="Dismiss"
