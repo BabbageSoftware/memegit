@@ -11,6 +11,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { chooseMember } from "../layout/panelState";
+import { saveView, viewOf } from "../layout/viewState";
 import { commands, type ChangeKind, type CommitDetails as Details, type FileDiff, type RepoId } from "../../ipc/bindings";
 import { FileList } from "../changes/FileList";
 import { DiffView } from "../diff/DiffView";
@@ -42,7 +43,13 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
     diffRequest.current++;
     setShown(null);
     commands.commitDetails(repoId, oid).then(
-      (details) => current && setLoaded({ oid, details }),
+      (details) => {
+        if (!current) return;
+        setLoaded({ oid, details });
+        // The file whose diff was open when this tab was last shown.
+        const kept = viewOf(repoId).commitFile;
+        if (kept?.oid === oid && details.files.some((f) => f.path === kept.path)) show(kept.path);
+      },
       (e) => {
         if (!current) return;
         setLoaded({ oid, details: null });
@@ -58,6 +65,12 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
   /** The person chose `path`: its diff is read and the bottom panel shows the diff. */
   function open(path: string) {
     chooseMember("diff", repoId);
+    show(path);
+  }
+
+  /** Reads and shows `path`'s diff, leaving the bottom panel's member as it is. */
+  function show(path: string) {
+    saveView(repoId, { commitFile: { oid, path } });
     const request = ++diffRequest.current;
     setShown({ oid, path, diff: null });
     commands.diffCommitFile(repoId, oid, path).then(
@@ -72,6 +85,7 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
 
   function close() {
     diffRequest.current++;
+    saveView(repoId, { commitFile: null });
     setShown(null);
   }
 

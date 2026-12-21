@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { resetViews } from "../layout/viewState";
 import type { Status_Serialize } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
@@ -101,6 +102,7 @@ beforeEach(() => {
   commands.conflictMarkResolved.mockResolvedValue(null);
 });
 afterEach(() => {
+  resetViews();
   cleanup();
   vi.useRealTimers();
 });

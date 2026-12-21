@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { resetViews } from "../layout/viewState";
 import type { GraphProgress, GraphRow } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
@@ -75,6 +76,7 @@ beforeEach(() => {
   commands.graphIndexOf.mockImplementation((_id: number, oid: string) => Promise.resolve({ generation, index: Number(oid) }));
 });
 afterEach(() => {
+  resetViews();
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();

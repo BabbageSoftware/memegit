@@ -9,6 +9,7 @@ import { checkShellEnv, forgetNotices, notifyError, Notices } from "./features/o
 import { forgetCommitDraft } from "./features/changes/CommitBox";
 import { BottomPanel } from "./features/layout/BottomPanel";
 import { forgetPanel } from "./features/layout/panelState";
+import { forgetView } from "./features/layout/viewState";
 import { confirm } from "./features/confirm/confirm";
 import { discardAll, draftPaths } from "./features/conflicts/drafts";
 import { writeInFlight } from "./features/layout/writeGate";
@@ -223,6 +224,7 @@ function forgetTab(id: RepoId) {
   closeAsks.delete(id);
   closeTerminal(id);
   forgetPanel(id);
+  forgetView(id);
   cancelRepoOps(id);
   discardAll(id);
   forgetCommitDraft(id);

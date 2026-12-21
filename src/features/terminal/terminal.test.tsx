@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { resetViews } from "../layout/viewState";
 import type { RepoInfo, SessionState } from "../../ipc/bindings";
 import type { TerminalIo } from "./XtermHost";
 
@@ -102,6 +103,7 @@ function restoring(tabs: RepoInfo[], active = 0) {
 const toggle = () => screen.getByRole("button", { name: "Terminal" });
 
 afterEach(() => {
+  resetViews();
   cleanup();
   vi.useRealTimers();
 });

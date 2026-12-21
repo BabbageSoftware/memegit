@@ -7,6 +7,10 @@
  * stopped merge, rebase, cherry-pick or revert, and, while a write of this repository
  * runs, a line saying what is running.
  *
+ * What it shows (the selected commit, the graph's scroll position, the pane widths, the
+ * search and the open diff) is kept per tab in `viewState.ts`, so switching tabs and
+ * back finds it as it was; only the shown tab's workspace is mounted.
+ *
  * The workspace hosts the reference and commit menus and the dialogs they open, each
  * mounted only while open. A menu or dialog keeps the subject it was opened on; it is
  * withdrawn when a references read shows that subject gone (the branch deleted or
@@ -29,6 +33,7 @@ import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 import { StashDialog, Toolbar } from "../remotes/Toolbar";
 import { BottomPanel } from "./BottomPanel";
+import { saveView, viewOf } from "./viewState";
 import { useWriteInFlight } from "./writeGate";
 
 type OpenMenu =
@@ -60,9 +65,23 @@ type Props = {
 };
 
 export function Workspace({ repoId, name = "this repository", onError }: Props) {
-  const [selectedOid, setSelectedOid] = useState<string | null>(null);
-  const [left, setLeft] = useState(220);
-  const [right, setRight] = useState(320);
+  // As this tab was left; a new tab starts from the defaults.
+  const [initial] = useState(() => viewOf(repoId));
+  const [selectedOid, setSelected] = useState<string | null>(initial.selectedOid);
+  const [left, setLeftWidth] = useState(initial.left);
+  const [right, setRightWidth] = useState(initial.right);
+  const setSelectedOid = (oid: string | null) => {
+    saveView(repoId, { selectedOid: oid });
+    setSelected(oid);
+  };
+  const setLeft = (width: number) => {
+    saveView(repoId, { left: width });
+    setLeftWidth(width);
+  };
+  const setRight = (width: number) => {
+    saveView(repoId, { right: width });
+    setRightWidth(width);
+  };
   // Refresh entry points for the "repository changed" event of a later task.
   const refs = useRef<RefsHandle>(null);
   const graph = useRef<GraphHandle>(null);
@@ -215,6 +234,8 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
             repoId={repoId}
             selectedOid={selectedOid}
             onSelect={setSelectedOid}
+            scrollTop={initial.scrollTop}
+            onScrolled={(top) => saveView(repoId, { scrollTop: top })}
             onError={onError}
             onMenu={(commit, x, y) => setMenu({ kind: "Commit", commit, x, y })}
           />

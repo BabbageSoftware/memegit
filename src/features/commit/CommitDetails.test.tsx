@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { resetViews } from "../layout/viewState";
 import type { CommitDetails_Serialize, FileDiff_Serialize } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({ commitDetails: vi.fn(), diffCommitFile: vi.fn(), oplogList: vi.fn(() => Promise.resolve([])) }));
@@ -61,7 +62,10 @@ beforeEach(() => {
   );
   commands.diffCommitFile.mockImplementation((_id: number, oid: string, path: string) => Promise.resolve(diff(path, `${oid[0]}:${path}`)));
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetViews();
+});
 
 const files = () => screen.getByRole("list", { name: "Changed files" });
 

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { resetViews } from "../layout/viewState";
 import type { FileDiff_Serialize, Status_Serialize } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
@@ -153,6 +154,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetViews();
   cleanup();
   vi.useRealTimers();
 });

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { resetViews } from "./features/layout/viewState";
 
 const commands = vi.hoisted(() => ({
   promptCurrent: vi.fn(() => Promise.resolve([])),
@@ -57,6 +58,7 @@ import { runWrite } from "./features/layout/writeGate";
 import { passArming } from "./test/clock";
 
 afterEach(() => {
+  resetViews();
   cleanup();
   vi.useRealTimers();
 });

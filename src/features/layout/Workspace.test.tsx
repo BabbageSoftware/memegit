@@ -13,6 +13,8 @@ const commands = vi.hoisted(() => ({
   status: vi.fn(),
   merge: vi.fn(),
   stage: vi.fn(),
+  graphSearch: vi.fn(),
+  diffWorktreeFile: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -42,6 +44,7 @@ vi.mock("../diff/DiffEditor", () => ({
 }));
 
 import { ROW_HEIGHT } from "../graph/draw";
+import { resetViews } from "./viewState";
 import { Workspace } from "./Workspace";
 
 const VIEWPORT = 600;
@@ -118,6 +121,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  resetViews();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -281,4 +285,64 @@ test("while one write runs, the others wait and the workspace says what is runni
   await act(async () => new Promise((r) => setTimeout(r, 0)));
   expect(screen.queryByRole("status")).toBeNull();
   expect((screen.getByRole("button", { name: "Stage w.txt" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("switching tabs keeps each tab's selected commit, scroll, pane widths, search and open diff", async () => {
+  commands.graphSearch.mockResolvedValue({ generation: 0, rows: [], complete: true });
+  const { rerender } = render(<Workspace key={5} repoId={5} onError={() => {}} />);
+  await frame();
+  fireEvent.click(await screen.findByRole("button", { name: "v2" }));
+  await frame();
+  await frame();
+  const top = graph().scrollTop;
+  expect(top).toBeGreaterThan(0);
+  fireEvent.click(await screen.findByRole("button", { name: /f\.txt/ }));
+  expect((await screen.findByTestId("diff-editor")).textContent).toBe("line of 9000");
+  const [refsPane] = screen.getAllByRole("separator");
+  fireEvent.keyDown(refsPane, { key: "ArrowRight" });
+  const width = refsPane.getAttribute("aria-valuenow");
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search commits" }), { target: { value: "fix" } });
+
+  // Tab B: its own, fresh view.
+  rerender(<Workspace key={6} repoId={6} onError={() => {}} />);
+  await frame();
+  await frame();
+  expect(screen.getByRole("complementary", { name: "Working changes" })).toBeTruthy();
+  expect((screen.getByRole("searchbox", { name: "Search commits" }) as HTMLInputElement).value).toBe("");
+  expect(screen.getAllByRole("separator")[0].getAttribute("aria-valuenow")).toBe("220");
+  expect(graph().scrollTop).toBe(0);
+
+  // Back to A: as it was left.
+  vi.clearAllMocks();
+  rerender(<Workspace key={5} repoId={5} onError={() => {}} />);
+  await frame();
+  await frame();
+  await frame();
+  expect(await screen.findByText("message of 9000")).toBeTruthy();
+  expect(liveText()).toContain("summary 9000");
+  expect(graph().scrollTop).toBe(top);
+  expect(screen.getAllByRole("separator")[0].getAttribute("aria-valuenow")).toBe(width);
+  expect((screen.getByRole("searchbox", { name: "Search commits" }) as HTMLInputElement).value).toBe("fix");
+  expect((await screen.findByTestId("diff-editor")).textContent).toBe("line of 9000");
+  expect(commands.diffCommitFile).toHaveBeenCalledWith(5, oidOf(9_000), "f.txt");
+});
+
+test("switching tabs keeps the working-changes file that was open", async () => {
+  commands.diffWorktreeFile.mockResolvedValue({
+    path: "w.txt",
+    old_path: null,
+    kind: "Modified",
+    body: { Text: [{ old_start: 1, old_lines: 0, new_start: 1, new_lines: 1, lines: [{ kind: "Add", old_no: null, new_no: 1, text: "worktree line", no_newline: false }] }] },
+    truncated: false,
+    crlf: false,
+    stamp: "s",
+  });
+  const { rerender } = render(<Workspace key={5} repoId={5} onError={() => {}} />);
+  fireEvent.click(await screen.findByText("w.txt"));
+  expect((await screen.findByTestId("diff-editor")).textContent).toBe("worktree line");
+  rerender(<Workspace key={6} repoId={6} onError={() => {}} />);
+  await screen.findByText("w.txt");
+  expect(screen.queryByTestId("diff-editor")).toBeNull();
+  rerender(<Workspace key={5} repoId={5} onError={() => {}} />);
+  expect((await screen.findByTestId("diff-editor")).textContent).toBe("worktree line");
 });

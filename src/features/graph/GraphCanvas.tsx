@@ -42,26 +42,31 @@ type Props = {
   onError?: (e: unknown) => void;
   /** A commit's menu was asked for, at a point in the window. */
   onMenu?: (commit: { oid: string; summary: string; isMerge: boolean }, x: number, y: number) => void;
+  /** Where to scroll to once the graph is long enough (a tab shown again); read on mount. */
+  scrollTop?: number;
+  /** The scroll position, as it changes (kept for when the tab is shown again). */
+  onScrolled?: (top: number) => void;
   ref?: Ref<GraphHandle>;
 };
 
-type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu"> & {
+type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled"> & {
   onLive: (text: string) => void;
 };
 
-export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, ref }: Props) {
+export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, scrollTop = 0, onScrolled, ref }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const spacerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<GraphView | null>(null);
   const [live, setLive] = useState("");
-  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onLive: setLive });
-  hooks.current = { onSelect, onError, onMenu, onLive: setLive };
+  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onLive: setLive });
+  hooks.current = { onSelect, onError, onMenu, onScrolled, onLive: setLive };
   const selected = useRef(selectedOid);
   selected.current = selectedOid;
+  const restoreTop = useRef(scrollTop);
 
   useEffect(() => {
-    const view = new GraphView(repoId, scrollerRef.current!, spacerRef.current!, canvasRef.current!, hooks);
+    const view = new GraphView(repoId, scrollerRef.current!, spacerRef.current!, canvasRef.current!, hooks, restoreTop.current);
     viewRef.current = view;
     view.select(selected.current);
     return () => {
@@ -148,6 +153,9 @@ class GraphView {
   private readonly text = new TextFitter();
   private readonly cache: RowCache;
   private readonly stops: (() => void)[] = [];
+  /** A scroll position to go back to once the graph is that long (a tab shown again). */
+  private pendingTop: number | null = null;
+  private toldTop = 0;
 
   constructor(
     private readonly id: RepoId,
@@ -155,7 +163,9 @@ class GraphView {
     private readonly spacer: HTMLDivElement,
     private readonly canvas: HTMLCanvasElement,
     private readonly hooks: { current: Hooks },
+    restoreTop = 0,
   ) {
+    this.pendingTop = restoreTop > 0 ? restoreTop : null;
     scroller.dataset.blankRowsTotal = "0";
     this.cache = createRowCache(id, (repo, start, end) => commands.graphRows(repo, start, end), {
       onRows: () => this.schedule(),
@@ -225,6 +235,10 @@ class GraphView {
     this.spacer.style.height = `${rows * ROW_HEIGHT}px`;
     const max = Math.max(0, rows * ROW_HEIGHT - this.scroller.clientHeight);
     if (this.scroller.scrollTop > max) this.scroller.scrollTop = max;
+    if (this.pendingTop !== null && (max >= this.pendingTop || this.complete)) {
+      this.scroller.scrollTop = Math.min(this.pendingTop, max);
+      this.pendingTop = null;
+    }
   }
 
   /** The selection as the owner holds it. */
@@ -245,6 +259,7 @@ class GraphView {
 
   cancelReveal() {
     this.revealOid = null;
+    this.pendingTop = null;
   }
 
   showRow(index: number, generation: number) {
@@ -436,6 +451,11 @@ class GraphView {
       this.canvas.height = pixelHeight;
       this.canvas.style.width = `${width}px`;
       this.canvas.style.height = `${height}px`;
+    }
+    // Kept for when the tab is shown again; not while a restore is still waiting.
+    if (this.pendingTop === null && s.scrollTop !== this.toldTop) {
+      this.toldTop = s.scrollTop;
+      this.hooks.current.onScrolled?.(s.scrollTop);
     }
     const ctx = this.canvas.getContext("2d");
     if (!ctx) return;

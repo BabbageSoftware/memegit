@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { resetViews } from "../layout/viewState";
 import type { RepoInfo, SessionState } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
@@ -44,7 +45,10 @@ function restoring(s: Partial<SessionState>) {
   commands.sessionRestore.mockResolvedValue(session(s));
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetViews();
+});
 
 beforeEach(() => {
   vi.clearAllMocks();

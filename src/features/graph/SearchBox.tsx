@@ -12,6 +12,9 @@
  * ends) and scroll it into view through the graph; Escape clears the query and returns
  * focus to the graph. Keys elsewhere are not touched.
  *
+ * The query is kept per tab (`layout/viewState.ts`): a tab shown again has it in the box
+ * and searches it again.
+ *
  * Each key press supersedes the answer on its way. A count taken while the graph's walk
  * was still running is shown as a lower bound ("17+ matches", "3 of 17+").
  */
@@ -20,6 +23,7 @@ import { commands, type GraphMatches, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onGraphProgress } from "../../ipc/events";
 import { notifyError } from "../oplog/Notice";
+import { saveView, viewOf } from "../layout/viewState";
 import type { GraphHandle } from "./GraphCanvas";
 
 /** How long typing must pause before the query is sent. */
@@ -33,7 +37,11 @@ type Props = {
 type Found = GraphMatches & { query: string; at: number };
 
 export function SearchBox({ repoId, graph }: Props) {
-  const [query, setQuery] = useState("");
+  const [query, setQueryState] = useState(() => viewOf(repoId).query);
+  const setQuery = (q: string) => {
+    saveView(repoId, { query: q });
+    setQueryState(q);
+  };
   const [found, setFound] = useState<Found | null>(null);
   // The query being searched for; answers to any other are dropped.
   const asked = useRef<{ query: string; n: number }>({ query: "", n: 0 });
@@ -68,6 +76,8 @@ export function SearchBox({ repoId, graph }: Props) {
 
   useEffect(() => {
     alive.current = true;
+    // Kept from when this tab was last shown: asked again.
+    if (asked.current.query === "" && query !== "") search(query);
     const stop = onGraphProgress(repoId, (p) => {
       const q = asked.current.query;
       const current = foundNow.current;

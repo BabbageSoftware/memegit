@@ -44,6 +44,7 @@ import { confirm } from "../confirm/confirm";
 import { ConflictEditor } from "../conflicts/ConflictEditor";
 import { dropDraft, getDraft, storedDraftPaths, useStopNumber } from "../conflicts/drafts";
 import { DiffView } from "../diff/DiffView";
+import { saveView, viewOf } from "../layout/viewState";
 import { runWrite as gateWrite, useWriteInFlight, writeInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { CommitBox } from "./CommitBox";
@@ -79,6 +80,8 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
   const stop = useStopNumber(repoId);
   const [lineBusy, setLineBusy] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
+  // The file whose diff was open when this tab was last shown: opened again once listed.
+  const restore = useRef(viewOf(repoId).changesFile);
 
   const alive = useRef(true);
   // Aborted when the panel closes or the repository goes away: withdraws its confirmations.
@@ -109,6 +112,9 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
     }
     const c = chosen.current;
     if (c && !listed(s, c)) close();
+    const kept = restore.current;
+    restore.current = null;
+    if (kept && !c && listed(s, kept)) show(kept);
     setConflict((open) => (open && !s.conflicted.includes(open) ? null : open));
     // Drafts of files no longer conflicted (resolved or ended elsewhere) cannot be used.
     for (const path of storedDraftPaths(repoId)) {
@@ -154,8 +160,14 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
   /** The person chose a file: its diff is read and the bottom panel shows the diff. */
   function open(c: Chosen) {
     chooseMember("diff", repoId);
+    show(c);
+  }
+
+  /** Reads and shows `c`'s diff, leaving the bottom panel's member as it is. */
+  function show(c: Chosen) {
     setConflict(null);
     chosen.current = c;
+    saveView(repoId, { changesFile: c });
     lineGate.current = null;
     setLineBusy(false);
     setShown({ ...c, diff: null });
@@ -165,6 +177,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
 
   function close() {
     chosen.current = null;
+    if (alive.current) saveView(repoId, { changesFile: null });
     diffRequest.current++;
     lineGate.current = null;
     setLineBusy(false);
