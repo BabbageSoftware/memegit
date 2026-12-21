@@ -11,12 +11,11 @@ use gix::diff::blob::sources::byte_lines;
 use gix::diff::blob::{Algorithm, InternedInput, diff_with_slider_heuristics};
 use gix::hash::ObjectId;
 use gix::index::entry::{Mode, Stage};
-use gix::object::tree::diff::ChangeDetached;
 use gix::objs::tree::{EntryKind, EntryMode};
 use serde::{Deserialize, Serialize};
 
 use super::commits::{ChangeKind, parse_oid};
-use super::{lossy, read_error};
+use super::{lossy, read_error, renames};
 use crate::{CoreError, ErrorKind, Repo, Result, platform};
 
 /// A side larger than this many bytes is not read: the diff is [`DiffBody::TooLarge`].
@@ -110,8 +109,8 @@ pub enum WorktreeSide {
 }
 
 /// The diff of `path` in commit `oid` against its first parent; for a root commit the file
-/// is all added. `oid` must be a full 40-character hexadecimal object id. Renames are
-/// detected at Git's default 50% similarity when `path` is new in the commit.
+/// is all added. `oid` must be a full 40-character hexadecimal object id. When `path` is
+/// new in the commit, its rename source is found as `read::commits::details` finds it.
 pub fn commit_file(repo: &Repo, oid: &str, path: &str) -> Result<FileDiff> {
     let id = parse_oid(oid)?;
     repo.check_relative(path)?;
@@ -130,12 +129,22 @@ pub fn commit_file(repo: &Repo, oid: &str, path: &str) -> Result<FileDiff> {
         .map_err(|_| not_a_commit())?;
     let bad = |e: gix::Error| read_error(format!("Commit {oid} could not be read."), e);
     let tree = commit.tree().map_err(bad)?;
+    // The boundary commit of a shallow clone names a parent that is not in the object
+    // store: it is shown like a root commit, as in `read::commits::details`.
     let parent_tree = match commit.parent_ids().next() {
-        Some(parent) => Some(
-            gix.find_commit(parent.detach())
-                .and_then(|c| c.tree())
-                .map_err(bad)?,
-        ),
+        Some(parent) => match gix
+            .try_find_object(parent.detach())
+            .map_err(|e| read_error(format!("Commit {oid} could not be read."), e))?
+        {
+            Some(object) => Some(
+                object
+                    .try_into_commit()
+                    .map_err(|e| read_error(format!("Commit {oid} could not be read."), e))?
+                    .tree()
+                    .map_err(bad)?,
+            ),
+            None => None,
+        },
         None => None,
     };
 
@@ -225,7 +234,12 @@ pub fn worktree_file(repo: &Repo, path: &str, side: WorktreeSide) -> Result<File
                         _ => None,
                     };
                     let data = to_git_form(&gix, &index, path, data, index_blob)?;
-                    (Some(EntryKind::Blob), Content::Bytes(data))
+                    // Conversion can make content larger (UTF-16 to UTF-8, say).
+                    let content = match data.len() as u64 {
+                        size if size > MAX_DIFF_BYTES => Content::TooLarge(size),
+                        _ => Content::Bytes(data),
+                    };
+                    (Some(EntryKind::Blob), content)
                 }
                 Disk::File(other) => (Some(EntryKind::Blob), other),
                 Disk::Folder => match staged {
@@ -312,30 +326,22 @@ fn head_entry(gix: &gix::Repository, path: &str) -> Result<Option<Entry>> {
     tree_entry(&tree, path)
 }
 
-/// The path and entry `path` was renamed from between `parent` and `tree`, if any.
+/// The path and entry `path` was renamed from between `parent` and `tree`, if any, found
+/// as the commit's file list finds it (`read::renames`), so the two always agree.
 fn rename_source(
     gix: &gix::Repository,
     parent: &gix::Tree<'_>,
     tree: &gix::Tree<'_>,
     path: &str,
 ) -> Result<Option<(String, Entry)>> {
-    let rewrites = gix::diff::Rewrites::default();
-    let options = gix::diff::Options::default().with_rewrites(Some(rewrites));
+    let options = gix::diff::Options::default().with_rewrites(None);
     let changes = gix
         .diff_tree_to_tree(Some(parent), tree, options)
         .map_err(|e| read_error("Could not look for renamed files.", e))?;
-    Ok(changes.into_iter().find_map(|change| match change {
-        ChangeDetached::Rewrite {
-            source_location,
-            source_entry_mode,
-            source_id,
-            location,
-            copy: false,
-            ..
-        } if location.as_slice() == path.as_bytes() => Entry::new(source_id, source_entry_mode)
-            .map(|entry| (lossy(source_location.as_ref()), entry)),
-        _ => None,
-    }))
+    Ok(renames::find(gix, &changes)?
+        .into_iter()
+        .find(|r| r.to.as_slice() == path.as_bytes())
+        .and_then(|r| Some((lossy(r.from.as_ref()), Entry::new(r.from_id, r.from_mode)?))))
 }
 
 /// How a path changed between two entry kinds; `None` when it is on neither side.

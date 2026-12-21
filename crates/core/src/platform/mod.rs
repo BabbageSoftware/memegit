@@ -74,9 +74,11 @@ pub fn process_start_time() -> std::time::SystemTime {
     macos::process_start_time()
 }
 
-/// Opens `path` for reading without following a symlink at its end and without blocking,
-/// so a file swapped for a symlink or a FIFO after it was checked cannot redirect or hang
-/// the read. The caller checks the opened file's type before reading it.
+/// Opens `path` for reading without following a symlink anywhere in it and without
+/// blocking, so a file or a parent folder swapped for a symlink, or a file swapped for a
+/// FIFO, after it was checked cannot redirect or hang the read. `path` must contain no
+/// symlink itself (a canonical working tree root qualifies). The caller checks the opened
+/// file's type before reading it.
 #[cfg(target_os = "macos")]
 pub fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     macos::open_no_follow(path)

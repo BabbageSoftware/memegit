@@ -144,7 +144,8 @@ export type CommitDetails_Deserialize = {
 	parents: string[],
 	/**
 	 *  Files changed against the first parent (against nothing for a root commit),
-	 *  sorted by path. Renames are detected at Git's default 50% similarity.
+	 *  sorted by path. Renames are detected as described in `read::renames`: exact renames
+	 *  always, renames with edits at Git's default 50% similarity within bounded work.
 	 */
 	files: FileChange_Deserialize[],
 };
@@ -161,7 +162,8 @@ export type CommitDetails_Serialize = {
 	parents: string[],
 	/**
 	 *  Files changed against the first parent (against nothing for a root commit),
-	 *  sorted by path. Renames are detected at Git's default 50% similarity.
+	 *  sorted by path. Renames are detected as described in `read::renames`: exact renames
+	 *  always, renames with edits at Git's default 50% similarity within bounded work.
 	 */
 	files: FileChange_Serialize[],
 };

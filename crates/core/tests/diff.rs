@@ -468,7 +468,11 @@ fn file_behind_a_symlinked_folder_is_not_read() {
     std::os::unix::fs::symlink(outside.path(), t.path().join("dir")).unwrap();
     let result = diff::worktree_file(&t.repo(), "dir/secret.txt", WorktreeSide::Unstaged);
     let err = result.expect_err("a path through a symlinked folder is not in the working tree");
-    assert!(!err.message.contains("secret\n"));
+    assert_eq!(err.kind, ErrorKind::Internal);
+    assert_eq!(
+        err.message,
+        "\"dir/secret.txt\" is not a file in the repository."
+    );
 }
 
 #[test]
@@ -587,4 +591,208 @@ fn configured_filter_program_is_never_started() {
             line(LineKind::Add, None, Some(1), "two"),
         ]
     );
+}
+
+/// Our hunks as `git diff` prints them, from the first `@@` line on.
+fn unified(d: &FileDiff) -> String {
+    let range = |start: u32, lines: u32| match lines {
+        1 => start.to_string(),
+        _ => format!("{start},{lines}"),
+    };
+    let mut out = Vec::new();
+    for h in hunks(d) {
+        out.push(format!(
+            "@@ -{} +{} @@",
+            range(h.old_start, h.old_lines),
+            range(h.new_start, h.new_lines)
+        ));
+        for l in &h.lines {
+            let sign = match l.kind {
+                LineKind::Context => ' ',
+                LineKind::Add => '+',
+                LineKind::Del => '-',
+            };
+            out.push(format!("{sign}{}", l.text));
+            if l.no_newline {
+                out.push("\\ No newline at end of file".into());
+            }
+        }
+    }
+    out.join("\n")
+}
+
+/// `git diff` output from the first `@@` line on, without the function-name text that
+/// may follow a header, and without the `\r` of CRLF lines (our `text` drops it).
+fn git_hunks(out: &str) -> String {
+    out.lines()
+        .skip_while(|l| !l.starts_with("@@"))
+        .map(|l| {
+            let l = l.strip_suffix('\r').unwrap_or(l);
+            match l.strip_prefix("@@ ") {
+                Some(rest) => format!("@@ {} @@", rest.split(" @@").next().unwrap()),
+                None => l.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Asserts that both diff functions give exactly what `git diff -U3` prints for a change
+/// from `old` to `new`, and returns the commit diff.
+fn assert_matches_git(old: &[u8], new: &[u8]) -> FileDiff {
+    let t = TestRepo::new();
+    t.git(&["config", "core.autocrlf", "false"]);
+    t.write("f.txt", old);
+    t.commit("old");
+    t.write("f.txt", new);
+    let git = git_hunks(&t.git(&["diff", "-U3", "--no-color", "--", "f.txt"]));
+    assert!(git.starts_with("@@"), "git printed no hunk");
+    let unstaged = diff::worktree_file(&t.repo(), "f.txt", WorktreeSide::Unstaged).unwrap();
+    assert_eq!(unified(&unstaged), git, "unstaged");
+    let oid = t.commit("new");
+    let committed = diff::commit_file(&t.repo(), &oid, "f.txt").unwrap();
+    assert_eq!(unified(&committed), git, "commit");
+    committed
+}
+
+#[test]
+fn final_context_line_without_newline_matches_git() {
+    let d = assert_matches_git(b"1\n2\n3\n4\n5", b"1\n2\nthree\n4\n5");
+    let last = hunks(&d)[0].lines.last().unwrap().clone();
+    assert_eq!(
+        last,
+        DiffLine {
+            no_newline: true,
+            ..line(LineKind::Context, Some(5), Some(5), "5")
+        }
+    );
+}
+
+#[test]
+fn addition_after_a_last_line_without_newline_matches_git() {
+    let d = assert_matches_git(b"a", b"a\nb");
+    assert_eq!(
+        &hunks(&d)[0].lines,
+        &[
+            DiffLine {
+                no_newline: true,
+                ..line(LineKind::Del, Some(1), None, "a")
+            },
+            line(LineKind::Add, None, Some(1), "a"),
+            DiffLine {
+                no_newline: true,
+                ..line(LineKind::Add, None, Some(2), "b")
+            },
+        ]
+    );
+}
+
+#[test]
+fn empty_file_against_content_matches_git_both_ways() {
+    let grown = assert_matches_git(b"", b"x\ny\n");
+    let h = &hunks(&grown)[0];
+    assert_eq!(
+        (h.old_start, h.old_lines, h.new_start, h.new_lines),
+        (0, 0, 1, 2)
+    );
+    let emptied = assert_matches_git(b"x\ny\n", b"");
+    let h = &hunks(&emptied)[0];
+    assert_eq!(
+        (h.old_start, h.old_lines, h.new_start, h.new_lines),
+        (1, 2, 0, 0)
+    );
+}
+
+#[test]
+fn mixed_crlf_and_lf_endings_match_git_without_cr() {
+    // `crlf` is set when any line ends in CRLF; every `text` is without its `\r`.
+    let d = assert_matches_git(b"a\r\nb\nc\r\nd\n", b"a\r\nB\nc\r\nD\r\n");
+    assert!(d.crlf);
+    let texts: Vec<_> = hunks(&d)[0].lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(texts, ["a", "b", "B", "c", "d", "D"]);
+}
+
+#[test]
+fn hunk_at_the_end_of_the_file_matches_git() {
+    let d = assert_matches_git(
+        numbered(1..=10).as_bytes(),
+        numbered(1..=10).replace("line 10\n", "ten\n").as_bytes(),
+    );
+    let h = &hunks(&d)[0];
+    assert_eq!(
+        (h.old_start, h.old_lines, h.new_start, h.new_lines),
+        (7, 4, 7, 4)
+    );
+}
+
+#[test]
+fn rename_search_skips_blobs_over_the_size_limit() {
+    let t = TestRepo::new();
+    let big = numbered(1..=1_000_000);
+    assert!(big.len() as u64 > diff::MAX_DIFF_BYTES);
+    t.write("big.txt", big.as_bytes());
+    t.commit("big");
+    std::fs::remove_file(t.path().join("big.txt")).unwrap();
+    t.write("moved.txt", format!("{big}one more\n").as_bytes());
+    let oid = t.commit("near-copy");
+    let repo = t.repo();
+
+    let started = Instant::now();
+    let d = diff::commit_file(&repo, &oid, "moved.txt").unwrap();
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_millis(50), "took {elapsed:?}");
+    // Too large to compare, so not paired with big.txt.
+    assert_eq!(d.kind, ChangeKind::Added);
+    assert!(matches!(d.body, DiffBody::TooLarge { .. }));
+}
+
+#[test]
+fn converted_content_over_the_limit_is_too_large() {
+    let t = TestRepo::new();
+    t.write(".gitattributes", b"*.u16 working-tree-encoding=UTF-16LE\n");
+    t.commit("attributes");
+    // 7 MiB on disk in UTF-16; 10.5 MiB once converted to UTF-8, as Git stores it.
+    let chars = 7 * 1024 * 1024 / 2;
+    let disk: Vec<u8> = "漢"
+        .repeat(chars)
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert!(disk.len() as u64 <= diff::MAX_DIFF_BYTES);
+    t.write("big.u16", &disk);
+    let d = diff::worktree_file(&t.repo(), "big.u16", WorktreeSide::Unstaged).unwrap();
+    assert_eq!(
+        d.body,
+        DiffBody::TooLarge {
+            bytes: 3 * chars as u64
+        }
+    );
+}
+
+/// Two files just under 8 MiB of about 1.7 million short lines, drawn from the same
+/// 1,000 lines in a different order: the line diff's worst case inside the size limit.
+/// Run with `cargo test --release -p memegit-core --test diff worst_case -- --ignored --nocapture`.
+#[test]
+#[ignore = "about 4.8 s in a release build, over the 1 s target; a bound awaits a decision"]
+fn worst_case_line_diff_inside_the_size_limit_is_under_one_second() {
+    let make = |order: &dyn Fn(usize) -> usize| {
+        let mut text = String::new();
+        let mut i = 0;
+        while text.len() < diff::MAX_DIFF_BYTES as usize - 16 {
+            text.push_str(&format!("t{}\n", order(i)));
+            i += 1;
+        }
+        text
+    };
+    let t = TestRepo::new();
+    t.write("w.txt", make(&|i| i % 1000).as_bytes());
+    t.commit("old");
+    t.write("w.txt", make(&|i| (i * 7919 + 13) % 1000).as_bytes());
+    let repo = t.repo();
+    let started = Instant::now();
+    let d = diff::worktree_file(&repo, "w.txt", WorktreeSide::Unstaged).unwrap();
+    let elapsed = started.elapsed();
+    eprintln!("worst-case line diff took {elapsed:?}");
+    assert!(d.truncated);
+    assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
 }
