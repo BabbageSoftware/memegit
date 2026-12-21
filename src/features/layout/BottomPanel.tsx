@@ -12,19 +12,16 @@
  * - The terminal: the tab's `TerminalPanel`, mounted only while shown. Its xterm.js
  *   instance, session and scrollback live outside it (see `terminal/XtermHost.tsx` and
  *   `terminal/sessions.ts`) and go on processing and acknowledging output while it is
- *   hidden; a hidden screen is never fitted, so it is never resized to nothing. While a
- *   dialog, a confirmation, a credential prompt or its notice is shown above, the
- *   terminal is inert: its input takes no key.
+ *   hidden; a hidden screen is never fitted, so it is never resized to nothing. While any
+ *   layer is open above the window (`layers.ts`), the terminal is inert with the rest
+ *   of the page: its input takes no key.
  * - The operation log: mounted only while shown, so a hidden log holds nothing.
  *
  * Without `repoId` (no repository open) only the log is a member, and the panel shows
  * only its strip until it is chosen.
  */
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import type { RepoId } from "../../ipc/bindings";
-import { confirmQueue, subscribeConfirm } from "../confirm/confirm";
-import { promptShown, subscribePrompts } from "../remotes/PromptDialog";
-import { useSettingsOpen } from "../settings/settingsOpen";
 import { TerminalPanel } from "../terminal/TerminalPanel";
 import { chooseMember, memberOf, setCollapsed, useBottomPanel, type Member } from "./panelState";
 
@@ -52,7 +49,6 @@ export function BottomPanel({ repoId, onDiffHost }: Props) {
   // The member shown, if any.
   const shown = !panel.collapsed && members.some((m) => m.id === member) ? member : null;
   const [host, setHost] = useState<HTMLElement | null>(null);
-  const covered = useCovered();
 
   useEffect(() => {
     onDiffHost?.(host);
@@ -87,7 +83,7 @@ export function BottomPanel({ repoId, onDiffHost }: Props) {
         <div ref={setHost} hidden={shown !== "diff"} className="h-[38vh] min-h-32 empty:hidden" />
       )}
       {repoId !== undefined && shown === "terminal" && (
-        <div inert={covered} aria-hidden={covered || undefined} className="flex h-[38vh] min-h-32 flex-col">
+        <div className="flex h-[38vh] min-h-32 flex-col">
           <TerminalPanel repoId={repoId} />
         </div>
       )}
@@ -100,12 +96,4 @@ export function BottomPanel({ repoId, onDiffHost }: Props) {
       )}
     </div>
   );
-}
-
-/** Whether a layer above the window (settings, a confirmation, a prompt) is shown. */
-function useCovered(): boolean {
-  const prompt = useSyncExternalStore(subscribePrompts, promptShown);
-  const confirming = useSyncExternalStore(subscribeConfirm, () => confirmQueue().open !== null);
-  const settings = useSettingsOpen();
-  return prompt || confirming || settings;
 }

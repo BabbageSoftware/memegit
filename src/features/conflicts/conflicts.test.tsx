@@ -69,6 +69,7 @@ vi.mock("../diff/DiffEditor", () => ({
   },
 }));
 
+import { passArming } from "../../test/clock";
 import { ChangesPanel } from "../changes/ChangesPanel";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { clearNotices, Notices } from "../oplog/Notice";
@@ -99,7 +100,10 @@ beforeEach(() => {
   commands.fileWrite.mockResolvedValue(null);
   commands.conflictMarkResolved.mockResolvedValue(null);
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 async function showBanner() {
   render(
@@ -178,6 +182,7 @@ test("Abort asks first, then reports where HEAD is", async () => {
   expect(dialog.textContent).toContain("Abort the rebase?");
   expect(commands.opAbort).not.toHaveBeenCalled();
   commands.status.mockResolvedValue(status());
+  passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Abort the rebase" }));
   await settle();
   expect(commands.opAbort).toHaveBeenCalledWith(1);
@@ -242,6 +247,7 @@ test("marking a file that still has conflict markers asks first", async () => {
   await settle();
   expect(screen.getByRole("alertdialog").textContent).toContain("conflict markers");
   expect(commands.fileWrite).not.toHaveBeenCalled();
+  passArming();
   fireEvent.click(screen.getByRole("button", { name: "Mark resolved anyway" }));
   await settle();
   expect(commands.fileWrite).toHaveBeenCalled();
@@ -318,6 +324,7 @@ test("after Skip lands on a new conflict in the same file, the editor shows the 
   commands.fileRead.mockResolvedValue("NEW stop\n");
   fireEvent.click(screen.getByRole("button", { name: "Skip" }));
   await settle();
+  passArming();
   fireEvent.click(screen.getByRole("button", { name: "Skip commit" }));
   await settle();
   await settle();
@@ -357,6 +364,7 @@ test("a file that changes on disk under unsaved edits keeps them, says so, and S
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await settle();
   await settle();
+  passArming();
   fireEvent.click(screen.getByRole("button", { name: "Replace it" }));
   await settle();
   expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine\n");
@@ -388,6 +396,7 @@ test("Abort with the editor open and edited names the file; cancelled keeps the 
   fireEvent.click(screen.getByRole("button", { name: "Abort" }));
   await settle();
   commands.status.mockResolvedValue(status());
+  passArming();
   fireEvent.click(screen.getByRole("button", { name: "Abort the merge" }));
   await settle();
   await settle();
@@ -408,6 +417,7 @@ test("after an abort and a new conflict, taking a side does not claim earlier ed
   fireEvent.click(screen.getByRole("button", { name: "Abort" }));
   await settle();
   commands.status.mockResolvedValue(status());
+  passArming();
   fireEvent.click(screen.getByRole("button", { name: "Abort the merge" }));
   await settle();
   await settle();
@@ -452,6 +462,7 @@ test("a reload after the markers answer, before the pre-save read returns, write
   await settle();
   const preSave = deferred<string>();
   commands.fileRead.mockReturnValueOnce(preSave.promise).mockResolvedValue(NEXT);
+  passArming();
   fireEvent.click(screen.getByRole("button", { name: "Mark resolved anyway" }));
   await settle();
   await emitChanged(["Worktree"]);

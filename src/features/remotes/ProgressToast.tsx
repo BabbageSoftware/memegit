@@ -3,18 +3,29 @@
  * bottom of the window whichever tab is open (a clone has no tab yet). Each shows what
  * is running, Git's phase and percentage, and a Cancel button; a cancelled run says so
  * for a few seconds and then goes. Nothing is mounted while nothing runs.
+ *
+ * It sits above every modal layer (`layout/layers.ts` leaves it live), so Cancel stays
+ * reachable by pointer while a dialog or a credential prompt is open; pressing it does
+ * not take focus out of that dialog.
  */
+import { createPortal } from "react-dom";
 import { cancelOp, useRemoteOps, type RemoteOp } from "./ops";
 
 export function ProgressToast() {
   const ops = useRemoteOps();
   if (ops.length === 0) return null;
-  return (
-    <ul aria-label="Running operations" className="fixed right-3 bottom-3 z-40 flex w-80 flex-col gap-2 text-sm">
+  return createPortal(
+    <ul
+      aria-label="Running operations"
+      data-mg-above-layers=""
+      onMouseDown={(e) => e.preventDefault()}
+      className="fixed right-3 bottom-3 z-[70] flex w-80 flex-col gap-2 text-sm text-fg"
+    >
       {ops.map((op) => (
         <Entry key={op.opId} op={op} />
       ))}
-    </ul>
+    </ul>,
+    document.body,
   );
 }
 

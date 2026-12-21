@@ -1,9 +1,13 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { confirm } from "./confirm";
+import { passArming } from "../../test/clock";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 const ask = (title: string) => confirm({ title, body: `${title} body`, action: "Delete", danger: true });
@@ -50,6 +54,7 @@ test("Enter does not confirm unless the action has focus; Tab stays inside the d
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
   fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Delete" }));
+  passArming();
   fireEvent.click(screen.getByRole("button", { name: "Delete" }));
   await settle();
   expect(answer).toBe(true);
@@ -65,6 +70,7 @@ test("a second confirmation waits, said on screen, until the first is answered",
   await settle();
   expect(screen.getAllByRole("alertdialog")).toHaveLength(1);
   expect(screen.getByRole("alertdialog", { name: "One" }).textContent).toMatch(/1 more waiting/);
+  passArming();
   fireEvent.click(screen.getByRole("button", { name: "Delete" }));
   await settle();
   expect(answers).toEqual([true]);
@@ -135,6 +141,7 @@ test("aborting a queued confirmation leaves the open one and updates the count",
   await settle();
   expect(answers).toEqual([["Queued", false]]);
   expect(screen.getByRole("alertdialog", { name: "Open" }).textContent).toMatch(/1 more waiting/);
+  passArming();
   fireEvent.click(screen.getByRole("button", { name: "Delete" }));
   await settle();
   expect(screen.getByRole("alertdialog", { name: "Last" })).toBeTruthy();

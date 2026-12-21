@@ -398,17 +398,26 @@ test("the terminal takes no key under the settings dialog", async () => {
   expect(inert()).toBe(false);
 });
 
-test("the terminal takes no key under a confirmation", async () => {
+test("the terminal takes no key under a confirmation, and has focus again when it closes", async () => {
   await showTerminal();
+  expect(document.activeElement).toBe(term().textarea);
   render(<ConfirmDialog />);
   let answered: boolean | null = null;
   act(() => void confirm({ title: "Drop stash", body: "b", action: "Drop", danger: true }).then((a) => (answered = a)));
   await settle();
   expect(inert()).toBe(true);
+  // A key aimed at the terminal under the layer reaches neither the shell nor the dialog.
+  const written = commands.termWrite.mock.calls.length;
+  fireEvent.keyDown(term().textarea!, { key: "y" });
+  fireEvent.keyDown(term().textarea!, { key: "Escape" });
+  await settle();
+  expect(commands.termWrite.mock.calls.length).toBe(written);
+  expect(answered).toBe(null);
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await settle();
   expect(answered).toBe(false);
   expect(inert()).toBe(false);
+  expect(document.activeElement).toBe(term().textarea);
 });
 
 test("the terminal takes no key under a credential prompt, nor under its withdrawn notice", async () => {

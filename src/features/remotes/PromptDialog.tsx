@@ -38,14 +38,22 @@
  * Refuse, focus goes back to that control even if it is editable: they finished typing
  * and pressed Enter, which the dialog consumed.
  *
- * Layers: this dialog is drawn above the confirmation dialog. While it is shown, the
- * confirmation is inert (see `ConfirmDialog`): it takes no focus and no key, so Enter
- * typed here can never confirm it, and its opening can never move focus out of a
- * password field. Keys typed here act only on this dialog's own form.
+ * Layers: this dialog is the top rank of the layer stack (`layout/Modal`), above the
+ * confirmation and every dialog. While it is shown everything else is inert: it takes no
+ * focus and no key, so Enter typed here can never confirm anything below, and nothing
+ * opening below can move focus out of a password field. Keys typed here act only on
+ * this dialog's own form; the notice's keys are taken at document level, so the quiet
+ * moment counts every key wherever focus is.
+ *
+ * Send does nothing until the prompt has been shown for `ARMING_MS`: a prompt that
+ * comes up while the person is typing elsewhere (a sudo password in the terminal, a
+ * commit message) takes focus, and the rest of what they type plus Enter must never be
+ * sent as a credential. Such an early Send empties the field instead.
  */
-import { useEffect, useId, useRef, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { commands, events, type PromptContext, type PromptRequest } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
+import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
 
 // ---- the pending prompts, outside React so the confirmation dialog can see them ----
@@ -198,18 +206,12 @@ function asker(context: PromptContext): ReactNode {
   );
 }
 
-/** Whether `el` takes typed text. */
-function editable(el: HTMLElement): boolean {
-  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || el.isContentEditable;
-}
-
 type DialogProps = { request: PromptRequest; waiting: number; withdrawn?: boolean };
 
 /** One prompt, or its notice once withdrawn. Exported for tests; shown through `PromptLayer`. */
 export function PromptDialog({ request, waiting, withdrawn = false }: DialogProps) {
   const input = useRef<HTMLInputElement>(null);
   const close = useRef<HTMLButtonElement>(null);
-  const box = useRef<HTMLFormElement>(null);
   // How the dialog ended: by the person's own Send or Refuse, or not.
   const answered = useRef(false);
   // When the notice appeared or a key was last pressed on it.
@@ -219,27 +221,24 @@ export function PromptDialog({ request, waiting, withdrawn = false }: DialogProp
   const operation = operationName(request.context);
 
   useEffect(() => {
-    const before = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
-    if (withdrawn) close.current?.focus();
-    else input.current?.focus();
     const field = input.current;
     if (field) clearers.set(request.prompt_id, () => (field.value = ""));
     return () => {
       // Whatever was typed goes with the dialog.
       if (field) field.value = "";
       clearers.delete(request.prompt_id);
-      const active = document.activeElement;
-      const stranded = !active || active === document.body || (box.current?.contains(active) ?? false) || !active.isConnected;
-      if (!stranded) return;
-      if (before?.isConnected && (answered.current || !editable(before))) before.focus();
-      else if (active instanceof HTMLElement && active !== document.body) active.blur();
     };
   }, []);
 
-  function send(e: FormEvent) {
+  function send(e: FormEvent, armed: boolean) {
     e.preventDefault();
     const field = input.current;
     if (withdrawn || !field) return;
+    if (!armed) {
+      // Too soon after it appeared: what is in the field was meant for something else.
+      field.value = "";
+      return;
+    }
     const value = field.value;
     field.value = "";
     answered.current = true;
@@ -252,41 +251,37 @@ export function PromptDialog({ request, waiting, withdrawn = false }: DialogProp
     answer(request.prompt_id, null);
   }
 
-  function onKeyDown(e: KeyboardEvent) {
-    // Keys typed here stay here.
+  /** The notice swallows every key; Enter, Space or Escape close it only after a quiet moment. */
+  function noticeKey(e: KeyboardEvent): boolean {
+    if (!withdrawn) return false;
+    e.preventDefault();
     e.stopPropagation();
-    if (withdrawn) {
-      // Every key is swallowed; Enter, Space or Escape close only after a quiet moment.
-      e.preventDefault();
-      const now = Date.now();
-      const quiet = now - lastKey.current >= KEYBOARD_CLOSE_QUIET_MS;
-      lastKey.current = now;
-      if (quiet && (e.key === "Enter" || e.key === " " || e.key === "Escape")) closeNotice();
-      return;
-    }
-    if (e.key === "Escape") {
-      e.preventDefault();
-      refuse();
-    } else if (e.key === "Tab") {
-      const focusable = [...(box.current?.querySelectorAll<HTMLElement>("input, button") ?? [])];
-      const at = focusable.indexOf(document.activeElement as HTMLElement);
-      const next = focusable[(at + (e.shiftKey ? -1 : 1) + focusable.length) % focusable.length];
-      e.preventDefault();
-      next?.focus();
-    }
+    const now = Date.now();
+    const quiet = now - lastKey.current >= KEYBOARD_CLOSE_QUIET_MS;
+    lastKey.current = now;
+    if (quiet && (e.key === "Enter" || e.key === " " || e.key === "Escape")) closeNotice();
+    return true;
   }
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-fg/30 p-6" onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}>
+    <Modal
+      rank="prompt"
+      initialFocus={() => (withdrawn ? close.current : input.current)}
+      onEscape={refuse}
+      onKey={noticeKey}
+      // After the person's own Send or Refuse, focus goes back even into a text field.
+      mayReturnToEditable={() => answered.current}
+    >
+      {({ armed }) => (
       <form
-        ref={box}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={textId}
         data-prompt-dialog=""
-        onSubmit={send}
-        onKeyDown={onKeyDown}
+        onSubmit={(e) => send(e, armed())}
+        // Keys typed here stay here.
+        onKeyDown={(e) => e.stopPropagation()}
         onKeyUp={(e) => {
           // A Space released on Close would click it: the keyboard closes only through onKeyDown.
           if (withdrawn) e.preventDefault();
@@ -359,6 +354,7 @@ export function PromptDialog({ request, waiting, withdrawn = false }: DialogProp
           )}
         </div>
       </form>
-    </div>
+      )}
+    </Modal>
   );
 }

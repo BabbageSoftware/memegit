@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({
@@ -224,7 +224,8 @@ test("the settings dialog is inert under a credential prompt and under its withd
   expect(onClose).not.toHaveBeenCalled();
 
   // Closed: the settings dialog takes keys again, focus on the chosen theme.
-  fireEvent.click(screen.getByRole("button", { name: "Close" }), { detail: 1 });
+  const notice = screen.getByText(/no longer needs this/).closest("form")!;
+  fireEvent.click(within(notice).getByRole("button", { name: "Close" }), { detail: 1 });
   await settle();
   expect(settings().closest("[inert]")).toBeNull();
   expect(document.activeElement).toBe(screen.getByRole("radio", { name: "System" }));

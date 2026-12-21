@@ -45,6 +45,7 @@ vi.mock("../../ipc/bindings", () => ({
 // The repository's panes have their own tests; the clone test is about tabs.
 vi.mock("../layout/Workspace", () => ({ Workspace: () => null }));
 
+import { passArming } from "../../test/clock";
 import App from "../../App";
 import { confirm } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
@@ -253,6 +254,7 @@ test("PromptDialog masks input when secret is true and shows it when false", asy
   expect(within(dialog).queryByRole("button", { name: /show/i })).toBeNull();
 
   fireEvent.change(secret, { target: { value: "hunter2" } });
+  passArming();
   fireEvent.submit(dialog);
   expect(commands.promptAnswer).toHaveBeenCalledWith(1, "hunter2");
   expect(secret.value).toBe("");
@@ -266,6 +268,7 @@ test("PromptDialog masks input when secret is true and shows it when false", asy
   expect(visible.type).toBe("text");
   expect(visible.getAttribute("autocomplete")).toBe("off");
   fireEvent.change(visible, { target: { value: "alice" } });
+  passArming();
   fireEvent.submit(screen.getByRole("dialog"));
   expect(commands.promptAnswer).toHaveBeenLastCalledWith(2, "alice");
   expect(commands.promptAnswer).toHaveBeenCalledTimes(2);
@@ -412,6 +415,7 @@ test("after the person's own Send, focus goes back to where it was", async () =>
   message.focus();
   await emit("promptRequested", prompt());
   fireEvent.change(screen.getByLabelText("Secret answer"), { target: { value: "pw" } });
+  passArming();
   fireEvent.submit(screen.getByRole("dialog"));
   await settle();
   expect(document.activeElement).toBe(message);
@@ -438,11 +442,13 @@ test("queued prompts are shown one at a time, oldest first, each answered to its
   expect(screen.getByRole("dialog").textContent).toContain("Username for 'a'");
   expect(screen.getByRole("dialog").textContent).toContain("1 more waiting");
   fireEvent.change(screen.getByLabelText("Answer"), { target: { value: "alice" } });
+  passArming();
   fireEvent.submit(screen.getByRole("dialog"));
   expect(commands.promptAnswer).toHaveBeenLastCalledWith(3, "alice");
   const next = screen.getByLabelText("Secret answer") as HTMLInputElement;
   expect(next.value).toBe("");
   fireEvent.change(next, { target: { value: "pw" } });
+  passArming();
   fireEvent.submit(screen.getByRole("dialog"));
   expect(commands.promptAnswer).toHaveBeenLastCalledWith(4, "pw");
 });
@@ -469,6 +475,7 @@ test("a prompt over an open confirmation takes every key, and the confirmation n
   fireEvent.click(within(alert as HTMLElement).getByText("Drop"));
   await settle();
   expect(answered).not.toHaveBeenCalled();
+  passArming();
   fireEvent.submit(screen.getByRole("dialog"));
   expect(commands.promptAnswer).toHaveBeenCalledWith(1, "pw");
   await settle();
@@ -521,6 +528,7 @@ test("Push offers force only after a rejection and asks for confirmation naming 
   expect(dialog.textContent).toContain("including commits other people pushed there");
 
   commands.push.mockRejectedValueOnce({ kind: "GitFailed", message: "The forced push was refused: origin/main is no longer at bbbbbbbbbb, the commit you confirmed.", detail: "(stale info)" });
+  passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Force push" }));
   await settle();
   const forced = commands.push.mock.calls[3];

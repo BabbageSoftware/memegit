@@ -44,6 +44,7 @@ vi.mock("../diff/DiffEditor", () => ({
   TextEditor: ({ initial }: { initial: string }) => <pre data-testid="text-editor">{initial}</pre>,
 }));
 
+import { passArming } from "../../test/clock";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { clearNotices, Notices } from "../oplog/Notice";
 import { ChangesPanel } from "./ChangesPanel";
@@ -151,7 +152,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 test("ChangesPanel lists unstaged and staged separately with counts", async () => {
   await show();
@@ -280,6 +284,7 @@ test("Discard asks for confirmation and does nothing on cancel", async () => {
 
   fireEvent.click(screen.getByRole("button", { name: "Discard b.txt" }));
   await settle();
+  passArming();
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
   await settle();
   expect(commands.discard).toHaveBeenCalledWith(1, ["b.txt"]);
@@ -391,6 +396,7 @@ test("RepoGone while the Discard dialog is open withdraws it, and no discard can
   const action = within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" });
   await emit("gone", { id: 1 });
   expect(screen.queryByRole("alertdialog")).toBeNull();
+  passArming();
   fireEvent.click(action);
   await settle();
   expect(commands.discard).not.toHaveBeenCalled();
@@ -410,6 +416,7 @@ test("unmounting the panel while the Discard dialog is open withdraws it and wri
   rerender(<ConfirmDialog />);
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
+  passArming();
   fireEvent.click(action);
   await settle();
   expect(commands.discard).not.toHaveBeenCalled();
@@ -441,6 +448,7 @@ test("an unrelated status refresh keeps the Discard dialog, which then discards"
   fireEvent.click(screen.getByRole("button", { name: "Discard b.txt" }));
   await settle();
   await emit("changed", { id: 1, scopes: ["Worktree"] });
+  passArming();
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
   await settle();
   expect(commands.discard).toHaveBeenCalledWith(1, ["b.txt"]);

@@ -8,8 +8,9 @@
  * focus returns to what had it before. The dialog is withdrawn by its owner when its
  * subject goes (the branch renamed or deleted elsewhere, the repository gone).
  */
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands } from "../../ipc/bindings";
+import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { write, type DialogRequest, type Workbench } from "./actions";
 
@@ -36,20 +37,14 @@ export function NameDialog({ title, label, initial = "", action, optional, optio
   const [checked, setChecked] = useState(option?.checked ?? false);
   const [sending, setSending] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const box = useRef<HTMLFormElement>(null);
   const alive = useRef(true);
   const titleId = useId();
 
   useEffect(() => {
     alive.current = true;
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    input.current?.focus();
     input.current?.select();
-    const el = box.current;
     return () => {
       alive.current = false;
-      const active = document.activeElement;
-      if ((!active || active === document.body || el?.contains(active)) && before?.isConnected) before.focus();
     };
   }, []);
 
@@ -67,22 +62,14 @@ export function NameDialog({ title, label, initial = "", action, optional, optio
     });
   }
 
-  function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      onClose();
-    }
-  }
-
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-fg/30 p-6">
+    <Modal rank="dialog" initialFocus={() => input.current} onEscape={onClose}>
+      {() => (
       <form
-        ref={box}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         onSubmit={submit}
-        onKeyDown={onKeyDown}
         className="flex w-full max-w-md flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
       >
         <h2 id={titleId} className="font-semibold break-words">
@@ -120,7 +107,8 @@ export function NameDialog({ title, label, initial = "", action, optional, optio
           </button>
         </div>
       </form>
-    </div>
+      )}
+    </Modal>
   );
 }
 

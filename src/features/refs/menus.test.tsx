@@ -24,6 +24,7 @@ vi.mock("../../ipc/bindings", () => ({
   },
 }));
 
+import { passArming } from "../../test/clock";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { CommitMenu } from "../graph/CommitMenu";
 import { clearNotices, Notices } from "../oplog/Notice";
@@ -71,7 +72,10 @@ beforeEach(() => {
   watches = [];
   commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: [], in_progress: null });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 function showRefMenu(target: RefTarget) {
   const onClose = vi.fn();
@@ -142,6 +146,7 @@ test("hard reset, stash drop and force delete each ask for confirmation", async 
   // Git's hard reset removes untracked files in the way of the commit's files: said so.
   expect(dialog.textContent).toMatch(/Untracked files are kept, except those in the way of files in ddddddd/);
   expect(commands.reset).not.toHaveBeenCalled();
+  passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Reset hard" }));
   await settle();
   expect(commands.reset).toHaveBeenCalledWith(1, oid("d"), "Hard");
@@ -155,6 +160,7 @@ test("hard reset, stash drop and force delete each ask for confirmation", async 
   dialog = screen.getByRole("alertdialog");
   expect(dialog.textContent).toContain("WIP on main: tidy");
   expect(commands.stashDrop).not.toHaveBeenCalled();
+  passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Drop" }));
   await settle();
   expect(commands.stashDrop).toHaveBeenCalledWith(1, 0, oid("c"));
@@ -184,6 +190,7 @@ test("deleting an unmerged branch shows the NotMerged explanation and offers a c
   const dialog = screen.getByRole("alertdialog");
   expect(dialog.textContent).toContain("is not fully merged");
   expect(commands.branchDelete).toHaveBeenCalledTimes(1);
+  passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Force delete" }));
   await settle();
   expect(commands.branchDelete).toHaveBeenLastCalledWith(1, "feat", true);

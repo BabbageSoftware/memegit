@@ -9,9 +9,10 @@
  * The address is sent with surrounding spaces trimmed and otherwise as typed. Mounted
  * only while open.
  */
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
+import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
 import { cloneRepo } from "./ops";
 
@@ -33,20 +34,14 @@ export function CloneDialog({ onClose, onCloned }: Props) {
   const [dest, setDest] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const box = useRef<HTMLFormElement>(null);
   const alive = useRef(true);
   const titleId = useId();
   const hintId = useId();
 
   useEffect(() => {
     alive.current = true;
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    input.current?.focus();
-    const el = box.current;
     return () => {
       alive.current = false;
-      const active = document.activeElement;
-      if ((!active || active === document.body || el?.contains(active)) && before?.isConnected) before.focus();
     };
   }, []);
 
@@ -77,22 +72,14 @@ export function CloneDialog({ onClose, onCloned }: Props) {
     });
   }
 
-  function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      onClose();
-    }
-  }
-
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-fg/30 p-6">
+    <Modal rank="dialog" initialFocus={() => input.current} onEscape={onClose}>
+      {() => (
       <form
-        ref={box}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         onSubmit={submit}
-        onKeyDown={onKeyDown}
         className="flex w-full max-w-md flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
       >
         <h2 id={titleId} className="font-semibold">
@@ -148,6 +135,7 @@ export function CloneDialog({ onClose, onCloned }: Props) {
           </button>
         </div>
       </form>
-    </div>
+      )}
+    </Modal>
   );
 }

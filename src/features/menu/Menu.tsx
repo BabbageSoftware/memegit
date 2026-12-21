@@ -1,13 +1,15 @@
 /**
  * A context menu at a point: mounted when opened, unmounted when closed. Focus moves to
  * its first enabled item; Up and Down (wrapping), Home and End move between items; Enter
- * or Space chooses one; Escape, Tab, a press outside or losing the window closes it.
+ * or Space chooses one; Escape, Tab, a press outside, losing the window or a modal layer
+ * coming up (`layout/layers.ts`) closes it.
  * Focus then returns to what had it before the menu opened, if it is still there.
  *
  * Items run what they were built with when the menu opened: the menu never rebuilds its
  * subject from a newer list.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { subscribeLayers, topLayer } from "../layout/layers";
 
 export type MenuItem =
   | {
@@ -60,7 +62,11 @@ export function Menu({ label, x, y, items, onClose }: Props) {
     const blur = () => close.current();
     document.addEventListener("pointerdown", outside, true);
     window.addEventListener("blur", blur);
+    const stopLayers = subscribeLayers(() => {
+      if (topLayer() !== null) close.current();
+    });
     return () => {
+      stopLayers();
       document.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("blur", blur);
       const active = document.activeElement;
