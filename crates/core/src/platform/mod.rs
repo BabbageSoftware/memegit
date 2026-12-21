@@ -117,26 +117,62 @@ pub fn login_shell_env(timeout: Duration) -> Result<HashMap<String, String>> {
 /// The shell runs `env -0` between two markers; only the text between them is read,
 /// so banners and prompts printed by startup files are ignored, and values may
 /// contain newlines.
+///
+/// The environment is returned as soon as it has been read. The shell then has
+/// [`SHELL_GRACE`] to exit by itself (startup files may leave a worker it waits for);
+/// its process group is ended in the background either way; see [`end_shell`].
 pub fn login_shell_env_from(shell: &Path, timeout: Duration) -> Result<HashMap<String, String>> {
+    probe_shell(shell, timeout).env
+}
+
+/// One run of the probe: its result, and the threads it leaves running (which only
+/// the tests watch).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the threads are watched by tests")
+)]
+struct ShellProbe {
+    env: Result<HashMap<String, String>>,
+    /// Ends the shell's group and says how the shell ended; `None` when the shell
+    /// could not be started or no thread could be (the group was then ended at once).
+    ending: Option<std::thread::JoinHandle<ShellEnd>>,
+    /// Reads the shell's output; ends at the closing marker or the pipe's end.
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+
+/// [`login_shell_env_from`], with the threads it starts, so tests can watch them.
+fn probe_shell(shell: &Path, timeout: Duration) -> ShellProbe {
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let marker = format!("_memegit_env_{}_{nanos}_", std::process::id());
     let script = format!("printf '%s' {marker}; command env -0; printf '%s' {marker}");
-    let mut child = imp::spawn_login_shell(shell, &script).map_err(|e| CoreError {
-        kind: ErrorKind::Io,
-        message: format!("Could not start the login shell {}.", shell.display()),
-        detail: Some(e.to_string()),
-    })?;
-    let pid = child.id();
+    let mut child = match imp::spawn_login_shell(shell, &script) {
+        Ok(child) => child,
+        Err(e) => {
+            let error = CoreError {
+                kind: ErrorKind::Io,
+                message: format!("Could not start the login shell {}.", shell.display()),
+                detail: Some(e.to_string()),
+            };
+            return ShellProbe {
+                env: Err(error),
+                ending: None,
+                reader: None,
+            };
+        }
+    };
+    let stdout = child.stdout.take();
+    let group = ShellGroup::register(child);
     let (tx, rx) = mpsc::channel();
-    if let Some(mut stdout) = child.stdout.take() {
+    let reader = stdout.map(|mut stdout| {
         let marker = marker.clone();
         std::thread::spawn(move || {
             let (mut buf, mut chunk) = (Vec::new(), [0u8; 8192]);
             // Stop at the closing marker: a daemon started by a startup file may keep
-            // the pipe open long after the shell has printed what we need.
+            // the pipe open long after the shell has printed what we need. Otherwise
+            // the pipe ends once the shell's group has been ended.
             while let Ok(n @ 1..) = stdout.read(&mut chunk) {
                 buf.extend_from_slice(&chunk[..n]);
                 if parse_marked_env(&buf, &marker).is_some() {
@@ -144,13 +180,12 @@ pub fn login_shell_env_from(shell: &Path, timeout: Duration) -> Result<HashMap<S
                 }
             }
             let _ = tx.send(buf);
-        });
-    }
+        })
+    });
     match rx.recv_timeout(timeout) {
         Ok(out) => {
-            // Let the shell finish its logout files on its own; reap it off this thread.
-            std::thread::spawn(move || child.wait());
-            parse_marked_env(&out, &marker).ok_or_else(|| {
+            let ending = end_shell(group, SHELL_GRACE);
+            let env = parse_marked_env(&out, &marker).ok_or_else(|| {
                 CoreError::new(
                     ErrorKind::Io,
                     format!(
@@ -158,21 +193,186 @@ pub fn login_shell_env_from(shell: &Path, timeout: Duration) -> Result<HashMap<S
                         shell.display()
                     ),
                 )
-            })
+            });
+            ShellProbe {
+                env,
+                ending,
+                reader,
+            }
         }
         Err(_) => {
-            imp::kill_group(pid);
-            let _ = child.wait();
-            Err(CoreError::new(
+            let ending = end_shell(group, Duration::ZERO);
+            let error = CoreError::new(
                 ErrorKind::Io,
                 format!(
                     "The login shell {} did not answer within {} ms.",
                     shell.display(),
                     timeout.as_millis()
                 ),
-            ))
+            );
+            ShellProbe {
+                env: Err(error),
+                ending,
+                reader,
+            }
         }
     }
+}
+
+/// How long the login shell may go on by itself once it has printed its environment.
+const SHELL_GRACE: Duration = Duration::from_secs(2);
+
+/// How long the login shell's process group has between `SIGTERM` and `SIGKILL`.
+const SHELL_TERM_GRACE: Duration = Duration::from_secs(1);
+
+/// How a login shell started by the probe ended. Its group is ended either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellEnd {
+    /// The shell exited by itself within its grace period.
+    ByItself,
+    /// The shell was still running when its grace period ended, or was ended at exit.
+    Ended,
+}
+
+/// Login shells started by the probe that have not been reaped yet; ended when this
+/// process exits.
+static SHELLS: std::sync::Mutex<Vec<std::sync::Arc<ShellGroup>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// A login shell started by the probe, the leader of a process group of its own.
+///
+/// While `child` holds the shell it has not been reaped, so its process id, which is
+/// also its group's id, cannot have been given to another process: the group is
+/// signalled only then, under the lock, and the shell is reaped only under it, after
+/// its group has been ended.
+struct ShellGroup {
+    pid: u32,
+    child: std::sync::Mutex<Option<std::process::Child>>,
+}
+
+impl ShellGroup {
+    /// Keeps `child` until it is reaped, ending its group if this process exits first.
+    fn register(child: std::process::Child) -> std::sync::Arc<ShellGroup> {
+        static AT_EXIT: std::sync::Once = std::sync::Once::new();
+        AT_EXIT.call_once(|| imp::at_exit(end_shells_at_exit));
+        let group = std::sync::Arc::new(ShellGroup {
+            pid: child.id(),
+            child: std::sync::Mutex::new(Some(child)),
+        });
+        lock(&SHELLS).push(group.clone());
+        group
+    }
+
+    fn unregister(self: &std::sync::Arc<Self>) {
+        lock(&SHELLS).retain(|g| !std::sync::Arc::ptr_eq(g, self));
+    }
+
+    /// True once the shell has exited; it is not reaped, so its group stays the
+    /// probe's. Also true when it is gone already: reaped here or, against all
+    /// expectation, elsewhere (its id may then have been reused, so it is dropped and
+    /// never signalled again).
+    fn exited(&self) -> bool {
+        let mut child = lock(&self.child);
+        if child.is_none() {
+            return true;
+        }
+        match imp::child_exited(self.pid) {
+            Ok(exited) => exited,
+            Err(_) => {
+                *child = None;
+                true
+            }
+        }
+    }
+
+    /// Sends `signal` to the group, unless the shell has been reaped.
+    fn signal(&self, signal: fn(u32)) {
+        let child = lock(&self.child);
+        if child.is_some() {
+            signal(self.pid);
+        }
+    }
+
+    /// True while a process of the group, other than an exited leader, is running.
+    fn has_live_member(&self) -> bool {
+        let child = lock(&self.child);
+        child.is_some() && imp::group_has_live_member(self.pid)
+    }
+
+    /// Sends `SIGKILL` to the group, then reaps the shell; nothing once it is reaped.
+    fn kill_and_reap(&self) {
+        let mut child = lock(&self.child);
+        if let Some(mut shell) = child.take() {
+            imp::kill_group(self.pid);
+            let _ = shell.wait();
+        }
+    }
+}
+
+/// Ends the shell's process group on a thread of its own, so the caller does not wait:
+/// see [`wait_then_end`]. `None` if no thread could be started; the group is then
+/// killed at once.
+fn end_shell(
+    group: std::sync::Arc<ShellGroup>,
+    grace: Duration,
+) -> Option<std::thread::JoinHandle<ShellEnd>> {
+    let ender = group.clone();
+    let started = std::thread::Builder::new()
+        .name("memegit-shell-end".into())
+        .spawn(move || {
+            let end = wait_then_end(&ender, grace);
+            ender.unregister();
+            end
+        });
+    match started {
+        Ok(thread) => Some(thread),
+        Err(_) => {
+            group.kill_and_reap();
+            group.unregister();
+            None
+        }
+    }
+}
+
+/// Waits up to `grace` for the shell to exit, without reaping it; then sends its
+/// group `SIGTERM`, and `SIGKILL` (which reaches only members still running) as soon
+/// as none is running or [`SHELL_TERM_GRACE`] has passed; only then reaps the shell. A worker the shell left behind when it
+/// exited is ended too, and no signal is ever sent after the reap.
+fn wait_then_end(group: &ShellGroup, grace: Duration) -> ShellEnd {
+    let deadline = std::time::Instant::now() + grace;
+    let end = loop {
+        if group.exited() {
+            break ShellEnd::ByItself;
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break ShellEnd::Ended;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(25)));
+    };
+    group.signal(imp::terminate_group);
+    let deadline = std::time::Instant::now() + SHELL_TERM_GRACE;
+    while group.has_live_member() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    group.kill_and_reap();
+    end
+}
+
+/// Kills the group of every login shell not yet reaped; registered with `atexit`, so
+/// no probe outlives the app's ordinary exit. Never panics (it runs inside `exit`).
+extern "C" fn end_shells_at_exit() {
+    let shells = std::mem::take(&mut *lock(&SHELLS));
+    for group in shells {
+        group.kill_and_reap();
+    }
+}
+
+/// Locks `mutex`, also after a thread panicked holding it: the data stays valid.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Reads the `KEY=VALUE` records, separated by NUL, between the first two `marker`s.
@@ -381,5 +581,324 @@ mod tests {
             .duration_since(started)
             .expect("the process started before now");
         assert!(age < Duration::from_secs(60), "started {age:?} ago");
+    }
+}
+
+/// The login-shell probe leaves no process behind. Every test runs a stand-in shell
+/// script (never the user's own shell); each records its process ids in files, and a
+/// [`StandIn`] guard ends whatever is still running when the test ends, even on failure.
+#[cfg(all(test, unix))]
+mod shell_probe_tests {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    /// Grace period plus escalation, with room for a busy machine.
+    const ENDED_WITHIN: Duration = Duration::from_secs(5);
+
+    /// A stand-in shell in a folder of its own. It writes its process id to
+    /// `shell.pid`, and the id of the background child it starts, if any, to
+    /// `child.pid`.
+    struct StandIn {
+        dir: tempfile::TempDir,
+    }
+
+    impl StandIn {
+        /// `body` runs after the pid file is written; `$2` holds the probe's script.
+        fn new(body: &str) -> StandIn {
+            let dir = tempfile::tempdir().unwrap();
+            let script = format!(
+                "#!/bin/sh\necho $$ > '{}'\n{body}",
+                dir.path().join("shell.pid").display()
+            );
+            let path = dir.path().join("shell");
+            std::fs::write(&path, script).unwrap();
+            let ok = Command::new("chmod").arg("+x").arg(&path).status().unwrap();
+            assert!(ok.success());
+            StandIn { dir }
+        }
+
+        /// Starts a child that sleeps for ever, and then answers the probe.
+        fn with_child(trap: &str, after: &str) -> StandIn {
+            StandIn::new(&format!(
+                "{trap}\n( while :; do sleep 1; done ) &\necho $! > \"$(dirname \"$0\")/child.pid\"\n{after}"
+            ))
+        }
+
+        fn shell(&self) -> PathBuf {
+            self.dir.path().join("shell")
+        }
+
+        /// The process id written to `name`, waiting up to two seconds for it.
+        fn pid(&self, name: &str) -> libc::pid_t {
+            let file = self.dir.path().join(name);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                if let Some(pid) = read_pid(&file) {
+                    return pid;
+                }
+                assert!(Instant::now() < deadline, "{name} was never written");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        /// Waits until the stand-in has written the file `name`.
+        fn written_within(&self, name: &str, limit: Duration) {
+            let deadline = Instant::now() + limit;
+            while !self.dir.path().join(name).exists() {
+                assert!(Instant::now() < deadline, "{name} was never written");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn pids(&self) -> Vec<libc::pid_t> {
+            ["shell.pid", "child.pid"]
+                .iter()
+                .filter_map(|name| read_pid(&self.dir.path().join(name)))
+                .collect()
+        }
+
+        /// True while `pid` is one of this stand-in's processes: alive, and running
+        /// the script in this folder (so a reused process id is never mistaken for it).
+        fn runs(&self, pid: libc::pid_t) -> bool {
+            // SAFETY: signal 0 only checks that the process exists.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return false;
+            }
+            let out = Command::new("ps")
+                .args(["-o", "stat=,command=", "-p", &pid.to_string()])
+                .output()
+                .unwrap();
+            let line = String::from_utf8_lossy(&out.stdout);
+            !line.trim_start().starts_with('Z')
+                && line.contains(&*self.dir.path().to_string_lossy())
+        }
+
+        /// Waits until none of the stand-in's processes is running; false if one
+        /// still is after `limit`.
+        fn all_gone_within(&self, limit: Duration) -> bool {
+            let deadline = Instant::now() + limit;
+            loop {
+                if !self.pids().into_iter().any(|pid| self.runs(pid)) {
+                    return true;
+                }
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            for pid in self.pids() {
+                if self.runs(pid) {
+                    // SAFETY: a process this test started, checked just above.
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            }
+        }
+    }
+
+    /// Polls until `thread` has finished; false if it still runs after `limit`.
+    fn finished_within<T>(thread: &std::thread::JoinHandle<T>, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while !thread.is_finished() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
+    fn read_pid(file: &Path) -> Option<libc::pid_t> {
+        std::fs::read_to_string(file).ok()?.trim().parse().ok()
+    }
+
+    /// Prints the markers and the environment, then never exits: a startup file left
+    /// a worker running and the shell waits for it.
+    const ANSWER_THEN_WAIT: &str = "/bin/sh -c \"$2\"\nwait\n";
+
+    #[test]
+    fn a_shell_that_never_exits_is_ended_after_the_grace_period() {
+        let stand_in = StandIn::with_child("", ANSWER_THEN_WAIT);
+        let started = Instant::now();
+        let env = super::login_shell_env_from(&stand_in.shell(), Duration::from_secs(5)).unwrap();
+        let returned = Instant::now();
+        // Keys only: a failure must not print the environment it read.
+        assert!(env.contains_key("PATH"), "{:?}", env.keys());
+        assert!(
+            returned - started < Duration::from_secs(2),
+            "the caller waited {:?}",
+            returned - started
+        );
+        let shell = stand_in.pid("shell.pid");
+        let child = stand_in.pid("child.pid");
+        let running = stand_in.runs(shell);
+        // Only meaningful if checked within the grace period, measured from the return.
+        if returned.elapsed() < super::SHELL_GRACE {
+            assert!(running, "the shell got no grace period");
+        }
+        assert!(
+            stand_in.all_gone_within(ENDED_WITHIN),
+            "still running: shell {} child {}",
+            stand_in.runs(shell),
+            stand_in.runs(child)
+        );
+    }
+
+    #[test]
+    fn a_shell_that_survives_terminate_is_killed_after_the_escalation() {
+        // Both the shell and its child note `SIGTERM` in a file and carry on.
+        let note = |file: &str| format!("trap 'echo >> \"$(dirname \"$0\")/{file}\"' TERM");
+        let stand_in = StandIn::new(&format!(
+            "{}\n( {}; while :; do sleep 1; done ) &\necho $! > \"$(dirname \"$0\")/child.pid\"\n\
+             /bin/sh -c \"$2\"\nwhile :; do sleep 1; done\n",
+            note("shell.term"),
+            note("child.term"),
+        ));
+        let probe = super::probe_shell(&stand_in.shell(), Duration::from_secs(5));
+        probe.env.unwrap();
+        stand_in.pid("child.pid");
+        // Terminate was sent and survived; only the kill can end them.
+        stand_in.written_within("shell.term", ENDED_WITHIN);
+        stand_in.written_within("child.term", ENDED_WITHIN);
+        assert_eq!(
+            probe.ending.unwrap().join().unwrap(),
+            super::ShellEnd::Ended
+        );
+        assert!(stand_in.all_gone_within(ENDED_WITHIN), "still running");
+    }
+
+    #[test]
+    fn a_shell_that_exits_by_itself_leaves_nothing() {
+        let stand_in = StandIn::new("exec /bin/sh -c \"$2\"\n");
+        let probe = super::probe_shell(&stand_in.shell(), Duration::from_secs(5));
+        assert!(probe.env.unwrap().contains_key("PATH"));
+        // Its exit was seen without reaping it; the group was ended, then the shell
+        // reaped, so no signal followed the reap.
+        assert_eq!(
+            probe.ending.unwrap().join().unwrap(),
+            super::ShellEnd::ByItself
+        );
+        stand_in.pid("shell.pid");
+        assert!(stand_in.all_gone_within(ENDED_WITHIN), "still running");
+    }
+
+    #[test]
+    fn a_shell_that_never_answers_times_out_and_its_group_is_ended() {
+        let stand_in = StandIn::with_child("", "wait\n");
+        let probe = super::probe_shell(&stand_in.shell(), Duration::from_millis(300));
+        let reader = probe.reader.unwrap();
+        let err = probe.env.unwrap_err();
+        assert_eq!(err.kind, crate::ErrorKind::Io);
+        assert!(
+            err.message.contains("did not answer within 300 ms"),
+            "{}",
+            err.message
+        );
+        stand_in.pid("child.pid");
+        assert!(stand_in.all_gone_within(ENDED_WITHIN), "still running");
+        assert!(
+            finished_within(&reader, ENDED_WITHIN),
+            "the reader thread was left"
+        );
+    }
+
+    #[test]
+    fn a_shell_that_exits_by_itself_leaving_a_child_has_its_group_ended() {
+        let stand_in = StandIn::with_child("", "/bin/sh -c \"$2\"\nexit 0\n");
+        let probe = super::probe_shell(&stand_in.shell(), Duration::from_secs(5));
+        assert!(probe.env.unwrap().contains_key("PATH"));
+        stand_in.pid("child.pid");
+        assert_eq!(
+            probe.ending.unwrap().join().unwrap(),
+            super::ShellEnd::ByItself
+        );
+        assert!(stand_in.all_gone_within(ENDED_WITHIN), "the child was left");
+    }
+
+    #[test]
+    fn a_shell_that_exits_without_answering_while_its_child_holds_the_pipe_is_ended() {
+        let stand_in = StandIn::with_child("", "exit 0\n");
+        let probe = super::probe_shell(&stand_in.shell(), Duration::from_millis(300));
+        let err = probe.env.unwrap_err();
+        assert!(
+            err.message.contains("did not answer within 300 ms"),
+            "{}",
+            err.message
+        );
+        stand_in.pid("child.pid");
+        assert!(stand_in.all_gone_within(ENDED_WITHIN), "the child was left");
+        assert!(
+            finished_within(&probe.reader.unwrap(), ENDED_WITHIN),
+            "the reader thread still waits on the pipe"
+        );
+    }
+
+    /// Set to a stand-in's folder when this test binary is run again as
+    /// [`exit_helper`], with `MODE` saying when it exits.
+    const HELPER_DIR: &str = "MEMEGIT_TEST_SHELL_EXIT_DIR";
+    const HELPER_MODE: &str = "MEMEGIT_TEST_SHELL_EXIT_MODE";
+
+    /// Not a test: run by [`exits_while`] in a process of its own, which exits while
+    /// a probe is pending (`pending`) or in its grace period (`grace`).
+    #[test]
+    #[ignore = "run only by exits_while, in a process of its own"]
+    fn exit_helper() {
+        let (Some(dir), Some(mode)) = (
+            std::env::var_os(HELPER_DIR),
+            std::env::var(HELPER_MODE).ok(),
+        ) else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let shell = dir.join("shell");
+        if mode == "grace" {
+            super::login_shell_env_from(&shell, Duration::from_secs(5)).unwrap();
+        } else {
+            std::thread::spawn(move || {
+                super::login_shell_env_from(&shell, Duration::from_secs(60))
+            });
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while read_pid(&dir.join("child.pid")).is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::process::exit(0);
+    }
+
+    /// Runs [`exit_helper`] in a new process with a stand-in shell; once that process
+    /// has exited, nothing the probe started may still run.
+    fn exits_while(mode: &str, stand_in: &StandIn) {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "platform::shell_probe_tests::exit_helper",
+                "--exact",
+                "--ignored",
+            ])
+            .env(HELPER_DIR, stand_in.dir.path())
+            .env(HELPER_MODE, mode)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        stand_in.pid("child.pid");
+        assert!(
+            stand_in.all_gone_within(Duration::from_secs(3)),
+            "the probe outlived the app"
+        );
+    }
+
+    #[test]
+    fn an_app_exiting_while_the_probe_is_pending_ends_the_shell() {
+        exits_while("pending", &StandIn::with_child("", "wait\n"));
+    }
+
+    #[test]
+    fn an_app_exiting_during_the_grace_period_ends_the_shell() {
+        exits_while("grace", &StandIn::with_child("", ANSWER_THEN_WAIT));
     }
 }
