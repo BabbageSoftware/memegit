@@ -1,7 +1,63 @@
 //! Events the core pushes to the interface. Each event type is registered in [`all`],
 //! which also puts it in the generated bindings.
 
+use memegit_core::Repo;
+use memegit_core::watch::{self, ChangeScope, Watcher};
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+use tauri_specta::Event;
+
+use crate::state::{AppState, RepoId};
+
+/// Something in repository `id` changed; the interface refetches the views `scopes` affect.
+#[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
+pub struct RepoChanged {
+    pub id: RepoId,
+    pub scopes: Vec<ChangeScope>,
+}
+
+/// Repository `id`'s folder disappeared (deleted, renamed or unmounted). Its commands
+/// now fail; the tab can only be closed.
+#[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
+pub struct RepoGone {
+    pub id: RepoId,
+}
+
 /// Every event the interface can listen to.
 pub fn all() -> tauri_specta::Events {
-    tauri_specta::collect_events![]
+    tauri_specta::collect_events![RepoChanged, RepoGone]
+}
+
+/// The one place a change to repository `id` is handled, whether the file watcher saw it
+/// or a memegit write made it: write commands call this as soon as they finish, so the
+/// interface refetches without waiting for the file system.
+pub fn repo_changed(app: &AppHandle, id: RepoId, scopes: Vec<ChangeScope>) {
+    // TODO(Task 6 join): on `ChangeScope::Refs`, replace this repository's graph store here.
+    if let Err(e) = (RepoChanged { id, scopes }).emit(app) {
+        eprintln!("memegit: could not send RepoChanged: {e}");
+    }
+}
+
+/// Repository `id`'s folder is missing: its commands fail from now on, and the interface
+/// is told.
+fn repo_gone(app: &AppHandle, id: RepoId) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.mark_gone(id);
+    }
+    if let Err(e) = (RepoGone { id }).emit(app) {
+        eprintln!("memegit: could not send RepoGone: {e}");
+    }
+}
+
+/// Starts watching a repository that was just opened in a tab, reporting through
+/// [`repo_changed`] and [`RepoGone`].
+pub fn watcher_for(app: AppHandle) -> impl Fn(RepoId, &Repo) -> memegit_core::Result<Watcher> {
+    move |id, repo| {
+        let (changed, gone) = (app.clone(), app.clone());
+        watch::watch_with_gone(
+            repo,
+            move |scopes| repo_changed(&changed, id, scopes),
+            move || repo_gone(&gone, id),
+        )
+    }
 }

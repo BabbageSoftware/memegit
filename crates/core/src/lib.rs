@@ -4,6 +4,7 @@ pub mod error;
 pub mod platform;
 pub mod read;
 pub mod repo;
+pub mod watch;
 
 pub use error::{CoreError, ErrorKind, Result};
 pub use repo::{HeadState, Repo};

@@ -1,0 +1,314 @@
+//! Change detection: one file system watcher per open repository, turning a stream of
+//! file events into a few callbacks that say which views need a refresh.
+//!
+//! Events are sorted by [`classify`] into working tree, index and references. Events in
+//! ignored folders are dropped: a path is ignored if it, or one of its folders, matches
+//! the repository's ignore rules (`.gitignore` files, `.git/info/exclude`, `core.excludesFile`),
+//! and the answer for each folder is remembered, so a burst inside `node_modules/` costs
+//! one lookup per event after the first. The remembered answers are forgotten when an
+//! ignore file changes. Like `git status`, this treats a tracked file inside an ignored
+//! folder as ignored for the purpose of waking the interface.
+//!
+//! A burst of events produces one callback after [`QUIET`] without events, and a
+//! continuous storm at most one every [`MAX_WAIT`].
+
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use notify::Watcher as _;
+use serde::Serialize;
+
+use crate::{CoreError, ErrorKind, Repo, Result};
+
+/// Which views a change affects.
+#[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum ChangeScope {
+    /// Files in the working tree: the status.
+    Worktree,
+    /// The index: the status.
+    Index,
+    /// Branches, tags, HEAD, and operations in progress: the graph and the branch list.
+    Refs,
+}
+
+/// How long the file system must stay quiet before a burst is reported.
+pub const QUIET: Duration = Duration::from_millis(100);
+/// The longest a continuous storm of events waits to be reported.
+pub const MAX_WAIT: Duration = Duration::from_millis(500);
+
+/// Watches one repository until dropped. Dropping it stops the file system stream and
+/// the thread that reports changes.
+pub struct Watcher {
+    events: Option<notify::RecommendedWatcher>,
+    stop: mpsc::Sender<Message>,
+    thread: Option<JoinHandle<()>>,
+}
+
+enum Message {
+    /// Paths that changed; `rescan` when the system lost track and everything may have.
+    Changed {
+        paths: Vec<PathBuf>,
+        rescan: bool,
+    },
+    Stop,
+}
+
+/// Starts watching `repo`'s working tree and git directory. `on_change` receives each
+/// coalesced burst's scopes, sorted and without repeats, on the watcher's own thread.
+pub fn watch(
+    repo: &Repo,
+    on_change: impl Fn(Vec<ChangeScope>) + Send + 'static,
+) -> Result<Watcher> {
+    watch_with_gone(repo, on_change, || {})
+}
+
+/// Like [`watch`], and calls `on_gone` once if the working tree or git directory
+/// disappears (deleted, renamed or unmounted). After that the watcher reports nothing.
+pub fn watch_with_gone(
+    repo: &Repo,
+    on_change: impl Fn(Vec<ChangeScope>) + Send + 'static,
+    on_gone: impl FnOnce() + Send + 'static,
+) -> Result<Watcher> {
+    let (tx, rx) = mpsc::channel();
+    let events_tx = tx.clone();
+    let mut events = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let message = match event {
+            Ok(event) if event.kind.is_access() => return,
+            Ok(event) => Message::Changed {
+                rescan: event.need_rescan(),
+                paths: event.paths,
+            },
+            // The stream failed; the thread checks whether the folder is still there.
+            Err(_) => Message::Changed {
+                paths: Vec::new(),
+                rescan: false,
+            },
+        };
+        let _ = events_tx.send(message);
+    })
+    .map_err(|e| watch_error(repo.workdir(), e))?;
+    events
+        .watch(repo.workdir(), notify::RecursiveMode::Recursive)
+        .map_err(|e| watch_error(repo.workdir(), e))?;
+    if !repo.git_dir().starts_with(repo.workdir()) {
+        events
+            .watch(repo.git_dir(), notify::RecursiveMode::Recursive)
+            .map_err(|e| watch_error(repo.git_dir(), e))?;
+    }
+    let repo = repo.clone();
+    let thread = std::thread::Builder::new()
+        .name("memegit-watch".into())
+        .spawn(move || report(&repo, &rx, on_change, on_gone))
+        .map_err(|e| watch_error(Path::new(""), e))?;
+    Ok(Watcher {
+        events: Some(events),
+        stop: tx,
+        thread: Some(thread),
+    })
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        // Stop the stream first so no more events arrive, then the thread.
+        self.events.take();
+        let _ = self.stop.send(Message::Stop);
+        if let Some(thread) = self.thread.take()
+            && thread.thread().id() != std::thread::current().id()
+        {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The watcher's thread: coalesces events into callbacks until stopped or gone. Blocks
+/// without waking while nothing happens.
+fn report(
+    repo: &Repo,
+    rx: &mpsc::Receiver<Message>,
+    on_change: impl Fn(Vec<ChangeScope>),
+    on_gone: impl FnOnce(),
+) {
+    let gix = repo.gix();
+    let mut ignores = Ignores::new(&gix);
+    let mut pending: Vec<ChangeScope> = Vec::new();
+    // When the current burst started and when its last event arrived.
+    let mut burst: Option<(Instant, Instant)> = None;
+    loop {
+        let message = match burst {
+            None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            Some((first, last)) => {
+                let due = (last + QUIET).min(first + MAX_WAIT);
+                rx.recv_timeout(due.saturating_duration_since(Instant::now()))
+            }
+        };
+        match message {
+            Ok(Message::Changed { paths, rescan }) => {
+                if rescan {
+                    pending.extend([ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs]);
+                }
+                for path in &paths {
+                    let scope = match classify(repo.git_dir(), repo.workdir(), path) {
+                        Some(ChangeScope::Worktree) if ignores.is_ignored(repo.workdir(), path) => {
+                            None
+                        }
+                        scope => scope,
+                    };
+                    // An ignore file that matters changed (one inside an ignored folder,
+                    // such as a package's, does not).
+                    if scope.is_some()
+                        && (path.file_name().is_some_and(|n| n == ".gitignore")
+                            || path.ends_with("info/exclude"))
+                    {
+                        ignores.forget();
+                    }
+                    pending.extend(scope);
+                }
+                // Any event, even an ignored one, may mean the folder went away: look soon.
+                let now = Instant::now();
+                burst = Some(burst.map_or((now, now), |(first, _)| (first, now)));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                burst = None;
+                if !repo.workdir().is_dir() || !repo.git_dir().is_dir() {
+                    on_gone();
+                    return;
+                }
+                if !pending.is_empty() {
+                    pending.sort();
+                    pending.dedup();
+                    on_change(std::mem::take(&mut pending));
+                }
+            }
+            Ok(Message::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// Sorts a changed path into the view it affects; `None` for paths that affect none
+/// (objects, lock files, logs, hooks, other repositories' `.git`) or lie outside the
+/// repository. Pure: looks only at the paths.
+pub fn classify(git_dir: &Path, workdir: &Path, changed: &Path) -> Option<ChangeScope> {
+    if let Ok(rel) = changed.strip_prefix(git_dir) {
+        return classify_git(rel);
+    }
+    let rel = changed.strip_prefix(workdir).ok()?;
+    // A nested repository's or submodule's own git data.
+    if rel
+        .components()
+        .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
+    {
+        return None;
+    }
+    Some(ChangeScope::Worktree)
+}
+
+/// `rel` is relative to the git directory.
+fn classify_git(rel: &Path) -> Option<ChangeScope> {
+    // A lock file is renamed onto its target when the write completes; that rename is
+    // the event that matters.
+    if rel.extension().is_some_and(|e| e == "lock") {
+        return None;
+    }
+    let mut parts = rel.components().filter_map(|c| match c {
+        Component::Normal(name) => name.to_str(),
+        _ => None,
+    });
+    let first = parts.next()?;
+    let only = parts.next().is_none();
+    match first {
+        "index" if only => Some(ChangeScope::Index),
+        // HEAD, ORIG_HEAD, MERGE_HEAD, CHERRY_PICK_HEAD, REVERT_HEAD, FETCH_HEAD.
+        name if only && name.ends_with("HEAD") => Some(ChangeScope::Refs),
+        "packed-refs" | "config" if only => Some(ChangeScope::Refs),
+        "refs" | "rebase-merge" | "rebase-apply" | "sequencer" => Some(ChangeScope::Refs),
+        "info" if rel.ends_with("info/exclude") => Some(ChangeScope::Worktree),
+        _ => None,
+    }
+}
+
+/// Answers "is this working tree path ignored?" with the repository's ignore rules,
+/// remembering the answer for each folder.
+struct Ignores<'repo> {
+    gix: &'repo gix::Repository,
+    /// Ignore rules as of the last [`Ignores::forget`]; `None` until first needed, or
+    /// when they could not be read (then nothing counts as ignored).
+    stack: Option<gix::AttributeStack<'repo>>,
+    folders: HashMap<PathBuf, bool>,
+}
+
+impl<'repo> Ignores<'repo> {
+    fn new(gix: &'repo gix::Repository) -> Self {
+        Self {
+            gix,
+            stack: None,
+            folders: HashMap::new(),
+        }
+    }
+
+    /// Drops what is remembered, after an ignore file changed.
+    fn forget(&mut self) {
+        self.stack = None;
+        self.folders.clear();
+    }
+
+    fn is_ignored(&mut self, workdir: &Path, path: &Path) -> bool {
+        let Ok(rel) = path.strip_prefix(workdir) else {
+            return false;
+        };
+        let mut folder = PathBuf::new();
+        let mut parts = rel.components().peekable();
+        while let Some(part) = parts.next() {
+            folder.push(part);
+            let leaf = parts.peek().is_none();
+            if leaf {
+                // Not remembered: a file is usually seen once per burst.
+                return self.excluded(&folder, path.is_dir());
+            }
+            if let Some(&ignored) = self.folders.get(&folder) {
+                if ignored {
+                    return true;
+                }
+                continue;
+            }
+            let ignored = self.excluded(&folder, true);
+            self.folders.insert(folder.clone(), ignored);
+            if ignored {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn excluded(&mut self, rel: &Path, is_dir: bool) -> bool {
+        if self.stack.is_none() {
+            // Ignore rules only: no index is needed to tell whether a path is ignored.
+            let empty = gix::index::State::new(self.gix.object_hash());
+            self.stack = self
+                .gix
+                .excludes(
+                    &empty,
+                    None,
+                    gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
+                )
+                .ok();
+        }
+        let Some(stack) = self.stack.as_mut() else {
+            return false;
+        };
+        let mode = is_dir.then_some(gix::index::entry::Mode::DIR);
+        stack
+            .at_path(rel, mode)
+            .is_ok_and(|platform| platform.is_excluded())
+    }
+}
+
+fn watch_error(path: &Path, e: impl std::fmt::Display) -> CoreError {
+    CoreError {
+        kind: ErrorKind::Io,
+        message: format!("Could not watch {} for changes.", path.display()),
+        detail: Some(e.to_string()),
+    }
+}

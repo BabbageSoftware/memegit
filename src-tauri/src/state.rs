@@ -1,9 +1,11 @@
 //! What the app holds between commands: the located Git, the settings, and the open tabs.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use memegit_core::platform::GitLocation;
+use memegit_core::watch::Watcher;
 use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result};
 use serde::{Deserialize, Serialize};
 
@@ -43,7 +45,17 @@ pub struct AppState {
     config_dir: Option<PathBuf>,
     git: Result<GitLocation>,
     session: Mutex<Session>,
+    /// Starts the file watcher for a newly opened tab; unset in tests, which watch nothing.
+    start_watch: OnceLock<StartWatch>,
+    /// One watcher per open tab, dropped when the tab closes. Locked before `session`
+    /// when both are needed.
+    watchers: Mutex<HashMap<RepoId, Watcher>>,
+    /// Tabs whose folder disappeared.
+    gone: Mutex<HashSet<RepoId>>,
 }
+
+/// See [`AppState::set_watcher`].
+type StartWatch = Box<dyn Fn(RepoId, &Repo) -> Result<Watcher> + Send + Sync>;
 
 /// Tabs in order plus the settings they persist to. Cloned, changed, saved, then
 /// swapped in, so a failed save leaves memory and disk agreeing.
@@ -80,7 +92,25 @@ impl AppState {
                 next_id: 1,
                 restored: false,
             }),
+            start_watch: OnceLock::new(),
+            watchers: Mutex::new(HashMap::new()),
+            gone: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// Watches every tab, from now on, with `start`: tabs already open, and each tab
+    /// as it opens. Set once, at launch.
+    pub fn set_watcher(
+        &self,
+        start: impl Fn(RepoId, &Repo) -> Result<Watcher> + Send + Sync + 'static,
+    ) {
+        let _ = self.start_watch.set(Box::new(start));
+        self.sync_watchers();
+    }
+
+    /// Records that tab `id`'s folder disappeared: its commands fail from now on.
+    pub fn mark_gone(&self, id: RepoId) {
+        lock(&self.gone).insert(id);
     }
 
     /// The Git found at launch, or why there is none.
@@ -88,15 +118,27 @@ impl AppState {
         self.git.clone()
     }
 
-    /// The open repository `id`; `NotARepo` once its tab is closed.
+    /// The open repository `id`; `NotARepo` once its tab is closed or its folder is gone.
     pub fn repo(&self, id: RepoId) -> Result<Repo> {
-        let session = self.lock();
-        session
-            .tabs
-            .iter()
-            .find(|(tab, _)| *tab == id)
-            .map(|(_, repo)| repo.clone())
-            .ok_or_else(closed)
+        let repo = {
+            let session = self.lock();
+            session
+                .tabs
+                .iter()
+                .find(|(tab, _)| *tab == id)
+                .map(|(_, repo)| repo.clone())
+                .ok_or_else(closed)?
+        };
+        if lock(&self.gone).contains(&id) {
+            return Err(CoreError::new(
+                ErrorKind::NotARepo,
+                format!(
+                    "The folder {} is missing. Close its tab, or restore the folder and open it again.",
+                    repo.workdir().display()
+                ),
+            ));
+        }
+        Ok(repo)
     }
 
     /// Opens the repository at `path` in a tab and activates it. A repository that is
@@ -228,6 +270,28 @@ impl AppState {
         self.session.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Starts a watcher for each open tab that has none and drops those of closed tabs.
+    fn sync_watchers(&self) {
+        let Some(start) = self.start_watch.get() else {
+            return;
+        };
+        let mut watchers = lock(&self.watchers);
+        let tabs = self.lock().tabs.clone();
+        watchers.retain(|id, _| tabs.iter().any(|(tab, _)| tab == id));
+        for (id, repo) in tabs {
+            if watchers.contains_key(&id) {
+                continue;
+            }
+            match start(id, &repo) {
+                Ok(watcher) => {
+                    watchers.insert(id, watcher);
+                }
+                // The tab still works; it only misses changes made outside memegit.
+                Err(e) => eprintln!("memegit: {}", e.message),
+            }
+        }
+    }
+
     /// Applies `f` to a copy of the session, saves the settings it implies, and keeps
     /// the copy only if both succeed.
     fn change<T>(&self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
@@ -248,6 +312,8 @@ impl AppState {
             settings::save(dir, &next.settings)?;
         }
         *session = next;
+        drop(session);
+        self.sync_watchers();
         Ok(out)
     }
 }
@@ -272,6 +338,11 @@ fn info(id: RepoId, repo: &Repo, head: HeadState) -> RepoInfo {
 
 fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+/// Locks `mutex`, recovering it after a panic elsewhere: what it guards stays consistent.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn closed() -> CoreError {
@@ -368,6 +439,37 @@ mod tests {
         let s = state.restore().unwrap();
         assert_eq!(s.tabs[s.active as usize].id, ids[0]);
         assert_eq!(state.repo(ids[1]).unwrap_err().kind, ErrorKind::NotARepo);
+    }
+
+    fn watched(state: &AppState) -> Vec<RepoId> {
+        let mut ids: Vec<_> = lock(&state.watchers).keys().copied().collect();
+        ids.sort_by_key(|id| id.0);
+        ids
+    }
+
+    #[test]
+    fn each_open_tab_is_watched_until_it_closes() {
+        let f = Fixture::new();
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap().id;
+        state.set_watcher(|_, repo| memegit_core::watch::watch(repo, |_| {}));
+        assert_eq!(watched(&state), [a], "tabs already open are watched");
+        let b = state.open(&f.repo("b")).unwrap().id;
+        assert_eq!(watched(&state), [a, b]);
+        state.close(a).unwrap();
+        assert_eq!(watched(&state), [b]);
+    }
+
+    #[test]
+    fn a_tab_whose_folder_is_gone_fails_clearly() {
+        let f = Fixture::new();
+        let state = f.state();
+        let id = state.open(&f.repo("a")).unwrap().id;
+        state.mark_gone(id);
+        let err = state.repo(id).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::NotARepo);
+        assert!(err.message.contains("is missing"), "{}", err.message);
+        state.close(id).unwrap();
     }
 
     #[test]

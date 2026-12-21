@@ -32,11 +32,19 @@ export const commands = {
 	refsList: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<Refs_Serialize>("refs_list", { id }, options),
 	/** One commit's message, people, parents and changed files. `oid` is a full 40-character id. */
 	commitDetails: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<CommitDetails_Serialize>("commit_details", { id, oid }, options),
+	/** Staged, unstaged and conflicted files, and the operation in progress. */
+	status: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("status", { id }, options),
 	/**
 	 * Records a measurement mark. Does nothing unless the app was started with
 	 * `--measure`: it never writes a file or exits otherwise.
 	 */
 	measureMark: (name: MeasureMark, extra: ScrollStats | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("measure_mark", { name, extra }, options),
+};
+
+/** Events */
+export const events = {
+	repoChanged: makeEvent<RepoChanged, RepoChanged>("repo-changed"),
+	repoGone: makeEvent<RepoGone, RepoGone>("repo-gone"),
 };
 
 /** Built-in Tauri events */
@@ -117,6 +125,15 @@ export type BranchInfo_Serialize = {
 export type ChangeKind = "Added" | "Modified" | "Deleted" | "Renamed" | 
 /**  Changed between a file, a symbolic link and a submodule. */
 "TypeChanged" | "Untracked" | "Conflicted";
+
+/**  Which views a change affects. */
+export type ChangeScope = 
+/**  Files in the working tree: the status. */
+"Worktree" | 
+/**  The index: the status. */
+"Index" | 
+/**  Branches, tags, HEAD, and operations in progress: the graph and the branch list. */
+"Refs";
 
 /**  Everything the commit panel shows about one commit. */
 export type CommitDetails = CommitDetails_Serialize | CommitDetails_Deserialize;
@@ -221,6 +238,9 @@ export type MeasureMark =
 /**  The scripted scroll through the whole graph has finished; carries its stats. */
 "ScrollDone";
 
+/**  An operation that stopped part way and waits for the person to continue or abort it. */
+export type OpKind = "Merge" | "Rebase" | "CherryPick" | "Revert";
+
 /**  The author or committer of a commit. */
 export type Person = {
 	name: string,
@@ -257,6 +277,20 @@ export type Refs_Serialize = {
 	remotes: RefLabel[],
 	tags: RefLabel[],
 	stashes: StashInfo[],
+};
+
+/**  Something in repository `id` changed; the interface refetches the views `scopes` affect. */
+export type RepoChanged = {
+	id: RepoId,
+	scopes: ChangeScope[],
+};
+
+/**
+ *  Repository `id`'s folder disappeared (deleted, renamed or unmounted). Its commands
+ *  now fail; the tab can only be closed.
+ */
+export type RepoGone = {
+	id: RepoId,
 };
 
 /**  The interface's handle for an open repository. Issued on open; never reused. */
@@ -303,6 +337,46 @@ export type StashInfo = {
 	index: number,
 	message: string,
 	oid: string,
+};
+
+/**
+ *  The working tree compared with the index, and the index compared with HEAD.
+ *  Every list is sorted by path.
+ */
+export type Status = Status_Serialize | Status_Deserialize;
+
+/**
+ *  The working tree compared with the index, and the index compared with HEAD.
+ *  Every list is sorted by path.
+ */
+export type Status_Deserialize = {
+	/**  Changes in the index that HEAD does not have. */
+	staged: FileChange_Deserialize[],
+	/**
+	 *  Changes in the working tree that the index does not have, untracked files included.
+	 *  An untracked folder is one entry whose path ends in `/`, as Git shows it.
+	 */
+	unstaged: FileChange_Deserialize[],
+	/**  Paths with unresolved conflicts, each once. They appear in no other list. */
+	conflicted: string[],
+	in_progress?: OpKind | null,
+};
+
+/**
+ *  The working tree compared with the index, and the index compared with HEAD.
+ *  Every list is sorted by path.
+ */
+export type Status_Serialize = {
+	/**  Changes in the index that HEAD does not have. */
+	staged: FileChange_Serialize[],
+	/**
+	 *  Changes in the working tree that the index does not have, untracked files included.
+	 *  An untracked folder is one entry whose path ends in `/`, as Git shows it.
+	 */
+	unstaged: FileChange_Serialize[],
+	/**  Paths with unresolved conflicts, each once. They appear in no other list. */
+	conflicted: string[],
+	in_progress: OpKind | null,
 };
 
 /* Tauri Specta runtime */

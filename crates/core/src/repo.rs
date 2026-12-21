@@ -35,7 +35,7 @@ pub enum HeadState {
 
 /// Environment for a `git` child that must never wait on a person. The askpass
 /// variables join these once the askpass helper exists.
-const NO_PROMPT_ENV: [(&str, &str); 6] = [
+pub(crate) const NO_PROMPT_ENV: [(&str, &str); 6] = [
     ("GIT_TERMINAL_PROMPT", "0"),
     ("SSH_ASKPASS_REQUIRE", "force"),
     ("GIT_EDITOR", "true"),

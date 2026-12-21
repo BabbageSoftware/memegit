@@ -31,6 +31,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::repo::tab_activate,
             commands::read::refs_list,
             commands::read::commit_details,
+            commands::read::status,
             measure::measure_mark,
         ])
         .events(events::all())
@@ -60,6 +61,7 @@ pub fn run() {
                 Some(_) => state::AppState::without_settings(git),
                 None => state::AppState::new(app.path().app_config_dir()?, git),
             };
+            state.set_watcher(events::watcher_for(app.handle().clone()));
             if let Some(m) = &measurement {
                 if let Some(repo) = &m.args().repo
                     && let Err(e) = state.open(repo)
@@ -70,6 +72,7 @@ pub fn run() {
                 measure::start_timeout(app.handle().clone(), m.clone());
             }
             app.manage(state);
+            app.manage(commands::read::StatusRuns::default());
             app.manage(measure::MeasureState(measurement.clone()));
             Ok(())
         })

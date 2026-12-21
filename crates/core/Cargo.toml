@@ -6,13 +6,18 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-gix = { workspace = true, features = ["blob-diff"] }
+gix = { workspace = true, features = ["blob-diff", "status"] }
 serde.workspace = true
 specta.workspace = true
 thiserror.workspace = true
+notify.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[bench]]
+name = "status"
+harness = false
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.192"

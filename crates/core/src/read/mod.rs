@@ -1,7 +1,9 @@
-//! Read-only views of a repository, made in-process with `gix`; nothing here runs `git`.
+//! Read-only views of a repository, made in-process with `gix`. Only
+//! `status::status_with_git`, the reference for the status tests and benchmark, runs `git`.
 
 pub mod commits;
 pub mod refs;
+pub mod status;
 
 use gix::bstr::BStr;
 

@@ -1,0 +1,563 @@
+//! Working tree status: what is staged, what is not, what conflicts, and which
+//! operation is half done.
+//!
+//! Two implementations give the same answer: [`status_with_gix`] works in-process and is
+//! the one memegit uses ([`status`]); [`status_with_git`] runs `git status --porcelain=v2 -z`
+//! and stays as the reference the tests compare against and the benchmark measures.
+
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use gix::bstr::{BStr, BString, ByteSlice};
+use gix::status::index_worktree::Item as WorktreeItem;
+use gix::status::plumbing::index_as_worktree::{Change, EntryStatus};
+use serde::Serialize;
+
+use super::commits::{ChangeKind, FileChange};
+use super::{lossy, read_error};
+use crate::platform::GitLocation;
+use crate::repo::NO_PROMPT_ENV;
+use crate::{CoreError, ErrorKind, Repo, Result};
+
+/// An operation that stopped part way and waits for the person to continue or abort it.
+#[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OpKind {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+/// The working tree compared with the index, and the index compared with HEAD.
+/// Every list is sorted by path.
+#[derive(Serialize, specta::Type, Clone, PartialEq, Debug, Default)]
+pub struct Status {
+    /// Changes in the index that HEAD does not have.
+    pub staged: Vec<FileChange>,
+    /// Changes in the working tree that the index does not have, untracked files included.
+    /// An untracked folder is one entry whose path ends in `/`, as Git shows it.
+    pub unstaged: Vec<FileChange>,
+    /// Paths with unresolved conflicts, each once. They appear in no other list.
+    pub conflicted: Vec<String>,
+    pub in_progress: Option<OpKind>,
+}
+
+/// How long `git status` may run before it is stopped and the read fails.
+const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The status of `repo`, computed in-process (the faster of the two implementations on
+/// the 50,000-file fixture: see `benches/status.rs`).
+pub fn status(repo: &Repo) -> Result<Status> {
+    status_with_gix(repo)
+}
+
+/// The status of `repo` from `git status --porcelain=v2 -z`.
+///
+/// The child never writes the index (`GIT_OPTIONAL_LOCKS=0`), so it neither waits for nor
+/// blocks a write in progress, and it is stopped after ten seconds.
+pub fn status_with_git(repo: &Repo, git: &GitLocation) -> Result<Status> {
+    let mut child = Command::new(&git.path)
+        .args([
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=normal",
+            "--renames",
+        ])
+        .current_dir(repo.workdir())
+        .envs(NO_PROMPT_ENV)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| read_error("Could not run git status.", e))?;
+    let stdout = child.stdout.take().map(drain);
+    let stderr = child.stderr.take().map(drain);
+    let output = match stdout.map(|rx| rx.recv_timeout(GIT_STATUS_TIMEOUT)) {
+        Some(Ok(bytes)) => bytes,
+        _ => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(CoreError::new(
+                ErrorKind::GitFailed,
+                format!(
+                    "git status did not finish within {} seconds.",
+                    GIT_STATUS_TIMEOUT.as_secs()
+                ),
+            ));
+        }
+    };
+    let exit = child
+        .wait()
+        .map_err(|e| read_error("Could not run git status.", e))?;
+    if !exit.success() {
+        let detail = stderr
+            .and_then(|rx| rx.recv_timeout(Duration::from_secs(1)).ok())
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        return Err(CoreError {
+            kind: ErrorKind::GitFailed,
+            message: "git status failed.".into(),
+            detail,
+        });
+    }
+    let mut status = parse_porcelain_v2(&output)?;
+    status.in_progress = in_progress(repo.git_dir());
+    sort(&mut status);
+    Ok(status)
+}
+
+/// Reads `pipe` to its end on its own thread; the bytes arrive on the returned channel.
+/// Reading both pipes this way keeps a chatty child from blocking on a full pipe.
+fn drain(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if pipe.read_to_end(&mut bytes).is_ok() {
+            let _ = tx.send(bytes);
+        }
+    });
+    rx
+}
+
+/// Parses `git status --porcelain=v2 -z` output. Records end in NUL; a path is the last
+/// field of its record and may hold any byte but NUL, so it is never split on spaces.
+fn parse_porcelain_v2(out: &[u8]) -> Result<Status> {
+    let malformed = |record: &[u8]| CoreError {
+        kind: ErrorKind::GitFailed,
+        message: "git status printed something memegit does not understand.".into(),
+        detail: Some(String::from_utf8_lossy(record).into_owned()),
+    };
+    let mut status = Status::default();
+    let mut records = out.split(|b| *b == 0).filter(|r| !r.is_empty());
+    while let Some(record) = records.next() {
+        match record[0] {
+            // `1 XY sub mH mI mW hH hI path`
+            b'1' => {
+                let (xy, path) = fields(record, 8).ok_or_else(|| malformed(record))?;
+                push_xy(&mut status, xy, path, None);
+            }
+            // `2 XY sub mH mI mW hH hI Xscore path`, then the original path as its own record.
+            b'2' => {
+                let (xy, path) = fields(record, 9).ok_or_else(|| malformed(record))?;
+                let old = records.next().ok_or_else(|| malformed(record))?;
+                push_xy(&mut status, xy, path, Some(old));
+            }
+            // `u XY sub m1 m2 m3 mW h1 h2 h3 path`
+            b'u' => {
+                let (_, path) = fields(record, 10).ok_or_else(|| malformed(record))?;
+                status.conflicted.push(lossy(path.as_bstr()));
+            }
+            // `? path`
+            b'?' => {
+                let path = record.get(2..).ok_or_else(|| malformed(record))?;
+                status
+                    .unstaged
+                    .push(change(path, None, ChangeKind::Untracked));
+            }
+            // `!` ignored (not requested) and `#` headers.
+            _ => {}
+        }
+    }
+    Ok(status)
+}
+
+/// Splits a record into its `XY` field and the path that follows `before_path` fields.
+fn fields(record: &[u8], before_path: usize) -> Option<(&[u8], &[u8])> {
+    let mut parts = record.splitn(before_path + 1, |b| *b == b' ');
+    let _kind = parts.next()?;
+    let xy = parts.next()?;
+    let path = parts.nth(before_path - 2)?;
+    (xy.len() == 2 && !path.is_empty()).then_some((xy, path))
+}
+
+/// Adds the index (`X`) and working tree (`Y`) halves of one porcelain entry.
+fn push_xy(status: &mut Status, xy: &[u8], path: &[u8], old: Option<&[u8]>) {
+    if let Some(kind) = porcelain_kind(xy[0]) {
+        let old = (kind == ChangeKind::Renamed).then_some(old).flatten();
+        status.staged.push(change(path, old, kind));
+    }
+    if let Some(kind) = porcelain_kind(xy[1]) {
+        status.unstaged.push(change(path, None, kind));
+    }
+}
+
+fn porcelain_kind(code: u8) -> Option<ChangeKind> {
+    Some(match code {
+        b'M' => ChangeKind::Modified,
+        b'T' => ChangeKind::TypeChanged,
+        // A copy (`C`) is only reported with `-C`; it is a new file all the same.
+        b'A' | b'C' => ChangeKind::Added,
+        b'D' => ChangeKind::Deleted,
+        b'R' => ChangeKind::Renamed,
+        _ => return None,
+    })
+}
+
+fn change(path: &[u8], old: Option<&[u8]>, kind: ChangeKind) -> FileChange {
+    FileChange {
+        path: lossy(path.as_bstr()),
+        old_path: old.map(|p| lossy(p.as_bstr())),
+        kind,
+    }
+}
+
+/// The status of `repo` computed in-process with `gix`, configured to match
+/// [`status_with_git`]: untracked folders collapsed, ignored files left out, renames
+/// detected between HEAD and the index. Never writes the index.
+///
+/// Reading every folder is what costs most in a large tree, so the search for untracked
+/// files is split into several directory walks that run at once, each limited by
+/// pathspec to its share of the tree, while tracked files are checked on other threads.
+pub fn status_with_gix(repo: &Repo) -> Result<Status> {
+    let gix = repo.gix();
+    let index = gix.index_or_empty().map_err(|e| failed(&e))?;
+    let precompose = gix
+        .filesystem_options()
+        .map_err(|e| failed(&e))?
+        .precompose_unicode;
+    let groups = walk_groups(repo.workdir(), &index, precompose)?;
+    let (tracked, untracked) = std::thread::scope(|scope| {
+        let walks: Vec<_> = groups
+            .iter()
+            .map(|patterns| scope.spawn(|| untracked_in(repo, &index, patterns)))
+            .collect();
+        let tracked = tracked_changes(&gix, index.clone());
+        let untracked: Result<Vec<Vec<FileChange>>> = walks
+            .into_iter()
+            .map(|walk| {
+                walk.join().unwrap_or_else(|_| {
+                    Err(CoreError::new(
+                        ErrorKind::Internal,
+                        "A directory walk stopped unexpectedly.",
+                    ))
+                })
+            })
+            .collect();
+        (tracked, untracked)
+    });
+    let mut status = tracked?;
+    status.unstaged.extend(untracked?.into_iter().flatten());
+    status.in_progress = in_progress(repo.git_dir());
+    sort(&mut status);
+    Ok(status)
+}
+
+/// Threads that compare tracked files with the index (mostly `lstat`).
+const STAT_THREADS: usize = 8;
+/// Directory walks that look for untracked files at the same time.
+const WALKERS: usize = 6;
+/// The most pathspecs the walks get in all; past it, fewer walks share the work.
+const MAX_PATTERNS: usize = 256;
+
+fn failed(e: &dyn std::fmt::Display) -> CoreError {
+    read_error("Could not read the status.", e)
+}
+
+/// Staged changes, unstaged changes to tracked files, and conflicts.
+fn tracked_changes(gix: &gix::Repository, index: gix::worktree::Index) -> Result<Status> {
+    let items = gix
+        .status(gix::progress::Discard)
+        .map_err(|e| failed(&e))?
+        .index(gix::worktree::IndexPersistedOrInMemory::Persisted(index))
+        .untracked_files(gix::status::UntrackedFiles::None)
+        .index_worktree_rewrites(None)
+        .index_worktree_options_mut(|o| o.thread_limit = Some(STAT_THREADS))
+        .into_iter(None)
+        .map_err(|e| failed(&e))?;
+    let mut status = Status::default();
+    for item in items {
+        match item.map_err(|e| failed(&e))? {
+            gix::status::Item::TreeIndex(change) => {
+                use gix::diff::index::Change as Diff;
+                let staged = match &change {
+                    Diff::Addition { location, .. } => file(location, None, ChangeKind::Added),
+                    Diff::Deletion { location, .. } => file(location, None, ChangeKind::Deleted),
+                    Diff::Modification {
+                        location,
+                        previous_entry_mode,
+                        entry_mode,
+                        ..
+                    } => {
+                        let kind = if kind_of(*previous_entry_mode) == kind_of(*entry_mode) {
+                            ChangeKind::Modified
+                        } else {
+                            ChangeKind::TypeChanged
+                        };
+                        file(location, None, kind)
+                    }
+                    Diff::Rewrite {
+                        source_location,
+                        location,
+                        copy,
+                        ..
+                    } => match copy {
+                        true => file(location, None, ChangeKind::Added),
+                        false => file(location, Some(source_location), ChangeKind::Renamed),
+                    },
+                };
+                status.staged.push(staged);
+            }
+            gix::status::Item::IndexWorktree(WorktreeItem::Modification {
+                rela_path,
+                status: entry,
+                ..
+            }) => {
+                let kind = match entry {
+                    EntryStatus::Conflict { .. } => {
+                        status.conflicted.push(lossy(rela_path.as_ref()));
+                        continue;
+                    }
+                    EntryStatus::Change(Change::Removed) => ChangeKind::Deleted,
+                    EntryStatus::Change(Change::Type { .. }) => ChangeKind::TypeChanged,
+                    EntryStatus::Change(_) => ChangeKind::Modified,
+                    EntryStatus::NeedsUpdate(_) | EntryStatus::IntentToAdd => continue,
+                };
+                status.unstaged.push(file(rela_path.as_ref(), None, kind));
+            }
+            // Untracked files come from the walks; rename tracking in the tree is off.
+            gix::status::Item::IndexWorktree(_) => {}
+        }
+    }
+    // A conflicted path's stages also differ from HEAD; Git lists it only as a conflict.
+    status.conflicted.sort();
+    status.conflicted.dedup();
+    let conflicted = &status.conflicted;
+    status
+        .staged
+        .retain(|c| conflicted.binary_search(&c.path).is_err());
+    Ok(status)
+}
+
+/// Untracked files and folders matched by `patterns`.
+fn untracked_in(
+    repo: &Repo,
+    index: &gix::index::State,
+    patterns: &[BString],
+) -> Result<Vec<FileChange>> {
+    let gix = repo.gix();
+    let options = gix
+        .dirwalk_options()
+        .map_err(|e| failed(&e))?
+        .emit_untracked(gix::dir::walk::EmissionMode::CollapseDirectory);
+    let mut found = gix::dir::walk::delegate::Collect::default();
+    gix.dirwalk(
+        index,
+        patterns,
+        &AtomicBool::new(false),
+        options,
+        &mut found,
+    )
+    .map_err(|e| failed(&e))?;
+    Ok(found
+        .unorded_entries
+        .into_iter()
+        .filter(|(entry, _)| entry.status == gix::dir::entry::Status::Untracked)
+        .map(|(entry, _)| {
+            let mut path = lossy(entry.rela_path.as_ref());
+            if matches!(
+                entry.disk_kind,
+                Some(gix::dir::entry::Kind::Directory | gix::dir::entry::Kind::Repository)
+            ) {
+                path.push('/');
+            }
+            FileChange {
+                path,
+                old_path: None,
+                kind: ChangeKind::Untracked,
+            }
+        })
+        .collect())
+}
+
+/// Splits the working tree into at most `WALKERS` groups of folders of similar size (by
+/// tracked files), plus one group for the loose files of the folders that were split,
+/// each group a list of literal pathspecs; an empty list walks the whole tree. Folders are split, largest first, until none
+/// holds more than twice its share.
+fn walk_groups(
+    workdir: &Path,
+    index: &gix::index::State,
+    precompose: bool,
+) -> Result<Vec<Vec<BString>>> {
+    let mut dirs: Vec<(BString, usize)> = Vec::new();
+    let mut files: Vec<BString> = Vec::new();
+    let root = std::fs::read_dir(workdir).map_err(|e| failed(&e))?;
+    list(
+        root,
+        BStr::new(""),
+        index,
+        precompose,
+        &mut dirs,
+        &mut files,
+    );
+    // Every pathspec is matched against every entry a walk visits, so the lists stay
+    // short: a top folder with more entries than that is walked whole, by one walk.
+    if dirs.len() + files.len() > MAX_PATTERNS {
+        return Ok(vec![Vec::new()]);
+    }
+    // A folder is split only when it alone would hold up the other walks, and only if
+    // its entries fit in the lists.
+    let too_large = (2 * index.entries().len() / WALKERS).max(1);
+    while let Some(largest) = (0..dirs.len()).max_by_key(|&i| dirs[i].1) {
+        if dirs[largest].1 <= too_large {
+            break;
+        }
+        let Ok(entries) = gix::path::from_bstr(dirs[largest].0.as_bstr())
+            .map_err(|_| ())
+            .and_then(|rel| std::fs::read_dir(workdir.join(rel)).map_err(|_| ()))
+        else {
+            break;
+        };
+        let (mut inner_dirs, mut inner_files) = (Vec::new(), Vec::new());
+        let dir = dirs[largest].0.clone();
+        list(
+            entries,
+            dir.as_bstr(),
+            index,
+            precompose,
+            &mut inner_dirs,
+            &mut inner_files,
+        );
+        if dirs.len() + files.len() + inner_dirs.len() + inner_files.len() > MAX_PATTERNS {
+            break;
+        }
+        dirs.swap_remove(largest);
+        dirs.append(&mut inner_dirs);
+        files.append(&mut inner_files);
+    }
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.1));
+    let mut groups: Vec<(usize, Vec<BString>)> = vec![(0, Vec::new()); WALKERS.min(dirs.len())];
+    for (dir, weight) in dirs {
+        let lightest = groups
+            .iter_mut()
+            .min_by_key(|g| g.0)
+            .expect("one group per folder at least");
+        lightest.0 += weight.max(1);
+        lightest.1.push(literal(dir.as_bstr()));
+    }
+    let mut out: Vec<Vec<BString>> = groups.into_iter().map(|(_, patterns)| patterns).collect();
+    if !files.is_empty() {
+        out.push(files.iter().map(|f| literal(f.as_bstr())).collect());
+    }
+    Ok(out)
+}
+
+/// Sorts the entries of the folder `parent` into folders (with how many tracked files each
+/// holds) and everything else. `.git` is left to the walk, which never enters it.
+fn list(
+    entries: std::fs::ReadDir,
+    parent: &BStr,
+    index: &gix::index::State,
+    precompose: bool,
+    dirs: &mut Vec<(BString, usize)>,
+    files: &mut Vec<BString>,
+) {
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.eq_ignore_ascii_case(".git") {
+            continue;
+        }
+        // Name folders as the walk will, which precomposes Unicode when Git does.
+        let name = match precompose {
+            true => gix::utils::str::precompose_os_string(name.into()),
+            false => name.into(),
+        };
+        let Ok(name) = gix::path::os_str_into_bstr(&name) else {
+            continue;
+        };
+        let mut path = BString::from(parent);
+        if !path.is_empty() {
+            path.push(b'/');
+        }
+        path.extend_from_slice(name);
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let mut prefix = path.clone();
+            prefix.push(b'/');
+            let tracked = index
+                .prefixed_entries_range(prefix.as_bstr())
+                .map_or(0, |r| r.len());
+            dirs.push((path, tracked));
+        } else {
+            files.push(path);
+        }
+    }
+}
+
+/// A pathspec that matches `path` (and, for a folder, everything in it) with no wildcards.
+fn literal(path: &BStr) -> BString {
+    let mut spec = BString::from(":(literal)");
+    spec.extend_from_slice(path);
+    spec
+}
+
+/// File (executable or not), symbolic link or submodule: a change between these is a type
+/// change, a change of the executable bit is not.
+fn kind_of(mode: gix::index::entry::Mode) -> gix::index::entry::Mode {
+    use gix::index::entry::Mode;
+    mode & (Mode::SYMLINK | Mode::COMMIT | Mode::DIR)
+}
+
+fn file(path: &BStr, old: Option<&BStr>, kind: ChangeKind) -> FileChange {
+    FileChange {
+        path: lossy(path),
+        old_path: old.map(lossy),
+        kind,
+    }
+}
+
+/// Which operation, if any, has left its marker in the git directory.
+fn in_progress(git_dir: &Path) -> Option<OpKind> {
+    let has = |name: &str| git_dir.join(name).exists();
+    // `rebase-apply` without `applying` is a rebase; with it, `git am`, which is none of these.
+    if has("rebase-merge") || has("rebase-apply") && !has("rebase-apply/applying") {
+        Some(OpKind::Rebase)
+    } else if has("MERGE_HEAD") {
+        Some(OpKind::Merge)
+    } else if has("CHERRY_PICK_HEAD") {
+        Some(OpKind::CherryPick)
+    } else if has("REVERT_HEAD") {
+        Some(OpKind::Revert)
+    } else {
+        None
+    }
+}
+
+fn sort(status: &mut Status) {
+    status.staged.sort_by(|a, b| a.path.cmp(&b.path));
+    status.unstaged.sort_by(|a, b| a.path.cmp(&b.path));
+    status.conflicted.sort();
+    status.conflicted.dedup();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn porcelain_records_are_parsed_by_bytes() {
+        let out = b"1 .M N... 100644 100644 100644 aa aa -dash with space\0\
+2 R. N... 100644 100644 100644 aa aa R100 new\nname\0old \"q\"\0\
+u UU N... 100644 100644 100644 100644 aa bb cc both\0\
+? dir/\0! ignored\0";
+        let s = parse_porcelain_v2(out).unwrap();
+        assert_eq!(s.unstaged[0].path, "-dash with space");
+        assert_eq!(s.unstaged[0].kind, ChangeKind::Modified);
+        assert_eq!(s.staged[0].path, "new\nname");
+        assert_eq!(s.staged[0].old_path.as_deref(), Some("old \"q\""));
+        assert_eq!(s.conflicted, ["both"]);
+        assert_eq!(s.unstaged[1].path, "dir/");
+        assert_eq!(s.unstaged.len(), 2);
+    }
+
+    #[test]
+    fn a_truncated_record_is_an_error() {
+        assert!(parse_porcelain_v2(b"1 .M N...\0").is_err());
+    }
+}

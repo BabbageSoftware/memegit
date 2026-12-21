@@ -1,0 +1,187 @@
+//! Change detection on real repositories and the real file system watcher.
+
+mod common;
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::TestRepo;
+use memegit_core::watch::{self, ChangeScope, Watcher};
+
+/// Every callback the watcher made, in order.
+#[derive(Clone, Default)]
+struct Calls(Arc<Mutex<Vec<Vec<ChangeScope>>>>);
+
+impl Calls {
+    fn watch(&self, t: &TestRepo) -> Watcher {
+        let calls = self.clone();
+        let watcher = watch::watch(&t.repo(), move |scopes| {
+            calls.0.lock().unwrap().push(scopes)
+        })
+        .expect("start watching");
+        // Let the stream start before the test changes anything.
+        std::thread::sleep(Duration::from_millis(300));
+        self.0.lock().unwrap().clear();
+        watcher
+    }
+
+    fn all(&self) -> Vec<Vec<ChangeScope>> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// Waits up to five seconds for a callback that includes `scope`.
+    fn wait_for(&self, scope: ChangeScope) -> bool {
+        wait_until(Duration::from_secs(5), || {
+            self.all().iter().any(|scopes| scopes.contains(&scope))
+        })
+    }
+}
+
+fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < limit {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    done()
+}
+
+#[test]
+fn classify_sorts_paths() {
+    let workdir = Path::new("/work/repo");
+    let git_dir = Path::new("/work/repo/.git");
+    let classify = |rel: &str| watch::classify(git_dir, workdir, &workdir.join(rel));
+    assert_eq!(classify(".git/index"), Some(ChangeScope::Index));
+    for refs in [
+        ".git/HEAD",
+        ".git/refs/heads/x",
+        ".git/packed-refs",
+        ".git/MERGE_HEAD",
+    ] {
+        assert_eq!(classify(refs), Some(ChangeScope::Refs), "{refs}");
+    }
+    for ignored in [".git/objects/ab/cd", ".git/index.lock"] {
+        assert_eq!(classify(ignored), None, "{ignored}");
+    }
+    assert_eq!(classify("src/a.rs"), Some(ChangeScope::Worktree));
+    assert_eq!(
+        watch::classify(git_dir, workdir, Path::new("/elsewhere/a.rs")),
+        None
+    );
+}
+
+#[test]
+fn changes_are_reported_by_scope() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"one\n");
+    t.commit("first");
+    let calls = Calls::default();
+    let _watcher = calls.watch(&t);
+
+    t.write("a.txt", b"two\n");
+    assert!(calls.wait_for(ChangeScope::Worktree), "{:?}", calls.all());
+    t.git(&["add", "a.txt"]);
+    assert!(calls.wait_for(ChangeScope::Index), "{:?}", calls.all());
+    t.git(&["commit", "-q", "-m", "second"]);
+    assert!(calls.wait_for(ChangeScope::Refs), "{:?}", calls.all());
+}
+
+#[test]
+fn ignored_directory_changes_do_not_fire() {
+    let t = TestRepo::new();
+    t.write(".gitignore", b"node_modules/\ntarget/\n");
+    t.commit("ignore");
+    t.write("node_modules/.keep", b"");
+    let calls = Calls::default();
+    let _watcher = calls.watch(&t);
+
+    for i in 0..200 {
+        t.write(&format!("node_modules/pkg{}/lib/index{i}.js", i % 10), b"x");
+        t.write(&format!("target/debug/deps/{i}.o"), b"x");
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(calls.all(), Vec::<Vec<ChangeScope>>::new());
+
+    t.write("src/kept.rs", b"x");
+    assert!(
+        calls.wait_for(ChangeScope::Worktree),
+        "the watcher still works"
+    );
+}
+
+#[test]
+fn ten_thousand_events_produce_at_most_three_callbacks() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    let calls = Calls::default();
+    let _watcher = calls.watch(&t);
+
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        for writer in 0..4 {
+            let t = &t;
+            scope.spawn(move || {
+                for i in 0..2_500 {
+                    t.write(&format!("many/{writer}/{i}.txt"), b"x");
+                }
+            });
+        }
+    });
+    let writing = start.elapsed();
+    std::thread::sleep(Duration::from_secs(1));
+    let all = calls.all();
+    assert!(
+        (1..=3).contains(&all.len()),
+        "{} callbacks for 10,000 files written in {writing:?}: {all:?}",
+        all.len()
+    );
+    assert!(all.iter().all(|s| s == &[ChangeScope::Worktree]));
+}
+
+#[test]
+fn deleting_the_workdir_reports_gone_without_panicking() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    let gone = Arc::new(AtomicBool::new(false));
+    let calls = Calls::default();
+    let watcher = {
+        let (gone, calls) = (gone.clone(), calls.clone());
+        watch::watch_with_gone(
+            &t.repo(),
+            move |scopes| calls.0.lock().unwrap().push(scopes),
+            move || gone.store(true, Ordering::SeqCst),
+        )
+        .expect("start watching")
+    };
+    std::thread::sleep(Duration::from_millis(300));
+
+    std::fs::remove_dir_all(t.path()).unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || gone.load(Ordering::SeqCst)),
+        "gone was reported"
+    );
+    // Nothing more is reported once the folder is gone, and dropping the watcher is prompt.
+    let after = calls.all().len();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(calls.all().len(), after);
+    let start = Instant::now();
+    drop(watcher);
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn dropping_the_watcher_stops_callbacks() {
+    let t = TestRepo::new();
+    let calls = Calls::default();
+    let watcher = calls.watch(&t);
+    drop(watcher);
+    t.write("a.txt", b"a\n");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(calls.all().is_empty());
+}
