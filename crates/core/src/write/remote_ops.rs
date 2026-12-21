@@ -406,7 +406,24 @@ impl RepoWriter {
                 .strip_prefix("refs/heads/")
                 .unwrap_or(&plan.target)
         );
-        let status = push_status(&out.stdout, &plan.source, &plan.target);
+        let line = status_line(&out.stdout, &plan.source, &plan.target);
+        let status = line
+            .as_ref()
+            .and_then(|(flag, summary)| classify(flag, summary));
+        // Git prints some reasons only in its status table (a server's `ng` text, for
+        // example): the one line's summary joins the detail, as text from the server.
+        let mut err = err;
+        if let Some((_, summary)) = &line {
+            let note = format!(
+                "Git's status for {}: {}",
+                plan.target,
+                shown_summary(summary)
+            );
+            err.detail = Some(match err.detail {
+                Some(detail) if !detail.is_empty() => format!("{detail}\n{note}"),
+                _ => note,
+            });
+        }
         Err(match (status, lease) {
             (Some(PushStatus::Behind), None) => CoreError {
                 kind: ErrorKind::PushRejected,
@@ -545,23 +562,37 @@ enum PushStatus {
     StaleLease,
 }
 
-/// The outcome of pushing `source` to `target`, read from `git push --porcelain`'s
-/// standard output: the first line for exactly that pair decides
-/// (`!\t<source>:<target>\t[rejected] (<reason>)`). Standard output is never cut by the
-/// runner, and the remote side cannot write to it: over SSH the transport's output is
-/// the protocol stream, and the server's messages reach standard error, which is never
-/// read here. The only server text on standard output is the reason in a
-/// `[remote rejected] (<reason>)` line, which follows its own line's start, so the first
-/// line for the pair is Git's own. Any other line, or none: `None`.
-fn push_status(stdout: &[u8], source: &str, target: &str) -> Option<PushStatus> {
+/// The most characters of a status line's summary shown in an error's detail.
+const MAX_SUMMARY_CHARS: usize = 300;
+
+/// The flag and summary of the status line for pushing `source` to `target`, read from
+/// `git push --porcelain`'s standard output (`<flag>\t<source>:<target>\t<summary>`),
+/// when there is **exactly one** such line; `None` when there is none or more than one.
+///
+/// Standard output is never cut by the runner, and the remote side cannot write to it:
+/// over SSH the transport's output is the protocol stream, and the server's messages
+/// reach standard error, which is never read here. Two things can still add a line that
+/// looks like a status line: the reason the server gives in `[remote rejected]
+/// (<reason>)`, which may hold a line break (so a forged line comes after Git's), and a
+/// line break in the remote's URL, which Git prints as `To <url>` (so a forged line
+/// comes before Git's). Either way there are then two lines for the pair, and nothing is
+/// decided from them.
+fn status_line(stdout: &[u8], source: &str, target: &str) -> Option<(String, String)> {
     let text = String::from_utf8_lossy(stdout);
     let prefix = format!("{source}:{target}\t");
-    let line = text.split('\n').find(|line| {
-        line.split_once('\t')
-            .is_some_and(|(_, rest)| rest.starts_with(&prefix))
-    })?;
-    let (flag, rest) = line.split_once('\t')?;
-    let summary = &rest[prefix.len()..];
+    let mut found = text.split('\n').filter_map(|line| {
+        let (flag, rest) = line.split_once('\t')?;
+        let summary = rest.strip_prefix(&prefix)?;
+        Some((flag.to_string(), summary.to_string()))
+    });
+    let one = found.next()?;
+    found.next().is_none().then_some(one)
+}
+
+/// Why Git did not update the ref, from its status line's flag and summary: only Git's
+/// own non-fast-forward family counts; anything else (`[remote rejected] (…)`, whose
+/// reason comes from the server, included) is `None`.
+fn classify(flag: &str, summary: &str) -> Option<PushStatus> {
     match (flag, summary) {
         ("!", "[rejected] (non-fast-forward)" | "[rejected] (fetch first)") => {
             Some(PushStatus::Behind)
@@ -569,6 +600,25 @@ fn push_status(stdout: &[u8], source: &str, target: &str) -> Option<PushStatus> 
         ("!", "[rejected] (stale info)") => Some(PushStatus::StaleLease),
         _ => None,
     }
+}
+
+/// `summary` as an error's detail shows it: it may hold the server's text, so control and
+/// format characters are dropped and it is cut at [`MAX_SUMMARY_CHARS`] characters.
+fn shown_summary(summary: &str) -> String {
+    let clean: String = summary
+        .chars()
+        .filter(|c| !c.is_control() && !crate::write::clone_url::is_format_char(*c))
+        .collect();
+    match clean.char_indices().nth(MAX_SUMMARY_CHARS) {
+        Some((cut, _)) => format!("{}…", &clean[..cut]),
+        None => clean,
+    }
+}
+
+/// Test helper: the decision for pushing `source` to `target`.
+#[cfg(test)]
+fn push_status(stdout: &[u8], source: &str, target: &str) -> Option<PushStatus> {
+    status_line(stdout, source, target).and_then(|(flag, summary)| classify(&flag, &summary))
 }
 
 /// A full commit id in hex: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits.
@@ -883,6 +933,38 @@ mod tests {
         ] {
             assert_eq!(status(out), None, "{out:?}");
         }
+    }
+
+    /// Exactly one line for the pushed pair decides: a forged line before Git's own (from
+    /// a line break in the remote's URL, printed as `To <url>`) or two identical lines
+    /// decide nothing.
+    #[test]
+    fn push_status_needs_exactly_one_line_for_the_pushed_ref() {
+        let status = |out: &str| push_status(out.as_bytes(), "refs/heads/main", "refs/heads/main");
+        let forged_before = "To /srv/x\n!\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)\n\
+                             !\trefs/heads/main:refs/heads/main\t[remote rejected] (pre-receive hook declined)\n\
+                             Done\n";
+        assert_eq!(status(forged_before), None);
+        let twice = "To /srv/r.git\n!\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)\n\
+                     !\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)\nDone\n";
+        assert_eq!(status(twice), None);
+        // Lines for other refs do not count against the one.
+        let other = "To /srv/r.git\n!\trefs/heads/x:refs/heads/x\t[rejected] (fetch first)\n\
+                     !\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)\nDone\n";
+        assert_eq!(status(other), Some(PushStatus::Behind));
+    }
+
+    /// A summary shown in a detail loses control and format characters and is bounded.
+    #[test]
+    fn a_shown_summary_is_plain_and_bounded() {
+        assert_eq!(
+            shown_summary("[remote rejected] (no\u{1b}[31m \u{202e}way)"),
+            "[remote rejected] (no[31m way)"
+        );
+        let long = "x".repeat(MAX_SUMMARY_CHARS + 50);
+        let shown = shown_summary(&long);
+        assert_eq!(shown.chars().count(), MAX_SUMMARY_CHARS + 1);
+        assert!(shown.ends_with('…'));
     }
 
     /// Names a case-insensitive APFS volume reads as one folder get one name key.

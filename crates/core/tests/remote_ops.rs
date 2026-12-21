@@ -1036,17 +1036,78 @@ async fn a_push_that_succeeds_still_succeeds_with_its_output_unchanged() {
     local.write("n.txt", b"n\n");
     let tip = local.commit("next");
     let (writer, oplog) = local.writer();
-    writer
-        .push(None, None, ignore(), &CancelToken::new())
-        .await
-        .unwrap();
+    let before = local.git(&["rev-parse", "refs/remotes/origin/main"]);
+    assert_ne!(before, tip);
+    // What the interface receives is `Ok(())`, as before `--porcelain`.
+    let result = writer.push(None, None, ignore(), &CancelToken::new()).await;
+    assert!(matches!(result, Ok(())), "{result:?}");
     assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), tip);
+    assert_eq!(local.git(&["rev-parse", "refs/remotes/origin/main"]), tip);
     let entry = oplog
         .list()
         .into_iter()
         .rfind(|e| e.command.contains(" push "))
         .unwrap();
     assert_eq!(entry.exit_code, Some(0));
+}
+
+/// A line break in the remote's address puts a forged status line on standard output
+/// before Git's own (`To <url>`): with a hook refusal as the real outcome, it is not a
+/// rejection.
+#[tokio::test(flavor = "current_thread")]
+async fn a_status_line_forged_through_the_remote_address_is_not_push_rejected() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let path = base.join("x\n!\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)");
+    std::fs::create_dir_all(&path).unwrap();
+    let out = std::process::Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .arg(&path)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    common::write_executable(
+        &path.join("hooks/pre-receive"),
+        "#!/bin/sh\necho 'policy says no' >&2\nexit 1\n",
+    );
+    let local = TestRepo::new();
+    local.commit("base");
+    local.git(&["remote", "add", "origin", &path.to_string_lossy()]);
+    let (writer, _) = local.writer();
+    let err = writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+}
+
+/// A refusal whose reason Git prints only in its status table shows that reason.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reason_given_only_in_the_status_line_is_shown_in_the_detail() {
+    let remote = remote_with_commit();
+    // A hook that prints nothing: Git's only reason is the status line's.
+    common::write_executable(
+        &remote.path().join("hooks/pre-receive"),
+        "#!/bin/sh\nexit 1\n",
+    );
+    let local = TestRepo::clone_from(&remote);
+    local.write("n.txt", b"n\n");
+    local.commit("next");
+    let (writer, _) = local.writer();
+    let err = writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    let detail = err.detail.unwrap();
+    assert!(
+        detail.contains(
+            "Git's status for refs/heads/main: [remote rejected] (pre-receive hook declined)"
+        ),
+        "{detail}"
+    );
 }
 
 /// Over SSH, whatever the server side writes on the SSH error channel reaches Git's
