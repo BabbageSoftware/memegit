@@ -16,6 +16,15 @@ use std::time::{Duration, SystemTime};
 
 use crate::{CoreError, ErrorKind, Result};
 
+#[cfg(not(target_os = "macos"))]
+compile_error!(
+    "memegit builds only for macOS. Another target needs, in src/platform: a process start \
+     time, a process list and opening a file without following links (macos.rs), and, \
+     outside Unix, Git's install locations, the test for an executable file, child process \
+     groups and how to end them, the terminal's descriptors and the credential-prompt \
+     socket (unix.rs)."
+);
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
