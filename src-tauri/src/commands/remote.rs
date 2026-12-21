@@ -7,10 +7,11 @@
 
 use std::path::{Path, PathBuf};
 
+use memegit_core::prompt::PromptRequest;
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::OpOutcome;
 use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops::{self, CloneUrl};
+use memegit_core::write::remote_ops::{self, CloneUrl, PushTarget};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
@@ -27,6 +28,14 @@ pub struct PromptId(#[specta(type = u32)] pub u64);
 #[tauri::command]
 pub fn prompt_answer(state: State<'_, AppState>, prompt_id: PromptId, answer: Option<String>) {
     state.prompt_answer(prompt_id.0, answer);
+}
+
+/// The credential prompts waiting for an answer now, oldest first; the first is the one
+/// shown. For an interface that starts listening after a prompt was raised. Never holds
+/// an answer.
+#[tauri::command]
+pub fn prompt_current(state: State<'_, AppState>) -> Vec<PromptRequest> {
+    state.prompts_pending()
 }
 
 /// Clones `url` into a new folder inside `dest`, the folder chosen with
@@ -85,6 +94,7 @@ async fn clone_into(
         &runner,
         url,
         &target,
+        Some(op.id()),
         started,
         on_progress,
         op.cancel_token(),
@@ -104,7 +114,7 @@ pub async fn fetch(
     let op = state.op_begin(&op_id)?;
     let writer = state.writer(id)?;
     let result = writer
-        .fetch(op_progress(&app, &op_id), op.cancel_token())
+        .fetch(Some(op.id()), op_progress(&app, &op_id), op.cancel_token())
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
     result
@@ -121,7 +131,7 @@ pub async fn pull(
     let op = state.op_begin(&op_id)?;
     let writer = state.writer(id)?;
     let result = writer
-        .pull(op_progress(&app, &op_id), op.cancel_token())
+        .pull(Some(op.id()), op_progress(&app, &op_id), op.cancel_token())
         .await;
     repo_changed(
         &app,
@@ -132,27 +142,40 @@ pub async fn pull(
 }
 
 /// Pushes the current branch of repository `id`, setting its upstream when it has none.
-/// `force_with_lease` replaces the remote branch only if it has not moved since it was
-/// last fetched; the interface confirms first.
+/// `lease`: force the push with `--force-with-lease`, replacing the remote branch only if
+/// it is still at that commit id, the `tracking_oid` of `push_target` the person saw; the
+/// interface confirms first. `PushRejected` when a push that is not forced is refused
+/// because the remote branch has commits this one does not.
 #[tauri::command]
 pub async fn push(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
-    force_with_lease: bool,
+    lease: Option<String>,
     op_id: String,
 ) -> Result<(), CoreError> {
     let op = state.op_begin(&op_id)?;
     let writer = state.writer(id)?;
     let result = writer
         .push(
-            force_with_lease,
+            Some(op.id()),
+            lease.as_deref(),
             op_progress(&app, &op_id),
             op.cancel_token(),
         )
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
     result
+}
+
+/// Where a push of repository `id`'s current branch would go, and where its remote
+/// branch was at the last fetch: what a force push confirmation shows and leases on.
+#[tauri::command]
+pub async fn push_target(state: State<'_, AppState>, id: RepoId) -> Result<PushTarget, CoreError> {
+    let writer = state.writer(id)?;
+    writer
+        .push_target(&memegit_core::write::CancelToken::new())
+        .await
 }
 
 /// Cancels running operation `op_id`, which then fails as `Cancelled`. Does nothing

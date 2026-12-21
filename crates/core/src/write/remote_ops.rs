@@ -23,8 +23,9 @@ use std::sync::{Arc, Mutex};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::platform::{self, DirIdentity};
+use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
-use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_cancellable};
+use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_as};
 use crate::write::progress::{Progress, Throttle, parse_line};
 use crate::write::{CancelToken, GitCmd, GitRunner, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, HeadState, Repo, Result};
@@ -70,15 +71,17 @@ pub async fn clone(
     on_progress: impl Fn(Progress) + Send + 'static,
     cancel: &CancelToken,
 ) -> Result<Repo> {
-    clone_with_start(runner, url, dest, |_| {}, on_progress, cancel).await
+    clone_with_start(runner, url, dest, None, |_| {}, on_progress, cancel).await
 }
 
 /// [`clone`], calling `on_start` with the checked address once the destination is claimed
 /// and prepared, just before Git runs; never when the clone is refused before that.
+/// `op_id` names the operation in the credential prompts it raises.
 pub async fn clone_with_start(
     runner: &GitRunner,
     url: &str,
     dest: &Path,
+    op_id: Option<&str>,
     on_start: impl FnOnce(&CloneUrl),
     on_progress: impl Fn(Progress) + Send + 'static,
     cancel: &CancelToken,
@@ -88,6 +91,7 @@ pub async fn clone_with_start(
         url,
         dest,
         ClaimName::Yes,
+        op_id,
         on_start,
         on_progress,
         cancel,
@@ -105,11 +109,14 @@ enum ClaimName {
 }
 
 /// The body of [`clone_with_start`].
+// The arguments of `clone_with_start` plus `claim_name`, which only tests vary.
+#[allow(clippy::too_many_arguments)]
 async fn clone_claiming(
     runner: &GitRunner,
     url: &str,
     dest: &Path,
     claim_name: ClaimName,
+    op_id: Option<&str>,
     on_start: impl FnOnce(&CloneUrl),
     on_progress: impl Fn(Progress) + Send + 'static,
     cancel: &CancelToken,
@@ -129,8 +136,19 @@ async fn clone_claiming(
     let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
     args.extend(["clone", "--progress", "--", url.as_str(), dest_arg]);
     let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+    let context = PromptContext {
+        op_id: op_id.map(str::to_string),
+        operation: PromptOperation::Clone,
+        asker: PromptAsker::Clone {
+            folder: dest
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            address: url.without_user(),
+        },
+    };
     on_start(&url);
-    let result = runner.run(parent, cmd, cancel).await;
+    let result = runner.run(parent, cmd, context, cancel).await;
     flush(&pacer);
     let mut err = match result {
         // A finished clone is kept even if it cannot be opened: the error says why.
@@ -258,6 +276,7 @@ impl RepoWriter {
     /// are gone from it. A repository with no remotes succeeds having done nothing.
     pub async fn fetch(
         &self,
+        op_id: Option<&str>,
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
     ) -> Result<()> {
@@ -268,7 +287,9 @@ impl RepoWriter {
         let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
         args.extend(["fetch", "--all", "--prune", "--progress"]);
         let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
-        let result = turn.run_cancellable(cmd, cancel).await;
+        let result = turn
+            .run_as(cmd, PromptOperation::Fetch, op_id, cancel)
+            .await;
         flush(&pacer);
         result.map(|_| ())
     }
@@ -285,6 +306,7 @@ impl RepoWriter {
     /// of an empty repository) pulls like any other.
     pub async fn pull(
         &self,
+        op_id: Option<&str>,
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
     ) -> Result<OpOutcome> {
@@ -311,7 +333,7 @@ impl RepoWriter {
         let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
         args.extend(["pull", "--progress"]);
         let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
-        let result = run_may_stop_cancellable(&turn, cmd, cancel).await;
+        let result = run_may_stop_as(&turn, cmd, PromptOperation::Pull, op_id, cancel).await;
         flush(&pacer);
         result
     }
@@ -322,81 +344,205 @@ impl RepoWriter {
     /// upstream's remote, else `origin`, else the only remote; with none of these it fails
     /// with "no remote to push to". To the upstream's remote the branch goes to the
     /// upstream branch; to any other remote, to the branch of the same name. With no
-    /// upstream, the push also sets one (`-u`).
+    /// upstream, the push also sets one (`-u`). [`RepoWriter::push_target`] says which.
     ///
-    /// `force_with_lease` replaces the remote branch only if it is still where this
-    /// repository last saw it: `--force-with-lease=<remote ref>:<id>`, with `<id>` read in
-    /// this turn from the remote-tracking branch (the upstream, or
-    /// `refs/remotes/<remote>/<name>`); refused when there is none. Never `--force`.
+    /// `lease`: force the push, replacing the remote branch only if it is still at that
+    /// commit id (`--force-with-lease=<remote ref>:<lease>`), the id the person saw when
+    /// they confirmed (see [`PushTarget::tracking_oid`]). Never `--force`. A forced push
+    /// the remote refuses because its branch moved fails as `GitFailed`, never
+    /// `PushRejected`, so it is not offered again as is.
+    ///
+    /// `PushRejected` when a push that is not forced is refused because the remote
+    /// branch has commits this one does not.
     pub async fn push(
         &self,
-        force_with_lease: bool,
+        op_id: Option<&str>,
+        lease: Option<&str>,
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
     ) -> Result<()> {
-        let turn = self.turn_cancellable(cancel).await?;
-        let branch = match turn.repo().head()? {
-            HeadState::Branch(name) => name,
-            HeadState::Detached(_) => {
-                return Err(refused(
-                    "HEAD is detached (not on a branch), so there is no branch to push. \
-                     Switch to a branch, or create one here, first.",
-                ));
-            }
-            HeadState::Unborn(name) => {
-                return Err(refused(format!(
-                    "The branch {name:?} has no commits yet, so there is nothing to push."
-                )));
-            }
-        };
-        let upstream = upstream_of(&turn, &branch, cancel).await?;
-        let remotes = remote_names(&turn, cancel).await?;
-        let push_remote = config_value(&turn, &format!("branch.{branch}.pushRemote"), cancel)
-            .await?
-            .or(config_value(&turn, "remote.pushDefault", cancel).await?);
-        let remote = push_remote
-            // `.` (a local upstream) is not a remote to push to.
-            .or_else(|| {
-                upstream
-                    .as_ref()
-                    .filter(|u| u.remote != ".")
-                    .map(|u| u.remote.clone())
-            })
-            .or_else(|| remotes.iter().find(|r| *r == "origin").cloned())
-            .or_else(|| (remotes.len() == 1).then(|| remotes[0].clone()))
-            .ok_or_else(|| refused("There is no remote to push to. Add a remote first."))?;
-        if !remotes.contains(&remote) {
-            return Err(refused(format!(
-                "There is no remote named {remote:?} to push to."
-            )));
+        if let Some(lease) = lease
+            && !is_object_id(lease)
+        {
+            return Err(refused(
+                "Cannot force push: the expected commit id is not valid.",
+            ));
         }
-
-        let source = format!("refs/heads/{branch}");
-        let (target, tracking) = match &upstream {
-            Some(up) if up.remote == remote => (up.merge.clone(), up.tracking.clone()),
-            _ => (source.clone(), format!("refs/remotes/{remote}/{branch}")),
-        };
+        let turn = self.turn_cancellable(cancel).await?;
+        let plan = push_plan(&turn, cancel).await?;
         let mut args: Vec<String> = NO_PROGRAM_TRANSPORTS.map(String::from).to_vec();
         args.extend(["push", "--progress", "--no-follow-tags"].map(String::from));
-        if upstream.is_none() {
+        if plan.sets_upstream {
             args.push("--set-upstream".into());
         }
-        if force_with_lease {
-            let Some(expected) = ref_id(&turn, &tracking, cancel).await? else {
-                return Err(refused(format!(
-                    "Cannot force push safely: there is no remote-tracking branch {} to \
-                     compare the remote with. Fetch first.",
-                    tracking.strip_prefix("refs/remotes/").unwrap_or(&tracking)
-                )));
-            };
-            args.push(format!("--force-with-lease={target}:{expected}"));
+        if let Some(lease) = lease {
+            args.push(format!("--force-with-lease={}:{lease}", plan.target));
         }
-        args.extend(["--".to_string(), remote, format!("{source}:{target}")]);
+        args.extend([
+            "--".to_string(),
+            plan.remote.clone(),
+            format!("{}:{}", plan.source, plan.target),
+        ]);
         let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
-        let result = turn.run_cancellable(cmd, cancel).await;
+        let result = turn.run_as(cmd, PromptOperation::Push, op_id, cancel).await;
         flush(&pacer);
-        result.map(|_| ())
+        result.map(|_| ()).map_err(|err| {
+            if err.kind != ErrorKind::GitFailed || !refused_as_behind(err.detail.as_deref()) {
+                return err;
+            }
+            let remote_branch = format!(
+                "{}/{}",
+                plan.remote,
+                plan.target
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(&plan.target)
+            );
+            match lease {
+                None => CoreError {
+                    kind: ErrorKind::PushRejected,
+                    message: format!(
+                        "The push was refused: {remote_branch} has commits that this branch \
+                         does not have. Pull first, or force push with a lease."
+                    ),
+                    detail: err.detail,
+                },
+                Some(lease) => CoreError {
+                    kind: ErrorKind::GitFailed,
+                    message: format!(
+                        "The forced push was refused: {remote_branch} is no longer at {}, \
+                         the commit you confirmed. Fetch, look at what changed, and decide \
+                         again.",
+                        &lease[..lease.len().min(10)]
+                    ),
+                    detail: err.detail,
+                },
+            }
+        })
     }
+
+    /// Where [`RepoWriter::push`] would push the current branch now, and the commit the
+    /// remote branch was at when this repository last fetched it. Refused as `push` is
+    /// (detached HEAD, no commits, no remote).
+    pub async fn push_target(&self, cancel: &CancelToken) -> Result<PushTarget> {
+        let turn = self.turn_cancellable(cancel).await?;
+        let plan = push_plan(&turn, cancel).await?;
+        let tracking_oid = ref_id(&turn, &plan.tracking, cancel).await?;
+        Ok(PushTarget {
+            remote: plan.remote,
+            branch: plan
+                .target
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&plan.target)
+                .to_string(),
+            tracking: plan
+                .tracking
+                .strip_prefix("refs/remotes/")
+                .unwrap_or(&plan.tracking)
+                .to_string(),
+            tracking_oid,
+            sets_upstream: plan.sets_upstream,
+        })
+    }
+}
+
+/// Where a push of the current branch goes: see [`RepoWriter::push_target`].
+#[derive(serde::Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct PushTarget {
+    /// The remote pushed to.
+    pub remote: String,
+    /// The branch on the remote, e.g. `main`.
+    pub branch: String,
+    /// This repository's copy of that branch, e.g. `origin/main`.
+    pub tracking: String,
+    /// The commit `tracking` points at: where the remote branch was at the last fetch.
+    /// `None` when there is no such copy (never fetched): a forced push is then not
+    /// possible.
+    pub tracking_oid: Option<String>,
+    /// True when the push also sets the branch's upstream (it has none).
+    pub sets_upstream: bool,
+}
+
+/// What [`push_plan`] decided.
+struct PushPlan {
+    remote: String,
+    /// `refs/heads/<branch>`.
+    source: String,
+    /// The full name of the branch on the remote.
+    target: String,
+    /// The full name of the remote-tracking branch for `target`.
+    tracking: String,
+    sets_upstream: bool,
+}
+
+/// Chooses the remote and branch [`RepoWriter::push`] pushes the current branch to.
+async fn push_plan(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<PushPlan> {
+    let branch = match turn.repo().head()? {
+        HeadState::Branch(name) => name,
+        HeadState::Detached(_) => {
+            return Err(refused(
+                "HEAD is detached (not on a branch), so there is no branch to push. \
+                 Switch to a branch, or create one here, first.",
+            ));
+        }
+        HeadState::Unborn(name) => {
+            return Err(refused(format!(
+                "The branch {name:?} has no commits yet, so there is nothing to push."
+            )));
+        }
+    };
+    let upstream = upstream_of(turn, &branch, cancel).await?;
+    let remotes = remote_names(turn, cancel).await?;
+    let push_remote = config_value(turn, &format!("branch.{branch}.pushRemote"), cancel)
+        .await?
+        .or(config_value(turn, "remote.pushDefault", cancel).await?);
+    let remote = push_remote
+        // `.` (a local upstream) is not a remote to push to.
+        .or_else(|| {
+            upstream
+                .as_ref()
+                .filter(|u| u.remote != ".")
+                .map(|u| u.remote.clone())
+        })
+        .or_else(|| remotes.iter().find(|r| *r == "origin").cloned())
+        .or_else(|| (remotes.len() == 1).then(|| remotes[0].clone()))
+        .ok_or_else(|| refused("There is no remote to push to. Add a remote first."))?;
+    if !remotes.contains(&remote) {
+        return Err(refused(format!(
+            "There is no remote named {remote:?} to push to."
+        )));
+    }
+    let source = format!("refs/heads/{branch}");
+    let (target, tracking) = match &upstream {
+        Some(up) if up.remote == remote => (up.merge.clone(), up.tracking.clone()),
+        _ => (source.clone(), format!("refs/remotes/{remote}/{branch}")),
+    };
+    Ok(PushPlan {
+        remote,
+        source,
+        target,
+        tracking,
+        sets_upstream: upstream.is_none(),
+    })
+}
+
+/// True when Git's standard error says the remote refused the update because its branch
+/// has commits the pushed one does not: a line of Git's own (not `remote: …`) starting
+/// `! [rejected]` with `(non-fast-forward)`, `(fetch first)` or `(stale info)`. A hook's
+/// refusal is `! [remote rejected]` and is not this. Git's messages are in English
+/// (`LC_MESSAGES=C`).
+fn refused_as_behind(stderr: Option<&str>) -> bool {
+    stderr.unwrap_or("").lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("! [rejected]")
+            && ["(non-fast-forward)", "(fetch first)", "(stale info)"]
+                .iter()
+                .any(|reason| line.trim_end().ends_with(reason))
+    })
+}
+
+/// A full commit id in hex: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits.
+fn is_object_id(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// A local branch's upstream, from its configuration.
@@ -705,6 +851,7 @@ mod tests {
             &url,
             &dest,
             ClaimName::No,
+            None,
             |_| {
                 // The first holds its claims and has made the folder; Git has not run.
                 let result = std::thread::scope(|s| {
@@ -714,6 +861,7 @@ mod tests {
                             &url,
                             &other,
                             ClaimName::No,
+                            None,
                             |_| panic!("the second clone must not start"),
                             |_| {},
                             &CancelToken::new(),

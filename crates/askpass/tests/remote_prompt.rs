@@ -17,9 +17,11 @@ use std::time::Duration;
 use common::{TestRepo, http_401_server_recording};
 use memegit_core::oplog::OpLog;
 use memegit_core::platform::locate_git;
-use memegit_core::prompt::{PromptEvent, PromptHub, PromptRequest};
+use memegit_core::prompt::{
+    PromptAsker, PromptContext, PromptEvent, PromptHub, PromptOperation, PromptRequest,
+};
 use memegit_core::write::remote_ops;
-use memegit_core::write::{CancelToken, EnvSource, GitRunner};
+use memegit_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
 use memegit_core::{CoreError, ErrorKind, Repo};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_memegit-askpass");
@@ -86,6 +88,52 @@ impl Setup {
                 .unwrap()
                 .block_on(remote_ops::clone(&runner, &url, &dest, |_| {}, &cancel))
         })
+    }
+
+    /// Starts cloning `url` into [`Setup::dest`] as operation `op_id`.
+    fn start_clone_op(
+        &self,
+        url: String,
+        op_id: &'static str,
+    ) -> JoinHandle<Result<Repo, CoreError>> {
+        let (runner, dest) = (self.runner.clone(), self.dest());
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(remote_ops::clone_with_start(
+                    &runner,
+                    &url,
+                    &dest,
+                    Some(op_id),
+                    |_| {},
+                    |_| {},
+                    &CancelToken::new(),
+                ))
+        })
+    }
+
+    /// A repository whose `origin` is this setup's asking server, and a fetch of it as
+    /// operation `op_id` from the queue of tab `repo_id`, started on a thread.
+    fn start_fetch(
+        &self,
+        repo_id: u32,
+        op_id: &'static str,
+    ) -> (TestRepo, JoinHandle<Result<(), CoreError>>) {
+        let local = TestRepo::new();
+        local.commit("base");
+        let url = format!("http://127.0.0.1:{}/team/repo.git", self.port);
+        local.git(&["remote", "add", "origin", &url]);
+        let writer = RepoWriter::new(local.repo(), self.runner.clone(), repo_id);
+        let fetch = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(writer.fetch(Some(op_id), |_| {}, &CancelToken::new()))
+        });
+        (local, fetch)
     }
 
     fn requested(&self) -> PromptRequest {
@@ -183,4 +231,113 @@ fn cancel_while_a_prompt_is_showing_withdraws_it_and_ends_as_cancelled() {
     let err = clone.join().unwrap().unwrap_err();
     assert_eq!(err.kind, ErrorKind::Cancelled, "{err:?}");
     assert!(!s.dest().exists());
+}
+
+/// The prompt of a clone names the clone, its folder, and the address without the user
+/// name or the password that were pasted in it.
+#[test]
+fn a_clone_prompt_names_its_folder_and_an_address_with_no_user_info() {
+    const SECRET: &str = "s3cr3t-77a1";
+    let s = setup();
+    let url = format!("http://alice:{SECRET}@127.0.0.1:{}/team/repo.git", s.port);
+    let clone = s.start_clone_op(url, "op-clone");
+    let asked = s.requested();
+    assert_eq!(
+        asked.context,
+        PromptContext {
+            op_id: Some("op-clone".into()),
+            operation: PromptOperation::Clone,
+            asker: PromptAsker::Clone {
+                folder: "repo".into(),
+                address: format!("http://127.0.0.1:{}/team/repo.git", s.port),
+            },
+        }
+    );
+    let shown = format!("{:?}", asked.context);
+    assert!(
+        !shown.contains("alice") && !shown.contains(SECRET),
+        "{shown}"
+    );
+    s.hub.answer(asked.prompt_id, None);
+    assert_eq!(
+        clone.join().unwrap().unwrap_err().kind,
+        ErrorKind::PromptRefused
+    );
+}
+
+/// The prompt of a fetch names the tab's repository and the fetch.
+#[test]
+fn a_fetch_prompt_names_its_repository_and_the_fetch() {
+    let s = setup();
+    let (local, fetch) = s.start_fetch(7, "op-fetch");
+    let asked = s.requested();
+    assert_eq!(
+        asked.context,
+        PromptContext {
+            op_id: Some("op-fetch".into()),
+            operation: PromptOperation::Fetch,
+            asker: PromptAsker::Repository {
+                id: 7,
+                name: local.repo().name(),
+            },
+        }
+    );
+    s.hub.answer(asked.prompt_id, None);
+    assert_eq!(
+        fetch.join().unwrap().unwrap_err().kind,
+        ErrorKind::PromptRefused
+    );
+}
+
+/// Two operations asking at once: each prompt carries its own operation's context, in
+/// the queue and when shown.
+#[test]
+fn prompts_of_two_concurrent_operations_carry_their_own_contexts() {
+    let s = setup();
+    let (local, fetch) = s.start_fetch(4, "op-fetch");
+    let clone = s.start_clone_op(
+        format!("http://127.0.0.1:{}/team/other.git", s.port),
+        "op-clone",
+    );
+    let first = s.requested();
+    let deadline = std::time::Instant::now() + WAIT;
+    while s.hub.pending().len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "both operations ask");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pending = s.hub.pending();
+    assert_eq!(pending[0], first);
+    let fetch_ctx = PromptContext {
+        op_id: Some("op-fetch".into()),
+        operation: PromptOperation::Fetch,
+        asker: PromptAsker::Repository {
+            id: 4,
+            name: local.repo().name(),
+        },
+    };
+    let clone_ctx = PromptContext {
+        op_id: Some("op-clone".into()),
+        operation: PromptOperation::Clone,
+        asker: PromptAsker::Clone {
+            folder: "repo".into(),
+            address: format!("http://127.0.0.1:{}/team/other.git", s.port),
+        },
+    };
+    let mut contexts: Vec<&PromptContext> = pending.iter().map(|p| &p.context).collect();
+    contexts.sort_by_key(|c| c.operation == PromptOperation::Clone);
+    assert_eq!(contexts, [&fetch_ctx, &clone_ctx]);
+
+    s.hub.answer(first.prompt_id, None);
+    let second = s.requested();
+    assert_eq!(second.prompt_id, pending[1].prompt_id);
+    assert_eq!(second.context, pending[1].context);
+    s.hub.answer(second.prompt_id, None);
+    assert_eq!(
+        fetch.join().unwrap().unwrap_err().kind,
+        ErrorKind::PromptRefused
+    );
+    assert_eq!(
+        clone.join().unwrap().unwrap_err().kind,
+        ErrorKind::PromptRefused
+    );
 }

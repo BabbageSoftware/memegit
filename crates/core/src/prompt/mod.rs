@@ -38,6 +38,42 @@ pub struct PromptRequest {
     pub text: String,
     /// True when the answer should be typed hidden (a password or passphrase).
     pub secret: bool,
+    /// Who asks and for what: set by the core when it starts the Git run that asks.
+    pub context: PromptContext,
+}
+
+/// Which Git run a prompt comes from. Attached by the core when it issues the run's
+/// token, from what it knows about that run: never from the helper, from Git's text,
+/// or from the interface. Holds nothing secret and nothing the remote sent.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, specta::Type)]
+pub struct PromptContext {
+    /// The `op_id` of the clone, fetch, pull or push this run belongs to; `None` for a
+    /// run that has none.
+    pub op_id: Option<String>,
+    pub operation: PromptOperation,
+    pub asker: PromptAsker,
+}
+
+/// What the asking Git run is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, specta::Type)]
+pub enum PromptOperation {
+    Fetch,
+    Pull,
+    Push,
+    Clone,
+    /// Any other Git command (for example one whose hook contacts a server).
+    OtherGitCommand,
+}
+
+/// Where the asking Git run works.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[serde(tag = "kind")]
+pub enum PromptAsker {
+    /// An open repository: the id its tab has and the name the tab shows.
+    Repository { id: u32, name: String },
+    /// A clone, which has no repository yet: the name of the folder it creates and the
+    /// address with no user name or password (`https://host/team/app.git`).
+    Clone { folder: String, address: String },
 }
 
 /// What the hub tells the interface.

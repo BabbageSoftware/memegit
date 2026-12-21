@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use super::{PROMPT_TIMEOUT, PromptEvent, PromptRequest, clean_text, is_secret};
+use super::{PROMPT_TIMEOUT, PromptContext, PromptEvent, PromptRequest, clean_text, is_secret};
 use crate::oplog::OpLog;
 use crate::platform::{self, PromptListener, PromptStream};
 use crate::{CoreError, ErrorKind, Result};
@@ -60,6 +60,8 @@ struct TokenEntry {
     key: u64,
     value: String,
     refused: Arc<AtomicBool>,
+    /// Given to every prompt raised with this token.
+    context: PromptContext,
 }
 
 struct Pending {
@@ -119,9 +121,9 @@ impl PromptHub {
         Ok(Arc::new(PromptHub { inner }))
     }
 
-    /// A new token for one Git operation. If the system random generator fails, a
-    /// token that every prompt is refused with.
-    pub fn issue_token(&self) -> PromptToken {
+    /// A new token for one Git operation, whose prompts carry `context`. If the system
+    /// random generator fails, a token that every prompt is refused with.
+    pub fn issue_token(&self, context: PromptContext) -> PromptToken {
         let refused = Arc::new(AtomicBool::new(false));
         let mut bytes = [0u8; TOKEN_BYTES];
         let value = match platform::random_bytes(&mut bytes) {
@@ -136,6 +138,7 @@ impl PromptHub {
                 key,
                 value: value.clone(),
                 refused: refused.clone(),
+                context,
             });
         }
         PromptToken {
@@ -179,6 +182,13 @@ impl PromptHub {
             }
         }
         state.show_next();
+    }
+
+    /// The prompts waiting for an answer now, oldest first; the first is the one shown.
+    /// Never holds an answer. Takes only the hub's own lock.
+    pub fn pending(&self) -> Vec<PromptRequest> {
+        let state = self.inner.state();
+        state.queue.iter().map(|p| p.request.clone()).collect()
     }
 
     /// Where helpers connect.
@@ -249,10 +259,10 @@ impl Inner {
         let mut found = None;
         for entry in &state.tokens {
             if constant_time_eq(entry.value.as_bytes(), token) {
-                found = Some((entry.key, entry.refused.clone()));
+                found = Some((entry.key, entry.refused.clone(), entry.context.clone()));
             }
         }
-        let (token_key, refused) = found?;
+        let (token_key, refused, context) = found?;
         // Once the person cancelled (or a prompt timed out), the operation gets no
         // further prompts: SSH's retries are refused without asking again.
         if refused.load(Ordering::SeqCst) {
@@ -267,6 +277,7 @@ impl Inner {
                 prompt_id,
                 secret: is_secret(&text),
                 text,
+                context,
             },
             token_key,
             shown: false,
@@ -290,9 +301,8 @@ impl Inner {
         };
         let pending = state.queue.remove(index).expect("index is in range");
         pending.refused.store(true, Ordering::SeqCst);
-        if pending.shown {
-            state.emit(PromptEvent::Withdrawn { prompt_id });
-        }
+        // Also when not shown yet: `PromptHub::pending` may have listed it.
+        state.emit(PromptEvent::Withdrawn { prompt_id });
         state.show_next();
         true
     }
@@ -304,7 +314,8 @@ impl Inner {
         let mut withdrawn = Vec::new();
         state.queue.retain(|p| {
             let keep = p.token_key != key;
-            if !keep && p.shown {
+            // Also when not shown yet: `PromptHub::pending` may have listed it.
+            if !keep {
                 withdrawn.push(p.request.prompt_id);
             }
             keep
@@ -325,11 +336,10 @@ impl Inner {
             state.tokens.clear();
             for pending in std::mem::take(&mut state.queue) {
                 pending.refused.store(true, Ordering::SeqCst);
-                if pending.shown {
-                    state.emit(PromptEvent::Withdrawn {
-                        prompt_id: pending.request.prompt_id,
-                    });
-                }
+                // Also when not shown yet: `PromptHub::pending` may have listed it.
+                state.emit(PromptEvent::Withdrawn {
+                    prompt_id: pending.request.prompt_id,
+                });
             }
             // The event thread ends once it has delivered what is queued.
             state.events = None;

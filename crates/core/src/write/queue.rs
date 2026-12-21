@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use crate::Result;
+use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
 use crate::repo::Repo;
 use crate::write::runner::{CancelToken, GitCmd, GitOutput, GitRunner};
 
@@ -11,6 +12,8 @@ use crate::write::runner::{CancelToken, GitCmd, GitOutput, GitRunner};
 pub struct RepoWriter {
     repo: Repo,
     runner: Arc<GitRunner>,
+    /// The id of the tab this repository is open in, given to the prompts it raises.
+    repo_id: u32,
     /// Held for the whole of each command, or of each [`WriteTurn`]. Fair, so turns
     /// are taken in arrival order; never poisoned, so a command that panics frees the
     /// queue as it unwinds.
@@ -33,10 +36,13 @@ pub struct WriteTurn<'a> {
 }
 
 impl RepoWriter {
-    pub fn new(repo: Repo, runner: Arc<GitRunner>) -> RepoWriter {
+    /// The queue of `repo`, open in the tab with id `repo_id`: credential prompts its
+    /// commands raise name that tab.
+    pub fn new(repo: Repo, runner: Arc<GitRunner>, repo_id: u32) -> RepoWriter {
         RepoWriter {
             repo,
             runner,
+            repo_id,
             turn: tokio::sync::Mutex::new(()),
             holder: std::sync::Mutex::new(None),
         }
@@ -115,10 +121,35 @@ impl WriteTurn<'_> {
         self.run_cancellable(cmd, &CancelToken::new()).await
     }
 
-    /// [`WriteTurn::run`] that `cancel` can stop.
+    /// [`WriteTurn::run`] that `cancel` can stop. A prompt it raises says
+    /// [`PromptOperation::OtherGitCommand`].
     pub async fn run_cancellable(&self, cmd: GitCmd, cancel: &CancelToken) -> Result<GitOutput> {
+        self.run_as(cmd, PromptOperation::OtherGitCommand, None, cancel)
+            .await
+    }
+
+    /// [`WriteTurn::run_cancellable`] for a run that is part of `operation`, named
+    /// `op_id` when it has one: a prompt it raises says so.
+    pub async fn run_as(
+        &self,
+        cmd: GitCmd,
+        operation: PromptOperation,
+        op_id: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<GitOutput> {
         let writer = self.writer;
-        writer.runner.run(writer.repo.workdir(), cmd, cancel).await
+        let context = PromptContext {
+            op_id: op_id.map(str::to_string),
+            operation,
+            asker: PromptAsker::Repository {
+                id: writer.repo_id,
+                name: writer.repo.name(),
+            },
+        };
+        writer
+            .runner
+            .run(writer.repo.workdir(), cmd, context, cancel)
+            .await
     }
 
     /// The repository this turn writes to.

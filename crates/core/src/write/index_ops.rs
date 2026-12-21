@@ -532,7 +532,7 @@ mod tests {
         let env = std::env::vars().collect();
         let git_at = platform::locate_git().unwrap();
         let runner = GitRunner::new(git_at, EnvSource::fixed(env), oplog.clone(), None, None);
-        let writer = RepoWriter::new(repo.clone(), Arc::new(runner));
+        let writer = RepoWriter::new(repo.clone(), Arc::new(runner), 1);
         let elsewhere = diff::blob_id(gix::hash::Kind::Sha1, b"expected\n").unwrap();
 
         // As if Git had written other content than proven.
@@ -580,7 +580,7 @@ mod tests {
         let env = std::env::vars().collect();
         let git_at = platform::locate_git().unwrap();
         let runner = GitRunner::new(git_at, EnvSource::fixed(env), oplog, None, None);
-        let writer = RepoWriter::new(repo.clone(), Arc::new(runner));
+        let writer = RepoWriter::new(repo.clone(), Arc::new(runner), 1);
         let elsewhere = diff::blob_id(gix::hash::Kind::Sha1, b"expected\n").unwrap();
         let before = index_entry(&repo, "f.txt").unwrap();
         // A held index lock makes `update-index` fail.

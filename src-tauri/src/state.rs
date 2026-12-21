@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use memegit_core::graph::{GraphLen, GraphStore};
 use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::GitLocation;
-use memegit_core::prompt::PromptHub;
+use memegit_core::prompt::{PromptHub, PromptRequest};
 use memegit_core::watch::{ChangeScope, Watcher};
 use memegit_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
 use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result};
@@ -201,6 +201,11 @@ impl RunningOp<'_> {
     pub fn cancel_token(&self) -> &CancelToken {
         &self.cancel
     }
+
+    /// The operation's id, in lower case.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 impl Drop for RunningOp<'_> {
@@ -273,6 +278,16 @@ impl AppState {
         let _ = self.prompts.set((hub, askpass));
     }
 
+    /// The credential prompts waiting for an answer, oldest first; empty without a hub.
+    /// Lock order: `prompts` is a `OnceLock` (no lock); the hub's own lock is taken
+    /// alone, with no `AppState` lock held.
+    pub fn prompts_pending(&self) -> Vec<PromptRequest> {
+        match self.prompts.get() {
+            Some((hub, _)) => hub.pending(),
+            None => Vec::new(),
+        }
+    }
+
     /// Answers credential prompt `prompt_id`; `None` cancels it. Ignored when that
     /// prompt is not pending.
     pub fn prompt_answer(&self, prompt_id: u64, answer: Option<String>) {
@@ -335,7 +350,7 @@ impl AppState {
         let runner = writes.runner.clone()?;
         let writer = writers
             .entry(id)
-            .or_insert_with(|| Arc::new(RepoWriter::new(repo, runner)));
+            .or_insert_with(|| Arc::new(RepoWriter::new(repo, runner, id.0)));
         Ok(writer.clone())
     }
 

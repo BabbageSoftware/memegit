@@ -15,7 +15,7 @@ use tokio::sync::Notify;
 
 use crate::oplog::OpLog;
 use crate::platform::{self, GitLocation};
-use crate::prompt::PromptHub;
+use crate::prompt::{PromptContext, PromptHub};
 use crate::write::env::EnvSource;
 use crate::{CoreError, ErrorKind, Result};
 
@@ -185,13 +185,20 @@ impl GitRunner {
         }
     }
 
-    /// Runs `git cmd.args` in `cwd` and logs it.
+    /// Runs `git cmd.args` in `cwd` and logs it. A credential prompt it raises carries
+    /// `context`, which says which run is asking.
     ///
     /// `GitFailed` (stderr in `detail`) when the exit code is not in `ok_codes`;
     /// `PromptRefused` instead when a credential prompt of this command was
     /// cancelled or timed out; `Cancelled` when `cancel` fires first; `Io` when
     /// `git` cannot start.
-    pub async fn run(&self, cwd: &Path, cmd: GitCmd, cancel: &CancelToken) -> Result<GitOutput> {
+    pub async fn run(
+        &self,
+        cwd: &Path,
+        cmd: GitCmd,
+        context: PromptContext,
+        cancel: &CancelToken,
+    ) -> Result<GitOutput> {
         let env = tokio::select! {
             env = self.env.get() => env,
             _ = cancel.cancelled() => return Err(cancelled()),
@@ -219,7 +226,7 @@ impl GitRunner {
 
         // Valid while this command runs; dropped on every return below, which
         // withdraws any prompt it still has pending.
-        let token = self.prompts.as_ref().map(|hub| hub.issue_token());
+        let token = self.prompts.as_ref().map(|hub| hub.issue_token(context));
         let prompt_env = match (&self.prompts, &token) {
             (Some(hub), Some(token)) => vec![
                 (

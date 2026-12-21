@@ -121,6 +121,22 @@ impl CloneUrl {
         &self.url
     }
 
+    /// The address with no user name (and so no password): what a credential prompt
+    /// shows. `https://alice@host/app.git` → `https://host/app.git`, `git@host:app` →
+    /// `host:app`.
+    pub fn without_user(&self) -> String {
+        let (head, rest) = self.url.split_at(self.path_start);
+        let scheme_len = SCHEMES
+            .iter()
+            .find(|s| head.starts_with(**s))
+            .map_or(0, |s| s.len());
+        let (scheme, authority) = head.split_at(scheme_len);
+        let authority = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host);
+        format!("{scheme}{authority}{rest}")
+    }
+
     /// True when the pasted address held a password, which was removed.
     pub fn password_removed(&self) -> bool {
         self.password_removed

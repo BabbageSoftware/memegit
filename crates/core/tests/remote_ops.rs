@@ -690,7 +690,10 @@ async fn fetch_prunes_deleted_remote_branches() {
     remote.git(&["branch", "-D", "gone"]);
     remote.git(&["branch", "new", "main"]);
     let (writer, oplog) = local.writer();
-    writer.fetch(ignore(), &CancelToken::new()).await.unwrap();
+    writer
+        .fetch(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
     assert!(!has_ref(&local, "refs/remotes/origin/gone"));
     assert!(has_ref(&local, "refs/remotes/origin/new"));
     let fetch = last_command(&oplog, " fetch ");
@@ -707,7 +710,10 @@ async fn fetch_with_no_remotes_does_nothing() {
     let repo = TestRepo::new();
     repo.commit("base");
     let (writer, oplog) = repo.writer();
-    writer.fetch(ignore(), &CancelToken::new()).await.unwrap();
+    writer
+        .fetch(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
     assert!(oplog.list().iter().all(|e| !e.command.contains(" fetch ")));
 }
 
@@ -724,7 +730,7 @@ async fn cancelled_fetch_leaves_the_queue_usable() {
     ]);
     let (writer, _) = local.writer();
     let cancel = CancelToken::new();
-    let (result, ()) = tokio::join!(writer.fetch(ignore(), &cancel), async {
+    let (result, ()) = tokio::join!(writer.fetch(None, ignore(), &cancel), async {
         tokio::time::sleep(Duration::from_millis(500)).await;
         cancel.cancel();
     });
@@ -732,7 +738,10 @@ async fn cancelled_fetch_leaves_the_queue_usable() {
 
     local.git(&["remote", "remove", "silent"]);
     remote.git(&["branch", "later", "main"]);
-    writer.fetch(ignore(), &CancelToken::new()).await.unwrap();
+    writer
+        .fetch(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
     assert!(has_ref(&local, "refs/remotes/origin/later"));
 }
 
@@ -754,7 +763,10 @@ async fn pull_fast_forwards() {
     theirs.git(&["push", "-q", "origin", "main"]);
     let (writer, _) = ours.writer();
     let seen = Seen::default();
-    let outcome = writer.pull(seen.sink(), &CancelToken::new()).await.unwrap();
+    let outcome = writer
+        .pull(None, seen.sink(), &CancelToken::new())
+        .await
+        .unwrap();
     assert_eq!(outcome, OpOutcome::Done);
     assert_eq!(ours.git(&["rev-parse", "HEAD"]), new);
     assert!(ours.path().join("b.txt").exists());
@@ -770,7 +782,7 @@ async fn pull_with_diverged_history_and_no_strategy_reports_gits_message() {
     let mine = ours.commit("ours");
     let (writer, _) = ours.writer();
     let err = writer
-        .pull(ignore(), &CancelToken::new())
+        .pull(None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
@@ -794,7 +806,10 @@ async fn pull_that_conflicts_returns_conflicts() {
     ours.commit("ours");
     ours.git(&["config", "pull.rebase", "false"]);
     let (writer, _) = ours.writer();
-    let outcome = writer.pull(ignore(), &CancelToken::new()).await.unwrap();
+    let outcome = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
     assert_eq!(outcome, OpOutcome::Conflicts);
     let state = status::status(&ours.repo()).unwrap();
     assert_eq!(state.conflicted.len(), 1);
@@ -807,14 +822,14 @@ async fn pull_is_refused_on_a_detached_head_without_an_upstream_or_mid_merge() {
 
     ours.git(&["switch", "-q", "--detach"]);
     let err = writer
-        .pull(ignore(), &CancelToken::new())
+        .pull(None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert_refused(&err, "detached");
 
     ours.git(&["switch", "-q", "-c", "local-only"]);
     let err = writer
-        .pull(ignore(), &CancelToken::new())
+        .pull(None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert_refused(&err, "no upstream");
@@ -826,7 +841,7 @@ async fn pull_is_refused_on_a_detached_head_without_an_upstream_or_mid_merge() {
     ours.commit("main");
     assert!(!ours.try_git(&["merge", "local-only"]));
     let err = writer
-        .pull(ignore(), &CancelToken::new())
+        .pull(None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert_refused(&err, "in progress");
@@ -854,7 +869,7 @@ async fn push_sets_upstream_when_missing() {
     let tip = local.commit("feature");
     let (writer, oplog) = local.writer();
     writer
-        .push(false, ignore(), &CancelToken::new())
+        .push(None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(remote.git(&["rev-parse", "refs/heads/feature"]), tip);
@@ -876,7 +891,7 @@ async fn push_sets_upstream_when_missing() {
     local.write("g.txt", b"g\n");
     let next = local.commit("more");
     writer
-        .push(false, ignore(), &CancelToken::new())
+        .push(None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(remote.git(&["rev-parse", "refs/heads/feature"]), next);
@@ -892,7 +907,7 @@ async fn push_goes_to_the_upstream_branch_even_under_another_name() {
     let tip = local.commit("mine");
     let (writer, _) = local.writer();
     writer
-        .push(false, ignore(), &CancelToken::new())
+        .push(None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), tip);
@@ -911,7 +926,7 @@ async fn push_chooses_push_remote_then_push_default_then_origin_then_the_only_re
     let never = CancelToken::new();
     let push = |branch: &'static str| {
         local.git(&["switch", "-q", "-c", branch]);
-        writer.push(false, ignore(), &never)
+        writer.push(None, None, ignore(), &never)
     };
 
     local.git(&["remote", "add", "solo", &solo.url()]);
@@ -946,14 +961,14 @@ async fn push_with_several_remotes_and_no_origin_is_refused() {
     local.git(&["remote", "add", "two", &two.url()]);
     let (writer, _) = local.writer();
     let err = writer
-        .push(false, ignore(), &CancelToken::new())
+        .push(None, None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert_refused(&err, "no remote to push to");
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn rejected_push_reports_the_rejection() {
+async fn a_non_fast_forward_push_is_push_rejected() {
     let (remote, ours, theirs) = two_clones();
     theirs.write("b.txt", b"b\n");
     let theirs_tip = theirs.commit("theirs");
@@ -962,31 +977,90 @@ async fn rejected_push_reports_the_rejection() {
     ours.commit("ours");
     let (writer, _) = ours.writer();
     let err = writer
-        .push(false, ignore(), &CancelToken::new())
+        .push(None, None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
-    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert_eq!(err.kind, ErrorKind::PushRejected, "{err:?}");
     let detail = err.detail.unwrap();
     assert!(detail.contains("[rejected]"), "{detail}");
-    assert!(err.message.contains("failed to push"), "{}", err.message);
+    assert!(
+        err.message.contains("origin/main has commits"),
+        "{}",
+        err.message
+    );
     assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), theirs_tip);
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn force_push_uses_force_with_lease_and_fails_when_the_remote_moved() {
-    let (remote, ours, theirs) = two_clones();
-    let seen_base = ours.git(&["rev-parse", "refs/remotes/origin/main"]);
-    theirs.write("b.txt", b"b\n");
-    let theirs_tip = theirs.commit("theirs");
-    theirs.git(&["push", "-q", "origin", "main"]);
-    ours.git(&["commit", "-q", "--amend", "-m", "rewritten"]);
-    let (writer, oplog) = ours.writer();
-
+async fn a_push_refused_by_a_server_hook_is_not_push_rejected() {
+    let remote = remote_with_commit();
+    common::write_executable(
+        &remote.path().join("hooks/pre-receive"),
+        "#!/bin/sh\necho 'policy says no' >&2\nexit 1\n",
+    );
+    let local = TestRepo::clone_from(&remote);
+    local.write("n.txt", b"n\n");
+    local.commit("next");
+    let (writer, _) = local.writer();
     let err = writer
-        .push(true, ignore(), &CancelToken::new())
+        .push(None, None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    let detail = err.detail.unwrap();
+    assert!(detail.contains("[remote rejected]"), "{detail}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_server_line_that_imitates_a_rejection_is_not_push_rejected() {
+    let remote = remote_with_commit();
+    common::write_executable(
+        &remote.path().join("hooks/pre-receive"),
+        "#!/bin/sh\necho ' ! [rejected]        main -> main (non-fast-forward)' >&2\nexit 1\n",
+    );
+    let local = TestRepo::clone_from(&remote);
+    local.write("n.txt", b"n\n");
+    local.commit("next");
+    let (writer, _) = local.writer();
+    let err = writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn force_push_leases_on_the_commit_the_person_saw_and_a_stale_lease_is_not_push_rejected() {
+    let (remote, ours, theirs) = two_clones();
+    ours.git(&["commit", "-q", "--amend", "-m", "rewritten"]);
+    let (writer, oplog) = ours.writer();
+    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    let seen_base = ours.git(&["rev-parse", "refs/remotes/origin/main"]);
+    assert_eq!(target.tracking_oid.as_deref(), Some(seen_base.as_str()));
+    assert_eq!(
+        (target.remote.as_str(), target.branch.as_str()),
+        ("origin", "main")
+    );
+    assert_eq!(target.tracking, "origin/main");
+    assert!(!target.sets_upstream);
+
+    // Someone pushes, and a fetch brings it in, after the person confirmed: the lease
+    // is still the commit they saw, so the push is refused and nothing is lost.
+    theirs.write("b.txt", b"b\n");
+    let theirs_tip = theirs.commit("theirs");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    ours.git(&["fetch", "-q"]);
+    let err = writer
+        .push(
+            None,
+            target.tracking_oid.as_deref(),
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert!(err.message.contains("no longer at"), "{}", err.message);
     assert!(err.detail.unwrap().contains("stale info"));
     assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), theirs_tip);
     let command = last_command(&oplog, " push ");
@@ -999,10 +1073,16 @@ async fn force_push_uses_force_with_lease_and_fails_when_the_remote_moved() {
         "{command}"
     );
 
-    // Once the remote's move has been seen, the lease holds and the push replaces it.
-    ours.git(&["fetch", "-q"]);
+    // Leasing on what the person now sees replaces the remote branch.
+    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    assert_eq!(target.tracking_oid.as_deref(), Some(theirs_tip.as_str()));
     writer
-        .push(true, ignore(), &CancelToken::new())
+        .push(
+            None,
+            target.tracking_oid.as_deref(),
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1012,17 +1092,31 @@ async fn force_push_uses_force_with_lease_and_fails_when_the_remote_moved() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn force_push_without_a_remote_tracking_branch_is_refused() {
+async fn push_target_of_a_branch_never_pushed_has_no_lease_and_sets_upstream() {
     let remote = remote_with_commit();
     let local = TestRepo::clone_from(&remote);
     local.git(&["switch", "-q", "-c", "new"]);
     let (writer, oplog) = local.writer();
-    let err = writer
-        .push(true, ignore(), &CancelToken::new())
-        .await
-        .unwrap_err();
-    assert_refused(&err, "no remote-tracking branch origin/new");
+    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    assert_eq!(target.tracking, "origin/new");
+    assert_eq!(target.tracking_oid, None);
+    assert!(target.sets_upstream);
     assert!(oplog.list().iter().all(|e| !e.command.contains(" push ")));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_lease_that_is_not_a_commit_id_is_refused_before_git_runs() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    let (writer, oplog) = local.writer();
+    for lease in ["", "HEAD", "--force", "abc123"] {
+        let err = writer
+            .push(None, Some(lease), ignore(), &CancelToken::new())
+            .await
+            .unwrap_err();
+        assert_refused(&err, "expected commit id is not valid");
+    }
+    assert!(oplog.list().is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1032,7 +1126,7 @@ async fn push_from_detached_head_is_refused_with_a_clear_message() {
     local.git(&["switch", "-q", "--detach"]);
     let (writer, oplog) = local.writer();
     let err = writer
-        .push(false, ignore(), &CancelToken::new())
+        .push(None, None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert_refused(&err, "HEAD is detached");
@@ -1045,7 +1139,7 @@ async fn push_with_no_remote_is_refused() {
     local.commit("base");
     let (writer, oplog) = local.writer();
     let err = writer
-        .push(false, ignore(), &CancelToken::new())
+        .push(None, None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert_refused(&err, "no remote to push to");
@@ -1062,7 +1156,7 @@ async fn push_never_pushes_tags() {
     local.git(&["tag", "-a", "v1", "-m", "v1"]);
     let (writer, _) = local.writer();
     writer
-        .push(false, ignore(), &CancelToken::new())
+        .push(None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert!(!has_ref(&remote, "refs/tags/v1"));
@@ -1077,11 +1171,14 @@ async fn cancelled_push_before_its_turn_runs_nothing_and_frees_the_queue() {
     let (writer, oplog) = local.writer();
     let cancel = CancelToken::new();
     cancel.cancel();
-    let err = writer.push(false, ignore(), &cancel).await.unwrap_err();
+    let err = writer
+        .push(None, None, ignore(), &cancel)
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Cancelled);
     assert!(oplog.list().is_empty());
     writer
-        .push(false, ignore(), &CancelToken::new())
+        .push(None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(remote.git(&["rev-parse", "refs/heads/main"]), tip);
@@ -1290,7 +1387,10 @@ async fn pull_into_a_clone_of_an_empty_repository_takes_the_first_commit() {
     let first = theirs.commit("first");
     theirs.git(&["push", "-q", "origin", "main"]);
     let (writer, _) = ours.writer();
-    let outcome = writer.pull(ignore(), &CancelToken::new()).await.unwrap();
+    let outcome = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
     assert_eq!(outcome, OpOutcome::Done);
     assert_eq!(ours.git(&["rev-parse", "main"]), first);
     assert_eq!(

@@ -175,7 +175,7 @@ impl TestRepo {
         let oplog = Arc::new(OpLog::new(|_| {}));
         let git = memegit_core::platform::locate_git().expect("locate git");
         let runner = GitRunner::new(git, EnvSource::fixed(env), oplog.clone(), None, None);
-        (RepoWriter::new(self.repo(), Arc::new(runner)), oplog)
+        (RepoWriter::new(self.repo(), Arc::new(runner), 1), oplog)
     }
 
     /// Stages everything and commits with `msg`; returns the new commit's id.
