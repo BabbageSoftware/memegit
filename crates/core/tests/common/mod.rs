@@ -107,6 +107,28 @@ impl TestRepo {
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
     }
 
+    /// Commits nothing new with `msg`, authored and committed at `seconds` since the Unix
+    /// epoch; returns the new commit's id.
+    pub fn commit_at(&self, msg: &str, seconds: i64) -> String {
+        let date = format!("{seconds} +0000");
+        let out = Command::new("git")
+            .args(["commit", "-q", "--allow-empty", "-m", msg])
+            .current_dir(&self.path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &self.global_config)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git commit failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        self.git(&["rev-parse", "HEAD"])
+    }
+
     /// Stages everything and commits with `msg`; returns the new commit's id.
     pub fn commit(&self, msg: &str) -> String {
         self.git(&["add", "-A"]);

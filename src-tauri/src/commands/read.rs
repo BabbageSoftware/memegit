@@ -53,7 +53,7 @@ pub async fn graph_rows(
 
 /// How many graph rows are known, whether the walk is complete, and the graph's generation.
 #[tauri::command]
-pub fn graph_len(state: State<'_, AppState>, id: RepoId) -> Result<GraphLength, CoreError> {
+pub async fn graph_len(state: State<'_, AppState>, id: RepoId) -> Result<GraphLength, CoreError> {
     let graph = state.graph(id)?;
     let len = graph.store.len();
     Ok(GraphLength {

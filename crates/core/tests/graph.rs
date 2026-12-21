@@ -309,32 +309,140 @@ fn rows_read_in_pages_match_rows_read_at_once() {
     assert!(whole == paged);
 }
 
-#[test]
-fn every_line_drawn_ends_where_the_next_row_begins() {
-    // Lines leave a row's bottom and arrive at the next row's top: an edge that arrives at
-    // the next row's lane is a line into that commit; every other edge passes the row by and
-    // must leave it again at the same lane.
-    let store = complete(&Repo::open(history()).unwrap());
-    let rows = all_rows(&store);
-    for (i, pair) in rows.windows(2).enumerate() {
-        let (row, next) = (&pair[0], &pair[1]);
-        for edge in &row.edges {
-            if edge.to != next.lane {
-                assert!(
-                    next.edges
-                        .iter()
-                        .any(|e| e.from == edge.to && e.from != next.lane),
-                    "row {i}: line into lane {} goes nowhere",
-                    edge.to
-                );
-            }
+/// Follows a line that leaves row `from` in `lane` down to the row whose commit it reaches.
+fn follow(rows: &[GraphRow], from: usize, mut lane: u16) -> usize {
+    for (r, row) in rows.iter().enumerate().skip(from + 1) {
+        if row.lane == lane {
+            return r;
         }
-        let arriving = row.edges.iter().any(|e| e.to == next.lane);
-        let is_tip = !next.refs.is_empty();
-        assert!(arriving || is_tip, "row {} has no line into it", i + 1);
+        let edge = row.edges.iter().find(|e| e.from == lane);
+        let edge = edge.unwrap_or_else(|| panic!("a line from row {from} stops at row {r}"));
+        lane = edge.to;
     }
-    let last = rows.last().unwrap();
-    assert!(last.edges.is_empty(), "the root commit has no edges");
+    panic!("a line from row {from} runs off the bottom")
+}
+
+/// Every commit has a row, sits above its parents, and its own lines (those leaving its
+/// lane) end at exactly its parents' rows, per `git rev-list --parents --all`.
+fn assert_lines_reach_parents(store: &GraphStore, dir: &Path) {
+    let rows = all_rows(store);
+    let commits = parents_of_everything(dir);
+    assert_eq!(rows.len(), commits.len(), "one row per commit");
+    let row_of: HashMap<&str, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.oid.as_str(), i))
+        .collect();
+    for ids in &commits {
+        let child = row_of[ids[0].as_str()];
+        let row = &rows[child];
+        let mut parents: Vec<usize> = ids[1..].iter().map(|p| row_of[p.as_str()]).collect();
+        for &parent in &parents {
+            assert!(parent > child, "{} is not above its parent", ids[0]);
+        }
+        let mut reached: Vec<usize> = row
+            .edges
+            .iter()
+            .filter(|e| e.from == row.lane)
+            .map(|e| follow(&rows, child, e.to))
+            .collect();
+        parents.sort();
+        reached.sort();
+        assert_eq!(reached, parents, "the lines of {}", ids[0]);
+        assert_eq!(row.is_merge, parents.len() > 1);
+    }
+}
+
+/// Starts an exact store on `repo` and waits until it is complete.
+fn complete_exact(repo: &Repo) -> GraphStore {
+    let store = GraphStore::start_exact(repo, |_| {});
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !store.len().complete {
+        assert!(Instant::now() < deadline, "graph walk did not complete");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    store
+}
+
+#[test]
+fn every_commits_lines_end_at_its_parents() {
+    let dir = history();
+    let streaming = complete(&Repo::open(dir).unwrap());
+    assert!(!streaming.needs_exact());
+    assert_lines_reach_parents(&streaming, dir);
+    let exact = complete_exact(&Repo::open(dir).unwrap());
+    assert!(!exact.needs_exact());
+    assert_lines_reach_parents(&exact, dir);
+    // Without clock skew both orders are newest first.
+    assert!(all_rows(&streaming) == all_rows(&exact));
+}
+
+/// A base time for repositories with commit times out of order.
+const T: i64 = 1_600_000_000;
+
+/// Checks a repository whose commit times defeat the streaming order: the streaming store
+/// says so, and the exact store draws it correctly.
+fn assert_skew_needs_exact(t: &TestRepo) {
+    let streaming = complete(&t.repo());
+    assert!(
+        streaming.needs_exact(),
+        "the streaming walk notices the skew"
+    );
+    assert!(streaming.error().is_none());
+    let exact = complete_exact(&t.repo());
+    assert!(!exact.needs_exact());
+    assert!(exact.error().is_none());
+    assert_lines_reach_parents(&exact, t.path());
+}
+
+#[test]
+fn a_side_branch_with_a_slow_clock_needs_the_exact_order() {
+    // M merges A (main) and B; B was made on a machine whose clock was behind. A and B
+    // share parent P, which the streaming walk reaches through A and places before B.
+    let t = TestRepo::new();
+    t.commit_at("R", T + 10);
+    t.commit_at("P", T + 90);
+    t.git(&["checkout", "-q", "-b", "side"]);
+    t.commit_at("B", T + 50);
+    t.git(&["checkout", "-q", "main"]);
+    t.commit_at("A", T + 99);
+    t.git(&["merge", "-q", "--no-ff", "--no-commit", "side"]);
+    t.commit_at("M", T + 100);
+    assert_skew_needs_exact(&t);
+}
+
+#[test]
+fn a_future_dated_grandparent_reached_from_another_tip_needs_the_exact_order() {
+    let t = TestRepo::new();
+    t.commit_at("G", T + 900);
+    t.git(&["checkout", "-q", "-b", "b1"]);
+    t.commit_at("C", T + 60);
+    t.commit_at("D", T + 70);
+    t.git(&["checkout", "-q", "main"]);
+    t.commit_at("T2", T + 100);
+    assert_skew_needs_exact(&t);
+}
+
+#[test]
+fn a_tagged_parent_newer_than_its_child_needs_the_exact_order() {
+    let t = TestRepo::new();
+    t.commit_at("A", T + 100);
+    t.git(&["tag", "a"]);
+    t.commit_at("B", T + 50);
+    t.commit_at("C", T + 200);
+    assert_skew_needs_exact(&t);
+}
+
+#[test]
+fn a_child_older_than_its_parent_on_a_plain_chain_streams_correctly() {
+    // Found along the only path to the parent, so the streaming walk lowers its time.
+    let t = TestRepo::new();
+    t.commit_at("A", T + 100);
+    t.commit_at("B", T + 50);
+    t.commit_at("C", T + 200);
+    let store = complete(&t.repo());
+    assert!(!store.needs_exact());
+    assert_lines_reach_parents(&store, t.path());
 }
 
 #[test]

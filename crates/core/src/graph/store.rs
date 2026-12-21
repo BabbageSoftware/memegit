@@ -1,10 +1,18 @@
 //! [`GraphStore`]: the walk thread and the compact rows it fills.
 //!
-//! The walk goes newest first by committer time. A commit's time is lowered to its
-//! child's when the child is older (clock skew), so a parent is never taken before a child
-//! that led to it. Commits with the same time are taken together and placed children
-//! first. Each commit is read once: when it is first reached, its parents, author, time
-//! and message are kept until it is placed.
+//! The streaming walk ([`GraphStore::start`]) goes newest first by committer time and
+//! publishes rows as it goes. A commit's time is lowered to its child's when the child is
+//! older (clock skew), so a parent is never taken before a child that led to it. Commits
+//! with the same time are taken together and placed children first. Each commit is read
+//! once: when it is first reached, its parents, author, time and message are kept until it
+//! is placed.
+//!
+//! Clock skew can still place a parent before a child reached by another path. The
+//! streaming walk notices when it later takes that child, stops placing rows (none drawn
+//! after that point would be right), reads the rest of the history and completes with
+//! [`GraphStore::needs_exact`]. The exact walk ([`GraphStore::start_exact`]) reads every
+//! commit first, then places them in topological order like `git log --date-order`, and
+//! publishes only when it is done.
 //!
 //! Per placed commit the store keeps its 20-byte id, author time, author (an index into a
 //! table of distinct people), message (in one shared buffer) and the lane decisions in
@@ -71,6 +79,8 @@ pub(super) struct Data {
     labels: HashMap<ObjectId, Vec<RefLabel>>,
     pub len: GraphLen,
     error: Option<CoreError>,
+    /// The streaming walk met a parent placed before its child.
+    needs_exact: bool,
 }
 
 impl Data {
@@ -105,6 +115,17 @@ impl GraphStore {
     /// from that thread as rows become known, at most once every 100 ms; its last call has
     /// `complete: true`. It is not called again once the store is dropped.
     pub fn start(repo: &Repo, on_progress: impl Fn(GraphLen) + Send + 'static) -> GraphStore {
+        Self::spawn(repo, Mode::Streaming, on_progress)
+    }
+
+    /// Like [`GraphStore::start`], but reads every commit before placing any, so children
+    /// always precede parents whatever the commit times. No rows are known until the walk
+    /// is complete.
+    pub fn start_exact(repo: &Repo, on_progress: impl Fn(GraphLen) + Send + 'static) -> GraphStore {
+        Self::spawn(repo, Mode::Exact, on_progress)
+    }
+
+    fn spawn(repo: &Repo, mode: Mode, on_progress: impl Fn(GraphLen) + Send + 'static) -> Self {
         let shared = Arc::new(Shared {
             data: RwLock::new(Data::default()),
             stop: AtomicBool::new(false),
@@ -113,7 +134,7 @@ impl GraphStore {
         let repo = repo.clone();
         let spawned = std::thread::Builder::new()
             .name("memegit-graph".into())
-            .spawn(move || run(&repo, &walk_shared, on_progress));
+            .spawn(move || run(&repo, &walk_shared, mode, on_progress));
         let walker = match spawned {
             Ok(handle) => Some(handle.thread().clone()),
             Err(e) => {
@@ -186,6 +207,13 @@ impl GraphStore {
         search::search(&read(&self.shared), query)
     }
 
+    /// Whether the streaming walk found commit times so far out of order that it placed
+    /// a parent above its child. It then stops adding rows; a store from
+    /// [`GraphStore::start_exact`] shows the history correctly. Meaningful once complete.
+    pub fn needs_exact(&self) -> bool {
+        read(&self.shared).needs_exact
+    }
+
     /// Why the walk ended early, if it did: the rows before the problem are kept.
     pub fn error(&self) -> Option<CoreError> {
         read(&self.shared).error.clone()
@@ -228,29 +256,42 @@ fn walk_repository(repo: &Repo) -> gix::Repository {
     gix::open(repo.git_dir()).unwrap_or_else(|_| repo.gix())
 }
 
+/// How the walk orders commits.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// Newest first, publishing as it goes.
+    Streaming,
+    /// Every commit first, then a topological order.
+    Exact,
+}
+
 /// The walk thread: walks, then completes the store, then makes the last report.
-fn run(repo: &Repo, shared: &Shared, on_progress: impl Fn(GraphLen)) {
+fn run(repo: &Repo, shared: &Shared, mode: Mode, on_progress: impl Fn(GraphLen)) {
     let mut reporter = Reporter {
         shared,
         on_progress,
         last: None,
     };
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let mut walk = Walk::new(walk_repository(repo), shared);
+        let mut walk = Walk::new(walk_repository(repo), shared, mode);
         let result = walk.run(&mut reporter);
-        walk.publish(&mut reporter);
-        match walk.problem.take() {
+        walk.publish(&mut reporter, false);
+        let result = match walk.problem.take() {
             Some(problem) if result.is_ok() => Err(problem),
             _ => result,
-        }
+        };
+        (result, walk.inexact)
     }));
-    let error = match outcome {
-        Ok(Ok(())) => None,
-        Ok(Err(e)) => Some(e),
-        Err(_) => Some(CoreError::new(
-            ErrorKind::Internal,
-            "Reading the history stopped unexpectedly.",
-        )),
+    let (error, needs_exact) = match outcome {
+        Ok((Ok(()), inexact)) => (None, inexact),
+        Ok((Err(e), inexact)) => (Some(e), inexact),
+        Err(_) => (
+            Some(CoreError::new(
+                ErrorKind::Internal,
+                "Reading the history stopped unexpectedly.",
+            )),
+            false,
+        ),
     };
     if shared.stop.load(Ordering::Relaxed) {
         return;
@@ -272,6 +313,7 @@ fn run(repo: &Repo, shared: &Shared, on_progress: impl Fn(GraphLen)) {
             complete: true,
         };
         data.error = error;
+        data.needs_exact = needs_exact;
         data.len
     };
     reporter.finish(len);
@@ -322,6 +364,8 @@ enum Status {
 /// A reached commit, held until it is placed.
 struct Pending {
     oid: ObjectId,
+    /// Committer time, as recorded.
+    committed: i64,
     parents: Vec<ObjectId>,
     parent_nodes: Vec<u32>,
     is_merge: bool,
@@ -345,6 +389,9 @@ struct Chunk {
 struct Walk<'a> {
     gix: gix::Repository,
     shared: &'a Shared,
+    mode: Mode,
+    /// A parent was placed before its child: no more rows are placed.
+    inexact: bool,
     /// Walk node number of every commit reached.
     nodes: gix::hashtable::HashMap<ObjectId, u32>,
     /// Committer time, lowered to a child's when the child is older.
@@ -369,7 +416,7 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(gix: gix::Repository, shared: &'a Shared) -> Self {
+    fn new(gix: gix::Repository, shared: &'a Shared, mode: Mode) -> Self {
         let shallow = match gix.shallow_commits() {
             Ok(Some(commits)) => commits.iter().copied().collect(),
             _ => HashSet::new(),
@@ -377,6 +424,8 @@ impl<'a> Walk<'a> {
         Walk {
             gix,
             shared,
+            mode,
+            inexact: false,
             nodes: Default::default(),
             times: Vec::new(),
             status: Vec::new(),
@@ -404,6 +453,9 @@ impl<'a> Walk<'a> {
     fn run<F: Fn(GraphLen)>(&mut self, reporter: &mut Reporter<'_, F>) -> crate::Result<()> {
         let tips = self.tips();
         for tip in tips {
+            if self.stopped() {
+                return Ok(());
+            }
             // A reference to something other than a commit (a tag of a tree) has no row.
             // One to a missing object has none either; the rest of the history still shows.
             match self.reach(tip, i64::MAX) {
@@ -414,6 +466,9 @@ impl<'a> Walk<'a> {
                 Err(Reach::Failed(e)) => return Err(e),
             }
         }
+        if self.mode == Mode::Exact {
+            return self.run_exact();
+        }
         self.last_publish = Instant::now();
         while let Some((time, Reverse(node))) = self.queue.pop() {
             if self.stopped() {
@@ -423,24 +478,87 @@ impl<'a> Walk<'a> {
             if self.status[n] != Status::Queued || self.times[n] != time {
                 continue; // superseded by an entry with a lower time
             }
+            if self.inexact {
+                // Only reading on, so the store completes with the whole history seen.
+                self.status[n] = Status::Taken;
+                self.take(node)?;
+                continue;
+            }
             if !self.group.is_empty() && time != self.group_time {
                 self.place_group()?;
                 if self.chunk.oids.len() >= self.publish_threshold()
                     || self.last_publish.elapsed() >= PUBLISH_EVERY
                 {
-                    self.publish(reporter);
+                    self.publish(reporter, true);
                 }
             }
             self.group_time = time;
             self.status[n] = Status::Taken;
             self.group.push(node);
             let result = self.take(node);
+            if self.inexact {
+                // This group holds the child whose parent is already placed.
+                self.group.clear();
+            }
             if result.is_err() {
                 self.place_group()?;
                 return result;
             }
         }
         self.place_group()
+    }
+
+    /// Reads every commit, then places them all: a commit once all its children are
+    /// placed, the newest committer time first, then the order reached.
+    fn run_exact(&mut self) -> crate::Result<()> {
+        let mut result = Ok(());
+        while let Some((_, Reverse(node))) = self.queue.pop() {
+            if self.stopped() {
+                return Ok(());
+            }
+            if self.status[node as usize] != Status::Queued {
+                continue;
+            }
+            self.status[node as usize] = Status::Taken;
+            if let Err(e) = self.take(node) {
+                result = Err(e);
+                break;
+            }
+        }
+        let mut children = vec![0u32; self.status.len()];
+        for pending in self.pending.values() {
+            for &parent in &pending.parent_nodes {
+                children[parent as usize] += 1;
+            }
+        }
+        let committed = |walk: &Self, node: u32| walk.pending.get(&node).map_or(0, |p| p.committed);
+        let mut ready: BinaryHeap<(i64, Reverse<u32>)> = self
+            .pending
+            .keys()
+            .filter(|&&n| children[n as usize] == 0)
+            .map(|&n| (committed(self, n), Reverse(n)))
+            .collect();
+        while let Some((_, Reverse(node))) = ready.pop() {
+            if self.stopped() {
+                return Ok(());
+            }
+            let parents = self
+                .pending
+                .get(&node)
+                .map(|p| p.parent_nodes.clone())
+                .unwrap_or_default();
+            self.place(node)?;
+            if self.chunk.oids.len() >= PUBLISH_ROWS {
+                self.share_rows();
+            }
+            for parent in parents {
+                children[parent as usize] -= 1;
+                if children[parent as usize] == 0 {
+                    ready.push((committed(self, parent), Reverse(parent)));
+                }
+            }
+        }
+        result
     }
 
     fn publish_threshold(&self) -> usize {
@@ -453,10 +571,19 @@ impl<'a> Walk<'a> {
 
     /// Shares the placed rows with readers. While the walk goes on, the last row placed is
     /// held back: its lines depend on the row after it.
-    fn publish<F: Fn(GraphLen)>(&mut self, reporter: &mut Reporter<'_, F>) {
+    fn publish<F: Fn(GraphLen)>(&mut self, reporter: &mut Reporter<'_, F>, report: bool) {
+        let len = self.share_rows();
+        if report && len.known > 0 && !self.stopped() {
+            reporter.progress(len);
+        }
+    }
+
+    /// Moves the placed rows into the shared data. The exact walk keeps them unknown
+    /// (`known` 0) until it completes.
+    fn share_rows(&mut self) -> GraphLen {
         self.last_publish = Instant::now();
         if self.chunk.oids.is_empty() {
-            return;
+            return read(self.shared).len;
         }
         let len = {
             let mut data = write(self.shared);
@@ -477,13 +604,13 @@ impl<'a> Walk<'a> {
                 data.messages.push(&chunk.messages[start..end]);
                 start = end;
             }
-            data.len.known = self.placed.saturating_sub(1) as u32;
+            if self.mode == Mode::Streaming {
+                data.len.known = self.placed.saturating_sub(1) as u32;
+            }
             data.len
         };
         self.published = self.placed;
-        if len.known > 0 && !self.stopped() {
-            reporter.progress(len);
-        }
+        len
     }
     /// Reads HEAD and every branch, remote branch and tag, records their labels for the
     /// rows, and returns the commits they point at: HEAD first, then by reference name.
@@ -511,6 +638,9 @@ impl<'a> Walk<'a> {
                 let Ok(iter) = iter else { continue };
                 // A reference that cannot be read has no label; the rest still show.
                 for mut reference in iter.flatten() {
+                    if self.stopped() {
+                        return Vec::new();
+                    }
                     // `origin/HEAD` only names another remote branch.
                     if kind == RefKind::Remote && reference.target().try_name().is_some() {
                         continue;
@@ -595,6 +725,7 @@ impl<'a> Walk<'a> {
         };
         let pending = Pending {
             oid: id,
+            committed,
             is_merge: commit.parents.len() > 1,
             parents,
             parent_nodes: Vec::new(),
@@ -647,9 +778,12 @@ impl<'a> Walk<'a> {
                 continue;
             }
             match self.status[p as usize] {
-                // Reached again after it was placed (clocks far out of order): it stays
-                // above this commit and the line between them is not drawn.
-                Status::Placed => continue,
+                // Placed before this child (clocks far out of order): the streaming
+                // layout is wrong from here on.
+                Status::Placed => {
+                    self.inexact = true;
+                    continue;
+                }
                 Status::Taken => {}
                 Status::Queued => {
                     if time < self.times[p as usize] {
@@ -718,6 +852,10 @@ impl<'a> Walk<'a> {
             .into_iter()
             .filter(|&p| self.status[p as usize] != Status::Placed)
             .collect();
+        debug_assert!(
+            !self.inexact,
+            "no row is placed once the order is known to be wrong"
+        );
         self.lanes
             .place(node, &parents, commit.is_merge, &mut self.chunk.log)
             .map_err(|TooManyLanes| {

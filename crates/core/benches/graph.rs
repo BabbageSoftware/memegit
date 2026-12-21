@@ -1,114 +1,146 @@
 //! Commit graph speed and memory on the 100,000-commit fixture (`target/fixtures/history`).
 //!
-//! `cargo bench -p memegit-core --bench graph -- --gate` exits non-zero unless, as the
-//! median of the runs: the first 2,000 rows are known < 150 ms after `start`, the layout
-//! is complete < 1,500 ms after `start`, `rows(50_000, 50_200)` takes < 2 ms (slowest of
-//! its calls) and `search("needle")` takes < 300 ms (slowest of its calls).
-//! Also prints every run, the store's memory and the number of lanes used.
+//! `cargo bench -p memegit-core --bench graph -- --gate` exits non-zero unless:
+//! - the first 2,000 rows are known < 150 ms after `start`, and
+//! - the layout is complete < 1,500 ms after `start`,
+//!
+//! each as the median of 5 samples, every sample the first store started in a fresh
+//! process (as in the app), with the operating system's file cache warmed beforehand by
+//! reading the repository's files once; and, on one store,
+//! - `rows(50_000, 50_200)` takes < 2 ms (slowest of 10 calls), and
+//! - `search("needle")` takes < 300 ms (slowest of 3 calls).
+//!
+//! It also prints every sample, each sample's resident memory before `start` and after
+//! completion, the store's own memory, the number of lanes used, and how long
+//! `start_exact` takes to complete (3 fresh-process samples, not gated).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use memegit_core::Repo;
-use memegit_core::graph::GraphStore;
+use memegit_core::graph::{GraphLen, GraphStore};
 
-const RUNS: usize = 5;
+const SAMPLES: usize = 5;
+const EXACT_SAMPLES: usize = 3;
 const FIRST_ROWS: u32 = 2_000;
 const FIRST_ROWS_MS: f64 = 150.0;
 const COMPLETE_MS: f64 = 1_500.0;
 const PAGE_MS: f64 = 2.0;
 const SEARCH_MS: f64 = 300.0;
 
-fn main() {
-    let gate = std::env::args().any(|a| a == "--gate");
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/history");
-    let repo = Repo::open(&path).unwrap_or_else(|e| {
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/history")
+}
+
+fn open() -> Repo {
+    let path = fixture();
+    Repo::open(&path).unwrap_or_else(|e| {
         panic!(
             "open {}: {} (run `npm run fixtures`)",
             path.display(),
             e.message
         )
-    });
+    })
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--sample") {
+        sample(args.iter().any(|a| a == "--exact"));
+        return;
+    }
+    let gate = args.iter().any(|a| a == "--gate");
+
+    let warmed = warm_file_cache(&fixture().join(".git"));
+    println!(
+        "file cache warmed: read {:.0} MB of the fixture's .git once before sampling",
+        mb(warmed)
+    );
 
     let mut first = Vec::new();
     let mut complete = Vec::new();
-    let mut page = Vec::new();
-    let mut search = Vec::new();
-    for run in 0..RUNS {
-        let rss_before = resident_bytes();
-        let start = Instant::now();
-        let store = GraphStore::start(&repo, |_| {});
-        wait(&store, |len| len.known >= FIRST_ROWS || len.complete);
-        first.push(ms(start.elapsed()));
-        wait(&store, |len| len.complete);
-        complete.push(ms(start.elapsed()));
-        let len = store.len();
-        assert!(store.error().is_none(), "{:?}", store.error());
-
-        page.push(slowest(10, || {
-            let rows = store.rows(50_000, 50_200);
-            assert_eq!(rows.len(), 200);
-        }));
-        search.push(slowest(3, || {
-            store.search("needle");
-        }));
-
-        if run == 0 {
-            // Settle: the walk thread frees its working state after it marks completion.
-            std::thread::sleep(Duration::from_millis(200));
-            let rss_after = resident_bytes();
-            let rows = store.rows(0, len.known);
-            let lanes = rows
-                .iter()
-                .flat_map(|r| {
-                    std::iter::once(r.lane).chain(r.edges.iter().flat_map(|e| [e.from, e.to]))
-                })
-                .max()
-                .map_or(0, |max| max + 1);
-            let edges: usize = rows.iter().map(|r| r.edges.len()).sum();
-            drop(rows);
-            let heap = store.heap_bytes();
-            println!("commits: {}", len.known);
-            println!(
-                "lanes used: {lanes} (edges per row: {:.1})",
-                edges as f64 / len.known as f64
-            );
-            println!(
-                "store memory: {:.1} MB held ({:.0} bytes per commit); resident {:.1} MB before start, {:.1} MB after completion (+{:.1} MB)",
-                mb(heap),
-                heap as f64 / f64::from(len.known),
-                mb(rss_before),
-                mb(rss_after),
-                mb(rss_after.saturating_sub(rss_before)),
-            );
-            println!(
-                "search(\"needle\") matches: {}",
-                store.search("needle").len()
-            );
-        }
+    for i in 0..SAMPLES {
+        let s = run_sample(false);
+        assert!(!s.needs_exact, "the fixture needs no exact order");
+        assert_eq!(s.known, 100_000);
         println!(
-            "run {}: first {FIRST_ROWS} rows {:.1} ms, complete {:.1} ms, rows(50000, 50200) {:.3} ms, search {:.1} ms",
-            run + 1,
-            first[run],
-            complete[run],
-            page[run],
-            search[run]
+            "sample {} (fresh process): first {FIRST_ROWS} rows {:.1} ms, complete {:.1} ms, \
+             resident {:.1} MB before start, {:.1} MB after completion (+{:.1} MB), needs_exact {}",
+            i + 1,
+            s.first_ms,
+            s.complete_ms,
+            mb(s.rss_before),
+            mb(s.rss_after),
+            mb(s.rss_after.saturating_sub(s.rss_before)),
+            s.needs_exact
+        );
+        first.push(s.first_ms);
+        complete.push(s.complete_ms);
+    }
+    for i in 0..EXACT_SAMPLES {
+        let s = run_sample(true);
+        println!(
+            "start_exact sample {} (fresh process): complete {:.1} ms, resident +{:.1} MB, needs_exact {}",
+            i + 1,
+            s.complete_ms,
+            mb(s.rss_after.saturating_sub(s.rss_before)),
+            s.needs_exact
         );
     }
 
+    // Reads on one complete store.
+    let store = GraphStore::start(&open(), |_| {});
+    wait(&store, |len| len.complete);
+    let len = store.len();
+    let page = slowest(10, || {
+        assert_eq!(store.rows(50_000, 50_200).len(), 200);
+    });
+    let search = slowest(3, || {
+        store.search("needle");
+    });
+    println!(
+        "rows(50000, 50200): slowest of 10 calls {page:.3} ms; search(\"needle\"): slowest of 3 calls {search:.1} ms ({} matches)",
+        store.search("needle").len()
+    );
+    let heap = store.heap_bytes();
+    println!(
+        "store memory: {:.1} MB held ({:.0} bytes per commit)",
+        mb(heap),
+        heap as f64 / f64::from(len.known)
+    );
+    let rows = store.rows(0, len.known);
+    let lanes = rows
+        .iter()
+        .flat_map(|r| std::iter::once(r.lane).chain(r.edges.iter().flat_map(|e| [e.from, e.to])))
+        .max()
+        .map_or(0, |max| max + 1);
+    let edges: usize = rows.iter().map(|r| r.edges.len()).sum();
+    println!(
+        "lanes used: {lanes} (edges per row: {:.1})",
+        edges as f64 / f64::from(len.known)
+    );
+
     let gates = [
-        ("first 2,000 rows", median(&first), FIRST_ROWS_MS),
-        ("complete layout", median(&complete), COMPLETE_MS),
-        ("rows(50000, 50200)", median(&page), PAGE_MS),
-        ("search(\"needle\")", median(&search), SEARCH_MS),
+        (
+            "first 2,000 rows (median of samples)",
+            median(&first),
+            FIRST_ROWS_MS,
+        ),
+        (
+            "complete layout (median of samples)",
+            median(&complete),
+            COMPLETE_MS,
+        ),
+        ("rows(50000, 50200) (slowest call)", page, PAGE_MS),
+        ("search(\"needle\") (slowest call)", search, SEARCH_MS),
     ];
     let mut failed = false;
     for (name, value, limit) in gates {
         let pass = value < limit;
         failed |= !pass;
         println!(
-            "gate {name}: median {value:.3} ms < {limit} ms: {}",
+            "gate {name}: {value:.3} ms < {limit} ms: {}",
             if pass { "PASS" } else { "FAIL" }
         );
     }
@@ -117,7 +149,86 @@ fn main() {
     }
 }
 
-fn wait(store: &GraphStore, done: impl Fn(memegit_core::graph::GraphLen) -> bool) {
+/// What one fresh-process sample measured.
+struct Sample {
+    first_ms: f64,
+    complete_ms: f64,
+    rss_before: usize,
+    rss_after: usize,
+    needs_exact: bool,
+    known: u32,
+}
+
+/// Runs this benchmark again as a child that measures one store and prints one line.
+fn run_sample(exact: bool) -> Sample {
+    let mut command = Command::new(std::env::current_exe().expect("own path"));
+    command.arg("--sample");
+    if exact {
+        command.arg("--exact");
+    }
+    let out = command.output().expect("run a sample");
+    assert!(
+        out.status.success(),
+        "sample failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let line = String::from_utf8_lossy(&out.stdout);
+    let f: Vec<&str> = line.split_whitespace().collect();
+    assert_eq!(
+        f.first(),
+        Some(&"SAMPLE"),
+        "unexpected sample output: {line}"
+    );
+    Sample {
+        first_ms: f[1].parse().unwrap(),
+        complete_ms: f[2].parse().unwrap(),
+        rss_before: f[3].parse().unwrap(),
+        rss_after: f[4].parse().unwrap(),
+        needs_exact: f[5] == "true",
+        known: f[6].parse().unwrap(),
+    }
+}
+
+/// The child's side: the first store in this process, timed from `start`.
+fn sample(exact: bool) {
+    let repo = open();
+    let rss_before = resident_bytes();
+    let start = Instant::now();
+    let store = if exact {
+        GraphStore::start_exact(&repo, |_| {})
+    } else {
+        GraphStore::start(&repo, |_| {})
+    };
+    wait(&store, |len| len.known >= FIRST_ROWS || len.complete);
+    let first = ms(start.elapsed());
+    wait(&store, |len| len.complete);
+    let complete = ms(start.elapsed());
+    assert!(store.error().is_none(), "{:?}", store.error());
+    // Settle: the walk thread frees its working state after it marks completion.
+    std::thread::sleep(Duration::from_millis(200));
+    let rss_after = resident_bytes();
+    println!(
+        "SAMPLE {first} {complete} {rss_before} {rss_after} {} {}",
+        store.needs_exact(),
+        store.len().known
+    );
+}
+
+/// Reads every file under `dir` once, so samples measure a warm file cache. Returns bytes.
+fn warm_file_cache(dir: &Path) -> usize {
+    let mut total = 0;
+    for entry in std::fs::read_dir(dir).expect("read the fixture").flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => total += warm_file_cache(&path),
+            Ok(t) if t.is_file() => total += std::fs::read(&path).map_or(0, |b| b.len()),
+            _ => {}
+        }
+    }
+    total
+}
+
+fn wait(store: &GraphStore, done: impl Fn(GraphLen) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !done(store.len()) {
         assert!(Instant::now() < deadline, "the walk did not finish");

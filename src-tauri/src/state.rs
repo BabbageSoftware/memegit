@@ -43,6 +43,9 @@ pub struct SessionState {
 pub struct Graph {
     pub generation: u32,
     pub store: GraphStore,
+    /// Read with the exact walk: this repository's commit times are out of order enough
+    /// that the streaming walk could not lay it out, so every later graph is exact too.
+    pub exact: bool,
 }
 
 /// Receives graph progress: repository, graph generation, rows known.
@@ -120,19 +123,42 @@ impl AppState {
         let repo = self.repo(id)?;
         let mut graphs = self.lock_graphs();
         // The tab may have closed since `repo` was looked up.
-        let generation = graphs.get(&id).ok_or_else(closed)?.generation + 1;
-        graphs.insert(id, self.start_graph(id, generation, &repo));
+        let current = graphs.get(&id).ok_or_else(closed)?;
+        let generation = current.generation + 1;
+        let exact = current.exact || current.store.needs_exact();
+        graphs.insert(id, self.start_graph(id, generation, exact, &repo));
         Ok(generation)
     }
 
-    fn start_graph(&self, id: RepoId, generation: u32, repo: &Repo) -> Arc<Graph> {
+    /// Called when graph `generation` of repository `id` completes. If the streaming walk
+    /// found commit times too far out of order, replaces it once with an exact graph.
+    pub fn graph_completed(&self, id: RepoId, generation: u32) {
+        let needs_exact = self
+            .graph(id)
+            .is_ok_and(|g| g.generation == generation && !g.exact && g.store.needs_exact());
+        if needs_exact {
+            // Fails only if the tab has closed meanwhile, which leaves nothing to replace.
+            let _ = self.replace_graph(id);
+        }
+    }
+
+    fn start_graph(&self, id: RepoId, generation: u32, exact: bool, repo: &Repo) -> Arc<Graph> {
         let listener = self.graph_listener.clone();
-        let store = GraphStore::start(repo, move |len| {
+        let on_progress = move |len| {
             if let Some(listener) = listener.get() {
                 listener(id, generation, len);
             }
-        });
-        Arc::new(Graph { generation, store })
+        };
+        let store = if exact {
+            GraphStore::start_exact(repo, on_progress)
+        } else {
+            GraphStore::start(repo, on_progress)
+        };
+        Arc::new(Graph {
+            generation,
+            store,
+            exact,
+        })
     }
 
     /// Starts a graph for every tab that has none and drops the graphs of closed tabs.
@@ -141,7 +167,7 @@ impl AppState {
         graphs.retain(|id, _| tabs.iter().any(|(tab, _)| tab == id));
         for (id, repo) in tabs {
             if !graphs.contains_key(id) {
-                let graph = self.start_graph(*id, 0, repo);
+                let graph = self.start_graph(*id, 0, false, repo);
                 graphs.insert(*id, graph);
             }
         }
@@ -485,6 +511,81 @@ mod tests {
             .collect();
         done.sort_by_key(|id| id.0);
         assert_eq!(done, [tabs[0].id, tabs[1].id]);
+    }
+
+    /// Runs `git args` in `dir` with a fixed identity and both dates at `seconds`.
+    fn git_at(dir: &Path, args: &[&str], seconds: i64) {
+        let date = format!("{seconds} +0000");
+        let ok = Command::new("git")
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    #[test]
+    fn a_graph_that_needs_the_exact_order_is_replaced_once_and_stays_exact() {
+        let f = Fixture::new();
+        let dir = f.repo("skewed");
+        // A tagged parent newer than its child: the streaming walk places it too early.
+        let t = 1_600_000_000;
+        git_at(&dir, &["commit", "-q", "--allow-empty", "-m", "A"], t + 100);
+        git_at(&dir, &["tag", "a"], t + 100);
+        git_at(&dir, &["commit", "-q", "--allow-empty", "-m", "B"], t + 50);
+        git_at(&dir, &["commit", "-q", "--allow-empty", "-m", "C"], t + 200);
+
+        let state = f.state();
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.on_graph_progress(move |_, generation, len| {
+            if len.complete {
+                let _ = tx.send(generation);
+            }
+        });
+        let wait = || rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        let id = state.open(&dir).unwrap().id;
+        assert_eq!(wait(), 0);
+        assert!(state.graph(id).unwrap().store.needs_exact());
+
+        state.graph_completed(id, 0);
+        let graph = state.graph(id).unwrap();
+        assert_eq!((graph.generation, graph.exact), (1, true));
+        assert_eq!(wait(), 1);
+        assert!(!graph.store.needs_exact());
+        assert_eq!(graph.store.len().known, 3);
+        // A complete exact graph is not replaced again.
+        state.graph_completed(id, 1);
+        assert_eq!(state.graph(id).unwrap().generation, 1);
+        // Later replacements start exact directly.
+        assert_eq!(state.replace_graph(id).unwrap(), 2);
+        assert!(state.graph(id).unwrap().exact);
+    }
+
+    #[test]
+    fn an_ordinary_graph_is_not_replaced_on_completion() {
+        let f = Fixture::new();
+        let dir = f.repo("plain");
+        git_at(
+            &dir,
+            &["commit", "-q", "--allow-empty", "-m", "one"],
+            1_600_000_000,
+        );
+        let state = f.state();
+        let id = state.open(&dir).unwrap().id;
+        while !state.graph(id).unwrap().store.len().complete {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        state.graph_completed(id, 0);
+        let graph = state.graph(id).unwrap();
+        assert_eq!((graph.generation, graph.exact), (0, false));
     }
 
     #[test]
