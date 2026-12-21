@@ -70,7 +70,11 @@ pub fn all() -> tauri_specta::Events {
 /// or a memegit write made it: write commands call this as soon as they finish, so the
 /// interface refetches without waiting for the file system.
 pub fn repo_changed(app: &AppHandle, id: RepoId, scopes: Vec<ChangeScope>) {
-    // TODO(Task 6 join): on `ChangeScope::Refs`, replace this repository's graph store here.
+    // A reference change replaces the graph: starting a store returns at once, and a
+    // burst of changes starts at most two (see `AppState::refs_changed`).
+    if let Some(state) = app.try_state::<AppState>() {
+        state.repo_changed(id, &scopes);
+    }
     if let Err(e) = (RepoChanged { id, scopes }).emit(app) {
         eprintln!("memegit: could not send RepoChanged: {e}");
     }
