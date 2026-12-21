@@ -318,7 +318,9 @@ fn tracked_changes(gix: &gix::Repository, index: gix::worktree::Index) -> Result
                     EntryStatus::Change(Change::Removed) => ChangeKind::Deleted,
                     EntryStatus::Change(Change::Type { .. }) => ChangeKind::TypeChanged,
                     EntryStatus::Change(_) => ChangeKind::Modified,
-                    EntryStatus::NeedsUpdate(_) | EntryStatus::IntentToAdd => continue,
+                    // `git add -N`: Git lists it as added in the working tree (`.A`).
+                    EntryStatus::IntentToAdd => ChangeKind::Added,
+                    EntryStatus::NeedsUpdate(_) => continue,
                 };
                 status.unstaged.push(file(rela_path.as_ref(), None, kind));
             }
@@ -360,19 +362,24 @@ fn untracked_in(
         .unorded_entries
         .into_iter()
         .filter(|(entry, _)| entry.status == gix::dir::entry::Status::Untracked)
-        .map(|(entry, _)| {
+        .filter_map(|(entry, _)| {
             let mut path = lossy(entry.rela_path.as_ref());
             if matches!(
                 entry.disk_kind,
                 Some(gix::dir::entry::Kind::Directory | gix::dir::entry::Kind::Repository)
             ) {
+                // Git (normal untracked mode) does not list a folder that replaced a
+                // tracked file of the same name; it lists only that file's deletion.
+                if index.entry_by_path(entry.rela_path.as_ref()).is_some() {
+                    return None;
+                }
                 path.push('/');
             }
-            FileChange {
+            Some(FileChange {
                 path,
                 old_path: None,
                 kind: ChangeKind::Untracked,
-            }
+            })
         })
         .collect())
 }

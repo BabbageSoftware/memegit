@@ -185,3 +185,97 @@ fn dropping_the_watcher_stops_callbacks() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(calls.all().is_empty());
 }
+
+/// Watches the repository at `path` (not necessarily a `TestRepo`'s own folder).
+fn watch_path(calls: &Calls, path: &Path) -> Watcher {
+    let repo = memegit_core::Repo::open(path).expect("open");
+    let sink = calls.clone();
+    let watcher = watch::watch(&repo, move |scopes| sink.0.lock().unwrap().push(scopes))
+        .expect("start watching");
+    std::thread::sleep(Duration::from_millis(300));
+    calls.0.lock().unwrap().clear();
+    watcher
+}
+
+#[test]
+fn a_linked_worktree_sees_its_commits_and_branches() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    let linked = t.path().parent().unwrap().join("linked");
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "feature",
+        linked.to_str().unwrap(),
+    ]);
+    let calls = Calls::default();
+    let _watcher = watch_path(&calls, &linked);
+
+    std::fs::write(linked.join("b.txt"), b"b\n").unwrap();
+    let in_linked = |args: &[&str]| {
+        let mut all = vec!["-C", linked.to_str().unwrap()];
+        all.extend_from_slice(args);
+        t.git(&all);
+    };
+    in_linked(&["add", "b.txt"]);
+    assert!(calls.wait_for(ChangeScope::Index), "{:?}", calls.all());
+    calls.0.lock().unwrap().clear();
+    in_linked(&["commit", "-q", "-m", "in linked"]);
+    assert!(calls.wait_for(ChangeScope::Refs), "{:?}", calls.all());
+    calls.0.lock().unwrap().clear();
+    // A branch made elsewhere lives in the shared refs.
+    t.git(&["branch", "other"]);
+    assert!(calls.wait_for(ChangeScope::Refs), "{:?}", calls.all());
+}
+
+#[test]
+fn a_separate_git_dir_sees_index_and_refs() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    let separate = t.path().parent().unwrap().join("separate.git");
+    t.git(&[
+        "init",
+        "-q",
+        "--separate-git-dir",
+        separate.to_str().unwrap(),
+    ]);
+    let calls = Calls::default();
+    let _watcher = calls.watch(&t);
+
+    t.write("b.txt", b"b\n");
+    t.git(&["add", "b.txt"]);
+    assert!(calls.wait_for(ChangeScope::Index), "{:?}", calls.all());
+    t.git(&["commit", "-q", "-m", "second"]);
+    assert!(calls.wait_for(ChangeScope::Refs), "{:?}", calls.all());
+}
+
+#[test]
+fn renaming_the_workdir_away_reports_gone() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    let gone = Arc::new(AtomicBool::new(false));
+    let watcher = {
+        let gone = gone.clone();
+        watch::watch_with_gone(
+            &t.repo(),
+            |_| {},
+            move || gone.store(true, Ordering::SeqCst),
+        )
+        .expect("start watching")
+    };
+    std::thread::sleep(Duration::from_millis(300));
+
+    let moved = t.path().parent().unwrap().join("moved");
+    std::fs::rename(t.path(), &moved).unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || gone.load(Ordering::SeqCst)),
+        "gone was reported"
+    );
+    drop(watcher);
+    std::fs::rename(&moved, t.path()).unwrap();
+}
