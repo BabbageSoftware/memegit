@@ -88,9 +88,22 @@ const REFS: Refs_Serialize = {
   stashes: [],
 };
 
+/** Subjects watched by repository 1's actions, as the workspace keeps them. */
+const watches = new Set<{ still: (r: Refs_Serialize) => boolean; ctrl: AbortController }>();
+
+/** A references read, as the workspace handles it: watches whose subject moved are aborted. */
+async function refsRead(r: Refs_Serialize) {
+  await act(async () => {
+    for (const w of [...watches]) {
+      if (w.still(r)) continue;
+      w.ctrl.abort();
+      watches.delete(w);
+    }
+  });
+}
+
 /** The toolbar of repository 1 with what shows its results, as the app mounts them. */
 function Repo() {
-  const watches = new Set<{ still: (r: Refs_Serialize) => boolean; ctrl: AbortController }>();
   const bench: Workbench = {
     repoId: 1,
     refs: () => REFS,
@@ -132,6 +145,7 @@ const button = (name: string) => screen.getByRole("button", { name }) as HTMLBut
 beforeEach(() => {
   vi.clearAllMocks();
   listeners.map.clear();
+  watches.clear();
   resetOpsForTests();
   resetPromptsForTests();
   clearNotices();
@@ -297,9 +311,86 @@ test("a prompt raised before the app listened is shown once, and a withdrawn one
   const field = screen.getByLabelText("Secret answer") as HTMLInputElement;
   fireEvent.change(field, { target: { value: "typed" } });
   await emit("promptWithdrawn", { prompt_id: 1 });
-  expect(screen.queryByRole("dialog")).toBeNull();
   expect(field.value).toBe("");
+  expect(screen.queryByLabelText("Secret answer")).toBeNull();
+  expect(screen.getByRole("dialog").textContent).toContain("no longer needs this.Nothing was sent.");
+  fireEvent.click(button("Close"));
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(commands.promptAnswer).not.toHaveBeenCalled();
+});
+
+test("a prompt withdrawn while the person types stays as a notice, and focus never lands in a text field", async () => {
+  render(
+    <>
+      <textarea aria-label="Commit message" />
+      <Repo />
+    </>,
+  );
+  await settle();
+  const message = screen.getByLabelText("Commit message") as HTMLTextAreaElement;
+  message.focus();
+  await emit("promptRequested", prompt());
+  const field = screen.getByLabelText("Secret answer") as HTMLInputElement;
+  expect(document.activeElement).toBe(field);
+  fireEvent.change(field, { target: { value: "hunt" } });
+
+  await emit("promptWithdrawn", { prompt_id: 1 });
+  expect(field.value).toBe("");
+  const close = button("Close");
+  expect(document.activeElement).toBe(close);
+  expect(document.activeElement).not.toBe(message);
+  // Keys typed after the withdrawal go nowhere.
+  for (const key of ["e", "r", "2"]) expect(fireEvent.keyDown(document.activeElement!, { key })).toBe(false);
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(message.value).toBe("");
+
+  // A prompt queued behind it waits until the person closes the notice.
+  await emit("promptRequested", prompt({ prompt_id: 2, text: "Password again: " }));
+  expect(screen.getByRole("dialog").textContent).toContain("no longer needs this");
+  fireEvent.keyDown(close, { key: "Escape" });
+  await settle();
+  const next = screen.getByLabelText("Secret answer") as HTMLInputElement;
+  expect(screen.getByRole("dialog").textContent).toContain("Password again: ");
+  expect(next.value).toBe("");
+  expect(document.activeElement).toBe(next);
+
+  // Withdrawn again, the notice closed: focus is left on the page, not in the textarea.
+  await emit("promptWithdrawn", { prompt_id: 2 });
+  fireEvent.keyDown(button("Close"), { key: "Enter" });
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).not.toBe(message);
+  expect(commands.promptAnswer).not.toHaveBeenCalled();
+});
+
+test("after the person's own Send, focus goes back to where it was", async () => {
+  render(
+    <>
+      <textarea aria-label="Commit message" />
+      <Repo />
+    </>,
+  );
+  await settle();
+  const message = screen.getByLabelText("Commit message");
+  message.focus();
+  await emit("promptRequested", prompt());
+  fireEvent.change(screen.getByLabelText("Secret answer"), { target: { value: "pw" } });
+  fireEvent.submit(screen.getByRole("dialog"));
+  await settle();
+  expect(document.activeElement).toBe(message);
+});
+
+test("who asks is isolated and bounded, so the field and buttons stay in view", async () => {
+  render(<Repo />);
+  await settle();
+  const long = "\u202e" + "x".repeat(2000);
+  await emit("promptRequested", prompt({ context: { ...fetchContext, asker: { kind: "Repository", id: 1, name: long } } }));
+  const title = screen.getByRole("heading");
+  expect(title.className).toContain("max-h-24");
+  expect(title.className).toContain("overflow-y-auto");
+  expect(title.querySelector("bdi")?.textContent).toBe(long);
+  expect(screen.getByLabelText("Secret answer")).toBeTruthy();
+  expect(button("Send")).toBeTruthy();
 });
 
 test("queued prompts are shown one at a time, oldest first, each answered to its own id", async () => {
@@ -403,6 +494,47 @@ test("Push offers force only after a rejection and asks for confirmation naming 
   expect(screen.getByRole("alert").textContent).toContain("no longer at");
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(commands.pushTarget).toHaveBeenCalledTimes(1);
+});
+
+/** Pushes, is rejected as behind, and opens the force confirmation. */
+async function openForceConfirmation() {
+  commands.push.mockRejectedValueOnce({ kind: "PushRejected", message: "The push was refused.", detail: null });
+  commands.pushTarget.mockResolvedValueOnce({ remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: TRACKING, sets_upstream: false });
+  fireEvent.click(button("Push"));
+  await settle();
+  return screen.getByRole("alertdialog");
+}
+
+test("cancelling the force confirmation sends nothing", async () => {
+  render(<Repo />);
+  await settle();
+  const dialog = await openForceConfirmation();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.push).toHaveBeenCalledTimes(1);
+});
+
+test("the force confirmation is withdrawn when HEAD, the branch or the remote-tracking branch moves", async () => {
+  render(<Repo />);
+  await settle();
+  const moved: Refs_Serialize[] = [
+    { ...REFS, remotes: [{ name: "origin/main", oid: "c".repeat(40) }] },
+    { ...REFS, locals: [{ ...REFS.locals[0], oid: "d".repeat(40) }] },
+    { ...REFS, head: { Branch: "other" } },
+  ];
+  for (const refs of moved) {
+    await openForceConfirmation();
+    // A read that shows nothing moved keeps it open.
+    await refsRead(REFS);
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    await refsRead(refs);
+    await settle();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  }
+  // Only the three rejected pushes were sent; nothing was forced.
+  expect(commands.push).toHaveBeenCalledTimes(3);
+  expect(commands.push.mock.calls.every((c) => c[1] === null)).toBe(true);
 });
 
 test("toolbar buttons are disabled while an operation runs on that repository", async () => {
