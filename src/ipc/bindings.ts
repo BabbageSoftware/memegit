@@ -45,6 +45,27 @@ export const commands = {
 	measureMark: (name: MeasureMark, extra: ScrollStats | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("measure_mark", { name, extra }, options),
 	/** Every kept operation log entry, oldest first. New ones arrive as `OpLogAdded`. */
 	oplogList: (options?: InvokeOptions) => __TAURI_INVOKE<OpLogEntry_Serialize[]>("oplog_list", undefined, options),
+	/**
+	 * Stages `paths` as they are in the working tree, deletions and new files included; a
+	 * path ending in `/` (an untracked folder) stages the files inside it.
+	 */
+	stage: (id: RepoId, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("stage", { id, paths }, options),
+	/** Returns `paths` in the index to their state in HEAD. */
+	unstage: (id: RepoId, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("unstage", { id, paths }, options),
+	/** Stages the chosen lines of `path`'s unstaged diff. */
+	stageLines: (id: RepoId, path: string, selection: LineSelection[], options?: InvokeOptions) => __TAURI_INVOKE<null>("stage_lines", { id, path, selection }, options),
+	/** Unstages the chosen lines of `path`'s staged diff. */
+	unstageLines: (id: RepoId, path: string, selection: LineSelection[], options?: InvokeOptions) => __TAURI_INVOKE<null>("unstage_lines", { id, path, selection }, options),
+	/**
+	 * Throws away the working-tree changes of `paths`: tracked files return to their staged
+	 * content, named untracked files and folders are deleted. The interface confirms first.
+	 */
+	discard: (id: RepoId, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("discard", { id, paths }, options),
+	/**
+	 * Commits the index with `message` (or rewrites the last commit with `amend`) and returns
+	 * the new commit's id.
+	 */
+	commit: (id: RepoId, message: string, amend: boolean, options?: InvokeOptions) => __TAURI_INVOKE<string>("commit", { id, message, amend }, options),
 };
 
 /** Events */
@@ -382,6 +403,15 @@ export type Hunk_Serialize = {
 
 /**  What a line in a hunk is. */
 export type LineKind = "Context" | "Add" | "Del";
+
+/**
+ *  Chosen lines of one hunk: indexes into [`Hunk::lines`]. Only added and removed lines
+ *  can be chosen.
+ */
+export type LineSelection = {
+	hunk: number,
+	lines: number[],
+};
 
 /**  A moment the interface reports. */
 export type MeasureMark = 

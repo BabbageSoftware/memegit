@@ -36,6 +36,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::read::status,
             measure::measure_mark,
             commands::misc::oplog_list,
+            commands::index::stage,
+            commands::index::unstage,
+            commands::index::stage_lines,
+            commands::index::unstage_lines,
+            commands::index::discard,
+            commands::index::commit,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()

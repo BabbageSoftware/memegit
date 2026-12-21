@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use memegit_core::Repo;
+use memegit_core::oplog::{OpLog, OpLogEntry};
 
 /// A repository in its own temporary folder, removed on drop.
 ///
@@ -163,4 +164,50 @@ pub fn write_executable(file: &Path, script: &str) {
         .expect("run chmod")
         .success();
     assert!(ok, "chmod +x {}", file.display());
+}
+
+impl TestRepo {
+    /// A write queue on this repository whose `git` children see the test process's
+    /// environment plus [`TestRepo::isolation_env`], with the operation log it records to.
+    pub fn writer(&self) -> (memegit_core::write::RepoWriter, std::sync::Arc<OpLog>) {
+        use memegit_core::write::{EnvSource, GitRunner, RepoWriter};
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.extend(self.isolation_env());
+        let oplog = std::sync::Arc::new(OpLog::new(|_: &OpLogEntry| {}));
+        let git = memegit_core::platform::locate_git().expect("git");
+        let runner = GitRunner::new(git, EnvSource::fixed(env), oplog.clone(), None);
+        (
+            RepoWriter::new(self.repo(), std::sync::Arc::new(runner)),
+            oplog,
+        )
+    }
+
+    /// Runs `git args` and returns its standard output exactly as printed; panics on failure.
+    pub fn git_bytes(&self, args: &[&str]) -> Vec<u8> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&self.path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &self.global_config)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_MESSAGES", "C")
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    }
+
+    /// The bytes the index holds for `rel`.
+    pub fn index_content(&self, rel: &str) -> Vec<u8> {
+        self.git_bytes(&["cat-file", "blob", &format!(":{rel}")])
+    }
+
+    /// The bytes on disk at `rel`.
+    pub fn read(&self, rel: &str) -> Vec<u8> {
+        std::fs::read(self.path.join(rel)).expect("read file")
+    }
 }

@@ -84,6 +84,11 @@ pub fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     macos::open_no_follow(path)
 }
 
+/// A regular file with an execute bit set; follows a symbolic link.
+pub fn is_executable(path: &Path) -> bool {
+    imp::is_executable(path)
+}
+
 /// The environment of the user's login shell (`$SHELL -ilc`), so `git` children
 /// find the tools a terminal would. Fails after `timeout`, ending the shell.
 pub fn login_shell_env(timeout: Duration) -> Result<HashMap<String, String>> {

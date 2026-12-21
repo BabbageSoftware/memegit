@@ -188,6 +188,45 @@ pub fn commit_file(repo: &Repo, oid: &str, path: &str) -> Result<FileDiff> {
 /// working-tree-encoding handling only), so a CRLF checkout under `core.autocrlf=true`
 /// shows no change. A symbolic link diffs as the text of its target and is never followed.
 pub fn worktree_file(repo: &Repo, path: &str, side: WorktreeSide) -> Result<FileDiff> {
+    worktree_file_sides(repo, path, side).map(|(diff, _)| diff)
+}
+
+/// What a working-tree diff compared, for building a patch from it and proving the patch
+/// exact: each side's entry kind (`None`: absent) and its bytes as Git compares them (empty
+/// unless the side was read whole).
+pub(crate) struct DiffSides {
+    pub old_kind: Option<EntryKind>,
+    pub new_kind: Option<EntryKind>,
+    pub old: Vec<u8>,
+    pub new: Vec<u8>,
+}
+
+impl DiffSides {
+    fn new(
+        old_kind: Option<EntryKind>,
+        new_kind: Option<EntryKind>,
+        old: Content,
+        new: Content,
+    ) -> DiffSides {
+        let into_bytes = |content| match content {
+            Content::Bytes(data) => data,
+            _ => Vec::new(),
+        };
+        DiffSides {
+            old_kind,
+            new_kind,
+            old: into_bytes(old),
+            new: into_bytes(new),
+        }
+    }
+}
+
+/// [`worktree_file`] together with the sides it compared, read in the same pass.
+pub(crate) fn worktree_file_sides(
+    repo: &Repo,
+    path: &str,
+    side: WorktreeSide,
+) -> Result<(FileDiff, DiffSides)> {
     repo.check_relative(path)?;
     let gix = repo.gix();
     let index = gix
@@ -198,14 +237,16 @@ pub fn worktree_file(repo: &Repo, path: &str, side: WorktreeSide) -> Result<File
         .entry_by_path(key)
         .is_some_and(|e| e.stage() != Stage::Unconflicted)
     {
-        return Ok(FileDiff {
+        let diff = FileDiff {
             path: path.into(),
             old_path: None,
             kind: ChangeKind::Conflicted,
             body: DiffBody::Text(Vec::new()),
             truncated: false,
             crlf: false,
-        });
+        };
+        let sides = DiffSides::new(None, None, Content::Absent, Content::Absent);
+        return Ok((diff, sides));
     }
     let staged = index
         .entry_by_path_and_stage(key, Stage::Unconflicted)
@@ -224,7 +265,9 @@ pub fn worktree_file(repo: &Repo, path: &str, side: WorktreeSide) -> Result<File
                 change_kind(head.map(|e| e.kind), staged.map(|e| e.kind)).ok_or_else(absent)?;
             let old = object_content(&gix, head)?;
             let new = object_content(&gix, staged)?;
-            Ok(file_diff(path, None, kind, &old, &new))
+            let diff = file_diff(path, None, kind, &old, &new);
+            let sides = DiffSides::new(head.map(|e| e.kind), staged.map(|e| e.kind), old, new);
+            Ok((diff, sides))
         }
         WorktreeSide::Unstaged => {
             let old = object_content(&gix, staged)?;
@@ -264,7 +307,11 @@ pub fn worktree_file(repo: &Repo, path: &str, side: WorktreeSide) -> Result<File
                 Some(kind) => kind,
                 None => return Err(absent()),
             };
-            Ok(file_diff(path, None, kind, &old, &new))
+            let diff = file_diff(path, None, kind, &old, &new);
+            Ok((
+                diff,
+                DiffSides::new(staged.map(|e| e.kind), new_kind, old, new),
+            ))
         }
     }
 }
