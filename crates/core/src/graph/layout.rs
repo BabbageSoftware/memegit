@@ -325,6 +325,9 @@ pub(super) struct Lanes {
     placed: usize,
     ended: Vec<u16>,
     words: Vec<u16>,
+    /// Lanes allowed, lowered by tests to reach the limit with a small history.
+    #[cfg(test)]
+    pub limit: Option<usize>,
 }
 
 impl Lanes {
@@ -404,7 +407,11 @@ impl Lanes {
         if let Some(k) = self.slots.iter().position(Option::is_none) {
             return Ok(k);
         }
-        if self.slots.len() >= usize::from(FREE) {
+        #[cfg(test)]
+        let max = self.limit.unwrap_or(usize::from(FREE));
+        #[cfg(not(test))]
+        let max = usize::from(FREE);
+        if self.slots.len() >= max {
             return Err(TooManyLanes);
         }
         self.slots.push(None);

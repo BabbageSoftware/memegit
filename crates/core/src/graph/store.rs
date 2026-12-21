@@ -297,6 +297,17 @@ enum Mode {
 
 /// The walk thread: walks, then completes the store, then makes the last report.
 fn run(repo: &Repo, shared: &Shared, mode: Mode, on_progress: impl Fn(GraphLen)) {
+    run_with(repo, shared, mode, on_progress, Lanes::default());
+}
+
+/// [`run`], placing rows in `lanes`.
+fn run_with(
+    repo: &Repo,
+    shared: &Shared,
+    mode: Mode,
+    on_progress: impl Fn(GraphLen),
+    lanes: Lanes,
+) {
     let mut reporter = Reporter {
         shared,
         on_progress,
@@ -304,6 +315,7 @@ fn run(repo: &Repo, shared: &Shared, mode: Mode, on_progress: impl Fn(GraphLen))
     };
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let mut walk = Walk::new(walk_repository(repo), shared, mode);
+        walk.lanes = lanes;
         let result = walk.run(&mut reporter);
         walk.publish(&mut reporter, false);
         let result = match walk.problem.take() {
@@ -1064,6 +1076,85 @@ fn intern(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs `git args` in `dir` with a fixed identity and both dates at `seconds`.
+    fn git(dir: &std::path::Path, args: &[&str], seconds: i64) {
+        let date = format!("{seconds} +0000");
+        let out = std::process::Command::new("git")
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn the_exact_walk_keeps_the_rows_before_the_lane_limit() {
+        // Three branches of two commits each off one root: their newest commits come
+        // first and keep three lanes busy; two are allowed.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let t = 1_600_000_000;
+        git(path, &["init", "-q"], t);
+        git(path, &["commit", "-q", "--allow-empty", "-m", "root"], t);
+        for (name, at) in [("b1", 100), ("b2", 200), ("b3", 300)] {
+            git(path, &["checkout", "-q", "-b", name, "main"], t);
+            let older = format!("{name} older");
+            git(
+                path,
+                &["commit", "-q", "--allow-empty", "-m", &older],
+                t + at / 10,
+            );
+            git(path, &["commit", "-q", "--allow-empty", "-m", name], t + at);
+        }
+        let shared = Arc::new(Shared {
+            data: RwLock::new(Data::default()),
+            stop: AtomicBool::new(false),
+        });
+        let mut lanes = Lanes::default();
+        lanes.limit = Some(2);
+        run_with(
+            &Repo::open(path).unwrap(),
+            &shared,
+            Mode::Exact,
+            |_| {},
+            lanes,
+        );
+        let store = GraphStore {
+            shared,
+            walker: None,
+        };
+        assert_eq!(
+            store.len(),
+            GraphLen {
+                known: 2,
+                complete: true
+            }
+        );
+        let summaries: Vec<String> = store.rows(0, 10).into_iter().map(|r| r.summary).collect();
+        assert_eq!(summaries, ["b3", "b2"]);
+        let error = store.error().expect("the lane limit is reported");
+        assert!(error.message.contains("side by side"), "{}", error.message);
+        assert_eq!(store.index_of(&store.rows(1, 2)[0].oid), Some(1));
+    }
 
     #[test]
     fn the_exact_layout_keeps_the_rows_before_a_commit_it_cannot_place() {

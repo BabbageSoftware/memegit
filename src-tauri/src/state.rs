@@ -178,6 +178,10 @@ pub struct AppState {
     /// no store. Readers clone the `Arc` and read without the lock.
     graphs: Mutex<Graphs>,
     graph_listener: Arc<OnceLock<GraphListener>>,
+    /// Tests only: runs after a graph's store has started and before it is put in place,
+    /// with no lock held, given the repository and the graph's generation.
+    #[cfg(test)]
+    before_install: OnceLock<Box<dyn Fn(RepoId, u32) + Send + Sync>>,
 }
 
 /// What every write shares: the operation log and the runner (absent without Git).
@@ -232,6 +236,8 @@ impl AppState {
             prompts: OnceLock::new(),
             graphs: Mutex::new(Graphs::default()),
             graph_listener: Arc::new(OnceLock::new()),
+            #[cfg(test)]
+            before_install: OnceLock::new(),
         }
     }
 
@@ -413,6 +419,10 @@ impl AppState {
                 .repo(id)
                 .ok()
                 .map(|repo| self.start_graph(id, generation, exact, &repo));
+            #[cfg(test)]
+            if let Some(hook) = self.before_install.get() {
+                hook(id, generation);
+            }
             graphs = self.lock_graphs();
             let present = self.repo(id).is_ok();
             let Some(slot) = graphs
@@ -496,6 +506,10 @@ impl AppState {
         drop(closed);
         for (id, repo) in missing {
             let graph = self.start_graph(id, 0, false, &repo);
+            #[cfg(test)]
+            if let Some(hook) = self.before_install.get() {
+                hook(id, 0);
+            }
             let mut graphs = self.lock_graphs();
             let completed = graphs.starting.remove(&id).unwrap_or(false);
             // The tab may have closed meanwhile.
@@ -1096,6 +1110,111 @@ mod tests {
                 && !slot.refresh.queued
                 && slot.graph.store.len().complete
         }) && !graphs.starting.contains_key(&id)
+    }
+
+    /// Completed graphs, as reported through [`AppState::graph_progressed`].
+    #[derive(Default)]
+    struct Reported {
+        done: Mutex<Vec<(RepoId, u32)>>,
+        changed: std::sync::Condvar,
+    }
+
+    /// A state whose graphs report progress the way the app's do, and are each put in
+    /// place only after their completion has been reported and handled. `also` runs in
+    /// the same place, after that wait.
+    fn completing_before_install(
+        f: &Fixture,
+        also: impl Fn(&AppState, RepoId, u32) + Send + Sync + 'static,
+    ) -> Arc<AppState> {
+        let state = Arc::new(f.state());
+        let reported = Arc::new(Reported::default());
+        let (weak, done) = (Arc::downgrade(&state), reported.clone());
+        state.on_graph_progress(move |id, generation, len| {
+            if let Some(state) = weak.upgrade() {
+                state.graph_progressed(id, generation, len);
+            }
+            if len.complete {
+                done.done.lock().unwrap().push((id, generation));
+                done.changed.notify_all();
+            }
+        });
+        let weak = Arc::downgrade(&state);
+        let hook = move |id, generation| {
+            let done = reported.done.lock().unwrap();
+            let (done, timeout) = reported
+                .changed
+                .wait_timeout_while(done, std::time::Duration::from_secs(30), |done| {
+                    !done.contains(&(id, generation))
+                })
+                .unwrap();
+            assert!(!timeout.timed_out(), "graph {generation} did not complete");
+            drop(done);
+            if let Some(state) = weak.upgrade() {
+                also(&state, id, generation);
+            }
+        };
+        assert!(state.before_install.set(Box::new(hook)).is_ok());
+        state
+    }
+
+    #[test]
+    fn a_first_graph_that_completes_before_it_is_put_in_place_is_replaced_by_an_exact_one() {
+        let f = Fixture::new();
+        let dir = f.repo("skewed");
+        let t = 1_600_000_000;
+        git_at(&dir, &["commit", "-q", "--allow-empty", "-m", "A"], t + 100);
+        git_at(&dir, &["tag", "a"], t + 100);
+        git_at(&dir, &["commit", "-q", "--allow-empty", "-m", "B"], t + 50);
+        git_at(&dir, &["commit", "-q", "--allow-empty", "-m", "C"], t + 200);
+        let state = completing_before_install(&f, |_, _, _| {});
+        let id = state.open(&dir).unwrap().id;
+        // Each graph completed before it was put in place, so all of it ran in `open`.
+        assert!(settled(&state, id, 1), "one exact replacement, handled");
+        let graph = state.graph(id).unwrap();
+        assert!(graph.exact);
+        assert_eq!(graph.store.len().known, 3);
+    }
+
+    #[test]
+    fn a_replacement_that_completes_before_it_is_put_in_place_is_handled() {
+        let f = Fixture::new();
+        let dir = f.repo("a");
+        git_at(
+            &dir,
+            &["commit", "-q", "--allow-empty", "-m", "one"],
+            1_600_000_000,
+        );
+        let state = completing_before_install(&f, |_, _, _| {});
+        let id = state.open(&dir).unwrap().id;
+        assert!(settled(&state, id, 0));
+        git_at(
+            &dir,
+            &["commit", "-q", "--allow-empty", "-m", "two"],
+            1_600_000_100,
+        );
+        state.repo_changed(id, &[ChangeScope::Refs]);
+        assert!(settled(&state, id, 1), "the change is no longer in flight");
+        assert_eq!(state.graph(id).unwrap().store.len().known, 2);
+    }
+
+    #[test]
+    fn a_change_queued_behind_a_replacement_that_completes_early_is_applied() {
+        let f = Fixture::new();
+        let dir = f.repo("a");
+        git_at(
+            &dir,
+            &["commit", "-q", "--allow-empty", "-m", "one"],
+            1_600_000_000,
+        );
+        // A second change arrives while the first replacement is starting.
+        let state = completing_before_install(&f, |state, id, generation| {
+            if generation == 1 {
+                state.repo_changed(id, &[ChangeScope::Refs]);
+            }
+        });
+        let id = state.open(&dir).unwrap().id;
+        state.repo_changed(id, &[ChangeScope::Refs]);
+        assert!(settled(&state, id, 2), "the queued change was applied once");
     }
 
     #[test]
