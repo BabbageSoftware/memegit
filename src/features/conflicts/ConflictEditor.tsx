@@ -38,7 +38,7 @@ import { confirm } from "../confirm/confirm";
 import type { TextHandle } from "../diff/DiffEditor";
 import { LazyTextEditor, loadedEditor, loadEditor } from "../diff/editorChunk";
 import { gatedWrite } from "../layout/gatedWrite";
-import { useWriteInFlight } from "../layout/writeGate";
+import { runningWrite, useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { dropDraft, getDraft, hasSavedEdits, setDraft, setLiveEdits, setSavedEdits, stopNumber } from "./drafts";
@@ -254,6 +254,8 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
     const ask = (options: { title: string; body: string; action: string }) =>
       confirm({ ...options, danger: true, signal: attempt.signal }).then((yes) => (current() ? yes : false));
 
+    // The file's text as read just before writing; the write is conditional on it.
+    let expected: string | null = null;
     const markers =
       markResolved && MARKER.test(text)
         ? ask({
@@ -267,10 +269,13 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
     markers
       .then((yes) => {
         if (!yes) return false;
-        // The file as on disk now, compared with what the editor was loaded from.
+        // The file as on disk now, compared with what the editor was loaded from. The
+        // write is conditional on exactly this text (`expected`): if anything changes the
+        // file after this read, the core refuses the write as `FileChanged`.
         return commands.fileRead(repoId, path).then(
           (disk) => {
             if (!current()) return false;
+            expected = disk;
             if (disk === base && !diskChangedNow.current) return true;
             markDiskChanged(true);
             return ask({
@@ -291,6 +296,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
         if (!yes || !current()) return end();
         let written = false;
         let abandoned = false;
+        let changedMeanwhile = false;
         readRequest.current++;
         gatedWrite(repoId, markResolved ? `Resolving ${path}` : `Saving ${path}`, async (opId) => {
           // The last moment before anything is sent.
@@ -298,9 +304,15 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
             abandoned = true;
             return;
           }
-          await commands.fileWrite(repoId, path, text, null, opId);
+          try {
+            await commands.fileWrite(repoId, path, text, expected, opId);
+          } catch (e) {
+            changedMeanwhile = toCoreError(e).kind === "FileChanged";
+            throw e;
+          }
           written = true;
-          if (markResolved) await commands.conflictMarkResolved(repoId, path, opId);
+          // Cancelled while the file was written: it is saved, but not marked resolved.
+          if (markResolved && !runningWrite(repoId)?.cancelling) await commands.conflictMarkResolved(repoId, path, opId);
         }).then((r) => {
           end();
           // Reads that may have started before the write ended are not used.
@@ -315,6 +327,12 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           if (r?.ok && !abandoned && markResolved) {
             setSavedEdits(repoId, path, false);
             dropDraft(repoId, path);
+          }
+          // Refused because the file changed after the check: the text stays in the editor
+          // (the notice says so), the file is read again, and the next Save asks first.
+          if (changedMeanwhile && alive.current) {
+            markDiskChanged(true);
+            reread();
           }
         });
       });

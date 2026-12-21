@@ -229,7 +229,7 @@ test("ConflictEditor saves through file_write then mark_resolved", async () => {
   fireEvent.change(box, { target: { value: "mine and theirs\n" } });
   fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
   await settle();
-  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine and theirs\n", null, expect.any(String));
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine and theirs\n", "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> feat\n", expect.any(String));
   expect(commands.conflictMarkResolved).toHaveBeenCalledWith(1, "a.txt", expect.any(String));
   expect(commands.fileWrite.mock.invocationCallOrder[0]).toBeLessThan(commands.conflictMarkResolved.mock.invocationCallOrder[0]);
 });
@@ -337,7 +337,7 @@ test("after Skip lands on a new conflict in the same file, the editor shows the 
   await settle();
   await settle();
   expect(commands.fileWrite).toHaveBeenCalledTimes(1);
-  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "NEW stop\n", null, expect.any(String));
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "NEW stop\n", "NEW stop\n", expect.any(String));
 });
 
 test("a file that changes on disk while the editor shows it unedited is read again", async () => {
@@ -370,7 +370,7 @@ test("a file that changes on disk under unsaved edits keeps them, says so, and S
   passArming();
   fireEvent.click(screen.getByRole("button", { name: "Replace it" }));
   await settle();
-  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine\n", null, expect.any(String));
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine\n", "theirs on disk\n", expect.any(String));
 });
 
 test("Save reads the file first and asks when it changed since it was loaded", async () => {
@@ -524,7 +524,7 @@ test("with no reload, Save writes the editor's text once, then marks it resolved
   await settle();
   await settle();
   expect(commands.fileWrite).toHaveBeenCalledTimes(1);
-  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "resolved\n", null, expect.any(String));
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "resolved\n", "plain\n", expect.any(String));
   expect(commands.conflictMarkResolved).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("alert")).toBeNull();
 });
@@ -584,4 +584,31 @@ test("taking a side when the file cannot be read again says so and takes nothing
   await settle();
   expect(screen.getByRole("alert").textContent).toContain("a.txt cannot be read.");
   expect(commands.conflictTake).not.toHaveBeenCalled();
+});
+
+test("a save refused because the file changed meanwhile keeps the text, says so, and the next Save asks first", async () => {
+  await showEditor("first\n");
+  fireEvent.change(box(), { target: { value: "mine\n" } });
+  // Between the check and the write, something else writes the file.
+  commands.fileWrite.mockRejectedValueOnce({ kind: "FileChanged", message: "a.txt changed on disk since it was read. Your text is kept.", detail: null });
+  fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+  await settle();
+  commands.fileRead.mockResolvedValue("someone else's\n");
+  await settle();
+  await settle();
+  expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "mine\n", "first\n", expect.any(String));
+  expect(commands.conflictMarkResolved).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toContain("changed on disk since it was read");
+  expect(box().value).toBe("mine\n");
+  expect(screen.getByText(/The file changed on disk since it was opened here/)).toBeTruthy();
+  commands.fileWrite.mockResolvedValue(null);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain("newer content on disk");
+  passArming();
+  fireEvent.click(screen.getByRole("button", { name: "Replace it" }));
+  await settle();
+  // The replacement is conditional on what was just read.
+  expect(commands.fileWrite).toHaveBeenLastCalledWith(1, "a.txt", "mine\n", "someone else's\n", expect.any(String));
 });
