@@ -1,7 +1,9 @@
 //! Read-only views of a repository, made in-process with `gix`; nothing here runs `git`.
 
 pub mod commits;
+pub mod diff;
 pub mod refs;
+pub mod renames;
 
 use gix::bstr::BStr;
 
