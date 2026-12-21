@@ -1,0 +1,407 @@
+//! Finishing an operation that stopped: continue, skip or abort it, and resolve its
+//! conflicted files one by one, by taking one side whole, by marking the working-tree
+//! content as the resolution, or by saving an edited file.
+//!
+//! Each method holds one write turn for its checks, its commands and the reading of
+//! their outcome. Paths from the interface are checked with [`Repo::check_relative`]
+//! and reach Git only as exact paths after `--` (plumbing that takes no pathspecs) or,
+//! for `git rm`, under `--literal-pathspecs`, so `*.txt` or `--theirs` is that one file.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use gix::bstr::{BStr, ByteSlice};
+use gix::index::entry::Stage;
+use serde::Deserialize;
+
+use crate::read::diff::{self, MAX_DIFF_BYTES, TreeEntry};
+use crate::read::status::{OpKind, Status};
+use crate::write::history_ops::{OpOutcome, op_name, read_status, refused, run_may_stop};
+use crate::write::{GitCmd, RepoWriter, WriteTurn};
+use crate::{CoreError, ErrorKind, Repo, Result, platform};
+
+/// One side of a conflict, in Git's own meaning: `Ours` is the branch that was checked
+/// out when the operation started (during a rebase, the branch being rebased onto) and
+/// `Theirs` the commit being merged, picked or reverted (during a rebase, the commit
+/// being replayed). The interface relabels them for a rebase.
+#[derive(Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ConflictSide {
+    Ours,
+    Theirs,
+}
+
+impl RepoWriter {
+    /// Continues the operation in progress (`git merge|rebase|cherry-pick|revert
+    /// --continue`), keeping the message Git prepared. Refused, with nothing run, when
+    /// nothing is in progress or a conflicted path is left. `Conflicts` when a later
+    /// commit of a rebase, cherry-pick or revert stops again; a stop with no conflicted
+    /// path (a failing hook, an empty commit) is a `GitFailed` error and the operation
+    /// stays in progress.
+    pub async fn op_continue(&self) -> Result<OpOutcome> {
+        let turn = self.turn().await;
+        let status = read_status(turn.repo()).await?;
+        let kind = in_progress(&status, "continue")?;
+        if !status.conflicted.is_empty() {
+            let count = status.conflicted.len();
+            let files = if count == 1 {
+                "file still has"
+            } else {
+                "files still have"
+            };
+            return Err(refused(format!(
+                "{count} {files} conflicts. Resolve each one before continuing the {}.",
+                op_name(kind)
+            )));
+        }
+        run_may_stop(&turn, GitCmd::new([command(kind), "--continue"])).await
+    }
+
+    /// Skips the commit a rebase, cherry-pick or revert stopped at (`git rebase|
+    /// cherry-pick|revert --skip`), dropping its changes, the conflicted files' content
+    /// included, and goes on with the next. A merge has no commit to skip and is refused,
+    /// as is a repository with nothing in progress. The outcome as for
+    /// [`RepoWriter::op_continue`].
+    pub async fn op_skip(&self) -> Result<OpOutcome> {
+        let turn = self.turn().await;
+        let status = read_status(turn.repo()).await?;
+        let kind = in_progress(&status, "skip")?;
+        if kind == OpKind::Merge {
+            return Err(refused(
+                "A merge has no commit to skip. Continue it or abort it.",
+            ));
+        }
+        run_may_stop(&turn, GitCmd::new([command(kind), "--skip"])).await
+    }
+
+    /// Abandons the operation in progress with Git's own abort (`git merge|rebase|
+    /// cherry-pick|revert --abort`); memegit never resets or cleans by itself. HEAD and
+    /// the branch return to where they were before the operation started, and the files
+    /// the operation changed, conflicted ones and their edits included, return to that
+    /// state. Uncommitted changes that existed before it started, in files it did not
+    /// touch, are kept, and untracked files are kept (Git's `reset --merge` behaviour:
+    /// a merge or pick refuses to start when it would overwrite local changes, and a
+    /// rebase refuses to start with any). A cherry-pick or revert of several commits is
+    /// not rewound past a commit made by hand since its last pick (Git warns "You seem to
+    /// have moved HEAD" and only ends the sequence). Refused when nothing is in progress.
+    pub async fn op_abort(&self) -> Result<()> {
+        let turn = self.turn().await;
+        let status = read_status(turn.repo()).await?;
+        let kind = in_progress(&status, "abort")?;
+        turn.run(GitCmd::new([command(kind), "--abort"]))
+            .await
+            .map(|_| ())
+    }
+
+    /// Resolves the conflicted `path` by taking `side` whole: afterwards the path is no
+    /// longer conflicted and the working tree and the index hold exactly that side's
+    /// version (file, executable file, symbolic link or binary content alike). When that
+    /// side deleted the path, the file is removed and its removal staged. Nothing but
+    /// `path` changes.
+    ///
+    /// Refused, with nothing changed, when `path` is not conflicted, when either side is
+    /// a submodule (resolve those in a terminal), when the working tree holds a folder at
+    /// `path`, or when a parent folder of `path` is a symbolic link.
+    pub async fn conflict_take(&self, path: &str, side: ConflictSide) -> Result<()> {
+        let turn = self.turn().await;
+        let repo = turn.repo();
+        let stages = conflict_stages(repo, path)?;
+        if stages.iter().flatten().any(|e| e.mode.is_submodule()) {
+            return Err(refused(format!(
+                "{path:?} is a submodule. memegit cannot take a side for a submodule; \
+                 resolve it in a terminal."
+            )));
+        }
+        match tree_entry(repo, path)? {
+            TreeEntry::Blocked => return Err(beyond_link(path)),
+            TreeEntry::Found(meta) if meta.is_dir() => {
+                return Err(refused(format!(
+                    "The working tree has a folder at {path:?}. Move it away first, so \
+                     taking a side cannot delete what is in it."
+                )));
+            }
+            TreeEntry::Found(_) | TreeEntry::Missing => {}
+        }
+        let (stage, chosen) = match side {
+            ConflictSide::Ours => ("--stage=2", stages[1]),
+            ConflictSide::Theirs => ("--stage=3", stages[2]),
+        };
+        match chosen {
+            Some(entry) => {
+                // The working tree first: if that fails, the path stays conflicted.
+                turn.run(GitCmd::new([
+                    "checkout-index",
+                    "--force",
+                    stage,
+                    "--",
+                    path,
+                ]))
+                .await?;
+                let info = format!("{:o},{},{path}", entry.mode.bits(), entry.id);
+                turn.run(GitCmd::new(["update-index", "--cacheinfo", info.as_str()]))
+                    .await?;
+            }
+            None => {
+                turn.run(GitCmd::new([
+                    "--literal-pathspecs",
+                    "rm",
+                    "--quiet",
+                    "--force",
+                    "--",
+                    path,
+                ]))
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolves the conflicted `path` with what the working tree holds now (`git
+    /// update-index --add --remove`): its content is staged, or, when the file was
+    /// deleted, its removal. Conflict markers left in the file are staged as they are,
+    /// as Git allows; the interface warns about them. Refused, with nothing changed,
+    /// when `path` is not conflicted.
+    pub async fn conflict_mark_resolved(&self, path: &str) -> Result<()> {
+        let turn = self.turn().await;
+        let repo = turn.repo();
+        conflict_stages(repo, path)?;
+        if matches!(tree_entry(repo, path)?, TreeEntry::Blocked) {
+            return Err(beyond_link(path));
+        }
+        turn.run(GitCmd::new([
+            "update-index",
+            "--add",
+            "--remove",
+            "--",
+            path,
+        ]))
+        .await
+        .map(|_| ())
+    }
+
+    /// Saves `contents` as the existing regular file at the repo-relative `path`, for
+    /// a file resolved by hand. The bytes are written as given (line endings included),
+    /// atomically: to a new file in the same folder, which then replaces the old one, so
+    /// the file is never seen half written. The file's permission bits (the executable
+    /// bit especially) are kept; on failure the new file is removed and the old one is
+    /// unchanged.
+    ///
+    /// Refused (`PathOutsideRepo` or `Io`) for a path outside the working tree or inside
+    /// a git directory, a path that leads through a symbolic link, a symbolic link, a
+    /// folder or anything else that is not an existing regular file, and contents larger
+    /// than [`MAX_DIFF_BYTES`], the limit for reading.
+    pub async fn file_write(&self, path: &str, contents: &str) -> Result<()> {
+        if contents.len() as u64 > MAX_DIFF_BYTES {
+            return Err(CoreError::new(
+                ErrorKind::Io,
+                format!(
+                    "{path:?} was not saved: the text is larger than the {} MiB limit.",
+                    MAX_DIFF_BYTES / (1024 * 1024)
+                ),
+            ));
+        }
+        let turn = self.turn().await;
+        let repo = turn.repo().clone();
+        let path = path.to_owned();
+        let bytes = contents.as_bytes().to_vec();
+        blocking(&turn, move || save_file(&repo, &path, &bytes)).await
+    }
+}
+
+/// The operation in progress, or the refusal to `action` when there is none.
+fn in_progress(status: &Status, action: &str) -> Result<OpKind> {
+    status.in_progress.ok_or_else(|| {
+        let mut message =
+            format!("No merge, rebase, cherry-pick or revert is in progress, so there is nothing to {action}.");
+        if !status.conflicted.is_empty() {
+            message.push_str(
+                " The conflicted files (from applying a stash, say) are finished by \
+                 resolving each one.",
+            );
+        }
+        refused(message)
+    })
+}
+
+/// The `git` subcommand that continues, skips or aborts `kind`.
+fn command(kind: OpKind) -> &'static str {
+    match kind {
+        OpKind::Merge => "merge",
+        OpKind::Rebase => "rebase",
+        OpKind::CherryPick => "cherry-pick",
+        OpKind::Revert => "revert",
+    }
+}
+
+/// An index entry of a conflicted path: its mode and object.
+#[derive(Clone, Copy)]
+struct StageEntry {
+    mode: gix::index::entry::Mode,
+    id: gix::ObjectId,
+}
+
+/// The base, ours and theirs entries of `path`, read fresh from the index. An error,
+/// before anything runs, when `path` is not a valid path or is not conflicted.
+fn conflict_stages(repo: &Repo, path: &str) -> Result<[Option<StageEntry>; 3]> {
+    repo.check_relative(path)?;
+    let gix = repo.gix();
+    let not_conflicted = || refused(format!("{path:?} has no conflict to resolve."));
+    if !gix.index_path().exists() {
+        return Err(not_conflicted());
+    }
+    let index = gix.open_index().map_err(|e| CoreError {
+        kind: ErrorKind::Io,
+        message: "Could not read the index.".into(),
+        detail: Some(e.to_string()),
+    })?;
+    let key: &BStr = path.as_bytes().as_bstr();
+    let entry = |stage| {
+        index
+            .entry_by_path_and_stage(key, stage)
+            .map(|e| StageEntry {
+                mode: e.mode,
+                id: e.id,
+            })
+    };
+    let stages = [entry(Stage::Base), entry(Stage::Ours), entry(Stage::Theirs)];
+    if stages.iter().all(Option::is_none) {
+        return Err(not_conflicted());
+    }
+    Ok(stages)
+}
+
+/// What the working tree holds at `path`, found without following a symbolic link.
+fn tree_entry(repo: &Repo, path: &str) -> Result<TreeEntry> {
+    diff::tree_entry_at(repo.workdir(), path).map_err(|e| CoreError {
+        kind: ErrorKind::Io,
+        message: format!("Could not look at {path:?} in the working tree."),
+        detail: Some(e.to_string()),
+    })
+}
+
+fn beyond_link(path: &str) -> CoreError {
+    refused(format!(
+        "{path:?} is inside a folder that is a symbolic link or a file in the working tree."
+    ))
+}
+
+/// Runs `work` on the blocking pool while `_turn` is held.
+async fn blocking<T: Send + 'static>(
+    _turn: &WriteTurn<'_>,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| CoreError {
+            kind: ErrorKind::Internal,
+            message: "Saving the file stopped unexpectedly.".into(),
+            detail: Some(e.to_string()),
+        })?
+}
+
+/// Checks `path` and replaces the file there with `bytes`.
+fn save_file(repo: &Repo, path: &str, bytes: &[u8]) -> Result<()> {
+    repo.check_relative(path)?;
+    let full = repo.resolve_inside(path)?;
+    let refuse =
+        |why: &str| CoreError::new(ErrorKind::Io, format!("{path:?} was not saved: {why}"));
+    match tree_entry(repo, path)? {
+        TreeEntry::Found(meta) if meta.is_file() => {}
+        TreeEntry::Found(meta) if meta.is_symlink() => {
+            return Err(refuse("it is a symbolic link, not a file."));
+        }
+        TreeEntry::Found(meta) if meta.is_dir() => return Err(refuse("it is a folder.")),
+        TreeEntry::Found(_) => return Err(refuse("it is not a regular file.")),
+        TreeEntry::Missing => {
+            return Err(refuse(
+                "there is no such file; only existing files are saved.",
+            ));
+        }
+        TreeEntry::Blocked => {
+            return Err(refuse(
+                "it is inside a symbolic link or a file, not a folder.",
+            ));
+        }
+    }
+    let failed = |e: std::io::Error| CoreError {
+        kind: ErrorKind::Io,
+        message: format!("Could not save {path:?}."),
+        detail: Some(e.to_string()),
+    };
+    // Opened without following a link anywhere on the way: what was checked is what
+    // is replaced, and its permissions are read from it.
+    let meta = platform::open_no_follow(&full)
+        .and_then(|file| file.metadata())
+        .map_err(failed)?;
+    if !meta.is_file() {
+        return Err(refuse("it is not a regular file."));
+    }
+    replace_file(&full, bytes, meta.permissions()).map_err(failed)
+}
+
+/// Writes `bytes` with `permissions` to a new file next to `target`, then renames it
+/// over `target`. On any failure the new file is removed.
+fn replace_file(
+    target: &Path,
+    bytes: &[u8],
+    permissions: std::fs::Permissions,
+) -> std::io::Result<()> {
+    let dir = target
+        .parent()
+        .ok_or_else(|| std::io::Error::other("the file has no folder"))?;
+    let (temp, mut file) = create_temp(dir)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.set_permissions(permissions))
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| std::fs::rename(&temp, target));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+/// A new, randomly named file in `dir`, created only if nothing has that name (a
+/// symbolic link included).
+fn create_temp(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let mut last = None;
+    for _ in 0..8 {
+        let mut random = [0u8; 6];
+        platform::random_bytes(&mut random).map_err(|e| std::io::Error::other(e.message))?;
+        let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let path = dir.join(format!(".memegit-{name}.tmp"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("no free temporary name")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_replace_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // Renaming a file over a folder that is not empty fails after the new file was
+        // written.
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("inside"), b"x").unwrap();
+        let permissions = std::fs::metadata(&target).unwrap().permissions();
+        assert!(replace_file(&target, b"new", permissions).is_err());
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["target"]);
+        assert_eq!(std::fs::read(target.join("inside")).unwrap(), b"x");
+    }
+}

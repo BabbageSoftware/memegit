@@ -3,6 +3,7 @@
 
 pub mod branch_ops;
 mod commit_ops;
+pub mod conflict_ops;
 pub mod env;
 pub mod history_ops;
 mod index_ops;
@@ -11,6 +12,7 @@ pub mod queue;
 pub mod runner;
 pub mod stash_ops;
 
+pub use conflict_ops::ConflictSide;
 pub use env::EnvSource;
 pub use history_ops::{OpOutcome, ResetMode};
 pub use queue::{RepoWriter, WriteTurn};

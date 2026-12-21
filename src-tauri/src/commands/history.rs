@@ -1,10 +1,11 @@
-//! Branches, merge, rebase, cherry-pick, revert, reset and stash. Each command runs
+//! Branches, merge, rebase, cherry-pick, revert, reset and stash, and finishing an
+//! operation that stopped: continue, skip, abort and resolving conflicts. Each write runs
 //! through the repository's write queue, then tells the interface what may have
 //! changed, whether it succeeded or not.
 
-use memegit_core::CoreError;
 use memegit_core::watch::ChangeScope;
-use memegit_core::write::{OpOutcome, ResetMode};
+use memegit_core::write::{ConflictSide, OpOutcome, ResetMode};
+use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
 use crate::events::repo_changed;
@@ -12,6 +13,8 @@ use crate::state::{AppState, RepoId};
 
 /// Branches and HEAD only.
 const REFS: &[ChangeScope] = &[ChangeScope::Refs];
+/// The index and the working tree: a conflict resolved.
+const FILES: &[ChangeScope] = &[ChangeScope::Worktree, ChangeScope::Index];
 /// Everything: HEAD moved or files changed.
 const ALL: &[ChangeScope] = &[ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs];
 
@@ -221,5 +224,106 @@ pub async fn stash_drop(
     let writer = state.writer(id)?;
     let result = writer.stash_drop(index, &oid).await;
     repo_changed(&app, id, REFS.to_vec());
+    result
+}
+
+/// Continues the merge, rebase, cherry-pick or revert in progress.
+#[tauri::command]
+pub async fn op_continue(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+) -> Result<OpOutcome, CoreError> {
+    let writer = state.writer(id)?;
+    let result = writer.op_continue().await;
+    repo_changed(&app, id, ALL.to_vec());
+    result
+}
+
+/// Skips the commit the rebase, cherry-pick or revert in progress stopped at.
+#[tauri::command]
+pub async fn op_skip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+) -> Result<OpOutcome, CoreError> {
+    let writer = state.writer(id)?;
+    let result = writer.op_skip().await;
+    repo_changed(&app, id, ALL.to_vec());
+    result
+}
+
+/// Aborts the operation in progress with Git's own abort.
+#[tauri::command]
+pub async fn op_abort(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = writer.op_abort().await;
+    repo_changed(&app, id, ALL.to_vec());
+    result
+}
+
+/// Resolves the conflicted `path` (repo-relative) by taking one side whole.
+#[tauri::command]
+pub async fn conflict_take(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    path: String,
+    side: ConflictSide,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = writer.conflict_take(&path, side).await;
+    repo_changed(&app, id, FILES.to_vec());
+    result
+}
+
+/// Resolves the conflicted `path` (repo-relative) with its working-tree content.
+#[tauri::command]
+pub async fn conflict_mark_resolved(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    path: String,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = writer.conflict_mark_resolved(&path).await;
+    repo_changed(&app, id, vec![ChangeScope::Index]);
+    result
+}
+
+/// The text of the working-tree file `path` (repo-relative), exactly as on disk, for
+/// the conflict editor. Reads only, so it tells the interface nothing changed.
+#[tauri::command]
+pub async fn file_read(
+    state: State<'_, AppState>,
+    id: RepoId,
+    path: String,
+) -> Result<String, CoreError> {
+    let repo = state.repo(id)?;
+    tauri::async_runtime::spawn_blocking(move || memegit_core::read::file_text(&repo, &path))
+        .await
+        .map_err(|e| CoreError {
+            kind: ErrorKind::Internal,
+            message: "Reading the file stopped unexpectedly.".into(),
+            detail: Some(e.to_string()),
+        })?
+}
+
+/// Saves `contents` as the existing working-tree file `path` (repo-relative).
+#[tauri::command]
+pub async fn file_write(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    path: String,
+    contents: String,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = writer.file_write(&path, &contents).await;
+    repo_changed(&app, id, vec![ChangeScope::Worktree]);
     result
 }

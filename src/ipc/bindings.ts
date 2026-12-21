@@ -32,6 +32,15 @@ export const commands = {
 	refsList: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<Refs_Serialize>("refs_list", { id }, options),
 	/** One commit's message, people, parents and changed files. `oid` is a full 40-character id. */
 	commitDetails: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<CommitDetails_Serialize>("commit_details", { id, oid }, options),
+	/** Graph rows `start..end`, clamped to the rows known. */
+	graphRows: (id: RepoId, start: number, end: number, options?: InvokeOptions) => __TAURI_INVOKE<GraphRow[]>("graph_rows", { id, start, end }, options),
+	/** How many graph rows are known, whether the walk is complete, and the graph's generation. */
+	graphLen: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<GraphLength>("graph_len", { id }, options),
+	/**
+	 * Rows, ascending, whose message or author contains `query` (ignoring case), or whose
+	 * id starts with it (4 or more hexadecimal digits).
+	 */
+	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<number[]>("graph_search", { id, query }, options),
 	/** One file's diff in commit `oid` against its first parent. `path` is repo-relative. */
 	diffCommitFile: (id: RepoId, oid: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<FileDiff_Serialize>("diff_commit_file", { id, oid, path }, options),
 	/** One file's staged (HEAD to index) or unstaged (index to working tree) diff. */
@@ -85,6 +94,23 @@ export const commands = {
 	 * first.
 	 */
 	stashDrop: (id: RepoId, index: number, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_drop", { id, index, oid }, options),
+	/** Continues the merge, rebase, cherry-pick or revert in progress. */
+	opContinue: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("op_continue", { id }, options),
+	/** Skips the commit the rebase, cherry-pick or revert in progress stopped at. */
+	opSkip: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("op_skip", { id }, options),
+	/** Aborts the operation in progress with Git's own abort. */
+	opAbort: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<null>("op_abort", { id }, options),
+	/** Resolves the conflicted `path` (repo-relative) by taking one side whole. */
+	conflictTake: (id: RepoId, path: string, side: ConflictSide, options?: InvokeOptions) => __TAURI_INVOKE<null>("conflict_take", { id, path, side }, options),
+	/** Resolves the conflicted `path` (repo-relative) with its working-tree content. */
+	conflictMarkResolved: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("conflict_mark_resolved", { id, path }, options),
+	/**
+	 * The text of the working-tree file `path` (repo-relative), exactly as on disk, for
+	 * the conflict editor. Reads only, so it tells the interface nothing changed.
+	 */
+	fileRead: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("file_read", { id, path }, options),
+	/** Saves `contents` as the existing working-tree file `path` (repo-relative). */
+	fileWrite: (id: RepoId, path: string, contents: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("file_write", { id, path, contents }, options),
 	/**
 	 * Answers the credential prompt shown; `null` cancels it, which fails its Git
 	 * command as `PromptRefused`. Ignored when that prompt is no longer pending.
@@ -118,6 +144,7 @@ export const commands = {
 
 /** Events */
 export const events = {
+	graphProgress: makeEvent<GraphProgress, GraphProgress>("graph-progress"),
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
 	promptRequested: makeEvent<PromptRequested, PromptRequested>("prompt-requested"),
 	promptWithdrawn: makeEvent<PromptWithdrawn, PromptWithdrawn>("prompt-withdrawn"),
@@ -252,6 +279,14 @@ export type CommitDetails_Serialize = {
 	files: FileChange_Serialize[],
 };
 
+/**
+ *  One side of a conflict, in Git's own meaning: `Ours` is the branch that was checked
+ *  out when the operation started (during a rebase, the branch being rebased onto) and
+ *  `Theirs` the commit being merged, picked or reverted (during a rebase, the commit
+ *  being replayed). The interface relabels them for a rebase.
+ */
+export type ConflictSide = "Ours" | "Theirs";
+
 /**  An error the core reports to the interface. */
 export type CoreError = CoreError_Serialize | CoreError_Deserialize;
 
@@ -341,6 +376,13 @@ export type DiffLine_Serialize = {
 	no_newline: boolean,
 };
 
+/**  A line between two rows: from a lane at this row's bottom to a lane at the next row's top. */
+export type Edge = {
+	from: number,
+	to: number,
+	color: number,
+};
+
 /**  What went wrong, so the interface can choose how to present it. */
 export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "PathOutsideRepo" | "GitFailed" | "NotMerged" | "Cancelled" | "PromptRefused" | "Busy" | "Io" | "Internal";
 
@@ -419,6 +461,57 @@ export type FileDiff_Serialize = {
 	 *  since this diff was read, so a selection never lands on other lines.
 	 */
 	stamp: string,
+};
+
+/**  How much of a repository's commit graph is known, and which graph that is. */
+export type GraphLength = {
+	/**  The graph's number; see the `GraphProgress` event. */
+	generation: number,
+	/**  Rows `0..known` can be read. */
+	known: number,
+	/**  `known` will not grow. */
+	complete: boolean,
+};
+
+/**
+ *  More of a repository's commit graph is known. Sent at most 10 times a second per
+ *  graph; the last one for a graph has `complete: true`. `generation` numbers the graph:
+ *  rows read from an older generation belong to a graph since replaced.
+ */
+export type GraphProgress = {
+	id: RepoId,
+	generation: number,
+	known: number,
+	complete: boolean,
+};
+
+/**  One commit as the graph shows it. */
+export type GraphRow = {
+	/**  The full 40-character id. */
+	oid: string,
+	/**  The lane the commit's dot sits in. */
+	lane: number,
+	/**  The colour of the commit's line; colours are numbered, the interface picks the palette. */
+	color: number,
+	/**
+	 *  Every line leaving this row toward the next: the commit's own lines to its parents
+	 *  first (in parent order, each with `from == lane`), then the lines passing by,
+	 *  by lane. Empty for the last row when nothing continues below it.
+	 */
+	edges: Edge[],
+	/**  Whether the commit has more than one parent. */
+	is_merge: boolean,
+	/**  The message's first paragraph on one line, decoded lossily. */
+	summary: string,
+	/**  The author's name. */
+	author: string,
+	/**  Author time, seconds since the Unix epoch. */
+	time: number,
+	/**
+	 *  The references pointing at this commit as they were when the store started:
+	 *  HEAD, then local branches, remote branches and tags, each by name.
+	 */
+	refs: RefLabel[],
 };
 
 /**  What HEAD points at. */

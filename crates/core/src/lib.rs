@@ -1,6 +1,7 @@
 //! memegit-core: all Git logic. No Tauri dependency.
 
 pub mod error;
+pub mod graph;
 pub mod oplog;
 pub mod platform;
 pub mod prompt;

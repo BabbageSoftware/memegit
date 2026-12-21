@@ -13,7 +13,7 @@ use gix::index::entry::Stage;
 use gix::objs::tree::EntryKind;
 
 use crate::read::commits::ChangeKind;
-use crate::read::diff::{self, FileDiff, WorktreeSide};
+use crate::read::diff::{self, FileDiff, TreeEntry, WorktreeSide};
 use crate::write::patch::{self, LineSelection};
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, HeadState, Repo, Result, platform};
@@ -395,26 +395,15 @@ enum OnDisk {
     Other,
 }
 
+/// The shared no-follow walk ([`diff::tree_entry_at`]); an entry that cannot be looked at
+/// counts as missing.
 fn on_disk(workdir: &Path, rel: &str) -> OnDisk {
-    let mut full = workdir.to_path_buf();
-    let mut names = rel.split('/').peekable();
-    while let Some(name) = names.next() {
-        full.push(name);
-        let Ok(meta) = full.symlink_metadata() else {
-            return OnDisk::Missing;
-        };
-        let file_type = meta.file_type();
-        if names.peek().is_some() {
-            if !file_type.is_dir() {
-                return OnDisk::Blocked;
-            }
-        } else if file_type.is_dir() {
-            return OnDisk::Folder;
-        } else {
-            return OnDisk::Other;
-        }
+    match diff::tree_entry_at(workdir, rel) {
+        Ok(TreeEntry::Found(meta)) if meta.file_type().is_dir() => OnDisk::Folder,
+        Ok(TreeEntry::Found(_)) => OnDisk::Other,
+        Ok(TreeEntry::Blocked) => OnDisk::Blocked,
+        Ok(TreeEntry::Missing) | Err(_) => OnDisk::Missing,
     }
-    OnDisk::Missing
 }
 
 /// `path` without one trailing `/`, and whether it had one (an untracked folder entry).

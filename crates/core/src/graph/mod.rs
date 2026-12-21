@@ -1,0 +1,61 @@
+//! The commit graph: every commit reachable from HEAD, the branches and the tags, newest
+//! first with children above their parents, each on a lane with the lines that join it to
+//! its parents. [`GraphStore`] walks the history on its own thread and answers row,
+//! position and search queries while the walk is still going.
+
+mod layout;
+mod search;
+mod store;
+
+use serde::Serialize;
+
+use crate::read::refs::RefLabel;
+
+pub use store::GraphStore;
+
+/// A line between two rows: from a lane at this row's bottom to a lane at the next row's top.
+#[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Edge {
+    pub from: u16,
+    pub to: u16,
+    pub color: u16,
+}
+
+/// One commit as the graph shows it.
+#[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
+pub struct GraphRow {
+    /// The full 40-character id.
+    pub oid: String,
+    /// The lane the commit's dot sits in.
+    pub lane: u16,
+    /// The colour of the commit's line; colours are numbered, the interface picks the palette.
+    pub color: u16,
+    /// Every line leaving this row toward the next: the commit's own lines to its parents
+    /// first (in parent order, each with `from == lane`), then the lines passing by,
+    /// by lane. Empty for the last row when nothing continues below it.
+    pub edges: Vec<Edge>,
+    /// Whether the commit has more than one parent.
+    pub is_merge: bool,
+    /// The message's first paragraph on one line, decoded lossily.
+    pub summary: String,
+    /// The author's name.
+    pub author: String,
+    /// Author time, seconds since the Unix epoch.
+    // The bindings refuse `i64` because values past 2^53 would round in JavaScript; seconds
+    // stay far below that. `i32` here only selects the TypeScript type `number` (`f64` would
+    // add `| null`); the value is still sent as the full `i64`.
+    #[specta(type = i32)]
+    pub time: i64,
+    /// The references pointing at this commit as they were when the store started:
+    /// HEAD, then local branches, remote branches and tags, each by name.
+    pub refs: Vec<RefLabel>,
+}
+
+/// How many rows are ready, and whether the walk has finished.
+#[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct GraphLen {
+    /// Rows `0..known` are final and can be read.
+    pub known: u32,
+    /// The walk has ended: `known` will not grow.
+    pub complete: bool,
+}

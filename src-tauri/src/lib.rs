@@ -9,6 +9,7 @@ pub mod state;
 
 use std::sync::Arc;
 
+use memegit_core::graph::GraphLen;
 use memegit_core::prompt::PromptEvent;
 use tauri::Manager;
 use tauri_specta::{Builder, Event, collect_commands};
@@ -33,6 +34,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::repo::tab_activate,
             commands::read::refs_list,
             commands::read::commit_details,
+            commands::read::graph_rows,
+            commands::read::graph_len,
+            commands::read::graph_search,
             commands::read::diff_commit_file,
             commands::read::diff_worktree_file,
             commands::read::status,
@@ -52,6 +56,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::stash_apply,
             commands::history::stash_pop,
             commands::history::stash_drop,
+            commands::history::op_continue,
+            commands::history::op_skip,
+            commands::history::op_abort,
+            commands::history::conflict_take,
+            commands::history::conflict_mark_resolved,
+            commands::history::file_read,
+            commands::history::file_write,
             commands::remote::prompt_answer,
             commands::index::stage,
             commands::index::unstage,
@@ -62,6 +73,25 @@ fn specta_builder() -> Builder<tauri::Wry> {
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()
+}
+
+/// Sends each graph's progress to the interface and hands it to the state, which logs
+/// why a walk ended early and replaces graphs as needed.
+fn graph_progress(app: tauri::AppHandle) -> impl Fn(state::RepoId, u32, GraphLen) + Send + Sync {
+    move |id, generation, len| {
+        let event = events::GraphProgress {
+            id,
+            generation,
+            known: len.known,
+            complete: len.complete,
+        };
+        if let Err(e) = event.emit(&app) {
+            eprintln!("memegit: could not send graph progress: {e}");
+        }
+        if let Some(state) = app.try_state::<state::AppState>() {
+            state.graph_progressed(id, generation, len);
+        }
+    }
 }
 
 pub fn run() {
@@ -109,6 +139,10 @@ pub fn run() {
                 let _ = events::OpLogAdded(entry.clone()).emit(&handle);
             });
             state.set_watcher(events::watcher_for(app.handle().clone()));
+            state.on_graph_progress(graph_progress(app.handle().clone()));
+            // Managed before any repository opens, so a graph's progress can reach it.
+            app.manage(state);
+            let state = app.state::<state::AppState>();
             if let Some(m) = &measurement {
                 if let Some(repo) = &m.args().repo
                     && let Err(e) = state.open(repo)
@@ -118,7 +152,6 @@ pub fn run() {
                 }
                 measure::start_timeout(app.handle().clone(), m.clone());
             }
-            app.manage(state);
             app.manage(commands::read::StatusRuns::default());
             app.manage(measure::MeasureState(measurement.clone()));
             Ok(())

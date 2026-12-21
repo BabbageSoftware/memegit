@@ -25,5 +25,9 @@ harness = false
 libc = "0.2.192"
 
 [[bench]]
+name = "graph"
+harness = false
+
+[[bench]]
 name = "diff"
 harness = false
