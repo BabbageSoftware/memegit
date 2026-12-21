@@ -41,6 +41,12 @@ export const commands = {
 	 * id starts with it (4 or more hexadecimal digits).
 	 */
 	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<number[]>("graph_search", { id, query }, options),
+	/** One file's diff in commit `oid` against its first parent. `path` is repo-relative. */
+	diffCommitFile: (id: RepoId, oid: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<FileDiff_Serialize>("diff_commit_file", { id, oid, path }, options),
+	/** One file's staged (HEAD to index) or unstaged (index to working tree) diff. */
+	diffWorktreeFile: (id: RepoId, path: string, side: WorktreeSide, options?: InvokeOptions) => __TAURI_INVOKE<FileDiff_Serialize>("diff_worktree_file", { id, path, side }, options),
+	/** Staged, unstaged and conflicted files, and the operation in progress. */
+	status: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("status", { id }, options),
 	/**
 	 * Records a measurement mark. Does nothing unless the app was started with
 	 * `--measure`: it never writes a file or exits otherwise.
@@ -48,11 +54,80 @@ export const commands = {
 	measureMark: (name: MeasureMark, extra: ScrollStats | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("measure_mark", { name, extra }, options),
 	/** What measurement mode asks of the interface; both false outside measurement mode. */
 	measureConfig: (options?: InvokeOptions) => __TAURI_INVOKE<MeasureConfig>("measure_config", undefined, options),
+	/** Every kept operation log entry, oldest first. New ones arrive as `OpLogAdded`. */
+	oplogList: (options?: InvokeOptions) => __TAURI_INVOKE<OpLogEntry_Serialize[]>("oplog_list", undefined, options),
+	/**
+	 * Creates branch `name` at `start` (branch, remote branch, tag or full commit id),
+	 * switching to it when `checkout`.
+	 */
+	branchCreate: (id: RepoId, name: string, start: string, checkout: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_create", { id, name, start, checkout }, options),
+	/**
+	 * Switches to a local branch, or to the local branch for a remote one (creating it,
+	 * tracking the remote branch, when there is none).
+	 */
+	branchSwitch: (id: RepoId, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_switch", { id, name }, options),
+	/** Detaches HEAD at the full commit id `oid`. */
+	checkoutDetached: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("checkout_detached", { id, oid }, options),
+	/** Renames local branch `old` to `new`. */
+	branchRename: (id: RepoId, old: string, _new: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_rename", { id, old, new: _new }, options),
+	/** Deletes local branch `name`; `NotMerged` when it is unmerged and `force` is false. */
+	branchDelete: (id: RepoId, name: string, force: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_delete", { id, name, force }, options),
+	/** Merges `rev` (branch, remote branch, tag or full commit id) into HEAD. */
+	merge: (id: RepoId, rev: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("merge", { id, rev }, options),
+	/** Rebases the current branch onto `onto` (branch, remote branch, tag or full commit id). */
+	rebase: (id: RepoId, onto: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("rebase", { id, onto }, options),
+	/** Applies the commit `oid` (full id, not a merge) on top of HEAD. */
+	cherryPick: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("cherry_pick", { id, oid }, options),
+	/** Commits the inverse of commit `oid` (full id, not a merge). */
+	revert: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("revert", { id, oid }, options),
+	/** Moves HEAD's branch to commit `oid`. `Hard` discards changes: confirm first. */
+	reset: (id: RepoId, oid: string, mode: ResetMode, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset", { id, oid, mode }, options),
+	/** Stashes all changes, untracked files included, with an optional message. */
+	stashSave: (id: RepoId, message: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_save", { id, message }, options),
+	/** Applies stash entry `index`, whose commit is `oid` as listed, and keeps it. */
+	stashApply: (id: RepoId, index: number, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("stash_apply", { id, index, oid }, options),
+	/**
+	 * Applies stash entry `index` (commit `oid` as listed) and drops it, unless the
+	 * apply conflicts.
+	 */
+	stashPop: (id: RepoId, index: number, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("stash_pop", { id, index, oid }, options),
+	/**
+	 * Deletes stash entry `index` (commit `oid` as listed) without applying it: confirm
+	 * first.
+	 */
+	stashDrop: (id: RepoId, index: number, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_drop", { id, index, oid }, options),
+	/** Continues the merge, rebase, cherry-pick or revert in progress. */
+	opContinue: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("op_continue", { id }, options),
+	/** Skips the commit the rebase, cherry-pick or revert in progress stopped at. */
+	opSkip: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("op_skip", { id }, options),
+	/** Aborts the operation in progress with Git's own abort. */
+	opAbort: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<null>("op_abort", { id }, options),
+	/** Resolves the conflicted `path` (repo-relative) by taking one side whole. */
+	conflictTake: (id: RepoId, path: string, side: ConflictSide, options?: InvokeOptions) => __TAURI_INVOKE<null>("conflict_take", { id, path, side }, options),
+	/** Resolves the conflicted `path` (repo-relative) with its working-tree content. */
+	conflictMarkResolved: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("conflict_mark_resolved", { id, path }, options),
+	/**
+	 * The text of the working-tree file `path` (repo-relative), exactly as on disk, for
+	 * the conflict editor. Reads only, so it tells the interface nothing changed.
+	 */
+	fileRead: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("file_read", { id, path }, options),
+	/** Saves `contents` as the existing working-tree file `path` (repo-relative). */
+	fileWrite: (id: RepoId, path: string, contents: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("file_write", { id, path, contents }, options),
+	/**
+	 * Answers the credential prompt shown; `null` cancels it, which fails its Git
+	 * command as `PromptRefused`. Ignored when that prompt is no longer pending.
+	 */
+	promptAnswer: (promptId: PromptId, answer: string | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("prompt_answer", { promptId, answer }, options),
 };
 
 /** Events */
 export const events = {
 	graphProgress: makeEvent<GraphProgress, GraphProgress>("graph-progress"),
+	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
+	promptRequested: makeEvent<PromptRequested, PromptRequested>("prompt-requested"),
+	promptWithdrawn: makeEvent<PromptWithdrawn, PromptWithdrawn>("prompt-withdrawn"),
+	repoChanged: makeEvent<RepoChanged, RepoChanged>("repo-changed"),
+	repoGone: makeEvent<RepoGone, RepoGone>("repo-gone"),
 };
 
 /** Built-in Tauri events */
@@ -134,6 +209,15 @@ export type ChangeKind = "Added" | "Modified" | "Deleted" | "Renamed" |
 /**  Changed between a file, a symbolic link and a submodule. */
 "TypeChanged" | "Untracked" | "Conflicted";
 
+/**  Which views a change affects. */
+export type ChangeScope = 
+/**  Files in the working tree: the status. */
+"Worktree" | 
+/**  The index: the status. */
+"Index" | 
+/**  Branches, tags, HEAD, and operations in progress: the graph and the branch list. */
+"Refs";
+
 /**  Everything the commit panel shows about one commit. */
 export type CommitDetails = CommitDetails_Serialize | CommitDetails_Deserialize;
 
@@ -149,7 +233,8 @@ export type CommitDetails_Deserialize = {
 	parents: string[],
 	/**
 	 *  Files changed against the first parent (against nothing for a root commit),
-	 *  sorted by path. Renames are detected at Git's default 50% similarity.
+	 *  sorted by path. Renames are detected as described in `read::renames`: exact renames
+	 *  always, renames with edits at Git's default 50% similarity within bounded work.
 	 */
 	files: FileChange_Deserialize[],
 };
@@ -166,10 +251,19 @@ export type CommitDetails_Serialize = {
 	parents: string[],
 	/**
 	 *  Files changed against the first parent (against nothing for a root commit),
-	 *  sorted by path. Renames are detected at Git's default 50% similarity.
+	 *  sorted by path. Renames are detected as described in `read::renames`: exact renames
+	 *  always, renames with edits at Git's default 50% similarity within bounded work.
 	 */
 	files: FileChange_Serialize[],
 };
+
+/**
+ *  One side of a conflict, in Git's own meaning: `Ours` is the branch that was checked
+ *  out when the operation started (during a rebase, the branch being rebased onto) and
+ *  `Theirs` the commit being merged, picked or reverted (during a rebase, the commit
+ *  being replayed). The interface relabels them for a rebase.
+ */
+export type ConflictSide = "Ours" | "Theirs";
 
 /**  An error the core reports to the interface. */
 export type CoreError = CoreError_Serialize | CoreError_Deserialize;
@@ -186,6 +280,78 @@ export type CoreError_Serialize = {
 	kind: ErrorKind,
 	message: string,
 	detail: string | null,
+};
+
+/**  What a file diff contains. */
+export type DiffBody = DiffBody_Serialize | DiffBody_Deserialize;
+
+/**  What a file diff contains. */
+export type DiffBody_Deserialize = 
+/**  Line changes; empty when the content is the same. */
+({ Text: Hunk_Deserialize[] }) & { TooLarge?: never } | 
+/**
+ *  Either side has a NUL byte in its first 8,000 bytes, or is a working-tree entry that
+ *  is neither a file nor a symbolic link (a FIFO, socket or device), which is never opened.
+ */
+"Binary" | 
+/**
+ *  Either side is larger than [`MAX_DIFF_BYTES`] or has more than
+ *  [`MAX_DIFF_INPUT_LINES`] lines; `bytes` is the larger side's size.
+ */
+({ TooLarge: {
+	bytes: number,
+} }) & { Text?: never };
+
+/**  What a file diff contains. */
+export type DiffBody_Serialize = 
+/**  Line changes; empty when the content is the same. */
+({ Text: Hunk_Serialize[] }) & { TooLarge?: never } | 
+/**
+ *  Either side has a NUL byte in its first 8,000 bytes, or is a working-tree entry that
+ *  is neither a file nor a symbolic link (a FIFO, socket or device), which is never opened.
+ */
+"Binary" | 
+/**
+ *  Either side is larger than [`MAX_DIFF_BYTES`] or has more than
+ *  [`MAX_DIFF_INPUT_LINES`] lines; `bytes` is the larger side's size.
+ */
+({ TooLarge: {
+	bytes: number,
+} }) & { Text?: never };
+
+/**  One line of a hunk. */
+export type DiffLine = DiffLine_Serialize | DiffLine_Deserialize;
+
+/**  One line of a hunk. */
+export type DiffLine_Deserialize = {
+	kind: LineKind,
+	/**  1-based line number in the old side; `None` for an added line. */
+	old_no?: number | null,
+	/**  1-based line number in the new side; `None` for a deleted line. */
+	new_no?: number | null,
+	/**
+	 *  The line without its line ending (`\n` or `\r\n`), decoded lossily, and cut to
+	 *  [`MAX_LINE_CHARS`] characters plus `…` when longer.
+	 */
+	text: string,
+	/**  This is its file's last line and no newline follows it. */
+	no_newline: boolean,
+};
+
+/**  One line of a hunk. */
+export type DiffLine_Serialize = {
+	kind: LineKind,
+	/**  1-based line number in the old side; `None` for an added line. */
+	old_no: number | null,
+	/**  1-based line number in the new side; `None` for a deleted line. */
+	new_no: number | null,
+	/**
+	 *  The line without its line ending (`\n` or `\r\n`), decoded lossily, and cut to
+	 *  [`MAX_LINE_CHARS`] characters plus `…` when longer.
+	 */
+	text: string,
+	/**  This is its file's last line and no newline follows it. */
+	no_newline: boolean,
 };
 
 /**  A line between two rows: from a lane at this row's bottom to a lane at the next row's top. */
@@ -224,6 +390,43 @@ export type FileChange_Serialize = {
 	/**  The path before a rename. */
 	old_path: string | null,
 	kind: ChangeKind,
+};
+
+/**  One file's diff. */
+export type FileDiff = FileDiff_Serialize | FileDiff_Deserialize;
+
+/**  One file's diff. */
+export type FileDiff_Deserialize = {
+	/**  The repo-relative path asked for. */
+	path: string,
+	/**  The path before a rename. */
+	old_path?: string | null,
+	kind: ChangeKind,
+	body: DiffBody_Deserialize,
+	/**  More than [`MAX_DIFF_LINES`] lines changed; only the first ones are present. */
+	truncated: boolean,
+	/**
+	 *  The compared text has CRLF line endings (after Git's line-ending conversion, as
+	 *  `git diff` compares it). The `\r` is removed from each line's `text`.
+	 */
+	crlf: boolean,
+};
+
+/**  One file's diff. */
+export type FileDiff_Serialize = {
+	/**  The repo-relative path asked for. */
+	path: string,
+	/**  The path before a rename. */
+	old_path: string | null,
+	kind: ChangeKind,
+	body: DiffBody_Serialize,
+	/**  More than [`MAX_DIFF_LINES`] lines changed; only the first ones are present. */
+	truncated: boolean,
+	/**
+	 *  The compared text has CRLF line endings (after Git's line-ending conversion, as
+	 *  `git diff` compares it). The `\r` is removed from each line's `text`.
+	 */
+	crlf: boolean,
 };
 
 /**  How much of a repository's commit graph is known, and which graph that is. */
@@ -286,6 +489,42 @@ export type HeadState =
 /**  On a branch with no commits yet: its short name. */
 ({ Unborn: string }) & { Branch?: never; Detached?: never };
 
+/**
+ *  A run of changed lines with their context. The numbers follow a `git diff` hunk
+ *  header (`@@ -old_start,old_lines +new_start,new_lines @@`) and describe the lines
+ *  actually present, also when the diff was truncated inside this hunk.
+ */
+export type Hunk = Hunk_Serialize | Hunk_Deserialize;
+
+/**
+ *  A run of changed lines with their context. The numbers follow a `git diff` hunk
+ *  header (`@@ -old_start,old_lines +new_start,new_lines @@`) and describe the lines
+ *  actually present, also when the diff was truncated inside this hunk.
+ */
+export type Hunk_Deserialize = {
+	old_start: number,
+	old_lines: number,
+	new_start: number,
+	new_lines: number,
+	lines: DiffLine_Deserialize[],
+};
+
+/**
+ *  A run of changed lines with their context. The numbers follow a `git diff` hunk
+ *  header (`@@ -old_start,old_lines +new_start,new_lines @@`) and describe the lines
+ *  actually present, also when the diff was truncated inside this hunk.
+ */
+export type Hunk_Serialize = {
+	old_start: number,
+	old_lines: number,
+	new_start: number,
+	new_lines: number,
+	lines: DiffLine_Serialize[],
+};
+
+/**  What a line in a hunk is. */
+export type LineKind = "Context" | "Add" | "Del";
+
 /**  What measurement mode asks of the interface. */
 export type MeasureConfig = {
 	/**  The app was started with `--measure`. */
@@ -303,10 +542,97 @@ export type MeasureMark =
 /**  The scripted scroll through the whole graph has finished; carries its stats. */
 "ScrollDone";
 
+/**  An operation that stopped part way and waits for the person to continue or abort it. */
+export type OpKind = "Merge" | "Rebase" | "CherryPick" | "Revert";
+
+/**  A command was added to the operation log. */
+export type OpLogAdded = OpLogAdded_Serialize | OpLogAdded_Deserialize;
+
+/**  A command was added to the operation log. */
+export type OpLogAdded_Deserialize = OpLogEntry_Deserialize;
+
+/**  A command was added to the operation log. */
+export type OpLogAdded_Serialize = OpLogEntry_Serialize;
+
+/**  One command in the log. */
+export type OpLogEntry = OpLogEntry_Serialize | OpLogEntry_Deserialize;
+
+/**  One command in the log. */
+export type OpLogEntry_Deserialize = {
+	/**  Increases by one per entry, from 1. A plain TypeScript `number`: never near 2^53. */
+	seq: number,
+	/**  The command as a person would type it, redacted. */
+	command: string,
+	/**  Milliseconds since the Unix epoch. A plain TypeScript `number`: never near 2^53. */
+	started_ms: number,
+	duration_ms: number,
+	/**  `None` when the command did not run to an exit (not started, cancelled, killed). */
+	exit_code?: number | null,
+	/**  Standard output then standard error, redacted and capped. */
+	output: string,
+};
+
+/**  One command in the log. */
+export type OpLogEntry_Serialize = {
+	/**  Increases by one per entry, from 1. A plain TypeScript `number`: never near 2^53. */
+	seq: number,
+	/**  The command as a person would type it, redacted. */
+	command: string,
+	/**  Milliseconds since the Unix epoch. A plain TypeScript `number`: never near 2^53. */
+	started_ms: number,
+	duration_ms: number,
+	/**  `None` when the command did not run to an exit (not started, cancelled, killed). */
+	exit_code: number | null,
+	/**  Standard output then standard error, redacted and capped. */
+	output: string,
+};
+
+/**  How an operation that can stop part way ended. */
+export type OpOutcome = "Done" | 
+/**  Git stopped with at least one conflicted path; the status shows what is left. */
+"Conflicts";
+
 /**  The author or committer of a commit. */
 export type Person = {
 	name: string,
 	email: string,
+};
+
+/**
+ *  A credential prompt's id, from `PromptRequested`. A plain TypeScript `number`:
+ *  never near 2^32.
+ */
+export type PromptId = number;
+
+/**  A prompt to show the person. */
+export type PromptRequest = {
+	/**
+	 *  Names the prompt in [`PromptHub::answer`]. Increases by one from 1. A plain
+	 *  TypeScript `number`: never near 2^32.
+	 */
+	prompt_id: number,
+	/**
+	 *  What Git or SSH asked, as plain text: at most [`MAX_TEXT_CHARS`] characters,
+	 *  no control characters except line breaks.
+	 */
+	text: string,
+	/**  True when the answer should be typed hidden (a password or passphrase). */
+	secret: boolean,
+};
+
+/**
+ *  Git or SSH asks for a username, password or passphrase: show this prompt and
+ *  answer it with `prompt_answer`. Only one is shown at a time.
+ */
+export type PromptRequested = PromptRequest;
+
+/**
+ *  The prompt shown is no longer wanted (its Git command ended or it timed out):
+ *  close it without answering.
+ */
+export type PromptWithdrawn = {
+	/**  A plain TypeScript `number`: never near 2^32. */
+	prompt_id: number,
 };
 
 /**  What a reference label stands for. */
@@ -341,6 +667,20 @@ export type Refs_Serialize = {
 	stashes: StashInfo[],
 };
 
+/**  Something in repository `id` changed; the interface refetches the views `scopes` affect. */
+export type RepoChanged = {
+	id: RepoId,
+	scopes: ChangeScope[],
+};
+
+/**
+ *  Repository `id`'s folder disappeared (deleted, renamed or unmounted). Its commands
+ *  now fail; the tab can only be closed.
+ */
+export type RepoGone = {
+	id: RepoId,
+};
+
 /**  The interface's handle for an open repository. Issued on open; never reused. */
 export type RepoId = number;
 
@@ -351,6 +691,15 @@ export type RepoInfo = {
 	path: string,
 	head: HeadState,
 };
+
+/**  How far `reset` goes. */
+export type ResetMode = 
+/**  Moves the branch only; the index and working tree keep their changes, staged. */
+"Soft" | 
+/**  Moves the branch and resets the index; working tree changes are kept, unstaged. */
+"Mixed" | 
+/**  Moves the branch and makes the index and working tree match it: changes are lost. */
+"Hard";
 
 /**  What the scripted scroll saw. */
 export type ScrollStats = {
@@ -386,6 +735,53 @@ export type StashInfo = {
 	message: string,
 	oid: string,
 };
+
+/**
+ *  The working tree compared with the index, and the index compared with HEAD.
+ *  Every list is sorted by path.
+ */
+export type Status = Status_Serialize | Status_Deserialize;
+
+/**
+ *  The working tree compared with the index, and the index compared with HEAD.
+ *  Every list is sorted by path.
+ */
+export type Status_Deserialize = {
+	/**  Changes in the index that HEAD does not have. */
+	staged: FileChange_Deserialize[],
+	/**
+	 *  Changes in the working tree that the index does not have, untracked files included.
+	 *  An untracked folder is one entry whose path ends in `/`, as Git shows it.
+	 */
+	unstaged: FileChange_Deserialize[],
+	/**  Paths with unresolved conflicts, each once. They appear in no other list. */
+	conflicted: string[],
+	in_progress?: OpKind | null,
+};
+
+/**
+ *  The working tree compared with the index, and the index compared with HEAD.
+ *  Every list is sorted by path.
+ */
+export type Status_Serialize = {
+	/**  Changes in the index that HEAD does not have. */
+	staged: FileChange_Serialize[],
+	/**
+	 *  Changes in the working tree that the index does not have, untracked files included.
+	 *  An untracked folder is one entry whose path ends in `/`, as Git shows it.
+	 */
+	unstaged: FileChange_Serialize[],
+	/**  Paths with unresolved conflicts, each once. They appear in no other list. */
+	conflicted: string[],
+	in_progress: OpKind | null,
+};
+
+/**  Which pair a working-tree diff compares. */
+export type WorktreeSide = 
+/**  The index against the working tree, as `git diff`. */
+"Unstaged" | 
+/**  HEAD against the index, as `git diff --cached`. */
+"Staged";
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

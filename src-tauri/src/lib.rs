@@ -3,12 +3,14 @@
 mod commands;
 mod events;
 mod measure;
+mod prompts;
 mod settings;
 pub mod state;
 
 use std::sync::Arc;
 
 use memegit_core::graph::GraphLen;
+use memegit_core::prompt::PromptEvent;
 use tauri::Manager;
 use tauri_specta::{Builder, Event, collect_commands};
 
@@ -35,14 +37,41 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::read::graph_rows,
             commands::read::graph_len,
             commands::read::graph_search,
+            commands::read::diff_commit_file,
+            commands::read::diff_worktree_file,
+            commands::read::status,
             measure::measure_mark,
             measure::measure_config,
+            commands::misc::oplog_list,
+            commands::history::branch_create,
+            commands::history::branch_switch,
+            commands::history::checkout_detached,
+            commands::history::branch_rename,
+            commands::history::branch_delete,
+            commands::history::merge,
+            commands::history::rebase,
+            commands::history::cherry_pick,
+            commands::history::revert,
+            commands::history::reset,
+            commands::history::stash_save,
+            commands::history::stash_apply,
+            commands::history::stash_pop,
+            commands::history::stash_drop,
+            commands::history::op_continue,
+            commands::history::op_skip,
+            commands::history::op_abort,
+            commands::history::conflict_take,
+            commands::history::conflict_mark_resolved,
+            commands::history::file_read,
+            commands::history::file_write,
+            commands::remote::prompt_answer,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()
 }
 
-/// Sends each graph's progress to the interface, and logs why a walk ended early.
+/// Sends each graph's progress to the interface and hands it to the state, which logs
+/// why a walk ended early and replaces graphs as needed.
 fn graph_progress(app: tauri::AppHandle) -> impl Fn(state::RepoId, u32, GraphLen) + Send + Sync {
     move |id, generation, len| {
         let event = events::GraphProgress {
@@ -54,18 +83,8 @@ fn graph_progress(app: tauri::AppHandle) -> impl Fn(state::RepoId, u32, GraphLen
         if let Err(e) = event.emit(&app) {
             eprintln!("memegit: could not send graph progress: {e}");
         }
-        if len.complete
-            && let Some(state) = app.try_state::<state::AppState>()
-            && let Ok(graph) = state.graph(id)
-            && graph.generation == generation
-            && let Some(e) = graph.store.error()
-        {
-            eprintln!(
-                "memegit: the graph of repository {} stopped early: {} {}",
-                id.0,
-                e.message,
-                e.detail.unwrap_or_default()
-            );
+        if let Some(state) = app.try_state::<state::AppState>() {
+            state.graph_progressed(id, generation, len);
         }
     }
 }
@@ -93,6 +112,28 @@ pub fn run() {
                 Some(_) => state::AppState::without_settings(git),
                 None => state::AppState::new(app.path().app_config_dir()?, git),
             };
+            let handle = app.handle().clone();
+            let prompts = prompts::PromptService::start(&std::env::temp_dir(), move |event| {
+                // Only fails once the window is gone.
+                let _ = match event {
+                    PromptEvent::Requested(r) => events::PromptRequested(r).emit(&handle),
+                    PromptEvent::Withdrawn { prompt_id } => {
+                        events::PromptWithdrawn { prompt_id }.emit(&handle)
+                    }
+                };
+            });
+            match &prompts {
+                Ok(service) => state.use_prompts(service.hub(), prompts::askpass_path()),
+                // Git still runs; any prompt it raises is refused.
+                Err(e) => eprintln!("memegit: credential prompts unavailable: {}", e.message),
+            }
+            app.manage(prompts.ok());
+            let handle = app.handle().clone();
+            state.start_writes(memegit_core::write::EnvSource::start(), move |entry| {
+                // Only fails once the window is gone; the entry stays in the log.
+                let _ = events::OpLogAdded(entry.clone()).emit(&handle);
+            });
+            state.set_watcher(events::watcher_for(app.handle().clone()));
             state.on_graph_progress(graph_progress(app.handle().clone()));
             // Managed before any repository opens, so a graph's progress can reach it.
             app.manage(state);
@@ -106,11 +147,20 @@ pub fn run() {
                 }
                 measure::start_timeout(app.handle().clone(), m.clone());
             }
+            app.manage(commands::read::StatusRuns::default());
             app.manage(measure::MeasureState(measurement.clone()));
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running memegit");
+        .build(tauri::generate_context!())
+        .expect("error while building memegit")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event
+                && let Some(prompts) = app.try_state::<Option<prompts::PromptService>>()
+                && let Some(service) = prompts.inner()
+            {
+                service.stop();
+            }
+        });
 }
 
 #[cfg(test)]

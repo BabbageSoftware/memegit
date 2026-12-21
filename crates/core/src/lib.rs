@@ -2,9 +2,13 @@
 
 pub mod error;
 pub mod graph;
+pub mod oplog;
 pub mod platform;
+pub mod prompt;
 pub mod read;
 pub mod repo;
+pub mod watch;
+pub mod write;
 
 pub use error::{CoreError, ErrorKind, Result};
 pub use repo::{HeadState, Repo};

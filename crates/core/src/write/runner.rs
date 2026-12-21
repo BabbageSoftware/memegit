@@ -1,0 +1,680 @@
+//! Runs one `git` command: explicit argument vector and working directory, never a
+//! shell; a fixed environment so no prompt or editor can open; cancellable, ending
+//! every process the command started; logged in the operation log.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
+use tokio::sync::Notify;
+
+use crate::oplog::OpLog;
+use crate::platform::{self, GitLocation};
+use crate::prompt::PromptHub;
+use crate::write::env::EnvSource;
+use crate::{CoreError, ErrorKind, Result};
+
+/// Variables that would point Git at another repository, index or object store.
+/// Removed from the inherited environment; [`GitCmd::extra_env`] may set them.
+const REDIRECT_VARS: [&str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+];
+
+/// Variables Git sets for its own children (hooks, aliases). Inherited when
+/// memegit is started from inside one, they would change what Git does; removed
+/// unless [`GitCmd::extra_env`] sets them.
+const GIT_CHILD_VARS: [&str; 5] = [
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_EXEC_PATH",
+    "GIT_QUARANTINE_PATH",
+    "GIT_PREFIX",
+    "GIT_REFLOG_ACTION",
+];
+
+/// Where the askpass helper finds the prompt socket, and the token it presents.
+const ASKPASS_SOCK: &str = "MEMEGIT_ASKPASS_SOCK";
+const ASKPASS_TOKEN: &str = "MEMEGIT_ASKPASS_TOKEN";
+
+/// How long output is still read after `git` exits, for a background process
+/// that inherited its pipes and keeps them open.
+const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
+
+/// Called with each line of a command's standard error.
+pub type LineCallback = Box<dyn Fn(&str) + Send>;
+
+/// One `git` invocation.
+pub struct GitCmd {
+    /// Arguments after `git`.
+    pub args: Vec<String>,
+    /// Written to standard input, which is then closed. `None`: no input.
+    pub stdin: Option<Vec<u8>>,
+    /// Exit codes that count as success. `[0]` by default.
+    pub ok_codes: Vec<i32>,
+    /// Called with each line of standard error as it arrives; `\r` also ends a line,
+    /// so progress updates arrive one by one.
+    pub on_stderr_line: Option<LineCallback>,
+    /// Set last, over the required variables.
+    pub extra_env: Vec<(String, String)>,
+}
+
+impl GitCmd {
+    /// `git args…`, expecting exit code 0, with no input.
+    pub fn new<I, S>(args: I) -> GitCmd
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        GitCmd {
+            args: args.into_iter().map(Into::into).collect(),
+            stdin: None,
+            ok_codes: vec![0],
+            on_stderr_line: None,
+            extra_env: Vec::new(),
+        }
+    }
+}
+
+/// What a finished command printed and how it exited.
+///
+/// `stdout` and `stderr` are Git's raw output, **not redacted**, for callers that
+/// parse them. Never show, log or emit them without passing them through
+/// [`RepoWriter::redact`](crate::write::RepoWriter::redact) (or [`OpLog::redact`]).
+#[derive(Debug, Clone)]
+pub struct GitOutput {
+    /// The exit code; -1 when Git ended without one (killed by a signal).
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+/// Asks a running command to stop. Cheap to clone; clones share the request.
+#[derive(Clone, Default)]
+pub struct CancelToken(Arc<CancelState>);
+
+#[derive(Default)]
+struct CancelState {
+    cancelled: AtomicBool,
+    notify: Notify,
+}
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Requests cancellation. A command already running is killed with every
+    /// process it started; one not yet started never starts.
+    pub fn cancel(&self) {
+        self.0.cancelled.store(true, Ordering::SeqCst);
+        self.0.notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Completes once [`CancelToken::cancel`] has been called.
+    pub async fn cancelled(&self) {
+        loop {
+            // Registered before the check, so a cancel in between is not missed.
+            let notified = self.0.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+/// Runs `git` children. Shared by every repository's write queue.
+pub struct GitRunner {
+    git: GitLocation,
+    env: EnvSource,
+    oplog: Arc<OpLog>,
+    askpass: PathBuf,
+    prompts: Option<Arc<PromptHub>>,
+    fallback_logged: AtomicBool,
+}
+
+impl GitRunner {
+    /// `askpass`: the prompt helper; `None` until it exists, when prompts are
+    /// answered by a program that answers nothing. `prompts`: the hub the helper
+    /// asks; each command gets a token of its own, and secret answers are
+    /// registered with `oplog`'s redactions.
+    pub fn new(
+        git: GitLocation,
+        env: EnvSource,
+        oplog: Arc<OpLog>,
+        askpass: Option<PathBuf>,
+        prompts: Option<Arc<PromptHub>>,
+    ) -> GitRunner {
+        if let Some(hub) = &prompts {
+            hub.attach_log(oplog.clone());
+        }
+        GitRunner {
+            git,
+            env,
+            oplog,
+            askpass: askpass.unwrap_or_else(platform::no_answer_program),
+            prompts,
+            fallback_logged: AtomicBool::new(false),
+        }
+    }
+
+    /// Runs `git cmd.args` in `cwd` and logs it.
+    ///
+    /// `GitFailed` (stderr in `detail`) when the exit code is not in `ok_codes`;
+    /// `PromptRefused` instead when a credential prompt of this command was
+    /// cancelled or timed out; `Cancelled` when `cancel` fires first; `Io` when
+    /// `git` cannot start.
+    pub async fn run(&self, cwd: &Path, cmd: GitCmd, cancel: &CancelToken) -> Result<GitOutput> {
+        let env = tokio::select! {
+            env = self.env.get() => env,
+            _ = cancel.cancelled() => return Err(cancelled()),
+        };
+        self.log_env_fallback();
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+
+        let GitCmd {
+            args,
+            stdin,
+            ok_codes,
+            on_stderr_line,
+            extra_env,
+        } = cmd;
+        let display = display_command(&args);
+        let started_ms = epoch_ms();
+        let clock = Instant::now();
+        let log = |exit_code: Option<i32>, output: &str| {
+            let duration = u32::try_from(clock.elapsed().as_millis()).unwrap_or(u32::MAX);
+            self.oplog
+                .record(&display, started_ms, duration, exit_code, output);
+        };
+
+        // Valid while this command runs; dropped on every return below, which
+        // withdraws any prompt it still has pending.
+        let token = self.prompts.as_ref().map(|hub| hub.issue_token());
+        let prompt_env = match (&self.prompts, &token) {
+            (Some(hub), Some(token)) => vec![
+                (
+                    ASKPASS_SOCK.to_string(),
+                    hub.socket_path().to_string_lossy().into_owned(),
+                ),
+                (ASKPASS_TOKEN.to_string(), token.value().to_string()),
+            ],
+            _ => Vec::new(),
+        };
+        let mut command = tokio::process::Command::new(&self.git.path);
+        command
+            .args(&args)
+            .current_dir(cwd)
+            .env_clear()
+            .envs(child_env(&env, &self.askpass, prompt_env, extra_env))
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        platform::lead_own_group(&mut command);
+        let child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                let err = spawn_error(cwd, &self.git.path, e);
+                log(None, err.message.as_str());
+                return Err(err);
+            }
+        };
+        let mut child = ChildGuard::new(child);
+        let io = child.take_io(stdin);
+        // Lines may become events the interface shows: redact each one first.
+        let on_stderr_line = on_stderr_line.map(|f| {
+            let oplog = self.oplog.clone();
+            Box::new(move |line: &str| f(&oplog.redact(line))) as LineCallback
+        });
+
+        let finished = tokio::select! {
+            done = io.run(child.get(), on_stderr_line) => Some(done),
+            _ = cancel.cancelled() => None,
+        };
+        let Some((exit_code, stdout, stderr)) = finished else {
+            child.kill_and_reap().await;
+            log(
+                None,
+                "[cancelled: the command and everything it started were ended]",
+            );
+            return Err(cancelled());
+        };
+        child.disarm();
+
+        let stdout_text = String::from_utf8_lossy(&stdout);
+        log(exit_code, &format!("{stdout_text}{stderr}"));
+        if let Some(code) = exit_code.filter(|c| ok_codes.contains(c)) {
+            return Ok(GitOutput {
+                code,
+                stdout,
+                stderr,
+            });
+        }
+        // Both are shown to the person: redact Git's output and the arguments.
+        let shown = self.oplog.redact(&stderr);
+        if token.as_ref().is_some_and(|t| t.refused()) {
+            return Err(CoreError {
+                kind: ErrorKind::PromptRefused,
+                message: format!(
+                    "git {} stopped: the credential prompt was cancelled or not answered in time.",
+                    subcommand(&args)
+                ),
+                detail: Some(shown),
+            });
+        }
+        Err(CoreError {
+            kind: ErrorKind::GitFailed,
+            message: self
+                .oplog
+                .redact(&failure_message(&args, exit_code, &shown)),
+            detail: Some(shown),
+        })
+    }
+
+    /// `text` with registered secrets and URL credentials removed.
+    pub fn redact(&self, text: &str) -> String {
+        self.oplog.redact(text)
+    }
+
+    /// Says once in the log that the login shell's environment is not in use.
+    fn log_env_fallback(&self) {
+        let Some(reason) = self.env.fallback_reason() else {
+            return;
+        };
+        if self.fallback_logged.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.oplog.record(
+            "(read login shell environment)",
+            epoch_ms(),
+            0,
+            None,
+            &format!(
+                "Could not read the login shell environment: {reason}\n\
+                 Git commands run with the inherited environment instead, so hooks \
+                 and tools installed for the shell may not be found."
+            ),
+        );
+    }
+}
+
+/// The child's environment: the source minus redirecting variables and any
+/// inherited prompt variables, then the required variables, then `prompt` (the
+/// socket and token), then `extra`.
+fn child_env(
+    base: &HashMap<String, String>,
+    askpass: &Path,
+    prompt: Vec<(String, String)>,
+    extra: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = base
+        .iter()
+        .filter(|(k, _)| {
+            let k = k.as_str();
+            !REDIRECT_VARS.contains(&k)
+                && !GIT_CHILD_VARS.contains(&k)
+                && k != "LC_ALL"
+                && k != ASKPASS_SOCK
+                && k != ASKPASS_TOKEN
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    // LC_ALL would override LC_MESSAGES; keep its choice for everything else.
+    if let Some(all) = base.get("LC_ALL") {
+        env.push(("LANG".into(), all.clone()));
+    }
+    let askpass = askpass.to_string_lossy().into_owned();
+    for (k, v) in [
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_ASKPASS", askpass.as_str()),
+        ("SSH_ASKPASS", askpass.as_str()),
+        ("SSH_ASKPASS_REQUIRE", "force"),
+        ("GIT_EDITOR", "true"),
+        ("GIT_SEQUENCE_EDITOR", "true"),
+        ("GIT_MERGE_AUTOEDIT", "no"),
+        ("LC_MESSAGES", "C"),
+    ] {
+        env.push((k.into(), v.into()));
+    }
+    env.extend(prompt);
+    env.extend(extra);
+    env
+}
+
+/// The child's pipes, driven together so none can fill up and stall the others.
+struct ChildIo {
+    stdin: Option<(ChildStdin, Vec<u8>)>,
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+}
+
+impl ChildIo {
+    /// Feeds stdin, collects stdout and stderr, and waits for the exit; returns the
+    /// exit code (`None`: ended by a signal), stdout and stderr. Output still
+    /// arriving [`DRAIN_AFTER_EXIT`] after the exit is not waited for.
+    async fn run(
+        mut self,
+        child: &mut Child,
+        on_line: Option<LineCallback>,
+    ) -> (Option<i32>, Vec<u8>, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut lines = LineSplitter::new(on_line);
+        let (mut out_open, mut err_open) = (true, true);
+        let mut written = 0;
+        let mut exited: Option<Option<i32>> = None;
+        let drain_deadline = tokio::time::sleep(Duration::MAX);
+        tokio::pin!(drain_deadline);
+        let mut chunk = [0u8; 8192];
+        while out_open || err_open || exited.is_none() {
+            tokio::select! {
+                n = write_some(&mut self.stdin, written), if self.stdin.is_some() => match n {
+                    Some(n) => written += n,
+                    None => self.stdin = None,
+                },
+                n = self.stdout.read_buf(&mut out), if out_open => {
+                    out_open = matches!(n, Ok(1..));
+                }
+                n = self.stderr.read(&mut chunk), if err_open => match n {
+                    Ok(n @ 1..) => {
+                        err.extend_from_slice(&chunk[..n]);
+                        lines.push(&chunk[..n]);
+                    }
+                    _ => err_open = false,
+                },
+                exit = child.wait(), if exited.is_none() => {
+                    // A failed wait means the child is gone already, code unknown.
+                    exited = Some(exit.ok().and_then(|s| s.code()));
+                    drain_deadline
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + DRAIN_AFTER_EXIT);
+                }
+                () = &mut drain_deadline, if exited.is_some() => break,
+            }
+        }
+        lines.finish();
+        (
+            exited.flatten(),
+            out,
+            String::from_utf8_lossy(&err).into_owned(),
+        )
+    }
+}
+
+/// Writes the next part of the input. `None` once all of it is written (the pipe is
+/// then closed by dropping it) or the child stopped reading.
+async fn write_some(stdin: &mut Option<(ChildStdin, Vec<u8>)>, written: usize) -> Option<usize> {
+    let (pipe, data) = stdin.as_mut()?;
+    if written >= data.len() {
+        return None;
+    }
+    match pipe.write(&data[written..]).await {
+        Ok(0) | Err(_) => None,
+        Ok(n) => Some(n),
+    }
+}
+
+/// Cuts standard error into lines at `\n` and `\r` for the callback.
+struct LineSplitter {
+    on_line: Option<LineCallback>,
+    pending: Vec<u8>,
+}
+
+impl LineSplitter {
+    fn new(on_line: Option<LineCallback>) -> Self {
+        Self {
+            on_line,
+            pending: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        let Some(on_line) = &self.on_line else {
+            return;
+        };
+        for &b in bytes {
+            if b == b'\n' || b == b'\r' {
+                if !self.pending.is_empty() {
+                    on_line(&String::from_utf8_lossy(&self.pending));
+                    self.pending.clear();
+                }
+            } else {
+                self.pending.push(b);
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        if let Some(on_line) = &self.on_line
+            && !self.pending.is_empty()
+        {
+            on_line(&String::from_utf8_lossy(&self.pending));
+            self.pending.clear();
+        }
+    }
+}
+
+/// Owns a running child. Dropped before [`ChildGuard::disarm`] (a panic, or the
+/// caller abandoning the command), it kills the child's whole process group; the
+/// runtime reaps the dropped child.
+struct ChildGuard {
+    child: Child,
+    armed: bool,
+}
+
+impl ChildGuard {
+    fn new(child: Child) -> Self {
+        Self { child, armed: true }
+    }
+
+    fn get(&mut self) -> &mut Child {
+        &mut self.child
+    }
+
+    fn take_io(&mut self, stdin: Option<Vec<u8>>) -> ChildIo {
+        let pipe = self.child.stdin.take();
+        ChildIo {
+            stdin: pipe.zip(stdin),
+            stdout: self.child.stdout.take().expect("stdout is piped"),
+            stderr: self.child.stderr.take().expect("stderr is piped"),
+        }
+    }
+
+    async fn kill_and_reap(&mut self) {
+        platform::kill_tree(&mut self.child);
+        let _ = self.child.wait().await;
+        self.armed = false;
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            platform::kill_tree(&mut self.child);
+        }
+    }
+}
+
+fn cancelled() -> CoreError {
+    CoreError::new(ErrorKind::Cancelled, "The Git command was cancelled.")
+}
+
+fn spawn_error(cwd: &Path, git: &Path, e: std::io::Error) -> CoreError {
+    let message = if !cwd.is_dir() {
+        format!("The repository folder {} no longer exists.", cwd.display())
+    } else {
+        format!("Could not run {}.", git.display())
+    };
+    CoreError {
+        kind: ErrorKind::Io,
+        message,
+        detail: Some(e.to_string()),
+    }
+}
+
+/// A one-line summary of why Git failed: a clear note for a held index lock,
+/// otherwise Git's own `fatal:` or `error:` line.
+fn failure_message(args: &[String], exit_code: Option<i32>, stderr: &str) -> String {
+    if stderr.contains("index.lock") {
+        return "Git could not lock the index: the file index.lock exists. Another Git \
+                process may be running in this repository; if none is, delete index.lock \
+                and try again."
+            .into();
+    }
+    let sub = subcommand(args);
+    let reason = stderr
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("fatal:") || l.starts_with("error:"))
+        .or_else(|| stderr.lines().map(str::trim).rfind(|l| !l.is_empty()));
+    match (reason, exit_code) {
+        (Some(reason), _) => format!("git {sub} failed: {reason}"),
+        (None, Some(code)) => format!("git {sub} failed with exit code {code}."),
+        (None, None) => format!("git {sub} ended without an exit code."),
+    }
+}
+
+/// The first argument that is not a global option (`-c x=y`, `-C dir`, `--flag`).
+fn subcommand(args: &[String]) -> &str {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-c" | "-C" => {
+                iter.next();
+            }
+            a if a.starts_with('-') => {}
+            a => return a,
+        }
+    }
+    args.first().map(String::as_str).unwrap_or("")
+}
+
+/// The command as a person would type it into a shell, for the log only.
+fn display_command(args: &[String]) -> String {
+    let mut out = String::from("git");
+    for arg in args {
+        out.push(' ');
+        let plain = !arg.is_empty()
+            && arg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_=./:@,+%^".contains(c));
+        if plain {
+            out.push_str(arg);
+        } else {
+            out.push('\'');
+            out.push_str(&arg.replace('\'', r"'\''"));
+            out.push('\'');
+        }
+    }
+    out
+}
+
+fn epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn display_quotes_only_what_needs_it() {
+        let args = strings(&["commit", "-m", "it's done", "--", "a b.txt", ""]);
+        assert_eq!(
+            display_command(&args),
+            r"git commit -m 'it'\''s done' -- 'a b.txt' ''"
+        );
+    }
+
+    #[test]
+    fn subcommand_skips_global_options() {
+        assert_eq!(
+            subcommand(&strings(&["-c", "a=b", "-C", "x", "--no-pager", "push"])),
+            "push"
+        );
+        assert_eq!(subcommand(&strings(&["--version"])), "--version");
+    }
+
+    #[test]
+    fn redirecting_variables_and_lc_all_are_replaced() {
+        let base: HashMap<String, String> = [
+            ("GIT_DIR", "/x"),
+            ("GIT_COMMON_DIR", "/x"),
+            ("GIT_CONFIG_PARAMETERS", "'a.b'='c'"),
+            ("GIT_EXEC_PATH", "/x"),
+            ("GIT_QUARANTINE_PATH", "/x"),
+            ("GIT_PREFIX", "sub/"),
+            ("GIT_REFLOG_ACTION", "pull"),
+            ("GIT_SSH_COMMAND", "ssh -i key"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("LC_ALL", "de_DE.UTF-8"),
+            ("HOME", "/home/me"),
+            ("MEMEGIT_ASKPASS_SOCK", "/elsewhere"),
+            ("MEMEGIT_ASKPASS_TOKEN", "inherited"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let env: HashMap<_, _> = child_env(&base, Path::new("/ask"), vec![], vec![])
+            .into_iter()
+            .collect();
+        assert!(!env.contains_key("GIT_DIR"));
+        assert!(!env.contains_key("GIT_COMMON_DIR"));
+        for var in GIT_CHILD_VARS {
+            assert!(!env.contains_key(var), "{var}");
+        }
+        assert_eq!(env["GIT_SSH_COMMAND"], "ssh -i key");
+        assert_eq!(env["GIT_CONFIG_COUNT"], "1");
+        assert!(!env.contains_key("LC_ALL"));
+        assert_eq!(env["LANG"], "de_DE.UTF-8");
+        assert_eq!(env["LC_MESSAGES"], "C");
+        assert_eq!(env["HOME"], "/home/me");
+        assert!(!env.contains_key(ASKPASS_SOCK) && !env.contains_key(ASKPASS_TOKEN));
+    }
+
+    #[test]
+    fn stderr_is_split_at_newlines_and_carriage_returns() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let mut lines = LineSplitter::new(Some(Box::new(move |l| {
+            sink.lock().unwrap().push(l.to_string())
+        })));
+        lines.push(b"Counting: 1%\rCount");
+        lines.push(b"ing: 100%\r\nfatal: x");
+        lines.finish();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["Counting: 1%", "Counting: 100%", "fatal: x"]
+        );
+    }
+}

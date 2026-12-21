@@ -1,13 +1,21 @@
 //! Events the core pushes to the interface. Each event type is registered in [`all`],
 //! which also puts it in the generated bindings.
 
+use memegit_core::Repo;
+use memegit_core::oplog::OpLogEntry;
+use memegit_core::prompt::PromptRequest;
+use memegit_core::watch::{self, ChangeScope, Watcher};
 use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+use tauri_specta::Event;
 
-use crate::state::RepoId;
+use crate::state::{AppState, RepoId};
 
-/// Every event the interface can listen to.
-pub fn all() -> tauri_specta::Events {
-    tauri_specta::collect_events![GraphProgress]
+/// Something in repository `id` changed; the interface refetches the views `scopes` affect.
+#[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
+pub struct RepoChanged {
+    pub id: RepoId,
+    pub scopes: Vec<ChangeScope>,
 }
 
 /// More of a repository's commit graph is known. Sent at most 10 times a second per
@@ -19,4 +27,79 @@ pub struct GraphProgress {
     pub generation: u32,
     pub known: u32,
     pub complete: bool,
+}
+
+/// Repository `id`'s folder disappeared (deleted, renamed or unmounted). Its commands
+/// now fail; the tab can only be closed.
+#[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
+pub struct RepoGone {
+    pub id: RepoId,
+}
+
+/// A command was added to the operation log.
+#[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
+pub struct OpLogAdded(pub OpLogEntry);
+
+/// Git or SSH asks for a username, password or passphrase: show this prompt and
+/// answer it with `prompt_answer`. Only one is shown at a time.
+#[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
+pub struct PromptRequested(pub PromptRequest);
+
+/// The prompt shown is no longer wanted (its Git command ended or it timed out):
+/// close it without answering.
+#[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
+pub struct PromptWithdrawn {
+    /// A plain TypeScript `number`: never near 2^32.
+    #[specta(type = u32)]
+    pub prompt_id: u64,
+}
+
+/// Every event the interface can listen to.
+pub fn all() -> tauri_specta::Events {
+    tauri_specta::collect_events![
+        GraphProgress,
+        OpLogAdded,
+        PromptRequested,
+        PromptWithdrawn,
+        RepoChanged,
+        RepoGone
+    ]
+}
+
+/// The one place a change to repository `id` is handled, whether the file watcher saw it
+/// or a memegit write made it: write commands call this as soon as they finish, so the
+/// interface refetches without waiting for the file system.
+pub fn repo_changed(app: &AppHandle, id: RepoId, scopes: Vec<ChangeScope>) {
+    // A reference change replaces the graph: starting a store returns at once, and a
+    // burst of changes starts at most two (see `AppState::refs_changed`).
+    if let Some(state) = app.try_state::<AppState>() {
+        state.repo_changed(id, &scopes);
+    }
+    if let Err(e) = (RepoChanged { id, scopes }).emit(app) {
+        eprintln!("memegit: could not send RepoChanged: {e}");
+    }
+}
+
+/// Repository `id`'s folder is missing: its commands fail from now on, and the interface
+/// is told.
+fn repo_gone(app: &AppHandle, id: RepoId) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.mark_gone(id);
+    }
+    if let Err(e) = (RepoGone { id }).emit(app) {
+        eprintln!("memegit: could not send RepoGone: {e}");
+    }
+}
+
+/// Starts watching a repository that was just opened in a tab, reporting through
+/// [`repo_changed`] and [`RepoGone`].
+pub fn watcher_for(app: AppHandle) -> impl Fn(RepoId, &Repo) -> memegit_core::Result<Watcher> {
+    move |id, repo| {
+        let (changed, gone) = (app.clone(), app.clone());
+        watch::watch_with_gone(
+            repo,
+            move |scopes| repo_changed(&changed, id, scopes),
+            move || repo_gone(&gone, id),
+        )
+    }
 }

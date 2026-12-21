@@ -1,0 +1,704 @@
+mod common;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use common::{TestRepo, write_executable};
+use memegit_core::ErrorKind;
+use memegit_core::oplog::{OpLog, OpLogEntry};
+use memegit_core::platform::{self, locate_git};
+use memegit_core::write::{CancelToken, EnvSource, GitCmd, GitRunner, RepoWriter};
+
+/// A test repository with a writer whose children see the test process's environment
+/// plus the variables that isolate Git from the user's config.
+struct Setup {
+    repo: TestRepo,
+    oplog: Arc<OpLog>,
+    added: Arc<AtomicUsize>,
+    writer: RepoWriter,
+}
+
+fn setup() -> Setup {
+    let repo = TestRepo::new();
+    let env = EnvSource::fixed(isolated_env(&repo));
+    setup_with(repo, env, None)
+}
+
+fn setup_with(repo: TestRepo, env: EnvSource, askpass: Option<PathBuf>) -> Setup {
+    let added = Arc::new(AtomicUsize::new(0));
+    let counter = added.clone();
+    let oplog = Arc::new(OpLog::new(move |_: &OpLogEntry| {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    let runner = GitRunner::new(locate_git().unwrap(), env, oplog.clone(), askpass, None);
+    let writer = RepoWriter::new(repo.repo(), Arc::new(runner));
+    Setup {
+        repo,
+        oplog,
+        added,
+        writer,
+    }
+}
+
+fn isolated_env(repo: &TestRepo) -> HashMap<String, String> {
+    let mut env: HashMap<String, String> = std::env::vars().collect();
+    env.extend(repo.isolation_env());
+    env
+}
+
+fn cmd(args: &[&str]) -> GitCmd {
+    GitCmd::new(args.iter().copied())
+}
+
+fn parse_env(stdout: &[u8]) -> HashMap<String, String> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+/// True while a process with `pid` exists and is not a zombie.
+fn alive(pid: &str) -> bool {
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    out.status.success() && !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+}
+
+async fn wait_for_file(path: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && text.ends_with('\n')
+        {
+            return text.trim().to_string();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{} never appeared",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn runs_git_and_captures_stdout_stderr_and_code() {
+    let s = setup();
+    let out = s
+        .writer
+        .run(cmd(&["-c", "alias.both=!echo out; echo err >&2", "both"]))
+        .await
+        .unwrap();
+    assert_eq!(out.code, 0);
+    assert_eq!(out.stdout, b"out\n");
+    assert_eq!(out.stderr.trim(), "err");
+}
+
+#[tokio::test]
+async fn sets_every_required_environment_variable() {
+    let s = setup();
+    let out = s
+        .writer
+        .run(cmd(&["-c", "alias.e=!env", "e"]))
+        .await
+        .unwrap();
+    let env = parse_env(&out.stdout);
+    let no_answer = platform::no_answer_program();
+    let no_answer = no_answer.to_str().unwrap();
+    for (key, value) in [
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_ASKPASS", no_answer),
+        ("SSH_ASKPASS", no_answer),
+        ("SSH_ASKPASS_REQUIRE", "force"),
+        ("GIT_EDITOR", "true"),
+        ("GIT_SEQUENCE_EDITOR", "true"),
+        ("GIT_MERGE_AUTOEDIT", "no"),
+        ("LC_MESSAGES", "C"),
+    ] {
+        assert_eq!(env.get(key).map(String::as_str), Some(value), "{key}");
+    }
+
+    let repo = TestRepo::new();
+    let env = EnvSource::fixed(isolated_env(&repo));
+    let s = setup_with(repo, env, Some(PathBuf::from("/opt/askpass-helper")));
+    let out = s
+        .writer
+        .run(cmd(&["-c", "alias.e=!env", "e"]))
+        .await
+        .unwrap();
+    let env = parse_env(&out.stdout);
+    assert_eq!(env["GIT_ASKPASS"], "/opt/askpass-helper");
+    assert_eq!(env["SSH_ASKPASS"], "/opt/askpass-helper");
+}
+
+#[tokio::test]
+async fn variables_git_sets_for_its_children_are_removed_and_profile_settings_kept() {
+    let repo = TestRepo::new();
+    let mut env = isolated_env(&repo);
+    // As if memegit were started from inside a Git hook or alias.
+    env.insert("GIT_CONFIG_PARAMETERS".into(), "inherited-bogus".into());
+    env.insert("GIT_EXEC_PATH".into(), "/nowhere/libexec".into());
+    env.insert("GIT_QUARANTINE_PATH".into(), "/nowhere/quarantine".into());
+    env.insert("GIT_PREFIX".into(), "inherited/prefix/".into());
+    env.insert("GIT_REFLOG_ACTION".into(), "inherited-action".into());
+    // Set on purpose in a shell profile.
+    env.insert("GIT_SSH_COMMAND".into(), "ssh -o BatchMode=yes".into());
+    env.insert("GIT_CONFIG_COUNT".into(), "1".into());
+    env.insert("GIT_CONFIG_KEY_0".into(), "memegit.test".into());
+    env.insert("GIT_CONFIG_VALUE_0".into(), "kept".into());
+    let s = setup_with(repo, EnvSource::fixed(env), None);
+
+    // A bogus GIT_CONFIG_PARAMETERS or GIT_EXEC_PATH would make this fail.
+    let out = s
+        .writer
+        .run(cmd(&["config", "memegit.test"]))
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "kept");
+
+    let env = parse_env(
+        &s.writer
+            .run(cmd(&["-c", "alias.e=!env", "e"]))
+            .await
+            .unwrap()
+            .stdout,
+    );
+    for (key, inherited) in [
+        ("GIT_CONFIG_PARAMETERS", "inherited-bogus"),
+        ("GIT_EXEC_PATH", "/nowhere/libexec"),
+        ("GIT_QUARANTINE_PATH", "/nowhere/quarantine"),
+        ("GIT_PREFIX", "inherited/prefix/"),
+        ("GIT_REFLOG_ACTION", "inherited-action"),
+    ] {
+        // Git sets some of these itself for the alias; the inherited value must be gone.
+        let seen = env.get(key).map(String::as_str).unwrap_or("");
+        assert!(!seen.contains(inherited), "{key}={seen}");
+    }
+    assert_eq!(env["GIT_SSH_COMMAND"], "ssh -o BatchMode=yes");
+
+    let mut c = cmd(&["-c", "alias.e=!env", "e"]);
+    c.extra_env = vec![("GIT_REFLOG_ACTION".into(), "chosen".into())];
+    let env = parse_env(&s.writer.run(c).await.unwrap().stdout);
+    assert_eq!(env["GIT_REFLOG_ACTION"], "chosen");
+}
+
+#[tokio::test]
+async fn a_failure_shows_no_secret_in_message_or_detail() {
+    let s = setup();
+    s.oplog.add_redaction("s3cr3t-token".into());
+    let fail = "alias.f=!f() { echo \"fatal: could not reach $1 using $2\" >&2; exit 1; }; f";
+    let err = s
+        .writer
+        .run(cmd(&[
+            "-c",
+            fail,
+            "f",
+            "https://me:pa55word@example.com/r.git",
+            "s3cr3t-token",
+        ]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    let detail = err.detail.unwrap();
+    for text in [&err.message, &detail] {
+        assert!(!text.contains("s3cr3t-token"), "{text}");
+        assert!(!text.contains("pa55word"), "{text}");
+    }
+    assert!(
+        err.message.contains("https://example.com/r.git"),
+        "{}",
+        err.message
+    );
+    assert!(err.message.contains("[redacted]"), "{}", err.message);
+
+    // A secret in the arguments, echoed into the message as the subcommand.
+    let err = s.writer.run(cmd(&["s3cr3t-token"])).await.unwrap_err();
+    assert!(!err.message.contains("s3cr3t-token"), "{}", err.message);
+    assert!(!err.detail.unwrap().contains("s3cr3t-token"));
+}
+
+#[tokio::test]
+async fn stderr_lines_are_redacted_before_the_callback() {
+    let s = setup();
+    s.oplog.add_redaction("s3cr3t-token".into());
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = lines.clone();
+    let mut c = cmd(&[
+        "-c",
+        "alias.e=!echo 'remote: https://me:pa55word@example.com/r.git s3cr3t-token' >&2",
+        "e",
+    ]);
+    c.on_stderr_line = Some(Box::new(move |l| sink.lock().unwrap().push(l.to_string())));
+    let out = s.writer.run(c).await.unwrap();
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["remote: https://example.com/r.git [redacted]"]
+    );
+    // The raw output stays raw for parsers; `redact` makes it safe to show.
+    assert!(out.stderr.contains("s3cr3t-token"));
+    assert!(!s.writer.redact(&out.stderr).contains("s3cr3t-token"));
+}
+
+#[tokio::test]
+async fn more_than_a_mebibyte_of_stdin_is_written_in_full() {
+    let s = setup();
+    let data: Vec<u8> = (0..3 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+    let file = s.repo.path().join("big.bin");
+    std::fs::write(&file, &data).unwrap();
+    let expected = s.repo.git(&["hash-object", "big.bin"]);
+
+    let mut c = cmd(&["hash-object", "--stdin"]);
+    c.stdin = Some(data);
+    let out = tokio::time::timeout(Duration::from_secs(20), s.writer.run(c))
+        .await
+        .expect("hash-object --stdin did not finish")
+        .unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected);
+}
+
+#[tokio::test]
+async fn large_stdout_and_stderr_together_neither_stall_nor_overflow_the_log() {
+    let s = setup();
+    let script = s.repo.path().join("noisy.sh");
+    write_executable(
+        &script,
+        "#!/bin/sh
+i=0
+while [ $i -lt 4000 ]; do
+         echo \"out line $i ................................\"
+         echo \"err line $i ................................\" >&2
+         i=$((i+1))
+done
+",
+    );
+    let alias = format!("alias.noisy=!'{}'", script.display());
+    let out = tokio::time::timeout(
+        Duration::from_secs(20),
+        s.writer.run(cmd(&["-c", &alias, "noisy"])),
+    )
+    .await
+    .expect("the command stalled")
+    .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.len() > 64 * 1024 && out.stderr.len() > 64 * 1024);
+    assert_eq!(stdout.lines().count(), 4000);
+    assert!(stdout.lines().last().unwrap().starts_with("out line 3999 "));
+    assert_eq!(out.stderr.lines().count(), 4000);
+
+    let logged = s.oplog.list().pop().unwrap().output;
+    assert!(logged.len() <= memegit_core::oplog::MAX_OUTPUT_BYTES + 64);
+    assert!(logged.starts_with("out line 0 "), "{}", &logged[..40]);
+    assert!(logged.contains("bytes omitted"));
+    assert!(
+        logged
+            .trim_end()
+            .ends_with("err line 3999 ................................")
+    );
+}
+
+#[tokio::test]
+async fn a_hook_leaving_a_background_process_on_the_pipes_does_not_hang_the_command() {
+    let s = setup();
+    let pid_file = s.repo.path().join("bg.pid");
+    // The background sleep inherits the hook's stdout and stderr: Git's pipes to us.
+    s.repo.hook(
+        "pre-commit",
+        &format!(
+            "#!/bin/sh
+sleep 30 &
+echo $! > '{}'
+",
+            pid_file.display()
+        ),
+    );
+    let started = Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        s.writer
+            .run(cmd(&["commit", "--allow-empty", "-q", "-m", "x"])),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let _ = Command::new("kill").arg(pid.trim()).status();
+
+    result.expect("the command hung").unwrap();
+    assert!(elapsed < Duration::from_millis(2500), "took {elapsed:?}");
+}
+
+#[tokio::test]
+async fn variables_that_redirect_git_are_removed_unless_set_deliberately() {
+    let repo = TestRepo::new();
+    let mut env = isolated_env(&repo);
+    env.insert("GIT_DIR".into(), "/nowhere/.git".into());
+    env.insert("GIT_INDEX_FILE".into(), "/nowhere/index".into());
+    env.insert("GIT_WORK_TREE".into(), "/nowhere".into());
+    let s = setup_with(repo, EnvSource::fixed(env), None);
+
+    let out = s
+        .writer
+        .run(cmd(&["rev-parse", "--absolute-git-dir"]))
+        .await
+        .unwrap();
+    let git_dir = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(Path::new(git_dir.trim()), s.repo.path().join(".git"));
+
+    let mut c = cmd(&["-c", "alias.e=!env", "e"]);
+    c.extra_env = vec![("GIT_INDEX_FILE".into(), "/tmp/chosen-index".into())];
+    let env = parse_env(&s.writer.run(c).await.unwrap().stdout);
+    assert_eq!(env["GIT_INDEX_FILE"], "/tmp/chosen-index");
+    assert!(!env.contains_key("GIT_WORK_TREE"));
+}
+
+#[tokio::test]
+async fn non_zero_exit_is_git_failed_with_stderr_in_detail() {
+    let s = setup();
+    let err = s
+        .writer
+        .run(cmd(&["rev-parse", "--verify", "no-such-ref"]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    let detail = err.detail.unwrap();
+    assert!(detail.contains("fatal:"), "detail: {detail}");
+    assert!(
+        err.message.contains("rev-parse"),
+        "message: {}",
+        err.message
+    );
+}
+
+#[tokio::test]
+async fn ok_codes_allow_expected_non_zero() {
+    let s = setup();
+    s.repo.write("a.txt", b"one\n");
+    s.repo.commit("first");
+    s.repo.write("a.txt", b"two\n");
+
+    let err = s.writer.run(cmd(&["diff", "--quiet"])).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+
+    let mut c = cmd(&["diff", "--quiet"]);
+    c.ok_codes = vec![0, 1];
+    assert_eq!(s.writer.run(c).await.unwrap().code, 1);
+}
+
+#[tokio::test]
+async fn writes_on_one_repo_never_overlap() {
+    let s = setup();
+    let log = s.repo.path().join("hook.log");
+    // Each hook appends its start, waits, then appends its end. Interleaved lines
+    // would mean two writes ran at once.
+    s.repo.hook(
+        "pre-commit",
+        &format!(
+            "#!/bin/sh\necho \"start $LABEL\" >> '{0}'\nsleep 0.3\necho \"end $LABEL\" >> '{0}'\n",
+            log.display()
+        ),
+    );
+    let commit = |label: &str| {
+        let mut c = cmd(&["commit", "--allow-empty", "-q", "-m", label]);
+        c.extra_env = vec![("LABEL".into(), label.into())];
+        c
+    };
+    let (a, b) = tokio::join!(s.writer.run(commit("a")), s.writer.run(commit("b")));
+    a.unwrap();
+    b.unwrap();
+    let lines: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    for pair in lines.chunks(2) {
+        let label = pair[0].strip_prefix("start ").unwrap();
+        assert_eq!(pair[1], format!("end {label}"), "overlap: {lines:?}");
+    }
+}
+
+#[tokio::test]
+async fn cancel_kills_the_child_and_its_children_within_one_second() {
+    let s = setup();
+    let pids = s.repo.path().join("pids");
+    s.repo.hook(
+        "pre-commit",
+        &format!(
+            "#!/bin/sh\nsleep 60 &\necho \"$$ $!\" > '{}'\nsleep 60\n",
+            pids.display()
+        ),
+    );
+    let cancel = CancelToken::new();
+    let (result, (cancelled_at, hook_pids)) = tokio::join!(
+        s.writer
+            .run_cancellable(cmd(&["commit", "--allow-empty", "-q", "-m", "x"]), &cancel),
+        async {
+            let pids = wait_for_file(&pids).await;
+            cancel.cancel();
+            (Instant::now(), pids)
+        }
+    );
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    assert!(
+        cancelled_at.elapsed() < Duration::from_secs(1),
+        "returned {:?} after cancel",
+        cancelled_at.elapsed()
+    );
+    for pid in hook_pids.split_whitespace() {
+        let deadline = cancelled_at + Duration::from_secs(1);
+        while alive(pid) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!alive(pid), "process {pid} survived the cancel");
+    }
+
+    // The queue is free for the next command.
+    s.writer.run(cmd(&["status", "--short"])).await.unwrap();
+    let last = s.oplog.list().pop().unwrap();
+    assert!(last.command.contains("status"));
+}
+
+#[tokio::test]
+async fn cancelling_before_the_turn_runs_nothing() {
+    let s = setup();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let err = s
+        .writer
+        .run_cancellable(cmd(&["commit", "--allow-empty", "-m", "x"]), &cancel)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Cancelled);
+    let status = Command::new("git")
+        .args(["rev-parse", "--verify", "-q", "HEAD"])
+        .current_dir(s.repo.path())
+        .status()
+        .unwrap();
+    assert!(!status.success(), "no commit was made");
+}
+
+#[tokio::test]
+async fn a_panic_inside_one_command_does_not_poison_the_queue() {
+    let s = setup();
+    let writer = Arc::new(s.writer);
+    let w = writer.clone();
+    let panicked = tokio::spawn(async move {
+        let mut c = cmd(&["-c", "alias.e=!echo boom >&2", "e"]);
+        c.on_stderr_line = Some(Box::new(|_| panic!("callback failed")));
+        w.run(c).await
+    })
+    .await;
+    assert!(panicked.unwrap_err().is_panic());
+    let out = writer.run(cmd(&["status", "--short"])).await.unwrap();
+    assert_eq!(out.code, 0);
+}
+
+#[tokio::test]
+async fn stderr_lines_reach_the_callback() {
+    let s = setup();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = lines.clone();
+    let mut c = cmd(&["-c", "alias.e=!printf 'one\\rtwo\\nthree' >&2", "e"]);
+    c.on_stderr_line = Some(Box::new(move |l| sink.lock().unwrap().push(l.to_string())));
+    s.writer.run(c).await.unwrap();
+    assert_eq!(*lines.lock().unwrap(), ["one", "two", "three"]);
+}
+
+/// A shell that prints a banner, puts `bin` first on `PATH`, sets the isolation
+/// variables, then runs the command it was given (`-ilc <command>`).
+fn stub_shell(dir: &Path, bin: &Path, repo: &TestRepo) -> PathBuf {
+    let shell = dir.join("stub-shell");
+    let exports: String = repo
+        .isolation_env()
+        .iter()
+        .map(|(k, v)| format!("export {k}='{v}'\n"))
+        .collect();
+    write_executable(
+        &shell,
+        &format!(
+            "#!/bin/sh\necho 'Welcome to the stub shell'\nexport PATH='{}':\"$PATH\"\n\
+             export MULTI='line one\nline two'\n{exports}exec /bin/sh -c \"$2\"\n",
+            bin.display()
+        ),
+    );
+    shell
+}
+
+#[tokio::test]
+async fn a_hook_sees_the_login_shell_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    let marker = tmp.path().join("tool-ran");
+    write_executable(
+        &bin.join("memegit-marker-tool"),
+        &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+    );
+    let repo = TestRepo::new();
+    let shell = stub_shell(tmp.path(), &bin, &repo);
+    repo.hook("pre-commit", "#!/bin/sh\nexec memegit-marker-tool\n");
+
+    let env = EnvSource::from_shell(shell, Duration::from_secs(5));
+    let s = setup_with(repo, env, None);
+    s.writer
+        .run(cmd(&["commit", "--allow-empty", "-q", "-m", "x"]))
+        .await
+        .unwrap();
+    assert!(marker.exists(), "the hook did not find the tool on PATH");
+}
+
+#[test]
+fn login_shell_env_ignores_banners_and_keeps_newlines_in_values() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = TestRepo::new();
+    let shell = stub_shell(tmp.path(), &tmp.path().join("bin"), &repo);
+    let env = platform::login_shell_env_from(&shell, Duration::from_secs(5)).unwrap();
+    assert_eq!(env["MULTI"], "line one\nline two");
+    assert!(env["PATH"].starts_with(&tmp.path().join("bin").display().to_string()));
+    assert!(!env.keys().any(|k| k.contains("Welcome")));
+}
+
+#[tokio::test]
+async fn env_lookup_timeout_falls_back_and_logs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shell = tmp.path().join("slow-shell");
+    let pid_file = tmp.path().join("shell.pid");
+    write_executable(
+        &shell,
+        &format!("#!/bin/sh\necho $$ > '{}'\nsleep 30\n", pid_file.display()),
+    );
+    let started = Instant::now();
+    let env = EnvSource::from_shell(shell, Duration::from_millis(300));
+    let repo = TestRepo::new();
+    let s = setup_with(repo, env, None);
+    let mut c = cmd(&["--version"]);
+    c.extra_env = s.repo.isolation_env();
+    s.writer.run(c).await.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "waited too long"
+    );
+
+    let entries = s.oplog.list();
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.output.contains("login shell") && e.output.contains("inherited")),
+        "no fallback note in {entries:?}"
+    );
+    assert!(entries.last().unwrap().command.contains("--version"));
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    assert!(!alive(pid.trim()), "the slow shell was left running");
+}
+
+#[tokio::test]
+async fn oplog_records_each_command_and_redacts_registered_secrets() {
+    let s = setup();
+    s.oplog.add_redaction("s3cr3t-token".into());
+    s.writer
+        .run(cmd(&[
+            "-c",
+            "alias.say=!echo",
+            "say",
+            "https://me:pa55word@example.com/r.git",
+            "s3cr3t-token",
+        ]))
+        .await
+        .unwrap();
+    s.writer.run(cmd(&["status", "--short"])).await.unwrap();
+
+    let entries = s.oplog.list();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(s.added.load(Ordering::SeqCst), 2);
+    assert!(entries[0].seq < entries[1].seq);
+    let first = &entries[0];
+    assert!(first.command.starts_with("git "), "{}", first.command);
+    assert_eq!(first.exit_code, Some(0));
+    assert!(first.started_ms > 0);
+    for text in [&first.command, &first.output] {
+        assert!(!text.contains("s3cr3t-token"), "{text}");
+        assert!(!text.contains("pa55word"), "{text}");
+        assert!(text.contains("https://example.com/r.git"), "{text}");
+    }
+    assert!(entries[1].command.contains("status"));
+}
+
+#[tokio::test]
+async fn arguments_are_never_interpreted_by_a_shell() {
+    let s = setup();
+    let message = "$(touch pwned); x `touch pwned2` | touch pwned3";
+    s.writer
+        .run(cmd(&["commit", "--allow-empty", "-q", "-m", message]))
+        .await
+        .unwrap();
+    for name in ["pwned", "pwned2", "pwned3"] {
+        assert!(!s.repo.path().join(name).exists(), "{name} was created");
+    }
+    assert_eq!(s.repo.git(&["log", "-1", "--format=%s"]), message);
+}
+
+#[tokio::test]
+async fn stale_index_lock_fails_with_a_clear_message_and_frees_the_queue() {
+    let s = setup();
+    s.repo.write("a.txt", b"one\n");
+    std::fs::write(s.repo.path().join(".git/index.lock"), b"").unwrap();
+
+    let err = s.writer.run(cmd(&["add", "a.txt"])).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert!(err.message.contains("index.lock"), "{}", err.message);
+
+    let out = s
+        .writer
+        .run(cmd(&["rev-parse", "--git-dir"]))
+        .await
+        .unwrap();
+    assert_eq!(out.code, 0);
+}
+
+#[tokio::test]
+async fn a_deleted_repository_folder_fails_clearly() {
+    let s = setup();
+    std::fs::remove_dir_all(s.repo.path()).unwrap();
+    let err = s.writer.run(cmd(&["status"])).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Io);
+    assert!(err.message.contains("no longer exists"), "{}", err.message);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_turn_holds_the_queue_across_commands_until_dropped() {
+    let s = setup();
+    let turn = s.writer.turn().await;
+    turn.run(cmd(&["--version"])).await.unwrap();
+    let other = s.writer.run(cmd(&["--version"]));
+    tokio::pin!(other);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut other)
+            .await
+            .is_err(),
+        "a command ran while another turn was held"
+    );
+    turn.run(cmd(&["--version"])).await.unwrap();
+    drop(turn);
+    other.await.unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "current_thread")]
+async fn waiting_for_a_turn_already_held_panics_in_debug_builds() {
+    let s = setup();
+    let writer = Arc::new(s.writer);
+    let held = writer.clone();
+    let task = tokio::spawn(async move {
+        let _turn = held.turn().await;
+        let _ = held.run(cmd(&["--version"])).await;
+    });
+    assert!(task.await.unwrap_err().is_panic());
+    // The turn was freed as the task unwound.
+    writer.run(cmd(&["--version"])).await.unwrap();
+}
