@@ -769,30 +769,102 @@ fn converted_content_over_the_limit_is_too_large() {
     );
 }
 
-/// Two files just under 8 MiB of about 1.7 million short lines, drawn from the same
-/// 1,000 lines in a different order: the line diff's worst case inside the size limit.
-/// Run with `cargo test --release -p memegit-core --test diff worst_case -- --ignored --nocapture`.
+/// `count` short lines drawn from the same 1,000 lines, in an order set by `order`: two
+/// such files with different orders are the line diff's worst case.
+fn adversarial(count: usize, order: impl Fn(usize) -> usize) -> String {
+    (0..count).map(|i| format!("t{}\n", order(i))).collect()
+}
+
+/// Two files just under 8 MiB of about 1.7 million such lines took about 5 s to line-diff
+/// in a release build; past `MAX_DIFF_INPUT_LINES` they are not line-diffed at all.
 #[test]
-#[ignore = "about 4.8 s in a release build, over the 1 s target; a bound awaits a decision"]
-fn worst_case_line_diff_inside_the_size_limit_is_under_one_second() {
-    let make = |order: &dyn Fn(usize) -> usize| {
-        let mut text = String::new();
-        let mut i = 0;
-        while text.len() < diff::MAX_DIFF_BYTES as usize - 16 {
-            text.push_str(&format!("t{}\n", order(i)));
-            i += 1;
-        }
-        text
-    };
+fn adversarial_files_past_the_line_ceiling_are_too_large_quickly() {
+    let old = adversarial(1_700_000, |i| i % 1000);
+    let new = adversarial(1_700_000, |i| (i * 7919 + 13) % 1000);
+    assert!((old.len() as u64) < diff::MAX_DIFF_BYTES);
     let t = TestRepo::new();
-    t.write("w.txt", make(&|i| i % 1000).as_bytes());
+    t.write("w.txt", old.as_bytes());
+    let oid_old = t.commit("old");
+    t.write("w.txt", new.as_bytes());
+    let repo = t.repo();
+    // About 5 ms in a release build. An unoptimised build spends 60 to 100 ms reading and
+    // inflating the two 8 MiB sides, so it gets more room; a line diff would take minutes.
+    let quick = if cfg!(debug_assertions) {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_millis(100)
+    };
+
+    let started = Instant::now();
+    let d = diff::worktree_file(&repo, "w.txt", WorktreeSide::Unstaged).unwrap();
+    let elapsed = started.elapsed();
+    let larger = old.len().max(new.len()) as u64;
+    assert_eq!(d.body, DiffBody::TooLarge { bytes: larger });
+    assert!(elapsed < quick, "took {elapsed:?}");
+
+    let oid = t.commit("new");
+    assert_ne!(oid, oid_old);
+    let started = Instant::now();
+    let d = diff::commit_file(&repo, &oid, "w.txt").unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(d.body, DiffBody::TooLarge { bytes: larger });
+    assert!(elapsed < quick, "took {elapsed:?}");
+    t.git(&["add", "w.txt"]);
+    let d = diff::worktree_file(&repo, "w.txt", WorktreeSide::Staged).unwrap();
+    assert_eq!(d.body, DiffBody::TooLarge { bytes: larger });
+}
+
+/// The worst case just under the line ceiling.
+/// Run with `cargo test --release -p memegit-core --test diff just_under -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing in a release build; see the command above"]
+fn adversarial_files_just_under_the_line_ceiling_diff_under_one_second() {
+    let lines = diff::MAX_DIFF_INPUT_LINES;
+    let t = TestRepo::new();
+    t.write("w.txt", adversarial(lines, |i| i % 1000).as_bytes());
     t.commit("old");
-    t.write("w.txt", make(&|i| (i * 7919 + 13) % 1000).as_bytes());
+    t.write(
+        "w.txt",
+        adversarial(lines, |i| (i * 7919 + 13) % 1000).as_bytes(),
+    );
     let repo = t.repo();
     let started = Instant::now();
     let d = diff::worktree_file(&repo, "w.txt", WorktreeSide::Unstaged).unwrap();
     let elapsed = started.elapsed();
-    eprintln!("worst-case line diff took {elapsed:?}");
+    eprintln!("adversarial diff of {lines} lines per side took {elapsed:?}");
+    assert!(matches!(d.body, DiffBody::Text(_)));
     assert!(d.truncated);
     assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+}
+
+#[test]
+fn ordinary_large_file_under_the_line_ceiling_diffs_normally() {
+    let t = TestRepo::new();
+    t.write("big.txt", numbered(1..=150_000).as_bytes());
+    t.commit("old");
+    let mut changed = numbered(1..=150_000);
+    for n in 0..10 {
+        let at = 70_000 + n * 1_000;
+        changed = changed.replace(&format!("line {at}\n"), &format!("changed {at}\n"));
+    }
+    t.write("big.txt", changed.as_bytes());
+    let d = diff::worktree_file(&t.repo(), "big.txt", WorktreeSide::Unstaged).unwrap();
+    let all = hunks(&d);
+    assert_eq!(all.len(), 10);
+    assert!(!d.truncated);
+    let changes: usize = all
+        .iter()
+        .flat_map(|h| &h.lines)
+        .filter(|l| l.kind != LineKind::Context)
+        .count();
+    assert_eq!(changes, 20);
+    assert_eq!(
+        (
+            all[0].old_start,
+            all[0].old_lines,
+            all[0].new_start,
+            all[0].new_lines
+        ),
+        (69_997, 7, 69_997, 7)
+    );
 }

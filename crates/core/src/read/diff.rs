@@ -24,6 +24,9 @@ pub const MAX_DIFF_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_DIFF_LINES: usize = 20_000;
 /// A line longer than this many characters keeps this many, followed by an ellipsis.
 pub const MAX_LINE_CHARS: usize = 5_000;
+/// A side with more lines than this is not line-diffed: the diff is [`DiffBody::TooLarge`].
+/// The line diff's worst case grows faster than linearly; this keeps it well under a second.
+pub const MAX_DIFF_INPUT_LINES: usize = 200_000;
 
 /// Unchanged lines shown around each change, as `git diff`.
 const CONTEXT: u32 = 3;
@@ -73,7 +76,8 @@ pub enum DiffBody {
     /// Either side has a NUL byte in its first 8,000 bytes, or is a working-tree entry that
     /// is neither a file nor a symbolic link (a FIFO, socket or device), which is never opened.
     Binary,
-    /// Either side is larger than [`MAX_DIFF_BYTES`]; `bytes` is the larger side's size.
+    /// Either side is larger than [`MAX_DIFF_BYTES`] or has more than
+    /// [`MAX_DIFF_INPUT_LINES`] lines; `bytes` is the larger side's size.
     TooLarge {
         // The bindings refuse `u64` because values past 2^53 would round in JavaScript; file
         // sizes stay far below that. `u32` here only selects the TypeScript type `number`;
@@ -536,6 +540,10 @@ fn file_diff(
             let (old, new) = (bytes(old), bytes(new));
             if is_binary(old) || is_binary(new) {
                 DiffBody::Binary
+            } else if too_many_lines(old) || too_many_lines(new) {
+                DiffBody::TooLarge {
+                    bytes: old.len().max(new.len()) as u64,
+                }
             } else {
                 let (hunks, truncated) = text_hunks(old, new);
                 diff.truncated = truncated;
@@ -552,6 +560,14 @@ fn bytes(content: &Content) -> &[u8] {
         Content::Bytes(data) => data,
         _ => &[],
     }
+}
+
+/// More than [`MAX_DIFF_INPUT_LINES`] lines; the scan stops once the answer is known.
+fn too_many_lines(data: &[u8]) -> bool {
+    // A last line without a newline counts too.
+    let unterminated = usize::from(data.last().is_some_and(|&b| b != b'\n'));
+    data.find_iter(b"\n").take(MAX_DIFF_INPUT_LINES + 1).count() + unterminated
+        > MAX_DIFF_INPUT_LINES
 }
 
 /// Git's test: a NUL byte within the first 8,000 bytes.

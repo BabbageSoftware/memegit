@@ -197,7 +197,10 @@ export type DiffBody_Deserialize =
  *  is neither a file nor a symbolic link (a FIFO, socket or device), which is never opened.
  */
 "Binary" | 
-/**  Either side is larger than [`MAX_DIFF_BYTES`]; `bytes` is the larger side's size. */
+/**
+ *  Either side is larger than [`MAX_DIFF_BYTES`] or has more than
+ *  [`MAX_DIFF_INPUT_LINES`] lines; `bytes` is the larger side's size.
+ */
 ({ TooLarge: {
 	bytes: number,
 } }) & { Text?: never };
@@ -211,7 +214,10 @@ export type DiffBody_Serialize =
  *  is neither a file nor a symbolic link (a FIFO, socket or device), which is never opened.
  */
 "Binary" | 
-/**  Either side is larger than [`MAX_DIFF_BYTES`]; `bytes` is the larger side's size. */
+/**
+ *  Either side is larger than [`MAX_DIFF_BYTES`] or has more than
+ *  [`MAX_DIFF_INPUT_LINES`] lines; `bytes` is the larger side's size.
+ */
 ({ TooLarge: {
 	bytes: number,
 } }) & { Text?: never };
