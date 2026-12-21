@@ -169,6 +169,76 @@ fn branch_without_upstream_or_with_a_missing_one_has_none() {
 }
 
 #[test]
+fn broken_ref_files_are_skipped_not_fatal() {
+    let t = TestRepo::new();
+    t.commit("base");
+    t.git(&["branch", "feature"]);
+    t.git(&["tag", "v1.0"]);
+    // What a crash or a full disk can leave behind.
+    t.write(".git/refs/heads/broken", b"");
+    t.write(".git/refs/tags/bad", b"garbage, not an id\n");
+
+    let r = refs::list(&t.repo()).unwrap();
+
+    let locals: Vec<_> = r.locals.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(locals, ["feature", "main"]);
+    assert_eq!(r.tags, [label("v1.0", RefKind::Tag)]);
+}
+
+#[test]
+fn branch_pointing_at_a_missing_commit_is_still_listed() {
+    let t = TestRepo::new();
+    t.commit("base");
+    let missing = "0123456789abcdef0123456789abcdef01234567";
+    t.write(".git/refs/heads/ghost", format!("{missing}\n").as_bytes());
+
+    let r = refs::list(&t.repo()).unwrap();
+
+    let ghost = r.locals.iter().find(|b| b.name == "ghost").unwrap();
+    assert_eq!(ghost.oid, missing);
+    assert!(r.locals.iter().any(|b| b.name == "main"));
+}
+
+#[test]
+fn unreadable_commit_leaves_only_that_branch_uncounted() {
+    let t = TestRepo::new();
+    t.commit("base");
+    t.git(&["branch", "other"]);
+    let ok_upstream = t.commit("ahead on main");
+    t.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    let corrupt = t.git_with_stdin(
+        &[
+            "hash-object",
+            "-t",
+            "commit",
+            "--literally",
+            "-w",
+            "--stdin",
+        ],
+        b"this is not a commit\n",
+    );
+    add_origin(&t);
+    t.write(
+        ".git/refs/remotes/origin/main",
+        format!("{corrupt}\n").as_bytes(),
+    );
+    t.write(
+        ".git/refs/remotes/origin/other",
+        format!("{ok_upstream}\n").as_bytes(),
+    );
+    track(&t, "main");
+    track(&t, "other");
+
+    let r = refs::list(&t.repo()).unwrap();
+
+    let main = r.locals.iter().find(|b| b.name == "main").unwrap();
+    assert_eq!(main.upstream.as_deref(), Some("origin/main"));
+    assert_eq!((main.ahead, main.behind), (0, 0));
+    let other = r.locals.iter().find(|b| b.name == "other").unwrap();
+    assert_eq!((other.ahead, other.behind), (0, 1));
+}
+
+#[test]
 fn detached_head_marks_no_branch_as_head() {
     let t = TestRepo::new();
     let first = t.commit("first");
@@ -278,6 +348,34 @@ fn details_reports_a_type_change() {
     let d = commits::details(&t.repo(), &oid).unwrap();
 
     assert_eq!(d.files, [change("link", None, ChangeKind::TypeChanged)]);
+}
+
+#[test]
+fn details_of_a_shallow_boundary_commit_lists_files_as_added() {
+    let source = TestRepo::new();
+    source.write("a.txt", b"1\n");
+    source.commit("one");
+    source.write("a.txt", b"2\n");
+    source.commit("two");
+    source.write("b.txt", b"b\n");
+    let tip = source.commit("three");
+    let parent = source.git(&["rev-parse", "HEAD~1"]);
+    let t = TestRepo::new();
+    let url = format!("file://{}", source.path().display());
+    t.git(&["fetch", "-q", "--depth", "1", &url, "main"]);
+    assert_eq!(t.git(&["rev-parse", "FETCH_HEAD"]), tip);
+    assert!(t.path().join(".git/shallow").exists());
+
+    let d = commits::details(&t.repo(), &tip).unwrap();
+
+    assert_eq!(d.parents, [parent]);
+    assert_eq!(
+        d.files,
+        [
+            change("a.txt", None, ChangeKind::Added),
+            change("b.txt", None, ChangeKind::Added)
+        ]
+    );
 }
 
 #[test]

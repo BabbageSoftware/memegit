@@ -80,12 +80,22 @@ pub fn details(repo: &Repo, oid: &str) -> Result<CommitDetails> {
     let committer = commit.committer().map_err(bad)?;
     let parents: Vec<ObjectId> = commit.parent_ids().map(|p| p.detach()).collect();
     let tree = commit.tree().map_err(bad)?;
+    // The boundary commit of a shallow clone names a parent that is not in the object
+    // store: it is shown like a root commit.
     let parent_tree = match parents.first() {
-        Some(parent) => Some(
-            gix.find_commit(*parent)
-                .and_then(|c| c.tree())
-                .map_err(bad)?,
-        ),
+        Some(parent) => match gix
+            .try_find_object(*parent)
+            .map_err(|e| read_error(format!("Commit {oid} could not be read."), e))?
+        {
+            Some(object) => Some(
+                object
+                    .try_into_commit()
+                    .map_err(|e| read_error(format!("Commit {oid} could not be read."), e))?
+                    .tree()
+                    .map_err(bad)?,
+            ),
+            None => None,
+        },
         None => None,
     };
     let rewrites = gix::diff::Rewrites::default();
