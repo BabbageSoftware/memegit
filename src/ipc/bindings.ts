@@ -55,6 +55,46 @@ export const commands = {
 	/** Every kept operation log entry, oldest first. New ones arrive as `OpLogAdded`. */
 	oplogList: (options?: InvokeOptions) => __TAURI_INVOKE<OpLogEntry_Serialize[]>("oplog_list", undefined, options),
 	/**
+	 * Creates branch `name` at `start` (branch, remote branch, tag or full commit id),
+	 * switching to it when `checkout`.
+	 */
+	branchCreate: (id: RepoId, name: string, start: string, checkout: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_create", { id, name, start, checkout }, options),
+	/**
+	 * Switches to a local branch, or to the local branch for a remote one (creating it,
+	 * tracking the remote branch, when there is none).
+	 */
+	branchSwitch: (id: RepoId, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_switch", { id, name }, options),
+	/** Detaches HEAD at the full commit id `oid`. */
+	checkoutDetached: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("checkout_detached", { id, oid }, options),
+	/** Renames local branch `old` to `new`. */
+	branchRename: (id: RepoId, old: string, _new: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_rename", { id, old, new: _new }, options),
+	/** Deletes local branch `name`; `NotMerged` when it is unmerged and `force` is false. */
+	branchDelete: (id: RepoId, name: string, force: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_delete", { id, name, force }, options),
+	/** Merges `rev` (branch, remote branch, tag or full commit id) into HEAD. */
+	merge: (id: RepoId, rev: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("merge", { id, rev }, options),
+	/** Rebases the current branch onto `onto` (branch, remote branch, tag or full commit id). */
+	rebase: (id: RepoId, onto: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("rebase", { id, onto }, options),
+	/** Applies the commit `oid` (full id, not a merge) on top of HEAD. */
+	cherryPick: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("cherry_pick", { id, oid }, options),
+	/** Commits the inverse of commit `oid` (full id, not a merge). */
+	revert: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("revert", { id, oid }, options),
+	/** Moves HEAD's branch to commit `oid`. `Hard` discards changes: confirm first. */
+	reset: (id: RepoId, oid: string, mode: ResetMode, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset", { id, oid, mode }, options),
+	/** Stashes all changes, untracked files included, with an optional message. */
+	stashSave: (id: RepoId, message: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_save", { id, message }, options),
+	/** Applies stash entry `index`, whose commit is `oid` as listed, and keeps it. */
+	stashApply: (id: RepoId, index: number, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("stash_apply", { id, index, oid }, options),
+	/**
+	 * Applies stash entry `index` (commit `oid` as listed) and drops it, unless the
+	 * apply conflicts.
+	 */
+	stashPop: (id: RepoId, index: number, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("stash_pop", { id, index, oid }, options),
+	/**
+	 * Deletes stash entry `index` (commit `oid` as listed) without applying it: confirm
+	 * first.
+	 */
+	stashDrop: (id: RepoId, index: number, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_drop", { id, index, oid }, options),
+	/**
 	 * Answers the credential prompt shown; `null` cancels it, which fails its Git
 	 * command as `PromptRefused`. Ignored when that prompt is no longer pending.
 	 */
@@ -512,6 +552,11 @@ export type OpLogEntry_Serialize = {
 	output: string,
 };
 
+/**  How an operation that can stop part way ended. */
+export type OpOutcome = "Done" | 
+/**  Git stopped with at least one conflicted path; the status shows what is left. */
+"Conflicts";
+
 /**  The author or committer of a commit. */
 export type Person = {
 	name: string,
@@ -611,6 +656,15 @@ export type RepoInfo = {
 	path: string,
 	head: HeadState,
 };
+
+/**  How far `reset` goes. */
+export type ResetMode = 
+/**  Moves the branch only; the index and working tree keep their changes, staged. */
+"Soft" | 
+/**  Moves the branch and resets the index; working tree changes are kept, unstaged. */
+"Mixed" | 
+/**  Moves the branch and makes the index and working tree match it: changes are lost. */
+"Hard";
 
 /**  What the scripted scroll saw. */
 export type ScrollStats = {

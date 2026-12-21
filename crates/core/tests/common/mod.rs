@@ -3,8 +3,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use memegit_core::Repo;
+use memegit_core::oplog::OpLog;
+use memegit_core::write::{EnvSource, GitRunner, RepoWriter};
 
 /// A repository in its own temporary folder, removed on drop.
 ///
@@ -162,6 +165,17 @@ impl TestRepo {
             .expect("run git")
             .status
             .success()
+    }
+
+    /// A write queue on this repository whose `git` children see this process's
+    /// environment plus [`TestRepo::isolation_env`], with the operation log it records to.
+    pub fn writer(&self) -> (RepoWriter, Arc<OpLog>) {
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.extend(self.isolation_env());
+        let oplog = Arc::new(OpLog::new(|_| {}));
+        let git = memegit_core::platform::locate_git().expect("locate git");
+        let runner = GitRunner::new(git, EnvSource::fixed(env), oplog.clone(), None, None);
+        (RepoWriter::new(self.repo(), Arc::new(runner)), oplog)
     }
 
     /// Stages everything and commits with `msg`; returns the new commit's id.
