@@ -222,3 +222,157 @@ pub fn write_executable(file: &Path, script: &str) {
         .success();
     assert!(ok, "chmod +x {}", file.display());
 }
+
+impl TestRepo {
+    /// Runs `git args` and returns its standard output exactly as printed; panics on failure.
+    pub fn git_bytes(&self, args: &[&str]) -> Vec<u8> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&self.path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &self.global_config)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_MESSAGES", "C")
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    }
+
+    /// The bytes the index holds for `rel`.
+    pub fn index_content(&self, rel: &str) -> Vec<u8> {
+        self.git_bytes(&["cat-file", "blob", &format!(":{rel}")])
+    }
+
+    /// The bytes on disk at `rel`.
+    pub fn read(&self, rel: &str) -> Vec<u8> {
+        std::fs::read(self.path.join(rel)).expect("read file")
+    }
+}
+
+impl TestRepo {
+    /// An empty bare repository on branch `main`, to push to and fetch from over
+    /// `file://` (see [`TestRepo::url`]). Its working-tree methods do not apply.
+    pub fn new_bare() -> Self {
+        let root = tempfile::tempdir().expect("create temp dir");
+        let base = root.path().canonicalize().expect("canonicalize temp dir");
+        let path = base.join("remote.git");
+        let global_config = base.join("gitconfig");
+        std::fs::create_dir(&path).expect("create repo dir");
+        std::fs::write(&global_config, "").expect("write empty global config");
+        let repo = Self {
+            _root: root,
+            path,
+            global_config,
+        };
+        repo.git(&["init", "-q", "--bare", "-b", "main"]);
+        repo
+    }
+
+    /// A clone of `remote` (made with `git clone` and the isolated config), with a test
+    /// identity, its own empty global config, and `origin` pointing at `remote`.
+    pub fn clone_from(remote: &TestRepo) -> Self {
+        let root = tempfile::tempdir().expect("create temp dir");
+        let base = root.path().canonicalize().expect("canonicalize temp dir");
+        let path = base.join("repo");
+        let global_config = base.join("gitconfig");
+        std::fs::write(&global_config, "").expect("write empty global config");
+        let out = Command::new("git")
+            .args(["clone", "-q", &remote.url(), "repo"])
+            .current_dir(&base)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &global_config)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_MESSAGES", "C")
+            .output()
+            .expect("run git clone");
+        assert!(
+            out.status.success(),
+            "git clone failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let repo = Self {
+            _root: root,
+            path,
+            global_config,
+        };
+        repo.git(&["config", "user.name", "Test"]);
+        repo.git(&["config", "user.email", "test@example.com"]);
+        repo.git(&["config", "commit.gpgsign", "false"]);
+        repo
+    }
+
+    /// This repository's `file://` URL.
+    pub fn url(&self) -> String {
+        format!("file://{}", self.path.display())
+    }
+
+    /// A runner whose `git` children see this process's environment plus
+    /// [`TestRepo::isolation_env`], with the operation log it records to; for commands
+    /// that run outside a repository, such as a clone.
+    pub fn runner(&self) -> (Arc<GitRunner>, Arc<OpLog>) {
+        self.runner_with_env(&[])
+    }
+
+    /// [`TestRepo::runner`] whose children also see `extra`.
+    pub fn runner_with_env(&self, extra: &[(&str, &str)]) -> (Arc<GitRunner>, Arc<OpLog>) {
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.extend(self.isolation_env());
+        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let oplog = Arc::new(OpLog::new(|_| {}));
+        let git = memegit_core::platform::locate_git().expect("locate git");
+        let runner = GitRunner::new(git, EnvSource::fixed(env), oplog.clone(), None, None);
+        (Arc::new(runner), oplog)
+    }
+}
+
+/// A local HTTP server, on 127.0.0.1 only, that answers every request with `401` and
+/// `WWW-Authenticate: Basic`, so Git asks for credentials. Returns its port. Runs until
+/// the test process ends.
+pub fn http_401_server() -> u16 {
+    http_401_server_recording().0
+}
+
+/// [`http_401_server`] that also records every request header line it receives (an
+/// `Authorization` header among them), in arrival order.
+pub fn http_401_server_recording() -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("local addr").port();
+    let headers = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = headers.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            // Reads the request up to the blank line that ends its headers.
+            while matches!(reader.read_line(&mut line), Ok(1..)) && line != "\r\n" {
+                seen.lock().unwrap().push(line.trim_end().to_string());
+                line.clear();
+            }
+            let _ = reader.get_mut().write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"\r\n\
+                  Content-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    (port, headers)
+}
+
+/// A local HTTP server, on 127.0.0.1 only, that accepts connections and never answers,
+/// so a Git command talking to it waits until it is cancelled. Returns its port.
+pub fn silent_http_server() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("local addr").port();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming().flatten() {
+            held.push(stream);
+        }
+    });
+    port
+}

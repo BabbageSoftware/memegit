@@ -67,6 +67,18 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::file_read,
             commands::history::file_write,
             commands::remote::prompt_answer,
+            commands::remote::clone,
+            commands::remote::fetch,
+            commands::remote::pull,
+            commands::remote::push,
+            commands::remote::op_cancel,
+            commands::remote::pick_directory,
+            commands::index::stage,
+            commands::index::unstage,
+            commands::index::stage_lines,
+            commands::index::unstage_lines,
+            commands::index::discard,
+            commands::index::commit,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()

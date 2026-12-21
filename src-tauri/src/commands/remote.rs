@@ -1,8 +1,21 @@
-//! Talking to remotes. So far: answering the credential prompts Git and SSH raise.
+//! Talking to remotes: clone, fetch, pull and push, cancelling them, and answering the
+//! credential prompts Git and SSH raise.
+//!
+//! Each operation is named by an `op_id` the interface makes (a UUID); its progress
+//! arrives as `OpProgress` events with that id, and `op_cancel` stops it, ending it as
+//! `Cancelled`.
 
-use tauri::State;
+use std::path::{Path, PathBuf};
 
-use crate::state::AppState;
+use memegit_core::watch::ChangeScope;
+use memegit_core::write::OpOutcome;
+use memegit_core::write::progress::Progress;
+use memegit_core::write::remote_ops::{self, CloneUrl};
+use memegit_core::{CoreError, ErrorKind};
+use tauri::{AppHandle, State};
+
+use crate::events::{ClonePasswordIgnored, op_progress, repo_changed};
+use crate::state::{AppState, RepoId, RepoInfo};
 
 /// A credential prompt's id, from `PromptRequested`. A plain TypeScript `number`:
 /// never near 2^32.
@@ -14,4 +27,289 @@ pub struct PromptId(#[specta(type = u32)] pub u64);
 #[tauri::command]
 pub fn prompt_answer(state: State<'_, AppState>, prompt_id: PromptId, answer: Option<String>) {
     state.prompt_answer(prompt_id.0, answer);
+}
+
+/// Clones `url` into a new folder inside `dest`, the folder chosen with
+/// `pick_directory`, and opens it in a tab. The new folder is named from the URL as Git
+/// names it (`https://host/team/app.git` → `app`); it must not exist yet or must be
+/// empty. On failure or cancellation, nothing this call created is left behind.
+///
+/// A password in `url` is never used: `ClonePasswordIgnored` is sent before Git runs,
+/// and Git asks for the password through the credential prompt instead.
+#[tauri::command]
+pub async fn clone(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    dest: String,
+    op_id: String,
+) -> Result<RepoInfo, CoreError> {
+    let event = ClonePasswordIgnored {
+        op_id: op_id.clone(),
+    };
+    clone_into(
+        &state,
+        &url,
+        Path::new(&dest),
+        &op_id,
+        op_progress(&app, &op_id),
+        || {
+            // Only fails once the window is gone.
+            let _ = tauri_specta::Event::emit(&event, &app);
+        },
+    )
+    .await
+}
+
+/// The body of [`clone`]: registers `op_id`, clones into the folder named from `url`
+/// inside `parent`, and opens the result in a tab. `password_ignored` is called when `url`
+/// held a password and the clone got as far as starting Git.
+async fn clone_into(
+    state: &AppState,
+    url: &str,
+    parent: &Path,
+    op_id: &str,
+    on_progress: impl Fn(Progress) + Send + 'static,
+    password_ignored: impl FnOnce(),
+) -> Result<RepoInfo, CoreError> {
+    let op = state.op_begin(op_id)?;
+    let runner = state.runner()?;
+    let parsed = CloneUrl::parse(url)?;
+    let target = clone_target(&parsed, parent)?;
+    let started = |url: &CloneUrl| {
+        if url.password_removed() {
+            password_ignored();
+        }
+    };
+    let repo = remote_ops::clone_with_start(
+        &runner,
+        url,
+        &target,
+        started,
+        on_progress,
+        op.cancel_token(),
+    )
+    .await?;
+    state.open(repo.workdir())
+}
+
+/// `git fetch --all --prune` in repository `id`.
+#[tauri::command]
+pub async fn fetch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    op_id: String,
+) -> Result<(), CoreError> {
+    let op = state.op_begin(&op_id)?;
+    let writer = state.writer(id)?;
+    let result = writer
+        .fetch(op_progress(&app, &op_id), op.cancel_token())
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    result
+}
+
+/// `git pull` in repository `id`; the person's Git configuration chooses merge or rebase.
+#[tauri::command]
+pub async fn pull(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    op_id: String,
+) -> Result<OpOutcome, CoreError> {
+    let op = state.op_begin(&op_id)?;
+    let writer = state.writer(id)?;
+    let result = writer
+        .pull(op_progress(&app, &op_id), op.cancel_token())
+        .await;
+    repo_changed(
+        &app,
+        id,
+        vec![ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs],
+    );
+    result
+}
+
+/// Pushes the current branch of repository `id`, setting its upstream when it has none.
+/// `force_with_lease` replaces the remote branch only if it has not moved since it was
+/// last fetched; the interface confirms first.
+#[tauri::command]
+pub async fn push(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    force_with_lease: bool,
+    op_id: String,
+) -> Result<(), CoreError> {
+    let op = state.op_begin(&op_id)?;
+    let writer = state.writer(id)?;
+    let result = writer
+        .push(
+            force_with_lease,
+            op_progress(&app, &op_id),
+            op.cancel_token(),
+        )
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    result
+}
+
+/// Cancels running operation `op_id`, which then fails as `Cancelled`. Does nothing
+/// when no such operation is running.
+#[tauri::command]
+pub fn op_cancel(state: State<'_, AppState>, op_id: String) {
+    state.op_cancel(&op_id);
+}
+
+/// Asks for the folder to clone into with the native dialog. `None` when cancelled.
+#[tauri::command]
+pub async fn pick_directory(app: AppHandle) -> Result<Option<String>, CoreError> {
+    let picked = super::repo::pick_folder(app, "Choose Where to Clone").await?;
+    picked
+        .map(|path| {
+            path.into_os_string().into_string().map_err(|_| {
+                CoreError::new(
+                    ErrorKind::Io,
+                    "The chosen folder's path cannot be used: it is not valid UTF-8.",
+                )
+            })
+        })
+        .transpose()
+}
+
+/// The folder a clone of `url` goes into: `parent` (a full path to an existing folder)
+/// joined with the name [`CloneUrl::folder_name`] gives.
+fn clone_target(url: &CloneUrl, parent: &Path) -> Result<PathBuf, CoreError> {
+    let name = url.folder_name()?;
+    if !parent.is_absolute() || !parent.is_dir() {
+        return Err(CoreError::new(
+            ErrorKind::Io,
+            format!("The folder {} does not exist.", parent.display()),
+        ));
+    }
+    Ok(parent.join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(url: &str, parent: &Path) -> Result<PathBuf, CoreError> {
+        clone_target(&CloneUrl::parse(url)?, parent)
+    }
+
+    #[test]
+    fn clone_target_joins_the_name_from_the_url_to_the_chosen_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        assert_eq!(
+            target("https://example.com/team/app.git", &parent).unwrap(),
+            parent.join("app")
+        );
+        assert!(target("https://example.com/team/..", &parent).is_err());
+        assert!(target("--upload-pack=x", &parent).is_err());
+        assert!(target("https://example.com/app", Path::new("relative")).is_err());
+        assert!(target("https://example.com/app", &parent.join("missing")).is_err());
+    }
+
+    /// A local server on 127.0.0.1 that accepts connections and never answers.
+    fn silent_server() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().flatten() {
+                held.push(stream);
+            }
+        });
+        port
+    }
+
+    /// A clone refused before Git runs (its folder is not empty) does not report the
+    /// password in its address as ignored.
+    #[test]
+    fn a_clone_refused_before_git_runs_does_not_report_the_password() {
+        const OP: &str = "5d0e9a41-7c2b-4f3e-9a8d-1b2c3d4e5f60";
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(base.join("app")).unwrap();
+        std::fs::write(base.join("app/keep.txt"), "mine\n").unwrap();
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let env = std::env::vars().collect();
+        state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
+
+        let url = "https://alice:hunter2@example.invalid/team/app.git";
+        let ignored = std::cell::Cell::new(false);
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(clone_into(
+                &state,
+                url,
+                &base,
+                OP,
+                |_| {},
+                || ignored.set(true),
+            ));
+        assert_eq!(result.unwrap_err().kind, ErrorKind::GitFailed);
+        assert!(!ignored.get(), "no clone started, so nothing is reported");
+        assert_eq!(std::fs::read(base.join("app/keep.txt")).unwrap(), b"mine\n");
+        assert_eq!(state.running_ops(), 0);
+    }
+
+    /// A cancelled clone through the command's body: `Cancelled`, no folder left, the
+    /// registry entry gone; a password in the address is reported, not used.
+    #[test]
+    fn cancelled_clone_frees_its_op_id_and_leaves_no_folder() {
+        const OP: &str = "0b7c4f2e-1d3a-4c5b-8e9f-a0b1c2d3e4f5";
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let global = base.join("gitconfig");
+        std::fs::write(&global, "").unwrap();
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        env.insert(
+            "GIT_CONFIG_GLOBAL".into(),
+            global.to_string_lossy().into_owned(),
+        );
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
+
+        let url = format!(
+            "http://alice:hunter2@127.0.0.1:{}/team/app.git",
+            silent_server()
+        );
+        let dest = base.join("app");
+        let ignored = std::cell::Cell::new(false);
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let clone = clone_into(&state, &url, &base, OP, |_| {}, || ignored.set(true));
+                let cancel = async {
+                    for _ in 0..400 {
+                        if dest.join(".git").exists() {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    assert_eq!(state.running_ops(), 1);
+                    state.op_cancel(OP);
+                };
+                tokio::join!(clone, cancel).0
+            });
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+        assert!(ignored.get(), "the removed password is reported");
+        assert!(!dest.exists());
+        assert_eq!(state.running_ops(), 0);
+        assert!(
+            state
+                .oplog_list()
+                .iter()
+                .all(|e| !e.command.contains("hunter2") && !e.output.contains("hunter2"))
+        );
+    }
 }

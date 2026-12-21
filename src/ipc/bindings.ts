@@ -125,12 +125,65 @@ export const commands = {
 	 * command as `PromptRefused`. Ignored when that prompt is no longer pending.
 	 */
 	promptAnswer: (promptId: PromptId, answer: string | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("prompt_answer", { promptId, answer }, options),
+	/**
+	 * Clones `url` into a new folder inside `dest`, the folder chosen with
+	 * `pick_directory`, and opens it in a tab. The new folder is named from the URL as Git
+	 * names it (`https://host/team/app.git` → `app`); it must not exist yet or must be
+	 * empty. On failure or cancellation, nothing this call created is left behind.
+	 * 
+	 * A password in `url` is never used: `ClonePasswordIgnored` is sent before Git runs,
+	 * and Git asks for the password through the credential prompt instead.
+	 */
+	clone: (url: string, dest: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo>("clone", { url, dest, opId }, options),
+	/** `git fetch --all --prune` in repository `id`. */
+	fetch: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("fetch", { id, opId }, options),
+	/** `git pull` in repository `id`; the person's Git configuration chooses merge or rebase. */
+	pull: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull", { id, opId }, options),
+	/**
+	 * Pushes the current branch of repository `id`, setting its upstream when it has none.
+	 * `force_with_lease` replaces the remote branch only if it has not moved since it was
+	 * last fetched; the interface confirms first.
+	 */
+	push: (id: RepoId, forceWithLease: boolean, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push", { id, forceWithLease, opId }, options),
+	/**
+	 * Cancels running operation `op_id`, which then fails as `Cancelled`. Does nothing
+	 * when no such operation is running.
+	 */
+	opCancel: (opId: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("op_cancel", { opId }, options),
+	/** Asks for the folder to clone into with the native dialog. `None` when cancelled. */
+	pickDirectory: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_directory", undefined, options),
+	/**
+	 * Stages `paths` as they are in the working tree, deletions and new files included; a
+	 * path ending in `/` (an untracked folder) stages the files inside it.
+	 */
+	stage: (id: RepoId, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("stage", { id, paths }, options),
+	/** Returns `paths` in the index to their state in HEAD. */
+	unstage: (id: RepoId, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("unstage", { id, paths }, options),
+	/**
+	 * Stages the chosen lines of `path`'s unstaged diff. `stamp` is that diff's `stamp`:
+	 * if the file has changed since, nothing is staged.
+	 */
+	stageLines: (id: RepoId, path: string, stamp: string, selection: LineSelection[], options?: InvokeOptions) => __TAURI_INVOKE<null>("stage_lines", { id, path, stamp, selection }, options),
+	/** Unstages the chosen lines of `path`'s staged diff; `stamp` as for `stage_lines`. */
+	unstageLines: (id: RepoId, path: string, stamp: string, selection: LineSelection[], options?: InvokeOptions) => __TAURI_INVOKE<null>("unstage_lines", { id, path, stamp, selection }, options),
+	/**
+	 * Throws away the working-tree changes of `paths`: tracked files return to their staged
+	 * content, named untracked files and folders are deleted. The interface confirms first.
+	 */
+	discard: (id: RepoId, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("discard", { id, paths }, options),
+	/**
+	 * Commits the index with `message` (or rewrites the last commit with `amend`) and returns
+	 * the new commit's id.
+	 */
+	commit: (id: RepoId, message: string, amend: boolean, options?: InvokeOptions) => __TAURI_INVOKE<string>("commit", { id, message, amend }, options),
 };
 
 /** Events */
 export const events = {
+	clonePasswordIgnored: makeEvent<ClonePasswordIgnored, ClonePasswordIgnored>("clone-password-ignored"),
 	graphProgress: makeEvent<GraphProgress, GraphProgress>("graph-progress"),
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
+	opProgress: makeEvent<OpProgress_Serialize, OpProgress_Deserialize>("op-progress"),
 	promptRequested: makeEvent<PromptRequested, PromptRequested>("prompt-requested"),
 	promptWithdrawn: makeEvent<PromptWithdrawn, PromptWithdrawn>("prompt-withdrawn"),
 	repoChanged: makeEvent<RepoChanged, RepoChanged>("repo-changed"),
@@ -224,6 +277,15 @@ export type ChangeScope =
 "Index" | 
 /**  Branches, tags, HEAD, and operations in progress: the graph and the branch list. */
 "Refs";
+
+/**
+ *  The address given to clone `op_id` held a password, which was not used: Git asks for
+ *  it through the credential prompt instead, and the new repository's stored address has
+ *  none. Sent before Git runs.
+ */
+export type ClonePasswordIgnored = {
+	op_id: string,
+};
 
 /**  Everything the commit panel shows about one commit. */
 export type CommitDetails = CommitDetails_Serialize | CommitDetails_Deserialize;
@@ -417,6 +479,12 @@ export type FileDiff_Deserialize = {
 	 *  `git diff` compares it). The `\r` is removed from each line's `text`.
 	 */
 	crlf: boolean,
+	/**
+	 *  An opaque fingerprint of the two sides compared: equal stamps mean the same content
+	 *  on both sides. Line staging is given it back and refuses when the file has changed
+	 *  since this diff was read, so a selection never lands on other lines.
+	 */
+	stamp: string,
 };
 
 /**  One file's diff. */
@@ -434,6 +502,12 @@ export type FileDiff_Serialize = {
 	 *  `git diff` compares it). The `\r` is removed from each line's `text`.
 	 */
 	crlf: boolean,
+	/**
+	 *  An opaque fingerprint of the two sides compared: equal stamps mean the same content
+	 *  on both sides. Line staging is given it back and refuses when the file has changed
+	 *  since this diff was read, so a selection never lands on other lines.
+	 */
+	stamp: string,
 };
 
 /**  Where a commit is in one generation of a repository's commit graph. */
@@ -558,6 +632,15 @@ export type Hunk_Serialize = {
 /**  What a line in a hunk is. */
 export type LineKind = "Context" | "Add" | "Del";
 
+/**
+ *  Chosen lines of one hunk: indexes into [`Hunk::lines`]. Only added and removed lines
+ *  can be chosen.
+ */
+export type LineSelection = {
+	hunk: number,
+	lines: number[],
+};
+
 /**  What measurement mode asks of the interface. */
 export type MeasureConfig = {
 	/**  The app was started with `--measure`. */
@@ -624,6 +707,35 @@ export type OpLogEntry_Serialize = {
 export type OpOutcome = "Done" | 
 /**  Git stopped with at least one conflicted path; the status shows what is left. */
 "Conflicts";
+
+/**
+ *  How far running operation `op_id` (a clone, fetch, pull or push) has got. At most
+ *  ten per second per operation; the last update of each command is always sent.
+ *  `phase` is one of the phase names Git prints, never text from the server.
+ */
+export type OpProgress = OpProgress_Serialize | OpProgress_Deserialize;
+
+/**
+ *  How far running operation `op_id` (a clone, fetch, pull or push) has got. At most
+ *  ten per second per operation; the last update of each command is always sent.
+ *  `phase` is one of the phase names Git prints, never text from the server.
+ */
+export type OpProgress_Deserialize = {
+	op_id: string,
+	phase: string,
+	percent?: number | null,
+};
+
+/**
+ *  How far running operation `op_id` (a clone, fetch, pull or push) has got. At most
+ *  ten per second per operation; the last update of each command is always sent.
+ *  `phase` is one of the phase names Git prints, never text from the server.
+ */
+export type OpProgress_Serialize = {
+	op_id: string,
+	phase: string,
+	percent: number | null,
+};
 
 /**  The author or committer of a commit. */
 export type Person = {

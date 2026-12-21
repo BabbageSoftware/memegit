@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::read::commits::parse_oid;
 use crate::read::status::{self, OpKind, Status};
-use crate::write::{GitCmd, RepoWriter, WriteTurn};
+use crate::write::{CancelToken, GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Repo, Result};
 
 /// How far `reset` goes.
@@ -133,7 +133,16 @@ impl RepoWriter {
 /// runs on a stopped repository by design. If that state cannot be read, Git's error is
 /// returned.
 pub(crate) async fn run_may_stop(turn: &WriteTurn<'_>, cmd: GitCmd) -> Result<OpOutcome> {
-    let err = match turn.run(cmd).await {
+    run_may_stop_cancellable(turn, cmd, &CancelToken::new()).await
+}
+
+/// [`run_may_stop`] that `cancel` can stop; a cancelled command is `Cancelled`.
+pub(crate) async fn run_may_stop_cancellable(
+    turn: &WriteTurn<'_>,
+    cmd: GitCmd,
+    cancel: &CancelToken,
+) -> Result<OpOutcome> {
+    let err = match turn.run_cancellable(cmd, cancel).await {
         Ok(_) => return Ok(OpOutcome::Done),
         Err(e) if e.kind == ErrorKind::GitFailed => e,
         Err(e) => return Err(e),

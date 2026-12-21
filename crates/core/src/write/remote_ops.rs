@@ -1,0 +1,787 @@
+//! Clone, fetch, pull and push: the operations that talk to servers.
+//!
+//! Each runs one long `git` command with `--progress`, whose updates are parsed (see
+//! [`progress`](crate::write::progress)) and paced before they reach `on_progress`.
+//! Each can be cancelled through its [`CancelToken`], and a credential prompt that is
+//! refused ends it as `PromptRefused` (the runner decides that).
+//!
+//! Every command here runs with `-c protocol.ext.allow=never -c protocol.fd.allow=never`,
+//! so neither a pasted address nor one stored in a repository's configuration (or a
+//! submodule's) can reach Git's program-running transports. Names read from the
+//! repository (branches, remotes) are passed after `--` or inside full refspecs, so
+//! none can be read as an option.
+//!
+//! The methods on [`RepoWriter`] hold one write turn for their checks, their command and
+//! the reading of the outcome. Configuration is read with `git` inside that turn, not
+//! from `gix`'s snapshot taken when the repository was opened, so a setting changed since
+//! is seen.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use unicode_normalization::UnicodeNormalization;
+
+use crate::platform::{self, DirIdentity};
+pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
+use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_cancellable};
+use crate::write::progress::{Progress, Throttle, parse_line};
+use crate::write::{CancelToken, GitCmd, GitRunner, RepoWriter, WriteTurn};
+use crate::{CoreError, ErrorKind, HeadState, Repo, Result};
+
+/// Placed before the subcommand of every command here.
+const NO_PROGRAM_TRANSPORTS: [&str; 4] = [
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "protocol.fd.allow=never",
+];
+
+/// Destinations of the clones running now in this process, so two clones can never share
+/// one folder: each held by name (see [`claim_destination`]) and, once the folder exists,
+/// by its identity on disk (see [`Claim::claim_identity`]).
+static CLONING: Mutex<BTreeSet<Held>> = Mutex::new(BTreeSet::new());
+
+/// One entry in [`CLONING`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Held {
+    /// Canonical parent plus folder name, folded (see [`claim_key`]).
+    Name(String),
+    /// The folder's device and inode ([`platform::dir_identity`]).
+    Dir(u64, u64),
+}
+
+/// Clones `url` into the folder `dest`, which must not exist (its parent must) or must
+/// be an empty folder that is not a symbolic link. `url` passes [`CloneUrl::parse`]
+/// first; a password in it is removed and never reaches Git (Git asks for it through
+/// the credential prompt instead). Submodules are not cloned.
+///
+/// Refused while another clone in this process goes into the same folder, however its
+/// path is spelled, or into a folder of the same parent whose name differs only by letter
+/// case or Unicode normalisation form. A clone refused this way removes nothing.
+///
+/// On failure or cancellation, removes what this call created and nothing else: `dest`
+/// itself when it did not exist before, otherwise only what is now inside it. Symbolic
+/// links met while removing are removed, never followed.
+pub async fn clone(
+    runner: &GitRunner,
+    url: &str,
+    dest: &Path,
+    on_progress: impl Fn(Progress) + Send + 'static,
+    cancel: &CancelToken,
+) -> Result<Repo> {
+    clone_with_start(runner, url, dest, |_| {}, on_progress, cancel).await
+}
+
+/// [`clone`], calling `on_start` with the checked address once the destination is claimed
+/// and prepared, just before Git runs; never when the clone is refused before that.
+pub async fn clone_with_start(
+    runner: &GitRunner,
+    url: &str,
+    dest: &Path,
+    on_start: impl FnOnce(&CloneUrl),
+    on_progress: impl Fn(Progress) + Send + 'static,
+    cancel: &CancelToken,
+) -> Result<Repo> {
+    clone_claiming(
+        runner,
+        url,
+        dest,
+        ClaimName::Yes,
+        on_start,
+        on_progress,
+        cancel,
+    )
+    .await
+}
+
+/// Whether [`clone_claiming`] claims the destination's name; only tests of the identity
+/// claim on its own say `No`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClaimName {
+    Yes,
+    #[cfg_attr(not(test), allow(dead_code))]
+    No,
+}
+
+/// The body of [`clone_with_start`].
+async fn clone_claiming(
+    runner: &GitRunner,
+    url: &str,
+    dest: &Path,
+    claim_name: ClaimName,
+    on_start: impl FnOnce(&CloneUrl),
+    on_progress: impl Fn(Progress) + Send + 'static,
+    cancel: &CancelToken,
+) -> Result<Repo> {
+    let url = CloneUrl::parse(url)?;
+    let mut claim = claim_destination(dest, claim_name)?;
+    let dest = claim.dest.clone();
+    let parent = dest.parent().expect("a claimed destination has a parent");
+    let dest_arg = dest
+        .to_str()
+        .ok_or_else(|| refused("The destination folder's path is not valid UTF-8."))?;
+    let made = prepare_destination(&dest)?;
+    // Refused here, this call removes nothing, not even a folder it just created: another
+    // clone that found that folder empty holds it now.
+    claim.claim_identity()?;
+
+    let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
+    args.extend(["clone", "--progress", "--", url.as_str(), dest_arg]);
+    let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+    on_start(&url);
+    let result = runner.run(parent, cmd, cancel).await;
+    flush(&pacer);
+    let mut err = match result {
+        // A finished clone is kept even if it cannot be opened: the error says why.
+        Ok(_) => return Repo::open(&dest),
+        Err(err) => err,
+    };
+    let target = dest.clone();
+    let removed = tokio::task::spawn_blocking(move || remove_created(&target, made))
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+    if let Err(e) = removed {
+        let note = format!(
+            "Could not remove the partly cloned files in {}: {e}",
+            dest.display()
+        );
+        err.detail = Some(match err.detail {
+            Some(detail) => format!("{detail}\n{note}"),
+            None => note,
+        });
+    }
+    // The folder is free again only once the cleanup is done.
+    drop(claim);
+    Err(err)
+}
+
+/// A destination held in [`CLONING`], released when dropped.
+struct Claim {
+    /// The canonical parent joined with the folder name as given.
+    dest: PathBuf,
+    /// The entries in [`CLONING`] this claim holds.
+    held: Vec<Held>,
+}
+
+impl Claim {
+    /// Also holds the identity of the folder at `dest`, which exists now; refused when
+    /// another clone holds it, and when `dest` is no longer a folder (replaced since it
+    /// was prepared). Holds nothing more where the platform gives no identity.
+    fn claim_identity(&mut self) -> Result<()> {
+        let entry = match platform::dir_identity(&self.dest) {
+            DirIdentity::Folder(device, inode) => Held::Dir(device, inode),
+            DirIdentity::Unsupported => return Ok(()),
+            DirIdentity::NotAFolder => {
+                return Err(refused(format!(
+                    "{} changed while the clone was being prepared and is no longer a \
+                     folder. Choose another folder.",
+                    self.dest.display()
+                )));
+            }
+        };
+        let mut cloning = CLONING.lock().unwrap_or_else(|e| e.into_inner());
+        if !cloning.insert(entry.clone()) {
+            return Err(busy(&self.dest));
+        }
+        self.held.push(entry);
+        Ok(())
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut cloning = CLONING.lock().unwrap_or_else(|e| e.into_inner());
+        for entry in &self.held {
+            cloning.remove(entry);
+        }
+    }
+}
+
+/// `dest` folded so that spellings a case- or normalisation-insensitive volume (the macOS
+/// default) reads as one folder give one key: Unicode-decomposed, case-folded (lower,
+/// upper, then lower case again, so `ß` and `ss`, `ς` and `σ`, `ſ` and `s` meet), then
+/// composed. Applied on every volume, so on a sensitive one two clones into folders whose
+/// names differ only that way also run one at a time. An approximation of what a volume
+/// treats as equal; the identity claim ([`Claim::claim_identity`]) is the exact one.
+fn claim_key(dest: &Path) -> String {
+    let decomposed: String = dest.to_string_lossy().nfd().collect();
+    let folded = decomposed.to_lowercase().to_uppercase().to_lowercase();
+    folded.nfc().collect()
+}
+
+/// The refusal for a destination another clone holds.
+fn busy(dest: &Path) -> CoreError {
+    refused(format!(
+        "Another clone into {} is already running. Wait for it to finish, or choose \
+         another folder.",
+        dest.display()
+    ))
+}
+
+/// Records `dest` (an absolute path) as being cloned into, keyed by its canonical parent
+/// and its folder name (see [`claim_key`]) unless `claim_name` is `No`; refused when
+/// another clone holds it.
+fn claim_destination(dest: &Path, claim_name: ClaimName) -> Result<Claim> {
+    let full_path = || refused("The destination must be a full path to a folder.");
+    let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else {
+        return Err(full_path());
+    };
+    if !dest.is_absolute() {
+        return Err(full_path());
+    }
+    let parent = parent.canonicalize().map_err(|e| CoreError {
+        kind: ErrorKind::Io,
+        message: format!("The folder {} does not exist.", parent.display()),
+        detail: Some(e.to_string()),
+    })?;
+    let dest = parent.join(name);
+    if claim_name == ClaimName::No {
+        return Ok(Claim {
+            dest,
+            held: Vec::new(),
+        });
+    }
+    let key = Held::Name(claim_key(&dest));
+    let mut cloning = CLONING.lock().unwrap_or_else(|e| e.into_inner());
+    if !cloning.insert(key.clone()) {
+        return Err(busy(&dest));
+    }
+    Ok(Claim {
+        dest,
+        held: vec![key],
+    })
+}
+
+impl RepoWriter {
+    /// `git fetch --all --prune`: fetches every remote and removes remote branches that
+    /// are gone from it. A repository with no remotes succeeds having done nothing.
+    pub async fn fetch(
+        &self,
+        on_progress: impl Fn(Progress) + Send + 'static,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        let turn = self.turn_cancellable(cancel).await?;
+        if remote_names(&turn, cancel).await?.is_empty() {
+            return Ok(());
+        }
+        let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
+        args.extend(["fetch", "--all", "--prune", "--progress"]);
+        let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+        let result = turn.run_cancellable(cmd, cancel).await;
+        flush(&pacer);
+        result.map(|_| ())
+    }
+
+    /// `git pull --progress`: the person's configuration (`pull.rebase`, `pull.ff`)
+    /// decides between merge, rebase and fast-forward only; with none set and diverged
+    /// histories, Git's own message is returned. `Conflicts` when it stops with
+    /// conflicted paths; a stop without one is `GitFailed`, the operation left in
+    /// progress as Git left it.
+    ///
+    /// Refused before Git runs on a detached HEAD, on a branch with no upstream
+    /// (`branch.<name>.remote` and `.merge`), and while a merge, rebase, cherry-pick or
+    /// revert is in progress. A branch with no commits yet whose upstream is set (a clone
+    /// of an empty repository) pulls like any other.
+    pub async fn pull(
+        &self,
+        on_progress: impl Fn(Progress) + Send + 'static,
+        cancel: &CancelToken,
+    ) -> Result<OpOutcome> {
+        let turn = self.turn_cancellable(cancel).await?;
+        let branch = match turn.repo().head()? {
+            // A branch with no commits yet (a clone of an empty repository) can pull too.
+            HeadState::Branch(name) | HeadState::Unborn(name) => name,
+            HeadState::Detached(_) => {
+                return Err(refused(
+                    "HEAD is detached (not on a branch), so there is no upstream to pull \
+                     from. Switch to a branch first.",
+                ));
+            }
+        };
+        let remote = config_value(&turn, &format!("branch.{branch}.remote"), cancel).await?;
+        let merge = config_value(&turn, &format!("branch.{branch}.merge"), cancel).await?;
+        if remote.is_none() || merge.is_none() {
+            return Err(refused(format!(
+                "The branch {branch:?} has no upstream branch to pull from. Push it first, \
+                 or set its upstream."
+            )));
+        }
+        ensure_not_stopped(turn.repo()).await?;
+        let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
+        args.extend(["pull", "--progress"]);
+        let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+        let result = run_may_stop_cancellable(&turn, cmd, cancel).await;
+        flush(&pacer);
+        result
+    }
+
+    /// Pushes the current branch; never tags.
+    ///
+    /// The remote is `branch.<name>.pushRemote`, else `remote.pushDefault`, else the
+    /// upstream's remote, else `origin`, else the only remote; with none of these it fails
+    /// with "no remote to push to". To the upstream's remote the branch goes to the
+    /// upstream branch; to any other remote, to the branch of the same name. With no
+    /// upstream, the push also sets one (`-u`).
+    ///
+    /// `force_with_lease` replaces the remote branch only if it is still where this
+    /// repository last saw it: `--force-with-lease=<remote ref>:<id>`, with `<id>` read in
+    /// this turn from the remote-tracking branch (the upstream, or
+    /// `refs/remotes/<remote>/<name>`); refused when there is none. Never `--force`.
+    pub async fn push(
+        &self,
+        force_with_lease: bool,
+        on_progress: impl Fn(Progress) + Send + 'static,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        let turn = self.turn_cancellable(cancel).await?;
+        let branch = match turn.repo().head()? {
+            HeadState::Branch(name) => name,
+            HeadState::Detached(_) => {
+                return Err(refused(
+                    "HEAD is detached (not on a branch), so there is no branch to push. \
+                     Switch to a branch, or create one here, first.",
+                ));
+            }
+            HeadState::Unborn(name) => {
+                return Err(refused(format!(
+                    "The branch {name:?} has no commits yet, so there is nothing to push."
+                )));
+            }
+        };
+        let upstream = upstream_of(&turn, &branch, cancel).await?;
+        let remotes = remote_names(&turn, cancel).await?;
+        let push_remote = config_value(&turn, &format!("branch.{branch}.pushRemote"), cancel)
+            .await?
+            .or(config_value(&turn, "remote.pushDefault", cancel).await?);
+        let remote = push_remote
+            // `.` (a local upstream) is not a remote to push to.
+            .or_else(|| {
+                upstream
+                    .as_ref()
+                    .filter(|u| u.remote != ".")
+                    .map(|u| u.remote.clone())
+            })
+            .or_else(|| remotes.iter().find(|r| *r == "origin").cloned())
+            .or_else(|| (remotes.len() == 1).then(|| remotes[0].clone()))
+            .ok_or_else(|| refused("There is no remote to push to. Add a remote first."))?;
+        if !remotes.contains(&remote) {
+            return Err(refused(format!(
+                "There is no remote named {remote:?} to push to."
+            )));
+        }
+
+        let source = format!("refs/heads/{branch}");
+        let (target, tracking) = match &upstream {
+            Some(up) if up.remote == remote => (up.merge.clone(), up.tracking.clone()),
+            _ => (source.clone(), format!("refs/remotes/{remote}/{branch}")),
+        };
+        let mut args: Vec<String> = NO_PROGRAM_TRANSPORTS.map(String::from).to_vec();
+        args.extend(["push", "--progress", "--no-follow-tags"].map(String::from));
+        if upstream.is_none() {
+            args.push("--set-upstream".into());
+        }
+        if force_with_lease {
+            let Some(expected) = ref_id(&turn, &tracking, cancel).await? else {
+                return Err(refused(format!(
+                    "Cannot force push safely: there is no remote-tracking branch {} to \
+                     compare the remote with. Fetch first.",
+                    tracking.strip_prefix("refs/remotes/").unwrap_or(&tracking)
+                )));
+            };
+            args.push(format!("--force-with-lease={target}:{expected}"));
+        }
+        args.extend(["--".to_string(), remote, format!("{source}:{target}")]);
+        let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+        let result = turn.run_cancellable(cmd, cancel).await;
+        flush(&pacer);
+        result.map(|_| ())
+    }
+}
+
+/// A local branch's upstream, from its configuration.
+struct Upstream {
+    /// `branch.<name>.remote`; `.` for a local upstream.
+    remote: String,
+    /// `branch.<name>.merge`: the branch on the remote, e.g. `refs/heads/main`.
+    merge: String,
+    /// Where this repository keeps its copy, e.g. `refs/remotes/origin/main`; empty when
+    /// the remote's fetch refspecs keep none.
+    tracking: String,
+}
+
+/// The upstream configured for local branch `branch`, read with `git for-each-ref`;
+/// `None` when it has none.
+async fn upstream_of(
+    turn: &WriteTurn<'_>,
+    branch: &str,
+    cancel: &CancelToken,
+) -> Result<Option<Upstream>> {
+    let full = format!("refs/heads/{branch}");
+    let out = turn
+        .run_cancellable(
+            GitCmd::new([
+                "for-each-ref",
+                "--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
+                full.as_str(),
+            ]),
+            cancel,
+        )
+        .await?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    // The pattern also matches names below it (`x/y` for `x`): take the exact one.
+    let found = text.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split('\0').collect();
+        match fields.as_slice() {
+            [name, remote, merge, tracking] if *name == full => Some(Upstream {
+                remote: remote.to_string(),
+                merge: merge.to_string(),
+                tracking: tracking.to_string(),
+            }),
+            _ => None,
+        }
+    });
+    Ok(found.filter(|u| !u.remote.is_empty() && !u.merge.is_empty()))
+}
+
+/// The names of the configured remotes, from `git remote`.
+async fn remote_names(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<Vec<String>> {
+    let out = turn
+        .run_cancellable(GitCmd::new(["remote"]), cancel)
+        .await?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// The value of configuration `key`, from `git config --get`; `None` when unset.
+async fn config_value(
+    turn: &WriteTurn<'_>,
+    key: &str,
+    cancel: &CancelToken,
+) -> Result<Option<String>> {
+    let mut cmd = GitCmd::new(["config", "--get", key]);
+    cmd.ok_codes = vec![0, 1];
+    let out = turn.run_cancellable(cmd, cancel).await?;
+    let value = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+    Ok((out.code == 0 && !value.is_empty()).then_some(value))
+}
+
+/// The commit id reference `full_name` points at now; `None` when it does not exist.
+async fn ref_id(
+    turn: &WriteTurn<'_>,
+    full_name: &str,
+    cancel: &CancelToken,
+) -> Result<Option<String>> {
+    if !full_name.starts_with("refs/") {
+        return Ok(None);
+    }
+    let mut cmd = GitCmd::new([
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        full_name,
+    ]);
+    cmd.ok_codes = vec![0, 1];
+    let out = turn.run_cancellable(cmd, cancel).await?;
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok((out.code == 0 && !id.is_empty()).then_some(id))
+}
+
+/// Paces the progress updates of one command; shared with its stderr callback.
+type Pacer<F> = Arc<Mutex<Throttle<F>>>;
+
+/// `cmd` with its standard error read as progress, delivered to `on_progress` through a
+/// [`Throttle`]. Call [`flush`] on the result once the command has ended.
+fn with_progress<F: Fn(Progress) + Send + 'static>(
+    mut cmd: GitCmd,
+    on_progress: F,
+) -> (GitCmd, Pacer<F>) {
+    let pacer = Arc::new(Mutex::new(Throttle::new(on_progress)));
+    let feed = pacer.clone();
+    cmd.on_stderr_line = Some(Box::new(move |line: &str| {
+        if let Some(update) = parse_line(line) {
+            feed.lock().unwrap_or_else(|e| e.into_inner()).push(update);
+        }
+    }));
+    (cmd, pacer)
+}
+
+/// Delivers the last progress update held back.
+fn flush<F: Fn(Progress)>(pacer: &Mutex<Throttle<F>>) {
+    pacer.lock().unwrap_or_else(|e| e.into_inner()).flush();
+}
+
+/// What [`prepare_destination`] found, so a failed clone removes only its own work.
+#[derive(Clone, Copy)]
+enum Made {
+    /// The folder did not exist; this call created it.
+    Folder,
+    /// The folder existed and was empty; only its contents are this call's.
+    Contents,
+}
+
+/// Checks `dest` and creates it when missing.
+fn prepare_destination(dest: &Path) -> Result<Made> {
+    let io = |message: String, e: std::io::Error| CoreError {
+        kind: ErrorKind::Io,
+        message,
+        detail: Some(e.to_string()),
+    };
+    match std::fs::symlink_metadata(dest) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Fails when the parent is missing, or when something appeared meanwhile.
+            std::fs::create_dir(dest).map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => not_free(dest),
+                _ => io(
+                    format!("Could not create the folder {}.", dest.display()),
+                    e,
+                ),
+            })?;
+            Ok(Made::Folder)
+        }
+        Err(e) => Err(io(format!("Could not read {}.", dest.display()), e)),
+        Ok(meta) if meta.file_type().is_symlink() => Err(refused(format!(
+            "{} is a link to another place. Choose a folder that does not exist yet, or an \
+             empty folder.",
+            dest.display()
+        ))),
+        Ok(meta) if !meta.is_dir() => Err(refused(format!(
+            "{} exists and is not a folder.",
+            dest.display()
+        ))),
+        Ok(_) => {
+            let mut entries = std::fs::read_dir(dest)
+                .map_err(|e| io(format!("Could not read the folder {}.", dest.display()), e))?;
+            if entries.next().is_some() {
+                return Err(not_free(dest));
+            }
+            Ok(Made::Contents)
+        }
+    }
+}
+
+/// The refusal for a destination that is taken.
+fn not_free(dest: &Path) -> CoreError {
+    refused(format!(
+        "The folder {} is not empty. Choose a folder that does not exist yet, or an empty \
+         folder.",
+        dest.display()
+    ))
+}
+
+/// Removes what a failed clone into `dest` left, as recorded by `made`. Does nothing
+/// when `dest` is no longer a real folder (replaced by a link, for example).
+fn remove_created(dest: &Path, made: Made) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(dest) {
+        Ok(meta) if meta.is_dir() => {}
+        _ => return Ok(()),
+    }
+    match made {
+        // `remove_dir_all` removes links it meets; it never follows them.
+        Made::Folder => std::fs::remove_dir_all(dest),
+        Made::Contents => {
+            for entry in std::fs::read_dir(dest)? {
+                let entry = entry?;
+                // The entry's own type: a link to a folder is a link, removed as a file.
+                if entry.file_type()?.is_dir() {
+                    std::fs::remove_dir_all(entry.path())?;
+                } else {
+                    std::fs::remove_file(entry.path())?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::oplog::OpLog;
+    use crate::write::EnvSource;
+
+    /// `git args` in `dir` with no user or system config.
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    }
+
+    /// A runner with no user or system config.
+    fn runner() -> GitRunner {
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        let oplog = Arc::new(OpLog::new(|_| {}));
+        GitRunner::new(
+            platform::locate_git().unwrap(),
+            EnvSource::fixed(env),
+            oplog,
+            None,
+            None,
+        )
+    }
+
+    /// Runs `future` on a runtime of its own.
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    /// A repository with one commit in `base/source`; its `file://` address.
+    fn source(base: &Path) -> String {
+        let src = base.join("source");
+        std::fs::create_dir(&src).unwrap();
+        git(&src, &["init", "-q", "-b", "main"]);
+        std::fs::write(src.join("a.txt"), "a\n").unwrap();
+        git(&src, &["add", "a.txt"]);
+        git(
+            &src,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "a",
+            ],
+        );
+        format!("file://{}", src.display())
+    }
+
+    /// Names a case-insensitive APFS volume reads as one folder get one name key.
+    #[test]
+    fn the_name_key_folds_case_beyond_lower_case() {
+        let key = |name: &str| claim_key(&Path::new("/p").join(name));
+        for (a, b) in [
+            ("stra\u{df}e", "strasse"),
+            ("\u{3c2}", "\u{3c3}"),
+            ("\u{b5}", "\u{3bc}"),
+            ("\u{17f}", "s"),
+            ("\u{3d0}", "\u{3b2}"),
+            ("\u{3d1}", "\u{3b8}"),
+            ("\u{fb00}", "ff"),
+            ("\u{345}", "\u{3b9}"),
+            ("\u{1e9b}", "\u{1e61}"),
+            ("Repo", "repo"),
+            ("caf\u{e9}", "cafe\u{301}"),
+        ] {
+            assert_eq!(key(a), key(b), "{a:?} and {b:?}");
+        }
+        assert_ne!(key("repo"), key("repos"));
+    }
+
+    /// The identity claim on its own (no name claim): a clone issued, through another
+    /// spelling of the same folder, while the first holds it and before its Git starts,
+    /// finds the folder empty and is refused; it removes nothing and the first finishes.
+    #[test]
+    fn the_identity_claim_alone_lets_one_of_two_clones_into_one_folder_proceed() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let url = source(&base);
+        std::fs::create_dir(base.join("sub")).unwrap();
+        let dest = base.join("repo");
+        let other = base.join("sub/../repo");
+        let runner = runner();
+        let second = std::cell::RefCell::new(None);
+
+        let first = run(clone_claiming(
+            &runner,
+            &url,
+            &dest,
+            ClaimName::No,
+            |_| {
+                // The first holds its claims and has made the folder; Git has not run.
+                let result = std::thread::scope(|s| {
+                    s.spawn(|| {
+                        run(clone_claiming(
+                            &runner,
+                            &url,
+                            &other,
+                            ClaimName::No,
+                            |_| panic!("the second clone must not start"),
+                            |_| {},
+                            &CancelToken::new(),
+                        ))
+                    })
+                    .join()
+                    .unwrap()
+                });
+                assert!(dest.is_dir(), "the refused clone removed nothing");
+                assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+                *second.borrow_mut() = Some(result);
+            },
+            |_| {},
+            &CancelToken::new(),
+        ));
+
+        let first = first.unwrap();
+        assert!(first.workdir().join("a.txt").exists());
+        let err = second.into_inner().unwrap().unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+        assert!(err.message.contains("already running"), "{err:?}");
+    }
+
+    /// A folder replaced by something else between its preparation and the identity claim
+    /// gives no identity: the clone is refused and removes nothing.
+    #[test]
+    fn a_folder_replaced_after_preparation_is_refused_and_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let dest = base.join("repo");
+        let mut claim = claim_destination(&dest, ClaimName::Yes).unwrap();
+        assert!(matches!(prepare_destination(&dest).unwrap(), Made::Folder));
+        std::fs::remove_dir(&dest).unwrap();
+        std::fs::write(&dest, "someone else's file\n").unwrap();
+
+        let err = claim.claim_identity().unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+        assert!(err.message.contains("Choose another folder"), "{err:?}");
+        drop(claim);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"someone else's file\n");
+    }
+
+    /// The other order: A creates the folder, B finds it empty and claims its identity
+    /// first, so A is refused, and A's folder stays (B now owns it).
+    #[test]
+    fn a_clone_refused_at_the_identity_claim_keeps_the_folder_it_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(base.join("sub")).unwrap();
+        let dest = base.join("repo");
+
+        let mut a = claim_destination(&dest, ClaimName::No).unwrap();
+        assert!(matches!(prepare_destination(&dest).unwrap(), Made::Folder));
+        let mut b = claim_destination(&base.join("sub/../repo"), ClaimName::No).unwrap();
+        assert!(matches!(
+            prepare_destination(&b.dest).unwrap(),
+            Made::Contents
+        ));
+        b.claim_identity().unwrap();
+
+        let err = a.claim_identity().unwrap_err();
+        assert!(err.message.contains("already running"), "{err:?}");
+        drop(a);
+        assert!(dest.is_dir());
+
+        // Free again once B's claim is released.
+        drop(b);
+        let mut again = claim_destination(&dest, ClaimName::No).unwrap();
+        again.claim_identity().unwrap();
+    }
+}

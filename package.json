@@ -10,7 +10,7 @@
     "test": "vitest run",
     "bindings": "UPDATE_BINDINGS=1 cargo test -p memegit --lib bindings_are_current",
     "fixtures": "cargo build --release -p memegit-fixtures && target/release/memegit-fixtures history target/fixtures/history && target/release/memegit-fixtures tree target/fixtures/tree",
-    "check": "tsc --noEmit && vitest run && vite build && cargo fmt --check && cargo clippy --workspace -- -D warnings && cargo test --workspace && scripts/check-bundle.sh"
+    "check": "tsc --noEmit && vitest run && vite build && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && scripts/check-bundle.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",

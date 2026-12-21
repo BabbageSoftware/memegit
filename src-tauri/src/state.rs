@@ -9,7 +9,7 @@ use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::GitLocation;
 use memegit_core::prompt::PromptHub;
 use memegit_core::watch::{ChangeScope, Watcher};
-use memegit_core::write::{EnvSource, GitRunner, RepoWriter};
+use memegit_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
 use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result};
 use serde::{Deserialize, Serialize};
 
@@ -182,6 +182,31 @@ pub struct AppState {
     /// with no lock held, given the repository and the graph's generation.
     #[cfg(test)]
     before_install: OnceLock<Box<dyn Fn(RepoId, u32) + Send + Sync>>,
+    /// The cancel token of each running clone, fetch, pull or push, by its `op_id`.
+    /// Lock order: taken alone, never while another `AppState` lock is held, and no
+    /// other lock is taken while it is held.
+    ops: Mutex<HashMap<String, CancelToken>>,
+}
+
+/// A running operation's entry in the registry of [`AppState::op_begin`], removed when
+/// this is dropped, however the operation ends.
+pub struct RunningOp<'a> {
+    ops: &'a Mutex<HashMap<String, CancelToken>>,
+    id: String,
+    cancel: CancelToken,
+}
+
+impl RunningOp<'_> {
+    /// What [`AppState::op_cancel`] cancels.
+    pub fn cancel_token(&self) -> &CancelToken {
+        &self.cancel
+    }
+}
+
+impl Drop for RunningOp<'_> {
+    fn drop(&mut self) {
+        lock(self.ops).remove(&self.id);
+    }
 }
 
 /// What every write shares: the operation log and the runner (absent without Git).
@@ -234,6 +259,7 @@ impl AppState {
             writes: OnceLock::new(),
             writers: Mutex::new(HashMap::new()),
             prompts: OnceLock::new(),
+            ops: Mutex::new(HashMap::new()),
             graphs: Mutex::new(Graphs::default()),
             graph_listener: Arc::new(OnceLock::new()),
             #[cfg(test)]
@@ -311,6 +337,57 @@ impl AppState {
             .entry(id)
             .or_insert_with(|| Arc::new(RepoWriter::new(repo, runner)));
         Ok(writer.clone())
+    }
+
+    /// The runner every write shares, for a clone, which has no repository yet.
+    pub fn runner(&self) -> Result<Arc<GitRunner>> {
+        let writes = self.writes.get().ok_or_else(|| {
+            CoreError::new(ErrorKind::Internal, "Git commands are not ready yet.")
+        })?;
+        writes.runner.clone()
+    }
+
+    /// Registers operation `op_id` (a UUID made by the interface, in its canonical
+    /// 36-character form) so [`AppState::op_cancel`] can stop it. Refused when `op_id`
+    /// is not such a UUID or names an operation still running. Letter case does not
+    /// matter: ids are compared in lower case.
+    pub fn op_begin(&self, op_id: &str) -> Result<RunningOp<'_>> {
+        let op_id = op_id.to_ascii_lowercase();
+        let op_id = op_id.as_str();
+        if !is_canonical_uuid(op_id) {
+            return Err(CoreError::new(
+                ErrorKind::Internal,
+                "The operation id is not a UUID.",
+            ));
+        }
+        let mut ops = lock(&self.ops);
+        if ops.contains_key(op_id) {
+            return Err(CoreError::new(
+                ErrorKind::Busy,
+                "An operation with this id is already running.",
+            ));
+        }
+        let cancel = CancelToken::new();
+        ops.insert(op_id.to_string(), cancel.clone());
+        Ok(RunningOp {
+            ops: &self.ops,
+            id: op_id.to_string(),
+            cancel,
+        })
+    }
+
+    /// Cancels running operation `op_id`; nothing happens when no such operation is
+    /// running (unknown, or already finished).
+    pub fn op_cancel(&self, op_id: &str) {
+        if let Some(cancel) = lock(&self.ops).get(&op_id.to_ascii_lowercase()) {
+            cancel.cancel();
+        }
+    }
+
+    /// How many operations are registered (running).
+    #[cfg(test)]
+    pub fn running_ops(&self) -> usize {
+        lock(&self.ops).len()
     }
 
     /// The operation log, oldest entry first.
@@ -777,6 +854,15 @@ fn path_string(path: &Path) -> String {
 /// Locks `mutex`, recovering it after a panic elsewhere: what it guards stays consistent.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `8-4-4-4-12` hexadecimal digits with hyphens, as `crypto.randomUUID()` makes.
+fn is_canonical_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
 }
 
 fn closed() -> CoreError {
@@ -1467,5 +1553,52 @@ mod tests {
         let again = state.restore().unwrap();
         assert_eq!(again.tabs.len(), 2);
         assert!(again.dropped.is_empty());
+    }
+
+    const OP: &str = "3f2b8c1e-7a4d-4e9b-9c2a-1b5d6e7f8a90";
+
+    #[test]
+    fn op_ids_must_be_canonical_uuids() {
+        let state = AppState::without_settings(Err(closed()));
+        for bad in [
+            "",
+            "not-a-uuid",
+            "3f2b8c1e7a4d4e9b9c2a1b5d6e7f8a90",
+            "{3f2b8c1e-7a4d-4e9b-9c2a-1b5d6e7f8a90}",
+            "3f2b8c1e-7a4d-4e9b-9c2a-1b5d6e7f8a9g",
+            "3f2b8c1e-7a4d-4e9b-9c2a-1b5d6e7f8a90 ",
+            "3f2b8c1e_7a4d-4e9b-9c2a-1b5d6e7f8a90",
+        ] {
+            assert!(state.op_begin(bad).is_err(), "{bad:?}");
+        }
+        assert!(state.op_begin(OP).is_ok());
+        assert!(state.op_begin(&OP.to_uppercase()).is_ok());
+        let running = state.op_begin(OP).unwrap();
+        assert!(
+            state.op_begin(&OP.to_uppercase()).is_err(),
+            "same id, other case"
+        );
+        state.op_cancel(&OP.to_uppercase());
+        assert!(running.cancel_token().is_cancelled());
+    }
+
+    #[test]
+    fn a_live_op_id_cannot_be_reused_and_is_freed_when_its_operation_ends() {
+        let state = AppState::without_settings(Err(closed()));
+        let running = state.op_begin(OP).unwrap();
+        assert_eq!(
+            state.op_begin(OP).err().map(|e| e.kind),
+            Some(ErrorKind::Busy)
+        );
+        assert!(!running.cancel_token().is_cancelled());
+        state.op_cancel(OP);
+        assert!(running.cancel_token().is_cancelled());
+        drop(running);
+        assert!(lock(&state.ops).is_empty());
+        // Finished or unknown: cancelling does nothing.
+        state.op_cancel(OP);
+        state.op_cancel("anything");
+        let again = state.op_begin(OP).unwrap();
+        assert!(!again.cancel_token().is_cancelled());
     }
 }

@@ -101,6 +101,10 @@ pub struct FileDiff {
     /// The compared text has CRLF line endings (after Git's line-ending conversion, as
     /// `git diff` compares it). The `\r` is removed from each line's `text`.
     pub crlf: bool,
+    /// An opaque fingerprint of the two sides compared: equal stamps mean the same content
+    /// on both sides. Line staging is given it back and refuses when the file has changed
+    /// since this diff was read, so a selection never lands on other lines.
+    pub stamp: String,
 }
 
 /// Which pair a working-tree diff compares.
@@ -175,9 +179,10 @@ pub fn commit_file(repo: &Repo, oid: &str, path: &str) -> Result<FileDiff> {
     } else {
         kind
     };
+    let stamp = stamp(entry_mark(old), entry_mark(new));
     let old = object_content(&gix, old)?;
     let new = object_content(&gix, new)?;
-    Ok(file_diff(path, old_path, kind, &old, &new))
+    Ok(file_diff(path, old_path, kind, &old, &new, stamp))
 }
 
 /// The diff of `path` between HEAD and the index ([`WorktreeSide::Staged`]) or between the
@@ -188,6 +193,45 @@ pub fn commit_file(repo: &Repo, oid: &str, path: &str) -> Result<FileDiff> {
 /// working-tree-encoding handling only), so a CRLF checkout under `core.autocrlf=true`
 /// shows no change. A symbolic link diffs as the text of its target and is never followed.
 pub fn worktree_file(repo: &Repo, path: &str, side: WorktreeSide) -> Result<FileDiff> {
+    worktree_file_sides(repo, path, side).map(|(diff, _)| diff)
+}
+
+/// What a working-tree diff compared, for building a patch from it and proving the patch
+/// exact: each side's entry kind (`None`: absent) and its bytes as Git compares them (empty
+/// unless the side was read whole).
+pub(crate) struct DiffSides {
+    pub old_kind: Option<EntryKind>,
+    pub new_kind: Option<EntryKind>,
+    pub old: Vec<u8>,
+    pub new: Vec<u8>,
+}
+
+impl DiffSides {
+    fn new(
+        old_kind: Option<EntryKind>,
+        new_kind: Option<EntryKind>,
+        old: Content,
+        new: Content,
+    ) -> DiffSides {
+        let into_bytes = |content| match content {
+            Content::Bytes(data) => data,
+            _ => Vec::new(),
+        };
+        DiffSides {
+            old_kind,
+            new_kind,
+            old: into_bytes(old),
+            new: into_bytes(new),
+        }
+    }
+}
+
+/// [`worktree_file`] together with the sides it compared, read in the same pass.
+pub(crate) fn worktree_file_sides(
+    repo: &Repo,
+    path: &str,
+    side: WorktreeSide,
+) -> Result<(FileDiff, DiffSides)> {
     repo.check_relative(path)?;
     let gix = repo.gix();
     let index = gix
@@ -198,14 +242,17 @@ pub fn worktree_file(repo: &Repo, path: &str, side: WorktreeSide) -> Result<File
         .entry_by_path(key)
         .is_some_and(|e| e.stage() != Stage::Unconflicted)
     {
-        return Ok(FileDiff {
+        let diff = FileDiff {
             path: path.into(),
             old_path: None,
             kind: ChangeKind::Conflicted,
             body: DiffBody::Text(Vec::new()),
             truncated: false,
             crlf: false,
-        });
+            stamp: "conflicted".into(),
+        };
+        let sides = DiffSides::new(None, None, Content::Absent, Content::Absent);
+        return Ok((diff, sides));
     }
     let staged = index
         .entry_by_path_and_stage(key, Stage::Unconflicted)
@@ -222,9 +269,12 @@ pub fn worktree_file(repo: &Repo, path: &str, side: WorktreeSide) -> Result<File
             let head = head_entry(&gix, path)?;
             let kind =
                 change_kind(head.map(|e| e.kind), staged.map(|e| e.kind)).ok_or_else(absent)?;
+            let stamp = stamp(entry_mark(head), entry_mark(staged));
             let old = object_content(&gix, head)?;
             let new = object_content(&gix, staged)?;
-            Ok(file_diff(path, None, kind, &old, &new))
+            let diff = file_diff(path, None, kind, &old, &new, stamp);
+            let sides = DiffSides::new(head.map(|e| e.kind), staged.map(|e| e.kind), old, new);
+            Ok((diff, sides))
         }
         WorktreeSide::Unstaged => {
             let old = object_content(&gix, staged)?;
@@ -264,7 +314,13 @@ pub fn worktree_file(repo: &Repo, path: &str, side: WorktreeSide) -> Result<File
                 Some(kind) => kind,
                 None => return Err(absent()),
             };
-            Ok(file_diff(path, None, kind, &old, &new))
+            // Only the working-tree side has no id yet: it is hashed as Git would store it.
+            let stamp = stamp(entry_mark(staged), content_mark(&gix, &new)?);
+            let diff = file_diff(path, None, kind, &old, &new, stamp);
+            Ok((
+                diff,
+                DiffSides::new(staged.map(|e| e.kind), new_kind, old, new),
+            ))
         }
     }
 }
@@ -535,6 +591,31 @@ fn to_git_form(
     Ok(converted.unwrap_or(data))
 }
 
+fn stamp(old: String, new: String) -> String {
+    format!("{old} {new}")
+}
+
+/// A side's part of a stamp: its object id, or `-` when absent.
+fn entry_mark(entry: Option<Entry>) -> String {
+    entry.map_or_else(|| "-".into(), |e| e.id.to_string())
+}
+
+/// A working-tree side's part of a stamp: the blob id of the bytes compared.
+fn content_mark(gix: &gix::Repository, content: &Content) -> Result<String> {
+    Ok(match content {
+        Content::Absent => "-".into(),
+        Content::Bytes(data) => blob_id(gix.object_hash(), data)?.to_string(),
+        Content::Special => "special".into(),
+        Content::TooLarge(size) => format!("large:{size}"),
+    })
+}
+
+/// The id Git gives a blob holding `data`.
+pub(crate) fn blob_id(hash: gix::hash::Kind, data: &[u8]) -> Result<ObjectId> {
+    gix::objs::compute_hash(hash, gix::objs::Kind::Blob, data)
+        .map_err(|e| read_error("Could not hash file content.", e))
+}
+
 /// Builds the diff of two sides, applying the size and binary guards.
 fn file_diff(
     path: &str,
@@ -542,6 +623,7 @@ fn file_diff(
     kind: ChangeKind,
     old: &Content,
     new: &Content,
+    stamp: String,
 ) -> FileDiff {
     let mut diff = FileDiff {
         path: path.into(),
@@ -550,6 +632,7 @@ fn file_diff(
         body: DiffBody::Binary,
         truncated: false,
         crlf: false,
+        stamp,
     };
     diff.body = match (old, new) {
         (Content::TooLarge(a), Content::TooLarge(b)) => DiffBody::TooLarge { bytes: *a.max(b) },

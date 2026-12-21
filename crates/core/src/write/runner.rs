@@ -50,6 +50,15 @@ const ASKPASS_TOKEN: &str = "MEMEGIT_ASKPASS_TOKEN";
 /// that inherited its pipes and keeps them open.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
 
+/// The longest line of standard error held for the line callback; a longer one is
+/// delivered in pieces of this size.
+const MAX_LINE_BYTES: usize = 64 * 1024;
+
+/// How much of standard error is kept for [`GitOutput::stderr`] and the log: the first
+/// [`STDERR_HEAD_BYTES`] and the last [`STDERR_TAIL_BYTES`], where Git puts its verdict.
+const STDERR_HEAD_BYTES: usize = 256 * 1024;
+const STDERR_TAIL_BYTES: usize = 768 * 1024;
+
 /// Called with each line of a command's standard error.
 pub type LineCallback = Box<dyn Fn(&str) + Send>;
 
@@ -62,7 +71,8 @@ pub struct GitCmd {
     /// Exit codes that count as success. `[0]` by default.
     pub ok_codes: Vec<i32>,
     /// Called with each line of standard error as it arrives; `\r` also ends a line,
-    /// so progress updates arrive one by one.
+    /// so progress updates arrive one by one. A line longer than 64 KiB arrives in
+    /// 64 KiB pieces.
     pub on_stderr_line: Option<LineCallback>,
     /// Set last, over the required variables.
     pub extra_env: Vec<(String, String)>,
@@ -94,7 +104,10 @@ impl GitCmd {
 pub struct GitOutput {
     /// The exit code; -1 when Git ended without one (killed by a signal).
     pub code: i32,
+    /// Everything Git printed there: never cut, callers parse it.
     pub stdout: Vec<u8>,
+    /// At most the first 256 KiB and the last 768 KiB, with a note where the middle
+    /// was cut.
     pub stderr: String,
 }
 
@@ -377,7 +390,7 @@ impl ChildIo {
         child: &mut Child,
         on_line: Option<LineCallback>,
     ) -> (Option<i32>, Vec<u8>, String) {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let (mut out, mut err) = (Vec::new(), CappedBytes::new());
         let mut lines = LineSplitter::new(on_line);
         let (mut out_open, mut err_open) = (true, true);
         let mut written = 0;
@@ -396,7 +409,7 @@ impl ChildIo {
                 }
                 n = self.stderr.read(&mut chunk), if err_open => match n {
                     Ok(n @ 1..) => {
-                        err.extend_from_slice(&chunk[..n]);
+                        err.push(&chunk[..n]);
                         lines.push(&chunk[..n]);
                     }
                     _ => err_open = false,
@@ -412,11 +425,7 @@ impl ChildIo {
             }
         }
         lines.finish();
-        (
-            exited.flatten(),
-            out,
-            String::from_utf8_lossy(&err).into_owned(),
-        )
+        (exited.flatten(), out, err.into_string())
     }
 }
 
@@ -459,6 +468,10 @@ impl LineSplitter {
                 }
             } else {
                 self.pending.push(b);
+                if self.pending.len() >= MAX_LINE_BYTES {
+                    on_line(&String::from_utf8_lossy(&self.pending));
+                    self.pending.clear();
+                }
             }
         }
     }
@@ -470,6 +483,58 @@ impl LineSplitter {
             on_line(&String::from_utf8_lossy(&self.pending));
             self.pending.clear();
         }
+    }
+}
+
+/// Standard error as kept: the first [`STDERR_HEAD_BYTES`], and the last
+/// [`STDERR_TAIL_BYTES`] of the rest.
+struct CappedBytes {
+    head: Vec<u8>,
+    /// Trimmed to its last [`STDERR_TAIL_BYTES`] whenever it grows to twice that.
+    tail: Vec<u8>,
+    /// Bytes dropped from the front of `tail` so far.
+    dropped: u64,
+}
+
+impl CappedBytes {
+    fn new() -> Self {
+        Self {
+            head: Vec::new(),
+            tail: Vec::new(),
+            dropped: 0,
+        }
+    }
+
+    fn push(&mut self, mut bytes: &[u8]) {
+        if self.head.len() < STDERR_HEAD_BYTES {
+            let take = bytes.len().min(STDERR_HEAD_BYTES - self.head.len());
+            self.head.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+        }
+        self.tail.extend_from_slice(bytes);
+        if self.tail.len() >= 2 * STDERR_TAIL_BYTES {
+            self.trim();
+        }
+    }
+
+    fn trim(&mut self) {
+        let excess = self.tail.len().saturating_sub(STDERR_TAIL_BYTES);
+        self.tail.drain(..excess);
+        self.dropped += excess as u64;
+    }
+
+    /// The kept text, with one note where bytes were cut.
+    fn into_string(mut self) -> String {
+        self.trim();
+        let mut text = String::from_utf8_lossy(&self.head).into_owned();
+        if self.dropped > 0 {
+            text.push_str(&format!(
+                "\n[memegit: {} bytes of Git's output were cut here]\n",
+                self.dropped
+            ));
+        }
+        text.push_str(&String::from_utf8_lossy(&self.tail));
+        text
     }
 }
 
@@ -675,6 +740,62 @@ mod tests {
         assert_eq!(
             *seen.lock().unwrap(),
             ["Counting: 1%", "Counting: 100%", "fatal: x"]
+        );
+    }
+
+    #[test]
+    fn a_line_without_an_end_is_delivered_in_64_kib_pieces() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let mut lines =
+            LineSplitter::new(Some(Box::new(move |l| sink.lock().unwrap().push(l.len()))));
+        let chunk = vec![b'x'; 10_000];
+        for _ in 0..20 {
+            lines.push(&chunk);
+        }
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [MAX_LINE_BYTES, MAX_LINE_BYTES, MAX_LINE_BYTES]
+        );
+        assert!(lines.pending.len() < MAX_LINE_BYTES);
+        lines.push(b"\nnext");
+        lines.finish();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                MAX_LINE_BYTES,
+                MAX_LINE_BYTES,
+                MAX_LINE_BYTES,
+                200_000 - 3 * MAX_LINE_BYTES,
+                4
+            ]
+        );
+    }
+
+    #[test]
+    fn kept_stderr_is_capped_to_its_head_and_tail_with_one_note() {
+        let mut small = CappedBytes::new();
+        small.push(b"fatal: x\n");
+        assert_eq!(small.into_string(), "fatal: x\n");
+
+        let mut big = CappedBytes::new();
+        big.push(&vec![b'h'; STDERR_HEAD_BYTES]);
+        for _ in 0..5 {
+            big.push(&vec![b'm'; 1024 * 1024]);
+        }
+        big.push(&vec![b't'; STDERR_TAIL_BYTES - 9]);
+        big.push(b"fatal: x\n");
+        let total = STDERR_HEAD_BYTES + 5 * 1024 * 1024 + STDERR_TAIL_BYTES;
+        let text = big.into_string();
+        let cut = total - STDERR_HEAD_BYTES - STDERR_TAIL_BYTES;
+        let note = format!("\n[memegit: {cut} bytes of Git's output were cut here]\n");
+        assert_eq!(text.matches("were cut here").count(), 1);
+        assert!(text.starts_with(&"h".repeat(STDERR_HEAD_BYTES)));
+        assert!(text[STDERR_HEAD_BYTES..].starts_with(&note));
+        assert!(text.ends_with(&format!("{}fatal: x\n", "t".repeat(STDERR_TAIL_BYTES - 9))));
+        assert_eq!(
+            text.len(),
+            STDERR_HEAD_BYTES + note.len() + STDERR_TAIL_BYTES
         );
     }
 }
