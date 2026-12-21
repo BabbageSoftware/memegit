@@ -1387,7 +1387,7 @@ async fn stage_timing_on_the_50000_file_fixture() {
         None,
         None,
     );
-    let writer = memegit_core::write::RepoWriter::new(repo.clone(), std::sync::Arc::new(runner));
+    let writer = memegit_core::write::RepoWriter::new(repo.clone(), std::sync::Arc::new(runner), 1);
     let one = vec![file.clone()];
     // Warm up, and let Git refresh the copied index's file times once.
     writer.stage(&one).await.unwrap();

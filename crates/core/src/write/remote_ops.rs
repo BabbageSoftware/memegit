@@ -23,8 +23,9 @@ use std::sync::{Arc, Mutex};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::platform::{self, DirIdentity};
+use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
-use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_cancellable};
+use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_as};
 use crate::write::progress::{Progress, Throttle, parse_line};
 use crate::write::{CancelToken, GitCmd, GitRunner, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, HeadState, Repo, Result};
@@ -70,15 +71,17 @@ pub async fn clone(
     on_progress: impl Fn(Progress) + Send + 'static,
     cancel: &CancelToken,
 ) -> Result<Repo> {
-    clone_with_start(runner, url, dest, |_| {}, on_progress, cancel).await
+    clone_with_start(runner, url, dest, None, |_| {}, on_progress, cancel).await
 }
 
 /// [`clone`], calling `on_start` with the checked address once the destination is claimed
 /// and prepared, just before Git runs; never when the clone is refused before that.
+/// `op_id` names the operation in the credential prompts it raises.
 pub async fn clone_with_start(
     runner: &GitRunner,
     url: &str,
     dest: &Path,
+    op_id: Option<&str>,
     on_start: impl FnOnce(&CloneUrl),
     on_progress: impl Fn(Progress) + Send + 'static,
     cancel: &CancelToken,
@@ -88,6 +91,7 @@ pub async fn clone_with_start(
         url,
         dest,
         ClaimName::Yes,
+        op_id,
         on_start,
         on_progress,
         cancel,
@@ -105,11 +109,14 @@ enum ClaimName {
 }
 
 /// The body of [`clone_with_start`].
+// The arguments of `clone_with_start` plus `claim_name`, which only tests vary.
+#[allow(clippy::too_many_arguments)]
 async fn clone_claiming(
     runner: &GitRunner,
     url: &str,
     dest: &Path,
     claim_name: ClaimName,
+    op_id: Option<&str>,
     on_start: impl FnOnce(&CloneUrl),
     on_progress: impl Fn(Progress) + Send + 'static,
     cancel: &CancelToken,
@@ -129,8 +136,19 @@ async fn clone_claiming(
     let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
     args.extend(["clone", "--progress", "--", url.as_str(), dest_arg]);
     let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+    let context = PromptContext {
+        op_id: op_id.map(str::to_string),
+        operation: PromptOperation::Clone,
+        asker: PromptAsker::Clone {
+            folder: dest
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            address: url.display(),
+        },
+    };
     on_start(&url);
-    let result = runner.run(parent, cmd, cancel).await;
+    let result = runner.run(parent, cmd, context, cancel).await;
     flush(&pacer);
     let mut err = match result {
         // A finished clone is kept even if it cannot be opened: the error says why.
@@ -258,6 +276,7 @@ impl RepoWriter {
     /// are gone from it. A repository with no remotes succeeds having done nothing.
     pub async fn fetch(
         &self,
+        op_id: Option<&str>,
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
     ) -> Result<()> {
@@ -268,7 +287,9 @@ impl RepoWriter {
         let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
         args.extend(["fetch", "--all", "--prune", "--progress"]);
         let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
-        let result = turn.run_cancellable(cmd, cancel).await;
+        let result = turn
+            .run_as(cmd, PromptOperation::Fetch, op_id, cancel)
+            .await;
         flush(&pacer);
         result.map(|_| ())
     }
@@ -285,6 +306,7 @@ impl RepoWriter {
     /// of an empty repository) pulls like any other.
     pub async fn pull(
         &self,
+        op_id: Option<&str>,
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
     ) -> Result<OpOutcome> {
@@ -311,7 +333,7 @@ impl RepoWriter {
         let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
         args.extend(["pull", "--progress"]);
         let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
-        let result = run_may_stop_cancellable(&turn, cmd, cancel).await;
+        let result = run_may_stop_as(&turn, cmd, PromptOperation::Pull, op_id, cancel).await;
         flush(&pacer);
         result
     }
@@ -322,81 +344,286 @@ impl RepoWriter {
     /// upstream's remote, else `origin`, else the only remote; with none of these it fails
     /// with "no remote to push to". To the upstream's remote the branch goes to the
     /// upstream branch; to any other remote, to the branch of the same name. With no
-    /// upstream, the push also sets one (`-u`).
+    /// upstream, the push also sets one (`-u`). [`RepoWriter::push_target`] says which.
     ///
-    /// `force_with_lease` replaces the remote branch only if it is still where this
-    /// repository last saw it: `--force-with-lease=<remote ref>:<id>`, with `<id>` read in
-    /// this turn from the remote-tracking branch (the upstream, or
-    /// `refs/remotes/<remote>/<name>`); refused when there is none. Never `--force`.
+    /// `lease`: force the push, replacing the remote branch only if it is still at that
+    /// commit id (`--force-with-lease=<remote ref>:<lease>`), the id the person saw when
+    /// they confirmed (see [`PushTarget::tracking_oid`]). Never `--force`. A forced push
+    /// the remote refuses because its branch moved fails as `GitFailed`, never
+    /// `PushRejected`, so it is not offered again as is.
+    ///
+    /// `PushRejected` when a push that is not forced is refused because the remote
+    /// branch has commits this one does not, as Git's `--porcelain` status line for the
+    /// one ref pushed says (see [`push_status`]); never from standard error, which the
+    /// remote side can write to.
     pub async fn push(
         &self,
-        force_with_lease: bool,
+        op_id: Option<&str>,
+        lease: Option<&str>,
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
     ) -> Result<()> {
-        let turn = self.turn_cancellable(cancel).await?;
-        let branch = match turn.repo().head()? {
-            HeadState::Branch(name) => name,
-            HeadState::Detached(_) => {
-                return Err(refused(
-                    "HEAD is detached (not on a branch), so there is no branch to push. \
-                     Switch to a branch, or create one here, first.",
-                ));
-            }
-            HeadState::Unborn(name) => {
-                return Err(refused(format!(
-                    "The branch {name:?} has no commits yet, so there is nothing to push."
-                )));
-            }
-        };
-        let upstream = upstream_of(&turn, &branch, cancel).await?;
-        let remotes = remote_names(&turn, cancel).await?;
-        let push_remote = config_value(&turn, &format!("branch.{branch}.pushRemote"), cancel)
-            .await?
-            .or(config_value(&turn, "remote.pushDefault", cancel).await?);
-        let remote = push_remote
-            // `.` (a local upstream) is not a remote to push to.
-            .or_else(|| {
-                upstream
-                    .as_ref()
-                    .filter(|u| u.remote != ".")
-                    .map(|u| u.remote.clone())
-            })
-            .or_else(|| remotes.iter().find(|r| *r == "origin").cloned())
-            .or_else(|| (remotes.len() == 1).then(|| remotes[0].clone()))
-            .ok_or_else(|| refused("There is no remote to push to. Add a remote first."))?;
-        if !remotes.contains(&remote) {
-            return Err(refused(format!(
-                "There is no remote named {remote:?} to push to."
-            )));
+        if let Some(lease) = lease
+            && !is_object_id(lease)
+        {
+            return Err(refused(
+                "Cannot force push: the expected commit id is not valid.",
+            ));
         }
-
-        let source = format!("refs/heads/{branch}");
-        let (target, tracking) = match &upstream {
-            Some(up) if up.remote == remote => (up.merge.clone(), up.tracking.clone()),
-            _ => (source.clone(), format!("refs/remotes/{remote}/{branch}")),
-        };
+        let turn = self.turn_cancellable(cancel).await?;
+        let plan = push_plan(&turn, cancel).await?;
         let mut args: Vec<String> = NO_PROGRAM_TRANSPORTS.map(String::from).to_vec();
-        args.extend(["push", "--progress", "--no-follow-tags"].map(String::from));
-        if upstream.is_none() {
+        args.extend(["push", "--progress", "--porcelain", "--no-follow-tags"].map(String::from));
+        if plan.sets_upstream {
             args.push("--set-upstream".into());
         }
-        if force_with_lease {
-            let Some(expected) = ref_id(&turn, &tracking, cancel).await? else {
-                return Err(refused(format!(
-                    "Cannot force push safely: there is no remote-tracking branch {} to \
-                     compare the remote with. Fetch first.",
-                    tracking.strip_prefix("refs/remotes/").unwrap_or(&tracking)
-                )));
-            };
-            args.push(format!("--force-with-lease={target}:{expected}"));
+        if let Some(lease) = lease {
+            args.push(format!("--force-with-lease={}:{lease}", plan.target));
         }
-        args.extend(["--".to_string(), remote, format!("{source}:{target}")]);
-        let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
-        let result = turn.run_cancellable(cmd, cancel).await;
+        args.extend([
+            "--".to_string(),
+            plan.remote.clone(),
+            format!("{}:{}", plan.source, plan.target),
+        ]);
+        let mut cmd = GitCmd::new(args.clone());
+        // 1: some ref was not updated. Its status line is read before failing.
+        cmd.ok_codes = vec![0, 1];
+        let (cmd, pacer) = with_progress(cmd, on_progress);
+        let result = turn.run_as(cmd, PromptOperation::Push, op_id, cancel).await;
         flush(&pacer);
-        result.map(|_| ())
+        let out = result?;
+        if out.code == 0 {
+            return Ok(());
+        }
+        let err = turn.failure(&out, &args);
+        if err.kind != ErrorKind::GitFailed {
+            return Err(err);
+        }
+        let remote_branch = format!(
+            "{}/{}",
+            plan.remote,
+            plan.target
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&plan.target)
+        );
+        let line = status_line(&out.stdout, &plan.source, &plan.target);
+        let status = line
+            .as_ref()
+            .and_then(|(flag, summary)| classify(flag, summary));
+        // Git prints some reasons only in its status table (a server's `ng` text, for
+        // example): the one line's summary joins the detail, as text from the server.
+        let mut err = err;
+        if let Some((_, summary)) = &line {
+            let note = format!(
+                "Git's status for {}: {}",
+                plan.target,
+                shown_summary(summary)
+            );
+            err.detail = Some(match err.detail {
+                Some(detail) if !detail.is_empty() => format!("{detail}\n{note}"),
+                _ => note,
+            });
+        }
+        Err(match (status, lease) {
+            (Some(PushStatus::Behind), None) => CoreError {
+                kind: ErrorKind::PushRejected,
+                message: format!(
+                    "The push was refused: {remote_branch} has commits that this branch \
+                     does not have. Pull first, or force push with a lease."
+                ),
+                detail: err.detail,
+            },
+            (Some(PushStatus::StaleLease), Some(lease)) => CoreError {
+                kind: ErrorKind::GitFailed,
+                message: format!(
+                    "The forced push was refused: {remote_branch} is no longer at {}, \
+                     the commit you confirmed. Fetch, look at what changed, and decide \
+                     again.",
+                    &lease[..lease.len().min(10)]
+                ),
+                detail: err.detail,
+            },
+            _ => err,
+        })
     }
+
+    /// Where [`RepoWriter::push`] would push the current branch now, and the commit the
+    /// remote branch was at when this repository last fetched it. Refused as `push` is
+    /// (detached HEAD, no commits, no remote).
+    pub async fn push_target(&self, cancel: &CancelToken) -> Result<PushTarget> {
+        let turn = self.turn_cancellable(cancel).await?;
+        let plan = push_plan(&turn, cancel).await?;
+        let tracking_oid = ref_id(&turn, &plan.tracking, cancel).await?;
+        Ok(PushTarget {
+            remote: plan.remote,
+            branch: plan
+                .target
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&plan.target)
+                .to_string(),
+            tracking: plan
+                .tracking
+                .strip_prefix("refs/remotes/")
+                .unwrap_or(&plan.tracking)
+                .to_string(),
+            tracking_oid,
+            sets_upstream: plan.sets_upstream,
+        })
+    }
+}
+
+/// Where a push of the current branch goes: see [`RepoWriter::push_target`].
+#[derive(serde::Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct PushTarget {
+    /// The remote pushed to.
+    pub remote: String,
+    /// The branch on the remote, e.g. `main`.
+    pub branch: String,
+    /// This repository's copy of that branch, e.g. `origin/main`.
+    pub tracking: String,
+    /// The commit `tracking` points at: where the remote branch was at the last fetch.
+    /// `None` when there is no such copy (never fetched): a forced push is then not
+    /// possible.
+    pub tracking_oid: Option<String>,
+    /// True when the push also sets the branch's upstream (it has none).
+    pub sets_upstream: bool,
+}
+
+/// What [`push_plan`] decided.
+struct PushPlan {
+    remote: String,
+    /// `refs/heads/<branch>`.
+    source: String,
+    /// The full name of the branch on the remote.
+    target: String,
+    /// The full name of the remote-tracking branch for `target`.
+    tracking: String,
+    sets_upstream: bool,
+}
+
+/// Chooses the remote and branch [`RepoWriter::push`] pushes the current branch to.
+async fn push_plan(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<PushPlan> {
+    let branch = match turn.repo().head()? {
+        HeadState::Branch(name) => name,
+        HeadState::Detached(_) => {
+            return Err(refused(
+                "HEAD is detached (not on a branch), so there is no branch to push. \
+                 Switch to a branch, or create one here, first.",
+            ));
+        }
+        HeadState::Unborn(name) => {
+            return Err(refused(format!(
+                "The branch {name:?} has no commits yet, so there is nothing to push."
+            )));
+        }
+    };
+    let upstream = upstream_of(turn, &branch, cancel).await?;
+    let remotes = remote_names(turn, cancel).await?;
+    let push_remote = config_value(turn, &format!("branch.{branch}.pushRemote"), cancel)
+        .await?
+        .or(config_value(turn, "remote.pushDefault", cancel).await?);
+    let remote = push_remote
+        // `.` (a local upstream) is not a remote to push to.
+        .or_else(|| {
+            upstream
+                .as_ref()
+                .filter(|u| u.remote != ".")
+                .map(|u| u.remote.clone())
+        })
+        .or_else(|| remotes.iter().find(|r| *r == "origin").cloned())
+        .or_else(|| (remotes.len() == 1).then(|| remotes[0].clone()))
+        .ok_or_else(|| refused("There is no remote to push to. Add a remote first."))?;
+    if !remotes.contains(&remote) {
+        return Err(refused(format!(
+            "There is no remote named {remote:?} to push to."
+        )));
+    }
+    let source = format!("refs/heads/{branch}");
+    let (target, tracking) = match &upstream {
+        Some(up) if up.remote == remote => (up.merge.clone(), up.tracking.clone()),
+        _ => (source.clone(), format!("refs/remotes/{remote}/{branch}")),
+    };
+    Ok(PushPlan {
+        remote,
+        source,
+        target,
+        tracking,
+        sets_upstream: upstream.is_none(),
+    })
+}
+
+/// Why Git did not update the one ref a push sent, from its `--porcelain` status line.
+#[derive(Debug, PartialEq, Eq)]
+enum PushStatus {
+    /// `[rejected] (non-fast-forward)` or `[rejected] (fetch first)`: the remote branch
+    /// has commits the pushed one does not.
+    Behind,
+    /// `[rejected] (stale info)`: a lease that no longer holds.
+    StaleLease,
+}
+
+/// The most characters of a status line's summary shown in an error's detail.
+const MAX_SUMMARY_CHARS: usize = 300;
+
+/// The flag and summary of the status line for pushing `source` to `target`, read from
+/// `git push --porcelain`'s standard output (`<flag>\t<source>:<target>\t<summary>`),
+/// when there is **exactly one** such line; `None` when there is none or more than one.
+///
+/// Standard output is never cut by the runner, and the remote side cannot write to it:
+/// over SSH the transport's output is the protocol stream, and the server's messages
+/// reach standard error, which is never read here. Two things can still add a line that
+/// looks like a status line: the reason the server gives in `[remote rejected]
+/// (<reason>)`, which may hold a line break (so a forged line comes after Git's), and a
+/// line break in the remote's URL, which Git prints as `To <url>` (so a forged line
+/// comes before Git's). Either way there are then two lines for the pair, and nothing is
+/// decided from them.
+fn status_line(stdout: &[u8], source: &str, target: &str) -> Option<(String, String)> {
+    let text = String::from_utf8_lossy(stdout);
+    let prefix = format!("{source}:{target}\t");
+    let mut found = text.split('\n').filter_map(|line| {
+        let (flag, rest) = line.split_once('\t')?;
+        let summary = rest.strip_prefix(&prefix)?;
+        Some((flag.to_string(), summary.to_string()))
+    });
+    let one = found.next()?;
+    found.next().is_none().then_some(one)
+}
+
+/// Why Git did not update the ref, from its status line's flag and summary: only Git's
+/// own non-fast-forward family counts; anything else (`[remote rejected] (…)`, whose
+/// reason comes from the server, included) is `None`.
+fn classify(flag: &str, summary: &str) -> Option<PushStatus> {
+    match (flag, summary) {
+        ("!", "[rejected] (non-fast-forward)" | "[rejected] (fetch first)") => {
+            Some(PushStatus::Behind)
+        }
+        ("!", "[rejected] (stale info)") => Some(PushStatus::StaleLease),
+        _ => None,
+    }
+}
+
+/// `summary` as an error's detail shows it: it may hold the server's text, so control and
+/// format characters are dropped and it is cut at [`MAX_SUMMARY_CHARS`] characters.
+fn shown_summary(summary: &str) -> String {
+    let clean: String = summary
+        .chars()
+        .filter(|c| !c.is_control() && !crate::write::clone_url::is_format_char(*c))
+        .collect();
+    match clean.char_indices().nth(MAX_SUMMARY_CHARS) {
+        Some((cut, _)) => format!("{}…", &clean[..cut]),
+        None => clean,
+    }
+}
+
+/// Test helper: the decision for pushing `source` to `target`.
+#[cfg(test)]
+fn push_status(stdout: &[u8], source: &str, target: &str) -> Option<PushStatus> {
+    status_line(stdout, source, target).and_then(|(flag, summary)| classify(&flag, &summary))
+}
+
+/// A full commit id in hex: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits.
+fn is_object_id(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// A local branch's upstream, from its configuration.
@@ -664,6 +891,82 @@ mod tests {
         format!("file://{}", src.display())
     }
 
+    /// Only the first porcelain line for exactly the pushed pair decides; text a server
+    /// put into a `[remote rejected]` reason cannot add a line that counts.
+    #[test]
+    fn push_status_reads_only_the_first_line_for_the_pushed_ref() {
+        let status = |out: &str| push_status(out.as_bytes(), "refs/heads/main", "refs/heads/main");
+        let to = "To /srv/r.git\n";
+        assert_eq!(
+            status(&format!(
+                "{to}!\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)\nDone\n"
+            )),
+            Some(PushStatus::Behind)
+        );
+        assert_eq!(
+            status(&format!(
+                "{to}!\trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward)\nDone\n"
+            )),
+            Some(PushStatus::Behind)
+        );
+        assert_eq!(
+            status(&format!(
+                "{to}!\trefs/heads/main:refs/heads/main\t[rejected] (stale info)\nDone\n"
+            )),
+            Some(PushStatus::StaleLease)
+        );
+        // A reason holding a line break and a forged line after it.
+        let forged = format!(
+            "{to}!\trefs/heads/main:refs/heads/main\t[remote rejected] (no\n\
+             !\trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward))\nDone\n"
+        );
+        assert_eq!(status(&forged), None);
+        // Another ref, another flag, extra text, or nothing: not a rejection.
+        for out in [
+            "!\trefs/heads/other:refs/heads/main\t[rejected] (non-fast-forward)\n",
+            "!\trefs/heads/main:refs/heads/other\t[rejected] (non-fast-forward)\n",
+            " \trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward)\n",
+            "!\trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward) x\n",
+            "!\trefs/heads/main:refs/heads/main\t\u{1b}[31m[rejected]\u{1b}[m (fetch first)\n",
+            "! [rejected]        main -> main (non-fast-forward)\n",
+            "",
+        ] {
+            assert_eq!(status(out), None, "{out:?}");
+        }
+    }
+
+    /// Exactly one line for the pushed pair decides: a forged line before Git's own (from
+    /// a line break in the remote's URL, printed as `To <url>`) or two identical lines
+    /// decide nothing.
+    #[test]
+    fn push_status_needs_exactly_one_line_for_the_pushed_ref() {
+        let status = |out: &str| push_status(out.as_bytes(), "refs/heads/main", "refs/heads/main");
+        let forged_before = "To /srv/x\n!\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)\n\
+                             !\trefs/heads/main:refs/heads/main\t[remote rejected] (pre-receive hook declined)\n\
+                             Done\n";
+        assert_eq!(status(forged_before), None);
+        let twice = "To /srv/r.git\n!\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)\n\
+                     !\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)\nDone\n";
+        assert_eq!(status(twice), None);
+        // Lines for other refs do not count against the one.
+        let other = "To /srv/r.git\n!\trefs/heads/x:refs/heads/x\t[rejected] (fetch first)\n\
+                     !\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)\nDone\n";
+        assert_eq!(status(other), Some(PushStatus::Behind));
+    }
+
+    /// A summary shown in a detail loses control and format characters and is bounded.
+    #[test]
+    fn a_shown_summary_is_plain_and_bounded() {
+        assert_eq!(
+            shown_summary("[remote rejected] (no\u{1b}[31m \u{202e}way)"),
+            "[remote rejected] (no[31m way)"
+        );
+        let long = "x".repeat(MAX_SUMMARY_CHARS + 50);
+        let shown = shown_summary(&long);
+        assert_eq!(shown.chars().count(), MAX_SUMMARY_CHARS + 1);
+        assert!(shown.ends_with('…'));
+    }
+
     /// Names a case-insensitive APFS volume reads as one folder get one name key.
     #[test]
     fn the_name_key_folds_case_beyond_lower_case() {
@@ -705,6 +1008,7 @@ mod tests {
             &url,
             &dest,
             ClaimName::No,
+            None,
             |_| {
                 // The first holds its claims and has made the folder; Git has not run.
                 let result = std::thread::scope(|s| {
@@ -714,6 +1018,7 @@ mod tests {
                             &url,
                             &other,
                             ClaimName::No,
+                            None,
                             |_| panic!("the second clone must not start"),
                             |_| {},
                             &CancelToken::new(),

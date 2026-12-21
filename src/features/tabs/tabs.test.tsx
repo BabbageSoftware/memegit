@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { RepoInfo, SessionState } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
+  promptCurrent: vi.fn(() => Promise.resolve([])),
   appVersion: vi.fn(),
   startupCheck: vi.fn(),
   sessionRestore: vi.fn(),
@@ -16,7 +17,12 @@ const commands = vi.hoisted(() => ({
 vi.mock("../../ipc/bindings", () => ({
   commands,
   // The app follows the active tab's reference changes, for its header.
-  events: { repoChanged: { listen: () => Promise.resolve(() => {}) } },
+  events: {
+    repoChanged: { listen: () => Promise.resolve(() => {}) },
+    // The credential prompt layer is always listening.
+    promptRequested: { listen: () => Promise.resolve(() => {}) },
+    promptWithdrawn: { listen: () => Promise.resolve(() => {}) },
+  },
 }));
 // The repository's panes have their own tests; these are about tabs.
 vi.mock("../layout/Workspace", () => ({ Workspace: () => null }));
@@ -56,6 +62,7 @@ test("TabBar shows restored tabs and marks the active one", () => {
       onClose={() => {}}
       onOpen={() => {}}
       onInit={() => {}}
+      onClone={() => {}}
     />,
   );
   const tabs = screen.getAllByRole("tab");

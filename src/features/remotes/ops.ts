@@ -1,0 +1,239 @@
+/**
+ * Clone, fetch, pull and push: the operations that talk to a server (§7.5).
+ *
+ * Each run is named by an `op_id` made here (a UUID) and passed to its command; the
+ * core's `OpProgress` events carry it, and `op_cancel(op_id)` stops the run, which then
+ * ends as `Cancelled`. The running operations live in a store outside React, so the
+ * progress display (`ProgressToast`) shows them whichever tab is open, a clone included,
+ * which has no tab yet.
+ *
+ * Fetch, pull and push of a repository each go through its write gate (`writeGate.ts`):
+ * pull and push write the repository, and a fetch holds the core's write queue of the
+ * repository for its whole run (it changes the remote-tracking branches), so any other
+ * write would only wait behind it. The gate makes that wait visible instead: while one
+ * runs, the toolbar and every other write action of that repository are disabled, and
+ * two remote operations never run on one repository at once. Cancel is not a write: it
+ * stays available while the gate is held.
+ *
+ * A cancellation is a result, not a failure: no error notice, a short "cancelled" line
+ * in the progress display that clears by itself. A run whose repository goes away
+ * (`RepoGone`) or whose tab is closed is cancelled. Nothing typed into a credential
+ * prompt passes through here.
+ */
+import { useSyncExternalStore } from "react";
+import { commands, events, type CoreError, type RepoId, type RepoInfo } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { onRepoGone, type Unlisten } from "../../ipc/events";
+import { runWrite, writeInFlight } from "../layout/writeGate";
+import { refreshStatus } from "../changes/statusStore";
+import { notifyError } from "../oplog/Notice";
+
+export type OpKind = "Fetch" | "Pull" | "Push" | "Clone";
+
+/** A running (or just ended) operation, as the progress display shows it. */
+export type RemoteOp = {
+  opId: string;
+  kind: OpKind;
+  /** The repository it runs in; null for a clone. */
+  repoId: RepoId | null;
+  /** What is running, e.g. "Fetching memegit". Never holds an address. */
+  label: string;
+  /** Git's phase name ("Receiving objects"), from the core's fixed list; null before the first. */
+  phase: string | null;
+  percent: number | null;
+  /** Cancel was asked for and the run has not ended yet. */
+  cancelling: boolean;
+  /** A clone whose pasted address held a password, which the core did not use. */
+  passwordIgnored: boolean;
+  /** Set once the run ended as cancelled: shown briefly, then removed. */
+  ended: "Cancelled" | null;
+};
+
+/** How long a "cancelled" line stays in the progress display. */
+export const ENDED_SHOWN_MS = 5000;
+
+let ops: RemoteOp[] = [];
+const listeners = new Set<() => void>();
+
+function publish(next: RemoteOp[]) {
+  ops = next;
+  for (const l of [...listeners]) l();
+}
+
+function update(opId: string, change: Partial<RemoteOp>) {
+  if (!ops.some((o) => o.opId === opId)) return;
+  publish(ops.map((o) => (o.opId === opId ? { ...o, ...change } : o)));
+}
+
+function remove(opId: string) {
+  if (ops.some((o) => o.opId === opId)) publish(ops.filter((o) => o.opId !== opId));
+}
+
+export function subscribeOps(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+}
+
+export function remoteOps(): RemoteOp[] {
+  return ops;
+}
+
+/** Every running operation, re-rendering when one changes. */
+export function useRemoteOps(): RemoteOp[] {
+  return useSyncExternalStore(subscribeOps, remoteOps);
+}
+
+// The core's events about operations, listened to only while one runs. A run starts
+// only once its listeners are in place, so no event of it is missed (the clone's
+// `ClonePasswordIgnored` comes before Git starts).
+let eventStops: Unlisten[] | null = null;
+let ready: Promise<void> = Promise.resolve();
+
+function listenWhileRunning(): Promise<void> {
+  if (eventStops) return ready;
+  const started = [
+    events.opProgress.listen(({ payload }) => update(payload.op_id, { phase: payload.phase, percent: payload.percent ?? null })),
+    events.clonePasswordIgnored.listen(({ payload }) => update(payload.op_id, { passwordIgnored: true })),
+  ];
+  let stopped = false;
+  const fns: (() => void)[] = [];
+  eventStops = [
+    () => {
+      stopped = true;
+      fns.forEach((f) => f());
+    },
+  ];
+  ready = Promise.all(
+    started.map((p) =>
+      p.then(
+        (fn) => (stopped ? fn() : fns.push(fn)),
+        (e) => console.error("could not listen to operation events", e),
+      ),
+    ),
+  ).then(() => undefined);
+  return ready;
+}
+
+function stopListeningIfIdle() {
+  if (ops.some((o) => o.ended === null) || !eventStops) return;
+  eventStops.forEach((s) => s());
+  eventStops = null;
+}
+
+/** A fresh `op_id`. */
+export function newOpId(): string {
+  return crypto.randomUUID();
+}
+
+/** Asks the core to stop `opId`; it then ends as `Cancelled`. Not a write. */
+export function cancelOp(opId: string): void {
+  const op = ops.find((o) => o.opId === opId);
+  if (!op || op.ended !== null || op.cancelling) return;
+  update(opId, { cancelling: true });
+  commands.opCancel(opId).then(undefined, (e) => notifyError(toCoreError(e)));
+}
+
+/** Cancels every run in repository `repoId` (its tab is closing, or it is gone). */
+export function cancelRepoOps(repoId: RepoId): void {
+  for (const o of ops) if (o.repoId === repoId) cancelOp(o.opId);
+}
+
+/** The running operation of `repoId`, re-rendering when it changes; null when none. */
+export function useRepoOp(repoId: RepoId): RemoteOp | null {
+  const all = useRemoteOps();
+  return all.find((o) => o.repoId === repoId && o.ended === null) ?? null;
+}
+
+/**
+ * Runs `call(opId)` as operation `kind`, shown as `label`, from start to end: registered
+ * for progress and cancel, cancelled if `repoId` goes away, and cleared when it ends
+ * (briefly kept, marked, when cancelled).
+ */
+async function track<T>(kind: OpKind, repoId: RepoId | null, label: string, call: (opId: string) => Promise<T>): Promise<T> {
+  const opId = newOpId();
+  publish([...ops, { opId, kind, repoId, label, phase: null, percent: null, cancelling: false, passwordIgnored: false, ended: null }]);
+  const stopGone = repoId === null ? null : onRepoGone(repoId, () => cancelOp(opId));
+  try {
+    await listenWhileRunning();
+    return await call(opId);
+  } catch (e) {
+    if (toCoreError(e).kind === "Cancelled") {
+      update(opId, { ended: "Cancelled", cancelling: false, phase: null, percent: null });
+      setTimeout(() => {
+        remove(opId);
+        stopListeningIfIdle();
+      }, ENDED_SHOWN_MS);
+      throw e;
+    }
+    remove(opId);
+    throw e;
+  } finally {
+    stopGone?.();
+    if (!ops.some((o) => o.opId === opId && o.ended !== null)) remove(opId);
+    stopListeningIfIdle();
+  }
+}
+
+/** How a repository operation ended, for its caller. */
+export type RemoteResult<T> = { ok: true; value: T } | { ok: false; error: CoreError } | null;
+
+/**
+ * Runs `kind` in `repoId` as the repository's one write. A failure is shown as a notice
+ * unless it is a cancellation or `handled` takes it; the status is read again in every
+ * case (a pull may stop with conflicts: the conflict banner follows the status). `null`
+ * when another write of the repository is running (said in a notice).
+ */
+function repoOp<T>(
+  kind: Exclude<OpKind, "Clone">,
+  repoId: RepoId,
+  label: string,
+  call: (opId: string) => Promise<T>,
+  handled?: (e: CoreError) => boolean,
+): Promise<RemoteResult<T>> {
+  return runWrite(repoId, label, () => track(kind, repoId, label, call)).then((r) => {
+    if (r === null) {
+      notifyError({
+        kind: "Busy",
+        message: `${writeInFlight(repoId) ?? "Another change"} is still running. Try again when it has finished.`,
+        detail: null,
+      });
+    } else if (!r.ok && r.error.kind !== "Cancelled" && !handled?.(r.error)) notifyError(r.error);
+    refreshStatus(repoId);
+    return r;
+  });
+}
+
+export const fetchRepo = (repoId: RepoId, name: string) =>
+  repoOp("Fetch", repoId, `Fetching ${name}`, (opId) => commands.fetch(repoId, opId));
+
+export const pullRepo = (repoId: RepoId, name: string) =>
+  repoOp("Pull", repoId, `Pulling into ${name}`, (opId) => commands.pull(repoId, opId));
+
+/**
+ * Pushes `repoId`'s current branch; with `lease`, forced with `--force-with-lease` on
+ * that commit id. `handled` may take the failure (a rejection, to offer force).
+ */
+export const pushRepo = (repoId: RepoId, name: string, lease: string | null, handled?: (e: CoreError) => boolean) =>
+  repoOp("Push", repoId, lease ? `Force pushing ${name}` : `Pushing ${name}`, (opId) => commands.push(repoId, lease, opId), handled);
+
+/**
+ * Clones `url` into a new folder inside `dest`. The core opens the result in a tab;
+ * resolves with it, or null when the clone failed (shown as a notice) or was cancelled.
+ */
+export function cloneRepo(url: string, dest: string): Promise<RepoInfo | null> {
+  return track("Clone", null, `Cloning into ${dest}`, (opId) => commands.clone(url, dest, opId)).then(
+    (info) => info,
+    (e) => {
+      const err = toCoreError(e);
+      if (err.kind !== "Cancelled") notifyError(err);
+      return null;
+    },
+  );
+}
+
+/** Tests only: forgets every operation and listener. */
+export function resetOpsForTests(): void {
+  eventStops?.forEach((s) => s());
+  eventStops = null;
+  publish([]);
+}

@@ -121,6 +121,28 @@ impl CloneUrl {
         &self.url
     }
 
+    /// The address as a credential prompt shows it: no user name (and so no password),
+    /// nothing from the first `?` or `#` on (a query can hold a token), and no Unicode
+    /// format or control characters (bidirectional overrides and the like).
+    /// `https://alice@host/app.git?t=x` → `https://host/app.git`, `git@host:app` →
+    /// `host:app`. Only for showing: Git is given [`CloneUrl::as_str`].
+    pub fn display(&self) -> String {
+        let (head, rest) = self.url.split_at(self.path_start);
+        let scheme_len = SCHEMES
+            .iter()
+            .find(|s| head.starts_with(**s))
+            .map_or(0, |s| s.len());
+        let (scheme, authority) = head.split_at(scheme_len);
+        let authority = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host);
+        let path = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
+        format!("{scheme}{authority}{path}")
+            .chars()
+            .filter(|c| !c.is_control() && !is_format_char(*c))
+            .collect()
+    }
+
     /// True when the pasted address held a password, which was removed.
     pub fn password_removed(&self) -> bool {
         self.password_removed
@@ -148,6 +170,19 @@ impl CloneUrl {
         }
         Ok(name.to_string())
     }
+}
+
+/// Format characters (Unicode category Cf) that can reorder or hide text, from a fixed
+/// list (not the whole category): the soft hyphen, some Arabic and Syriac marks,
+/// zero-width and joiner characters, bidirectional marks, embeddings, overrides and
+/// isolates, invisible operators, the byte order mark, interlinear annotation and tag
+/// characters.
+pub(crate) fn is_format_char(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{8e2}'
+        | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}'
+        | '\u{fff9}'..='\u{fffb}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
 }
 
 /// Refuses, before Git runs, an address [`CloneUrl::parse`] refuses.
@@ -348,4 +383,60 @@ fn is_host_port(s: &str) -> bool {
     };
     host_ok
         && port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(input: &str) -> String {
+        CloneUrl::parse(input).unwrap().display()
+    }
+
+    #[test]
+    fn the_display_form_has_no_user_query_fragment_or_format_characters() {
+        let cases = [
+            ("git@host.example:team/app.git", "host.example:team/app.git"),
+            ("host.example:team/app.git", "host.example:team/app.git"),
+            (
+                "https://TOKEN@host.example/team/app.git",
+                "https://host.example/team/app.git",
+            ),
+            (
+                "https://alice:pw@host.example/team/app.git",
+                "https://host.example/team/app.git",
+            ),
+            (
+                "https://al%69ce@host.example/app.git",
+                "https://host.example/app.git",
+            ),
+            (
+                "ssh://git@host.example:2222/app.git",
+                "ssh://host.example:2222/app.git",
+            ),
+            ("file:///srv/git/app.git", "file:///srv/git/app.git"),
+            (
+                "https://host.example/app.git?private_token=s3cret",
+                "https://host.example/app.git",
+            ),
+            (
+                "https://host.example/app.git#s3cret",
+                "https://host.example/app.git",
+            ),
+            (
+                "https://host.example/a\u{202e}pp.git",
+                "https://host.example/app.git",
+            ),
+            (
+                "https://host.example/a\u{2066}p\u{200b}p.git",
+                "https://host.example/app.git",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(shown(input), expected, "{input:?}");
+        }
+        // Git still gets the address as checked.
+        let url = CloneUrl::parse("https://alice@host.example/app.git?x=1").unwrap();
+        assert_eq!(url.as_str(), "https://alice@host.example/app.git?x=1");
+    }
 }

@@ -12,13 +12,28 @@ use std::time::Duration;
 use memegit_core::ErrorKind;
 use memegit_core::oplog::OpLog;
 use memegit_core::platform::{locate_git, prompt_connect, prompt_listen};
-use memegit_core::prompt::{PromptEvent, PromptHub, PromptRequest, read_frame, write_frame};
+use memegit_core::prompt::{
+    PromptAsker, PromptContext, PromptEvent, PromptHub, PromptOperation, PromptRequest, read_frame,
+    write_frame,
+};
 use memegit_core::write::{EnvSource, GitRunner};
 
 /// How long a test waits for something that should happen.
 const WAIT: Duration = Duration::from_secs(10);
 /// How long a test waits to be sure something does not happen.
 const QUIET: Duration = Duration::from_millis(300);
+
+/// The context the tests' tokens carry: a run with no operation in repository 1.
+fn context() -> PromptContext {
+    PromptContext {
+        op_id: None,
+        operation: PromptOperation::OtherGitCommand,
+        asker: PromptAsker::Repository {
+            id: 1,
+            name: "repo".into(),
+        },
+    }
+}
 
 struct Hub {
     hub: Arc<PromptHub>,
@@ -94,7 +109,7 @@ fn joined(h: JoinHandle<io::Result<Option<String>>>) -> Option<String> {
 #[test]
 fn username_prompt_is_not_secret_and_password_prompt_is() {
     let h = hub();
-    let token = h.hub.issue_token();
+    let token = h.hub.issue_token(context());
     for (text, secret) in [
         ("Username for 'https://example.com': ", false),
         ("username: ", false),
@@ -118,7 +133,7 @@ fn username_prompt_is_not_secret_and_password_prompt_is() {
 #[test]
 fn unknown_token_is_refused_and_no_request_is_raised() {
     let h = hub();
-    let real = h.hub.issue_token();
+    let real = h.hub.issue_token(context());
     let mut wrong = real.value().to_string();
     let last = wrong.pop().unwrap();
     wrong.push(if last == '0' { '1' } else { '0' });
@@ -138,7 +153,7 @@ fn unknown_token_is_refused_and_no_request_is_raised() {
 #[test]
 fn a_token_cannot_be_used_after_its_operation_ends() {
     let h = hub();
-    let token = h.hub.issue_token();
+    let token = h.hub.issue_token(context());
     let value = token.value().to_string();
     drop(token);
     assert_eq!(joined(h.ask(&value, "Password: ")), None);
@@ -169,7 +184,7 @@ fn an_existing_folder_is_made_owner_only() {
 #[test]
 fn a_prompt_unanswered_for_five_minutes_is_cancelled() {
     let h = hub_with_timeout(Duration::from_millis(200));
-    let token = h.hub.issue_token();
+    let token = h.hub.issue_token(context());
     let asked = h.ask(token.value(), "Password: ");
     let request = h.requested();
     assert_eq!(h.withdrawn(), request.prompt_id);
@@ -183,7 +198,7 @@ fn a_prompt_unanswered_for_five_minutes_is_cancelled() {
 #[test]
 fn prompts_are_shown_one_at_a_time() {
     let h = hub();
-    let (a, b) = (h.hub.issue_token(), h.hub.issue_token());
+    let (a, b) = (h.hub.issue_token(context()), h.hub.issue_token(context()));
     let first = h.ask(a.value(), "Password for a: ");
     let request_a = h.requested();
     let second = h.ask(b.value(), "Password for b: ");
@@ -198,9 +213,62 @@ fn prompts_are_shown_one_at_a_time() {
 }
 
 #[test]
+fn a_prompt_carries_the_context_of_its_token_and_pending_lists_waiting_prompts_oldest_first() {
+    let h = hub();
+    let fetch = PromptContext {
+        op_id: Some("op-a".into()),
+        operation: PromptOperation::Fetch,
+        asker: PromptAsker::Repository {
+            id: 3,
+            name: "app".into(),
+        },
+    };
+    let (a, b, c) = (
+        h.hub.issue_token(fetch.clone()),
+        h.hub.issue_token(context()),
+        h.hub.issue_token(context()),
+    );
+    assert!(h.hub.pending().is_empty());
+    let first = h.ask(a.value(), "Password for a: ");
+    let request_a = h.requested();
+    assert_eq!(request_a.context, fetch);
+    let wait_for = |n: usize| {
+        let deadline = std::time::Instant::now() + WAIT;
+        while h.hub.pending().len() < n {
+            assert!(std::time::Instant::now() < deadline, "{n} prompts wait");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // One after the other, so their order is known.
+    let second = h.ask(b.value(), "Password for b: ");
+    wait_for(2);
+    let third = h.ask(c.value(), "Password for c: ");
+    wait_for(3);
+    let pending = h.hub.pending();
+    assert_eq!(pending[0], request_a);
+    assert!(pending[1].text.contains("for b") && pending[2].text.contains("for c"));
+    assert_eq!(pending[1].context, context());
+    let (id_b, id_c) = (pending[1].prompt_id, pending[2].prompt_id);
+
+    // Answered: gone from the list.
+    h.hub.answer(request_a.prompt_id, Some("pa".into()));
+    assert_eq!(joined(first).as_deref(), Some("pa"));
+    assert_eq!(h.requested().prompt_id, id_b);
+    // Withdrawn before it was shown (its operation ended): gone, and said so.
+    drop(c);
+    assert_eq!(h.withdrawn(), id_c);
+    assert_eq!(joined(third), None);
+    let ids: Vec<u64> = h.hub.pending().iter().map(|p| p.prompt_id).collect();
+    assert_eq!(ids, [id_b]);
+    h.hub.answer(id_b, None);
+    assert_eq!(joined(second), None);
+    assert!(h.hub.pending().is_empty());
+}
+
+#[test]
 fn cancelling_a_prompt_refuses_it_and_marks_the_token() {
     let h = hub();
-    let token = h.hub.issue_token();
+    let token = h.hub.issue_token(context());
     let asked = h.ask(token.value(), "Password: ");
     let request = h.requested();
     h.hub.answer(request.prompt_id, None);
@@ -211,8 +279,8 @@ fn cancelling_a_prompt_refuses_it_and_marks_the_token() {
 #[test]
 fn ending_the_operation_withdraws_its_pending_prompt() {
     let h = hub();
-    let token = h.hub.issue_token();
-    let other = h.hub.issue_token();
+    let token = h.hub.issue_token(context());
+    let other = h.hub.issue_token(context());
     let asked = h.ask(token.value(), "Password: ");
     let request = h.requested();
     let queued = h.ask(other.value(), "Username: ");
@@ -232,7 +300,7 @@ fn an_answer_for_a_prompt_that_is_not_pending_is_ignored() {
     let h = hub();
     h.hub.answer(12345, Some("x".into()));
     h.hub.answer(0, None);
-    let token = h.hub.issue_token();
+    let token = h.hub.issue_token(context());
     let asked = h.ask(token.value(), "Password: ");
     let request = h.requested();
     h.hub.answer(request.prompt_id + 1, Some("wrong".into()));
@@ -245,7 +313,7 @@ fn an_answer_for_a_prompt_that_is_not_pending_is_ignored() {
 #[test]
 fn prompt_text_is_capped_and_stripped_of_control_characters() {
     let h = hub();
-    let token = h.hub.issue_token();
+    let token = h.hub.issue_token(context());
     let text = format!(
         "\x1b[31mPass\x1b]0;title\x07word\x1b[0m for \u{202e}evil\u{2066}\t\u{9b}2Jx: {}",
         "a".repeat(5000)
@@ -276,7 +344,7 @@ fn prompt_text_is_capped_and_stripped_of_control_characters() {
 #[test]
 fn line_breaks_in_prompt_text_survive() {
     let h = hub();
-    let token = h.hub.issue_token();
+    let token = h.hub.issue_token(context());
     let asked = h.ask(token.value(), "line one\r\nline two (yes/no)? ");
     let request = h.requested();
     assert_eq!(request.text, "line one\nline two (yes/no)? ");
@@ -289,7 +357,7 @@ fn line_breaks_in_prompt_text_survive() {
 fn oversized_or_malformed_frames_close_the_connection() {
     use std::io::{Read, Write};
     let h = hub();
-    let token = h.hub.issue_token();
+    let token = h.hub.issue_token(context());
     let closed = |bytes: &[u8]| {
         let mut stream = prompt_connect(h.hub.socket_path()).unwrap();
         stream.set_timeout(Some(WAIT)).unwrap();
@@ -348,7 +416,7 @@ fn a_stale_socket_file_does_not_stop_the_hub() {
         let _ = tx.send(e);
     })
     .unwrap();
-    let token = hub.issue_token();
+    let token = hub.issue_token(context());
     let asked = {
         let path = hub.socket_path().to_path_buf();
         let token = token.value().to_string();
@@ -364,7 +432,7 @@ fn a_stale_socket_file_does_not_stop_the_hub() {
 #[test]
 fn shutdown_answers_every_pending_prompt_with_a_refusal() {
     let h = hub();
-    let token = h.hub.issue_token();
+    let token = h.hub.issue_token(context());
     let asked = h.ask(token.value(), "Password: ");
     h.requested();
     h.hub.shutdown();
@@ -386,7 +454,7 @@ fn secret_answers_are_registered_for_redaction_before_delivery() {
         None,
         Some(h.hub.clone()),
     );
-    let token = h.hub.issue_token();
+    let token = h.hub.issue_token(context());
 
     let asked = h.ask(token.value(), "Username: ");
     let request = h.requested();
@@ -405,8 +473,8 @@ fn secret_answers_are_registered_for_redaction_before_delivery() {
 #[test]
 fn tokens_are_long_random_and_distinct() {
     let h = hub();
-    let a = h.hub.issue_token();
-    let b = h.hub.issue_token();
+    let a = h.hub.issue_token(context());
+    let b = h.hub.issue_token(context());
     assert!(a.value().len() >= 43, "{}", a.value().len());
     assert_ne!(a.value(), b.value());
 }
@@ -414,7 +482,7 @@ fn tokens_are_long_random_and_distinct() {
 #[test]
 fn after_a_cancel_the_same_operation_raises_no_new_prompt() {
     let h = hub();
-    let token = h.hub.issue_token();
+    let token = h.hub.issue_token(context());
     let asked = h.ask(token.value(), "Password: ");
     let request = h.requested();
     h.hub.answer(request.prompt_id, None);
@@ -427,7 +495,7 @@ fn after_a_cancel_the_same_operation_raises_no_new_prompt() {
 #[test]
 fn after_a_timeout_the_same_operation_raises_no_new_prompt() {
     let h = hub_with_timeout(Duration::from_millis(200));
-    let token = h.hub.issue_token();
+    let token = h.hub.issue_token(context());
     let asked = h.ask(token.value(), "Password: ");
     let request = h.requested();
     assert_eq!(h.withdrawn(), request.prompt_id);

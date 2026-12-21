@@ -7,6 +7,10 @@ import { Workspace } from "./features/layout/Workspace";
 import { ConfirmDialog } from "./features/confirm/ConfirmDialog";
 import { notifyError, Notices } from "./features/oplog/Notice";
 import { discardAll } from "./features/conflicts/drafts";
+import { CloneDialog } from "./features/remotes/CloneDialog";
+import { cancelRepoOps } from "./features/remotes/ops";
+import { ProgressToast } from "./features/remotes/ProgressToast";
+import { PromptLayer } from "./features/remotes/PromptDialog";
 import { closeTerminal } from "./features/terminal/sessions";
 
 type Startup = { state: "checking" } | { state: "ready" } | { state: "failed"; error: CoreError };
@@ -18,6 +22,7 @@ export default function App() {
   const [activeId, setActiveId] = useState<RepoId | null>(null);
   const [recent, setRecent] = useState<string[]>([]);
   const [notices, setNotices] = useState<string[]>([]);
+  const [cloning, setCloning] = useState(false);
 
   const report = (e: unknown) => notifyError(toCoreError(e));
 
@@ -57,6 +62,8 @@ export default function App() {
 
   function close(id: RepoId) {
     closeTerminal(id);
+    // A fetch, pull or push still running for the tab is cancelled: nothing would show it.
+    cancelRepoOps(id);
     commands.repoClose(id).then(
       // Its conflict-editor drafts and notes go with the tab, once the tab is gone:
       // forgetting them while it is shown would open its editor afresh, asking the
@@ -106,17 +113,21 @@ export default function App() {
         onClose={close}
         onOpen={() => commands.repoOpenDialog().then(refreshIfOpened, report)}
         onInit={() => commands.repoInitDialog().then(refreshIfOpened, report)}
+        onClone={() => setCloning(true)}
       />
       <Messages notices={notices} onDismissNotice={(i) => setNotices((l) => l.filter((_, j) => j !== i))} />
       <Notices />
       <ConfirmDialog />
+      <PromptLayer />
+      <ProgressToast />
+      {cloning && <CloneDialog onClose={() => setCloning(false)} onCloned={() => refresh()} />}
       {active ? (
         <main className="flex min-h-0 flex-1 flex-col">
           <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3 text-sm">
             <h1 className="font-semibold">{active.name}</h1>
             <p className="text-fg-muted">{describeHead(headNow?.id === active.id ? headNow.head : active.head)}</p>
           </header>
-          <Workspace key={active.id} repoId={active.id} onError={report} />
+          <Workspace key={active.id} repoId={active.id} name={active.name} onError={report} />
         </main>
       ) : (
         <main className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1">

@@ -35,7 +35,7 @@ fn setup_with(repo: TestRepo, env: EnvSource, askpass: Option<PathBuf>) -> Setup
         counter.fetch_add(1, Ordering::SeqCst);
     }));
     let runner = GitRunner::new(locate_git().unwrap(), env, oplog.clone(), askpass, None);
-    let writer = RepoWriter::new(repo.repo(), Arc::new(runner));
+    let writer = RepoWriter::new(repo.repo(), Arc::new(runner), 1);
     Setup {
         repo,
         oplog,

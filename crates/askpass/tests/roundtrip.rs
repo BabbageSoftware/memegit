@@ -15,13 +15,27 @@ use common::TestRepo;
 use memegit_core::ErrorKind;
 use memegit_core::oplog::OpLog;
 use memegit_core::platform::locate_git;
-use memegit_core::prompt::{PromptEvent, PromptHub, PromptRequest};
+use memegit_core::prompt::{
+    PromptAsker, PromptContext, PromptEvent, PromptHub, PromptOperation, PromptRequest,
+};
 use memegit_core::write::{CancelToken, EnvSource, GitCmd, GitRunner, RepoWriter};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_memegit-askpass");
 const WAIT: Duration = Duration::from_secs(20);
 
 const PASSWORD: &str = "pw-7f3a9c-not-in-any-log";
+
+/// The context the tests' tokens carry: a run with no operation in repository 1.
+fn context() -> PromptContext {
+    PromptContext {
+        op_id: None,
+        operation: PromptOperation::OtherGitCommand,
+        asker: PromptAsker::Repository {
+            id: 1,
+            name: "repo".into(),
+        },
+    }
+}
 
 struct Setup {
     repo: TestRepo,
@@ -50,7 +64,7 @@ fn setup() -> Setup {
         Some(HELPER.into()),
         Some(hub.clone()),
     );
-    let writer = Arc::new(RepoWriter::new(repo.repo(), Arc::new(runner)));
+    let writer = Arc::new(RepoWriter::new(repo.repo(), Arc::new(runner), 1));
     Setup {
         repo,
         hub,
@@ -227,7 +241,7 @@ fn cancelling_the_operation_withdraws_its_prompt() {
 #[test]
 fn hub_shutdown_with_a_pending_prompt_unblocks_the_helper_with_exit_1() {
     let s = setup();
-    let token = s.hub.issue_token();
+    let token = s.hub.issue_token(context());
     let sock = s.hub.socket_path().to_string_lossy().into_owned();
     let child = helper(&[
         ("MEMEGIT_ASKPASS_SOCK", &sock),
@@ -242,7 +256,7 @@ fn hub_shutdown_with_a_pending_prompt_unblocks_the_helper_with_exit_1() {
 #[test]
 fn helper_prints_only_the_answer() {
     let s = setup();
-    let token = s.hub.issue_token();
+    let token = s.hub.issue_token(context());
     let sock = s.hub.socket_path().to_string_lossy().into_owned();
     let child = helper(&[
         ("MEMEGIT_ASKPASS_SOCK", &sock),
@@ -259,7 +273,7 @@ fn helper_prints_only_the_answer() {
 #[test]
 fn helper_exits_1_with_nothing_on_stdout_on_every_failure() {
     let s = setup();
-    let token = s.hub.issue_token();
+    let token = s.hub.issue_token(context());
     let sock = s.hub.socket_path().to_string_lossy().into_owned();
     let missing = Path::new(&sock).with_file_name("missing.sock");
     let missing = missing.to_string_lossy();
@@ -291,7 +305,7 @@ fn helper_exits_1_with_nothing_on_stdout_on_every_failure() {
 
     // An answer Git would misread is refused rather than printed. A new
     // operation's token: the cancelled one raises no more prompts.
-    let fresh = s.hub.issue_token();
+    let fresh = s.hub.issue_token(context());
     let child = helper(&[
         ("MEMEGIT_ASKPASS_SOCK", &sock),
         ("MEMEGIT_ASKPASS_TOKEN", fresh.value()),

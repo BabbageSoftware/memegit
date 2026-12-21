@@ -18,10 +18,15 @@ const commands = vi.hoisted(() => ({
   termResize: vi.fn(),
   termClose: vi.fn(),
   termAck: vi.fn(),
+  promptCurrent: vi.fn(() => Promise.resolve([])),
 }));
 vi.mock("../../ipc/bindings", () => ({
   commands,
-  events: { repoChanged: { listen: () => Promise.resolve(() => {}) } },
+  events: {
+    repoChanged: { listen: () => Promise.resolve(() => {}) },
+    promptRequested: { listen: () => Promise.resolve(() => {}) },
+    promptWithdrawn: { listen: () => Promise.resolve(() => {}) },
+  },
 }));
 
 /** Every channel the interface made for a session's output. */

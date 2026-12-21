@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use memegit_core::graph::{GraphLen, GraphStore};
 use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::GitLocation;
-use memegit_core::prompt::PromptHub;
+use memegit_core::prompt::{PromptHub, PromptRequest};
 use memegit_core::terminal::{OUTPUT_WINDOW, OutputWindow, TermSession};
 use memegit_core::watch::{ChangeScope, Watcher};
 use memegit_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
@@ -172,7 +172,9 @@ pub struct AppState {
     /// One write queue per open repository, made on first use.
     writers: Mutex<HashMap<RepoId, Arc<RepoWriter>>>,
     /// Set once by [`AppState::use_prompts`]: the credential prompt hub and the
-    /// askpass helper that talks to it.
+    /// askpass helper that talks to it. A `OnceLock`, read without a lock. Lock order:
+    /// the hub's own lock is taken alone, never while an `AppState` lock is held, and no
+    /// `AppState` lock is taken while it is held.
     prompts: OnceLock<(Arc<PromptHub>, Option<PathBuf>)>,
     /// One graph per open tab. Lock order: `graphs`, then `session`, then `gone`; never
     /// taken while `session`, `watchers` or `writers` is held, and held while starting
@@ -245,6 +247,11 @@ impl RunningOp<'_> {
     /// What [`AppState::op_cancel`] cancels.
     pub fn cancel_token(&self) -> &CancelToken {
         &self.cancel
+    }
+
+    /// The operation's id, in lower case.
+    pub fn id(&self) -> &str {
+        &self.id
     }
 }
 
@@ -321,6 +328,16 @@ impl AppState {
         let _ = self.prompts.set((hub, askpass));
     }
 
+    /// The credential prompts waiting for an answer, oldest first; empty without a hub.
+    /// Lock order: `prompts` is a `OnceLock` (no lock); the hub's own lock is taken
+    /// alone, with no `AppState` lock held.
+    pub fn prompts_pending(&self) -> Vec<PromptRequest> {
+        match self.prompts.get() {
+            Some((hub, _)) => hub.pending(),
+            None => Vec::new(),
+        }
+    }
+
     /// Answers credential prompt `prompt_id`; `None` cancels it. Ignored when that
     /// prompt is not pending.
     pub fn prompt_answer(&self, prompt_id: u64, answer: Option<String>) {
@@ -391,7 +408,7 @@ impl AppState {
         let runner = writes.runner.clone()?;
         let writer = writers
             .entry(id)
-            .or_insert_with(|| Arc::new(RepoWriter::new(repo, runner)));
+            .or_insert_with(|| Arc::new(RepoWriter::new(repo, runner, id.0)));
         Ok(writer.clone())
     }
 

@@ -12,6 +12,7 @@
 use gix::hash::ObjectId;
 use serde::{Deserialize, Serialize};
 
+use crate::prompt::PromptOperation;
 use crate::read::commits::parse_oid;
 use crate::read::status::{self, OpKind, Status};
 use crate::write::{CancelToken, GitCmd, RepoWriter, WriteTurn};
@@ -142,7 +143,19 @@ pub(crate) async fn run_may_stop_cancellable(
     cmd: GitCmd,
     cancel: &CancelToken,
 ) -> Result<OpOutcome> {
-    let err = match turn.run_cancellable(cmd, cancel).await {
+    run_may_stop_as(turn, cmd, PromptOperation::OtherGitCommand, None, cancel).await
+}
+
+/// [`run_may_stop_cancellable`] for a run that is part of `operation`, named `op_id`
+/// when it has one (see [`WriteTurn::run_as`]).
+pub(crate) async fn run_may_stop_as(
+    turn: &WriteTurn<'_>,
+    cmd: GitCmd,
+    operation: PromptOperation,
+    op_id: Option<&str>,
+    cancel: &CancelToken,
+) -> Result<OpOutcome> {
+    let err = match turn.run_as(cmd, operation, op_id, cancel).await {
         Ok(_) => return Ok(OpOutcome::Done),
         Err(e) if e.kind == ErrorKind::GitFailed => e,
         Err(e) => return Err(e),

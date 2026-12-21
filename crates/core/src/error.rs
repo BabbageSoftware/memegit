@@ -24,6 +24,11 @@ pub enum ErrorKind {
     Busy,
     Io,
     Internal,
+    /// A push (not forced) that the remote refused because the remote branch has
+    /// commits this one does not: Git's `[rejected]` with `non-fast-forward`, `fetch
+    /// first` or `stale info`. Not set for a hook's refusal (`[remote rejected]`),
+    /// authentication, the network, or a missing upstream; those stay `GitFailed`.
+    PushRejected,
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;

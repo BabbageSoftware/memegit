@@ -1,0 +1,364 @@
+/**
+ * The dialog through which Git and SSH ask the person for a user name, password,
+ * passphrase or a yes/no answer (§7.5). Mounted once by the app (`<PromptLayer />`).
+ *
+ * Which prompts are pending comes from the core: `PromptRequested` adds one,
+ * `PromptWithdrawn` removes it (its operation ended or was cancelled), and on mount
+ * `prompt_current` lists those raised before the app listened. Both paths are matched by
+ * prompt id: an id seen through both is shown once, an id the core no longer lists is
+ * closed. One prompt is shown at a time, the oldest first; each is answered once, to its
+ * own id.
+ *
+ * The dialog says who asks (the repository or clone, and the operation, as the core
+ * attached them) above Git's own text, which is shown as text with its line breaks. Each
+ * value is isolated (`<bdi>`) and the title and text scroll within bounds, so the input
+ * and the buttons always stay in view.
+ *
+ * What is typed lives only in the input element: never in React state, never logged.
+ * It is read once when sent, and the input is emptied on answer, on refusal and, first
+ * of all, on withdrawal. A secret prompt's input is masked, with no autocomplete,
+ * autocorrect or spell check, and no "show" toggle: the dialog is for one short answer,
+ * and a visible password on screen is the larger risk.
+ *
+ * Closing the dialog (Escape or "Refuse") answers nothing, so Git's request fails.
+ *
+ * Withdrawn while shown (its operation ended, was cancelled or timed out), the dialog
+ * does not vanish under the person's fingers: its input is emptied and removed, and it
+ * stays in place as a notice ("… no longer needs this. Nothing was sent.") with one
+ * Close button, which has the focus. Every key is swallowed. The keyboard closes it
+ * (Enter, Space or Escape) only after a quiet moment, `KEYBOARD_CLOSE_QUIET_MS` with no
+ * key pressed since the notice appeared or since the last key: someone still typing a
+ * passphrase with spaces would otherwise close it with a Space and type the rest into
+ * the next prompt. A pointer click on Close closes it at once. Only the person closes
+ * it; a prompt queued behind it
+ * is shown after that, with an empty field. When the notice closes, focus is left on the
+ * page, never put into a text field. A prompt that closes without the person's answer
+ * (withdrawn, or no longer listed by the core) gives focus back to the control that had
+ * it before only if that control is not editable. After the person's own Send or
+ * Refuse, focus goes back to that control even if it is editable: they finished typing
+ * and pressed Enter, which the dialog consumed.
+ *
+ * Layers: this dialog is drawn above the confirmation dialog. While it is shown, the
+ * confirmation is inert (see `ConfirmDialog`): it takes no focus and no key, so Enter
+ * typed here can never confirm it, and its opening can never move focus out of a
+ * password field. Keys typed here act only on this dialog's own form.
+ */
+import { useEffect, useId, useRef, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { commands, events, type PromptContext, type PromptRequest } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { notifyError } from "../oplog/Notice";
+
+// ---- the pending prompts, outside React so the confirmation dialog can see them ----
+
+type Layer = {
+  /** Waiting for an answer, oldest first; the first is shown unless `notice` is. */
+  pending: PromptRequest[];
+  /** A shown prompt that was withdrawn, kept as a notice until the person closes it. */
+  notice: PromptRequest | null;
+};
+
+let layer: Layer = { pending: [], notice: null };
+/** Ids answered or withdrawn: never shown again, whatever arrives late. */
+const finished = new Set<number>();
+const listeners = new Set<() => void>();
+/** Empties the input of the prompt shown, by id; registered by its dialog. */
+const clearers = new Map<number, () => void>();
+
+function publish(next: Layer) {
+  layer = next;
+  for (const l of [...listeners]) l();
+}
+
+function add(request: PromptRequest) {
+  if (finished.has(request.prompt_id) || layer.pending.some((p) => p.prompt_id === request.prompt_id)) return;
+  publish({ ...layer, pending: [...layer.pending, request].sort((a, b) => a.prompt_id - b.prompt_id) });
+}
+
+/** The prompt was answered (by the person): it leaves the queue. */
+function finish(promptId: number) {
+  finished.add(promptId);
+  clearers.get(promptId)?.();
+  if (layer.pending.some((p) => p.prompt_id === promptId)) {
+    publish({ ...layer, pending: layer.pending.filter((p) => p.prompt_id !== promptId) });
+  }
+}
+
+/** The core no longer wants prompt `promptId`; shown, it becomes the notice. */
+function withdraw(promptId: number) {
+  if (finished.has(promptId)) return;
+  const shown = layer.notice === null && layer.pending[0]?.prompt_id === promptId ? layer.pending[0] : null;
+  finished.add(promptId);
+  // Emptied before anything else, the field then removed with the dialog's form.
+  clearers.get(promptId)?.();
+  const pending = layer.pending.filter((p) => p.prompt_id !== promptId);
+  if (pending.length !== layer.pending.length || shown) publish({ pending, notice: shown ?? layer.notice });
+}
+
+/**
+ * How long no key must be pressed before the keyboard may close a withdrawn prompt's
+ * notice: longer than the gap between keys of someone typing, so the rest of a
+ * passphrase typed through a withdrawal (spaces and Enter included) never closes it.
+ */
+export const KEYBOARD_CLOSE_QUIET_MS = 1000;
+
+function closeNotice() {
+  if (layer.notice) publish({ ...layer, notice: null });
+}
+
+export function subscribePrompts(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+}
+
+/** Whether a prompt (or a withdrawn prompt's notice) is shown now. */
+export function promptShown(): boolean {
+  return layer.pending.length > 0 || layer.notice !== null;
+}
+
+/** Tests only. */
+export function resetPromptsForTests(): void {
+  finished.clear();
+  clearers.clear();
+  publish({ pending: [], notice: null });
+}
+
+/** Sends `answer` (null: refuse) to prompt `promptId`, once. */
+function answer(promptId: number, value: string | null) {
+  if (finished.has(promptId)) return;
+  finish(promptId);
+  commands.promptAnswer(promptId, value).then(undefined, (e) => notifyError(toCoreError(e)));
+}
+
+// ---- the layer ----
+
+/** Listens for prompts while mounted and shows the oldest pending one, or a notice. */
+export function PromptLayer() {
+  const shown = useSyncExternalStore(subscribePrompts, () => layer);
+
+  useEffect(() => {
+    let live = true;
+    const stops: (() => void)[] = [];
+    const started = [
+      events.promptRequested.listen(({ payload }) => add(payload as PromptRequest)),
+      events.promptWithdrawn.listen(({ payload }) => withdraw(payload.prompt_id)),
+    ];
+    Promise.all(started).then(
+      (fns) => {
+        if (!live) return fns.forEach((f) => f());
+        stops.push(...fns);
+        // Prompts raised before the listeners were in place. Ones held now that the core
+        // no longer lists have been answered or withdrawn meanwhile; ones that arrive
+        // while it answers are kept.
+        const known = layer.pending.map((p) => p.prompt_id);
+        commands.promptCurrent().then(
+          (list) => {
+            if (!live) return;
+            const listed = new Set(list.map((p) => p.prompt_id));
+            for (const id of known) if (!listed.has(id)) withdraw(id);
+            list.forEach((p) => add(p as PromptRequest));
+          },
+          (e) => notifyError(toCoreError(e)),
+        );
+      },
+      (e) => console.error("could not listen to credential prompts", e),
+    );
+    return () => {
+      live = false;
+      stops.forEach((s) => s());
+    };
+  }, []);
+
+  if (shown.notice) return <PromptDialog key={`notice-${shown.notice.prompt_id}`} request={shown.notice} waiting={shown.pending.length} withdrawn />;
+  const front = shown.pending[0];
+  if (!front) return null;
+  // A new prompt gets a new form, so nothing typed for one can reach another.
+  return <PromptDialog key={front.prompt_id} request={front} waiting={shown.pending.length - 1} />;
+}
+
+/** The operation that asks, in words: "Fetch", "Clone", "A Git command". */
+export function operationName(context: PromptContext): string {
+  return context.operation === "OtherGitCommand" ? "A Git command" : context.operation;
+}
+
+/** Who asks, each value isolated: "Fetch in the repository “app”". */
+function asker(context: PromptContext): ReactNode {
+  const a = context.asker;
+  const operation = operationName(context);
+  if (a.kind === "Repository") {
+    return (
+      <>
+        {operation} in the repository “<bdi>{a.name}</bdi>”
+      </>
+    );
+  }
+  return (
+    <>
+      {operation} of <bdi>{a.address}</bdi> into a new folder “<bdi>{a.folder}</bdi>”
+    </>
+  );
+}
+
+/** Whether `el` takes typed text. */
+function editable(el: HTMLElement): boolean {
+  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || el.isContentEditable;
+}
+
+type DialogProps = { request: PromptRequest; waiting: number; withdrawn?: boolean };
+
+/** One prompt, or its notice once withdrawn. Exported for tests; shown through `PromptLayer`. */
+export function PromptDialog({ request, waiting, withdrawn = false }: DialogProps) {
+  const input = useRef<HTMLInputElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  const box = useRef<HTMLFormElement>(null);
+  // How the dialog ended: by the person's own Send or Refuse, or not.
+  const answered = useRef(false);
+  // When the notice appeared or a key was last pressed on it.
+  const lastKey = useRef(Date.now());
+  const titleId = useId();
+  const textId = useId();
+  const operation = operationName(request.context);
+
+  useEffect(() => {
+    const before = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    if (withdrawn) close.current?.focus();
+    else input.current?.focus();
+    const field = input.current;
+    if (field) clearers.set(request.prompt_id, () => (field.value = ""));
+    return () => {
+      // Whatever was typed goes with the dialog.
+      if (field) field.value = "";
+      clearers.delete(request.prompt_id);
+      const active = document.activeElement;
+      const stranded = !active || active === document.body || (box.current?.contains(active) ?? false) || !active.isConnected;
+      if (!stranded) return;
+      if (before?.isConnected && (answered.current || !editable(before))) before.focus();
+      else if (active instanceof HTMLElement && active !== document.body) active.blur();
+    };
+  }, []);
+
+  function send(e: FormEvent) {
+    e.preventDefault();
+    const field = input.current;
+    if (withdrawn || !field) return;
+    const value = field.value;
+    field.value = "";
+    answered.current = true;
+    answer(request.prompt_id, value);
+  }
+
+  function refuse() {
+    if (input.current) input.current.value = "";
+    answered.current = true;
+    answer(request.prompt_id, null);
+  }
+
+  function onKeyDown(e: KeyboardEvent) {
+    // Keys typed here stay here.
+    e.stopPropagation();
+    if (withdrawn) {
+      // Every key is swallowed; Enter, Space or Escape close only after a quiet moment.
+      e.preventDefault();
+      const now = Date.now();
+      const quiet = now - lastKey.current >= KEYBOARD_CLOSE_QUIET_MS;
+      lastKey.current = now;
+      if (quiet && (e.key === "Enter" || e.key === " " || e.key === "Escape")) closeNotice();
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      refuse();
+    } else if (e.key === "Tab") {
+      const focusable = [...(box.current?.querySelectorAll<HTMLElement>("input, button") ?? [])];
+      const at = focusable.indexOf(document.activeElement as HTMLElement);
+      const next = focusable[(at + (e.shiftKey ? -1 : 1) + focusable.length) % focusable.length];
+      e.preventDefault();
+      next?.focus();
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-fg/30 p-6" onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}>
+      <form
+        ref={box}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={textId}
+        data-prompt-dialog=""
+        onSubmit={send}
+        onKeyDown={onKeyDown}
+        onKeyUp={(e) => {
+          // A Space released on Close would click it: the keyboard closes only through onKeyDown.
+          if (withdrawn) e.preventDefault();
+        }}
+        className="flex max-h-full w-full max-w-md flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
+      >
+        <h2 id={titleId} className="max-h-24 min-h-0 shrink overflow-y-auto font-semibold break-words">
+          {asker(request.context)} {withdrawn ? "no longer needs this." : `asks for ${request.secret ? "a secret" : "an answer"}`}
+        </h2>
+        {withdrawn ? (
+          <p id={textId} aria-live="polite" className="shrink-0">
+            Nothing was sent. {operation === "A Git command" ? "The command" : `The ${operation.toLowerCase()}`} ended or was
+            cancelled before an answer.
+          </p>
+        ) : null}
+        {withdrawn && <p className="shrink-0 text-xs text-fg-muted">Stop typing to close this with the keyboard.</p>}
+        {withdrawn ? null : (
+          <p id={textId} className="max-h-60 min-h-0 shrink overflow-y-auto rounded border border-border bg-surface p-2 font-mono text-xs break-words whitespace-pre-wrap">
+            <bdi>{request.text}</bdi>
+          </p>
+        )}
+        {!withdrawn && (
+          <input
+            ref={input}
+            type={request.secret ? "password" : "text"}
+            aria-label={request.secret ? "Secret answer" : "Answer"}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            className="shrink-0 rounded border border-border bg-bg px-2 py-1 font-mono text-sm focus-visible:outline-2 focus-visible:outline-accent"
+          />
+        )}
+        {!withdrawn && (
+          <p className="shrink-0 text-xs text-fg-muted">
+            The text above comes from Git or the server. Refusing answers nothing, so the{" "}
+            {operation === "A Git command" ? "command" : operation.toLowerCase()} fails to sign in.
+          </p>
+        )}
+        {waiting > 0 && <p className="shrink-0 text-xs text-fg-muted">{waiting} more waiting after this one.</p>}
+        <div className="flex shrink-0 justify-end gap-2">
+          {withdrawn ? (
+            <button
+              ref={close}
+              type="button"
+              className="rounded border border-border px-3 py-1 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent"
+              onClick={(e) => {
+                // A click the keyboard made (detail 0) goes through the quiet moment instead.
+                if (e.detail > 0) closeNotice();
+              }}
+            >
+              Close
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="rounded border border-border px-3 py-1 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent"
+                onClick={refuse}
+              >
+                Refuse
+              </button>
+              <button
+                type="submit"
+                className="rounded border border-accent bg-accent px-3 py-1 font-semibold text-bg hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                Send
+              </button>
+            </>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+}

@@ -126,6 +126,12 @@ export const commands = {
 	 */
 	promptAnswer: (promptId: PromptId, answer: string | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("prompt_answer", { promptId, answer }, options),
 	/**
+	 * The credential prompts waiting for an answer now, oldest first; the first is the one
+	 * shown. For an interface that starts listening after a prompt was raised. Never holds
+	 * an answer.
+	 */
+	promptCurrent: (options?: InvokeOptions) => __TAURI_INVOKE<PromptRequest_Serialize[]>("prompt_current", undefined, options),
+	/**
 	 * Clones `url` into a new folder inside `dest`, the folder chosen with
 	 * `pick_directory`, and opens it in a tab. The new folder is named from the URL as Git
 	 * names it (`https://host/team/app.git` → `app`); it must not exist yet or must be
@@ -141,10 +147,17 @@ export const commands = {
 	pull: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull", { id, opId }, options),
 	/**
 	 * Pushes the current branch of repository `id`, setting its upstream when it has none.
-	 * `force_with_lease` replaces the remote branch only if it has not moved since it was
-	 * last fetched; the interface confirms first.
+	 * `lease`: force the push with `--force-with-lease`, replacing the remote branch only if
+	 * it is still at that commit id, the `tracking_oid` of `push_target` the person saw; the
+	 * interface confirms first. `PushRejected` when a push that is not forced is refused
+	 * because the remote branch has commits this one does not.
 	 */
-	push: (id: RepoId, forceWithLease: boolean, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push", { id, forceWithLease, opId }, options),
+	push: (id: RepoId, lease: string | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push", { id, lease, opId }, options),
+	/**
+	 * Where a push of repository `id`'s current branch would go, and where its remote
+	 * branch was at the last fetch: what a force push confirmation shows and leases on.
+	 */
+	pushTarget: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PushTarget_Serialize>("push_target", { id }, options),
 	/**
 	 * Cancels running operation `op_id`, which then fails as `Cancelled`. Does nothing
 	 * when no such operation is running.
@@ -205,7 +218,7 @@ export const events = {
 	graphProgress: makeEvent<GraphProgress, GraphProgress>("graph-progress"),
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
 	opProgress: makeEvent<OpProgress_Serialize, OpProgress_Deserialize>("op-progress"),
-	promptRequested: makeEvent<PromptRequested, PromptRequested>("prompt-requested"),
+	promptRequested: makeEvent<PromptRequested_Serialize, PromptRequested_Deserialize>("prompt-requested"),
 	promptWithdrawn: makeEvent<PromptWithdrawn, PromptWithdrawn>("prompt-withdrawn"),
 	repoChanged: makeEvent<RepoChanged, RepoChanged>("repo-changed"),
 	repoGone: makeEvent<RepoGone, RepoGone>("repo-gone"),
@@ -452,7 +465,14 @@ export type Edge = {
 };
 
 /**  What went wrong, so the interface can choose how to present it. */
-export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "PathOutsideRepo" | "GitFailed" | "NotMerged" | "Cancelled" | "PromptRefused" | "Busy" | "Io" | "Internal";
+export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "PathOutsideRepo" | "GitFailed" | "NotMerged" | "Cancelled" | "PromptRefused" | "Busy" | "Io" | "Internal" | 
+/**
+ *  A push (not forced) that the remote refused because the remote branch has
+ *  commits this one does not: Git's `[rejected]` with `non-fast-forward`, `fetch
+ *  first` or `stale info`. Not set for a hook's refusal (`[remote rejected]`),
+ *  authentication, the network, or a missing upstream; those stay `GitFailed`.
+ */
+"PushRejected";
 
 /**
  *  One changed file. `path` is repo-relative with `/` separators; a path that is not valid
@@ -781,14 +801,69 @@ export type Person = {
 	email: string,
 };
 
+/**  Where the asking Git run works. */
+export type PromptAsker = 
+/**  An open repository: the id its tab has and the name the tab shows. */
+{ kind: "Repository"; id: number; name: string } | 
+/**
+ *  A clone, which has no repository yet: the name of the folder it creates and the
+ *  address with no user name or password (`https://host/team/app.git`).
+ */
+{ kind: "Clone"; folder: string; address: string };
+
+/**
+ *  Which Git run a prompt comes from. Attached by the core when it issues the run's
+ *  token, from what it knows about that run: never from the helper, from Git's text,
+ *  or from the interface. Holds nothing secret and nothing the remote sent.
+ */
+export type PromptContext = PromptContext_Serialize | PromptContext_Deserialize;
+
+/**
+ *  Which Git run a prompt comes from. Attached by the core when it issues the run's
+ *  token, from what it knows about that run: never from the helper, from Git's text,
+ *  or from the interface. Holds nothing secret and nothing the remote sent.
+ */
+export type PromptContext_Deserialize = {
+	/**
+	 *  The `op_id` of the clone, fetch, pull or push this run belongs to; `None` for a
+	 *  run that has none.
+	 */
+	op_id?: string | null,
+	operation: PromptOperation,
+	asker: PromptAsker,
+};
+
+/**
+ *  Which Git run a prompt comes from. Attached by the core when it issues the run's
+ *  token, from what it knows about that run: never from the helper, from Git's text,
+ *  or from the interface. Holds nothing secret and nothing the remote sent.
+ */
+export type PromptContext_Serialize = {
+	/**
+	 *  The `op_id` of the clone, fetch, pull or push this run belongs to; `None` for a
+	 *  run that has none.
+	 */
+	op_id: string | null,
+	operation: PromptOperation,
+	asker: PromptAsker,
+};
+
 /**
  *  A credential prompt's id, from `PromptRequested`. A plain TypeScript `number`:
  *  never near 2^32.
  */
 export type PromptId = number;
 
+/**  What the asking Git run is doing. */
+export type PromptOperation = "Fetch" | "Pull" | "Push" | "Clone" | 
+/**  Any other Git command (for example one whose hook contacts a server). */
+"OtherGitCommand";
+
 /**  A prompt to show the person. */
-export type PromptRequest = {
+export type PromptRequest = PromptRequest_Serialize | PromptRequest_Deserialize;
+
+/**  A prompt to show the person. */
+export type PromptRequest_Deserialize = {
 	/**
 	 *  Names the prompt in [`PromptHub::answer`]. Increases by one from 1. A plain
 	 *  TypeScript `number`: never near 2^32.
@@ -801,13 +876,45 @@ export type PromptRequest = {
 	text: string,
 	/**  True when the answer should be typed hidden (a password or passphrase). */
 	secret: boolean,
+	/**  Who asks and for what: set by the core when it starts the Git run that asks. */
+	context: PromptContext_Deserialize,
+};
+
+/**  A prompt to show the person. */
+export type PromptRequest_Serialize = {
+	/**
+	 *  Names the prompt in [`PromptHub::answer`]. Increases by one from 1. A plain
+	 *  TypeScript `number`: never near 2^32.
+	 */
+	prompt_id: number,
+	/**
+	 *  What Git or SSH asked, as plain text: at most [`MAX_TEXT_CHARS`] characters,
+	 *  no control characters except line breaks.
+	 */
+	text: string,
+	/**  True when the answer should be typed hidden (a password or passphrase). */
+	secret: boolean,
+	/**  Who asks and for what: set by the core when it starts the Git run that asks. */
+	context: PromptContext_Serialize,
 };
 
 /**
  *  Git or SSH asks for a username, password or passphrase: show this prompt and
  *  answer it with `prompt_answer`. Only one is shown at a time.
  */
-export type PromptRequested = PromptRequest;
+export type PromptRequested = PromptRequested_Serialize | PromptRequested_Deserialize;
+
+/**
+ *  Git or SSH asks for a username, password or passphrase: show this prompt and
+ *  answer it with `prompt_answer`. Only one is shown at a time.
+ */
+export type PromptRequested_Deserialize = PromptRequest_Deserialize;
+
+/**
+ *  Git or SSH asks for a username, password or passphrase: show this prompt and
+ *  answer it with `prompt_answer`. Only one is shown at a time.
+ */
+export type PromptRequested_Serialize = PromptRequest_Serialize;
 
 /**
  *  The prompt shown is no longer wanted (its Git command ended or it timed out):
@@ -816,6 +923,45 @@ export type PromptRequested = PromptRequest;
 export type PromptWithdrawn = {
 	/**  A plain TypeScript `number`: never near 2^32. */
 	prompt_id: number,
+};
+
+/**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
+export type PushTarget = PushTarget_Serialize | PushTarget_Deserialize;
+
+/**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
+export type PushTarget_Deserialize = {
+	/**  The remote pushed to. */
+	remote: string,
+	/**  The branch on the remote, e.g. `main`. */
+	branch: string,
+	/**  This repository's copy of that branch, e.g. `origin/main`. */
+	tracking: string,
+	/**
+	 *  The commit `tracking` points at: where the remote branch was at the last fetch.
+	 *  `None` when there is no such copy (never fetched): a forced push is then not
+	 *  possible.
+	 */
+	tracking_oid?: string | null,
+	/**  True when the push also sets the branch's upstream (it has none). */
+	sets_upstream: boolean,
+};
+
+/**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
+export type PushTarget_Serialize = {
+	/**  The remote pushed to. */
+	remote: string,
+	/**  The branch on the remote, e.g. `main`. */
+	branch: string,
+	/**  This repository's copy of that branch, e.g. `origin/main`. */
+	tracking: string,
+	/**
+	 *  The commit `tracking` points at: where the remote branch was at the last fetch.
+	 *  `None` when there is no such copy (never fetched): a forced push is then not
+	 *  possible.
+	 */
+	tracking_oid: string | null,
+	/**  True when the push also sets the branch's upstream (it has none). */
+	sets_upstream: boolean,
 };
 
 /**  What a reference label stands for. */
