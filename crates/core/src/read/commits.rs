@@ -1,0 +1,203 @@
+//! One commit's details and the files it changed.
+
+use gix::bstr::BStr;
+use gix::hash::ObjectId;
+use gix::object::tree::diff::ChangeDetached;
+use gix::objs::tree::{EntryKind, EntryMode};
+use serde::Serialize;
+
+use super::{lossy, read_error};
+use crate::{CoreError, ErrorKind, Repo, Result};
+
+/// The author or committer of a commit.
+#[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
+pub struct Person {
+    pub name: String,
+    pub email: String,
+}
+
+/// How a file changed.
+#[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Debug)]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    /// Changed between a file, a symbolic link and a submodule.
+    TypeChanged,
+    Untracked,
+    Conflicted,
+}
+
+/// One changed file. `path` is repo-relative with `/` separators; a path that is not valid
+/// UTF-8 is shown lossily.
+#[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
+pub struct FileChange {
+    pub path: String,
+    /// The path before a rename.
+    pub old_path: Option<String>,
+    pub kind: ChangeKind,
+}
+
+/// Everything the commit panel shows about one commit.
+#[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
+pub struct CommitDetails {
+    pub oid: String,
+    /// The full message, decoded lossily.
+    pub message: String,
+    pub author: Person,
+    pub committer: Person,
+    /// Author time, seconds since the Unix epoch.
+    // The bindings refuse `i64` because values past 2^53 would round in JavaScript; seconds
+    // stay far below that. `i32` here only selects the TypeScript type `number` (`f64` would
+    // add `| null`); the value is still sent as the full `i64`.
+    #[specta(type = i32)]
+    pub time: i64,
+    pub parents: Vec<String>,
+    /// Files changed against the first parent (against nothing for a root commit),
+    /// sorted by path. Renames are detected at Git's default 50% similarity.
+    pub files: Vec<FileChange>,
+}
+
+/// Reads commit `oid`, which must be a full 40-character hexadecimal object id.
+pub fn details(repo: &Repo, oid: &str) -> Result<CommitDetails> {
+    let id = parse_oid(oid)?;
+    let gix = repo.gix();
+    let not_a_commit = || {
+        CoreError::new(
+            ErrorKind::Internal,
+            format!("{oid} is not a commit in this repository."),
+        )
+    };
+    let commit = gix
+        .try_find_object(id)
+        .map_err(|e| read_error("Could not read the commit.", e))?
+        .ok_or_else(not_a_commit)?
+        .try_into_commit()
+        .map_err(|_| not_a_commit())?;
+    let bad = |e: gix::Error| read_error(format!("Commit {oid} could not be read."), e);
+    let author = commit.author().map_err(bad)?;
+    let committer = commit.committer().map_err(bad)?;
+    let parents: Vec<ObjectId> = commit.parent_ids().map(|p| p.detach()).collect();
+    let tree = commit.tree().map_err(bad)?;
+    let parent_tree = match parents.first() {
+        Some(parent) => Some(
+            gix.find_commit(*parent)
+                .and_then(|c| c.tree())
+                .map_err(bad)?,
+        ),
+        None => None,
+    };
+    let rewrites = gix::diff::Rewrites::default();
+    let options = gix::diff::Options::default().with_rewrites(Some(rewrites));
+    let changes = gix
+        .diff_tree_to_tree(parent_tree.as_ref(), &tree, options)
+        .map_err(|e| read_error(format!("Could not list the files commit {oid} changed."), e))?;
+    let mut files: Vec<FileChange> = changes.iter().filter_map(file_change).collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+
+    Ok(CommitDetails {
+        oid: id.to_string(),
+        message: lossy(commit.message_raw_sloppy()),
+        author: person(author.name, author.email),
+        committer: person(committer.name, committer.email),
+        time: author.seconds(),
+        parents: parents.iter().map(ToString::to_string).collect(),
+        files,
+    })
+}
+
+/// Accepts only a full 40-character lowercase hexadecimal object id.
+fn parse_oid(oid: &str) -> Result<ObjectId> {
+    let valid = oid.len() == 40 && oid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let invalid = || {
+        CoreError::new(
+            ErrorKind::Internal,
+            format!("{oid:?} is not a full commit id."),
+        )
+    };
+    if !valid {
+        return Err(invalid());
+    }
+    ObjectId::from_hex(oid.as_bytes()).map_err(|_| invalid())
+}
+
+fn person(name: &BStr, email: &BStr) -> Person {
+    Person {
+        name: lossy(name),
+        email: lossy(email),
+    }
+}
+
+/// The file-level view of one tree change; `None` for a directory, whose files are
+/// reported on their own.
+fn file_change(change: &ChangeDetached) -> Option<FileChange> {
+    let path = |location: &BStr| lossy(location);
+    match change {
+        ChangeDetached::Addition {
+            location,
+            entry_mode,
+            ..
+        } => (!entry_mode.is_tree()).then(|| FileChange {
+            path: path(location.as_ref()),
+            old_path: None,
+            kind: ChangeKind::Added,
+        }),
+        ChangeDetached::Deletion {
+            location,
+            entry_mode,
+            ..
+        } => (!entry_mode.is_tree()).then(|| FileChange {
+            path: path(location.as_ref()),
+            old_path: None,
+            kind: ChangeKind::Deleted,
+        }),
+        ChangeDetached::Modification {
+            location,
+            previous_entry_mode,
+            entry_mode,
+            ..
+        } => {
+            let kind = match (previous_entry_mode.is_tree(), entry_mode.is_tree()) {
+                (true, true) => return None,
+                // A directory replaced by a file: the directory's files are deleted separately.
+                (true, false) => ChangeKind::Added,
+                (false, true) => ChangeKind::Deleted,
+                (false, false) if same_type(*previous_entry_mode, *entry_mode) => {
+                    ChangeKind::Modified
+                }
+                (false, false) => ChangeKind::TypeChanged,
+            };
+            Some(FileChange {
+                path: path(location.as_ref()),
+                old_path: None,
+                kind,
+            })
+        }
+        ChangeDetached::Rewrite {
+            source_location,
+            location,
+            entry_mode,
+            copy,
+            ..
+        } => (!entry_mode.is_tree()).then(|| FileChange {
+            path: path(location.as_ref()),
+            old_path: Some(path(source_location.as_ref())),
+            kind: if *copy {
+                ChangeKind::Added
+            } else {
+                ChangeKind::Renamed
+            },
+        }),
+    }
+}
+
+/// Whether two entries are the same type for Git: a mode change between a plain and an
+/// executable file is a modification, not a type change.
+fn same_type(a: EntryMode, b: EntryMode) -> bool {
+    let class = |m: EntryMode| match m.kind() {
+        EntryKind::Blob | EntryKind::BlobExecutable => EntryKind::Blob,
+        other => other,
+    };
+    class(a) == class(b)
+}

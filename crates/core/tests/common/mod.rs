@@ -75,6 +75,38 @@ impl TestRepo {
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
     }
 
+    /// Runs `git args` with `input` on its standard input and returns trimmed stdout;
+    /// panics on failure.
+    pub fn git_with_stdin(&self, args: &[&str], input: &[u8]) -> String {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new("git")
+            .args(args)
+            .current_dir(&self.path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &self.global_config)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_MESSAGES", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run git");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(input)
+            .expect("write stdin");
+        let out = child.wait_with_output().expect("wait for git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
     /// Stages everything and commits with `msg`; returns the new commit's id.
     pub fn commit(&self, msg: &str) -> String {
         self.git(&["add", "-A"]);

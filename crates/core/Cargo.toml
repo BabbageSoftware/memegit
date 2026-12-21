@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-gix.workspace = true
+gix = { workspace = true, features = ["blob-diff"] }
 serde.workspace = true
 specta.workspace = true
 thiserror.workspace = true

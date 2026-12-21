@@ -29,6 +29,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::repo::repo_close,
             commands::repo::session_restore,
             commands::repo::tab_activate,
+            commands::read::refs_list,
+            commands::read::commit_details,
             measure::measure_mark,
         ])
         .events(events::all())

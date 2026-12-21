@@ -1,0 +1,309 @@
+//! Branches, remote branches, tags and stashes, with each branch's distance from its upstream.
+
+use std::collections::BinaryHeap;
+
+use gix::hash::ObjectId;
+use gix::refs::FullNameRef;
+use gix::revwalk::graph::Commit;
+use serde::Serialize;
+
+use super::{lossy, read_error};
+use crate::{HeadState, Repo, Result};
+
+/// What a reference label stands for.
+#[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
+pub enum RefKind {
+    /// The commit HEAD points at. A detached HEAD has this label and no `Local` one.
+    Head,
+    Local,
+    Remote,
+    Tag,
+}
+
+/// A reference by its short name, e.g. "main", "origin/main", "v1.0".
+#[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
+pub struct RefLabel {
+    pub name: String,
+    pub kind: RefKind,
+}
+
+/// A local branch and where it stands against its upstream.
+#[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
+pub struct BranchInfo {
+    pub name: String,
+    pub oid: String,
+    /// The short name of the configured upstream, e.g. "origin/main". `None` when no upstream
+    /// is configured or the configured upstream reference does not exist; `ahead` and
+    /// `behind` are then 0.
+    pub upstream: Option<String>,
+    /// Commits on this branch that are not on its upstream.
+    pub ahead: u32,
+    /// Commits on the upstream that are not on this branch.
+    pub behind: u32,
+    pub is_head: bool,
+}
+
+/// One entry of the stash, `stash@{index}`.
+#[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
+pub struct StashInfo {
+    pub index: u32,
+    pub message: String,
+    pub oid: String,
+}
+
+/// Every reference the sidebar shows. Lists are sorted by name; stashes newest first.
+#[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
+pub struct Refs {
+    pub head: HeadState,
+    pub locals: Vec<BranchInfo>,
+    pub remotes: Vec<RefLabel>,
+    pub tags: Vec<RefLabel>,
+    pub stashes: Vec<StashInfo>,
+}
+
+/// Reads HEAD, the local branches with their upstream counts, remote branches, tags and stashes.
+pub fn list(repo: &Repo) -> Result<Refs> {
+    let head = repo.head()?;
+    let gix = repo.gix();
+    let platform = gix
+        .references()
+        .map_err(|e| read_error("Could not read the references.", e))?;
+    let head_branch = match &head {
+        HeadState::Branch(name) => Some(name.as_str()),
+        _ => None,
+    };
+
+    let cache = gix.commit_graph_if_enabled().ok().flatten();
+    let mut graph = gix.revision_graph::<Commit<u8>>(cache.as_ref());
+    let mut locals = Vec::new();
+    let iter = platform
+        .local_branches()
+        .map_err(|e| read_error("Could not read the branches.", e))?;
+    for reference in iter {
+        let mut reference = reference.map_err(|e| read_error("Could not read a branch.", e))?;
+        let Ok(id) = reference.peel_to_id() else {
+            continue;
+        };
+        let id = id.detach();
+        let name = short(reference.name());
+        let (upstream, ahead, behind) = match upstream_of(&gix, reference.name()) {
+            Some((upstream_name, upstream_id)) => {
+                let (ahead, behind) = ahead_behind(&mut graph, id, upstream_id)?;
+                (Some(upstream_name), ahead, behind)
+            }
+            None => (None, 0, 0),
+        };
+        locals.push(BranchInfo {
+            is_head: head_branch == Some(name.as_str()),
+            name,
+            oid: id.to_string(),
+            upstream,
+            ahead,
+            behind,
+        });
+    }
+
+    let mut remotes = Vec::new();
+    let iter = platform
+        .remote_branches()
+        .map_err(|e| read_error("Could not read the remote branches.", e))?;
+    for reference in iter {
+        let reference = reference.map_err(|e| read_error("Could not read a remote branch.", e))?;
+        // `origin/HEAD` only names another remote branch.
+        if reference.target().try_name().is_some() {
+            continue;
+        }
+        remotes.push(RefLabel {
+            name: short(reference.name()),
+            kind: RefKind::Remote,
+        });
+    }
+
+    let mut tags = Vec::new();
+    let iter = platform
+        .tags()
+        .map_err(|e| read_error("Could not read the tags.", e))?;
+    for reference in iter {
+        let reference = reference.map_err(|e| read_error("Could not read a tag.", e))?;
+        tags.push(RefLabel {
+            name: short(reference.name()),
+            kind: RefKind::Tag,
+        });
+    }
+
+    Ok(Refs {
+        head,
+        locals,
+        remotes,
+        tags,
+        stashes: stashes(&gix)?,
+    })
+}
+
+/// A reference's name without its `refs/heads/`, `refs/remotes/` or `refs/tags/` prefix.
+fn short(name: &FullNameRef) -> String {
+    lossy(name.shorten())
+}
+
+/// The configured upstream of `branch`, if it is configured and exists: its short name and
+/// the commit it points at.
+fn upstream_of(gix: &gix::Repository, branch: &FullNameRef) -> Option<(String, ObjectId)> {
+    let tracking = gix
+        .branch_remote_tracking_ref_name(branch, gix::remote::Direction::Fetch)?
+        .ok()?;
+    let mut reference = gix.try_find_reference(tracking.as_ref()).ok()??;
+    let id = reference.peel_to_id().ok()?.detach();
+    Some((short(tracking.as_ref()), id))
+}
+
+/// Reached from the local tip.
+const LOCAL: u8 = 1;
+/// Reached from the upstream tip.
+const UPSTREAM: u8 = 2;
+const BOTH: u8 = LOCAL | UPSTREAM;
+/// Waiting in the queue.
+const QUEUED: u8 = 4;
+/// Already taken from the queue and counted.
+const SEEN: u8 = 8;
+
+/// Counts commits reachable from `local` but not `upstream` (ahead), and the reverse
+/// (behind). Walks newest first from both tips and stops once every queued commit is
+/// reachable from both and older than every commit counted, so only the commits since the
+/// two sides diverged are read. Commits with equal times (common in scripted history) are
+/// walked until a shared ancestor could no longer be miscounted.
+///
+/// `graph` caches decoded commits between branches; its flags are reset here.
+fn ahead_behind(
+    graph: &mut gix::revwalk::Graph<'_, '_, Commit<u8>>,
+    local: ObjectId,
+    upstream: ObjectId,
+) -> Result<(u32, u32)> {
+    if local == upstream {
+        return Ok((0, 0));
+    }
+    graph.clear_commit_data(|flags| *flags = 0);
+    let mut queue = BinaryHeap::new();
+    // Queued commits reachable from one side only.
+    let mut one_sided = 0usize;
+    // The oldest commit time counted as ahead or behind.
+    let mut oldest_counted = i64::MAX;
+    let (mut ahead, mut behind) = (0u32, 0u32);
+
+    for (id, side) in [(local, LOCAL), (upstream, UPSTREAM)] {
+        mark(
+            graph,
+            &mut queue,
+            &mut one_sided,
+            (&mut ahead, &mut behind),
+            id,
+            side,
+        )?;
+    }
+    while let Some(&(time, _)) = queue.peek() {
+        // Every queued commit is shared and older than all counted ones: none of their
+        // ancestors can be a counted commit (barring clock skew), so the counts are final.
+        if one_sided == 0 && time < oldest_counted {
+            break;
+        }
+        let Some((_, id)) = queue.pop() else { break };
+        let Some(commit) = graph.get_mut(&id) else {
+            continue;
+        };
+        let side = commit.data & BOTH;
+        commit.data = (commit.data & !QUEUED) | SEEN;
+        match side {
+            LOCAL => ahead += 1,
+            UPSTREAM => behind += 1,
+            _ => {}
+        }
+        if side != BOTH {
+            one_sided -= 1;
+            oldest_counted = oldest_counted.min(time);
+        }
+        let parents = commit.parents.clone();
+        for parent in parents {
+            mark(
+                graph,
+                &mut queue,
+                &mut one_sided,
+                (&mut ahead, &mut behind),
+                parent,
+                side,
+            )?;
+        }
+    }
+    Ok((ahead, behind))
+}
+
+/// Adds the `side` flags to commit `id` and queues it if that changed anything. A commit
+/// already counted as one-sided that turns out to be reachable from both (clock skew made the
+/// walk reach it early) is uncounted and walked again so its ancestors learn it too.
+fn mark(
+    graph: &mut gix::revwalk::Graph<'_, '_, Commit<u8>>,
+    queue: &mut BinaryHeap<(i64, ObjectId)>,
+    one_sided: &mut usize,
+    (ahead, behind): (&mut u32, &mut u32),
+    id: ObjectId,
+    side: u8,
+) -> Result<()> {
+    let commit = graph
+        .get_or_insert_commit(id, |_| {})
+        .map_err(|e| read_error("Could not read a commit.", e))?;
+    let Some(commit) = commit else {
+        // Missing in a shallow clone: the walk ends here on this path.
+        return Ok(());
+    };
+    let before = commit.data;
+    let after = before | side;
+    if after & BOTH == before & BOTH {
+        return Ok(());
+    }
+    commit.data = after;
+    let time = commit.commit_time;
+    if before & QUEUED != 0 {
+        if after & BOTH == BOTH && before & BOTH != 0 {
+            *one_sided -= 1;
+        }
+        return Ok(());
+    }
+    if before & SEEN != 0 {
+        match before & BOTH {
+            LOCAL => *ahead -= 1,
+            UPSTREAM => *behind -= 1,
+            _ => {}
+        }
+    }
+    commit.data |= QUEUED;
+    if after & BOTH != BOTH {
+        *one_sided += 1;
+    }
+    queue.push((time, id));
+    Ok(())
+}
+
+/// The entries of the `refs/stash` reflog, newest first.
+fn stashes(gix: &gix::Repository) -> Result<Vec<StashInfo>> {
+    let Some(reference) = gix
+        .try_find_reference("refs/stash")
+        .map_err(|e| read_error("Could not read the stash.", e))?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut platform = reference.log_iter();
+    let Some(lines) = platform
+        .rev()
+        .map_err(|e| read_error("Could not read the stash.", e))?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for line in lines {
+        let line = line.map_err(|e| read_error("Could not read a stash entry.", e))?;
+        out.push(StashInfo {
+            index: out.len() as u32,
+            message: lossy(line.message.as_ref()),
+            oid: line.new_oid.to_string(),
+        });
+    }
+    Ok(out)
+}

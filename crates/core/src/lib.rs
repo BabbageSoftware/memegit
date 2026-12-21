@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod platform;
+pub mod read;
 pub mod repo;
 
 pub use error::{CoreError, ErrorKind, Result};

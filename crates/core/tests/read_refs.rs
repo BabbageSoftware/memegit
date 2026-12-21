@@ -1,0 +1,461 @@
+//! References and commit details, read with `gix` from real repositories made with `git`.
+
+mod common;
+
+use std::time::Instant;
+
+use common::TestRepo;
+use memegit_core::read::commits::{self, ChangeKind, FileChange};
+use memegit_core::read::refs::{self, RefKind, RefLabel};
+use memegit_core::{ErrorKind, HeadState};
+
+fn label(name: &str, kind: RefKind) -> RefLabel {
+    RefLabel {
+        name: name.into(),
+        kind,
+    }
+}
+
+fn change(path: &str, old_path: Option<&str>, kind: ChangeKind) -> FileChange {
+    FileChange {
+        path: path.into(),
+        old_path: old_path.map(Into::into),
+        kind,
+    }
+}
+
+/// Configures `origin` with the default fetch refspec, without contacting anything.
+fn add_origin(t: &TestRepo) {
+    t.git(&["config", "remote.origin.url", "."]);
+    t.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+}
+
+/// Makes `origin/<branch>` the upstream of local `branch`.
+fn track(t: &TestRepo, branch: &str) {
+    t.git(&["config", &format!("branch.{branch}.remote"), "origin"]);
+    t.git(&[
+        "config",
+        &format!("branch.{branch}.merge"),
+        &format!("refs/heads/{branch}"),
+    ]);
+}
+
+#[test]
+fn lists_locals_remotes_tags_and_stashes() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"one\n");
+    let first = t.commit("first");
+    t.git(&["branch", "feature"]);
+    t.git(&["tag", "v1.0"]);
+    t.git(&["tag", "-a", "v1.1", "-m", "annotated"]);
+    add_origin(&t);
+    t.git(&["update-ref", "refs/remotes/origin/main", &first]);
+    t.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    t.write("a.txt", b"two\n");
+    t.git(&["stash", "push", "-q", "-m", "older"]);
+    t.write("a.txt", b"three\n");
+    t.git(&["stash", "push", "-q", "-m", "newer"]);
+    let newest = t.git(&["rev-parse", "stash@{0}"]);
+    let oldest = t.git(&["rev-parse", "stash@{1}"]);
+
+    let r = refs::list(&t.repo()).unwrap();
+
+    assert_eq!(r.head, HeadState::Branch("main".into()));
+    let locals: Vec<_> = r
+        .locals
+        .iter()
+        .map(|b| (b.name.as_str(), b.oid.as_str(), b.is_head))
+        .collect();
+    assert_eq!(
+        locals,
+        [
+            ("feature", first.as_str(), false),
+            ("main", first.as_str(), true)
+        ]
+    );
+    assert_eq!(
+        r.remotes,
+        [label("origin/main", RefKind::Remote)],
+        "the symbolic origin/HEAD is not listed"
+    );
+    assert_eq!(
+        r.tags,
+        [label("v1.0", RefKind::Tag), label("v1.1", RefKind::Tag)]
+    );
+    let stashes: Vec<_> = r
+        .stashes
+        .iter()
+        .map(|s| (s.index, s.message.as_str(), s.oid.as_str()))
+        .collect();
+    assert_eq!(
+        stashes,
+        [
+            (0, "On main: newer", newest.as_str()),
+            (1, "On main: older", oldest.as_str())
+        ]
+    );
+}
+
+#[test]
+fn ahead_behind_counts_against_upstream() {
+    let t = TestRepo::new();
+    t.commit("base");
+    let remote = t.commit("remote only");
+    t.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    t.commit("local one");
+    t.commit("local two");
+    add_origin(&t);
+    t.git(&["update-ref", "refs/remotes/origin/main", &remote]);
+    track(&t, "main");
+
+    let r = refs::list(&t.repo()).unwrap();
+
+    let main = &r.locals[0];
+    assert_eq!(main.name, "main");
+    assert_eq!(main.upstream.as_deref(), Some("origin/main"));
+    assert_eq!((main.ahead, main.behind), (2, 1));
+}
+
+/// Commits made in the same second tie on time, so the walk order depends on their ids;
+/// different messages give different ids, and every order must count the same.
+#[test]
+fn ahead_behind_counts_through_merges() {
+    for variant in 0..12 {
+        let t = TestRepo::new();
+        t.commit(&format!("base {variant}"));
+        t.git(&["checkout", "-q", "-b", "side"]);
+        t.commit(&format!("side {variant}"));
+        t.git(&["checkout", "-q", "main"]);
+        t.commit(&format!("main {variant}"));
+        let upstream = t.git(&["rev-parse", "HEAD"]);
+        t.git(&["merge", "-q", "--no-edit", "side"]);
+        add_origin(&t);
+        t.git(&["update-ref", "refs/remotes/origin/main", &upstream]);
+        track(&t, "main");
+
+        let r = refs::list(&t.repo()).unwrap();
+
+        let main = r.locals.iter().find(|b| b.name == "main").unwrap();
+        assert_eq!(
+            (main.ahead, main.behind),
+            (2, 0),
+            "variant {variant}: the merge and the side commit"
+        );
+    }
+}
+
+#[test]
+fn branch_without_upstream_or_with_a_missing_one_has_none() {
+    let t = TestRepo::new();
+    t.commit("base");
+    t.git(&["branch", "gone"]);
+    add_origin(&t);
+    track(&t, "gone");
+
+    let r = refs::list(&t.repo()).unwrap();
+
+    for b in &r.locals {
+        assert_eq!(b.upstream, None, "{}", b.name);
+        assert_eq!((b.ahead, b.behind), (0, 0), "{}", b.name);
+    }
+}
+
+#[test]
+fn detached_head_marks_no_branch_as_head() {
+    let t = TestRepo::new();
+    let first = t.commit("first");
+    t.commit("second");
+    t.git(&["checkout", "-q", "--detach", &first]);
+
+    let r = refs::list(&t.repo()).unwrap();
+
+    assert_eq!(r.head, HeadState::Detached(first));
+    assert!(r.locals.iter().all(|b| !b.is_head));
+}
+
+#[test]
+fn empty_repository_lists_no_refs_and_unborn_head() {
+    let t = TestRepo::new();
+
+    let r = refs::list(&t.repo()).unwrap();
+
+    assert_eq!(r.head, HeadState::Unborn("main".into()));
+    assert!(r.locals.is_empty());
+    assert!(r.remotes.is_empty());
+    assert!(r.tags.is_empty());
+    assert!(r.stashes.is_empty());
+}
+
+#[test]
+fn details_of_a_root_commit_lists_all_files_as_added() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.write("dir/b.txt", b"b\n");
+    let oid = t.commit("root\n\nbody line");
+
+    let d = commits::details(&t.repo(), &oid).unwrap();
+
+    assert_eq!(d.oid, oid);
+    assert_eq!(d.message, "root\n\nbody line\n");
+    assert_eq!(d.author.name, "Test");
+    assert_eq!(d.author.email, "test@example.com");
+    assert_eq!(d.committer.name, "Test");
+    let time: i64 = t.git(&["log", "-1", "--format=%at"]).parse().unwrap();
+    assert_eq!(d.time, time);
+    assert!(d.parents.is_empty());
+    assert_eq!(
+        d.files,
+        [
+            change("a.txt", None, ChangeKind::Added),
+            change("dir/b.txt", None, ChangeKind::Added)
+        ]
+    );
+}
+
+#[test]
+fn details_of_a_merge_diffs_against_first_parent() {
+    let t = TestRepo::new();
+    t.write("base.txt", b"base\n");
+    t.commit("base");
+    t.git(&["checkout", "-q", "-b", "side"]);
+    t.write("side.txt", b"side\n");
+    let side = t.commit("side");
+    t.git(&["checkout", "-q", "main"]);
+    t.write("main.txt", b"main\n");
+    let main = t.commit("main");
+    t.git(&["merge", "-q", "--no-edit", "side"]);
+    let merge = t.git(&["rev-parse", "HEAD"]);
+
+    let d = commits::details(&t.repo(), &merge).unwrap();
+
+    assert_eq!(d.parents, [main, side]);
+    assert_eq!(d.files, [change("side.txt", None, ChangeKind::Added)]);
+}
+
+#[test]
+fn details_detects_a_rename() {
+    let t = TestRepo::new();
+    let body = (0..20).map(|i| format!("line {i}\n")).collect::<String>();
+    t.write("old.txt", body.as_bytes());
+    t.write("gone.txt", b"gone\n");
+    t.write("kept.txt", b"kept\n");
+    t.commit("base");
+    t.git(&["mv", "old.txt", "new.txt"]);
+    t.git(&["rm", "-q", "gone.txt"]);
+    t.write("new.txt", format!("{body}one more\n").as_bytes());
+    t.write("kept.txt", b"changed\n");
+    let oid = t.commit("rename");
+
+    let d = commits::details(&t.repo(), &oid).unwrap();
+
+    assert_eq!(
+        d.files,
+        [
+            change("gone.txt", None, ChangeKind::Deleted),
+            change("kept.txt", None, ChangeKind::Modified),
+            change("new.txt", Some("old.txt"), ChangeKind::Renamed),
+        ]
+    );
+}
+
+#[test]
+fn details_reports_a_type_change() {
+    let t = TestRepo::new();
+    t.write("link", b"target\n");
+    t.commit("file");
+    std::fs::remove_file(t.path().join("link")).unwrap();
+    std::os::unix::fs::symlink("target", t.path().join("link")).unwrap();
+    let oid = t.commit("symlink");
+
+    let d = commits::details(&t.repo(), &oid).unwrap();
+
+    assert_eq!(d.files, [change("link", None, ChangeKind::TypeChanged)]);
+}
+
+#[test]
+fn non_utf8_commit_message_is_decoded_lossily_not_rejected() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    let first = t.commit("first");
+    let tree = t.git(&["rev-parse", "HEAD^{tree}"]);
+    // `git commit` would re-encode the message as UTF-8, so write the object directly.
+    let mut raw = format!(
+        "tree {tree}\nparent {first}\n\
+         author "
+    )
+    .into_bytes();
+    raw.extend_from_slice(b"Jos\xe9 <test@example.com> 1700000000 +0000\n");
+    raw.extend_from_slice(b"committer Test <test@example.com> 1700000000 +0000\n\n");
+    raw.extend_from_slice(b"caf\xe9 \xff\n");
+    let oid = t.git_with_stdin(&["hash-object", "-t", "commit", "-w", "--stdin"], &raw);
+    assert_eq!(
+        t.git(&["cat-file", "-p", &oid]).lines().last(),
+        Some("caf\u{FFFD} \u{FFFD}")
+    );
+
+    let d = commits::details(&t.repo(), &oid).unwrap();
+
+    assert_eq!(d.message, "caf\u{FFFD} \u{FFFD}\n");
+    assert_eq!(d.author.name, "Jos\u{FFFD}");
+}
+
+#[test]
+fn details_shows_a_non_utf8_path_lossily() {
+    let t = TestRepo::new();
+    let blob = t.git_with_stdin(&["hash-object", "-w", "--stdin"], b"x\n");
+    // The file system may refuse such a name, so put it straight into the index.
+    let mut entry = format!("100644 {blob}\t").into_bytes();
+    entry.extend_from_slice(b"bad\xff.txt\n");
+    t.git_with_stdin(&["update-index", "--index-info"], &entry);
+    t.git(&["commit", "-q", "-m", "odd name"]);
+    let oid = t.git(&["rev-parse", "HEAD"]);
+
+    let d = commits::details(&t.repo(), &oid).unwrap();
+
+    assert_eq!(
+        d.files,
+        [change("bad\u{FFFD}.txt", None, ChangeKind::Added)]
+    );
+}
+
+#[test]
+fn details_rejects_a_malformed_or_unknown_oid() {
+    let t = TestRepo::new();
+    let oid = t.commit("first");
+    let tree = t.git(&["rev-parse", "HEAD^{tree}"]);
+    let repo = t.repo();
+
+    for bad in [
+        "",
+        "HEAD",
+        &oid[..39],
+        &format!("{oid}0"),
+        &oid.to_uppercase(),
+    ] {
+        let err = commits::details(&repo, bad).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Internal, "{bad:?}");
+    }
+    let missing = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(
+        commits::details(&repo, missing).unwrap_err().kind,
+        ErrorKind::Internal
+    );
+    assert_eq!(
+        commits::details(&repo, &tree).unwrap_err().kind,
+        ErrorKind::Internal,
+        "a tree is not a commit"
+    );
+}
+
+/// The speed check on the shared 100,000-commit fixture: `refs::list` must stay well under
+/// 200 ms. Run with
+/// `cargo test --release -p memegit-core --test read_refs -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing: needs target/fixtures/history and a release build"]
+fn refs_list_on_history_fixture_is_fast() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/history");
+    let repo = memegit_core::Repo::open(&path).expect("open the history fixture");
+    let start = Instant::now();
+    let _ = refs::list(&repo).unwrap();
+    println!("first refs::list after open: {:?}", start.elapsed());
+    let start = Instant::now();
+    let r = refs::list(&repo).unwrap();
+    let elapsed = start.elapsed();
+    println!(
+        "refs::list on history fixture: {elapsed:?} ({} locals, {} tags)",
+        r.locals.len(),
+        r.tags.len()
+    );
+    assert_eq!(r.locals.len(), 521);
+    assert!(elapsed.as_millis() < 200, "{elapsed:?}");
+}
+
+/// The same fixture shared into a clone where every one of the 521 local branches tracks
+/// `origin/<name>` and points at its first parent, so every branch is counted; the counts
+/// must match `git for-each-ref`'s.
+#[test]
+#[ignore = "timing: needs target/fixtures/history and a release build"]
+fn refs_list_with_upstreams_on_history_fixture_is_fast() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/fixtures/history")
+        .canonicalize()
+        .expect("history fixture");
+    let t = TestRepo::new();
+    t.git(&["remote", "add", "origin", fixture.to_str().unwrap()]);
+    std::fs::write(
+        t.path().join(".git/objects/info/alternates"),
+        format!("{}\n", fixture.join(".git/objects").display()),
+    )
+    .unwrap();
+    let mut updates = String::new();
+    let mut config = String::new();
+    for line in t
+        .git(&["ls-remote", "--heads", "origin"])
+        .lines()
+        .filter(|l| !l.is_empty())
+    {
+        let (oid, name) = line.split_once('\t').unwrap();
+        let branch = name.strip_prefix("refs/heads/").unwrap();
+        updates.push_str(&format!("update refs/remotes/origin/{branch} {oid}\n"));
+        updates.push_str(&format!("update {name} {oid}~1\n"));
+        config.push_str(&format!(
+            "[branch \"{branch}\"]\n\tremote = origin\n\tmerge = {name}\n"
+        ));
+    }
+    t.git_with_stdin(&["update-ref", "--stdin"], updates.as_bytes());
+    let mut cfg = std::fs::read_to_string(t.path().join(".git/config")).unwrap();
+    cfg.push_str(&config);
+    std::fs::write(t.path().join(".git/config"), cfg).unwrap();
+
+    let repo = t.repo();
+    let start = Instant::now();
+    let _ = refs::list(&repo).unwrap();
+    println!("first refs::list after open: {:?}", start.elapsed());
+    let start = Instant::now();
+    let r = refs::list(&repo).unwrap();
+    let elapsed = start.elapsed();
+    println!("refs::list with 521 upstreams: {elapsed:?}");
+    assert_eq!(r.locals.len(), 521);
+    // Git's own counts, e.g. "main [ahead 1, behind 2]", for comparison.
+    let git_counts: std::collections::HashMap<String, (u32, u32)> = t
+        .git(&[
+            "for-each-ref",
+            "--format=%(refname:short) %(upstream:track)",
+            "refs/heads",
+        ])
+        .lines()
+        .map(|line| {
+            let (name, track) = line.split_once(' ').unwrap();
+            let count = |word: &str| {
+                track
+                    .split(['[', ']', ','])
+                    .filter_map(|part| part.trim().strip_prefix(word))
+                    .map(|n| n.trim().parse::<u32>().unwrap())
+                    .next()
+                    .unwrap_or(0)
+            };
+            (name.to_string(), (count("ahead"), count("behind")))
+        })
+        .collect();
+    let wrong: Vec<_> = r
+        .locals
+        .iter()
+        .filter(|b| {
+            b.upstream.is_none()
+                || b.behind == 0
+                || Some(&(b.ahead, b.behind)) != git_counts.get(&b.name)
+        })
+        .map(|b| (&b.name, b.ahead, b.behind, git_counts.get(&b.name)))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert!(elapsed.as_millis() < 200, "{elapsed:?}");
+}
