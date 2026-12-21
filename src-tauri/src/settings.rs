@@ -60,15 +60,29 @@ pub fn load(dir: &Path) -> Settings {
     }
 }
 
-/// Writes the settings to `dir` atomically: a temporary file, then a rename.
-pub fn save(dir: &Path, settings: &Settings) -> Result<()> {
+/// Whether a save must reach the disk before the file is replaced: when anything but the
+/// active tab changed. Losing a change of the active tab to a crash costs nothing, and it
+/// happens on every tab click, so it is not worth an `fsync`.
+pub fn needs_sync(saved: &Settings, next: &Settings) -> bool {
+    let only_active = Settings {
+        active_tab: saved.active_tab,
+        ..next.clone()
+    } == *saved;
+    !only_active
+}
+
+/// Writes the settings to `dir` atomically: a temporary file, then a rename. `sync`: the
+/// file reaches the disk (`sync_all`) before the rename.
+pub fn save(dir: &Path, settings: &Settings, sync: bool) -> Result<()> {
     let tmp = dir.join(format!("{FILE}.tmp"));
     let write = || -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
         let json = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
         let mut file = std::fs::File::create(&tmp)?;
         std::io::Write::write_all(&mut file, &json)?;
-        file.sync_all()?;
+        if sync {
+            file.sync_all()?;
+        }
         std::fs::rename(&tmp, dir.join(FILE))
     };
     write().map_err(|e| {
@@ -91,6 +105,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_change_of_the_active_tab_is_saved_without_sync() {
+        let saved = Settings {
+            theme: Theme::Dark,
+            recent: vec!["/a".into(), "/b".into()],
+            open_tabs: vec!["/a".into(), "/b".into()],
+            active_tab: 0,
+        };
+        let active = Settings {
+            active_tab: 1,
+            ..saved.clone()
+        };
+        assert!(!needs_sync(&saved, &active));
+        for changed in [
+            Settings {
+                theme: Theme::Light,
+                ..active.clone()
+            },
+            Settings {
+                open_tabs: vec!["/a".into()],
+                ..active.clone()
+            },
+            Settings {
+                recent: vec!["/b".into()],
+                ..saved.clone()
+            },
+        ] {
+            assert!(needs_sync(&saved, &changed), "{changed:?}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), &active, false).unwrap();
+        assert_eq!(load(dir.path()), active);
+    }
+
+    #[test]
     fn missing_file_gives_defaults() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(load(dir.path()), Settings::default());
@@ -105,7 +154,7 @@ mod tests {
             open_tabs: vec!["/b".into()],
             active_tab: 0,
         };
-        save(&dir.path().join("nested"), &s).unwrap();
+        save(&dir.path().join("nested"), &s, true).unwrap();
         assert_eq!(load(&dir.path().join("nested")), s);
     }
 
@@ -146,7 +195,7 @@ mod tests {
             recent: (0..2000).map(|i| format!("/repo/{n}/{i}")).collect(),
             ..Settings::default()
         };
-        save(&path, &big(0)).unwrap();
+        save(&path, &big(0), true).unwrap();
 
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reader = {
@@ -164,7 +213,7 @@ mod tests {
             })
         };
         for n in 1..200 {
-            save(&path, &big(n)).unwrap();
+            save(&path, &big(n), true).unwrap();
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(reader.join().unwrap() > 0);

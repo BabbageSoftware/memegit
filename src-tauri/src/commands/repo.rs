@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use memegit_core::{CoreError, ErrorKind};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::state::{AppState, RepoId, RepoInfo, SessionState};
@@ -29,8 +29,8 @@ pub async fn repo_open_dialog(
 
 /// Opens the `index`th entry of the recent list (`u32`: the bindings refuse `usize`).
 #[tauri::command]
-pub fn repo_open_recent(state: State<'_, AppState>, index: u32) -> Result<RepoInfo, CoreError> {
-    state.open_recent(index)
+pub async fn repo_open_recent(app: AppHandle, index: u32) -> Result<RepoInfo, CoreError> {
+    off_main(app, move |state| state.open_recent(index)).await
 }
 
 /// Asks for a folder with the native dialog, runs `git init` there, and opens it.
@@ -48,20 +48,33 @@ pub async fn repo_init_dialog(
 
 /// Closes a tab.
 #[tauri::command]
-pub fn repo_close(state: State<'_, AppState>, id: RepoId) -> Result<(), CoreError> {
-    state.close(id)
+pub async fn repo_close(app: AppHandle, id: RepoId) -> Result<(), CoreError> {
+    off_main(app, move |state| state.close(id)).await
 }
 
-/// The tabs to show at launch; saved tabs that no longer open are listed in `dropped`.
+/// The open tabs; the first answer of a run reopens the saved ones and says what became
+/// of those that did not open (`dropped`, `notices`). Answers may arrive out of order:
+/// apply one only if its `seq` is above the last applied.
 #[tauri::command]
-pub fn session_restore(state: State<'_, AppState>) -> Result<SessionState, CoreError> {
-    state.restore()
+pub async fn session_restore(app: AppHandle) -> Result<SessionState, CoreError> {
+    off_main(app, |state| state.restore()).await
 }
 
 /// Records which tab is active, so it is active again next launch.
 #[tauri::command]
-pub fn tab_activate(state: State<'_, AppState>, id: RepoId) -> Result<(), CoreError> {
-    state.activate(id)
+pub async fn tab_activate(app: AppHandle, id: RepoId) -> Result<(), CoreError> {
+    off_main(app, move |state| state.activate(id)).await
+}
+
+/// Runs `f` on the state on a blocking thread, never on the main (interface) thread:
+/// session commands read repositories and save the settings.
+pub(crate) async fn off_main<T: Send + 'static>(
+    app: AppHandle,
+    f: impl FnOnce(&AppState) -> Result<T, CoreError> + Send + 'static,
+) -> Result<T, CoreError> {
+    tauri::async_runtime::spawn_blocking(move || f(&app.state::<AppState>()))
+        .await
+        .map_err(|e| internal("The command stopped unexpectedly.", e))?
 }
 
 /// Shows the native folder picker off the async runtime's worker threads.

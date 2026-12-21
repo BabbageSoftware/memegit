@@ -29,18 +29,28 @@ pub struct RepoInfo {
     pub id: RepoId,
     pub name: String,
     pub path: String,
-    pub head: HeadState,
+    /// `None` when HEAD has never been read: a tab whose folder could not be reached at
+    /// launch. A gone tab keeps the last HEAD read.
+    pub head: Option<HeadState>,
 }
 
-/// The tabs restored at launch.
+/// The open tabs, as `session_restore` answers.
 #[derive(Serialize, specta::Type, Clone, Debug)]
 pub struct SessionState {
     pub tabs: Vec<RepoInfo>,
     /// Index into `tabs`; 0 when there are none. `u32`: the bindings refuse `usize`.
     pub active: u32,
     pub recent: Vec<String>,
-    /// Saved tab paths that no longer open; already removed from the settings.
+    /// Saved tab paths that exist and are no longer repositories: their tabs were
+    /// removed, and they left the recent list. Only in the first answer of a run.
     pub dropped: Vec<String>,
+    /// What happened to saved tabs at launch, one sentence each, worded by cause: a tab
+    /// removed (see `dropped`), or one kept as a gone tab because its folder could not be
+    /// reached (a volume not mounted, say). Only in the first answer of a run.
+    pub notices: Vec<String>,
+    /// Grows by one with every answer, in the order the session reached the state it
+    /// describes: an answer with a lower `seq` than one already applied is older.
+    pub seq: u32,
 }
 
 /// An open repository's commit graph. `generation` counts from 0 and goes up by one each
@@ -298,10 +308,56 @@ type StartWatch = Box<dyn Fn(RepoId, &Repo) -> Result<Watcher> + Send + Sync>;
 #[derive(Clone)]
 struct Session {
     settings: Settings,
-    tabs: Vec<(RepoId, Repo)>,
+    tabs: Vec<(RepoId, Tab)>,
     active: usize,
     next_id: u32,
     restored: bool,
+    /// The last HEAD read of each tab, kept so a gone tab still shows it.
+    heads: HashMap<RepoId, HeadState>,
+    /// The `seq` of the last session answer.
+    answers: u32,
+}
+
+/// A tab: an open repository, or a saved one whose folder could not be reached at launch.
+/// An unreachable tab is gone from the start: every command for it fails, and it stays
+/// until the person closes it or opens its folder again, which replaces it in place.
+#[derive(Clone)]
+enum Tab {
+    Open(Repo),
+    Unreachable(PathBuf),
+}
+
+impl Tab {
+    fn repo(&self) -> Option<&Repo> {
+        match self {
+            Tab::Open(repo) => Some(repo),
+            Tab::Unreachable(_) => None,
+        }
+    }
+
+    /// The working tree root: what the settings save for the tab.
+    fn path(&self) -> &Path {
+        match self {
+            Tab::Open(repo) => repo.workdir(),
+            Tab::Unreachable(path) => path,
+        }
+    }
+}
+
+/// What the first restore of a run did with the saved tabs.
+#[derive(Default)]
+struct FirstRestore {
+    dropped: Vec<String>,
+    notices: Vec<String>,
+}
+
+/// A saved tab path, opened at launch.
+enum Saved {
+    Open(Repo),
+    /// It exists and is not a repository: its tab is removed, and it leaves the recent list.
+    NotARepo,
+    /// It cannot be reached or read: its tab is kept as a gone tab, with this notice.
+    Unreachable(String),
 }
 
 impl AppState {
@@ -327,6 +383,8 @@ impl AppState {
                 active: 0,
                 next_id: 1,
                 restored: false,
+                heads: HashMap::new(),
+                answers: 0,
             }),
             start_watch: OnceLock::new(),
             watchers: Mutex::new(HashMap::new()),
@@ -392,13 +450,15 @@ impl AppState {
         self.end_terminals(id);
     }
 
-    /// Whether open tab `id`'s folder has disappeared; `NotARepo` once the tab is closed.
+    /// Whether open tab `id`'s folder has disappeared (or could not be reached at
+    /// launch); `NotARepo` once the tab is closed.
     pub fn is_gone(&self, id: RepoId) -> Result<bool> {
-        let open = self.lock().tabs.iter().any(|(tab, _)| *tab == id);
-        if !open {
-            return Err(closed());
-        }
-        Ok(lock(&self.gone).contains(&id))
+        let unreachable = {
+            let session = self.lock();
+            let tab = session.tabs.iter().find(|(tab, _)| *tab == id);
+            matches!(tab.ok_or_else(closed)?.1, Tab::Unreachable(_))
+        };
+        Ok(unreachable || lock(&self.gone).contains(&id))
     }
 
     /// Makes writes possible: `env` is where `git` children get their environment,
@@ -706,6 +766,7 @@ impl AppState {
                 .collect();
             let missing: Vec<(RepoId, Repo)> = tabs
                 .into_iter()
+                .filter_map(|(id, tab)| Some((id, tab.repo()?.clone())))
                 .filter(|(id, _)| {
                     !graphs.slots.contains_key(id) && !graphs.starting.contains_key(id)
                 })
@@ -750,25 +811,25 @@ impl AppState {
 
     /// The open repository `id`; `NotARepo` once its tab is closed or its folder is gone.
     pub fn repo(&self, id: RepoId) -> Result<Repo> {
-        let repo = {
+        let tab = {
             let session = self.lock();
             session
                 .tabs
                 .iter()
                 .find(|(tab, _)| *tab == id)
-                .map(|(_, repo)| repo.clone())
+                .map(|(_, tab)| tab.clone())
                 .ok_or_else(closed)?
         };
-        if lock(&self.gone).contains(&id) {
-            return Err(CoreError::new(
+        match tab {
+            Tab::Open(repo) if !lock(&self.gone).contains(&id) => Ok(repo),
+            tab => Err(CoreError::new(
                 ErrorKind::NotARepo,
                 format!(
                     "The folder {} is missing. Close its tab, or restore the folder and open it again.",
-                    repo.workdir().display()
+                    tab.path().display()
                 ),
-            ));
+            )),
         }
-        Ok(repo)
     }
 
     /// Opens the repository at `path` in a tab and activates it. A repository that is
@@ -782,17 +843,20 @@ impl AppState {
             let index = match s
                 .tabs
                 .iter()
-                .position(|(_, r)| r.workdir() == repo.workdir())
+                .position(|(_, tab)| tab.path() == repo.workdir())
             {
-                Some(index) if lock(&self.gone).contains(&s.tabs[index].0) => {
+                Some(index)
+                    if matches!(s.tabs[index].1, Tab::Unreachable(_))
+                        || lock(&self.gone).contains(&s.tabs[index].0) =>
+                {
                     replaced = Some(s.tabs[index].0);
-                    s.tabs[index] = (RepoId(s.next_id), repo.clone());
+                    s.tabs[index] = (RepoId(s.next_id), Tab::Open(repo.clone()));
                     s.next_id += 1;
                     index
                 }
                 Some(index) => index,
                 None => {
-                    s.tabs.push((RepoId(s.next_id), repo.clone()));
+                    s.tabs.push((RepoId(s.next_id), Tab::Open(repo.clone())));
                     s.next_id += 1;
                     s.tabs.len() - 1
                 }
@@ -802,7 +866,9 @@ impl AppState {
             s.settings.recent.retain(|p| *p != workdir);
             s.settings.recent.insert(0, workdir);
             s.settings.recent.truncate(RECENT_LIMIT);
-            Ok(info(s.tabs[index].0, &s.tabs[index].1, head))
+            let id = s.tabs[index].0;
+            s.heads.insert(id, head);
+            Ok(tab_info(id, &s.tabs[index].1, s.heads.get(&id).cloned()))
         })?;
         if let Some(old) = replaced {
             self.forget(old);
@@ -870,7 +936,7 @@ impl AppState {
         let mut next = session.settings.clone();
         next.theme = theme;
         if let Some(dir) = &self.config_dir {
-            settings::save(dir, &next)?;
+            settings::save(dir, &next, true)?;
         }
         session.settings = next;
         Ok(())
@@ -1004,62 +1070,117 @@ impl AppState {
         })
     }
 
-    /// Reopens the tabs saved in the settings. Paths that no longer open are dropped
-    /// from the tabs and the recent list. Later calls (a reloaded window) return the
-    /// tabs already open.
+    /// The open tabs, each with its HEAD, numbered by `seq`. The first call of a run
+    /// reopens the tabs saved in the settings (see [`AppState::restore_saved`]); later
+    /// calls (after every tab action, or a reloaded window) never remove a tab: HEAD is
+    /// not read for a gone tab, and a tab whose HEAD cannot be read is kept, marked gone
+    /// only if its repository no longer opens. Repositories are read with no lock held.
     pub fn restore(&self) -> Result<SessionState> {
-        self.change(|s| {
-            let mut dropped = Vec::new();
-            if !s.restored {
-                let saved_active = s.settings.active_tab;
-                s.active = 0;
-                for (i, path) in std::mem::take(&mut s.settings.open_tabs)
-                    .into_iter()
-                    .enumerate()
-                {
-                    match Repo::open(Path::new(&path)) {
-                        Ok(repo) => {
-                            // The saved active tab, or the nearest survivor to its left.
-                            if i <= saved_active {
-                                s.active = s.tabs.len();
-                            }
-                            s.tabs.push((RepoId(s.next_id), repo));
-                            s.next_id += 1;
-                        }
-                        Err(_) => dropped.push(path),
-                    }
+        let first = self.restore_saved()?;
+        let readable: Vec<(RepoId, Repo)> = {
+            let session = self.lock();
+            let gone = lock(&self.gone);
+            session
+                .tabs
+                .iter()
+                .filter(|(id, _)| !gone.contains(id))
+                .filter_map(|(id, tab)| Some((*id, tab.repo()?.clone())))
+                .collect()
+        };
+        let (mut heads, mut lost) = (Vec::new(), Vec::new());
+        for (id, repo) in readable {
+            match repo.head() {
+                Ok(head) => heads.push((id, head)),
+                // Kept either way: a read can fail for a moment (a ref being rewritten).
+                Err(_) if Repo::open(repo.workdir()).is_err() => lost.push(id),
+                Err(_) => {}
+            }
+        }
+        let state = self.change(|s| {
+            let open = |s: &Session, id: RepoId| s.tabs.iter().any(|(tab, _)| *tab == id);
+            for (id, head) in heads {
+                if open(s, id) {
+                    s.heads.insert(id, head);
                 }
             }
-            // Read every HEAD now; a repository that cannot be read is dropped too.
-            let (mut tabs, mut kept, mut active) = (Vec::new(), Vec::new(), 0);
-            for (i, (id, repo)) in s.tabs.iter().enumerate() {
-                if kept
-                    .iter()
-                    .any(|(_, r): &(RepoId, Repo)| r.workdir() == repo.workdir())
-                {
-                    continue;
-                }
-                match repo.head() {
-                    Ok(head) => {
-                        if i <= s.active {
-                            active = kept.len();
-                        }
-                        tabs.push(info(*id, repo, head));
-                        kept.push((*id, repo.clone()));
-                    }
-                    Err(_) => dropped.push(path_string(repo.workdir())),
-                }
-            }
-            s.tabs = kept;
-            s.active = active;
-            s.settings.recent.retain(|p| !dropped.contains(p));
+            // As `mark_gone` does: only open tabs, under `session`.
+            lost.retain(|id| open(s, *id));
+            lock(&self.gone).extend(lost.iter().copied());
+            s.answers += 1;
             Ok(SessionState {
-                tabs,
-                active: active as u32,
+                tabs: s
+                    .tabs
+                    .iter()
+                    .map(|(id, tab)| tab_info(*id, tab, s.heads.get(id).cloned()))
+                    .collect(),
+                active: s.active as u32,
                 recent: s.settings.recent.clone(),
-                dropped,
+                dropped: first.dropped,
+                notices: first.notices,
+                seq: s.answers,
             })
-        })
+        })?;
+        for id in lost {
+            self.end_terminals(id);
+        }
+        Ok(state)
+    }
+
+    /// Reopens the tabs saved in the settings, once per run, unless another change to
+    /// the session came first. A saved path that exists and is not a repository loses its
+    /// tab and leaves the recent list; one that cannot be reached (missing, perhaps on a
+    /// volume not mounted, or unreadable) keeps its tab as a gone tab and stays in the
+    /// recent list. The paths are opened with no lock held.
+    fn restore_saved(&self) -> Result<FirstRestore> {
+        let saved = {
+            let s = self.lock();
+            (!s.restored).then(|| (s.settings.open_tabs.clone(), s.settings.active_tab))
+        };
+        let Some((paths, saved_active)) = saved else {
+            return Ok(FirstRestore::default());
+        };
+        let opened: Vec<(String, Saved)> = paths
+            .into_iter()
+            .map(|path| {
+                let saved = open_saved(&path);
+                (path, saved)
+            })
+            .collect();
+        let mut first = FirstRestore::default();
+        self.change(|s| {
+            if s.restored {
+                return Ok(());
+            }
+            s.active = 0;
+            for (i, (path, saved)) in opened.into_iter().enumerate() {
+                if s.tabs.iter().any(|(_, tab)| tab.path() == Path::new(&path)) {
+                    continue; // saved twice
+                }
+                let tab = match saved {
+                    Saved::Open(repo) => Tab::Open(repo),
+                    Saved::Unreachable(notice) => {
+                        first.notices.push(notice);
+                        Tab::Unreachable(PathBuf::from(&path))
+                    }
+                    Saved::NotARepo => {
+                        first.notices.push(format!(
+                            "{path} is no longer a Git repository, so its tab was removed."
+                        ));
+                        first.dropped.push(path);
+                        continue;
+                    }
+                };
+                // The saved active tab, or the nearest survivor to its left.
+                if i <= saved_active {
+                    s.active = s.tabs.len();
+                }
+                s.tabs.push((RepoId(s.next_id), tab));
+                s.next_id += 1;
+            }
+            s.settings.recent.retain(|p| !first.dropped.contains(p));
+            Ok(())
+        })?;
+        Ok(first)
     }
 
     fn lock(&self) -> MutexGuard<'_, Session> {
@@ -1076,11 +1197,14 @@ impl AppState {
         let mut watchers = lock(&self.watchers);
         let tabs = self.lock().tabs.clone();
         watchers.retain(|id, _| tabs.iter().any(|(tab, _)| tab == id));
-        for (id, repo) in tabs {
+        for (id, tab) in tabs {
+            let Some(repo) = tab.repo() else {
+                continue;
+            };
             if watchers.contains_key(&id) {
                 continue;
             }
-            match start(id, &repo) {
+            match start(id, repo) {
                 Ok(watcher) => {
                     watchers.insert(id, watcher);
                 }
@@ -1099,15 +1223,19 @@ impl AppState {
         next.settings.open_tabs = next
             .tabs
             .iter()
-            .map(|(_, r)| path_string(r.workdir()))
+            .map(|(_, tab)| path_string(tab.path()))
             .collect();
+        let tabs = &next.tabs;
+        next.heads
+            .retain(|id, _| tabs.iter().any(|(tab, _)| tab == id));
         next.settings.active_tab = next.active;
         // Saved tabs are reopened only if restoring is the first change.
         next.restored = true;
         if let Some(dir) = &self.config_dir
             && next.settings != session.settings
         {
-            settings::save(dir, &next.settings)?;
+            let sync = settings::needs_sync(&session.settings, &next.settings);
+            settings::save(dir, &next.settings, sync)?;
         }
         *session = next;
         drop(session);
@@ -1126,12 +1254,51 @@ impl Session {
     }
 }
 
-fn info(id: RepoId, repo: &Repo, head: HeadState) -> RepoInfo {
+fn tab_info(id: RepoId, tab: &Tab, head: Option<HeadState>) -> RepoInfo {
+    let name = match tab {
+        Tab::Open(repo) => repo.name(),
+        Tab::Unreachable(path) => path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path_string(path)),
+    };
     RepoInfo {
         id,
-        name: repo.name(),
-        path: path_string(repo.workdir()),
+        name,
+        path: path_string(tab.path()),
         head,
+    }
+}
+
+/// Opens saved tab path `path` at launch and says what becomes of its tab.
+fn open_saved(path: &str) -> Saved {
+    let dir = Path::new(path);
+    let error = match Repo::open(dir) {
+        Ok(repo) if repo.workdir() == dir => return Saved::Open(repo),
+        // A repository above it: this folder is not one any more.
+        Ok(_) => None,
+        Err(e) => Some(e),
+    };
+    let cannot = |why: String| {
+        Saved::Unreachable(format!(
+            "{path} {why}. Its tab stays, unavailable, until you close it; open the folder \
+             again once it is back."
+        ))
+    };
+    match dir.try_exists() {
+        Ok(false) => cannot(
+            "cannot be found: it was moved or deleted, or it is on a volume that is not \
+             mounted"
+                .into(),
+        ),
+        Ok(true) if !dir.join(".git").exists() => Saved::NotARepo,
+        Ok(true) => cannot(format!(
+            "could not be opened: {}",
+            error
+                .map(|e| e.message.trim_end_matches('.').to_string())
+                .unwrap_or_default()
+        )),
+        Err(e) => cannot(format!("cannot be reached: {e}")),
     }
 }
 
@@ -1886,35 +2053,192 @@ mod tests {
     }
 
     #[test]
-    fn restore_reopens_saved_tabs_and_drops_missing_ones() {
+    fn restore_keeps_an_unreachable_saved_tab_as_gone_and_drops_a_non_repository() {
         let f = Fixture::new();
-        let (a, b, c) = (f.repo("a"), f.repo("b"), f.repo("c"));
+        let (a, b, c, d) = (f.repo("a"), f.repo("b"), f.repo("c"), f.repo("d"));
         {
             let state = f.state();
-            for p in [&a, &b, &c] {
+            for p in [&a, &b, &c, &d] {
                 state.open(p).unwrap();
             }
         }
+        // `c` cannot be reached (as on a volume not mounted); `d` is a folder, no longer
+        // a repository.
         std::fs::remove_dir_all(&c).unwrap();
+        std::fs::remove_dir_all(d.join(".git")).unwrap();
+        let (c_path, d_path) = (
+            c.to_string_lossy().into_owned(),
+            d.to_string_lossy().into_owned(),
+        );
 
         let state = f.state();
         let s = state.restore().unwrap();
         let names: Vec<_> = s.tabs.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["a", "b"]);
+        assert_eq!(names, ["a", "b", "c"]);
         assert_eq!(
-            s.active, 1,
+            s.active, 2,
             "active tab was dropped: its left neighbour is active"
         );
-        assert_eq!(s.dropped, [c.to_string_lossy()]);
-        assert!(!s.recent.contains(&c.to_string_lossy().into_owned()));
+        let gone = s.tabs[2].id;
+        assert!(state.is_gone(gone).unwrap());
+        assert!(s.tabs[2].head.is_none(), "HEAD was never read");
+        assert_eq!(state.repo(gone).unwrap_err().kind, ErrorKind::NotARepo);
+        assert!(state.writer(gone).is_err());
+        assert!(state.graph(gone).is_err());
+        assert_eq!(s.dropped, std::slice::from_ref(&d_path));
+        assert_eq!(s.notices.len(), 2, "{:?}", s.notices);
+        assert!(
+            s.notices.iter().any(|n| n.starts_with(&c_path)
+                && n.contains("cannot be found")
+                && n.contains("not mounted")),
+            "{:?}",
+            s.notices
+        );
+        assert!(
+            s.notices
+                .iter()
+                .any(|n| n.starts_with(&d_path) && n.contains("no longer a Git repository")),
+            "{:?}",
+            s.notices
+        );
+        assert!(
+            s.recent.contains(&c_path),
+            "an unreachable path stays recent"
+        );
+        assert!(!s.recent.contains(&d_path));
 
         let saved = settings::load(&f.config());
-        assert_eq!(saved.open_tabs.len(), 2);
-        assert!(!saved.recent.contains(&c.to_string_lossy().into_owned()));
+        assert_eq!(saved.open_tabs.len(), 3);
+        assert!(saved.recent.contains(&c_path));
+        assert!(!saved.recent.contains(&d_path));
 
+        // Later answers keep the gone tab and report nothing again.
         let again = state.restore().unwrap();
-        assert_eq!(again.tabs.len(), 2);
-        assert!(again.dropped.is_empty());
+        assert_eq!(again.tabs.len(), 3);
+        assert!(again.dropped.is_empty() && again.notices.is_empty());
+
+        // The folder is back: opening it replaces the gone tab in its place.
+        f.repo("c");
+        let fresh = state.open(&c).unwrap().id;
+        assert_ne!(fresh, gone);
+        assert!(!state.is_gone(fresh).unwrap());
+        let s = state.restore().unwrap();
+        assert_eq!(s.tabs[2].id, fresh);
+        assert!(s.tabs[2].head.is_some());
+    }
+
+    #[test]
+    fn a_saved_tab_that_cannot_be_read_is_kept_as_gone() {
+        let f = Fixture::new();
+        let a = f.repo("a");
+        f.state().open(&a).unwrap();
+        // The folder is there, with a `.git` that cannot be opened.
+        std::fs::remove_dir_all(a.join(".git")).unwrap();
+        std::fs::write(a.join(".git"), "not a gitdir line\n").unwrap();
+
+        let state = f.state();
+        let s = state.restore().unwrap();
+        assert_eq!(s.tabs.len(), 1);
+        assert!(state.is_gone(s.tabs[0].id).unwrap());
+        assert!(s.dropped.is_empty());
+        assert!(
+            s.notices[0].contains("could not be opened"),
+            "{:?}",
+            s.notices
+        );
+        assert!(s.recent.contains(&a.to_string_lossy().into_owned()));
+    }
+
+    #[test]
+    fn a_deleted_tab_folder_is_never_removed_by_a_later_restore() {
+        let f = Fixture::new();
+        let (a, b) = (f.repo("a"), f.repo("b"));
+        let state = f.state();
+        let a_id = state.open(&a).unwrap().id;
+        let b_id = state.open(&b).unwrap().id;
+        let head = state.restore().unwrap().tabs[1].head.clone();
+        assert!(head.is_some());
+
+        // Truly deleted, and no watcher said so: the next restore finds it out.
+        std::fs::remove_dir_all(&b).unwrap();
+        state.writer(b_id).ok();
+        let s = state.restore().unwrap();
+        assert_eq!(
+            s.tabs.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [a_id, b_id]
+        );
+        assert!(s.dropped.is_empty() && s.notices.is_empty());
+        assert!(state.is_gone(b_id).unwrap());
+        assert_eq!(s.tabs[1].head, head, "a gone tab keeps its last HEAD");
+
+        // Every later answer keeps it; nothing reads it again.
+        for _ in 0..3 {
+            let s = state.restore().unwrap();
+            assert_eq!(s.tabs.len(), 2);
+            assert!(state.is_gone(b_id).unwrap());
+        }
+        assert_eq!(settings::load(&f.config()).open_tabs.len(), 2);
+
+        // Only closing it removes it, with everything kept for it.
+        state.close(b_id).unwrap();
+        assert!(lock(&state.gone).is_empty());
+        assert!(!state.writers.lock().unwrap().contains_key(&b_id));
+        assert_eq!(state.restore().unwrap().tabs.len(), 1);
+    }
+
+    #[test]
+    fn a_tab_whose_head_cannot_be_read_for_a_moment_is_kept_and_not_gone() {
+        let f = Fixture::new();
+        let a = f.repo("a");
+        let state = f.state();
+        let id = state.open(&a).unwrap().id;
+        let head = state.restore().unwrap().tabs[0].head.clone();
+        // HEAD names a branch whose reference cannot be parsed; the repository opens.
+        std::fs::create_dir_all(a.join(".git/refs/heads")).unwrap();
+        let branch = match &head {
+            Some(HeadState::Unborn(name) | HeadState::Branch(name)) => name.clone(),
+            other => panic!("{other:?}"),
+        };
+        std::fs::write(a.join(".git/refs/heads").join(&branch), "not an id\n").unwrap();
+        assert!(
+            Repo::open(&a).unwrap().head().is_err(),
+            "the read must fail"
+        );
+
+        let s = state.restore().unwrap();
+        assert_eq!(s.tabs.len(), 1);
+        assert_eq!(s.tabs[0].id, id);
+        assert_eq!(s.tabs[0].head, head);
+        assert!(!state.is_gone(id).unwrap());
+        state.repo(id).unwrap();
+    }
+
+    #[test]
+    fn session_answers_are_numbered_in_the_order_of_the_states_they_describe() {
+        let f = Fixture::new();
+        let (a, b) = (f.repo("a"), f.repo("b"));
+        let state = f.state();
+        let first = state.restore().unwrap().seq;
+        let a_id = state.open(&a).unwrap().id;
+        state.open(&b).unwrap();
+        let second = state.restore().unwrap();
+        assert!(second.seq > first);
+        state.activate(a_id).unwrap();
+        let third = state.restore().unwrap();
+        assert!(third.seq > second.seq);
+        assert_eq!(third.active, 0);
+
+        // From many threads at once: every answer has its own number.
+        let mut seqs: Vec<u32> = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| state.restore().unwrap().seq))
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        seqs.sort();
+        seqs.dedup();
+        assert_eq!(seqs.len(), 8);
+        assert!(seqs[0] > third.seq);
     }
 
     const OP: &str = "3f2b8c1e-7a4d-4e9b-9c2a-1b5d6e7f8a90";

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { RepoInfo, SessionState } from "../../ipc/bindings";
+import type { RepoInfo_Serialize as RepoInfo, SessionState_Serialize as SessionState } from "../../ipc/bindings";
 import type { TerminalIo } from "./XtermHost";
 
 const commands = vi.hoisted(() => ({
@@ -94,7 +94,7 @@ import { clearNotices } from "../oplog/Notice";
 const tab = (id: number, name: string): RepoInfo => ({ id, name, path: `/work/${name}`, head: { Branch: "main" } });
 
 function restoring(tabs: RepoInfo[], active = 0) {
-  const s: SessionState = { tabs, active, recent: [], dropped: [] };
+  const s: SessionState = { tabs, active, recent: [], dropped: [], notices: [], seq: 0 };
   commands.sessionRestore.mockResolvedValue(s);
 }
 

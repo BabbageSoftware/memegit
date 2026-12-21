@@ -14,18 +14,22 @@ export const commands = {
 	 * Asks for a folder with the native dialog and opens the repository in it.
 	 * `None` when the dialog is cancelled.
 	 */
-	repoOpenDialog: (options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo | null>("repo_open_dialog", undefined, options),
+	repoOpenDialog: (options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo_Serialize | null>("repo_open_dialog", undefined, options),
 	/** Opens the `index`th entry of the recent list (`u32`: the bindings refuse `usize`). */
-	repoOpenRecent: (index: number, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo>("repo_open_recent", { index }, options),
+	repoOpenRecent: (index: number, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo_Serialize>("repo_open_recent", { index }, options),
 	/**
 	 * Asks for a folder with the native dialog, runs `git init` there, and opens it.
 	 * `None` when the dialog is cancelled.
 	 */
-	repoInitDialog: (options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo | null>("repo_init_dialog", undefined, options),
+	repoInitDialog: (options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo_Serialize | null>("repo_init_dialog", undefined, options),
 	/** Closes a tab. */
 	repoClose: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<null>("repo_close", { id }, options),
-	/** The tabs to show at launch; saved tabs that no longer open are listed in `dropped`. */
-	sessionRestore: (options?: InvokeOptions) => __TAURI_INVOKE<SessionState>("session_restore", undefined, options),
+	/**
+	 * The open tabs; the first answer of a run reopens the saved ones and says what became
+	 * of those that did not open (`dropped`, `notices`). Answers may arrive out of order:
+	 * apply one only if its `seq` is above the last applied.
+	 */
+	sessionRestore: (options?: InvokeOptions) => __TAURI_INVOKE<SessionState_Serialize>("session_restore", undefined, options),
 	/** Records which tab is active, so it is active again next launch. */
 	tabActivate: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<null>("tab_activate", { id }, options),
 	/** HEAD, branches with their upstream counts, remote branches, tags and stashes. */
@@ -154,7 +158,7 @@ export const commands = {
 	 * A password in `url` is never used: `ClonePasswordIgnored` is sent before Git runs,
 	 * and Git asks for the password through the credential prompt instead.
 	 */
-	clone: (url: string, dest: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo>("clone", { url, dest, opId }, options),
+	clone: (url: string, dest: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo_Serialize>("clone", { url, dest, opId }, options),
 	/** `git fetch --all --prune` in repository `id`. */
 	fetch: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("fetch", { id, opId }, options),
 	/** `git pull` in repository `id`; the person's Git configuration chooses merge or rebase. */
@@ -1086,11 +1090,30 @@ export type RepoGone = {
 export type RepoId = number;
 
 /**  An open repository as the tab bar shows it. */
-export type RepoInfo = {
+export type RepoInfo = RepoInfo_Serialize | RepoInfo_Deserialize;
+
+/**  An open repository as the tab bar shows it. */
+export type RepoInfo_Deserialize = {
 	id: RepoId,
 	name: string,
 	path: string,
-	head: HeadState,
+	/**
+	 *  `None` when HEAD has never been read: a tab whose folder could not be reached at
+	 *  launch. A gone tab keeps the last HEAD read.
+	 */
+	head?: HeadState | null,
+};
+
+/**  An open repository as the tab bar shows it. */
+export type RepoInfo_Serialize = {
+	id: RepoId,
+	name: string,
+	path: string,
+	/**
+	 *  `None` when HEAD has never been read: a tab whose folder could not be reached at
+	 *  launch. A gone tab keeps the last HEAD read.
+	 */
+	head: HeadState | null,
 };
 
 /**  How far `reset` goes. */
@@ -1120,14 +1143,55 @@ export type ScrollStats = {
 	p95_ms: number | null,
 };
 
-/**  The tabs restored at launch. */
-export type SessionState = {
-	tabs: RepoInfo[],
+/**  The open tabs, as `session_restore` answers. */
+export type SessionState = SessionState_Serialize | SessionState_Deserialize;
+
+/**  The open tabs, as `session_restore` answers. */
+export type SessionState_Deserialize = {
+	tabs: RepoInfo_Deserialize[],
 	/**  Index into `tabs`; 0 when there are none. `u32`: the bindings refuse `usize`. */
 	active: number,
 	recent: string[],
-	/**  Saved tab paths that no longer open; already removed from the settings. */
+	/**
+	 *  Saved tab paths that exist and are no longer repositories: their tabs were
+	 *  removed, and they left the recent list. Only in the first answer of a run.
+	 */
 	dropped: string[],
+	/**
+	 *  What happened to saved tabs at launch, one sentence each, worded by cause: a tab
+	 *  removed (see `dropped`), or one kept as a gone tab because its folder could not be
+	 *  reached (a volume not mounted, say). Only in the first answer of a run.
+	 */
+	notices: string[],
+	/**
+	 *  Grows by one with every answer, in the order the session reached the state it
+	 *  describes: an answer with a lower `seq` than one already applied is older.
+	 */
+	seq: number,
+};
+
+/**  The open tabs, as `session_restore` answers. */
+export type SessionState_Serialize = {
+	tabs: RepoInfo_Serialize[],
+	/**  Index into `tabs`; 0 when there are none. `u32`: the bindings refuse `usize`. */
+	active: number,
+	recent: string[],
+	/**
+	 *  Saved tab paths that exist and are no longer repositories: their tabs were
+	 *  removed, and they left the recent list. Only in the first answer of a run.
+	 */
+	dropped: string[],
+	/**
+	 *  What happened to saved tabs at launch, one sentence each, worded by cause: a tab
+	 *  removed (see `dropped`), or one kept as a gone tab because its folder could not be
+	 *  reached (a volume not mounted, say). Only in the first answer of a run.
+	 */
+	notices: string[],
+	/**
+	 *  Grows by one with every answer, in the order the session reached the state it
+	 *  describes: an answer with a lower `seq` than one already applied is older.
+	 */
+	seq: number,
 };
 
 /**  The settings the interface shows and changes. */
