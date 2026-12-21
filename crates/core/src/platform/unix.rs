@@ -101,6 +101,33 @@ fn signal_group(pid: u32, signal: libc::c_int) {
     unsafe { libc::killpg(pid, signal) };
 }
 
+/// True while some process in the group led by `pid` can still be signalled: a
+/// group holding only its exited, unreaped leader answers `EPERM`, an empty one `ESRCH`.
+pub(super) fn group_has_live_member(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: plain system call; signal 0 only checks that a target exists.
+    unsafe { libc::killpg(pid, 0) == 0 }
+}
+
+/// Whether the child `pid` of this process has exited, without reaping it: an exited
+/// child stays a zombie, so its process id (and group id) is not given to another
+/// process until it is waited for. An error when `pid` is no child to wait for (it has
+/// been reaped already).
+pub(super) fn child_exited(pid: u32) -> io::Result<bool> {
+    let id = libc::id_t::try_from(pid).map_err(io::Error::other)?;
+    // SAFETY: `siginfo_t` is plain data; all-zero is a valid value.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: plain system call writing into `info`, which we own.
+    if unsafe { libc::waitid(libc::P_PID, id, &mut info, options) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // With WNOHANG, a child still running leaves `info` zeroed.
+    Ok(info.si_signo != 0)
+}
+
 /// Runs `hook` when this process exits through `exit` (which is how the app's event
 /// loop ends) or returns from `main`; not when a signal ends it.
 pub(super) fn at_exit(hook: extern "C" fn()) {
