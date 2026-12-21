@@ -8,7 +8,9 @@
 //! process (as in the app), with the operating system's file cache warmed beforehand by
 //! reading the repository's files once; and, on one store,
 //! - `rows(50_000, 50_200)` takes < 2 ms (slowest of 10 calls), and
-//! - `search("needle")` takes < 300 ms (slowest of 3 calls).
+//! - `search("needle")` takes < 300 ms (slowest of 3 calls), and
+//! - resident memory after completion, above the process's before `start`, stays
+//!   < 25 MB for `start` and for `start_exact` (largest of their fresh-process samples).
 //!
 //! It also prints every sample, each sample's resident memory before `start` and after
 //! completion, the store's own memory, the number of lanes used, and how long
@@ -28,6 +30,8 @@ const FIRST_ROWS_MS: f64 = 150.0;
 const COMPLETE_MS: f64 = 1_500.0;
 const PAGE_MS: f64 = 2.0;
 const SEARCH_MS: f64 = 300.0;
+/// Resident memory a completed store may add, in bytes (1 MB = 1,000,000 bytes).
+const RESIDENT_LIMIT: usize = 25_000_000;
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/history")
@@ -60,6 +64,8 @@ fn main() {
 
     let mut first = Vec::new();
     let mut complete = Vec::new();
+    let mut resident = 0;
+    let mut exact_resident = 0;
     for i in 0..SAMPLES {
         let s = run_sample(false);
         assert!(!s.needs_exact, "the fixture needs no exact order");
@@ -77,14 +83,22 @@ fn main() {
         );
         first.push(s.first_ms);
         complete.push(s.complete_ms);
+        resident = resident.max(s.rss_after.saturating_sub(s.rss_before));
     }
     for i in 0..EXACT_SAMPLES {
         let s = run_sample(true);
+        assert!(!s.needs_exact);
+        assert_eq!(s.known, 100_000);
+        let added = s.rss_after.saturating_sub(s.rss_before);
+        exact_resident = exact_resident.max(added);
         println!(
-            "start_exact sample {} (fresh process): complete {:.1} ms, resident +{:.1} MB, needs_exact {}",
+            "start_exact sample {} (fresh process): complete {:.1} ms, resident {:.1} MB before start, \
+             {:.1} MB after completion (+{:.1} MB), needs_exact {}",
             i + 1,
             s.complete_ms,
-            mb(s.rss_after.saturating_sub(s.rss_before)),
+            mb(s.rss_before),
+            mb(s.rss_after),
+            mb(added),
             s.needs_exact
         );
     }
@@ -135,7 +149,21 @@ fn main() {
         ("rows(50000, 50200) (slowest call)", page, PAGE_MS),
         ("search(\"needle\") (slowest call)", search, SEARCH_MS),
     ];
+    let memory = [
+        ("streaming: resident (largest sample)", resident),
+        ("exact: resident (largest sample)", exact_resident),
+    ];
     let mut failed = false;
+    for (name, added) in memory {
+        let pass = added < RESIDENT_LIMIT;
+        failed |= !pass;
+        println!(
+            "gate {name}: +{:.1} MB < {:.0} MB: {}",
+            mb(added),
+            mb(RESIDENT_LIMIT),
+            if pass { "PASS" } else { "FAIL" }
+        );
+    }
     for (name, value, limit) in gates {
         let pass = value < limit;
         failed |= !pass;

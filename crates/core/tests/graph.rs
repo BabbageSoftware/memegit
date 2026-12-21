@@ -374,7 +374,16 @@ fn every_commits_lines_end_at_its_parents() {
     assert!(!exact.needs_exact());
     assert_lines_reach_parents(&exact, dir);
     // Without clock skew both orders are newest first.
-    assert!(all_rows(&streaming) == all_rows(&exact));
+    let rows = all_rows(&exact);
+    assert!(all_rows(&streaming) == rows);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(exact.index_of(&row.oid), Some(i as u32));
+    }
+    assert_eq!(
+        exact.search("merge branch"),
+        streaming.search("merge branch")
+    );
+    assert_eq!(exact.search(&rows[1234].oid[..8]), [1234]);
 }
 
 /// A base time for repositories with commit times out of order.
@@ -390,6 +399,10 @@ fn assert_skew_needs_exact(t: &TestRepo) {
     );
     assert!(streaming.error().is_none());
     let exact = complete_exact(&t.repo());
+    assert!(
+        streaming.len().known < exact.len().known,
+        "the streaming walk ends at the skew, keeping only the rows placed before it"
+    );
     assert!(!exact.needs_exact());
     assert!(exact.error().is_none());
     assert_lines_reach_parents(&exact, t.path());

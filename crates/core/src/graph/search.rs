@@ -21,10 +21,10 @@ pub(super) fn search(data: &Data, query: &str) -> Vec<u32> {
     let mut lowered = Vec::new();
     (0..data.len.known as usize)
         .filter(|&row| {
-            people[data.authors[row] as usize]
+            people[data.author(row) as usize]
                 || prefix
                     .as_ref()
-                    .is_some_and(|p| starts_with(data.oids[row].as_bytes(), p))
+                    .is_some_and(|p| starts_with(data.oid(row).as_bytes(), p))
                 || contains(data.message(row), &needle, &mut lowered)
         })
         .map(|row| row as u32)

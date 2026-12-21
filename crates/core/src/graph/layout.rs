@@ -52,10 +52,6 @@ impl<T> Column<T> {
         }
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &T> {
-        self.blocks.iter().flatten()
-    }
-
     pub fn heap_bytes(&self) -> usize {
         self.blocks.len() * (BLOCK * size_of::<T>() + size_of::<Vec<T>>())
     }
