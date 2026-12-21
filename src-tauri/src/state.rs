@@ -8,7 +8,7 @@ use memegit_core::graph::{GraphLen, GraphStore};
 use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::GitLocation;
 use memegit_core::prompt::PromptHub;
-use memegit_core::terminal::{OutputWindow, TermSession};
+use memegit_core::terminal::{OUTPUT_WINDOW, OutputWindow, TermSession};
 use memegit_core::watch::{ChangeScope, Watcher};
 use memegit_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
 use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result};
@@ -794,7 +794,7 @@ impl AppState {
             terminals.last += 1;
             terminals.last
         };
-        let window = crate::commands::terminal::output_window();
+        let window = Arc::new(OutputWindow::new(OUTPUT_WINDOW));
         let session = Arc::new(start(&root, term, window.clone())?);
         let terminal = Terminal {
             repo: id,
@@ -811,7 +811,7 @@ impl AppState {
             old.end();
         }
         if terminal.session.exited() {
-            let _ = self.term_close(term);
+            self.term_exited(term);
             return Ok(term);
         }
         // `close` and `mark_gone` end a tab's terminals after the tab is closed or
@@ -842,6 +842,27 @@ impl AppState {
             .ok_or_else(term_closed)?;
         window.ack(usize::try_from(bytes).unwrap_or(usize::MAX));
         Ok(())
+    }
+
+    /// Session `term`'s shell exited by itself: what it left running is ended, but its
+    /// output still drains to the interface under the window, up to the exit marker. The
+    /// session stays registered until its tab closes, a new session replaces it, or
+    /// `term_close`; each of those closes its window, which frees a pump whose interface
+    /// stopped acknowledging. Nothing when `term` is not registered.
+    pub fn term_exited(&self, term: u32) {
+        let exited = lock(&self.terminals).open.get(&term).cloned();
+        if let Some(terminal) = exited {
+            terminal.session.end();
+        }
+    }
+
+    /// Ends every terminal, output included, when the app exits: readers stop waiting
+    /// for a web view that no longer acknowledges.
+    pub fn end_all_terminals(&self) {
+        let all: Vec<Terminal> = lock(&self.terminals).open.drain().map(|(_, t)| t).collect();
+        for terminal in all {
+            terminal.end();
+        }
     }
 
     /// Ends session `term`; refused when no such session is open.
@@ -1929,7 +1950,7 @@ mod tests {
         }
 
         #[test]
-        fn a_shell_that_exits_before_its_session_is_registered_is_ended() {
+        fn a_shell_that_exits_before_its_session_is_registered_is_ended_and_kept_until_closed() {
             let f = Fixture::new();
             let root = f.repo("a");
             let state = f.state();
@@ -1957,14 +1978,19 @@ mod tests {
                     Ok(session)
                 })
                 .unwrap();
+            // Ended, but registered until closed: its output and exit marker still
+            // drain to the interface.
+            let session = state.term(term).expect("the exited session was dropped");
             assert!(
-                state.term(term).is_err(),
-                "an exited session stays registered"
+                session.write(b"x").is_err(),
+                "the exited session took input"
             );
             assert!(
                 gone_within(pid(&pid_file)),
                 "the exited shell was never reaped"
             );
+            state.term_close(term).unwrap();
+            assert!(state.term(term).is_err());
         }
     }
 }

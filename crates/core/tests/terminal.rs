@@ -286,6 +286,24 @@ fn within(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
+/// Aborts the whole test binary if the test holding it is still running after `limit`:
+/// a regression that hangs fails in seconds instead of stalling the suite.
+struct Watchdog(#[allow(dead_code)] mpsc::Sender<()>);
+
+fn watchdog(limit: Duration, test: &'static str) -> Watchdog {
+    let (tx, rx) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(limit) {
+            eprintln!("watchdog: {test} still running after {limit:?}; aborting");
+            std::process::abort();
+        }
+    });
+    Watchdog(tx)
+}
+
+/// How long a test that floods a session may take before its watchdog aborts.
+const HANG: Duration = Duration::from_secs(60);
+
 /// How many descriptors this process has open.
 fn open_descriptors() -> usize {
     std::fs::read_dir("/dev/fd").unwrap().count()
@@ -437,6 +455,7 @@ fn an_ended_session_refuses_input_and_resizing() {
 #[test]
 fn a_flood_reaches_on_data_in_bounded_chunks() {
     let _serial = serial();
+    let _watchdog = watchdog(HANG, "a_flood_reaches_on_data_in_bounded_chunks");
     let repo = TestRepo::new();
     let sizes: Arc<Mutex<Vec<usize>>> = Arc::default();
     // The callback records chunk sizes and is slow: the shell must wait for it
@@ -475,6 +494,10 @@ fn a_flood_reaches_on_data_in_bounded_chunks() {
 /// process ids in.
 const HELPER_DIR: &str = "MEMEGIT_TEST_TERMINAL_EXIT_DIR";
 
+/// Set to `flood` for [`exit_helper`] to exit while a session floods a consumer that
+/// never returns; otherwise it exits with a shell and a job open.
+const HELPER_MODE: &str = "MEMEGIT_TEST_TERMINAL_EXIT_MODE";
+
 /// Not a test: run by [`an_app_exiting_with_a_terminal_open_ends_its_shell_and_job`]
 /// in a process of its own, which exits with a session open.
 #[test]
@@ -483,6 +506,34 @@ fn exit_helper() {
     let Some(dir) = std::env::var_os(HELPER_DIR).map(PathBuf::from) else {
         return;
     };
+    if std::env::var(HELPER_MODE).is_ok_and(|m| m == "flood") {
+        let (first_tx, first) = mpsc::channel();
+        let script = format!(
+            "echo $$ > '{}'; exec /usr/bin/yes",
+            dir.join("shell.pid").display()
+        );
+        let session = TermSession::open_shell(
+            Path::new("/bin/sh"),
+            &["-c", &script],
+            &dir,
+            &clean_env(&dir),
+            80,
+            24,
+            move |_| {
+                // The consumer takes one chunk and never returns.
+                let _ = first_tx.send(());
+                loop {
+                    std::thread::park();
+                }
+            },
+            || {},
+        )
+        .unwrap();
+        first.recv_timeout(WITHIN).unwrap();
+        // Leaked on purpose: only the exit hook may end it.
+        std::mem::forget(session);
+        std::process::exit(0);
+    }
     let session = TermSession::open_shell(
         Path::new("/bin/sh"),
         &[],
@@ -530,6 +581,7 @@ fn an_app_exiting_with_a_terminal_open_ends_its_shell_and_job() {
             .unwrap()
             .success()
     );
+    let leftovers = Leftovers::in_dir(&dir_path);
     let status = Command::new(std::env::current_exe().unwrap())
         .args(["exit_helper", "--exact", "--ignored"])
         .env(HELPER_DIR, &dir_path)
@@ -537,20 +589,8 @@ fn an_app_exiting_with_a_terminal_open_ends_its_shell_and_job() {
         .status()
         .unwrap();
     assert!(status.success());
-    let read = |name: &str| -> Option<libc::pid_t> {
-        std::fs::read_to_string(dir_path.join(name))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
-    };
-    let leftovers = Leftovers {
-        marker: dir_path.to_string_lossy().into_owned(),
-        shell: read("shell.pid"),
-        job: read("job.pid"),
-    };
     assert!(
-        leftovers.shell.is_some() && leftovers.job.is_some(),
+        leftovers.shell().is_some() && leftovers.job().is_some(),
         "the helper never started its job"
     );
     assert!(
@@ -563,17 +603,80 @@ fn an_app_exiting_with_a_terminal_open_ends_its_shell_and_job() {
     );
 }
 
-/// What [`exit_helper`] started, killed on drop if still running (a failed assertion).
+#[test]
+fn an_app_exiting_while_its_terminal_floods_a_stuck_consumer_quits_at_once() {
+    let _serial = serial();
+    let _watchdog = watchdog(HANG, "an_app_exiting_while_its_terminal_floods");
+    let dir = tempfile::tempdir().unwrap();
+    let dir_path = dir.path().canonicalize().unwrap();
+    let leftovers = Leftovers::in_dir(&dir_path);
+    let mut helper = Command::new(std::env::current_exe().unwrap())
+        .args(["exit_helper", "--exact", "--ignored"])
+        .env(HELPER_DIR, &dir_path)
+        .env(HELPER_MODE, "flood")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Starting, flooding, then the exit hook: kill the stand-in, drain its terminal,
+    // reap it. Bounded whatever the consumer does.
+    let deadline = Instant::now() + WITHIN;
+    let status = loop {
+        if let Some(status) = helper.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = helper.kill();
+            let _ = helper.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let status = status.expect("the app hung on exit with a flooding terminal");
+    assert!(status.success());
+    assert!(
+        leftovers.shell().is_some(),
+        "the helper never started its flood"
+    );
+    assert!(
+        within(WITHIN, || !leftovers.shell_runs()),
+        "the flooding stand-in outlived the app"
+    );
+}
+
+/// What [`exit_helper`] started (it records the ids in `dir`), killed on drop if still
+/// running: also when the helper or an assertion failed.
 struct Leftovers {
+    dir: PathBuf,
     marker: String,
-    shell: Option<libc::pid_t>,
-    job: Option<libc::pid_t>,
 }
 
 impl Leftovers {
+    fn in_dir(dir: &Path) -> Leftovers {
+        Leftovers {
+            dir: dir.to_path_buf(),
+            marker: dir.to_string_lossy().into_owned(),
+        }
+    }
+
+    fn read(&self, name: &str) -> Option<libc::pid_t> {
+        std::fs::read_to_string(self.dir.join(name))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    fn shell(&self) -> Option<libc::pid_t> {
+        self.read("shell.pid")
+    }
+
+    fn job(&self) -> Option<libc::pid_t> {
+        self.read("job.pid")
+    }
+
     /// The job runs the script in the test's folder, so a reused id is never taken for it.
     fn job_runs(&self) -> bool {
-        self.job.is_some_and(|pid| {
+        self.job().is_some_and(|pid| {
             ps_line(pid).is_some_and(|(stat, _, command)| {
                 !stat.starts_with('Z') && command.contains(&self.marker)
             })
@@ -581,11 +684,14 @@ impl Leftovers {
     }
 
     /// The shell was the helper's child: once the helper is gone, a shell still running
-    /// is an orphan (adopted by process 1) running `/bin/sh`.
+    /// is an orphan (adopted by process 1) running `/bin/sh` (or `yes`, which the flood
+    /// stand-in becomes).
     fn shell_runs(&self) -> bool {
-        self.shell.is_some_and(|pid| {
+        self.shell().is_some_and(|pid| {
             ps_line(pid).is_some_and(|(stat, ppid, command)| {
-                !stat.starts_with('Z') && ppid == 1 && command.starts_with("/bin/sh")
+                !stat.starts_with('Z')
+                    && ppid == 1
+                    && (command.starts_with("/bin/sh") || command.starts_with("/usr/bin/yes"))
             })
         })
     }
@@ -593,7 +699,10 @@ impl Leftovers {
 
 impl Drop for Leftovers {
     fn drop(&mut self) {
-        for (pid, runs) in [(self.job, self.job_runs()), (self.shell, self.shell_runs())] {
+        for (pid, runs) in [
+            (self.job(), self.job_runs()),
+            (self.shell(), self.shell_runs()),
+        ] {
             if let (Some(pid), true) = (pid, runs) {
                 // SAFETY: a process this test started, checked just above.
                 unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -603,12 +712,15 @@ impl Drop for Leftovers {
 }
 
 #[test]
-fn a_shell_that_exits_while_its_job_keeps_printing_calls_on_exit() {
+fn a_shell_that_exits_while_its_job_may_keep_printing_calls_on_exit() {
     let _serial = serial();
     let repo = TestRepo::new();
     let mut started = Started::sh(repo.path());
     let shell = started.shell_pid();
     // The job prints without pause, so the reader never waits long enough to time out.
+    // On macOS this cannot fail without the check after every read: the kernel revokes
+    // the terminal when its session leader exits, so the job's writes fail and output
+    // stops anyway. It guards systems that do not revoke.
     let job = started.start_job_running("", "echo job-output");
     started.seen.wait_for("job-output");
     started.type_line("exit");
@@ -692,4 +804,62 @@ fn a_message_larger_than_the_window_goes_alone() {
     assert!(window.take(150), "nothing outstanding: it may go");
     window.ack(150);
     assert_eq!(window.outstanding(), 0);
+}
+
+#[test]
+fn ending_a_session_whose_consumer_never_returns_completes_and_leaves_nothing() {
+    let _serial = serial();
+    let _watchdog = watchdog(HANG, "ending_a_session_whose_consumer_never_returns");
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("shell.pid");
+    let script = format!("echo $$ > '{}'; exec /usr/bin/yes", pid_file.display());
+    // The consumer blocks on its first chunk until the test lets it go.
+    let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let held = release.clone();
+    let (first_tx, first) = mpsc::channel();
+    let (alive_tx, alive) = mpsc::channel::<()>();
+    let session = TermSession::open_shell(
+        Path::new("/bin/sh"),
+        &["-c", &script],
+        dir.path(),
+        &clean_env(dir.path()),
+        80,
+        24,
+        move |_| {
+            let _keep = &alive_tx;
+            let _ = first_tx.send(());
+            let (lock, cv) = &*held;
+            let mut go = lock.lock().unwrap();
+            while !*go {
+                go = cv.wait(go).unwrap();
+            }
+        },
+        || {},
+    )
+    .unwrap();
+    first
+        .recv_timeout(WITHIN)
+        .expect("no output reached the consumer");
+    let shell = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // Let the reader fill the hand-off queue and wait on it.
+    std::thread::sleep(Duration::from_millis(200));
+    let ended = Instant::now();
+    drop(session);
+    let gone = within(Duration::from_secs(5), || !Started::shell_exists(shell));
+    let took = ended.elapsed();
+    // Let the consumer go, so the delivery thread ends and nothing is left.
+    *release.0.lock().unwrap() = true;
+    release.1.notify_all();
+    assert!(gone, "the stand-in still exists {took:?} after the end");
+    let threads_ended = within(WITHIN, || {
+        matches!(
+            alive.recv_timeout(Duration::from_millis(20)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        )
+    });
+    assert!(threads_ended, "the session's threads were left");
 }

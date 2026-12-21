@@ -1,16 +1,20 @@
 //! The built-in terminal (§7.6): a shell in a pseudo-terminal, its output handed to a
 //! callback in chunks, its input and size set by the caller.
 //!
-//! One thread per session reads the output, at most [`READ_CHUNK`] bytes at a time, and
-//! hands each chunk to `on_data` before reading the next: a slow `on_data` makes the
-//! shell wait (the terminal's own buffer fills and its writes block), so nothing here
-//! queues output. The thread ends when the shell exits, or once the session has ended and
-//! the shell has been reaped (it reads and drops output meanwhile, so killed processes
-//! can finish exiting), closing its descriptor; at most [`DISCARD_LIMIT`] after the end.
+//! Two threads per session. The reader reads the output, at most [`READ_CHUNK`] bytes at
+//! a time, and hands each chunk over through a queue of [`HANDOFF_CHUNKS`]; the delivery
+//! thread passes them, in order, to `on_data`, then calls `on_exit` if the shell exited
+//! by itself. A slow `on_data` fills the queue and the reader waits, so the shell waits
+//! (its writes block): nothing here queues without bound.
 //!
-//! Ending a session (drop or [`TermSession::end`]) ends the shell's whole session of
-//! processes, jobs included, through [`platform::TermProcess`]; the app's exit hook does
-//! the same for a session still open when the app exits.
+//! Ending a session (drop, [`TermSession::end`], or the app's exit hook, which ends every
+//! shell still running through [`platform::TermProcess`]) ends the shell's whole session
+//! of processes, jobs included. From then on the reader never waits for `on_data`: it
+//! reads and drops the output until the shell has been reaped (a killed process that
+//! holds the terminal finishes exiting only once its output has been read), for at most
+//! [`DISCARD_LIMIT`], so ending never depends on the consumer. `on_data` should still
+//! return once the session has ended; the delivery thread passes nothing more to it and
+//! ends when it does.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -36,9 +40,16 @@ const POLL: Duration = Duration::from_millis(100);
 /// before `on_exit`; bounded, so a job left flooding the terminal cannot hold it off.
 const DRAIN_READS: usize = 16;
 
+/// Chunks read and not yet passed to `on_data`; the reader waits beyond this.
+pub const HANDOFF_CHUNKS: usize = 4;
+
+/// While the hand-off queue is full, how often the reader looks whether the session has
+/// ended.
+const HANDOFF_WAIT: Duration = Duration::from_millis(5);
+
 /// After the session ends, the longest the reader goes on draining output so the shell's
 /// processes can finish exiting: past the ending's grace period and kill, with room.
-const DISCARD_LIMIT: Duration = Duration::from_secs(5);
+pub const DISCARD_LIMIT: Duration = Duration::from_secs(5);
 
 /// How long each wait for output lasts while draining.
 const DISCARD_POLL: Duration = Duration::from_millis(20);
@@ -62,8 +73,10 @@ impl TermSession {
     ///
     /// `on_data` receives the output, in order, in chunks of at most [`READ_CHUNK`]
     /// bytes, never empty; `on_exit` is called once after the last chunk if the shell
-    /// exits by itself (not when the session is ended). Both run on the session's
-    /// reader thread and are dropped when it ends.
+    /// exits by itself and the session was not ended before all its output was passed
+    /// on. Both run on the session's delivery thread and are dropped when it ends, which
+    /// is once the reader has ended and `on_data` has returned. `on_data` may wait (that
+    /// holds the shell back), but should return once the session has ended.
     pub fn open(
         cwd: &Path,
         env: &HashMap<String, String>,
@@ -143,14 +156,23 @@ impl TermSession {
             }
         };
         let ended = Arc::new(AtomicBool::new(false));
-        let watch = Reader {
-            reader,
-            process: process.clone(),
+        let stop = Stop {
             ended: ended.clone(),
+            process: process.clone(),
         };
+        let (tx, rx) = std::sync::mpsc::sync_channel(HANDOFF_CHUNKS);
+        let deliver_stop = stop.clone();
+        let delivery = std::thread::Builder::new()
+            .name("memegit-term-deliver".into())
+            .spawn(move || deliver(rx, &deliver_stop, on_data, on_exit));
+        if let Err(e) = delivery {
+            process.end();
+            return Err(failed("start passing on its output", &e));
+        }
+        let watch = Reader { reader, stop, tx };
         let started = std::thread::Builder::new()
             .name("memegit-term-read".into())
-            .spawn(move || watch.run(on_data, on_exit));
+            .spawn(move || watch.run());
         if let Err(e) = started {
             process.end();
             return Err(failed("start reading its output", &e));
@@ -215,55 +237,122 @@ impl Drop for TermSession {
     }
 }
 
+/// When a session's threads stop passing output on: once the session has been ended by
+/// any path (its own end, or the exit hook ending its shell).
+#[derive(Clone)]
+struct Stop {
+    ended: Arc<AtomicBool>,
+    process: TermProcess,
+}
+
+impl Stop {
+    fn now(&self) -> bool {
+        self.ended.load(Ordering::SeqCst) || self.process.ending()
+    }
+}
+
+/// What the reader hands to the delivery thread.
+enum Handoff {
+    Data(Vec<u8>),
+    /// The shell exited by itself; nothing follows.
+    Exit,
+}
+
+/// The session's delivery thread: passes the output on, then `on_exit`, unless the session
+/// ends first (then it passes nothing more on).
+fn deliver(
+    rx: std::sync::mpsc::Receiver<Handoff>,
+    stop: &Stop,
+    on_data: impl Fn(Vec<u8>),
+    on_exit: impl FnOnce(),
+) {
+    let mut on_exit = Some(on_exit);
+    for item in rx {
+        if stop.now() {
+            continue; // drained and dropped until the reader ends
+        }
+        match item {
+            Handoff::Data(bytes) => on_data(bytes),
+            Handoff::Exit => {
+                if let Some(on_exit) = on_exit.take() {
+                    on_exit();
+                }
+            }
+        }
+    }
+}
+
 /// The session's reader thread.
 struct Reader {
     reader: PtyReader,
-    process: TermProcess,
-    ended: Arc<AtomicBool>,
+    stop: Stop,
+    tx: std::sync::mpsc::SyncSender<Handoff>,
 }
 
 impl Reader {
-    /// Passes output to `on_data` until the session ends (then returns at once) or the
-    /// shell exits (then passes on what it had written and calls `on_exit`).
-    fn run(mut self, on_data: impl Fn(Vec<u8>), on_exit: impl FnOnce()) {
+    /// Hands output over until the session ends or the shell exits (then hands over what
+    /// it had written and the exit); then drops what is still written until the shell
+    /// has been reaped.
+    fn run(mut self) {
         let mut buf = vec![0u8; READ_CHUNK];
-        loop {
-            if self.ended.load(Ordering::SeqCst) {
-                self.discard_until_reaped(&mut buf);
-                return;
-            }
-            match self.reader.read_within(&mut buf, POLL) {
-                Ok(Some(0)) => break,
-                Ok(Some(n)) => on_data(buf[..n].to_vec()),
-                Ok(None) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+        while !self.stop.now() {
+            let read = self.reader.read_within(&mut buf, POLL);
+            let more = match read {
+                Ok(Some(0)) => false,
+                Ok(Some(n)) => self.hand(Handoff::Data(buf[..n].to_vec())),
+                Ok(None) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => true,
                 // The terminal hung up: nothing holds its other side any more.
-                Err(_) => break,
+                Err(_) => false,
+            };
+            if self.stop.now() {
+                break;
             }
             // Asked after every read, not only when output pauses: a job the shell left
             // may keep printing after the shell exits.
-            if self.process.exited() {
+            if !more || self.stop.process.exited() {
                 for _ in 0..DRAIN_READS {
                     match self.reader.read_within(&mut buf, Duration::ZERO) {
-                        Ok(Some(n)) if n > 0 => on_data(buf[..n].to_vec()),
+                        Ok(Some(n)) if n > 0 => {
+                            if !self.hand(Handoff::Data(buf[..n].to_vec())) {
+                                break;
+                            }
+                        }
                         _ => break,
                     }
                 }
+                self.hand(Handoff::Exit);
                 break;
             }
         }
-        if !self.ended.load(Ordering::SeqCst) {
-            on_exit();
+        self.discard_until_reaped(&mut buf);
+    }
+
+    /// Hands `item` to the delivery thread, waiting while its queue is full. False once
+    /// the session has ended (the item is dropped) or the delivery thread is gone.
+    fn hand(&self, mut item: Handoff) -> bool {
+        loop {
+            match self.tx.try_send(item) {
+                Ok(()) => return true,
+                Err(std::sync::mpsc::TrySendError::Full(back)) => {
+                    if self.stop.now() {
+                        return false;
+                    }
+                    item = back;
+                    std::thread::sleep(HANDOFF_WAIT);
+                }
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return false,
+            }
         }
     }
 
-    /// The session has ended: reads and drops what the shell's processes still write
-    /// until the shell has been reaped, or for at most [`DISCARD_LIMIT`]. A killed
-    /// process that holds the terminal finishes exiting only once its output has been
-    /// read; without this the shell could never be reaped.
+    /// Reads and drops what the shell's processes still write until the shell has been
+    /// reaped, or for at most [`DISCARD_LIMIT`]. A killed process that holds the terminal
+    /// finishes exiting only once its output has been read; without this the shell could
+    /// never be reaped.
     fn discard_until_reaped(&mut self, buf: &mut [u8]) {
         let deadline = std::time::Instant::now() + DISCARD_LIMIT;
-        while !self.process.reaped() && std::time::Instant::now() < deadline {
+        while !self.stop.process.reaped() && std::time::Instant::now() < deadline {
             match self.reader.read_within(buf, DISCARD_POLL) {
                 Ok(Some(0)) => return,
                 Err(e) if e.kind() != std::io::ErrorKind::Interrupted => return,

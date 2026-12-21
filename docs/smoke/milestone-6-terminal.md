@@ -1,6 +1,6 @@
 # Milestone 6 smoke check: terminal
 
-A section for the milestone-6 checklist (a later task folds it in). About ten
+A section for the milestone-6 checklist (a later task folds it in). About fifteen
 minutes. You need one Git repository open in a tab, and the Terminal app (or
 another terminal outside memegit) for the `ps` checks. Tick each box when you
 see what it describes; if something looks different, write down what you saw.
@@ -46,3 +46,24 @@ see what it describes; if something looks different, write down what you saw.
 - [ ] 14. Open the repository again, show the terminal, run `sleep 1000 &`
   again, and quit memegit with ⌘Q. Run the `ps` command again: nothing
   memegit started is left.
+- [ ] 15. Open the repository again and show the terminal. Type
+  `echo hello` and press Return: the small output appears at once, in full.
+- [ ] 16. Type `seq 1 200000` and press Return. The numbers scroll and the
+  prompt comes back; scroll up a little: the last lines end at `200000`
+  with no line missing or out of order just before it.
+- [ ] 17. Start a long build or other long output, for example
+  `for i in $(seq 1 30); do seq 1 20000; sleep 1; done`. While it runs,
+  minimise memegit (⌘M) or cover it fully with another window for about
+  ten seconds, then bring it back. The output may have come more slowly
+  meanwhile, but nothing is stuck: it carries on, and when the prompt
+  returns the last line is `20000`.
+- [ ] 18. Run `seq 1 300000; exit` (a large output, then the shell exits).
+  All of it is shown, ending at `300000`, and only then does the panel say
+  **The shell has exited.** Typing in the panel now shows no error message.
+  Click **Start a new session**.
+- [ ] 19. Type `yes` and press Return, and while the lines scroll quit
+  memegit with ⌘Q. The app quits at once, without a spinning cursor. In the
+  Terminal app run
+  `ps -axo pid,ppid,command | grep -E 'yes$|-zsh|_memegit_env_' | grep -v grep`:
+  no `yes`, no shell memegit started (its parent id would be 1 now) and no
+  `_memegit_env_` line is left.

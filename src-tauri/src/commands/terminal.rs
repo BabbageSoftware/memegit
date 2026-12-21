@@ -21,7 +21,7 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
-use memegit_core::terminal::{OUTPUT_WINDOW, OutputWindow, TermSession};
+use memegit_core::terminal::{OutputWindow, TermSession};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::ipc::{Channel, InvokeResponseBody, IpcResponse};
 use tauri::{AppHandle, Manager, State};
@@ -67,29 +67,61 @@ pub async fn term_open(
     let env = app.state::<AppState>().terminal_env()?.get().await;
     let handle = app.clone();
     blocking(move || {
-        let state = handle.state::<AppState>();
-        state.term_open(id, |root, term, window| {
-            let tx = spawn_pump(window, move |bytes| on_data.send(TermBytes(bytes)).is_ok())?;
-            let exit_tx = tx.clone();
-            let exit_app = handle.clone();
-            TermSession::open(
-                root,
-                &env,
-                dimension(cols),
-                dimension(rows),
-                move |bytes| {
-                    // Fails only once the pump has stopped (the session ended).
-                    let _ = tx.send(Some(bytes));
-                },
-                move || {
-                    let _ = exit_tx.send(None);
-                    // Ends what the shell left running; already gone if it was replaced.
-                    let _ = exit_app.state::<AppState>().term_close(term);
-                },
-            )
-        })
+        let exit_app = handle.clone();
+        open_terminal(
+            &handle.state::<AppState>(),
+            id,
+            |root, on_data, on_exit| {
+                TermSession::open(
+                    root,
+                    &env,
+                    dimension(cols),
+                    dimension(rows),
+                    on_data,
+                    on_exit,
+                )
+            },
+            move |bytes| on_data.send(TermBytes(bytes)).is_ok(),
+            move |term| exit_app.state::<AppState>().term_exited(term),
+        )
     })
     .await
+}
+
+/// What a session's output callback is given.
+type OnData = Box<dyn Fn(Vec<u8>) + Send>;
+/// What a session's exit callback is given.
+type OnExit = Box<dyn FnOnce() + Send>;
+
+/// [`term_open`] with the shell's start, the interface's channel and what follows the
+/// shell's own exit given, so tests can run a stand-in shell.
+///
+/// Output goes through the pump to `send`. When the shell exits by itself, the exit
+/// marker is queued after the last output and `exited` is called with the session's id
+/// (`AppState::term_exited`): the pump goes on delivering, under the window, up to and
+/// including the marker.
+fn open_terminal(
+    state: &AppState,
+    id: RepoId,
+    start: impl FnOnce(&std::path::Path, OnData, OnExit) -> Result<TermSession, CoreError>,
+    send: impl FnMut(Vec<u8>) -> bool + Send + 'static,
+    exited: impl FnOnce(u32) + Send + 'static,
+) -> Result<u32, CoreError> {
+    state.term_open(id, |root, term, window| {
+        let tx = spawn_pump(window, send)?;
+        let exit_tx = tx.clone();
+        start(
+            root,
+            Box::new(move |bytes| {
+                // Fails only once the pump has stopped (the session ended).
+                let _ = tx.send(Some(bytes));
+            }),
+            Box::new(move || {
+                let _ = exit_tx.send(None);
+                exited(term);
+            }),
+        )
+    })
 }
 
 /// Sends `data` to session `term` as typed input, off the async runtime's threads: it
@@ -126,11 +158,6 @@ pub async fn term_ack(state: State<'_, AppState>, term: u32, bytes: u32) -> Resu
 #[tauri::command]
 pub async fn term_close(state: State<'_, AppState>, term: u32) -> Result<(), CoreError> {
     state.term_close(term)
-}
-
-/// A new output window for a session.
-pub(crate) fn output_window() -> Arc<OutputWindow> {
-    Arc::new(OutputWindow::new(OUTPUT_WINDOW))
 }
 
 /// Starts the pump thread for a session's output; returns the queue the session's
@@ -204,7 +231,7 @@ fn pump(rx: Receiver<Output>, window: &OutputWindow, mut send: impl FnMut(Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memegit_core::terminal::READ_CHUNK;
+    use memegit_core::terminal::{OUTPUT_WINDOW, READ_CHUNK};
     use std::collections::HashMap;
     use std::path::Path;
     use std::sync::Mutex;
@@ -278,8 +305,9 @@ mod tests {
 
     #[test]
     fn without_acknowledgements_a_flood_stops_at_one_window_and_resumes_on_ack() {
+        let _watchdog = watchdog(Duration::from_secs(60), "a_flood_stops_at_one_window");
         let dir = tempfile::tempdir().unwrap();
-        let window = output_window();
+        let window = Arc::new(OutputWindow::new(OUTPUT_WINDOW));
         let sent = Arc::new(AtomicUsize::new(0));
         let counted = sent.clone();
         let tx = spawn_pump(window.clone(), move |m| {
@@ -372,6 +400,190 @@ mod tests {
         assert_eq!(sent.lock().unwrap().len(), 1, "sent beyond the window");
         window.close();
         assert!(within(|| pump.is_finished()), "the pump waited on");
+    }
+
+    /// Aborts the test binary if the test holding it is still running after `limit`.
+    struct Watchdog(#[allow(dead_code)] std::sync::mpsc::Sender<()>);
+
+    fn watchdog(limit: Duration, test: &'static str) -> Watchdog {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(limit) {
+                eprintln!("watchdog: {test} still running after {limit:?}; aborting");
+                std::process::abort();
+            }
+        });
+        Watchdog(tx)
+    }
+
+    /// Bytes the stand-in writes: just over one window, so it exits while the window is
+    /// full and the rest of its output waits in the queues behind it.
+    const PAST_WINDOW: usize = OUTPUT_WINDOW + 2048;
+
+    /// What [`open_exiting`] records.
+    struct Exiting {
+        state: Arc<AppState>,
+        term: u32,
+        sent: Arc<Mutex<Vec<Vec<u8>>>>,
+        exits: Arc<AtomicUsize>,
+        /// Dropped with the pump's `send`: strong count 1 once the pump has stopped.
+        pump_alive: Arc<()>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Exiting {
+        fn sent_bytes(&self) -> usize {
+            self.sent.lock().unwrap().iter().map(Vec::len).sum()
+        }
+        fn marker_seen(&self) -> bool {
+            self.sent.lock().unwrap().last().is_some_and(Vec::is_empty)
+        }
+    }
+
+    impl Drop for Exiting {
+        fn drop(&mut self) {
+            self.state.end_all_terminals();
+        }
+    }
+
+    /// Opens a terminal, through the real wiring, on a stand-in that writes
+    /// [`PAST_WINDOW`] bytes then exits; nothing is acknowledged.
+    fn open_exiting() -> Exiting {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let state = Arc::new(AppState::new(
+            dir.path().join("config"),
+            memegit_core::platform::locate_git(),
+        ));
+        let id = state.open(&root).unwrap().id;
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let exits = Arc::new(AtomicUsize::new(0));
+        let pump_alive = Arc::new(());
+        let (record, alive) = (sent.clone(), pump_alive.clone());
+        let (counted, exit_state) = (exits.clone(), state.clone());
+        let env = HashMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+        let script = format!("head -c {PAST_WINDOW} /dev/zero | tr '\\0' a");
+        let term = open_terminal(
+            &state,
+            id,
+            |root, on_data, on_exit| {
+                TermSession::open_shell(
+                    Path::new("/bin/sh"),
+                    &["-c", &script],
+                    root,
+                    &env,
+                    80,
+                    24,
+                    on_data,
+                    on_exit,
+                )
+            },
+            move |m| {
+                let _keep = &alive;
+                record.lock().unwrap().push(m);
+                true
+            },
+            move |term| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                exit_state.term_exited(term);
+            },
+        )
+        .unwrap();
+        Exiting {
+            state,
+            term,
+            sent,
+            exits,
+            pump_alive,
+            _dir: dir,
+        }
+    }
+
+    #[test]
+    fn output_that_fills_the_window_then_exits_arrives_whole_then_the_marker() {
+        let _watchdog = watchdog(Duration::from_secs(60), "fills_the_window_then_exits");
+        let t = open_exiting();
+        assert!(
+            within(|| t.exits.load(Ordering::SeqCst) == 1),
+            "the shell's exit was not seen while the window was full"
+        );
+        assert!(!t.marker_seen(), "the marker overtook the output");
+        assert!(t.sent_bytes() < PAST_WINDOW, "the window held nothing back");
+        assert!(
+            t.state.term(t.term).is_ok(),
+            "an exited session stays until it is closed"
+        );
+
+        // The interface acknowledges again: the rest, then the marker, arrive.
+        let mut acked = 0;
+        assert!(
+            within(|| {
+                let sent = t.sent_bytes();
+                let _ = t.state.term_ack(t.term, (sent - acked) as u32);
+                acked = sent;
+                t.marker_seen()
+            }),
+            "the exit marker never arrived; {} of {PAST_WINDOW} bytes did",
+            t.sent_bytes()
+        );
+        let sent = t.sent.lock().unwrap().clone();
+        let (marker, output) = sent.split_last().unwrap();
+        assert!(marker.is_empty());
+        assert!(
+            output.iter().all(|m| !m.is_empty()),
+            "only the last message is empty"
+        );
+        let joined = output.concat();
+        assert_eq!(joined.len(), PAST_WINDOW);
+        assert!(joined.iter().all(|&b| b == b'a'));
+        assert!(
+            within(|| Arc::strong_count(&t.pump_alive) == 1),
+            "the pump went on"
+        );
+        assert_eq!(
+            t.exits.load(Ordering::SeqCst),
+            1,
+            "on_exit ran more than once"
+        );
+    }
+
+    #[test]
+    fn an_exited_session_whose_interface_stopped_acknowledging_is_freed_by_closing_it() {
+        let _watchdog = watchdog(Duration::from_secs(60), "exited_session_freed_by_close");
+        let t = open_exiting();
+        assert!(within(|| t.exits.load(Ordering::SeqCst) == 1));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            Arc::strong_count(&t.pump_alive) > 1,
+            "the pump should wait on the window"
+        );
+        t.state.term_close(t.term).unwrap();
+        assert!(
+            within(|| Arc::strong_count(&t.pump_alive) == 1),
+            "closing the session left its pump waiting"
+        );
+        assert!(t.state.term(t.term).is_err());
+        assert_eq!(t.exits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn ending_every_terminal_frees_a_flooding_session_that_is_never_acknowledged() {
+        let _watchdog = watchdog(Duration::from_secs(60), "ending_every_terminal");
+        let t = open_exiting();
+        assert!(within(|| t.exits.load(Ordering::SeqCst) == 1));
+        let started = Instant::now();
+        t.state.end_all_terminals();
+        assert!(started.elapsed() < Duration::from_secs(1), "ending waited");
+        assert!(within(|| Arc::strong_count(&t.pump_alive) == 1));
+        assert!(t.state.term(t.term).is_err());
     }
 
     #[test]

@@ -173,11 +173,16 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building memegit")
         .run(|app, event| {
-            if let tauri::RunEvent::Exit = event
-                && let Some(prompts) = app.try_state::<Option<prompts::PromptService>>()
-                && let Some(service) = prompts.inner()
-            {
-                service.stop();
+            if let tauri::RunEvent::Exit = event {
+                // Before the exit hook kills the shells: their output then drains.
+                if let Some(state) = app.try_state::<state::AppState>() {
+                    state.end_all_terminals();
+                }
+                if let Some(prompts) = app.try_state::<Option<prompts::PromptService>>()
+                    && let Some(service) = prompts.inner()
+                {
+                    service.stop();
+                }
             }
         });
 }

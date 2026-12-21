@@ -279,6 +279,9 @@ struct ShellGroup {
     pid: u32,
     child: std::sync::Mutex<Option<Box<dyn Reap>>>,
     reach: Reach,
+    /// Set as soon as ending begins, by any path (the exit hook included): a terminal's
+    /// reader then stops waiting for its consumer and drains the terminal instead.
+    ending: std::sync::atomic::AtomicBool,
 }
 
 impl ShellGroup {
@@ -291,6 +294,7 @@ impl ShellGroup {
             pid,
             child: std::sync::Mutex::new(Some(child)),
             reach,
+            ending: std::sync::atomic::AtomicBool::new(false),
         });
         lock(&SHELLS).push(group.clone());
         group
@@ -366,6 +370,7 @@ impl ShellGroup {
     /// Sends `SIGKILL` to every process the shell's [`Reach`] covers, then reaps the
     /// shell; nothing once it is reaped.
     fn kill_and_reap(&self) {
+        self.ending.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut child = lock(&self.child);
         if let Some(mut shell) = child.take() {
             match self.reach {
@@ -384,6 +389,9 @@ fn end_shell(
     group: std::sync::Arc<ShellGroup>,
     grace: Duration,
 ) -> Option<std::thread::JoinHandle<ShellEnd>> {
+    group
+        .ending
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let ender = group.clone();
     let started = std::thread::Builder::new()
         .name("memegit-shell-end".into())
@@ -431,8 +439,20 @@ fn wait_then_end(group: &ShellGroup, grace: Duration) -> ShellEnd {
 /// Kills the group (or session) of every shell not yet reaped; registered with
 /// `atexit`, so no probe or terminal outlives the app's ordinary exit. Never panics
 /// (it runs inside `exit`).
+///
+/// Every shell is marked as ending before any is killed, so every terminal's reader
+/// stops waiting for its consumer and drains its terminal at once, whatever the
+/// consumer does. Reaping a killed shell waits only for its processes to finish
+/// exiting, which needs no more than that drain: a few milliseconds each in practice,
+/// and in all, at most about [`crate::terminal::DISCARD_LIMIT`] (5 s), after which every
+/// reader has closed its side of its terminal.
 extern "C" fn end_shells_at_exit() {
     let shells = std::mem::take(&mut *lock(&SHELLS));
+    for group in &shells {
+        group
+            .ending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     for group in shells {
         group.kill_and_reap();
     }
@@ -474,6 +494,11 @@ impl TermProcess {
     /// last output has been read, so a reader must never wait for that thread.
     pub fn exited(&self) -> bool {
         self.0.try_exited().unwrap_or(false)
+    }
+
+    /// True once ending has begun, by [`TermProcess::end`] or the app's exit hook.
+    pub fn ending(&self) -> bool {
+        self.0.ending.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// True once the shell has been reaped (after [`TermProcess::end`]). Never waits.

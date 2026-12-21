@@ -198,6 +198,35 @@ test("an exited shell is reported and a new session starts only when asked", asy
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
 });
 
+test("after the exit marker, typing sends nothing and shows no error", async () => {
+  restoring([tab(12, "iota")]);
+  commands.termOpen.mockResolvedValueOnce(121);
+  render(<App />);
+  await screen.findByRole("tab", { name: "iota" });
+  fireEvent.click(toggle());
+  await waitFor(() => expect(commands.termOpen).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+
+  // A keystroke in flight as the shell exits is refused by the core.
+  let refuse = () => {};
+  commands.termWrite.mockImplementationOnce(
+    () =>
+      new Promise<null>((_, reject) => {
+        refuse = () => reject({ kind: "Io", message: "That terminal is no longer open.", detail: null });
+      }),
+  );
+  const io = xterm.io!;
+  io.input(new TextEncoder().encode("x"));
+  act(() => channels[0].onmessage(new ArrayBuffer(0)));
+  await act(async () => refuse());
+  expect(screen.getByRole("status").textContent).toBe("The shell has exited.");
+
+  io.input(new TextEncoder().encode("y"));
+  await act(async () => {});
+  expect(commands.termWrite).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("typed input is sent in order, one write at a time", async () => {
   restoring([tab(5, "epsilon")]);
   commands.termOpen.mockResolvedValue(51);
