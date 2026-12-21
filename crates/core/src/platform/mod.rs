@@ -930,15 +930,18 @@ mod shell_probe_tests {
 
     /// A stand-in shell in a folder of its own. It writes its process id to
     /// `shell.pid`, and the id of the background child it starts, if any, to
-    /// `child.pid`.
+    /// `child.pid`. Every file path in its script is absolute, written in when the script
+    /// is made: no command substitution, so no fork, while a signal is being handled.
     struct StandIn {
         dir: tempfile::TempDir,
     }
 
     impl StandIn {
-        /// `body` runs after the pid file is written; `$2` holds the probe's script.
+        /// `body` runs after the pid file is written; `$2` holds the probe's script, and
+        /// `{DIR}` in it stands for the folder (single-quoted where it is used).
         fn new(body: &str) -> StandIn {
             let dir = tempfile::tempdir().unwrap();
+            let body = body.replace("{DIR}", &dir.path().display().to_string());
             let script = format!(
                 "#!/bin/sh\necho $$ > '{}'\n{body}",
                 dir.path().join("shell.pid").display()
@@ -953,7 +956,7 @@ mod shell_probe_tests {
         /// Starts a child that sleeps for ever, and then answers the probe.
         fn with_child(trap: &str, after: &str) -> StandIn {
             StandIn::new(&format!(
-                "{trap}\n( while :; do sleep 1; done ) &\necho $! > \"$(dirname \"$0\")/child.pid\"\n{after}"
+                "{trap}\n( while :; do sleep 1; done ) &\necho $! > '{{DIR}}/child.pid'\n{after}"
             ))
         }
 
@@ -1084,9 +1087,9 @@ mod shell_probe_tests {
     #[test]
     fn a_shell_that_survives_terminate_is_killed_after_the_escalation() {
         // Both the shell and its child note `SIGTERM` in a file and carry on.
-        let note = |file: &str| format!("trap 'echo >> \"$(dirname \"$0\")/{file}\"' TERM");
+        let note = |file: &str| format!("trap \"echo >> '{{DIR}}/{file}'\" TERM");
         let stand_in = StandIn::new(&format!(
-            "{}\n( {}; while :; do sleep 1; done ) &\necho $! > \"$(dirname \"$0\")/child.pid\"\n\
+            "{}\n( {}; while :; do sleep 1; done ) &\necho $! > '{{DIR}}/child.pid'\n\
              /bin/sh -c \"$2\"\nwhile :; do sleep 1; done\n",
             note("shell.term"),
             note("child.term"),
@@ -1122,12 +1125,12 @@ mod shell_probe_tests {
     #[test]
     fn a_shell_that_never_answers_times_out_and_its_group_is_ended() {
         let stand_in = StandIn::with_child("", "wait\n");
-        let probe = super::probe_shell(&stand_in.shell(), Duration::from_millis(300));
+        let probe = super::probe_shell(&stand_in.shell(), Duration::from_secs(2));
         let reader = probe.reader.unwrap();
         let err = probe.env.unwrap_err();
         assert_eq!(err.kind, crate::ErrorKind::Io);
         assert!(
-            err.message.contains("did not answer within 300 ms"),
+            err.message.contains("did not answer within 2000 ms"),
             "{}",
             err.message
         );
@@ -1155,10 +1158,10 @@ mod shell_probe_tests {
     #[test]
     fn a_shell_that_exits_without_answering_while_its_child_holds_the_pipe_is_ended() {
         let stand_in = StandIn::with_child("", "exit 0\n");
-        let probe = super::probe_shell(&stand_in.shell(), Duration::from_millis(300));
+        let probe = super::probe_shell(&stand_in.shell(), Duration::from_secs(2));
         let err = probe.env.unwrap_err();
         assert!(
-            err.message.contains("did not answer within 300 ms"),
+            err.message.contains("did not answer within 2000 ms"),
             "{}",
             err.message
         );
