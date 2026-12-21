@@ -5,6 +5,8 @@
  *
  * Reads never overlap: one asked for while another runs is made once that one ends, so
  * answers arrive in order and an older status never replaces a newer one. The status is
+ * A read that answers exactly what was read last tells no one, so an unchanged status
+ * re-renders nothing. The status is
  * read when a listener subscribes (unless a read is already on its way, whose answer
  * it then gets), on every `RepoChanged` of the repository (the
  * operation in progress follows `Refs`, the files `Worktree` and `Index`), and when
@@ -27,6 +29,8 @@ export type StatusListener = {
 
 type Entry = {
   last: Status | null;
+  /** The last read failed: the next answer is told even if it is unchanged. */
+  failed: boolean;
   listeners: Set<StatusListener>;
   running: boolean;
   again: boolean;
@@ -49,11 +53,14 @@ function read(repoId: RepoId, e: Entry) {
     .then(
       (s) => {
         if (e.dropped || e.gone) return;
+        if (!e.failed && e.last && sameStatus(e.last, s)) return;
+        e.failed = false;
         e.last = s;
         for (const l of [...e.listeners]) l.status(s);
       },
       (err) => {
         if (e.dropped || e.gone) return;
+        e.failed = true;
         notifyError(toCoreError(err));
         for (const l of [...e.listeners]) l.failed?.();
       },
@@ -67,11 +74,25 @@ function read(repoId: RepoId, e: Entry) {
     });
 }
 
+const sameFiles = (a: Status["staged"], b: Status["staged"]) =>
+  a.length === b.length && a.every((f, i) => f.path === b[i].path && f.kind === b[i].kind && (f.old_path ?? null) === (b[i].old_path ?? null));
+
+/** Whether two status reads say the same thing. */
+function sameStatus(a: Status, b: Status): boolean {
+  return (
+    (a.in_progress ?? null) === (b.in_progress ?? null) &&
+    a.conflicted.length === b.conflicted.length &&
+    a.conflicted.every((p, i) => p === b.conflicted[i]) &&
+    sameFiles(a.staged, b.staged) &&
+    sameFiles(a.unstaged, b.unstaged)
+  );
+}
+
 /** Follows `repoId`'s status; returns the function that stops following it. */
 export function subscribeStatus(repoId: RepoId, listener: StatusListener): () => void {
   let e = entries.get(repoId);
   if (!e) {
-    const entry: Entry = { last: null, listeners: new Set(), running: false, again: false, gone: false, dropped: false, stops: [] };
+    const entry: Entry = { last: null, failed: false, listeners: new Set(), running: false, again: false, gone: false, dropped: false, stops: [] };
     entry.stops = [
       onRepoChanged(repoId, () => read(repoId, entry)),
       onRepoGone(repoId, () => (entry.gone = true)),

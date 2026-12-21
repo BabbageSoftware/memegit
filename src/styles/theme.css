@@ -61,14 +61,8 @@
   --mg-diff-del: color-mix(in srgb, var(--mg-lane-5) 16%, transparent);
 }
 
-/* File rows in the working changes: off-screen rows skip layout and painting, so a
-   status of thousands of files stays cheap without a virtualised list. */
-.mg-file-row {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 22px;
-}
-
-/* Operation log rows: the same, for up to the 500 entries the core keeps. */
+/* Operation log rows: off-screen rows skip layout and painting, for up to the 500
+   entries the core keeps. */
 .mg-log-row {
   content-visibility: auto;
   contain-intrinsic-size: auto 20px;

@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { chooseMember } from "../layout/panelState";
 import { commands, type ChangeKind, type CommitDetails as Details, type FileDiff, type RepoId } from "../../ipc/bindings";
+import { FileList } from "../changes/FileList";
 import { DiffView } from "../diff/DiffView";
 
 type Props = {
@@ -119,24 +120,26 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
           <h2 className="shrink-0 px-3 pt-2 pb-1 text-xs font-semibold tracking-wider text-fg-muted uppercase">
             Changed files <span className="font-normal tabular-nums">{details.files.length}</span>
           </h2>
-          <ul aria-label="Changed files" className="min-h-0 flex-1 overflow-y-auto pb-2">
-            {details.files.map((f) => (
-              <li key={f.path}>
-                <button
-                  data-diff-file={f.path}
-                  aria-current={current?.path === f.path ? "true" : undefined}
-                  title={f.old_path ? `${f.old_path} → ${f.path}` : f.path}
-                  className="flex w-full items-center gap-2 px-3 py-0.5 text-left hover:bg-bg aria-[current=true]:bg-bg aria-[current=true]:text-accent"
-                  onClick={() => open(f.path)}
-                >
-                  <span aria-label={f.kind} className="w-3 shrink-0 text-center font-mono text-xs text-fg-muted">
-                    {KIND_LETTER[f.kind]}
-                  </span>
-                  <span className="truncate">{f.path}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <FileList
+            label="Changed files"
+            items={details.files}
+            itemKey={(f) => f.path}
+            className="min-h-0 flex-1 overflow-y-auto pb-2"
+            row={(f) => (
+              <button
+                data-diff-file={f.path}
+                aria-current={current?.path === f.path ? "true" : undefined}
+                title={f.old_path ? `${f.old_path} → ${f.path}` : f.path}
+                className="flex h-full w-full items-center gap-2 px-3 text-left hover:bg-bg aria-[current=true]:bg-bg aria-[current=true]:text-accent"
+                onClick={() => open(f.path)}
+              >
+                <span aria-label={f.kind} className="w-3 shrink-0 text-center font-mono text-xs text-fg-muted">
+                  {KIND_LETTER[f.kind]}
+                </span>
+                <span className="truncate">{f.path}</span>
+              </button>
+            )}
+          />
         </>
       ) : (
         <p className="p-3 text-fg-muted">{ours ? "Could not read this commit." : "Loading commit…"}</p>

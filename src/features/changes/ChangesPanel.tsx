@@ -25,6 +25,9 @@
  * draft (see `ConflictEditor`), and the file's row says so. The editor is keyed by its
  * stop: the operation in progress and the stop number, so a new stop opens it afresh.
  *
+ * The three lists are windowed (`FileList`): only the rows in view are in the document,
+ * so a status of tens of thousands of files stays cheap to show and to update.
+ *
  * A Discard confirmation is withdrawn, and nothing is discarded, when the panel closes,
  * when the repository goes away, or when a status read while it is open shows the file
  * is no longer the one the person was asked about (see `sameTarget`).
@@ -44,6 +47,7 @@ import { DiffView } from "../diff/DiffView";
 import { runWrite as gateWrite, useWriteInFlight, writeInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { CommitBox } from "./CommitBox";
+import { FileList } from "./FileList";
 import { refreshStatus, subscribeStatus } from "./statusStore";
 
 type Props = {
@@ -74,6 +78,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
   // Changes after every Continue, Skip or Abort: the conflict editor is per stop.
   const stop = useStopNumber(repoId);
   const [lineBusy, setLineBusy] = useState(false);
+  const scroller = useRef<HTMLDivElement>(null);
 
   const alive = useRef(true);
   // Aborted when the panel closes or the repository goes away: withdraws its confirmations.
@@ -329,31 +334,34 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
   const stagedPaths = status.staged.flatMap((f) => (f.old_path ? [f.old_path, f.path] : [f.path]));
   return (
     <div className="flex h-full min-h-0 flex-col text-sm">
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+      <div ref={scroller} data-file-scroller="" className="min-h-0 flex-1 overflow-y-auto pb-2">
         {status.conflicted.length > 0 && (
           <>
             <ListHeading title="Conflicted" count={status.conflicted.length} />
             <p className="px-3 pb-1 text-xs text-fg-muted">Choose a file to resolve it. Resolve them all before committing.</p>
-            <ul aria-label="Conflicted files" className="pb-1">
-              {status.conflicted.map((path) => (
-                <li key={path} className="mg-file-row flex items-center hover:bg-bg">
-                  <button
-                    aria-current={conflict === path ? "true" : undefined}
-                    title={`Resolve ${path}`}
-                    className="flex min-w-0 flex-1 items-center gap-2 py-0.5 pr-3 pl-3 text-left aria-[current=true]:text-accent"
-                    onClick={() => openConflict(path)}
-                  >
-                    <span aria-label="Conflicted" className="w-3 shrink-0 text-center font-mono text-xs text-accent">
-                      {KIND_LETTER.Conflicted}
-                    </span>
-                    <span className="truncate">{path}</span>
-                    {conflict !== path && getDraft(repoId, path) && (
-                      <span className="ml-auto shrink-0 text-xs text-accent">unsaved edits</span>
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <FileList
+              label="Conflicted files"
+              items={status.conflicted}
+              itemKey={(path) => path}
+              scroller={scroller}
+              rowClassName="flex items-center hover:bg-bg"
+              row={(path) => (
+                <button
+                  aria-current={conflict === path ? "true" : undefined}
+                  title={`Resolve ${path}`}
+                  className="flex h-full min-w-0 flex-1 items-center gap-2 pr-3 pl-3 text-left aria-[current=true]:text-accent"
+                  onClick={() => openConflict(path)}
+                >
+                  <span aria-label="Conflicted" className="w-3 shrink-0 text-center font-mono text-xs text-accent">
+                    {KIND_LETTER.Conflicted}
+                  </span>
+                  <span className="truncate">{path}</span>
+                  {conflict !== path && getDraft(repoId, path) && (
+                    <span className="ml-auto shrink-0 text-xs text-accent">unsaved edits</span>
+                  )}
+                </button>
+              )}
+            />
           </>
         )}
         <ListHeading
@@ -371,10 +379,14 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
             )
           }
         />
-        <ul aria-label="Unstaged changes">
-          {status.unstaged.map((f) => (
+        <FileList
+          label="Unstaged changes"
+          items={status.unstaged}
+          itemKey={(f) => f.path}
+          scroller={scroller}
+          rowClassName="group flex items-center hover:bg-bg"
+          row={(f) => (
             <FileRow
-              key={f.path}
               file={f}
               intentToAdd={f.kind === "Added"}
               chosen={current?.side === "Unstaged" && current.path === f.path}
@@ -392,8 +404,8 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
                 +
               </RowButton>
             </FileRow>
-          ))}
-        </ul>
+          )}
+        />
         <ListHeading
           title="Staged"
           count={status.staged.length}
@@ -409,14 +421,14 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
             )
           }
         />
-        <ul aria-label="Staged changes">
-          {status.staged.map((f) => (
-            <FileRow
-              key={f.path}
-              file={f}
-              chosen={current?.side === "Staged" && current.path === f.path}
-              onOpen={() => open({ side: "Staged", path: f.path })}
-            >
+        <FileList
+          label="Staged changes"
+          items={status.staged}
+          itemKey={(f) => f.path}
+          scroller={scroller}
+          rowClassName="group flex items-center hover:bg-bg"
+          row={(f) => (
+            <FileRow file={f} chosen={current?.side === "Staged" && current.path === f.path} onOpen={() => open({ side: "Staged", path: f.path })}>
               <RowButton
                 label={`Unstage ${f.path}`}
                 disabled={writing}
@@ -426,8 +438,8 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
                 −
               </RowButton>
             </FileRow>
-          ))}
-        </ul>
+          )}
+        />
       </div>
       <CommitBox repoId={repoId} hasStaged={status.staged.length > 0} busy={writing} write={(op) => write("Committing", op)} />
       {bottom && (diffHost ? createPortal(bottom, diffHost) : <div className="h-1/2 shrink-0 border-t border-border">{bottom}</div>)}
@@ -526,11 +538,11 @@ type FileRowProps = {
 function FileRow({ file, intentToAdd, chosen, onOpen, children }: FileRowProps) {
   const described = intentToAdd ? "Added with intent to add: none of its content is staged" : file.kind;
   return (
-    <li className="mg-file-row group flex items-center hover:bg-bg">
+    <>
       <button
         aria-current={chosen ? "true" : undefined}
         title={file.old_path ? `${file.old_path} → ${file.path}` : file.path}
-        className="flex min-w-0 flex-1 items-center gap-2 py-0.5 pl-3 text-left aria-[current=true]:text-accent"
+        className="flex h-full min-w-0 flex-1 items-center gap-2 pl-3 text-left aria-[current=true]:text-accent"
         onClick={onOpen}
       >
         <span aria-label={described} title={described} className="w-3 shrink-0 text-center font-mono text-xs text-fg-muted">
@@ -547,7 +559,7 @@ function FileRow({ file, intentToAdd, chosen, onOpen, children }: FileRowProps) 
         <span className="truncate">{file.path}</span>
       </button>
       <span className="flex shrink-0 pr-1">{children}</span>
-    </li>
+    </>
   );
 }
 

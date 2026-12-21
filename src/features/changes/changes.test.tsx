@@ -524,3 +524,40 @@ test("a refresh that reads the chosen diff again does not switch the panel away 
   expect(pressed("Operation log")).toBe(true);
   expect(pressed("Diff")).toBe(false);
 });
+
+const many = (n: number, prefix: string) =>
+  Array.from({ length: n }, (_, i) => ({ path: `${prefix}/${String(i).padStart(5, "0")}.txt`, old_path: null, kind: "Modified" as const }));
+
+test("10,000 changed files on each side render a bounded number of rows, and scrolling shows later ones", async () => {
+  commands.status.mockResolvedValue({ staged: many(10_000, "s"), unstaged: many(10_000, "u"), conflicted: many(10_000, "c").map((f) => f.path), in_progress: "Merge" });
+  await show();
+  expect(screen.getByRole("heading", { name: /Unstaged/ }).textContent).toContain("10000");
+  const rows = document.querySelectorAll("li").length;
+  expect(rows).toBeGreaterThan(0);
+  expect(rows).toBeLessThan(300);
+  for (const name of ["Unstaged changes", "Staged changes", "Conflicted files"]) {
+    expect(within(screen.getByRole("list", { name })).getAllByRole("listitem").length).toBeLessThan(100);
+  }
+  expect(screen.queryByText("u/09999.txt")).toBeNull();
+  // Scrolled to the end of the unstaged list, its last rows are there.
+  const list = screen.getByRole("list", { name: "Unstaged changes" });
+  const scroller = list.closest("[data-file-scroller]") as HTMLElement;
+  vi.spyOn(list, "getBoundingClientRect").mockReturnValue({ top: -10_000 * 22 + 400 } as DOMRect);
+  fireEvent.scroll(scroller);
+  await settle();
+  expect(screen.getByText("u/09999.txt")).toBeTruthy();
+});
+
+test("a status read that changes nothing re-renders nothing", async () => {
+  const { stagedListPainted } = await import("../../measure/measure");
+  // Every read answers with a new object of the same content.
+  commands.status.mockImplementation(() => Promise.resolve(status()));
+  await show();
+  const painted = vi.mocked(stagedListPainted).mock.calls.length;
+  await emit("changed", { id: 1, scopes: ["Worktree"] });
+  expect(commands.status).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(stagedListPainted).mock.calls.length).toBe(painted);
+  commands.status.mockImplementation(() => Promise.resolve(status({ staged: [] })));
+  await emit("changed", { id: 1, scopes: ["Worktree"] });
+  expect(vi.mocked(stagedListPainted).mock.calls.length).toBe(painted + 1);
+});

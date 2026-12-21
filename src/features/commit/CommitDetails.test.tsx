@@ -250,3 +250,11 @@ test("choosing a file while the log is shown or the panel is collapsed shows its
   expect(pressed("Diff")).toBe(true);
   expect(diffVisible()).toBe(true);
 });
+
+test("a commit of 10,000 files renders a bounded number of rows", async () => {
+  commands.commitDetails.mockResolvedValue(details(A, "Big", Array.from({ length: 10_000 }, (_, i) => `f/${i}.txt`)));
+  render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  await screen.findByText("f/0.txt");
+  expect(within(files()).getAllByRole("listitem").length).toBeLessThan(100);
+  expect(screen.getByRole("heading", { name: /Changed files/ }).textContent).toContain("10000");
+});
