@@ -3,7 +3,6 @@ mod common;
 use common::TestRepo;
 use memegit_core::ErrorKind;
 use memegit_core::read::refs;
-use memegit_core::read::status;
 use memegit_core::write::OpOutcome;
 
 fn base() -> TestRepo {
@@ -134,7 +133,7 @@ async fn stash_pop_with_conflict_keeps_the_stash() {
         OpOutcome::Conflicts
     );
     assert_eq!(stash_messages(&repo), ["On main: mine"]);
-    let status = status::status(&repo.repo()).unwrap();
+    let status = common::status(&repo.repo()).unwrap();
     assert_eq!(status.conflicted, vec!["a.txt".to_string()]);
 
     // With conflicts unresolved, applying another stash is refused and changes nothing.

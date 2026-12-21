@@ -186,6 +186,15 @@ impl TestRepo {
     }
 }
 
+/// The status of `repo` as memegit reads it, with this process's Git and environment.
+pub fn status(repo: &Repo) -> memegit_core::Result<memegit_core::read::status::Status> {
+    let git = memegit_core::read::status::GitStatus {
+        git: memegit_core::platform::locate_git().expect("locate git"),
+        env: EnvSource::fixed(std::env::vars().collect()),
+    };
+    memegit_core::read::status::status(repo, &git)
+}
+
 /// Creates a symbolic link at `link` (any path) pointing at `target`, as written.
 pub fn symlink(target: &str, link: &Path) {
     let ok = Command::new("ln")

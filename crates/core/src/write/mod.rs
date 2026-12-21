@@ -18,5 +18,5 @@ pub mod stash_ops;
 pub use conflict_ops::ConflictSide;
 pub use env::EnvSource;
 pub use history_ops::{OpOutcome, ResetMode};
-pub use queue::{RepoWriter, WriteTurn};
+pub use queue::{RepoWriter, WriteTurn, cancellable};
 pub use runner::{CancelToken, GitCmd, GitOutput, GitRunner, LineCallback};

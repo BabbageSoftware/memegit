@@ -35,6 +35,9 @@ pub enum ErrorKind {
     /// first` or `stale info`. Not set for a hook's refusal (`[remote rejected]`),
     /// authentication, the network, or a missing upstream; those stay `GitFailed`.
     PushRejected,
+    /// A file save refused because the file on disk is no longer what was read (the
+    /// conflict editor's `expected` text): nothing was written.
+    FileChanged,
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;

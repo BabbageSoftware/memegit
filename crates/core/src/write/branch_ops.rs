@@ -15,7 +15,7 @@ impl RepoWriter {
     /// then switches to it when `checkout`. From a remote branch, the new branch tracks
     /// it when Git's `branch.autoSetupMerge` says so (by default it does).
     pub async fn branch_create(&self, name: &str, start: &str, checkout: bool) -> Result<()> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         check_new_branch_name(&turn, name).await?;
         let start = revision_arg(turn.repo(), start)?;
         let args: &[&str] = if checkout {
@@ -33,7 +33,7 @@ impl RepoWriter {
     /// points), otherwise creates `x` tracking `origin/x` and switches to it. Fails, and
     /// changes nothing, when local changes would be overwritten.
     pub async fn branch_switch(&self, name: &str) -> Result<()> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         check_branch_name(&turn, name).await?;
         let repo = turn.repo();
         if has_ref(repo, &format!("refs/heads/{name}")) {
@@ -68,7 +68,7 @@ impl RepoWriter {
     /// Detaches HEAD at commit `oid` (a full 40-character id). Fails, and changes
     /// nothing, when local changes would be overwritten.
     pub async fn checkout_detached(&self, oid: &str) -> Result<()> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         let id = commit_id(turn.repo(), oid)?;
         turn.run(GitCmd::new([
             "switch",
@@ -83,7 +83,7 @@ impl RepoWriter {
     /// Renames local branch `old` to `new`; refuses when `new` exists. As in Git, the
     /// current branch can be renamed before it has commits.
     pub async fn branch_rename(&self, old: &str, new: &str) -> Result<()> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         check_branch_name(&turn, old).await?;
         check_new_branch_name(&turn, new).await?;
         let repo = turn.repo();
@@ -106,7 +106,7 @@ impl RepoWriter {
     /// merged (into its upstream, or HEAD when it has none) is refused with `NotMerged`.
     /// The branch that is checked out is always refused.
     pub async fn branch_delete(&self, name: &str, force: bool) -> Result<()> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         check_branch_name(&turn, name).await?;
         let repo = turn.repo();
         if !has_ref(repo, &format!("refs/heads/{name}")) {

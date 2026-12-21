@@ -298,9 +298,9 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
             abandoned = true;
             return;
           }
-          await commands.fileWrite(repoId, path, text);
+          await commands.fileWrite(repoId, path, text, null, null);
           written = true;
-          if (markResolved) await commands.conflictMarkResolved(repoId, path);
+          if (markResolved) await commands.conflictMarkResolved(repoId, path, null);
         }).then((r) => {
           end();
           // Reads that may have started before the write ended are not used.
@@ -361,7 +361,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
     });
     check.then((yes) => {
       if (!yes) return;
-      gatedWrite(repoId, `Taking “${name}” for ${path}`, () => commands.conflictTake(repoId, path, side)).then((r) => {
+      gatedWrite(repoId, `Taking “${name}” for ${path}`, () => commands.conflictTake(repoId, path, side, null)).then((r) => {
         if (!r?.ok) return;
         dirtyNow.current = false;
         setLiveEdits(repoId, path, false);
@@ -372,7 +372,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   }
 
   function markAsIs() {
-    gatedWrite(repoId, `Resolving ${path}`, () => commands.conflictMarkResolved(repoId, path));
+    gatedWrite(repoId, `Resolving ${path}`, () => commands.conflictMarkResolved(repoId, path, null));
   }
 
   const busy = running !== null;

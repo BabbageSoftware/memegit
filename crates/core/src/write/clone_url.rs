@@ -7,12 +7,15 @@
 //! address:
 //!
 //! - an empty address, one that starts with `-`, one with leading or trailing
-//!   whitespace, one with a control character (a line break, tab or NUL among them);
+//!   whitespace, one with a control character (a line break, tab or NUL among them),
+//!   written as it is or percent-encoded (`%00` to `%1F`, `%7F`) anywhere in it;
+//! - an `https://` or `http://` address with a `?` or `#` anywhere: a query or fragment
+//!   can hold a token, which would reach Git's arguments, the operation log and error
+//!   messages;
 //! - `<transport>::address` (`ext::…`, `fd::…`): letters, digits, `+`, `-` and `.` up to
 //!   the first `::`, as Git reads it;
 //! - a host that is not letters, digits, `.`, `-` and `_` (not starting with `-`), or a
-//!   bracketed IPv6 literal (hex digits, `:` and `.`); in URLs, a port that is not 1 to 5
-//!   digits;
+//!   bracketed IPv6 address; in URLs, a port that is not a number from 1 to 65535;
 //! - a user that is not letters, digits, `.`, `-` and `_` (not starting with `-`); in
 //!   URLs, percent-escapes are allowed only when they decode to those characters;
 //! - a `file://` URL with a host (`file://host/x`, `file:////host/share`), or with an
@@ -87,7 +90,7 @@ impl CloneUrl {
         if input.starts_with('-') {
             return Err(bad("it starts with \"-\"."));
         }
-        if input.chars().any(char::is_control) {
+        if input.chars().any(char::is_control) || has_encoded_control(input) {
             return Err(bad(
                 "it contains a line break or another control character.",
             ));
@@ -195,8 +198,27 @@ pub fn clone_folder_name(url: &str) -> Result<String> {
     CloneUrl::parse(url)?.folder_name()
 }
 
+/// True when `input` holds a percent-escape of a control character (`%00` to `%1F`,
+/// `%7F`), which Git or a server would decode.
+fn has_encoded_control(input: &str) -> bool {
+    input.as_bytes().windows(3).any(|w| {
+        w[0] == b'%'
+            && std::str::from_utf8(&w[1..])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .is_some_and(|b| b < 0x20 || b == 0x7f)
+    })
+}
+
 /// A URL after its scheme (`scheme` in lower case).
 fn parse_url(scheme: &str, rest: &str) -> std::result::Result<CloneUrl, &'static str> {
+    if matches!(scheme, "https://" | "http://") && rest.contains(['?', '#']) {
+        return Err(
+            "a \"?\" or \"#\" is not accepted in an https:// or http:// address: a query or \
+             fragment is not needed to clone. A password or token never needs to be in the \
+             address: memegit asks for it when it is needed.",
+        );
+    }
     if scheme == "file://" {
         if !rest.starts_with('/') || rest.len() < 2 || rest.starts_with("//") {
             return Err("a file:// address must be file:///path/to/repository.");
@@ -367,10 +389,7 @@ fn is_host_port(s: &str) -> bool {
         let Some((literal, after)) = inner.split_once(']') else {
             return false;
         };
-        let literal_ok = !literal.is_empty()
-            && literal
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'));
+        let literal_ok = literal.parse::<std::net::Ipv6Addr>().is_ok();
         match after {
             "" => (literal_ok, None),
             _ => (literal_ok, Some(after.strip_prefix(':').unwrap_or("x"))),
@@ -382,7 +401,9 @@ fn is_host_port(s: &str) -> bool {
         }
     };
     host_ok
-        && port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+        && port.is_none_or(|p| {
+            p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n != 0)
+        })
 }
 
 #[cfg(test)]
@@ -416,12 +437,12 @@ mod tests {
             ),
             ("file:///srv/git/app.git", "file:///srv/git/app.git"),
             (
-                "https://host.example/app.git?private_token=s3cret",
-                "https://host.example/app.git",
+                "ssh://host.example/app.git?private_token=s3cret",
+                "ssh://host.example/app.git",
             ),
             (
-                "https://host.example/app.git#s3cret",
-                "https://host.example/app.git",
+                "git://host.example/app.git#s3cret",
+                "git://host.example/app.git",
             ),
             (
                 "https://host.example/a\u{202e}pp.git",
@@ -436,7 +457,69 @@ mod tests {
             assert_eq!(shown(input), expected, "{input:?}");
         }
         // Git still gets the address as checked.
-        let url = CloneUrl::parse("https://alice@host.example/app.git?x=1").unwrap();
-        assert_eq!(url.as_str(), "https://alice@host.example/app.git?x=1");
+        let url = CloneUrl::parse("ssh://alice@host.example/app.git?x=1").unwrap();
+        assert_eq!(url.as_str(), "ssh://alice@host.example/app.git?x=1");
+    }
+
+    #[test]
+    fn a_query_or_fragment_in_an_http_address_is_refused_without_echoing_it() {
+        for url in [
+            "https://host.example/app.git?private_token=s3cret",
+            "https://host.example/app.git#s3cret",
+            "HTTP://host.example/a?b#c",
+            "https://host.example/?s3cret",
+            "https://host.example/team/app.git?",
+        ] {
+            let err = CloneUrl::parse(url).expect_err(url);
+            assert!(err.message.contains("\"?\" or \"#\""), "{err:?}");
+            assert!(!err.message.contains("s3cret"), "{err:?}");
+            assert!(!err.message.contains("host.example"), "{err:?}");
+            assert!(err.detail.is_none());
+        }
+    }
+
+    #[test]
+    fn a_percent_encoded_control_character_is_refused_wherever_it_is() {
+        for url in [
+            "https://host.example/app%0a.git",
+            "https://host.example/app%0D%0A.git",
+            "ssh://git@host.example/a%00b",
+            "git://host.example/x%1f",
+            "file:///srv/a%7Fb",
+            "https://al%09ce@host.example/app.git",
+            "git@host.example:team/a%0ab.git",
+        ] {
+            let err = CloneUrl::parse(url).expect_err(url);
+            assert!(err.message.contains("control character"), "{url}: {err:?}");
+        }
+        // Other escapes stay allowed where they were.
+        CloneUrl::parse("https://host.example/repo%40v2.git").unwrap();
+        CloneUrl::parse("ssh://git@host.example/a%20b.git").unwrap();
+    }
+
+    #[test]
+    fn a_bracketed_host_must_be_an_ipv6_address_and_a_port_1_to_65535() {
+        for ok in [
+            "ssh://[::1]/a.git",
+            "git://[fe80::1]:9418/a.git",
+            "https://[2001:db8::7]:443/a.git",
+            "https://[::ffff:192.0.2.1]/a.git",
+            "https://host.example:1/a.git",
+            "https://host.example:65535/a.git",
+        ] {
+            CloneUrl::parse(ok).unwrap_or_else(|e| panic!("{ok}: {e:?}"));
+        }
+        for bad in [
+            "https://[:::]/a.git",
+            "https://[1.2.3.4]/a.git",
+            "https://[::1::2]/a.git",
+            "https://[abc]/a.git",
+            "https://host.example:0/a.git",
+            "https://host.example:65536/a.git",
+            "https://host.example:99999/a.git",
+            "ssh://[::1]:0/a.git",
+        ] {
+            assert!(CloneUrl::parse(bad).is_err(), "{bad} should be refused");
+        }
     }
 }

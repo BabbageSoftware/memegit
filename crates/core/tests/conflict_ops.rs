@@ -6,12 +6,12 @@ mod common;
 use common::{TestRepo, is_executable, symlink, write_executable};
 use memegit_core::read;
 use memegit_core::read::diff::MAX_DIFF_BYTES;
-use memegit_core::read::status::{self, OpKind, Status};
+use memegit_core::read::status::{OpKind, Status};
 use memegit_core::write::{ConflictSide, OpOutcome};
 use memegit_core::{ErrorKind, HeadState};
 
 fn status_of(repo: &TestRepo) -> Status {
-    status::status(&repo.repo()).expect("status")
+    common::status(&repo.repo()).expect("status")
 }
 
 fn read_file(repo: &TestRepo, rel: &str) -> Vec<u8> {
@@ -742,16 +742,52 @@ fn file_text_refuses_what_it_cannot_edit() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn file_write_refuses_when_the_file_changed_since_it_was_read() {
+    let repo = TestRepo::new();
+    repo.write(
+        "a.txt",
+        b"<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n",
+    );
+    let (writer, _) = repo.writer();
+    let read = read::file_text(&repo.repo(), "a.txt").unwrap();
+    // Something else rewrites the file between the read and the save.
+    repo.write("a.txt", b"changed elsewhere\n");
+    let err = writer
+        .file_write("a.txt", "one and two\n", Some(&read))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::FileChanged, "{err:?}");
+    assert!(err.message.contains("changed on disk"), "{}", err.message);
+    assert_eq!(
+        read_file(&repo, "a.txt"),
+        b"changed elsewhere\n",
+        "untouched"
+    );
+    assert_eq!(listing(&repo, ""), ["a.txt"], "no temporary file left");
+
+    // Saved when the file is still what was read.
+    let read = read::file_text(&repo.repo(), "a.txt").unwrap();
+    writer
+        .file_write("a.txt", "one and two\n", Some(&read))
+        .await
+        .unwrap();
+    assert_eq!(read_file(&repo, "a.txt"), b"one and two\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn file_write_replaces_the_bytes_and_keeps_the_mode() {
     let repo = TestRepo::new();
     write_executable(&repo.path().join("run.sh"), "#!/bin/sh\r\necho old\r\n");
     repo.write("dir/plain.txt", b"old\n");
     let (writer, _) = repo.writer();
     writer
-        .file_write("run.sh", "#!/bin/sh\r\necho new\r\n")
+        .file_write("run.sh", "#!/bin/sh\r\necho new\r\n", None)
         .await
         .unwrap();
-    writer.file_write("dir/plain.txt", "new\n").await.unwrap();
+    writer
+        .file_write("dir/plain.txt", "new\n", None)
+        .await
+        .unwrap();
     assert_eq!(read_file(&repo, "run.sh"), b"#!/bin/sh\r\necho new\r\n");
     assert!(is_executable(&repo.path().join("run.sh")));
     assert_eq!(read_file(&repo, "dir/plain.txt"), b"new\n");
@@ -784,7 +820,7 @@ async fn file_write_outside_the_repo_is_refused() {
         ".git/config",
         ".GIT/config",
     ] {
-        let err = writer.file_write(path, "pwned\n").await.unwrap_err();
+        let err = writer.file_write(path, "pwned\n", None).await.unwrap_err();
         assert_eq!(err.kind, ErrorKind::PathOutsideRepo, "{path}: {err:?}");
     }
     assert_eq!(std::fs::read(&outside_file).unwrap(), b"safe\n");
@@ -807,12 +843,18 @@ async fn file_write_refuses_links_folders_missing_files_and_oversize_text() {
         ("dir", "folder"),
         ("new.txt", "no such file"),
     ] {
-        let err = writer.file_write(path, "changed\n").await.unwrap_err();
+        let err = writer
+            .file_write(path, "changed\n", None)
+            .await
+            .unwrap_err();
         assert_eq!(err.kind, ErrorKind::Io, "{path}");
         assert!(err.message.contains(says), "{path}: {}", err.message);
     }
     let big = "a".repeat(MAX_DIFF_BYTES as usize + 1);
-    let err = writer.file_write("target.txt", &big).await.unwrap_err();
+    let err = writer
+        .file_write("target.txt", &big, None)
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Io);
     assert!(err.message.contains("limit"), "{}", err.message);
     assert_eq!(read_file(&repo, "target.txt"), b"target\n");
@@ -831,13 +873,13 @@ async fn file_write_that_fails_leaves_nothing_behind() {
     read_only.set_readonly(true);
     std::fs::set_permissions(&dir, read_only).unwrap();
     let (writer, _) = repo.writer();
-    let result = writer.file_write("dir/a.txt", "new\n").await;
+    let result = writer.file_write("dir/a.txt", "new\n", None).await;
     std::fs::set_permissions(&dir, writable).unwrap();
     let err = result.unwrap_err();
     assert_eq!(err.kind, ErrorKind::Io);
     assert_eq!(read_file(&repo, "dir/a.txt"), b"old\n");
     assert_eq!(listing(&repo, "dir"), ["a.txt"]);
     // The queue is still usable.
-    writer.file_write("dir/a.txt", "new\n").await.unwrap();
+    writer.file_write("dir/a.txt", "new\n", None).await.unwrap();
     assert_eq!(read_file(&repo, "dir/a.txt"), b"new\n");
 }

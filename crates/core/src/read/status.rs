@@ -1,10 +1,14 @@
 //! Working tree status: what is staged, what is not, what conflicts, and which
 //! operation is half done.
 //!
-//! Two implementations give the same answer: [`status_with_gix`] works in-process and is
-//! the one memegit uses ([`status`]); [`status_with_git`] runs `git status --porcelain=v2 -z`
-//! and stays as the reference the tests compare against and the benchmark measures.
+//! Two implementations give the same answer: [`status_with_gix`] works in-process;
+//! [`status_with_git`] runs `git status --porcelain=v2 -z`. [`status`], the one memegit
+//! uses, reads in-process unless the repository configures a filter driver: reading the
+//! working tree in-process would then run the driver's program inside memegit, so real
+//! `git status` reads it instead, with the environment `git` children get (the login
+//! shell's, where tools such as `git-lfs` are found) and Git's own trust rules.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -21,6 +25,7 @@ use super::commits::{ChangeKind, FileChange};
 use super::{lossy, read_error};
 use crate::platform::GitLocation;
 use crate::repo::NO_PROMPT_ENV;
+use crate::write::EnvSource;
 use crate::{CoreError, ErrorKind, Repo, Result};
 
 /// An operation that stopped part way and waits for the person to continue or abort it.
@@ -49,18 +54,84 @@ pub struct Status {
 /// How long `git status` may run before it is stopped and the read fails.
 const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The status of `repo`, computed in-process (the faster of the two implementations on
-/// the 50,000-file fixture: see `benches/status.rs`).
-pub fn status(repo: &Repo) -> Result<Status> {
-    status_with_gix(repo)
+/// How [`status`] runs `git status` for a repository it must not read in-process: the
+/// Git memegit runs, and the environment `git` children start from (waited for only
+/// when `git status` runs).
+#[derive(Clone)]
+pub struct GitStatus {
+    pub git: GitLocation,
+    pub env: EnvSource,
 }
 
-/// The status of `repo` from `git status --porcelain=v2 -z`.
+/// Which implementation [`status`] uses for a repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusRoute {
+    /// [`status_with_gix`]: the repository configures no filter driver.
+    InProcess,
+    /// `git status`: the repository configures a filter driver (`filter.<name>.clean`,
+    /// `smudge` or `process`), whose program must not run inside memegit.
+    Git,
+}
+
+/// The status of `repo`: in-process (the faster of the two implementations on the
+/// 50,000-file fixture: see `benches/status.rs`), unless the repository configures a
+/// filter driver, when `git status` reads it, as `git` describes.
+pub fn status(repo: &Repo, git: &GitStatus) -> Result<Status> {
+    match status_route(repo)? {
+        StatusRoute::InProcess => status_with_gix(repo),
+        StatusRoute::Git => run_git_status(repo, &git.git, Some(&git.env.get_blocking())),
+    }
+}
+
+/// Which implementation [`status`] uses for `repo`: [`StatusRoute::Git`] when any
+/// configuration it reads (in any scope, trusted or not) names a filter driver's program.
+pub fn status_route(repo: &Repo) -> Result<StatusRoute> {
+    let gix = repo.gix_for_read()?;
+    let config = gix.config_snapshot();
+    let driver = config
+        .plumbing()
+        .sections_by_name("filter")
+        .into_iter()
+        .flatten()
+        .any(|section| {
+            section.header().subsection_name().is_some()
+                && ["clean", "smudge", "process"]
+                    .iter()
+                    .any(|key| section.value(key).is_some())
+        });
+    Ok(if driver {
+        StatusRoute::Git
+    } else {
+        StatusRoute::InProcess
+    })
+}
+
+/// The status of `repo` from `git status --porcelain=v2 -z`, run with the environment
+/// memegit was started with.
 ///
 /// The child never writes the index (`GIT_OPTIONAL_LOCKS=0`), so it neither waits for nor
 /// blocks a write in progress, and it is stopped after ten seconds.
 pub fn status_with_git(repo: &Repo, git: &GitLocation) -> Result<Status> {
-    let mut child = Command::new(&git.path)
+    run_git_status(repo, git, None)
+}
+
+/// [`status_with_git`], with the child's environment replaced by `env` when given.
+fn run_git_status(
+    repo: &Repo,
+    git: &GitLocation,
+    env: Option<&HashMap<String, String>>,
+) -> Result<Status> {
+    let mut command = Command::new(&git.path);
+    if let Some(env) = env {
+        command.env_clear().envs(env.iter());
+    }
+    for var in crate::write::runner::REDIRECT_VARS
+        .iter()
+        .chain(crate::write::runner::GIT_CHILD_VARS.iter())
+    {
+        command.env_remove(var);
+    }
+    let mut child = command
         .args([
             "status",
             "--porcelain=v2",
@@ -71,9 +142,6 @@ pub fn status_with_git(repo: &Repo, git: &GitLocation) -> Result<Status> {
         .current_dir(repo.workdir())
         .envs(NO_PROMPT_ENV)
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

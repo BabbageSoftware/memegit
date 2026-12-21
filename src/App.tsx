@@ -265,7 +265,8 @@ function forgetTab(id: RepoId) {
   forgetNotices(id);
 }
 
-function describeHead(head: HeadState): string {
+function describeHead(head: HeadState | null | undefined): string {
+  if (!head) return "unavailable";
   if ("Branch" in head && head.Branch !== undefined) return head.Branch;
   if ("Unborn" in head && head.Unborn !== undefined) return `${head.Unborn} (no commits yet)`;
   return `detached at ${head.Detached.slice(0, 7)}`;

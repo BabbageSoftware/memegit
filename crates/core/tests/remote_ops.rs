@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use common::{TestRepo, http_401_server, silent_http_server};
 use memegit_core::oplog::OpLog;
-use memegit_core::read::status;
 use memegit_core::write::progress::Progress;
 use memegit_core::write::remote_ops::{self, CloneUrl, check_clone_url, clone_folder_name};
 use memegit_core::write::{CancelToken, OpOutcome};
@@ -583,7 +582,7 @@ fn clone_url_accepted_forms_reach_git_as_expected() {
         "ssh://git@host/team/repo%40v2.git",
         "https://host/a:b/c",
         "ssh://git@host/a%40b.git",
-        "https://host/owner/repo.git?ref=main",
+        "ssh://git@host/owner/repo.git?ref=main",
         "https://host",
         "file:///Users/x/repo",
         "file:///Users/x/a%40b",
@@ -629,7 +628,7 @@ fn clone_folder_name_comes_from_the_last_part_of_the_address() {
         ("https://github.com/team/app", "app"),
         ("https://github.com/team/app/", "app"),
         ("https://github.com/team/app/.git", "app"),
-        ("https://github.com/team/app.git?x=1#y", "app"),
+        ("ssh://github.com/team/app.git?x=1#y", "app"),
         ("ssh://git@example.com:2222/team/tool.git", "tool"),
         ("git@github.com:team/site.git", "site"),
         ("git@host:solo", "solo"),
@@ -811,7 +810,7 @@ async fn pull_that_conflicts_returns_conflicts() {
         .await
         .unwrap();
     assert_eq!(outcome, OpOutcome::Conflicts);
-    let state = status::status(&ours.repo()).unwrap();
+    let state = common::status(&ours.repo()).unwrap();
     assert_eq!(state.conflicted.len(), 1);
 }
 

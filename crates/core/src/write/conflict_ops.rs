@@ -38,8 +38,8 @@ impl RepoWriter {
     /// path (a failing hook, an empty commit) is a `GitFailed` error and the operation
     /// stays in progress.
     pub async fn op_continue(&self) -> Result<OpOutcome> {
-        let turn = self.turn().await;
-        let status = read_status(turn.repo()).await?;
+        let turn = self.turn().await?;
+        let status = read_status(&turn).await?;
         let kind = in_progress(&status, "continue")?;
         if !status.conflicted.is_empty() {
             let count = status.conflicted.len();
@@ -62,8 +62,8 @@ impl RepoWriter {
     /// as is a repository with nothing in progress. The outcome as for
     /// [`RepoWriter::op_continue`].
     pub async fn op_skip(&self) -> Result<OpOutcome> {
-        let turn = self.turn().await;
-        let status = read_status(turn.repo()).await?;
+        let turn = self.turn().await?;
+        let status = read_status(&turn).await?;
         let kind = in_progress(&status, "skip")?;
         if kind == OpKind::Merge {
             return Err(refused(
@@ -84,8 +84,8 @@ impl RepoWriter {
     /// not rewound past a commit made by hand since its last pick (Git warns "You seem to
     /// have moved HEAD" and only ends the sequence). Refused when nothing is in progress.
     pub async fn op_abort(&self) -> Result<()> {
-        let turn = self.turn().await;
-        let status = read_status(turn.repo()).await?;
+        let turn = self.turn().await?;
+        let status = read_status(&turn).await?;
         let kind = in_progress(&status, "abort")?;
         turn.run(GitCmd::new([command(kind), "--abort"]))
             .await
@@ -102,7 +102,7 @@ impl RepoWriter {
     /// a submodule (resolve those in a terminal), when the working tree holds a folder at
     /// `path`, or when a parent folder of `path` is a symbolic link.
     pub async fn conflict_take(&self, path: &str, side: ConflictSide) -> Result<()> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         let repo = turn.repo();
         let stages = conflict_stages(repo, path)?;
         if stages.iter().flatten().any(|e| e.mode.is_submodule()) {
@@ -161,7 +161,7 @@ impl RepoWriter {
     /// as Git allows; the interface warns about them. Refused, with nothing changed,
     /// when `path` is not conflicted.
     pub async fn conflict_mark_resolved(&self, path: &str) -> Result<()> {
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         let repo = turn.repo();
         conflict_stages(repo, path)?;
         if matches!(tree_entry(repo, path)?, TreeEntry::Blocked) {
@@ -189,7 +189,16 @@ impl RepoWriter {
     /// a git directory, a path that leads through a symbolic link, a symbolic link, a
     /// folder or anything else that is not an existing regular file, and contents larger
     /// than [`MAX_DIFF_BYTES`], the limit for reading.
-    pub async fn file_write(&self, path: &str, contents: &str) -> Result<()> {
+    ///
+    /// `expected`: the text [`file_text`](crate::read::file_text) returned when the file
+    /// was read. When given and the file on disk is no longer exactly that, nothing is
+    /// written and the save fails as `FileChanged`.
+    pub async fn file_write(
+        &self,
+        path: &str,
+        contents: &str,
+        expected: Option<&str>,
+    ) -> Result<()> {
         if contents.len() as u64 > MAX_DIFF_BYTES {
             return Err(CoreError::new(
                 ErrorKind::Io,
@@ -199,11 +208,15 @@ impl RepoWriter {
                 ),
             ));
         }
-        let turn = self.turn().await;
+        let turn = self.turn().await?;
         let repo = turn.repo().clone();
         let path = path.to_owned();
         let bytes = contents.as_bytes().to_vec();
-        blocking(&turn, move || save_file(&repo, &path, &bytes)).await
+        let expected = expected.map(|e| e.as_bytes().to_vec());
+        blocking(&turn, move || {
+            save_file(&repo, &path, &bytes, expected.as_deref())
+        })
+        .await
     }
 }
 
@@ -301,8 +314,9 @@ async fn blocking<T: Send + 'static>(
         })?
 }
 
-/// Checks `path` and replaces the file there with `bytes`.
-fn save_file(repo: &Repo, path: &str, bytes: &[u8]) -> Result<()> {
+/// Checks `path` and replaces the file there with `bytes`, if it still holds `expected`
+/// when that is given.
+fn save_file(repo: &Repo, path: &str, bytes: &[u8], expected: Option<&[u8]>) -> Result<()> {
     repo.check_relative(path)?;
     let full = repo.resolve_inside(path)?;
     let refuse =
@@ -333,12 +347,30 @@ fn save_file(repo: &Repo, path: &str, bytes: &[u8]) -> Result<()> {
     };
     // Opened without following a link anywhere on the way: what was checked is what
     // is replaced, and its permissions are read from it.
-    let meta = platform::open_no_follow(&full)
-        .and_then(|file| file.metadata())
-        .map_err(failed)?;
+    let mut opened = platform::open_no_follow(&full).map_err(failed)?;
+    let meta = opened.metadata().map_err(failed)?;
     if !meta.is_file() {
         return Err(refuse("it is not a regular file."));
     }
+    if let Some(expected) = expected {
+        // Read from the file just checked, one byte past what was read at most.
+        let mut now = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(&mut opened, expected.len() as u64 + 1),
+            &mut now,
+        )
+        .map_err(failed)?;
+        if now != expected {
+            return Err(CoreError::new(
+                ErrorKind::FileChanged,
+                format!(
+                    "{path:?} was not saved: it changed on disk since it was opened. Your \
+                     text is kept; compare it with the file as it is now, then save again."
+                ),
+            ));
+        }
+    }
+    drop(opened);
     replace_file(&full, bytes, meta.permissions()).map_err(failed)
 }
 

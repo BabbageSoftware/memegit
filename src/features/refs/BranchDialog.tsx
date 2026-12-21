@@ -133,7 +133,7 @@ export function BranchDialog({ bench, request, onClose }: BranchDialogProps) {
         busy={busy}
         onClose={onClose}
         onSubmit={(name, checkout) =>
-          write(bench, `Creating ${name}`, () => commands.branchCreate(bench.repoId, name, request.start, checkout)).then(ok)
+          write(bench, `Creating ${name}`, () => commands.branchCreate(bench.repoId, name, request.start, checkout, null)).then(ok)
         }
       />
     );
@@ -146,7 +146,7 @@ export function BranchDialog({ bench, request, onClose }: BranchDialogProps) {
       action="Rename"
       busy={busy}
       onClose={onClose}
-      onSubmit={(name) => write(bench, `Renaming ${request.name}`, () => commands.branchRename(bench.repoId, request.name, name)).then(ok)}
+      onSubmit={(name) => write(bench, `Renaming ${request.name}`, () => commands.branchRename(bench.repoId, request.name, name, null)).then(ok)}
     />
   );
 }

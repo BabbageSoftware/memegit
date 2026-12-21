@@ -11,7 +11,7 @@ use common::{TestRepo, write_executable};
 use memegit_core::ErrorKind;
 use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::{self, locate_git};
-use memegit_core::write::{CancelToken, EnvSource, GitCmd, GitRunner, RepoWriter};
+use memegit_core::write::{CancelToken, EnvSource, GitCmd, GitRunner, RepoWriter, cancellable};
 
 /// A test repository with a writer whose children see the test process's environment
 /// plus the variables that isolate Git from the user's config.
@@ -465,6 +465,102 @@ async fn cancel_kills_the_child_and_its_children_within_one_second() {
     assert!(last.command.contains("status"));
 }
 
+/// Waits up to a second from `since` for every process in `pids` to be gone.
+async fn all_gone(pids: &str, since: Instant) {
+    for pid in pids.split_whitespace() {
+        let deadline = since + Duration::from_secs(1);
+        while alive(pid) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!alive(pid), "process {pid} survived the cancel");
+    }
+}
+
+#[tokio::test]
+async fn a_commit_held_by_a_hung_hook_is_cancelled_and_the_next_write_runs() {
+    let s = setup();
+    s.repo.write("a.txt", b"a\n");
+    s.repo.git(&["add", "a.txt"]);
+    let pids = s.repo.path().join("pids");
+    s.repo.hook(
+        "pre-commit",
+        &format!(
+            "#!/bin/sh\nsleep 60 &\necho \"$$ $!\" > '{}'\nsleep 60\n",
+            pids.display()
+        ),
+    );
+    let cancel = CancelToken::new();
+    let (result, (cancelled_at, hook_pids)) = tokio::join!(
+        cancellable(cancel.clone(), s.writer.commit("held", false)),
+        async {
+            let pids = wait_for_file(&pids).await;
+            cancel.cancel();
+            (Instant::now(), pids)
+        }
+    );
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    assert!(
+        cancelled_at.elapsed() < Duration::from_secs(1),
+        "returned {:?} after cancel",
+        cancelled_at.elapsed()
+    );
+    all_gone(&hook_pids, cancelled_at).await;
+    let entry = s.oplog.list().pop().unwrap();
+    assert!(entry.command.contains("commit"), "{}", entry.command);
+    assert!(entry.output.contains("cancelled"), "{}", entry.output);
+    assert!(
+        !s.repo.path().join(".git/index.lock").exists(),
+        "the cancelled commit left the index locked"
+    );
+
+    // The turn is free and the repository writable: the next writes run and succeed.
+    std::fs::remove_file(s.repo.path().join(".git/hooks/pre-commit")).unwrap();
+    s.repo.write("b.txt", b"b\n");
+    s.writer.stage(&["b.txt".to_string()]).await.unwrap();
+    s.writer.commit("next", false).await.unwrap();
+    assert_eq!(s.repo.git(&["log", "--format=%s"]), "next");
+}
+
+#[tokio::test]
+async fn a_multi_step_write_waiting_for_its_turn_is_cancelled_and_the_turn_released() {
+    let s = setup();
+    s.repo.write("a.txt", b"a\n");
+    s.repo.commit("init");
+    s.repo.write("a.txt", b"changed\n");
+    let held = s.writer.turn().await.unwrap();
+    let cancel = CancelToken::new();
+    let discard = ["a.txt".to_string()];
+    let (result, ()) = tokio::join!(
+        cancellable(cancel.clone(), s.writer.discard(&discard)),
+        async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            cancel.cancel();
+        }
+    );
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    drop(held);
+    // Nothing was discarded, and the queue takes the next write.
+    assert_eq!(
+        std::fs::read(s.repo.path().join("a.txt")).unwrap(),
+        b"changed\n"
+    );
+    s.writer.discard(&discard).await.unwrap();
+    assert_eq!(std::fs::read(s.repo.path().join("a.txt")).unwrap(), b"a\n");
+}
+
+#[tokio::test]
+async fn a_write_outside_a_cancellable_scope_is_not_stopped_by_another_token() {
+    let s = setup();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    // A cancelled token elsewhere has no effect on a write not run inside it.
+    s.writer.commit("plain", false).await.unwrap_err(); // nothing staged: GitFailed
+    let err = cancellable(cancel, s.writer.commit("scoped", false))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Cancelled);
+}
+
 #[tokio::test]
 async fn cancelling_before_the_turn_runs_nothing() {
     let s = setup();
@@ -673,7 +769,7 @@ async fn a_deleted_repository_folder_fails_clearly() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_turn_holds_the_queue_across_commands_until_dropped() {
     let s = setup();
-    let turn = s.writer.turn().await;
+    let turn = s.writer.turn().await.unwrap();
     turn.run(cmd(&["--version"])).await.unwrap();
     let other = s.writer.run(cmd(&["--version"]));
     tokio::pin!(other);
@@ -695,7 +791,7 @@ async fn waiting_for_a_turn_already_held_panics_in_debug_builds() {
     let writer = Arc::new(s.writer);
     let held = writer.clone();
     let task = tokio::spawn(async move {
-        let _turn = held.turn().await;
+        let _turn = held.turn().await.unwrap();
         let _ = held.run(cmd(&["--version"])).await;
     });
     assert!(task.await.unwrap_err().is_panic());

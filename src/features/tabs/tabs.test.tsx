@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "../layout/viewState";
-import type { RepoInfo, SessionState } from "../../ipc/bindings";
+import type { RepoInfo_Serialize as RepoInfo, SessionState_Serialize as SessionState } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
   promptCurrent: vi.fn(() => Promise.resolve([])),
@@ -39,7 +39,7 @@ const tab = (id: number, name: string): RepoInfo => ({
   head: { Branch: "main" },
 });
 
-const session = (s: Partial<SessionState>): SessionState => ({ tabs: [], active: 0, recent: [], dropped: [], ...s });
+const session = (s: Partial<SessionState>): SessionState => ({ tabs: [], active: 0, recent: [], dropped: [], notices: [], seq: 0, ...s });
 
 function restoring(s: Partial<SessionState>) {
   commands.sessionRestore.mockResolvedValue(session(s));

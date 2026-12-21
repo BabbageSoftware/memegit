@@ -6,13 +6,14 @@ use memegit_core::oplog::OpLogEntry;
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
+use super::repo::off_main;
 use crate::settings::Theme;
 use crate::state::AppState;
 
 /// Every kept operation log entry, oldest first. New ones arrive as `OpLogAdded`.
 #[tauri::command]
-pub fn oplog_list(state: State<'_, AppState>) -> Vec<OpLogEntry> {
-    state.oplog_list()
+pub async fn oplog_list(app: AppHandle) -> Result<Vec<OpLogEntry>, CoreError> {
+    off_main(app, |state| Ok(state.oplog_list())).await
 }
 
 /// The settings the interface shows and changes.
@@ -32,12 +33,8 @@ pub fn settings_get(state: State<'_, AppState>) -> Settings {
 /// Saves `theme` and gives the window's own appearance the same theme, so the web
 /// view's system colour scheme matches it from the next launch's first paint on.
 #[tauri::command]
-pub fn settings_set_theme(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    theme: Theme,
-) -> Result<(), CoreError> {
-    state.set_theme(theme)?;
+pub async fn settings_set_theme(app: AppHandle, theme: Theme) -> Result<(), CoreError> {
+    off_main(app.clone(), move |state| state.set_theme(theme)).await?;
     app.set_theme(native_theme(theme));
     Ok(())
 }
@@ -61,4 +58,12 @@ pub async fn shell_env_fallback(state: State<'_, AppState>) -> Result<Option<Str
         Ok(runner) => Ok(runner.env_fallback().await),
         Err(_) => Ok(None),
     }
+}
+
+/// Why Git cannot ask for a password or passphrase in this run (the askpass helper was
+/// not found beside memegit, or the prompt service did not start), for a notice at
+/// startup like [`shell_env_fallback`]'s; `None` when prompts work.
+#[tauri::command]
+pub fn prompt_helper_missing(state: State<'_, AppState>) -> Option<String> {
+    state.prompt_notice()
 }

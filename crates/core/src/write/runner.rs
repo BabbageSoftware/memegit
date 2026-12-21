@@ -21,7 +21,7 @@ use crate::{CoreError, ErrorKind, Result};
 
 /// Variables that would point Git at another repository, index or object store.
 /// Removed from the inherited environment; [`GitCmd::extra_env`] may set them.
-const REDIRECT_VARS: [&str; 7] = [
+pub(crate) const REDIRECT_VARS: [&str; 7] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -34,7 +34,7 @@ const REDIRECT_VARS: [&str; 7] = [
 /// Variables Git sets for its own children (hooks, aliases). Inherited when
 /// memegit is started from inside one, they would change what Git does; removed
 /// unless [`GitCmd::extra_env`] sets them.
-const GIT_CHILD_VARS: [&str; 5] = [
+pub(crate) const GIT_CHILD_VARS: [&str; 5] = [
     "GIT_CONFIG_PARAMETERS",
     "GIT_EXEC_PATH",
     "GIT_QUARANTINE_PATH",
@@ -273,11 +273,11 @@ impl GitRunner {
         });
 
         let finished = tokio::select! {
-            done = io.run(child.get(), on_stderr_line) => Some(done),
+            done = child.run_io(io, on_stderr_line) => Some(done),
             _ = cancel.cancelled() => None,
         };
         let Some((exit_code, stdout, stderr)) = finished else {
-            child.kill_and_reap().await;
+            child.end_and_reap().await;
             let entry = log(
                 None,
                 "[cancelled: the command and everything it started were ended]",
@@ -348,6 +348,15 @@ impl GitRunner {
     /// `text` with registered secrets and URL credentials removed.
     pub fn redact(&self, text: &str) -> String {
         self.oplog.redact(text)
+    }
+
+    /// How a status read runs `git status` when it may not read in-process: this
+    /// runner's Git and environment.
+    pub fn git_status(&self) -> crate::read::status::GitStatus {
+        crate::read::status::GitStatus {
+            git: self.git.clone(),
+            env: self.env.clone(),
+        }
     }
 
     /// Says once in the log that the login shell's environment is not in use.
@@ -429,6 +438,7 @@ impl ChildIo {
     async fn run(
         mut self,
         child: &mut Child,
+        group: Option<&platform::ChildGroup>,
         on_line: Option<LineCallback>,
     ) -> (Option<i32>, Vec<u8>, String) {
         let (mut out, mut err) = (Vec::new(), CappedBytes::new());
@@ -455,7 +465,7 @@ impl ChildIo {
                     }
                     _ => err_open = false,
                 },
-                exit = child.wait(), if exited.is_none() => {
+                exit = wait_for(child, group), if exited.is_none() => {
                     // A failed wait means the child is gone already, code unknown.
                     exited = Some(exit.ok().and_then(|s| s.code()));
                     drain_deadline
@@ -579,21 +589,35 @@ impl CappedBytes {
     }
 }
 
-/// Owns a running child. Dropped before [`ChildGuard::disarm`] (a panic, or the
-/// caller abandoning the command), it kills the child's whole process group; the
-/// runtime reaps the dropped child.
+/// Waits for `child` and reaps it, through `group` when it is registered.
+async fn wait_for(
+    child: &mut Child,
+    group: Option<&platform::ChildGroup>,
+) -> std::io::Result<std::process::ExitStatus> {
+    match group {
+        Some(group) => group.wait(child).await,
+        None => child.wait().await,
+    }
+}
+
+/// Owns a running child, registered with [`platform::ChildGroup`] so the exit hook ends
+/// its group if the app exits while it runs. Dropped before [`ChildGuard::disarm`] (a
+/// panic, or the caller abandoning the command), it kills the child's whole process
+/// group; the runtime reaps the dropped child.
 struct ChildGuard {
+    /// Dropped (unregistered) before `child`, which the runtime may then reap.
+    group: Option<platform::ChildGroup>,
     child: Child,
     armed: bool,
 }
 
 impl ChildGuard {
     fn new(child: Child) -> Self {
-        Self { child, armed: true }
-    }
-
-    fn get(&mut self) -> &mut Child {
-        &mut self.child
+        Self {
+            group: platform::ChildGroup::adopt(&child),
+            child,
+            armed: true,
+        }
     }
 
     fn take_io(&mut self, stdin: Option<Vec<u8>>) -> ChildIo {
@@ -605,9 +629,25 @@ impl ChildGuard {
         }
     }
 
-    async fn kill_and_reap(&mut self) {
-        platform::kill_tree(&mut self.child);
-        let _ = self.child.wait().await;
+    /// See [`ChildIo::run`].
+    async fn run_io(
+        &mut self,
+        io: ChildIo,
+        on_line: Option<LineCallback>,
+    ) -> (Option<i32>, Vec<u8>, String) {
+        io.run(&mut self.child, self.group.as_ref(), on_line).await
+    }
+
+    /// Ends the child's group (`SIGTERM`, then `SIGKILL` after
+    /// [`platform::CHILD_TERM_GRACE`]) and reaps the child.
+    async fn end_and_reap(&mut self) {
+        match &self.group {
+            Some(group) => group.end(&mut self.child, platform::CHILD_TERM_GRACE).await,
+            // No process id: it has been reaped already.
+            None => {
+                let _ = self.child.wait().await;
+            }
+        }
         self.armed = false;
     }
 
@@ -618,8 +658,10 @@ impl ChildGuard {
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        if self.armed {
-            platform::kill_tree(&mut self.child);
+        if self.armed
+            && let Some(group) = &self.group
+        {
+            group.kill();
         }
     }
 }

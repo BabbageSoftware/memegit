@@ -251,12 +251,26 @@ pub(super) fn child_exited(pid: u32) -> io::Result<bool> {
     // SAFETY: `siginfo_t` is plain data; all-zero is a valid value.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-    // SAFETY: plain system call writing into `info`, which we own.
-    if unsafe { libc::waitid(libc::P_PID, id, &mut info, options) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
+    retry_interrupted(|| {
+        // SAFETY: plain system call writing into `info`, which we own.
+        if unsafe { libc::waitid(libc::P_PID, id, &mut info, options) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })?;
     // With WNOHANG, a child still running leaves `info` zeroed.
     Ok(info.si_signo != 0)
+}
+
+/// Runs `call` again for as long as a signal interrupts it (`EINTR`), so an interrupted
+/// call is never mistaken for a failure: a child would then be dropped unreaped.
+fn retry_interrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match call() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
 }
 
 /// Runs `hook` when this process exits through `exit` (which is how the app's event
@@ -374,4 +388,49 @@ pub(super) fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    #[test]
+    fn an_interrupted_call_is_made_again_and_a_real_error_is_returned() {
+        let mut calls = 0;
+        let result = super::retry_interrupted(|| {
+            calls += 1;
+            match calls {
+                1 | 2 => Err(io::Error::from(io::ErrorKind::Interrupted)),
+                _ => Ok(calls),
+            }
+        });
+        assert_eq!(result.unwrap(), 3);
+
+        let mut calls = 0;
+        let result: io::Result<()> = super::retry_interrupted(|| {
+            calls += 1;
+            Err(io::Error::from_raw_os_error(libc::ECHILD))
+        });
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ECHILD));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_running_child_is_not_exited_and_an_exited_one_is_seen_without_reaping() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        assert!(!super::child_exited(child.id()).unwrap());
+        child.kill().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !super::child_exited(child.id()).unwrap() {
+            assert!(std::time::Instant::now() < deadline, "never seen to exit");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // Still unreaped: seen again, and only `wait` reaps it.
+        assert!(super::child_exited(child.id()).unwrap());
+        child.wait().unwrap();
+        assert!(super::child_exited(child.id()).is_err());
+    }
 }

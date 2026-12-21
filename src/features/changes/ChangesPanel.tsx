@@ -258,8 +258,8 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
     setLineBusy(true);
     const op =
       c.side === "Unstaged"
-        ? () => commands.stageLines(repoId, c.path, diff.stamp, selection)
-        : () => commands.unstageLines(repoId, c.path, diff.stamp, selection);
+        ? () => commands.stageLines(repoId, c.path, diff.stamp, selection, null)
+        : () => commands.unstageLines(repoId, c.path, diff.stamp, selection, null);
     runWrite(c.side === "Unstaged" ? `Staging lines of ${c.path}` : `Unstaging lines of ${c.path}`, op).then((r) => {
       if (lineGate.current !== Infinity) return; // the choice changed meanwhile
       if (r?.diffRequest != null) lineGate.current = r.diffRequest;
@@ -283,7 +283,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
       pendingDiscards.current.delete(pending);
       // Answered for this file as it was asked about, in this live panel only.
       if (yes && alive.current && !life.signal.aborted && !withdraw.signal.aborted) {
-        write(`Discarding ${f.path}`, () => commands.discard(repoId, [f.path]));
+        write(`Discarding ${f.path}`, () => commands.discard(repoId, [f.path], null));
       }
     });
   }
@@ -386,7 +386,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
               <button
                 disabled={writing}
                 className="rounded px-1.5 text-xs font-normal tracking-normal normal-case hover:bg-bg hover:text-fg disabled:opacity-50"
-                onClick={() => write("Staging all files", () => commands.stage(repoId, status.unstaged.map((f) => f.path)))}
+                onClick={() => write("Staging all files", () => commands.stage(repoId, status.unstaged.map((f) => f.path), null))}
               >
                 Stage all
               </button>
@@ -413,7 +413,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
                 label={`Stage ${f.path}`}
                 disabled={writing}
                 stagePath={f.path}
-                onClick={() => write(`Staging ${f.path}`, () => commands.stage(repoId, [f.path]))}
+                onClick={() => write(`Staging ${f.path}`, () => commands.stage(repoId, [f.path], null))}
               >
                 +
               </RowButton>
@@ -428,7 +428,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
               <button
                 disabled={writing}
                 className="rounded px-1.5 text-xs font-normal tracking-normal normal-case hover:bg-bg hover:text-fg disabled:opacity-50"
-                onClick={() => write("Unstaging all files", () => commands.unstage(repoId, stagedPaths))}
+                onClick={() => write("Unstaging all files", () => commands.unstage(repoId, stagedPaths, null))}
               >
                 Unstage all
               </button>
@@ -447,7 +447,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
                 label={`Unstage ${f.path}`}
                 disabled={writing}
                 // A rename is unstaged whole: the new name leaves the index, the old one returns.
-                onClick={() => write(`Unstaging ${f.path}`, () => commands.unstage(repoId, f.old_path ? [f.old_path, f.path] : [f.path]))}
+                onClick={() => write(`Unstaging ${f.path}`, () => commands.unstage(repoId, f.old_path ? [f.old_path, f.path] : [f.path], null))}
               >
                 −
               </RowButton>

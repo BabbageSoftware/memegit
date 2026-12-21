@@ -1,5 +1,12 @@
-//! Read-only views of a repository, made in-process with `gix`. Only
-//! `status::status_with_git`, the reference for the status tests and benchmark, runs `git`.
+//! Read-only views of a repository, made in-process with `gix`, which never start a
+//! program the repository's configuration names: diffs clear every filter driver and
+//! use no text conversion or diff program (`diff`), and the status of a repository that
+//! configures a filter driver is not read in-process at all.
+//!
+//! Two reads run `git` instead: `status::status` for such a repository (`git status`, with
+//! the environment `git` children get, so the driver's program runs as Git runs it, under
+//! Git's own trust rules), and `status::status_with_git`, the reference for the status
+//! tests and benchmark.
 
 pub mod commits;
 pub mod diff;

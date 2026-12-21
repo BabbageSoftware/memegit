@@ -7,7 +7,6 @@ use common::{TestRepo, write_executable};
 use memegit_core::ErrorKind;
 use memegit_core::read::commits::ChangeKind;
 use memegit_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
-use memegit_core::read::status;
 use memegit_core::write::patch::LineSelection;
 
 fn paths(list: &[&str]) -> Vec<String> {
@@ -23,7 +22,7 @@ type Changes = Vec<(String, ChangeKind)>;
 
 /// `(path, kind)` of the staged and of the unstaged changes.
 fn changes(repo: &TestRepo) -> (Changes, Changes) {
-    let status = status::status(&repo.repo()).unwrap();
+    let status = common::status(&repo.repo()).unwrap();
     let list = |v: Vec<memegit_core::read::commits::FileChange>| {
         let mut out: Vec<_> = v.into_iter().map(|c| (c.path, c.kind)).collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));

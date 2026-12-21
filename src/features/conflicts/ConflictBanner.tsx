@@ -81,7 +81,7 @@ export function ConflictBanner({ repoId }: Props) {
 
   function cont(op: OpKind) {
     setAfterAbort(null);
-    run(`Continuing the ${OP_NAME[op]}`, () => commands.opContinue(repoId));
+    run(`Continuing the ${OP_NAME[op]}`, () => commands.opContinue(repoId, null));
   }
 
   function skip(op: OpKind) {
@@ -95,7 +95,7 @@ export function ConflictBanner({ repoId }: Props) {
       action: "Skip commit",
     }).then((yes) => {
       if (!yes) return;
-      run(`Skipping a commit of the ${name}`, () => commands.opSkip(repoId));
+      run(`Skipping a commit of the ${name}`, () => commands.opSkip(repoId, null));
     });
   }
 
@@ -111,7 +111,7 @@ export function ConflictBanner({ repoId }: Props) {
       action: `Abort the ${name}`,
     }).then((yes) => {
       if (!yes) return;
-      run(`Aborting the ${name}`, () => commands.opAbort(repoId)).then((r) => {
+      run(`Aborting the ${name}`, () => commands.opAbort(repoId, null)).then((r) => {
         if (!r?.ok) return;
         whereIsHead(repoId, name).then(
           (text) => alive.current && setAfterAbort(text),
