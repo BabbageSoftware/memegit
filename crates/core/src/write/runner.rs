@@ -30,6 +30,17 @@ const REDIRECT_VARS: [&str; 7] = [
     "GIT_NAMESPACE",
 ];
 
+/// Variables Git sets for its own children (hooks, aliases). Inherited when
+/// memegit is started from inside one, they would change what Git does; removed
+/// unless [`GitCmd::extra_env`] sets them.
+const GIT_CHILD_VARS: [&str; 5] = [
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_EXEC_PATH",
+    "GIT_QUARANTINE_PATH",
+    "GIT_PREFIX",
+    "GIT_REFLOG_ACTION",
+];
+
 /// How long output is still read after `git` exits, for a background process
 /// that inherited its pipes and keeps them open.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
@@ -70,6 +81,10 @@ impl GitCmd {
 }
 
 /// What a finished command printed and how it exited.
+///
+/// `stdout` and `stderr` are Git's raw output, **not redacted**, for callers that
+/// parse them. Never show, log or emit them without passing them through
+/// [`RepoWriter::redact`](crate::write::RepoWriter::redact) (or [`OpLog::redact`]).
 #[derive(Debug, Clone)]
 pub struct GitOutput {
     /// The exit code; -1 when Git ended without one (killed by a signal).
@@ -198,6 +213,11 @@ impl GitRunner {
         };
         let mut child = ChildGuard::new(child);
         let io = child.take_io(stdin);
+        // Lines may become events the interface shows: redact each one first.
+        let on_stderr_line = on_stderr_line.map(|f| {
+            let oplog = self.oplog.clone();
+            Box::new(move |line: &str| f(&oplog.redact(line))) as LineCallback
+        });
 
         let finished = tokio::select! {
             done = io.run(child.get(), on_stderr_line) => Some(done),
@@ -222,11 +242,20 @@ impl GitRunner {
                 stderr,
             });
         }
+        // Both are shown to the person: redact Git's output and the arguments.
+        let shown = self.oplog.redact(&stderr);
         Err(CoreError {
             kind: ErrorKind::GitFailed,
-            message: failure_message(&args, exit_code, &stderr),
-            detail: Some(self.oplog.redact(&stderr)),
+            message: self
+                .oplog
+                .redact(&failure_message(&args, exit_code, &shown)),
+            detail: Some(shown),
         })
+    }
+
+    /// `text` with registered secrets and URL credentials removed.
+    pub fn redact(&self, text: &str) -> String {
+        self.oplog.redact(text)
     }
 
     /// Says once in the log that the login shell's environment is not in use.
@@ -260,7 +289,10 @@ fn child_env(
 ) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = base
         .iter()
-        .filter(|(k, _)| !REDIRECT_VARS.contains(&k.as_str()) && *k != "LC_ALL")
+        .filter(|(k, _)| {
+            let k = k.as_str();
+            !REDIRECT_VARS.contains(&k) && !GIT_CHILD_VARS.contains(&k) && k != "LC_ALL"
+        })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     // LC_ALL would override LC_MESSAGES; keep its choice for everything else.
@@ -553,6 +585,13 @@ mod tests {
         let base: HashMap<String, String> = [
             ("GIT_DIR", "/x"),
             ("GIT_COMMON_DIR", "/x"),
+            ("GIT_CONFIG_PARAMETERS", "'a.b'='c'"),
+            ("GIT_EXEC_PATH", "/x"),
+            ("GIT_QUARANTINE_PATH", "/x"),
+            ("GIT_PREFIX", "sub/"),
+            ("GIT_REFLOG_ACTION", "pull"),
+            ("GIT_SSH_COMMAND", "ssh -i key"),
+            ("GIT_CONFIG_COUNT", "1"),
             ("LC_ALL", "de_DE.UTF-8"),
             ("HOME", "/home/me"),
         ]
@@ -564,6 +603,11 @@ mod tests {
             .collect();
         assert!(!env.contains_key("GIT_DIR"));
         assert!(!env.contains_key("GIT_COMMON_DIR"));
+        for var in GIT_CHILD_VARS {
+            assert!(!env.contains_key(var), "{var}");
+        }
+        assert_eq!(env["GIT_SSH_COMMAND"], "ssh -i key");
+        assert_eq!(env["GIT_CONFIG_COUNT"], "1");
         assert!(!env.contains_key("LC_ALL"));
         assert_eq!(env["LANG"], "de_DE.UTF-8");
         assert_eq!(env["LC_MESSAGES"], "C");

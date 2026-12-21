@@ -140,6 +140,201 @@ async fn sets_every_required_environment_variable() {
 }
 
 #[tokio::test]
+async fn variables_git_sets_for_its_children_are_removed_and_profile_settings_kept() {
+    let repo = TestRepo::new();
+    let mut env = isolated_env(&repo);
+    // As if memegit were started from inside a Git hook or alias.
+    env.insert("GIT_CONFIG_PARAMETERS".into(), "inherited-bogus".into());
+    env.insert("GIT_EXEC_PATH".into(), "/nowhere/libexec".into());
+    env.insert("GIT_QUARANTINE_PATH".into(), "/nowhere/quarantine".into());
+    env.insert("GIT_PREFIX".into(), "inherited/prefix/".into());
+    env.insert("GIT_REFLOG_ACTION".into(), "inherited-action".into());
+    // Set on purpose in a shell profile.
+    env.insert("GIT_SSH_COMMAND".into(), "ssh -o BatchMode=yes".into());
+    env.insert("GIT_CONFIG_COUNT".into(), "1".into());
+    env.insert("GIT_CONFIG_KEY_0".into(), "memegit.test".into());
+    env.insert("GIT_CONFIG_VALUE_0".into(), "kept".into());
+    let s = setup_with(repo, EnvSource::fixed(env), None);
+
+    // A bogus GIT_CONFIG_PARAMETERS or GIT_EXEC_PATH would make this fail.
+    let out = s
+        .writer
+        .run(cmd(&["config", "memegit.test"]))
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "kept");
+
+    let env = parse_env(
+        &s.writer
+            .run(cmd(&["-c", "alias.e=!env", "e"]))
+            .await
+            .unwrap()
+            .stdout,
+    );
+    for (key, inherited) in [
+        ("GIT_CONFIG_PARAMETERS", "inherited-bogus"),
+        ("GIT_EXEC_PATH", "/nowhere/libexec"),
+        ("GIT_QUARANTINE_PATH", "/nowhere/quarantine"),
+        ("GIT_PREFIX", "inherited/prefix/"),
+        ("GIT_REFLOG_ACTION", "inherited-action"),
+    ] {
+        // Git sets some of these itself for the alias; the inherited value must be gone.
+        let seen = env.get(key).map(String::as_str).unwrap_or("");
+        assert!(!seen.contains(inherited), "{key}={seen}");
+    }
+    assert_eq!(env["GIT_SSH_COMMAND"], "ssh -o BatchMode=yes");
+
+    let mut c = cmd(&["-c", "alias.e=!env", "e"]);
+    c.extra_env = vec![("GIT_REFLOG_ACTION".into(), "chosen".into())];
+    let env = parse_env(&s.writer.run(c).await.unwrap().stdout);
+    assert_eq!(env["GIT_REFLOG_ACTION"], "chosen");
+}
+
+#[tokio::test]
+async fn a_failure_shows_no_secret_in_message_or_detail() {
+    let s = setup();
+    s.oplog.add_redaction("s3cr3t-token".into());
+    let fail = "alias.f=!f() { echo \"fatal: could not reach $1 using $2\" >&2; exit 1; }; f";
+    let err = s
+        .writer
+        .run(cmd(&[
+            "-c",
+            fail,
+            "f",
+            "https://me:pa55word@example.com/r.git",
+            "s3cr3t-token",
+        ]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    let detail = err.detail.unwrap();
+    for text in [&err.message, &detail] {
+        assert!(!text.contains("s3cr3t-token"), "{text}");
+        assert!(!text.contains("pa55word"), "{text}");
+    }
+    assert!(
+        err.message.contains("https://example.com/r.git"),
+        "{}",
+        err.message
+    );
+    assert!(err.message.contains("[redacted]"), "{}", err.message);
+
+    // A secret in the arguments, echoed into the message as the subcommand.
+    let err = s.writer.run(cmd(&["s3cr3t-token"])).await.unwrap_err();
+    assert!(!err.message.contains("s3cr3t-token"), "{}", err.message);
+    assert!(!err.detail.unwrap().contains("s3cr3t-token"));
+}
+
+#[tokio::test]
+async fn stderr_lines_are_redacted_before_the_callback() {
+    let s = setup();
+    s.oplog.add_redaction("s3cr3t-token".into());
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = lines.clone();
+    let mut c = cmd(&[
+        "-c",
+        "alias.e=!echo 'remote: https://me:pa55word@example.com/r.git s3cr3t-token' >&2",
+        "e",
+    ]);
+    c.on_stderr_line = Some(Box::new(move |l| sink.lock().unwrap().push(l.to_string())));
+    let out = s.writer.run(c).await.unwrap();
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["remote: https://example.com/r.git [redacted]"]
+    );
+    // The raw output stays raw for parsers; `redact` makes it safe to show.
+    assert!(out.stderr.contains("s3cr3t-token"));
+    assert!(!s.writer.redact(&out.stderr).contains("s3cr3t-token"));
+}
+
+#[tokio::test]
+async fn more_than_a_mebibyte_of_stdin_is_written_in_full() {
+    let s = setup();
+    let data: Vec<u8> = (0..3 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+    let file = s.repo.path().join("big.bin");
+    std::fs::write(&file, &data).unwrap();
+    let expected = s.repo.git(&["hash-object", "big.bin"]);
+
+    let mut c = cmd(&["hash-object", "--stdin"]);
+    c.stdin = Some(data);
+    let out = tokio::time::timeout(Duration::from_secs(20), s.writer.run(c))
+        .await
+        .expect("hash-object --stdin did not finish")
+        .unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected);
+}
+
+#[tokio::test]
+async fn large_stdout_and_stderr_together_neither_stall_nor_overflow_the_log() {
+    let s = setup();
+    let script = s.repo.path().join("noisy.sh");
+    write_executable(
+        &script,
+        "#!/bin/sh
+i=0
+while [ $i -lt 4000 ]; do
+         echo \"out line $i ................................\"
+         echo \"err line $i ................................\" >&2
+         i=$((i+1))
+done
+",
+    );
+    let alias = format!("alias.noisy=!'{}'", script.display());
+    let out = tokio::time::timeout(
+        Duration::from_secs(20),
+        s.writer.run(cmd(&["-c", &alias, "noisy"])),
+    )
+    .await
+    .expect("the command stalled")
+    .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.len() > 64 * 1024 && out.stderr.len() > 64 * 1024);
+    assert_eq!(stdout.lines().count(), 4000);
+    assert!(stdout.lines().last().unwrap().starts_with("out line 3999 "));
+    assert_eq!(out.stderr.lines().count(), 4000);
+
+    let logged = s.oplog.list().pop().unwrap().output;
+    assert!(logged.len() <= memegit_core::oplog::MAX_OUTPUT_BYTES + 64);
+    assert!(logged.starts_with("out line 0 "), "{}", &logged[..40]);
+    assert!(logged.contains("bytes omitted"));
+    assert!(
+        logged
+            .trim_end()
+            .ends_with("err line 3999 ................................")
+    );
+}
+
+#[tokio::test]
+async fn a_hook_leaving_a_background_process_on_the_pipes_does_not_hang_the_command() {
+    let s = setup();
+    let pid_file = s.repo.path().join("bg.pid");
+    // The background sleep inherits the hook's stdout and stderr: Git's pipes to us.
+    s.repo.hook(
+        "pre-commit",
+        &format!(
+            "#!/bin/sh
+sleep 30 &
+echo $! > '{}'
+",
+            pid_file.display()
+        ),
+    );
+    let started = Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        s.writer
+            .run(cmd(&["commit", "--allow-empty", "-q", "-m", "x"])),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let _ = Command::new("kill").arg(pid.trim()).status();
+
+    result.expect("the command hung").unwrap();
+    assert!(elapsed < Duration::from_millis(2500), "took {elapsed:?}");
+}
+
+#[tokio::test]
 async fn variables_that_redirect_git_are_removed_unless_set_deliberately() {
     let repo = TestRepo::new();
     let mut env = isolated_env(&repo);

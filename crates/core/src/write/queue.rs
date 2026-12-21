@@ -45,6 +45,12 @@ impl RepoWriter {
         self.runner.run(self.repo.workdir(), cmd, cancel).await
     }
 
+    /// `text` with registered secrets and URL credentials removed: apply it to any
+    /// [`GitOutput`] text before it is shown or emitted.
+    pub fn redact(&self, text: &str) -> String {
+        self.runner.redact(text)
+    }
+
     /// The repository this queue writes to.
     pub fn repo(&self) -> &Repo {
         &self.repo

@@ -116,12 +116,14 @@ impl AppState {
 
     /// The write queue of open repository `id`; `NotARepo` once its tab is closed.
     pub fn writer(&self, id: RepoId) -> Result<Arc<RepoWriter>> {
+        // Held across the open check and the insert, so `close` (which removes the
+        // writer after the tab) can never leave a writer behind for a closed tab.
+        let mut writers = self.writers.lock().unwrap_or_else(|e| e.into_inner());
         let repo = self.repo(id)?;
         let writes = self.writes.get().ok_or_else(|| {
             CoreError::new(ErrorKind::Internal, "Git commands are not ready yet.")
         })?;
         let runner = writes.runner.clone()?;
-        let mut writers = self.writers.lock().unwrap_or_else(|e| e.into_inner());
         let writer = writers
             .entry(id)
             .or_insert_with(|| Arc::new(RepoWriter::new(repo, runner)));
@@ -433,6 +435,34 @@ mod tests {
                 state.writer(id).err().map(|e| e.kind),
                 Some(ErrorKind::NotARepo)
             );
+        }
+    }
+
+    #[test]
+    fn closing_a_tab_never_leaves_its_writer_behind() {
+        let f = Fixture::new();
+        let a = f.repo("a");
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        state.start_writes(EnvSource::fixed(env), |_| {});
+        let writers = |state: &AppState| state.writers.lock().unwrap().len();
+
+        // Sequential: a closed tab gets no writer, and close drops an existing one.
+        let id = state.open(&a).unwrap().id;
+        state.writer(id).unwrap();
+        state.close(id).unwrap();
+        assert_eq!(writers(&state), 0);
+        assert!(state.writer(id).is_err());
+        assert_eq!(writers(&state), 0);
+
+        // Racing: `writer` and `close` on the same tab from two threads.
+        for _ in 0..200 {
+            let id = state.open(&a).unwrap().id;
+            std::thread::scope(|scope| {
+                scope.spawn(|| while state.writer(id).is_ok() {});
+                scope.spawn(|| state.close(id).unwrap());
+            });
+            assert_eq!(writers(&state), 0, "a closed tab kept its writer");
         }
     }
 
