@@ -25,6 +25,7 @@ import { BranchDialog } from "../refs/BranchDialog";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 import { StashDialog, Toolbar } from "../remotes/Toolbar";
+import { TerminalPanel, TerminalToggle, useTerminalShown } from "../terminal/TerminalPanel";
 import { useWriteInFlight } from "./writeGate";
 
 type OpenMenu =
@@ -70,6 +71,7 @@ export function Workspace({ repoId, onError }: Props) {
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [dialog, setDialog] = useState<DialogRequest | null>(null);
   const running = useWriteInFlight(repoId);
+  const terminalShown = useTerminalShown(repoId);
   const refsNow = useRef<Refs_Serialize | null>(null);
   // Subjects of open confirmations, menus and dialogs, asked on every references read.
   const watches = useRef(new Set<{ still: (r: Refs_Serialize) => boolean; ctrl: AbortController }>());
@@ -232,7 +234,9 @@ export function Workspace({ repoId, onError }: Props) {
         </aside>
       </div>
       {/* The diff panel: filled by the commit details while a diff is open. */}
-      <div ref={setDiffHost} className="h-2/5 min-h-32 shrink-0 border-t border-border bg-bg empty:hidden" />
+      <div ref={setDiffHost} className={`h-2/5 min-h-32 shrink-0 border-t border-border bg-bg empty:hidden ${terminalShown ? "hidden" : ""}`} />
+      {terminalShown && <TerminalPanel repoId={repoId} />}
+      <TerminalToggle repoId={repoId} />
       {menu?.kind === "Ref" && <RefMenu bench={bench} target={menu.target} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />}
       {menu?.kind === "Commit" && (
         <CommitMenu bench={bench} commit={menu.commit} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />

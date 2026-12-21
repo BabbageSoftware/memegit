@@ -1,0 +1,171 @@
+/**
+ * The terminal's screen: xterm.js. This is the only file that imports xterm.js; it is
+ * loaded through `xtermChunk.ts` the first time the terminal panel is shown.
+ *
+ * Each tab has one xterm.js instance, kept here while the tab is open, so hiding the
+ * panel or switching tabs keeps its scrollback ({@link SCROLLBACK} lines). Output is
+ * written as bytes (xterm.js decodes UTF-8 across chunk boundaries) and drawn by
+ * xterm.js as text; nothing from the terminal becomes HTML, and links it prints
+ * (OSC 8) open nothing.
+ *
+ * Keyboard: while the terminal has focus every key goes to the shell (Ctrl-C, Escape,
+ * Tab, arrows included) and none reaches the app, except ⌘ combinations, which the
+ * shell never receives. ⌘ Esc leaves the terminal, focusing its panel.
+ */
+import { useEffect, useRef } from "react";
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal, type ITheme } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+import type { RepoId } from "../../ipc/bindings";
+import type { Sink } from "./sessions";
+
+/** Lines kept above the screen, per tab: about 12 bytes a cell, so ~3 MB at 120 columns. */
+export const SCROLLBACK = 2000;
+
+/** What the screen tells its session. */
+export type TerminalIo = {
+  /** The screen is laid out at `cols` × `rows`; output goes to `sink`. */
+  ready: (cols: number, rows: number, sink: Sink) => void;
+  input: (bytes: Uint8Array) => void;
+  resize: (cols: number, rows: number) => void;
+  /** ⌘ Esc was pressed: move focus out of the terminal. */
+  leave: () => void;
+};
+
+type Live = {
+  term: Terminal;
+  fit: FitAddon;
+  element: HTMLDivElement;
+  opened: boolean;
+  io: TerminalIo;
+};
+
+const live = new Map<RepoId, Live>();
+let themeWatch: MutationObserver | null = null;
+
+function cssVar(name: string): string {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+/** The app's theme tokens as terminal colours; light and dark follow the system. */
+function theme(): ITheme {
+  const dark = document.documentElement.dataset.theme === "dark";
+  const lane = (n: number) => cssVar(`--mg-lane-${n}`);
+  const [red, green, yellow, blue, magenta, cyan] = [lane(5), lane(6), lane(3), lane(4), lane(2), lane(1)];
+  return {
+    background: cssVar("--mg-bg"),
+    foreground: cssVar("--mg-fg"),
+    cursor: cssVar("--mg-accent"),
+    cursorAccent: cssVar("--mg-bg"),
+    selectionBackground: cssVar("--mg-selection"),
+    black: dark ? cssVar("--mg-border") : cssVar("--mg-fg"),
+    brightBlack: cssVar("--mg-fg-muted"),
+    white: dark ? cssVar("--mg-fg-muted") : cssVar("--mg-border"),
+    brightWhite: dark ? cssVar("--mg-fg") : cssVar("--mg-surface"),
+    red,
+    green,
+    yellow,
+    blue,
+    magenta,
+    cyan,
+    brightRed: red,
+    brightGreen: green,
+    brightYellow: yellow,
+    brightBlue: blue,
+    brightMagenta: magenta,
+    brightCyan: cyan,
+  };
+}
+
+function create(repoId: RepoId, io: TerminalIo): Live {
+  const term = new Terminal({
+    scrollback: SCROLLBACK,
+    fontFamily: cssVar("--mg-font-mono") || "monospace",
+    fontSize: 12,
+    theme: theme(),
+    // OSC 8 links open nothing: no link leaves the terminal.
+    linkHandler: { activate: () => {} },
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  const element = document.createElement("div");
+  element.className = "h-full w-full";
+  const entry: Live = { term, fit, element, opened: false, io };
+  const encoder = new TextEncoder();
+  term.onData((data) => entry.io.input(encoder.encode(data)));
+  // Mouse reports in legacy modes: one byte per character.
+  term.onBinary((data) => entry.io.input(Uint8Array.from(data, (c) => c.charCodeAt(0) & 0xff)));
+  term.onResize(({ cols, rows }) => entry.io.resize(cols, rows));
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.key === "Escape" && e.metaKey) {
+      if (e.type === "keydown") entry.io.leave();
+      return false;
+    }
+    return true;
+  });
+  // Keys typed in the terminal are the shell's: they never reach the app's shortcuts.
+  element.addEventListener("keydown", (e) => {
+    if (!e.metaKey) e.stopPropagation();
+  });
+  themeWatch ??= watchTheme();
+  live.set(repoId, entry);
+  return entry;
+}
+
+function watchTheme(): MutationObserver {
+  const observer = new MutationObserver(() => {
+    for (const t of live.values()) t.term.options.theme = theme();
+  });
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  return observer;
+}
+
+/** Fits the screen to its panel, when the panel is on screen. */
+function fitNow(t: Live) {
+  if (t.element.isConnected && t.element.clientWidth > 0 && t.element.clientHeight > 0) t.fit.fit();
+}
+
+/** Frees tab `repoId`'s instance and its scrollback (the tab closed). */
+export function disposeTerminal(repoId: RepoId): void {
+  const t = live.get(repoId);
+  if (!t) return;
+  live.delete(repoId);
+  t.term.dispose();
+  t.element.remove();
+}
+
+type Props = { repoId: RepoId; io: TerminalIo };
+
+export default function XtermHost({ repoId, io }: Props) {
+  const host = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const container = host.current;
+    if (!container) return;
+    const t = live.get(repoId) ?? create(repoId, io);
+    t.io = io;
+    container.appendChild(t.element);
+    if (!t.opened) {
+      t.term.open(t.element);
+      t.opened = true;
+    }
+    fitNow(t);
+    io.ready(t.term.cols, t.term.rows, { write: (bytes) => t.term.write(bytes) });
+    // Shown from its toggle (or nothing else has focus): type straight away.
+    const active = document.activeElement;
+    if (!active || active === document.body || active.hasAttribute("data-terminal-toggle")) t.term.focus();
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => fitNow(t));
+    });
+    observer.observe(container);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      t.element.remove();
+    };
+  }, [repoId, io]);
+
+  return <div ref={host} className="min-h-0 flex-1 overflow-hidden px-1 pt-1" />;
+}

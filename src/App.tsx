@@ -6,6 +6,7 @@ import { TabBar } from "./features/tabs/TabBar";
 import { Workspace } from "./features/layout/Workspace";
 import { ConfirmDialog } from "./features/confirm/ConfirmDialog";
 import { notifyError, Notices } from "./features/oplog/Notice";
+import { closeTerminal } from "./features/terminal/sessions";
 
 type Startup = { state: "checking" } | { state: "ready" } | { state: "failed"; error: CoreError };
 
@@ -54,6 +55,7 @@ export default function App() {
   }
 
   function close(id: RepoId) {
+    closeTerminal(id);
     commands.repoClose(id).then(refresh, report);
   }
 
