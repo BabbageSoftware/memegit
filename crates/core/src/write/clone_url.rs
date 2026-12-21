@@ -25,6 +25,15 @@
 //! out, whole, before Git runs (`https://user@host/x`), and Git asks for it through the
 //! credential prompt like for any other address. Nothing secret reaches Git's
 //! arguments, the process list, or the new repository's `remote.origin.url`.
+//!
+//! A password holding a raw `/`, `?` or `#` ends the authority early, so the address no
+//! longer reads as having a password (`https://u:12345/rest@host/x` is host `u`, port
+//! 12345). Such an address is refused when the first path segment holds an `@`, or the
+//! host ends in a port and an `@` follows anywhere (see `looks_like_cut_user_info`). That
+//! catches every such password without an `@` of its own. One that holds an `@` before
+//! the `/` (`https://u:p@h/a/b@host/x`) reads as user `u`, password `p`, host `h` and
+//! path `/a/b@host/x`; it is not detected, and the text after its `@` reaches Git. No
+//! refusal repeats the address.
 
 use crate::Result;
 use crate::write::history_ops::refused;
@@ -105,10 +114,10 @@ impl CloneUrl {
         let last = path.rsplit('/').next().unwrap_or("");
         let name = last.strip_suffix(".git").unwrap_or(last);
         if matches!(name, "" | "." | ".." | ".git") || name.contains(['/', '\\']) {
-            return Err(refused(format!(
-                "Could not choose a folder name from the address {:?}.",
-                self.url
-            )));
+            return Err(refused(
+                "Could not choose a folder name from the address: its path must end in a \
+                 folder name.",
+            ));
         }
         Ok(name.to_string())
     }
@@ -138,6 +147,13 @@ fn parse_url(scheme: &str, rest: &str) -> std::result::Result<CloneUrl, &'static
     }
     let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
     let path = &rest[authority.len()..];
+    if looks_like_cut_user_info(authority, path) {
+        return Err(
+            "it looks like it holds a password with \"/\", \"?\" or \"#\" in it. Write \
+             those characters percent-encoded (\"/\" as %2F), or leave the password out: \
+             Git asks for it.",
+        );
+    }
     // The last `@` ends the user part: a password may hold `@`.
     let (user_info, host_port) = match authority.rsplit_once('@') {
         Some((info, host)) => (Some(info), host),
@@ -175,6 +191,26 @@ fn parse_url(scheme: &str, rest: &str) -> std::result::Result<CloneUrl, &'static
         path_start,
         password_removed: !password.is_empty(),
     })
+}
+
+/// True when `authority` is likely the start of user-info that a `/`, `?` or `#` in a
+/// password cut short (`https://u:12345/rest@host/x` reads as host `u`, port 12345): an
+/// `@` in the first segment of `after` (the text after the authority, up to its next
+/// `/` past a leading one, so a `?` or `#` in it counts), or an `@` anywhere in `after`
+/// when the authority's host ends in a port. A cut password with no `@` of its own leaves
+/// `user:` and its first characters as the authority, which passes only as `host:port`,
+/// so the second test catches it wherever its `@` lands. `https://host/owner/repo@v2.git`
+/// (no port, the `@` past the first segment) stays an ordinary path.
+fn looks_like_cut_user_info(authority: &str, after: &str) -> bool {
+    let rest = after.strip_prefix('/').unwrap_or(after);
+    let first_segment = &rest[..rest.find('/').unwrap_or(rest.len())];
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let after_brackets = host_port
+        .rsplit_once(']')
+        .map_or(host_port, |(_, tail)| tail);
+    first_segment.contains('@') || (after_brackets.contains(':') && after.contains('@'))
 }
 
 /// `ext::sh -c x`, `fd::3`, or any `<transport>::address` Git hands to a helper program:

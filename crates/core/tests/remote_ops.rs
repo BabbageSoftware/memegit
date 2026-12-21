@@ -461,6 +461,40 @@ fn clone_url_forms() {
     }
 }
 
+/// A password holding a raw `/` ends the authority early, so its rest reads as a path:
+/// `https://u:12345/rest@host/x` would be host `u`, port 12345. Refused, and the refusal
+/// does not repeat the address.
+#[test]
+fn clone_url_whose_password_holds_a_slash_is_refused_without_echoing_it() {
+    for (url, secret) in [
+        ("https://u:12345/rest@host/x", ["12345", "rest", "host/x"]),
+        ("https://u:1/x@host/y", ["u:1", "x@host", "host/y"]),
+        ("https://u:12345/a/b@host/x", ["12345", "a/b", "host/x"]),
+        ("https://u:123?x@host/y", ["123", "x@host", "host/y"]),
+        ("ssh://u:4/x@host/y", ["u:4", "x@host", "host/y"]),
+        ("https://u:p@ss/x@host/y", ["ss/x", "x@host", "host/y"]),
+        ("https://u:p@h:1/a/b@host/y", ["a/b", "b@host", "host/y"]),
+    ] {
+        let err = check_clone_url(url).expect_err(url);
+        assert_refused(&err, "password");
+        for text in secret {
+            assert!(!err.message.contains(text), "{url:?}: {err:?}");
+        }
+        assert!(err.detail.is_none(), "{err:?}");
+    }
+    // An `@` further down the path of an address with no port is an ordinary path.
+    assert_eq!(
+        clone_folder_name("https://host/owner/repo@v2.git").unwrap(),
+        "repo@v2"
+    );
+    // The folder-name refusal does not repeat the address either.
+    let err = clone_folder_name("https://alice@example.com/team/..").unwrap_err();
+    assert!(
+        !err.message.contains("alice") && !err.message.contains("team"),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn clone_folder_name_comes_from_the_last_part_of_the_address() {
     let cases = [
