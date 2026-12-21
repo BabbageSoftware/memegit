@@ -1,0 +1,121 @@
+/**
+ * The whole app over one stand-in for the core (`test/bindings.ts`): a push held in one
+ * tab while the person works in another, a credential prompt in between, and the push
+ * refused at the end.
+ */
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+vi.mock("./ipc/bindings", async () => (await import("./test/bindings")).bindingsModule);
+
+import App from "./App";
+import { resetConfirmsForTests } from "./features/confirm/confirm";
+import { resetViews } from "./features/layout/viewState";
+import { runningWrite } from "./features/layout/writeGate";
+import { clearNotices } from "./features/oplog/Notice";
+import { resetOpsForTests } from "./features/remotes/ops";
+import { resetPromptsForTests } from "./features/remotes/PromptDialog";
+import { commands, emit, resetBindings } from "./test/bindings";
+import { passArming } from "./test/clock";
+
+const alpha = { id: 1, name: "alpha", path: "/work/alpha", head: { Branch: "main" } };
+const beta = { id: 2, name: "beta", path: "/work/beta", head: { Branch: "trunk" } };
+
+async function settle() {
+  for (let i = 0; i < 5; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
+}
+
+beforeEach(() => {
+  resetBindings();
+  resetOpsForTests();
+  resetPromptsForTests();
+  resetConfirmsForTests();
+  clearNotices();
+  // jsdom has no canvas; the graph skips drawing without a context.
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  // The core's session: two tabs; activating one is answered by the next read.
+  let active = 0;
+  let seq = 1;
+  commands.sessionRestore.mockImplementation(() =>
+    Promise.resolve({ tabs: [alpha, beta], active, recent: [], dropped: [], notices: [], seq: seq++ }),
+  );
+  commands.tabActivate.mockImplementation((id: number) => {
+    active = id === alpha.id ? 0 : 1;
+    return Promise.resolve(null);
+  });
+  commands.refsList.mockImplementation((id: number) =>
+    Promise.resolve({
+      head: { Branch: id === alpha.id ? "main" : "trunk" },
+      locals: [{ name: id === alpha.id ? "main" : "trunk", oid: "a".repeat(40), upstream: "origin/main", ahead: 1, behind: 0, is_head: true }],
+      remotes: [],
+      tags: [],
+      stashes: [],
+    }),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  resetViews();
+  vi.useRealTimers();
+});
+
+test("a push held in one tab, a prompt answered in another, then refused: the person is told, the gate is free, and the first tab is as it was left", async () => {
+  render(<App />);
+  expect(await screen.findByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
+  await settle();
+
+  // In alpha: a search typed (view state), then a push that the core holds.
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search commits" }), { target: { value: "fix login" } });
+  let refuse!: (e: unknown) => void;
+  commands.push.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await settle();
+  expect(commands.push).toHaveBeenCalledTimes(1);
+  const [, lease, opId] = commands.push.mock.calls[0];
+  expect(lease).toBeNull();
+  expect(runningWrite(alpha.id)?.opId).toBe(opId);
+
+  // To beta.
+  fireEvent.click(screen.getByRole("tab", { name: "alpha" }).closest("[role=tablist]")!.querySelectorAll("[role=tab]")[1]);
+  expect(await screen.findByRole("tab", { name: "beta", selected: true })).toBeTruthy();
+  await settle();
+
+  // The push asks for a secret: the prompt takes the keyboard.
+  await emit("promptRequested", {
+    prompt_id: 7,
+    text: "Password for 'https://git.example.com': ",
+    secret: true,
+    context: { op_id: opId, operation: "Push", asker: { kind: "Repository", id: alpha.id, name: "alpha" } },
+  });
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain("Push in the repository “alpha” asks for a secret");
+  const secret = within(dialog).getByLabelText("Secret answer") as HTMLInputElement;
+  expect(document.activeElement).toBe(secret);
+  // A key aimed at the tab bar behind it does not reach it.
+  const behind = screen.getByRole("tab", { name: "beta" });
+  expect(fireEvent.keyDown(behind, { key: "ArrowLeft" })).toBe(false);
+  expect(commands.tabActivate).not.toHaveBeenCalledWith(alpha.id);
+  expect(document.activeElement).toBe(secret);
+
+  fireEvent.change(secret, { target: { value: "hunter2" } });
+  passArming();
+  fireEvent.submit(dialog);
+  expect(commands.promptAnswer).toHaveBeenCalledWith(7, "hunter2");
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  // The remote refuses the push.
+  await act(async () => refuse({ kind: "PushRejected", message: "The remote has commits you do not have.", detail: null }));
+  await settle();
+  const notice = screen.getByRole("alert");
+  expect(notice.textContent).toContain("Pushing main in alpha was refused.");
+  expect(within(notice).getByRole("button", { name: "Force push…" })).toBeTruthy();
+  expect(runningWrite(alpha.id)).toBeNull();
+
+  // Back to alpha: its search is as it was left.
+  fireEvent.click(screen.getByRole("tab", { name: "alpha" }));
+  expect(await screen.findByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
+  await settle();
+  expect((screen.getByRole("searchbox", { name: "Search commits" }) as HTMLInputElement).value).toBe("fix login");
+  expect((screen.getByRole("button", { name: "Push" }) as HTMLButtonElement).disabled).toBe(false);
+});
