@@ -5,8 +5,11 @@ vi.mock("../oplog/Notice", () => ({ notifyError: (e: { kind: string; message: st
 const refreshed = vi.hoisted(() => [] as number[]);
 vi.mock("../changes/statusStore", () => ({ refreshStatus: (id: number) => refreshed.push(id) }));
 
+const commands = vi.hoisted(() => ({ opCancel: vi.fn(() => Promise.resolve(null)) }));
+vi.mock("../../ipc/bindings", () => ({ commands }));
+
 import { gatedWrite } from "./gatedWrite";
-import { writeInFlight } from "./writeGate";
+import { cancelWrite, runningWrite, writeInFlight } from "./writeGate";
 
 beforeEach(() => {
   shown.length = 0;
@@ -38,4 +41,24 @@ test("a failure is shown unless handled, and the gate is free again after a reje
   expect(writeInFlight(8)).toBeNull();
   await gatedWrite(8, "Staging", () => Promise.resolve(1), { refresh: false });
   expect(refreshed).toEqual([8, 8, 8]);
+});
+
+test("every write gets an operation id, Cancel sends it, and a cancellation is not shown as a failure", async () => {
+  let fail!: (e: unknown) => void;
+  let seen = "";
+  const r = gatedWrite(9, "Rebasing onto main", (opId) => {
+    seen = opId;
+    return new Promise((_, reject) => (fail = reject));
+  });
+  expect(seen).toMatch(/^[0-9a-f-]{36}$/);
+  expect(runningWrite(9)).toEqual({ label: "Rebasing onto main", opId: seen, cancelling: false });
+  cancelWrite(9);
+  cancelWrite(9);
+  expect(commands.opCancel).toHaveBeenCalledTimes(1);
+  expect(commands.opCancel).toHaveBeenCalledWith(seen);
+  expect(runningWrite(9)?.cancelling).toBe(true);
+  fail({ kind: "Cancelled", message: "cancelled", detail: null });
+  expect(await r).toEqual({ ok: false, error: expect.objectContaining({ kind: "Cancelled" }) });
+  expect(shown).toEqual([]);
+  expect(runningWrite(9)).toBeNull();
 });

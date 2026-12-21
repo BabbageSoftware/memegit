@@ -148,8 +148,13 @@ export function useRepoOp(repoId: RepoId): RemoteOp | null {
  * for progress and cancel, cancelled if `repoId` goes away, and cleared when it ends
  * (briefly kept, marked, when cancelled).
  */
-async function track<T>(kind: OpKind, repoId: RepoId | null, label: string, call: (opId: string) => Promise<T>): Promise<T> {
-  const opId = newOpId();
+async function track<T>(
+  kind: OpKind,
+  repoId: RepoId | null,
+  label: string,
+  call: (opId: string) => Promise<T>,
+  opId: string = newOpId(),
+): Promise<T> {
   publish([...ops, { opId, kind, repoId, label, phase: null, percent: null, cancelling: false, passwordIgnored: false, ended: null }]);
   const stopGone = repoId === null ? null : onRepoGone(repoId, () => cancelOp(opId));
   try {
@@ -189,9 +194,8 @@ function repoOp<T>(
   call: (opId: string) => Promise<T>,
   handled?: (e: CoreError) => boolean,
 ): Promise<RemoteResult<T>> {
-  return gatedWrite(repoId, label, () => track(kind, repoId, label, call), {
-    handled: (e) => e.kind === "Cancelled" || (handled?.(e) ?? false),
-  });
+  // The write's own operation id: Cancel in the toast and in the running band stop the same run.
+  return gatedWrite(repoId, label, (opId) => track(kind, repoId, label, call, opId), { handled });
 }
 
 export const fetchRepo = (repoId: RepoId, name: string) =>

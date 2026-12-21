@@ -67,7 +67,7 @@ export function headOid(refs: Refs_Serialize | null): string | null {
 export function write<T>(
   bench: Workbench,
   label: string,
-  call: () => Promise<T>,
+  call: (opId: string) => Promise<T>,
   handled?: (e: CoreError) => boolean,
 ): Promise<WriteResult<T> | null> {
   return gatedWrite(bench.repoId, label, call, { handled });
@@ -82,27 +82,27 @@ function confirmWhile(bench: Workbench, still: (refs: Refs_Serialize) => boolean
   });
 }
 
-const op = (bench: Workbench, label: string, call: () => Promise<OpOutcome>) => write(bench, label, call);
+const op = (bench: Workbench, label: string, call: (opId: string) => Promise<OpOutcome>) => write(bench, label, call);
 
 export const switchTo = (bench: Workbench, name: string) =>
-  write(bench, `Switching to ${name}`, () => commands.branchSwitch(bench.repoId, name, null));
+  write(bench, `Switching to ${name}`, (opId) => commands.branchSwitch(bench.repoId, name, opId));
 
 /** Merges the reference `fullName` (shown as `name`) into HEAD. */
 export const mergeInto = (bench: Workbench, fullName: string, name: string) =>
-  op(bench, `Merging ${name}`, () => commands.merge(bench.repoId, fullName, null));
+  op(bench, `Merging ${name}`, (opId) => commands.merge(bench.repoId, fullName, opId));
 
 /** Rebases HEAD's branch onto the reference or commit `onto` (shown as `name`). */
 export const rebaseOnto = (bench: Workbench, onto: string, name: string) =>
-  op(bench, `Rebasing onto ${name}`, () => commands.rebase(bench.repoId, onto, null));
+  op(bench, `Rebasing onto ${name}`, (opId) => commands.rebase(bench.repoId, onto, opId));
 
 export const cherryPick = (bench: Workbench, c: CommitTarget) =>
-  op(bench, `Cherry-picking ${short(c.oid)}`, () => commands.cherryPick(bench.repoId, c.oid, null));
+  op(bench, `Cherry-picking ${short(c.oid)}`, (opId) => commands.cherryPick(bench.repoId, c.oid, opId));
 
 export const revert = (bench: Workbench, c: CommitTarget) =>
-  op(bench, `Reverting ${short(c.oid)}`, () => commands.revert(bench.repoId, c.oid, null));
+  op(bench, `Reverting ${short(c.oid)}`, (opId) => commands.revert(bench.repoId, c.oid, opId));
 
 export const checkout = (bench: Workbench, oid: string, name = short(oid)) =>
-  write(bench, `Checking out ${name}`, () => commands.checkoutDetached(bench.repoId, oid, null));
+  write(bench, `Checking out ${name}`, (opId) => commands.checkoutDetached(bench.repoId, oid, opId));
 
 /**
  * Deletes local branch `name`. When Git refuses because it is not merged, explains why
@@ -113,7 +113,7 @@ export function deleteBranch(bench: Workbench, name: string, oid: string) {
   return write(
     bench,
     `Deleting ${name}`,
-    () => commands.branchDelete(bench.repoId, name, false, null),
+    (opId) => commands.branchDelete(bench.repoId, name, false, opId),
     (e) => {
       if (e.kind !== "NotMerged") return false;
       unmerged = e;
@@ -129,7 +129,7 @@ export function deleteBranch(bench: Workbench, name: string, oid: string) {
         `Force deleting removes ${oneLine(name)} anyway. Its commits that are on no other branch will no longer be on any branch.`,
       action: "Force delete",
     }).then((yes) => {
-      if (yes) return write(bench, `Deleting ${name}`, () => commands.branchDelete(bench.repoId, name, true, null));
+      if (yes) return write(bench, `Deleting ${name}`, (opId) => commands.branchDelete(bench.repoId, name, true, opId));
     });
   });
 }
@@ -138,7 +138,7 @@ export function deleteBranch(bench: Workbench, name: string, oid: string) {
 export function reset(bench: Workbench, c: CommitTarget, mode: ResetMode) {
   const refs = bench.refs();
   const branch = oneLine(headName(refs?.head));
-  const run = () => write(bench, `Resetting ${branch} to ${short(c.oid)}`, () => commands.reset(bench.repoId, c.oid, mode, null));
+  const run = () => write(bench, `Resetting ${branch} to ${short(c.oid)}`, (opId) => commands.reset(bench.repoId, c.oid, mode, opId));
   if (mode !== "Hard") return run();
   const head = JSON.stringify(refs?.head ?? null);
   const at = headOid(refs);
@@ -157,10 +157,10 @@ export function reset(bench: Workbench, c: CommitTarget, mode: ResetMode) {
 }
 
 export const stashApply = (bench: Workbench, index: number, oid: string) =>
-  op(bench, `Applying stash ${index}`, () => commands.stashApply(bench.repoId, index, oid, null));
+  op(bench, `Applying stash ${index}`, (opId) => commands.stashApply(bench.repoId, index, oid, opId));
 
 export const stashPop = (bench: Workbench, index: number, oid: string) =>
-  op(bench, `Popping stash ${index}`, () => commands.stashPop(bench.repoId, index, oid, null));
+  op(bench, `Popping stash ${index}`, (opId) => commands.stashPop(bench.repoId, index, oid, opId));
 
 /** Drops stash entry `index`, confirmed, while the entry there is still `oid`. */
 export function stashDrop(bench: Workbench, index: number, oid: string, message: string) {
@@ -169,6 +169,6 @@ export function stashDrop(bench: Workbench, index: number, oid: string, message:
     body: `The stash “${oneLine(message)}” is deleted without being applied. The changes saved in it are lost.`,
     action: "Drop",
   }).then((yes) => {
-    if (yes) return write(bench, `Dropping stash ${index}`, () => commands.stashDrop(bench.repoId, index, oid, null));
+    if (yes) return write(bench, `Dropping stash ${index}`, (opId) => commands.stashDrop(bench.repoId, index, oid, opId));
   });
 }

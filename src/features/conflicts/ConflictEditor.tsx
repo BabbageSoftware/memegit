@@ -292,15 +292,15 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
         let written = false;
         let abandoned = false;
         readRequest.current++;
-        gatedWrite(repoId, markResolved ? `Resolving ${path}` : `Saving ${path}`, async () => {
+        gatedWrite(repoId, markResolved ? `Resolving ${path}` : `Saving ${path}`, async (opId) => {
           // The last moment before anything is sent.
           if (loaded.current !== version || attempt.signal.aborted) {
             abandoned = true;
             return;
           }
-          await commands.fileWrite(repoId, path, text, null, null);
+          await commands.fileWrite(repoId, path, text, null, opId);
           written = true;
-          if (markResolved) await commands.conflictMarkResolved(repoId, path, null);
+          if (markResolved) await commands.conflictMarkResolved(repoId, path, opId);
         }).then((r) => {
           end();
           // Reads that may have started before the write ended are not used.
@@ -361,7 +361,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
     });
     check.then((yes) => {
       if (!yes) return;
-      gatedWrite(repoId, `Taking “${name}” for ${path}`, () => commands.conflictTake(repoId, path, side, null)).then((r) => {
+      gatedWrite(repoId, `Taking “${name}” for ${path}`, (opId) => commands.conflictTake(repoId, path, side, opId)).then((r) => {
         if (!r?.ok) return;
         dirtyNow.current = false;
         setLiveEdits(repoId, path, false);
@@ -372,7 +372,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   }
 
   function markAsIs() {
-    gatedWrite(repoId, `Resolving ${path}`, () => commands.conflictMarkResolved(repoId, path, null));
+    gatedWrite(repoId, `Resolving ${path}`, (opId) => commands.conflictMarkResolved(repoId, path, opId));
   }
 
   const busy = running !== null;

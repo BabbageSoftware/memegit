@@ -4,7 +4,8 @@
  *
  * - Refused because another write of the repository runs: nothing is sent, and a notice
  *   says which write is running, so a confirmed action never ends in silence.
- * - Failed: the core's error is shown, unless `handled` takes it.
+ * - Failed: the core's error is shown, unless `handled` takes it. A cancellation the
+ *   person asked for is a result, not a failure: it is not shown.
  * - In every case the status is read again (unless `refresh` is false: the caller reads
  *   it itself, with what else it needs).
  *
@@ -22,7 +23,7 @@ export type GatedOptions = {
   refresh?: boolean;
 };
 
-export function gatedWrite<T>(repoId: RepoId, label: string, op: () => Promise<T>, options: GatedOptions = {}): Promise<WriteResult<T> | null> {
+export function gatedWrite<T>(repoId: RepoId, label: string, op: (opId: string) => Promise<T>, options: GatedOptions = {}): Promise<WriteResult<T> | null> {
   const running = writeInFlight(repoId);
   return runWrite(repoId, label, op).then((r) => {
     if (r === null) {
@@ -31,7 +32,7 @@ export function gatedWrite<T>(repoId: RepoId, label: string, op: () => Promise<T
         message: `${running ?? writeInFlight(repoId) ?? "Another change"} is still running. Try again when it has finished.`,
         detail: null,
       });
-    } else if (!r.ok && !options.handled?.(r.error)) notifyError(r.error);
+    } else if (!r.ok && r.error.kind !== "Cancelled" && !options.handled?.(r.error)) notifyError(r.error);
     if (options.refresh !== false) refreshStatus(repoId);
     return r;
   });

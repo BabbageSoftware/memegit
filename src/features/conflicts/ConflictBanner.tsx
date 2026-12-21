@@ -72,7 +72,7 @@ export function ConflictBanner({ repoId }: Props) {
    * Runs `call`; when it succeeds, the stop has ended: its editor edits go (they were
    * named in the confirmation, or none can exist after a Continue) and a new stop begins.
    */
-  function run<T>(label: string, call: () => Promise<T>) {
+  function run<T>(label: string, call: (opId: string) => Promise<T>) {
     return gatedWrite(repoId, label, call).then((r) => {
       if (r?.ok) discardAll(repoId);
       return r;
@@ -81,7 +81,7 @@ export function ConflictBanner({ repoId }: Props) {
 
   function cont(op: OpKind) {
     setAfterAbort(null);
-    run(`Continuing the ${OP_NAME[op]}`, () => commands.opContinue(repoId, null));
+    run(`Continuing the ${OP_NAME[op]}`, (opId) => commands.opContinue(repoId, opId));
   }
 
   function skip(op: OpKind) {
@@ -95,7 +95,7 @@ export function ConflictBanner({ repoId }: Props) {
       action: "Skip commit",
     }).then((yes) => {
       if (!yes) return;
-      run(`Skipping a commit of the ${name}`, () => commands.opSkip(repoId, null));
+      run(`Skipping a commit of the ${name}`, (opId) => commands.opSkip(repoId, opId));
     });
   }
 
@@ -111,7 +111,7 @@ export function ConflictBanner({ repoId }: Props) {
       action: `Abort the ${name}`,
     }).then((yes) => {
       if (!yes) return;
-      run(`Aborting the ${name}`, () => commands.opAbort(repoId, null)).then((r) => {
+      run(`Aborting the ${name}`, (opId) => commands.opAbort(repoId, opId)).then((r) => {
         if (!r?.ok) return;
         whereIsHead(repoId, name).then(
           (text) => alive.current && setAfterAbort(text),

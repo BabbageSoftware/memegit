@@ -15,6 +15,8 @@ const commands = vi.hoisted(() => ({
   stage: vi.fn(),
   graphSearch: vi.fn(),
   diffWorktreeFile: vi.fn(),
+  commit: vi.fn(),
+  opCancel: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -44,7 +46,9 @@ vi.mock("../diff/DiffEditor", () => ({
 }));
 
 import { ROW_HEIGHT } from "../graph/draw";
+import { gatedWrite } from "./gatedWrite";
 import { resetViews } from "./viewState";
+import { writeInFlight } from "./writeGate";
 import { Workspace } from "./Workspace";
 
 const VIEWPORT = 600;
@@ -270,7 +274,7 @@ test("while one write runs, the others wait and the workspace says what is runni
   fireEvent.contextMenu(await screen.findByRole("button", { name: "feat/x" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Merge feat/x into main" }));
   await act(async () => new Promise((r) => setTimeout(r, 0)));
-  expect(commands.merge).toHaveBeenCalledWith(6, "refs/heads/feat/x", null);
+  expect(commands.merge).toHaveBeenCalledWith(6, "refs/heads/feat/x", expect.any(String));
   expect(screen.getByRole("status").textContent).toContain("Merging feat/x…");
   // The working changes and the toolbar wait.
   const stage = await screen.findByRole("button", { name: "Stage w.txt" });
@@ -364,4 +368,29 @@ test("the gone state says what to do next", async () => {
   await screen.findByText("feat/x");
   await emit("gone", { id: 5 });
   expect(screen.getByText(/close this tab/i)).toBeTruthy();
+});
+
+test("the running band offers Cancel for a local write; a cancelled commit frees the gate and is not called a failure", async () => {
+  const onError = vi.fn();
+  render(<Workspace repoId={5} onError={onError} />);
+  await screen.findByText("feat/x");
+  let rejectCommit!: (e: unknown) => void;
+  commands.commit.mockReturnValue(new Promise((_, reject) => (rejectCommit = reject)));
+  commands.opCancel.mockResolvedValue(null);
+  let result!: Promise<unknown>;
+  act(() => {
+    result = gatedWrite(5, "Committing", (opId) => commands.commit(5, "message", false, opId));
+  });
+  const opId = commands.commit.mock.calls[0][3];
+  expect(opId).toMatch(/^[0-9a-f-]{36}$/);
+  const band = screen.getByText(/Committing…/).closest("[role=status]") as HTMLElement;
+  fireEvent.click(within(band.parentElement!).getByRole("button", { name: "Cancel Committing" }));
+  expect(commands.opCancel).toHaveBeenCalledWith(opId);
+  expect((within(band.parentElement!).getByRole("button", { name: "Cancel Committing" }) as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => rejectCommit({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
+  await act(async () => {});
+  expect(await result).toEqual({ ok: false, error: expect.objectContaining({ kind: "Cancelled" }) });
+  expect(writeInFlight(5)).toBeNull();
+  expect(screen.queryByText(/Committing…/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Cancel Committing" })).toBeNull();
 });

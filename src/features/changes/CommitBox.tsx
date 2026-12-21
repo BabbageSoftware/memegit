@@ -26,7 +26,7 @@ type Props = {
   /** A write is under way: nothing else is sent until it ends. */
   busy: boolean;
   /** Runs a write unless one is under way; resolves whether it ran and succeeded. */
-  write: (op: () => Promise<unknown>) => Promise<boolean>;
+  write: (op: (opId: string) => Promise<unknown>) => Promise<boolean>;
 };
 
 export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
@@ -72,7 +72,7 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
 
   function commit() {
     const sent = message;
-    write(() => commands.commit(repoId, sent, amend, null)).then((ok) => {
+    write((opId) => commands.commit(repoId, sent, amend, opId)).then((ok) => {
       if (!ok) return;
       if (messageNow.current === sent) setMessage("");
       amendRequest.current++;

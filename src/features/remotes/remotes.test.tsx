@@ -49,6 +49,7 @@ vi.mock("../layout/Workspace", () => ({ Workspace: () => null }));
 import { passArming } from "../../test/clock";
 import App from "../../App";
 import { resetConfirmsForTests } from "../confirm/confirm";
+import { runningWrite } from "../layout/writeGate";
 import { confirm } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
@@ -852,4 +853,17 @@ test("a clone retried from its notice never shows or keeps a password typed in t
   const field = within(screen.getByRole("dialog", { name: "Clone a repository" })).getByRole("textbox") as HTMLInputElement;
   expect(field.value).toBe("https://alice@git.example.com/team/app.git");
   expect(document.body.innerHTML).not.toContain("s3cret");
+});
+
+test("a fetch's operation id is the write's own, so Cancel in the toast and in the running band stop the same run", async () => {
+  render(<Repo />);
+  await settle();
+  const run = deferred<null>();
+  commands.fetch.mockReturnValueOnce(run.promise);
+  fireEvent.click(button("Fetch"));
+  await settle();
+  expect(runningWrite(1)?.opId).toBe(commands.fetch.mock.calls[0][1]);
+  await act(async () => run.resolve(null));
+  await settle();
+  expect(runningWrite(1)).toBeNull();
 });

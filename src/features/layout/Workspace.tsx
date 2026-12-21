@@ -5,7 +5,7 @@
  * chosen file's diff or the operation log. The side panes are resizable; the graph has
  * its search box above it. Above them: the toolbar, the banner of a
  * stopped merge, rebase, cherry-pick or revert, and, while a write of this repository
- * runs, a line saying what is running.
+ * runs, a line saying what is running, with Cancel (every write can be cancelled).
  *
  * What it shows (the selected commit, the graph's scroll position, the pane widths, the
  * search and the open diff) is kept per tab in `viewState.ts`, so switching tabs and
@@ -34,7 +34,8 @@ import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 import { StashDialog, Toolbar } from "../remotes/Toolbar";
 import { BottomPanel } from "./BottomPanel";
 import { saveView, viewOf } from "./viewState";
-import { useWriteInFlight } from "./writeGate";
+import { cancelOp, useRepoOp } from "../remotes/ops";
+import { cancelWrite, useRunningWrite } from "./writeGate";
 
 type OpenMenu =
   | { kind: "Ref"; target: RefTarget; x: number; y: number }
@@ -97,7 +98,16 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
   const [refsShown, setRefsShown] = useState<Refs_Serialize | null>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [dialog, setDialog] = useState<DialogRequest | null>(null);
-  const running = useWriteInFlight(repoId);
+  const write = useRunningWrite(repoId);
+  const running = write?.label ?? null;
+  // A fetch, pull or push is also in the progress toast; Cancel there and here is one.
+  const remote = useRepoOp(repoId);
+  const tracked = write !== null && remote?.opId === write.opId ? remote : null;
+  const cancelling = (write?.cancelling ?? false) || (tracked?.cancelling ?? false);
+  function cancelRunning() {
+    if (tracked) cancelOp(tracked.opId);
+    else cancelWrite(repoId, onError);
+  }
   const refsNow = useRef<Refs_Serialize | null>(null);
   // Subjects of open confirmations, menus and dialogs, asked on every references read.
   const watches = useRef(new Set<{ still: (r: Refs_Serialize) => boolean; ctrl: AbortController }>());
@@ -229,8 +239,19 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
       <Toolbar bench={bench} refs={refsShown} name={name} />
       <ConflictBanner repoId={repoId} />
       {running && (
-        <div role="status" className="relative shrink-0 truncate overflow-hidden border-b border-border bg-surface px-3 py-0.5 text-xs text-fg-muted">
-          {running}…
+        <div className="relative flex shrink-0 items-center gap-2 overflow-hidden border-b border-border bg-surface px-3 py-0.5 text-xs text-fg-muted">
+          <div role="status" className="min-w-0 flex-1 truncate">
+            {running}…
+          </div>
+          <button
+            type="button"
+            aria-label={`Cancel ${running}`}
+            className="shrink-0 rounded border border-border px-2 text-fg hover:bg-bg disabled:opacity-50"
+            disabled={cancelling}
+            onClick={cancelRunning}
+          >
+            {cancelling ? "Cancelling…" : "Cancel"}
+          </button>
           <span aria-hidden="true" className="mg-working" />
         </div>
       )}

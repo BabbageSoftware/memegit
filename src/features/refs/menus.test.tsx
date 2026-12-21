@@ -109,7 +109,7 @@ test("ref menu actions send full reference names where a revision is meant", asy
   fireEvent.click(screen.getByRole("menuitem", { name: "Merge feat into main" }));
   await settle();
   expect(onClose).toHaveBeenCalled();
-  expect(commands.merge).toHaveBeenCalledWith(1, "refs/heads/feat", null);
+  expect(commands.merge).toHaveBeenCalledWith(1, "refs/heads/feat", expect.any(String));
 });
 
 test("commit menu offers cherry-pick, revert, reset (three modes), new branch here, checkout", () => {
@@ -149,7 +149,7 @@ test("hard reset, stash drop and force delete each ask for confirmation", async 
   passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Reset hard" }));
   await settle();
-  expect(commands.reset).toHaveBeenCalledWith(1, oid("d"), "Hard", null);
+  expect(commands.reset).toHaveBeenCalledWith(1, oid("d"), "Hard", expect.any(String));
   cleanup();
 
   // Stash drop.
@@ -163,7 +163,7 @@ test("hard reset, stash drop and force delete each ask for confirmation", async 
   passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Drop" }));
   await settle();
-  expect(commands.stashDrop).toHaveBeenCalledWith(1, 0, oid("c"), null);
+  expect(commands.stashDrop).toHaveBeenCalledWith(1, 0, oid("c"), expect.any(String));
 });
 
 test("a stash drop confirmation is withdrawn when the stash list changes", async () => {
@@ -186,14 +186,14 @@ test("deleting an unmerged branch shows the NotMerged explanation and offers a c
   showRefMenu({ kind: "Local", name: "feat", oid: oid("b"), isHead: false });
   fireEvent.click(screen.getByRole("menuitem", { name: "Delete feat" }));
   await settle();
-  expect(commands.branchDelete).toHaveBeenCalledWith(1, "feat", false, null);
+  expect(commands.branchDelete).toHaveBeenCalledWith(1, "feat", false, expect.any(String));
   const dialog = screen.getByRole("alertdialog");
   expect(dialog.textContent).toContain("is not fully merged");
   expect(commands.branchDelete).toHaveBeenCalledTimes(1);
   passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Force delete" }));
   await settle();
-  expect(commands.branchDelete).toHaveBeenLastCalledWith(1, "feat", true, null);
+  expect(commands.branchDelete).toHaveBeenLastCalledWith(1, "feat", true, expect.any(String));
 });
 
 test("Escape closes a menu", () => {
