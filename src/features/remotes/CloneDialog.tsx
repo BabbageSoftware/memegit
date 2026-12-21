@@ -29,24 +29,43 @@ type Props = {
   onRetry?: (request: CloneRequest) => void;
 };
 
+/**
+ * An address split around its user part, read as the core reads it: after `scheme://`,
+ * the authority runs to the first `/`, and its user part ends at the LAST `@` in it (a
+ * password may hold `@`). Without `scheme://` (the scp-like `user@host:path`), the user
+ * part ends at the last `@` before the first `/`. `info` is null when there is no `@`.
+ */
+function splitUserInfo(address: string): { head: string; info: string | null; tail: string } {
+  const scheme = /^\s*[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(address);
+  const start = scheme ? scheme[0].length : address.length - address.trimStart().length;
+  const slash = address.indexOf("/", start);
+  const end = slash < 0 ? address.length : slash;
+  const at = address.lastIndexOf("@", end - 1);
+  if (at < start) return { head: address, info: null, tail: "" };
+  return { head: address.slice(0, start), info: address.slice(start, at), tail: address.slice(at + 1) };
+}
+
 /** What the address carries before the `@` of an `http(s)://` authority, if anything. */
 export function userInfoShape(address: string): "none" | "user" | "password" {
-  const m = /^https?:\/\/([^/]*)@/i.exec(address.trim());
-  if (!m) return "none";
-  return m[1].includes(":") ? "password" : "user";
+  if (!/^\s*https?:\/\//i.test(address)) return "none";
+  const { info } = splitUserInfo(address);
+  if (info === null) return "none";
+  return info.includes(":") ? "password" : "user";
 }
 
 /**
- * `address` with the password of an `http(s)://user:password@` authority taken out (the
- * user name and the rest kept), so a retry never shows or holds it.
+ * `address` with the password of its user part (everything after the first `:` of
+ * `user:password@`) taken out, the user name and the rest kept, so a retry never shows
+ * or holds it. A user part that cannot be read with certainty (one holding `?` or `#`,
+ * or a `:` in the scp-like form, where Git might read it as the host) is dropped whole.
  */
 export function withoutPassword(address: string): string {
-  return address.replace(/^(\s*https?:\/\/)([^/@]*)@/i, (whole, scheme: string, info: string) => {
-    const colon = info.indexOf(":");
-    if (colon < 0) return whole;
-    const user = info.slice(0, colon);
-    return user === "" ? scheme : `${scheme}${user}@`;
-  });
+  const { head, info, tail } = splitUserInfo(address);
+  if (info === null || !info.includes(":")) return address;
+  const scheme = head.includes("://");
+  if (!scheme || /[?#]/.test(info)) return head + tail;
+  const user = info.slice(0, info.indexOf(":"));
+  return user === "" ? head + tail : `${head}${user}@${tail}`;
 }
 
 /** The retry, made outside the dialog so that it holds only what it is given. */
