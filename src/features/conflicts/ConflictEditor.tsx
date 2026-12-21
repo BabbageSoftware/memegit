@@ -84,6 +84,11 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   // Increases with every read of the file and around every save: only the newest
   // read's answer is used, and none that may have started before a save ended.
   const readRequest = useRef(0);
+  // Increases every time the file is shown afresh (loaded, reloaded): a save is bound
+  // to the number at its click and abandoned once it changes.
+  const loaded = useRef(0);
+  // The saves under way; aborted by a reload, which withdraws their questions.
+  const attempts = useRef(new Set<AbortController>());
   const stillConflicted = useRef(isConflicted);
   stillConflicted.current = isConflicted;
   // The stop this editor was opened in.
@@ -97,6 +102,10 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
 
   /** Shows `text`, the file as on disk now, from scratch. */
   function load(text: string, note: string | null = null, initial = text) {
+    // What the editor shows is no longer what any save under way was asked for.
+    loaded.current++;
+    for (const attempt of attempts.current) attempt.abort();
+    attempts.current.clear();
     baseNow.current = text;
     markDiskChanged(false);
     setPhase((was) => ({ k: "text", base: text, initial, note, version: was.k === "text" ? was.version + 1 : 0 }));
@@ -210,31 +219,38 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   }
 
   /**
-   * Reads the file just before saving: true when it is still the text the editor was
-   * loaded from, or the person agreed to replace the newer content.
+   * Saves the text in the editor, as one attempt bound to the editor as it was at the
+   * click: its text, the file content it was loaded from, and the load number. If the
+   * file is shown afresh at any later step (a reload while a question of this save is
+   * open withdraws the question), the attempt is abandoned with a notice and nothing is
+   * written or marked. Before writing, the file is read and compared with the content
+   * captured at the click; a difference asks first, a failed read is shown and ends it.
    */
-  function stillOurs(): Promise<boolean> {
-    const request = ++readRequest.current;
-    return commands.fileRead(repoId, path).then(
-      (text) => text,
-      () => null,
-    ).then((text) => {
-      if (!alive.current || request !== readRequest.current) return false;
-      if (text === baseNow.current && !diskChangedNow.current) return true;
-      markDiskChanged(true);
-      return ask({
-        title: `${path} changed on disk. Replace it?`,
-        body:
-          `${path} is no longer the text this editor was loaded from: something changed it since (Git, a terminal, ` +
-          `another editor). Saving replaces the newer content on disk with the text in the editor; that newer content is lost.`,
-        action: "Replace it",
-      });
-    });
-  }
-
   function save(markResolved: boolean) {
     const text = editor.current?.text();
     if (text === undefined) return;
+    const base = baseNow.current;
+    const version = loaded.current;
+    const attempt = new AbortController();
+    const life = lifetime.current;
+    const end = () => {
+      attempts.current.delete(attempt);
+      life.signal.removeEventListener("abort", follow);
+    };
+    const follow = () => attempt.abort();
+    life.signal.addEventListener("abort", follow, { once: true });
+    attempts.current.add(attempt);
+
+    /** Whether the attempt still stands; says so when a reload ended it. */
+    const current = () => {
+      if (!alive.current || life.signal.aborted) return false;
+      if (loaded.current === version && !attempt.signal.aborted) return true;
+      notifyError({ kind: "Internal", message: "The file changed while you were saving. Nothing was written.", detail: null });
+      return false;
+    };
+    const ask = (options: { title: string; body: string; action: string }) =>
+      confirm({ ...options, danger: true, signal: attempt.signal }).then((yes) => (current() ? yes : false));
+
     const markers =
       markResolved && MARKER.test(text)
         ? ask({
@@ -246,18 +262,47 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           })
         : Promise.resolve(true);
     markers
-      .then((yes) => yes && stillOurs())
       .then((yes) => {
-        if (!yes) return;
+        if (!yes) return false;
+        // The file as on disk now, compared with what the editor was loaded from.
+        return commands.fileRead(repoId, path).then(
+          (disk) => {
+            if (!current()) return false;
+            if (disk === base && !diskChangedNow.current) return true;
+            markDiskChanged(true);
+            return ask({
+              title: `${path} changed on disk. Replace it?`,
+              body:
+                `${path} is no longer the text this editor was loaded from: something changed it since (Git, a terminal, ` +
+                `another editor). Saving replaces the newer content on disk with the text in the editor; that newer content is lost.`,
+              action: "Replace it",
+            });
+          },
+          (e) => {
+            if (alive.current) notifyError(toCoreError(e));
+            return false;
+          },
+        );
+      })
+      .then((yes) => {
+        if (!yes || !current()) return end();
         let written = false;
+        let abandoned = false;
         readRequest.current++;
         runWrite(repoId, markResolved ? `Resolving ${path}` : `Saving ${path}`, async () => {
+          // The last moment before anything is sent.
+          if (loaded.current !== version || attempt.signal.aborted) {
+            abandoned = true;
+            return;
+          }
           await commands.fileWrite(repoId, path, text);
           written = true;
           if (markResolved) await commands.conflictMarkResolved(repoId, path);
         }).then((r) => {
+          end();
           // Reads that may have started before the write ended are not used.
           readRequest.current++;
+          if (abandoned) current();
           if (r === null) notifyError({ kind: "Busy", message: "Another change is still running. Save again when it has finished.", detail: null });
           if (written) {
             baseNow.current = text;
@@ -266,7 +311,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
             if (alive.current) editor.current?.saved(text);
           }
           if (r && !r.ok) notifyError(r.error);
-          if (r?.ok && markResolved) {
+          if (r?.ok && !abandoned && markResolved) {
             setSavedEdits(repoId, path, false);
             dropDraft(repoId, path);
           }

@@ -18,6 +18,7 @@ const commands = vi.hoisted(() => ({
   measureMark: vi.fn(),
   measureConfig: vi.fn(),
   status: vi.fn(),
+  fileRead: vi.fn(),
 }));
 const changed = vi.hoisted(() => ({ listeners: [] as ((e: { payload: unknown }) => void)[] }));
 vi.mock("./ipc/bindings", () => ({
@@ -133,4 +134,26 @@ test("the header follows HEAD through the read-only references list, never by re
   await act(async () => pending.slice(0, older).forEach((r) => r(refs("stale"))));
   expect(screen.getByText("feature", { selector: "header p" })).toBeTruthy();
   expect(commands.sessionRestore.mock.calls.length).toBe(restores);
+});
+
+test("closing the active tab with the conflict editor open asks nothing more of its repository", async () => {
+  const proj = { id: 4, name: "proj", path: "/work/proj", head: { Branch: "main" } };
+  commands.sessionRestore.mockResolvedValue({ tabs: [proj], active: 0, recent: [], dropped: [] });
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Merge" });
+  commands.fileRead.mockResolvedValue("x\n");
+  render(<App />);
+  fireEvent.click(await screen.findByTitle("Resolve a.txt"));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(commands.fileRead).toHaveBeenCalledWith(4, "a.txt");
+
+  commands.repoClose.mockResolvedValue(null);
+  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
+  const before = Object.values(commands).map((c) => c.mock.calls.length);
+  fireEvent.click(screen.getByRole("button", { name: "Close proj" }));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  const after = Object.entries(commands).flatMap(([name, c], i) =>
+    c.mock.calls.slice(before[i]).filter((args) => args[0] === 4 && name !== "repoClose").map(() => name),
+  );
+  expect(after).toEqual([]);
 });

@@ -42,8 +42,8 @@ export default function App() {
   }
 
   /** Re-reads the session after any command that changes it. */
-  function refresh() {
-    commands.sessionRestore().then(applySession, report);
+  function refresh(): Promise<void> {
+    return commands.sessionRestore().then(applySession, report);
   }
 
   const refreshIfOpened = (info: unknown) => {
@@ -55,11 +55,13 @@ export default function App() {
   }
 
   function close(id: RepoId) {
-    commands.repoClose(id).then(() => {
-      // Its conflict-editor drafts and notes go with the tab.
-      discardAll(id);
-      refresh();
-    }, report);
+    commands.repoClose(id).then(
+      // Its conflict-editor drafts and notes go with the tab, once the tab is gone:
+      // forgetting them while it is shown would open its editor afresh, asking the
+      // closed repository for its file.
+      () => refresh().then(() => discardAll(id)),
+      report,
+    );
   }
 
   // The header shows the active tab's HEAD. When its references change, HEAD is read
