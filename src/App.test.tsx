@@ -298,3 +298,33 @@ test("a missing Git is named as missing, not as too old", async () => {
   expect(await screen.findByRole("heading", { name: /memegit cannot find Git/ })).toBeTruthy();
   expect(screen.queryByText(/2\.35 or newer/)).toBeNull();
 });
+
+test("a session answer older than the one applied is dropped, so a late read cannot take a just-opened tab away", async () => {
+  commands.sessionRestore.mockResolvedValueOnce({ tabs: [], active: 0, recent: [], dropped: [], notices: [], seq: 1 });
+  render(<App />);
+  await screen.findByRole("button", { name: "Open…" });
+  let older!: (s: unknown) => void;
+  let newer!: (s: unknown) => void;
+  commands.sessionRestore
+    .mockReturnValueOnce(new Promise((r) => (older = r)))
+    .mockReturnValueOnce(new Promise((r) => (newer = r)));
+  commands.repoOpenDialog.mockResolvedValue({ id: 7, name: "alpha", path: "/work/alpha", head: { Branch: "main" } });
+  fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+  await act(async () => {});
+  fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+  await act(async () => {});
+  const alpha = { id: 7, name: "alpha", path: "/work/alpha", head: { Branch: "main" } };
+  const beta = { id: 8, name: "beta", path: "/work/beta", head: null };
+  await act(async () => newer({ tabs: [alpha, beta], active: 1, recent: [], dropped: [], notices: [], seq: 3 }));
+  expect(await screen.findByRole("tab", { name: "beta", selected: true })).toBeTruthy();
+  await act(async () => older({ tabs: [alpha], active: 0, recent: [], dropped: [], notices: [], seq: 2 }));
+  await act(async () => {});
+  expect(screen.getByRole("tab", { name: "beta", selected: true })).toBeTruthy();
+  expect(commands.repoClose).not.toHaveBeenCalled();
+});
+
+test("the first session answer's notices are shown", async () => {
+  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [], notices: ["The recent list could not be read; it starts empty."], seq: 1 });
+  render(<App />);
+  expect(await screen.findByText("The recent list could not be read; it starts empty.")).toBeTruthy();
+});

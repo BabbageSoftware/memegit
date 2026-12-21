@@ -90,6 +90,8 @@ test("a failed operation raises a notice whose link opens that log entry", async
   );
   // Closed, the panel holds no entries.
   expect(screen.queryByRole("list", { name: "Operation log" })).toBeNull();
+  // A hidden log requests nothing.
+  expect(commands.oplogList).not.toHaveBeenCalled();
   const pressed = () => screen.getByRole("button", { name: "Operation log" }).getAttribute("aria-pressed");
 
   // An entry the log no longer keeps: the link says so, and the panel is left alone.

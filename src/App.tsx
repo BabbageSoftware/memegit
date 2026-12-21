@@ -54,14 +54,23 @@ export default function App() {
     checkStartup();
   }, []);
 
+  // The `seq` of the session answer shown. Answers can arrive out of order (the core
+  // answers session reads concurrently); one older than this is dropped, so a late read
+  // can never take away a tab a newer one showed.
+  const appliedSeq = useRef(-1);
+
   /** The core owns tabs, the active tab and the recent list: show exactly what it returns. */
   function applySession(s: SessionState) {
+    if (typeof s.seq === "number") {
+      if (s.seq < appliedSeq.current) return;
+      appliedSeq.current = s.seq;
+    }
     setTabs(s.tabs);
     setActiveId(s.tabs[s.active]?.id ?? null);
     setRecent(s.recent);
-    // Any read may report dropped tabs (at startup, or a tab whose folder went since);
-    // their notices are kept across later reads, each said once.
-    const added = s.dropped.map((p) => `${p} is no longer a repository, so its tab was removed.`);
+    // The first answer of a run reports dropped tabs and the core's notices; they are
+    // kept across later reads, each said once.
+    const added = [...s.dropped.map((p) => `${p} is no longer a repository, so its tab was removed.`), ...(s.notices ?? [])];
     setNotices((list) => [...list, ...added.filter((n) => !list.includes(n))]);
   }
 
