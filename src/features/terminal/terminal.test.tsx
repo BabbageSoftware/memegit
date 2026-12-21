@@ -179,7 +179,7 @@ test("closing the tab with a live shell asks first, then closes the session once
   await act(async () => {}); // the session id is in
 
   restoring([tab(3, "gamma")]);
-  fireEvent.click(screen.getByRole("button", { name: "Close beta" }));
+  fireEvent.click(screen.getByTitle("Close beta"));
   await act(async () => {});
   expect(screen.getByRole("alertdialog").textContent).toContain("shell");
   expect(commands.repoClose).not.toHaveBeenCalled();

@@ -175,7 +175,7 @@ test("closing the active tab with the conflict editor open asks nothing more of 
   commands.repoClose.mockResolvedValue(null);
   commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
   const before = Object.values(commands).map((c) => c.mock.calls.length);
-  fireEvent.click(screen.getByRole("button", { name: "Close proj" }));
+  fireEvent.click(screen.getByTitle("Close proj"));
   await act(async () => new Promise((r) => setTimeout(r, 0)));
   await act(async () => new Promise((r) => setTimeout(r, 0)));
   const after = Object.entries(commands).flatMap(([name, c], i) =>
@@ -220,7 +220,7 @@ test("closing a tab that would lose nothing closes it at once, and its terminal 
   await openProj();
   let closeRepo!: () => void;
   commands.repoClose.mockReturnValue(new Promise((r) => (closeRepo = () => r(null))));
-  fireEvent.click(screen.getByRole("button", { name: "Close proj" }));
+  fireEvent.click(screen.getByTitle("Close proj"));
   await tick();
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(commands.repoClose).toHaveBeenCalledWith(4);
@@ -234,7 +234,7 @@ test("closing a tab that would lose nothing closes it at once, and its terminal 
 test("a tab whose core close fails keeps its terminal", async () => {
   await openProj();
   commands.repoClose.mockRejectedValue({ kind: "Internal", message: "could not close", detail: null });
-  fireEvent.click(screen.getByRole("button", { name: "Close proj" }));
+  fireEvent.click(screen.getByTitle("Close proj"));
   await tick();
   expect(terminal.closed).toEqual([]);
   expect(screen.getByRole("alert").textContent).toContain("could not close");
@@ -247,7 +247,7 @@ test("closing a tab with unsaved conflict edits, a live shell and a running writ
   let finish!: () => void;
   void runWrite(4, "Committing", () => new Promise<null>((r) => (finish = () => r(null))));
   await tick();
-  fireEvent.click(screen.getByRole("button", { name: "Close proj" }));
+  fireEvent.click(screen.getByTitle("Close proj"));
   await tick();
   const dialog = screen.getByRole("alertdialog");
   expect(dialog.textContent).toContain("Close proj?");
@@ -261,7 +261,7 @@ test("closing a tab with unsaved conflict edits, a live shell and a running writ
   expect(getDraft(4, "src/a.txt")).toBeDefined();
   expect(terminal.closed).toEqual([]);
 
-  fireEvent.click(screen.getByRole("button", { name: "Close proj" }));
+  fireEvent.click(screen.getByTitle("Close proj"));
   await tick();
   passArming();
   fireEvent.click(screen.getByRole("button", { name: "Close tab" }));

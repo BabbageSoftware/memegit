@@ -761,3 +761,27 @@ test("a password pasted in a clone address is said not to be used, and a user na
   expect(toast()).toBeNull();
   expect(screen.queryByRole("tab")).toBeNull();
 });
+
+test("the toast's spoken progress changes at most once a second; the visible text follows every report", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  render(<Repo />);
+  await act(async () => {});
+  const run = deferred<null>();
+  commands.fetch.mockReturnValueOnce(run.promise);
+  fireEvent.click(button("Fetch"));
+  await act(async () => {});
+  const opId = commands.fetch.mock.calls[0][1];
+  const spoken = () => within(toast()!).getByRole("status").textContent;
+  const first = spoken();
+  await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 10 });
+  await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 20 });
+  expect(within(toast()!).getByText("Receiving objects 20%")).toBeTruthy();
+  expect(spoken()).toBe(first);
+  await act(async () => vi.advanceTimersByTime(1000));
+  expect(spoken()).toContain("Receiving objects 20%");
+  await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 30 });
+  expect(spoken()).toContain("Receiving objects 20%");
+  await act(async () => vi.advanceTimersByTime(1000));
+  expect(spoken()).toContain("Receiving objects 30%");
+  await act(async () => run.resolve(null));
+});

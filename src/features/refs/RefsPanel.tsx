@@ -182,6 +182,7 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, onMenu?: Ope
         current={b.is_head}
         onClick={() => onJump(b.oid)}
         onMenu={menu({ kind: "Local", name: b.name, oid: b.oid, isHead: b.is_head })}
+        menuLabel={`Actions for ${b.name}`}
         title={b.upstream ?? undefined}
       >
         <span className="truncate">{b.name}</span>
@@ -206,6 +207,7 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, onMenu?: Ope
       <Item
         onClick={r.oid ? () => onJump(r.oid!) : undefined}
         onMenu={r.oid ? menu({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
+        menuLabel={`Actions for ${r.name}`}
       >
         <span className="truncate">{r.name}</span>
       </Item>
@@ -214,6 +216,7 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, onMenu?: Ope
       <Item
         onClick={t.oid ? () => onJump(t.oid!) : undefined}
         onMenu={t.oid ? menu({ kind: "Tag", name: t.name, oid: t.oid }) : undefined}
+        menuLabel={`Actions for ${t.name}`}
       >
         <span className="truncate">{t.name}</span>
       </Item>
@@ -222,6 +225,7 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, onMenu?: Ope
       <Item
         onClick={() => onJump(st.oid)}
         onMenu={menu({ kind: "Stash", index: st.index, oid: st.oid, message: st.message })}
+        menuLabel={`Actions for stash ${st.index}`}
         title={st.message}
       >
         <span className="shrink-0 text-fg-muted tabular-nums">{st.index}</span>
@@ -236,12 +240,38 @@ type ItemProps = {
   onClick?: () => void;
   /** Opens the line's menu at a point. */
   onMenu?: (x: number, y: number) => void;
+  /** What the line's menu button is called: "Actions for main". */
+  menuLabel?: string;
   title?: string;
   children: ReactNode;
 };
 
-/** One line; a button when choosing it does something. */
-function Item({ current, onClick, onMenu, title, children }: ItemProps) {
+/**
+ * One line; a button when choosing it does something. A line with a menu also has a
+ * visible button that opens it (as a right-click or the context-menu key on the line do).
+ */
+function Item({ current, onClick, onMenu, menuLabel, title, children }: ItemProps) {
+  if (onClick && onMenu && menuLabel) {
+    return (
+      <div className="group flex h-full w-full min-w-0 items-stretch hover:bg-bg">
+        <Item current={current} onClick={onClick} onMenu={onMenu} title={title}>
+          {children}
+        </Item>
+        <button
+          aria-label={menuLabel}
+          aria-haspopup="menu"
+          title={menuLabel}
+          className="shrink-0 px-2 text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+          onClick={(e: MouseEvent) => {
+            const box = e.currentTarget.getBoundingClientRect();
+            onMenu(box.left, box.bottom);
+          }}
+        >
+          ⋯
+        </button>
+      </div>
+    );
+  }
   const className = `flex h-full w-full min-w-0 items-center gap-2 pr-3 pl-6 text-left text-fg ${
     current ? "font-semibold" : ""
   }`;
@@ -250,7 +280,6 @@ function Item({ current, onClick, onMenu, title, children }: ItemProps) {
       className={`${className} hover:bg-bg`}
       aria-current={current ? "true" : undefined}
       title={title}
-      aria-haspopup={onMenu ? "menu" : undefined}
       onClick={onClick}
       onContextMenu={
         onMenu &&

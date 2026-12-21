@@ -34,12 +34,12 @@ test("RefsPanel groups Local, Remote, Tags, Stashes and marks HEAD", async () =>
   render(<RefsPanel repoId={2} onJump={() => {}} />);
   const local = await screen.findByRole("group", { name: /Local/ });
   expect(within(local).getByText("feat/x")).toBeTruthy();
-  const main = within(local).getByRole("button", { name: /main/ });
+  const main = within(local).getByRole("button", { name: /^main/ });
   expect(main.getAttribute("aria-current")).toBe("true");
   expect(within(main).getByText("HEAD")).toBeTruthy();
   expect(main.textContent).toContain("↑2");
   expect(main.textContent).toContain("↓1");
-  expect(within(local).getByRole("button", { name: /feat\/x/ }).getAttribute("aria-current")).toBeNull();
+  expect(within(local).getByRole("button", { name: /^feat\/x/ }).getAttribute("aria-current")).toBeNull();
   expect(within(screen.getByRole("group", { name: /Remote/ })).getByText("origin/main")).toBeTruthy();
   expect(within(screen.getByRole("group", { name: /Tags/ })).getByText("v1.0")).toBeTruthy();
   expect(within(screen.getByRole("group", { name: /Stashes/ })).getByText(/WIP on main: tidy/)).toBeTruthy();
@@ -59,7 +59,7 @@ test("ref names render as text", async () => {
 test("choosing a branch jumps to its commit", async () => {
   const onJump = vi.fn();
   render(<RefsPanel repoId={2} onJump={onJump} />);
-  fireEvent.click(await screen.findByRole("button", { name: /feat\/x/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^feat\/x/ }));
   expect(onJump).toHaveBeenCalledWith(oid("b"));
 });
 
@@ -112,4 +112,20 @@ test("a section folds away", async () => {
   fireEvent.click(await screen.findByRole("button", { name: /Tags/, expanded: true }));
   expect(screen.queryByText("v1.0")).toBeNull();
   expect(screen.getByRole("button", { name: /Tags/, expanded: false })).toBeTruthy();
+});
+
+test("rows with a menu have a visible button that opens it; only that button says it opens a menu", async () => {
+  const onMenu = vi.fn();
+  render(<RefsPanel repoId={2} onJump={() => {}} onMenu={onMenu} />);
+  const local = await screen.findByRole("group", { name: /Local/ });
+  const jump = within(local).getByRole("button", { name: /^feat\/x/ });
+  expect(jump.getAttribute("aria-haspopup")).toBeNull();
+  const more = within(local).getByRole("button", { name: "Actions for feat/x" });
+  expect(more.getAttribute("aria-haspopup")).toBe("menu");
+  fireEvent.click(more);
+  expect(onMenu).toHaveBeenCalledWith({ kind: "Local", name: "feat/x", oid: oid("b"), isHead: false }, expect.any(Number), expect.any(Number));
+  fireEvent.click(within(screen.getByRole("group", { name: /Stashes/ })).getByRole("button", { name: "Actions for stash 0" }));
+  expect(onMenu).toHaveBeenLastCalledWith({ kind: "Stash", index: 0, oid: oid("c"), message: "WIP on main: tidy" }, expect.any(Number), expect.any(Number));
+  // A tag that names no commit has no menu.
+  expect(screen.queryByRole("button", { name: "Actions for on-a-blob" })).toBeNull();
 });

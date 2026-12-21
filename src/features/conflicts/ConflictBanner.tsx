@@ -14,7 +14,7 @@
  *
  * Nothing is rendered while nothing is stopped.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { commands, type OpKind, type RepoId, type Status } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { useStatus } from "../changes/statusStore";
@@ -124,15 +124,23 @@ export function ConflictBanner({ repoId }: Props) {
   const op = status?.in_progress ?? null;
   const conflicted = status?.conflicted.length ?? 0;
 
+  // One polite live region, there while nothing is shown too, so a stop (or the word on
+  // where HEAD is after an abort) is announced when it appears.
+  const live = (content: ReactNode) => (
+    <div aria-live="polite" className="shrink-0">
+      {content}
+    </div>
+  );
+
   if (!status || (!op && conflicted === 0)) {
-    if (!afterAbort) return null;
-    return (
-      <div role="status" className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-3 py-1 text-sm">
+    if (!afterAbort) return live(null);
+    return live(
+      <div className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-3 py-1 text-sm">
         <span className="min-w-0 flex-1">{afterAbort}</span>
         <button aria-label="Dismiss" className="rounded px-1.5 hover:bg-bg" onClick={() => setAfterAbort(null)}>
           ×
         </button>
-      </div>
+      </div>,
     );
   }
 
@@ -141,7 +149,7 @@ export function ConflictBanner({ repoId }: Props) {
   const button =
     "rounded border px-2.5 py-0.5 text-xs font-medium disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent";
 
-  return (
+  return live(
     <section
       aria-label="Operation in progress"
       className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-surface px-3 py-1.5 text-sm"
@@ -178,7 +186,7 @@ export function ConflictBanner({ repoId }: Props) {
           </button>
         </div>
       )}
-    </section>
+    </section>,
   );
 }
 

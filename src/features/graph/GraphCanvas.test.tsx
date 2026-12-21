@@ -425,3 +425,10 @@ test("a pending reveal is cancelled by scrolling by hand, choosing a row, or ano
     core.indexOf = plainIndex;
   }
 });
+
+test("the graph's focusable element has a role and a name", async () => {
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  const graph = screen.getByRole("application", { name: "Commit graph" });
+  expect(graph.tabIndex).toBe(0);
+  expect(graph.getAttribute("aria-roledescription")).toBe("commit graph");
+});

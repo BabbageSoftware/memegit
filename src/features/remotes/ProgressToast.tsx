@@ -7,7 +7,11 @@
  * It sits above every modal layer (`layout/layers.ts` leaves it live), so Cancel stays
  * reachable by pointer while a dialog or a credential prompt is open; pressing it does
  * not take focus out of that dialog.
+ *
+ * What it says aloud is held back: each entry's spoken progress changes at most once a
+ * second, while its visible text follows every report.
  */
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cancelOp, useRemoteOps, type RemoteOp } from "./ops";
 
@@ -38,8 +42,12 @@ function Entry({ op }: { op: RemoteOp }) {
     );
   }
   const phase = op.phase ? `${op.phase}${op.percent !== null ? ` ${op.percent}%` : ""}` : "Starting…";
+  const spoken = useAtMostEverySecond(`${op.label}: ${phase}`);
   return (
-    <li role="status" aria-label={op.label} className="flex flex-col gap-1 rounded-md border border-border bg-surface px-3 py-2 shadow">
+    <li aria-label={op.label} className="flex flex-col gap-1 rounded-md border border-border bg-surface px-3 py-2 shadow">
+      <span role="status" className="sr-only">
+        {spoken}
+      </span>
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate font-medium" title={op.label}>
           {op.label}
@@ -67,4 +75,33 @@ function Entry({ op }: { op: RemoteOp }) {
       )}
     </li>
   );
+}
+
+const SPEAK_EVERY_MS = 1000;
+
+/** `value`, changing at most once every `SPEAK_EVERY_MS`: the latest value wins. */
+function useAtMostEverySecond(value: string): string {
+  const [shown, setShown] = useState(value);
+  const last = useRef(0);
+  useEffect(() => {
+    if (value === shown) return;
+    const wait = last.current + SPEAK_EVERY_MS - Date.now();
+    const show = () => {
+      last.current = Date.now();
+      setShown(value);
+    };
+    if (last.current === 0) {
+      // The first change after the entry appears waits a full second too.
+      last.current = Date.now();
+      const t = setTimeout(show, SPEAK_EVERY_MS);
+      return () => clearTimeout(t);
+    }
+    if (wait <= 0) {
+      show();
+      return;
+    }
+    const t = setTimeout(show, wait);
+    return () => clearTimeout(t);
+  }, [value, shown]);
+  return shown;
 }

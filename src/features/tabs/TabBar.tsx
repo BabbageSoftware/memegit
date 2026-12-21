@@ -1,3 +1,4 @@
+import type { KeyboardEvent } from "react";
 import type { RepoId, RepoInfo } from "../../ipc/bindings";
 
 type Props = {
@@ -11,29 +12,64 @@ type Props = {
   onSettings?: () => void;
 };
 
-/** One tab per open repository, plus the Open, New and Clone buttons, and Settings. */
+/**
+ * One tab per open repository, plus the Open, New and Clone buttons, and Settings.
+ *
+ * The tab list holds only tabs. One tab is in the Tab order (the active one); the arrow
+ * keys, Home and End move between tabs and show the tab reached, and Delete closes the
+ * focused tab. Each tab's × is for the pointer: it is left out of the Tab order and of
+ * what assistive technology reads, which offers Delete instead.
+ */
 export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, onClone, onSettings }: Props) {
+  const focusable = tabs.some((t) => t.id === activeId) ? activeId : (tabs[0]?.id ?? null);
+
+  function onKey(e: KeyboardEvent<HTMLButtonElement>, i: number) {
+    if (e.key === "Delete") {
+      e.preventDefault();
+      onClose(tabs[i].id);
+      return;
+    }
+    const to =
+      e.key === "ArrowRight" ? (i + 1) % tabs.length
+      : e.key === "ArrowLeft" ? (i - 1 + tabs.length) % tabs.length
+      : e.key === "Home" ? 0
+      : e.key === "End" ? tabs.length - 1
+      : null;
+    if (to === null) return;
+    e.preventDefault();
+    const list = e.currentTarget.closest("[role=tablist]");
+    list?.querySelectorAll<HTMLElement>("[role=tab]")[to]?.focus();
+    onActivate(tabs[to].id);
+  }
+
   return (
     <nav className="flex h-9 shrink-0 items-stretch border-b border-border bg-surface text-sm">
       <div role="tablist" aria-label="Open repositories" className="flex min-w-0 items-stretch overflow-x-auto">
-        {tabs.map((t) => {
+        {tabs.map((t, i) => {
           const active = t.id === activeId;
           return (
             <div
               key={t.id}
+              role="presentation"
               className={`flex items-center border-r border-border ${active ? "bg-bg text-fg" : "text-fg-muted"}`}
             >
               <button
                 role="tab"
                 aria-selected={active}
+                aria-keyshortcuts="Delete"
+                tabIndex={t.id === focusable ? 0 : -1}
                 title={t.path}
-                className="max-w-48 truncate py-1 pr-1 pl-3"
+                className="max-w-48 truncate py-1 pr-1 pl-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
                 onClick={() => onActivate(t.id)}
+                onKeyDown={(e) => onKey(e, i)}
               >
                 {t.name}
               </button>
               <button
                 aria-label={`Close ${t.name}`}
+                aria-hidden="true"
+                tabIndex={-1}
+                title={`Close ${t.name}`}
                 className="px-2 py-1 hover:text-fg"
                 onClick={() => onClose(t.id)}
               >

@@ -201,3 +201,10 @@ test("Escape closes a menu", () => {
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
   expect(onClose).toHaveBeenCalled();
 });
+
+test("a focused menu item shows a visible outline", () => {
+  showRefMenu({ kind: "Local", name: "feat", oid: oid("b"), isHead: false });
+  const item = screen.getAllByRole("menuitem")[0];
+  expect(item.className).toContain("focus-visible:outline-2");
+  expect(item.className).not.toContain("outline-none");
+});

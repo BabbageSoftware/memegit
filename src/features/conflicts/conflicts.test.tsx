@@ -190,7 +190,7 @@ test("Abort asks first, then reports where HEAD is", async () => {
   await settle();
   expect(commands.opAbort).toHaveBeenCalledWith(1);
   await settle();
-  expect(screen.getByRole("status").textContent).toContain("The rebase was aborted. HEAD is on main at aaaaaaa.");
+  expect(screen.getByText(/The rebase was aborted/).closest("[aria-live=polite]")!.textContent).toContain("The rebase was aborted. HEAD is on main at aaaaaaa.");
 });
 
 test("an Abort confirmation is withdrawn when the operation ends meanwhile", async () => {
@@ -543,4 +543,13 @@ test("a confirmed Abort that meets another write says which write is running", a
   expect(commands.opAbort).not.toHaveBeenCalled();
   expect(screen.getByRole("alert").textContent).toContain("Fetching app is still running");
   await act(async () => finish());
+});
+
+test("the banner is a live region that is there before the stop, so the stop is announced", async () => {
+  commands.status.mockResolvedValue(status());
+  const { container } = render(<ConflictBanner repoId={1} />);
+  await settle();
+  const live = container.querySelector("[aria-live=polite]");
+  expect(live).not.toBeNull();
+  expect(live!.textContent).toBe("");
 });

@@ -97,6 +97,8 @@ export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, sc
       <div
         ref={scrollerRef}
         tabIndex={0}
+        role="application"
+        aria-roledescription="commit graph"
         aria-label="Commit graph"
         aria-describedby={`graph-selection-${repoId}`}
         className="absolute inset-0 overflow-x-hidden overflow-y-auto outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"

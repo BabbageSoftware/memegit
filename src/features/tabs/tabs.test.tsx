@@ -75,6 +75,47 @@ test("TabBar shows restored tabs and marks the active one", () => {
   expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "true"]);
 });
 
+test("the tab list holds only tabs; arrows move between them and Delete closes one", () => {
+  const onActivate = vi.fn();
+  const onClose = vi.fn();
+  render(
+    <TabBar
+      tabs={[tab(1, "alpha"), tab(2, "beta"), tab(3, "gamma")]}
+      activeId={2}
+      onActivate={onActivate}
+      onClose={onClose}
+      onOpen={() => {}}
+      onInit={() => {}}
+      onClone={() => {}}
+    />,
+  );
+  const list = screen.getByRole("tablist");
+  // Everything the tab list holds, as assistive technology reads it: tabs only.
+  const owned = [...list.querySelectorAll("*")].filter(
+    (e) => !e.closest("[aria-hidden=true]") && (e.getAttribute("role") ?? (e.tagName === "BUTTON" ? "button" : null)) !== null && e.getAttribute("role") !== "presentation",
+  );
+  expect(owned.map((e) => e.getAttribute("role"))).toEqual(["tab", "tab", "tab"]);
+  const tabs = screen.getAllByRole("tab");
+  expect(tabs.map((t) => t.tabIndex)).toEqual([-1, 0, -1]);
+  fireEvent.keyDown(tabs[1], { key: "ArrowRight" });
+  expect(onActivate).toHaveBeenLastCalledWith(3);
+  expect(document.activeElement).toBe(tabs[2]);
+  fireEvent.keyDown(tabs[1], { key: "ArrowLeft" });
+  expect(onActivate).toHaveBeenLastCalledWith(1);
+  fireEvent.keyDown(tabs[0], { key: "ArrowLeft" });
+  expect(onActivate).toHaveBeenLastCalledWith(3);
+  fireEvent.keyDown(tabs[1], { key: "Home" });
+  expect(onActivate).toHaveBeenLastCalledWith(1);
+  fireEvent.keyDown(tabs[1], { key: "End" });
+  expect(onActivate).toHaveBeenLastCalledWith(3);
+  fireEvent.keyDown(tabs[1], { key: "Delete" });
+  expect(onClose).toHaveBeenCalledWith(2);
+  expect(tabs[1].getAttribute("aria-keyshortcuts")).toBe("Delete");
+  // The pointer's close buttons are still there.
+  fireEvent.click(screen.getByTitle("Close gamma"));
+  expect(onClose).toHaveBeenLastCalledWith(3);
+});
+
 test("closing the active tab activates its neighbour", async () => {
   restoring({ tabs: [tab(1, "alpha"), tab(2, "beta"), tab(3, "gamma")], active: 1 });
   render(<App />);
@@ -82,7 +123,7 @@ test("closing the active tab activates its neighbour", async () => {
 
   // The core owns the neighbour rule (tested in state.rs); the interface shows its answer.
   restoring({ tabs: [tab(1, "alpha"), tab(3, "gamma")], active: 1 });
-  fireEvent.click(screen.getByRole("button", { name: "Close beta" }));
+  fireEvent.click(screen.getByTitle("Close beta"));
 
   expect(await screen.findByRole("tab", { name: "gamma", selected: true })).toBeTruthy();
   expect(commands.repoClose).toHaveBeenCalledWith(2);

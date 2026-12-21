@@ -118,7 +118,7 @@ export function Menu({ label, x, y, items, onClose }: Props) {
               close.current();
               item.onSelect();
             }}
-            className={`truncate px-3 py-1 text-left outline-none hover:bg-surface focus:bg-surface disabled:text-fg-muted disabled:hover:bg-transparent ${
+            className={`truncate px-3 py-1 text-left hover:bg-surface focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent focus:bg-surface disabled:text-fg-muted disabled:hover:bg-transparent ${
               item.danger ? "text-danger" : ""
             }`}
           >
