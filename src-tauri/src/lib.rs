@@ -84,6 +84,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::index::unstage_lines,
             commands::index::discard,
             commands::index::commit,
+            commands::terminal::term_open,
+            commands::terminal::term_write,
+            commands::terminal::term_resize,
+            commands::terminal::term_ack,
+            commands::terminal::term_close,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()
@@ -176,11 +181,16 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building memegit")
         .run(|app, event| {
-            if let tauri::RunEvent::Exit = event
-                && let Some(prompts) = app.try_state::<Option<prompts::PromptService>>()
-                && let Some(service) = prompts.inner()
-            {
-                service.stop();
+            if let tauri::RunEvent::Exit = event {
+                // Before the exit hook kills the shells: their output then drains.
+                if let Some(state) = app.try_state::<state::AppState>() {
+                    state.end_all_terminals();
+                }
+                if let Some(prompts) = app.try_state::<Option<prompts::PromptService>>()
+                    && let Some(service) = prompts.inner()
+                {
+                    service.stop();
+                }
             }
         });
 }

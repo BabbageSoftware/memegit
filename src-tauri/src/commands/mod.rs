@@ -6,3 +6,4 @@ pub mod misc;
 pub mod read;
 pub mod remote;
 pub mod repo;
+pub mod terminal;

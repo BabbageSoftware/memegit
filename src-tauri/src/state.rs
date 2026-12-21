@@ -8,6 +8,7 @@ use memegit_core::graph::{GraphLen, GraphStore};
 use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::GitLocation;
 use memegit_core::prompt::{PromptHub, PromptRequest};
+use memegit_core::terminal::{OUTPUT_WINDOW, OutputWindow, TermSession};
 use memegit_core::watch::{ChangeScope, Watcher};
 use memegit_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
 use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result};
@@ -190,6 +191,68 @@ pub struct AppState {
     /// Lock order: taken alone, never while another `AppState` lock is held, and no
     /// other lock is taken while it is held.
     ops: Mutex<HashMap<String, CancelToken>>,
+    /// The open terminal sessions, at most one per tab. Lock order: taken alone, never
+    /// while another `AppState` lock is held, and no other lock is taken while it is
+    /// held; a session is cloned out and written to, resized or ended only after it is
+    /// released, so a write blocked on a full terminal holds up nothing else.
+    terminals: Mutex<Terminals>,
+}
+
+/// The open terminal sessions by their id, each with the tab it belongs to.
+#[derive(Default)]
+struct Terminals {
+    /// The last id issued; ids count from 1 and are never reused while the app runs.
+    /// They are plain counters, not secrets: the one window may use any of them.
+    last: u32,
+    open: HashMap<u32, Terminal>,
+}
+
+/// An open terminal session: its tab, the session, and the flow control of its output.
+#[derive(Clone)]
+struct Terminal {
+    repo: RepoId,
+    session: Arc<TermSession>,
+    window: Arc<OutputWindow>,
+}
+
+impl Terminal {
+    /// Ends the session and its output: a pump waiting on the window stops.
+    fn end(&self) {
+        self.session.end();
+        self.window.close();
+    }
+}
+
+/// Whether a terminal's exit callback has run: given to the session's start by
+/// [`AppState::term_open`], marked by the exit callback after the exit marker is queued
+/// and before it calls [`AppState::term_exited`]. Whichever of the callback and the
+/// registration comes second ends the session, so it is ended exactly when all its
+/// output and the marker are on their way.
+#[derive(Clone, Default)]
+pub struct ExitSeen(Arc<std::sync::atomic::AtomicBool>);
+
+impl ExitSeen {
+    pub fn mark(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn seen(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Terminals {
+    /// Removes the sessions of tab `id` and returns them, to be ended after the lock.
+    fn take_tab(&mut self, id: RepoId) -> Vec<Terminal> {
+        let mut taken = Vec::new();
+        self.open.retain(|_, t| {
+            if t.repo == id {
+                taken.push(t.clone());
+            }
+            t.repo != id
+        });
+        taken
+    }
 }
 
 /// A running operation's entry in the registry of [`AppState::op_begin`], removed when
@@ -222,6 +285,8 @@ impl Drop for RunningOp<'_> {
 struct Writes {
     oplog: Arc<OpLog>,
     runner: Result<Arc<GitRunner>>,
+    /// The login-shell environment `git` children get; terminals start from it too.
+    env: EnvSource,
 }
 
 /// See [`AppState::set_watcher`].
@@ -269,6 +334,7 @@ impl AppState {
             writers: Mutex::new(HashMap::new()),
             prompts: OnceLock::new(),
             ops: Mutex::new(HashMap::new()),
+            terminals: Mutex::new(Terminals::default()),
             graphs: Mutex::new(Graphs::default()),
             graph_listener: Arc::new(OnceLock::new()),
             #[cfg(test)]
@@ -310,15 +376,19 @@ impl AppState {
         self.sync_watchers();
     }
 
-    /// Records that tab `id`'s folder disappeared: its commands fail from now on.
-    /// Ignored for an id that is not an open tab (a late report from a closed or
-    /// replaced tab's watcher). Takes `session`, then `gone`, so a close or a
-    /// replacement cannot slip in between the check and the insert.
+    /// Records that tab `id`'s folder disappeared: its commands fail from now on, and
+    /// its terminal is ended. The mark is ignored for an id that is not an open tab (a
+    /// late report from a closed or replaced tab's watcher). Takes `session`, then
+    /// `gone`, so a close or a replacement cannot slip in between the check and the
+    /// insert; the terminals are ended after both are released.
     pub fn mark_gone(&self, id: RepoId) {
-        let session = self.lock();
-        if session.tabs.iter().any(|(tab, _)| *tab == id) {
-            lock(&self.gone).insert(id);
+        {
+            let session = self.lock();
+            if session.tabs.iter().any(|(tab, _)| *tab == id) {
+                lock(&self.gone).insert(id);
+            }
         }
+        self.end_terminals(id);
     }
 
     /// Whether open tab `id`'s folder has disappeared; `NotARepo` once the tab is closed.
@@ -342,9 +412,15 @@ impl AppState {
             let (hub, askpass) = self.prompts.get().cloned().unzip();
             let runner = self.git().map(|git| {
                 let askpass = askpass.flatten();
-                Arc::new(GitRunner::new(git, env, oplog.clone(), askpass, hub))
+                Arc::new(GitRunner::new(
+                    git,
+                    env.clone(),
+                    oplog.clone(),
+                    askpass,
+                    hub,
+                ))
             });
-            Writes { oplog, runner }
+            Writes { oplog, runner, env }
         });
     }
 
@@ -742,8 +818,8 @@ impl AppState {
     }
 
     /// Drops what is kept for tab `id` besides the session, once it has left the tabs:
-    /// its write queue and its gone mark. Its watcher and graph went with the session
-    /// change.
+    /// its write queue, its gone mark and its terminal. Its watcher and graph went with
+    /// the session change. Each lock is taken alone.
     fn forget(&self, id: RepoId) {
         // A command still running keeps its queue alive until it finishes.
         self.writers
@@ -751,6 +827,7 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
         lock(&self.gone).remove(&id);
+        self.end_terminals(id);
     }
 
     /// The theme in the settings.
@@ -772,6 +849,126 @@ impl AppState {
         }
         session.settings = next;
         Ok(())
+    }
+
+    /// The environment terminals start from: the login-shell environment looked up once
+    /// at launch for `git` children (or its fallback), never looked up again.
+    pub fn terminal_env(&self) -> Result<EnvSource> {
+        let writes = self
+            .writes
+            .get()
+            .ok_or_else(|| CoreError::new(ErrorKind::Internal, "The terminal is not ready yet."))?;
+        Ok(writes.env.clone())
+    }
+
+    /// Starts a terminal for open tab `id` and returns its session id. `start` gets the
+    /// repository's root, the new session's id and the window its output is sent within,
+    /// and starts the session.
+    ///
+    /// One session per tab: a session the tab already has is replaced, and ended. A tab
+    /// closed or gone while the session started has it ended at once (`NotARepo`). A
+    /// shell that exited before its session was registered has it ended at once too
+    /// (its exit, reported meanwhile, could not end it).
+    pub fn term_open(
+        &self,
+        id: RepoId,
+        start: impl FnOnce(&Path, u32, Arc<OutputWindow>, ExitSeen) -> Result<TermSession>,
+    ) -> Result<u32> {
+        let root = self.repo(id)?.workdir().to_path_buf();
+        let term = {
+            let mut terminals = lock(&self.terminals);
+            terminals.last += 1;
+            terminals.last
+        };
+        let window = Arc::new(OutputWindow::new(OUTPUT_WINDOW));
+        let exit_seen = ExitSeen::default();
+        let session = Arc::new(start(&root, term, window.clone(), exit_seen.clone())?);
+        let terminal = Terminal {
+            repo: id,
+            session,
+            window,
+        };
+        let replaced = {
+            let mut terminals = lock(&self.terminals);
+            let replaced = terminals.take_tab(id);
+            terminals.open.insert(term, terminal.clone());
+            replaced
+        };
+        for old in replaced {
+            old.end();
+        }
+        // The session's exit callback may have run before the insert above, finding
+        // nothing to end: end it here. Not merely because the shell has exited: its
+        // output and exit marker may not have been passed on yet, and ending the session
+        // would drop them; the exit callback, which follows them, finds it registered.
+        if exit_seen.seen() {
+            self.term_exited(term);
+            return Ok(term);
+        }
+        // `close` and `mark_gone` end a tab's terminals after the tab is closed or
+        // marked: if that happened before the insert above, end this one here.
+        if let Err(e) = self.repo(id) {
+            let _ = self.term_close(term);
+            return Err(e);
+        }
+        Ok(term)
+    }
+
+    /// Open session `term`; refused when no such session is open.
+    pub fn term(&self, term: u32) -> Result<Arc<TermSession>> {
+        lock(&self.terminals)
+            .open
+            .get(&term)
+            .map(|t| t.session.clone())
+            .ok_or_else(term_closed)
+    }
+
+    /// The interface has processed `bytes` more of session `term`'s output; refused when
+    /// no such session is open. Clamped to what is outstanding.
+    pub fn term_ack(&self, term: u32, bytes: u32) -> Result<()> {
+        let window = lock(&self.terminals)
+            .open
+            .get(&term)
+            .map(|t| t.window.clone())
+            .ok_or_else(term_closed)?;
+        window.ack(usize::try_from(bytes).unwrap_or(usize::MAX));
+        Ok(())
+    }
+
+    /// Session `term`'s shell exited by itself: what it left running is ended, but its
+    /// output still drains to the interface under the window, up to the exit marker. The
+    /// session stays registered until its tab closes, a new session replaces it, or
+    /// `term_close`; each of those closes its window, which frees a pump whose interface
+    /// stopped acknowledging. Nothing when `term` is not registered.
+    pub fn term_exited(&self, term: u32) {
+        let exited = lock(&self.terminals).open.get(&term).cloned();
+        if let Some(terminal) = exited {
+            terminal.session.end();
+        }
+    }
+
+    /// Ends every terminal, output included, when the app exits: readers stop waiting
+    /// for a web view that no longer acknowledges.
+    pub fn end_all_terminals(&self) {
+        let all: Vec<Terminal> = lock(&self.terminals).open.drain().map(|(_, t)| t).collect();
+        for terminal in all {
+            terminal.end();
+        }
+    }
+
+    /// Ends session `term`; refused when no such session is open.
+    pub fn term_close(&self, term: u32) -> Result<()> {
+        let removed = lock(&self.terminals).open.remove(&term);
+        removed.ok_or_else(term_closed)?.end();
+        Ok(())
+    }
+
+    /// Ends every terminal of tab `id`.
+    fn end_terminals(&self, id: RepoId) {
+        let ended = lock(&self.terminals).take_tab(id);
+        for terminal in ended {
+            terminal.end();
+        }
     }
 
     /// Makes tab `id` the active one.
@@ -933,6 +1130,10 @@ fn is_canonical_uuid(s: &str) -> bool {
 
 fn closed() -> CoreError {
     CoreError::new(ErrorKind::NotARepo, "That repository is no longer open.")
+}
+
+fn term_closed() -> CoreError {
+    CoreError::new(ErrorKind::Io, "That terminal is no longer open.")
 }
 
 #[cfg(test)]
@@ -1736,5 +1937,223 @@ mod tests {
         state.op_cancel("anything");
         let again = state.op_begin(OP).unwrap();
         assert!(!again.cancel_token().is_cancelled());
+    }
+
+    /// Terminal tests start `/bin/sh` with a clean environment (never the person's own
+    /// shell or startup files). Each shell writes its process id to a file; a session
+    /// left open by a failed assertion is ended when the state is dropped.
+    mod terminals {
+        use super::*;
+        use std::time::{Duration, Instant};
+
+        const WITHIN: Duration = Duration::from_secs(10);
+
+        /// Starts `/bin/sh` in `root` and returns once it has written its process id to
+        /// `pid_file`.
+        fn sh(root: &Path, pid_file: &Path) -> Result<TermSession> {
+            let env = HashMap::from([
+                ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+                ("HOME".to_string(), root.display().to_string()),
+            ]);
+            let session = TermSession::open_shell(
+                Path::new("/bin/sh"),
+                &[],
+                root,
+                &env,
+                80,
+                24,
+                |_| {},
+                || {},
+            )?;
+            session.write(format!("echo $$ > '{}'\n", pid_file.display()).as_bytes())?;
+            pid(pid_file);
+            Ok(session)
+        }
+
+        fn pid(file: &Path) -> u32 {
+            let deadline = Instant::now() + WITHIN;
+            loop {
+                let read = std::fs::read_to_string(file).ok();
+                if let Some(pid) = read.and_then(|s| s.trim().parse().ok()) {
+                    return pid;
+                }
+                assert!(Instant::now() < deadline, "the shell never wrote its id");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// Waits until shell `pid` (this process's child) is gone, reaped included.
+        fn gone_within(pid: u32) -> bool {
+            let deadline = Instant::now() + WITHIN;
+            loop {
+                let out = Command::new("ps")
+                    .args(["-o", "ppid=", "-p", &pid.to_string()])
+                    .output()
+                    .unwrap();
+                let ppid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if ppid != std::process::id().to_string() {
+                    return true;
+                }
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        #[test]
+        fn a_tab_has_one_terminal_in_its_root_and_closing_the_tab_ends_it() {
+            let f = Fixture::new();
+            let root = f.repo("a");
+            let state = f.state();
+            let id = state.open(&root).unwrap().id;
+            let first = state
+                .term_open(id, |cwd, _, _, _| {
+                    assert_eq!(cwd, root.as_path());
+                    sh(cwd, &f.base().join("first.pid"))
+                })
+                .unwrap();
+            let first_pid = pid(&f.base().join("first.pid"));
+            assert!(state.term(first).is_ok());
+            assert!(state.term(first + 100).is_err(), "an unknown id is refused");
+
+            // A second open replaces the first, which is ended.
+            let second = state
+                .term_open(id, |cwd, _, _, _| sh(cwd, &f.base().join("second.pid")))
+                .unwrap();
+            assert_ne!(first, second);
+            assert!(state.term(first).is_err());
+            assert!(gone_within(first_pid), "the replaced shell was left");
+            let second_pid = pid(&f.base().join("second.pid"));
+
+            state.close(id).unwrap();
+            assert!(state.term(second).is_err());
+            assert!(state.term_close(second).is_err(), "a closed id is refused");
+            assert!(gone_within(second_pid), "closing the tab left its shell");
+        }
+
+        #[test]
+        fn term_close_ends_the_session_and_refuses_it_after() {
+            let f = Fixture::new();
+            let root = f.repo("a");
+            let state = f.state();
+            let id = state.open(&root).unwrap().id;
+            let term = state
+                .term_open(id, |cwd, _, _, _| sh(cwd, &f.base().join("shell.pid")))
+                .unwrap();
+            let shell = pid(&f.base().join("shell.pid"));
+            state.term_close(term).unwrap();
+            assert!(gone_within(shell));
+            assert!(state.term_close(term).is_err());
+            assert!(state.term(term).is_err());
+        }
+
+        #[test]
+        fn a_gone_tab_ends_its_terminal_and_refuses_a_new_one() {
+            let f = Fixture::new();
+            let root = f.repo("a");
+            let state = f.state();
+            let id = state.open(&root).unwrap().id;
+            let term = state
+                .term_open(id, |cwd, _, _, _| sh(cwd, &f.base().join("shell.pid")))
+                .unwrap();
+            let shell = pid(&f.base().join("shell.pid"));
+            state.mark_gone(id);
+            assert!(state.term(term).is_err());
+            assert!(gone_within(shell));
+            let again = state.term_open(id, |_, _, _, _| panic!("no session for a gone tab"));
+            assert_eq!(again.err().map(|e| e.kind), Some(ErrorKind::NotARepo));
+        }
+
+        #[test]
+        fn a_terminal_started_while_its_tab_closes_is_ended() {
+            let f = Fixture::new();
+            let root = f.repo("a");
+            let state = f.state();
+            let id = state.open(&root).unwrap().id;
+            let opened = state.term_open(id, |cwd, _, _, _| {
+                let session = sh(cwd, &f.base().join("shell.pid"));
+                state.close(id).unwrap();
+                session
+            });
+            assert_eq!(opened.err().map(|e| e.kind), Some(ErrorKind::NotARepo));
+            assert!(gone_within(pid(&f.base().join("shell.pid"))));
+        }
+
+        #[test]
+        fn term_ack_acts_only_on_an_open_session_and_its_window_closes_with_it() {
+            let f = Fixture::new();
+            let root = f.repo("a");
+            let state = f.state();
+            let id = state.open(&root).unwrap().id;
+            let mut window = None;
+            let term = state
+                .term_open(id, |cwd, _, w, _| {
+                    window = Some(w);
+                    sh(cwd, &f.base().join("shell.pid"))
+                })
+                .unwrap();
+            let window = window.unwrap();
+            assert!(window.take(1000));
+            state.term_ack(term, 400).unwrap();
+            assert_eq!(window.outstanding(), 600);
+            // More than is outstanding is clamped.
+            state.term_ack(term, u32::MAX).unwrap();
+            assert_eq!(window.outstanding(), 0);
+            assert!(
+                state.term_ack(term + 100, 1).is_err(),
+                "an unknown id is refused"
+            );
+
+            state.term_close(term).unwrap();
+            assert!(state.term_ack(term, 1).is_err(), "a closed id is refused");
+            assert!(!window.take(1), "the window closes with the session");
+        }
+
+        #[test]
+        fn a_shell_whose_exit_callback_ran_before_registration_is_ended_and_kept_until_closed() {
+            let f = Fixture::new();
+            let root = f.repo("a");
+            let state = f.state();
+            let id = state.open(&root).unwrap().id;
+            let pid_file = f.base().join("shell.pid");
+            let script = format!("echo $$ > '{}'; exit 0", pid_file.display());
+            let term = state
+                .term_open(id, |cwd, _, _, exit_seen| {
+                    let env = HashMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+                    let mark = exit_seen.clone();
+                    let session = TermSession::open_shell(
+                        Path::new("/bin/sh"),
+                        &["-c", &script],
+                        cwd,
+                        &env,
+                        80,
+                        24,
+                        |_| {},
+                        move || mark.mark(),
+                    )?;
+                    // The exit callback runs, and finds nothing registered.
+                    let deadline = Instant::now() + WITHIN;
+                    while !exit_seen.seen() {
+                        assert!(Instant::now() < deadline, "the shell never exited");
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Ok(session)
+                })
+                .unwrap();
+            // Ended, but registered until closed: its output and exit marker still
+            // drain to the interface.
+            let session = state.term(term).expect("the exited session was dropped");
+            assert!(
+                !session.write(b"x").unwrap(),
+                "the exited session took input"
+            );
+            assert!(
+                gone_within(pid(&pid_file)),
+                "the exited shell was never reaped"
+            );
+            state.term_close(term).unwrap();
+            assert!(state.term(term).is_err());
+        }
     }
 }

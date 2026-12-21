@@ -13,6 +13,7 @@ import { CloneDialog } from "./features/remotes/CloneDialog";
 import { cancelRepoOps } from "./features/remotes/ops";
 import { ProgressToast } from "./features/remotes/ProgressToast";
 import { PromptLayer } from "./features/remotes/PromptDialog";
+import { closeTerminal } from "./features/terminal/sessions";
 
 const SettingsDialog = lazy(() => import("./features/settings/SettingsDialog"));
 
@@ -77,6 +78,7 @@ export default function App() {
   }
 
   function close(id: RepoId) {
+    closeTerminal(id);
     // A fetch, pull or push still running for the tab is cancelled: nothing would show it.
     cancelRepoOps(id);
     // What else is kept for the tab is forgotten once the session no longer lists it.

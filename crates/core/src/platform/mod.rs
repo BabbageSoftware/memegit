@@ -1,9 +1,10 @@
 //! Everything that differs between operating systems lives under this module.
 //!
 //! This file holds the portable part of locating Git, of reading the login shell's
-//! environment and of the credential-prompt transport; `unix.rs` supplies the
-//! places to look, how to tell a file is executable, how children are grouped and
-//! killed, and the prompt socket; `macos.rs` the process start time.
+//! environment, of ending shells (the probe's and the terminal's) and of the
+//! credential-prompt transport; `unix.rs` supplies the places to look, how to tell a
+//! file is executable, how children are grouped and killed, the terminal's descriptors
+//! and the prompt socket; `macos.rs` the process start time and the process list.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -166,7 +167,7 @@ fn probe_shell(shell: &Path, timeout: Duration) -> ShellProbe {
         }
     };
     let stdout = child.stdout.take();
-    let group = ShellGroup::register(child);
+    let group = ShellGroup::register(child.id(), Box::new(child), Reach::Group);
     let (tx, rx) = mpsc::channel();
     let reader = stdout.map(|mut stdout| {
         let marker = marker.clone();
@@ -236,30 +237,66 @@ enum ShellEnd {
     Ended,
 }
 
-/// Login shells started by the probe that have not been reaped yet; ended when this
-/// process exits.
+/// Shells started by the probe or a terminal that have not been reaped yet; ended
+/// when this process exits.
 static SHELLS: std::sync::Mutex<Vec<std::sync::Arc<ShellGroup>>> =
     std::sync::Mutex::new(Vec::new());
 
-/// A login shell started by the probe, the leader of a process group of its own.
+/// A child that can be waited for (reaped).
+trait Reap: Send {
+    fn reap(&mut self);
+}
+
+impl Reap for std::process::Child {
+    fn reap(&mut self) {
+        let _ = self.wait();
+    }
+}
+
+impl Reap for Box<dyn portable_pty::Child + Send + Sync> {
+    fn reap(&mut self) {
+        let _ = self.wait();
+    }
+}
+
+/// Which processes ending a shell reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// The shell's own process group, asked with `SIGTERM`: the probe's shell runs no
+    /// job control, so everything it starts stays in its group.
+    Group,
+    /// Every process group of the shell's session, asked with `SIGHUP`: an interactive
+    /// shell puts each job in a group of its own, and ignores `SIGTERM`.
+    Session,
+}
+
+/// A shell started by the probe or a terminal, the leader of a process group (and, for
+/// a terminal, a session) of its own.
 ///
 /// While `child` holds the shell it has not been reaped, so its process id, which is
-/// also its group's id, cannot have been given to another process: the group is
-/// signalled only then, under the lock, and the shell is reaped only under it, after
-/// its group has been ended.
+/// also its group's (and session's) id, cannot have been given to another process: the
+/// shell's processes are signalled only then, under the lock, and the shell is reaped
+/// only under it, after they have been ended.
 struct ShellGroup {
     pid: u32,
-    child: std::sync::Mutex<Option<std::process::Child>>,
+    child: std::sync::Mutex<Option<Box<dyn Reap>>>,
+    reach: Reach,
+    /// Set as soon as ending begins, by any path (the exit hook included): a terminal's
+    /// reader then stops waiting for its consumer and drains the terminal instead.
+    ending: std::sync::atomic::AtomicBool,
 }
 
 impl ShellGroup {
-    /// Keeps `child` until it is reaped, ending its group if this process exits first.
-    fn register(child: std::process::Child) -> std::sync::Arc<ShellGroup> {
+    /// Keeps `child` (whose process id is `pid`) until it is reaped, ending what
+    /// `reach` covers if this process exits first.
+    fn register(pid: u32, child: Box<dyn Reap>, reach: Reach) -> std::sync::Arc<ShellGroup> {
         static AT_EXIT: std::sync::Once = std::sync::Once::new();
         AT_EXIT.call_once(|| imp::at_exit(end_shells_at_exit));
         let group = std::sync::Arc::new(ShellGroup {
-            pid: child.id(),
+            pid,
             child: std::sync::Mutex::new(Some(child)),
+            reach,
+            ending: std::sync::atomic::AtomicBool::new(false),
         });
         lock(&SHELLS).push(group.clone());
         group
@@ -274,11 +311,25 @@ impl ShellGroup {
     /// expectation, elsewhere (its id may then have been reused, so it is dropped and
     /// never signalled again).
     fn exited(&self) -> bool {
-        let mut child = lock(&self.child);
+        Self::exited_in(self.pid, &mut lock(&self.child))
+    }
+
+    /// [`ShellGroup::exited`] without waiting for the lock: `None` while another thread
+    /// holds it (ending the shell, which may wait long in `wait`).
+    fn try_exited(&self) -> Option<bool> {
+        let mut child = match self.child.try_lock() {
+            Ok(child) => child,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        Some(Self::exited_in(self.pid, &mut child))
+    }
+
+    fn exited_in(pid: u32, child: &mut Option<Box<dyn Reap>>) -> bool {
         if child.is_none() {
             return true;
         }
-        match imp::child_exited(self.pid) {
+        match imp::child_exited(pid) {
             Ok(exited) => exited,
             Err(_) => {
                 *child = None;
@@ -287,26 +338,48 @@ impl ShellGroup {
         }
     }
 
-    /// Sends `signal` to the group, unless the shell has been reaped.
-    fn signal(&self, signal: fn(u32)) {
-        let child = lock(&self.child);
-        if child.is_some() {
-            signal(self.pid);
+    /// True once the shell has been reaped; false while another thread holds it.
+    fn try_reaped(&self) -> bool {
+        match self.child.try_lock() {
+            Ok(child) => child.is_none(),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner().is_none(),
+            Err(std::sync::TryLockError::WouldBlock) => false,
         }
     }
 
-    /// True while a process of the group, other than an exited leader, is running.
-    fn has_live_member(&self) -> bool {
+    /// Asks the shell's processes to end (see [`Reach`]), unless it has been reaped.
+    fn ask_to_end(&self) {
         let child = lock(&self.child);
-        child.is_some() && imp::group_has_live_member(self.pid)
+        if child.is_some() {
+            match self.reach {
+                Reach::Group => imp::terminate_group(self.pid),
+                Reach::Session => imp::hang_up_session(self.pid),
+            }
+        }
     }
 
-    /// Sends `SIGKILL` to the group, then reaps the shell; nothing once it is reaped.
+    /// True while a process the shell's [`Reach`] covers, other than an exited leader,
+    /// is running.
+    fn has_live_member(&self) -> bool {
+        let child = lock(&self.child);
+        child.is_some()
+            && match self.reach {
+                Reach::Group => imp::group_has_live_member(self.pid),
+                Reach::Session => imp::session_has_live_member(self.pid),
+            }
+    }
+
+    /// Sends `SIGKILL` to every process the shell's [`Reach`] covers, then reaps the
+    /// shell; nothing once it is reaped.
     fn kill_and_reap(&self) {
+        self.ending.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut child = lock(&self.child);
         if let Some(mut shell) = child.take() {
-            imp::kill_group(self.pid);
-            let _ = shell.wait();
+            match self.reach {
+                Reach::Group => imp::kill_group(self.pid),
+                Reach::Session => imp::kill_session(self.pid),
+            }
+            shell.reap();
         }
     }
 }
@@ -318,6 +391,9 @@ fn end_shell(
     group: std::sync::Arc<ShellGroup>,
     grace: Duration,
 ) -> Option<std::thread::JoinHandle<ShellEnd>> {
+    group
+        .ending
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let ender = group.clone();
     let started = std::thread::Builder::new()
         .name("memegit-shell-end".into())
@@ -336,10 +412,11 @@ fn end_shell(
     }
 }
 
-/// Waits up to `grace` for the shell to exit, without reaping it; then sends its
-/// group `SIGTERM`, and `SIGKILL` (which reaches only members still running) as soon
-/// as none is running or [`SHELL_TERM_GRACE`] has passed; only then reaps the shell. A worker the shell left behind when it
-/// exited is ended too, and no signal is ever sent after the reap.
+/// Waits up to `grace` for the shell to exit, without reaping it; then asks its group
+/// (or session) to end, and sends `SIGKILL` (which reaches only members still running)
+/// as soon as none is running or [`SHELL_TERM_GRACE`] has passed; only then reaps the
+/// shell. A worker the shell left behind when it exited is ended too, and no signal is
+/// ever sent after the reap.
 fn wait_then_end(group: &ShellGroup, grace: Duration) -> ShellEnd {
     let deadline = std::time::Instant::now() + grace;
     let end = loop {
@@ -352,7 +429,7 @@ fn wait_then_end(group: &ShellGroup, grace: Duration) -> ShellEnd {
         }
         std::thread::sleep(left.min(Duration::from_millis(25)));
     };
-    group.signal(imp::terminate_group);
+    group.ask_to_end();
     let deadline = std::time::Instant::now() + SHELL_TERM_GRACE;
     while group.has_live_member() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(25));
@@ -361,10 +438,25 @@ fn wait_then_end(group: &ShellGroup, grace: Duration) -> ShellEnd {
     end
 }
 
-/// Kills the group of every login shell not yet reaped; registered with `atexit`, so
-/// no probe outlives the app's ordinary exit. Never panics (it runs inside `exit`).
+/// Kills the group (or session) of every shell not yet reaped; registered with
+/// `atexit`, so no probe or terminal outlives the app's ordinary exit. Never panics
+/// (it runs inside `exit`).
+///
+/// Every shell is marked as ending before any is killed, so every terminal's reader
+/// stops waiting for its consumer and drains its terminal at once, whatever the
+/// consumer does.
+///
+/// Enforced: nothing here waits on a consumer, and each reader drains for at most
+/// [`crate::terminal::DISCARD_LIMIT`]. Not enforced: reaping (`wait4`) has no time
+/// limit. Expected: a few milliseconds per shell, since `SIGKILL` cannot be caught and
+/// the only thing a killed process could wait on, its terminal output, is being read.
 extern "C" fn end_shells_at_exit() {
     let shells = std::mem::take(&mut *lock(&SHELLS));
+    for group in &shells {
+        group
+            .ending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     for group in shells {
         group.kill_and_reap();
     }
@@ -375,6 +467,94 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The shell a terminal runs: `$SHELL`, else `/bin/zsh`.
+pub fn default_shell() -> PathBuf {
+    imp::user_shell()
+}
+
+/// A terminal's shell: the leader of a session (and process group) of its own, which
+/// [`TermProcess::end`] ends with everything in it, and the exit hook ends if the app
+/// exits first.
+#[derive(Clone)]
+pub struct TermProcess(std::sync::Arc<ShellGroup>);
+
+impl TermProcess {
+    /// Takes charge of `child`, started by `portable-pty` (which makes it a session
+    /// leader). `None` if it has no process id.
+    pub fn adopt(child: Box<dyn portable_pty::Child + Send + Sync>) -> Option<TermProcess> {
+        let pid = child.process_id()?;
+        Some(TermProcess(ShellGroup::register(
+            pid,
+            Box::new(child),
+            Reach::Session,
+        )))
+    }
+
+    /// True once the shell has exited (it stays unreaped until [`TermProcess::end`]).
+    /// Never waits: false while the shell is being ended. The thread ending it holds the
+    /// shell while it waits for it, and a killed shell may not finish exiting until its
+    /// last output has been read, so a reader must never wait for that thread.
+    pub fn exited(&self) -> bool {
+        self.0.try_exited().unwrap_or(false)
+    }
+
+    /// True once ending has begun, by [`TermProcess::end`] or the app's exit hook.
+    pub fn ending(&self) -> bool {
+        self.0.ending.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// True once the shell has been reaped (after [`TermProcess::end`]). Never waits.
+    pub fn reaped(&self) -> bool {
+        self.0.try_reaped()
+    }
+
+    /// Ends the shell's whole session on a thread of its own, so the caller does not
+    /// wait: `SIGHUP` and `SIGCONT` to every process group in it, `SIGKILL` to whatever
+    /// still runs after [`SHELL_TERM_GRACE`], then the shell is reaped. Call once.
+    pub fn end(&self) {
+        let _ = end_shell(self.0.clone(), Duration::ZERO);
+    }
+}
+
+/// Reads a terminal's output: a descriptor of its own for the master side.
+pub struct PtyReader(imp::PtyFd);
+
+/// Writes a terminal's input: a descriptor of its own for the master side. Closing it
+/// writes nothing (unlike `portable-pty`'s writer, which sends end-of-file, and could
+/// block on a full terminal).
+pub struct PtyWriter(imp::PtyFd);
+
+/// A reader for `master`'s output.
+pub fn pty_reader(master: &dyn portable_pty::MasterPty) -> std::io::Result<PtyReader> {
+    imp::pty_fd(master).map(PtyReader)
+}
+
+/// A writer for `master`'s input.
+pub fn pty_writer(master: &dyn portable_pty::MasterPty) -> std::io::Result<PtyWriter> {
+    imp::pty_fd(master).map(PtyWriter)
+}
+
+impl PtyReader {
+    /// Waits up to `wait` for output and reads it into `buf`. `Ok(None)` if none came;
+    /// `Ok(Some(0))` or an error once nothing holds the terminal open any more.
+    pub fn read_within(
+        &mut self,
+        buf: &mut [u8],
+        wait: Duration,
+    ) -> std::io::Result<Option<usize>> {
+        self.0.read_within(buf, wait)
+    }
+}
+
+impl std::io::Write for PtyWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
 }
 
 /// Reads the `KEY=VALUE` records, separated by NUL, between the first two `marker`s.
@@ -577,6 +757,21 @@ mod tests {
     fn marked_env_needs_both_markers() {
         assert!(super::parse_marked_env(b"banner MARKA=1\0", "MARK").is_none());
         assert!(super::parse_marked_env(b"no markers", "MARK").is_none());
+    }
+
+    #[test]
+    fn default_shell_is_dollar_shell_else_zsh() {
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+        let rule = super::imp::shell_or_default;
+        assert_eq!(
+            rule(Some(OsString::from("/usr/local/bin/fish"))),
+            PathBuf::from("/usr/local/bin/fish")
+        );
+        assert_eq!(rule(Some(OsString::new())), PathBuf::from("/bin/zsh"));
+        assert_eq!(rule(None), PathBuf::from("/bin/zsh"));
+        // Nothing is launched: the rule applied to this process's own `$SHELL`.
+        assert_eq!(super::default_shell(), rule(std::env::var_os("SHELL")));
     }
 
     #[test]

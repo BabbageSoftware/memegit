@@ -56,7 +56,13 @@ pub(super) const NO_ANSWER: &str = "/usr/bin/false";
 
 /// The user's login shell: `$SHELL`, else the macOS default.
 pub(super) fn user_shell() -> PathBuf {
-    std::env::var_os("SHELL")
+    shell_or_default(std::env::var_os("SHELL"))
+}
+
+/// The rule of [`user_shell`], given the value of `$SHELL`: it, unless unset or
+/// empty; else `/bin/zsh`.
+pub(super) fn shell_or_default(shell: Option<std::ffi::OsString>) -> PathBuf {
+    shell
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/bin/zsh"))
@@ -109,6 +115,131 @@ pub(super) fn group_has_live_member(pid: u32) -> bool {
     };
     // SAFETY: plain system call; signal 0 only checks that a target exists.
     unsafe { libc::killpg(pid, 0) == 0 }
+}
+
+/// The process groups of every process in the session led by `leader`, the leader's own
+/// group first. An interactive shell puts each job in a group of its own, so ending its
+/// group alone would leave its jobs running.
+///
+/// Each group id comes from a process of the session at the time it was read; a group
+/// that empties and whose id is given to another group in the instant before it is
+/// signalled is the one race left, and it needs a process id to be reused within
+/// microseconds.
+fn session_groups(leader: u32) -> Vec<libc::pid_t> {
+    let Ok(leader) = libc::pid_t::try_from(leader) else {
+        return Vec::new();
+    };
+    let mut groups = vec![leader];
+    for pid in all_pids() {
+        // SAFETY: plain system calls; a process that is gone answers -1.
+        if pid == leader || unsafe { libc::getsid(pid) } != leader {
+            continue;
+        }
+        // SAFETY: as above.
+        let group = unsafe { libc::getpgid(pid) };
+        if group > 0 && !groups.contains(&group) {
+            groups.push(group);
+        }
+    }
+    groups
+}
+
+/// Every process id in the system, as far as this user may list them.
+#[cfg(target_os = "macos")]
+fn all_pids() -> Vec<libc::pid_t> {
+    super::macos::all_pids()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn all_pids() -> Vec<libc::pid_t> {
+    std::fs::read_dir("/proc")
+        .map(|dir| {
+            dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Asks every process group of the session led by `leader` to end: `SIGHUP`, as when
+/// a terminal closes (an interactive shell ignores `SIGTERM`), then `SIGCONT`, so a
+/// stopped job wakes to receive it.
+pub(super) fn hang_up_session(leader: u32) {
+    for group in session_groups(leader) {
+        // SAFETY: plain system calls; a group that no longer exists answers ESRCH.
+        unsafe {
+            libc::killpg(group, libc::SIGHUP);
+            libc::killpg(group, libc::SIGCONT);
+        }
+    }
+}
+
+/// Sends `SIGKILL` to every process group of the session led by `leader`.
+pub(super) fn kill_session(leader: u32) {
+    for group in session_groups(leader) {
+        // SAFETY: as in `hang_up_session`.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+    }
+}
+
+/// True while a process of the session led by `leader`, other than an exited leader,
+/// is running.
+pub(super) fn session_has_live_member(leader: u32) -> bool {
+    session_groups(leader)
+        .into_iter()
+        .any(|group| group_has_live_member(group as u32))
+}
+
+/// A descriptor of a pseudo-terminal's master side, of its own: closed on drop.
+pub(super) struct PtyFd(std::fs::File);
+
+/// A new descriptor for `master`, closed in children.
+pub(super) fn pty_fd(master: &dyn portable_pty::MasterPty) -> io::Result<PtyFd> {
+    use std::os::fd::FromRawFd;
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| io::Error::other("the terminal has no descriptor"))?;
+    // SAFETY: plain system call; the new descriptor is ours alone.
+    let new = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    if new == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `new` is an open descriptor nothing else owns.
+    Ok(PtyFd(unsafe { std::fs::File::from_raw_fd(new) }))
+}
+
+impl PtyFd {
+    /// Waits up to `wait` for something to read; `Ok(None)` if nothing came. `Ok(0)`
+    /// or an error once the other side has closed.
+    pub(super) fn read_within(
+        &mut self,
+        buf: &mut [u8],
+        wait: std::time::Duration,
+    ) -> io::Result<Option<usize>> {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        let mut poll = libc::pollfd {
+            fd: self.0.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = libc::c_int::try_from(wait.as_millis()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: one `pollfd` we own.
+        match unsafe { libc::poll(&mut poll, 1, ms) } {
+            -1 => Err(io::Error::last_os_error()),
+            0 => Ok(None),
+            // Readable, hung up or failed: the read says which.
+            _ => self.0.read(buf).map(Some),
+        }
+    }
+}
+
+impl io::Write for PtyFd {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 
 /// Whether the child `pid` of this process has exited, without reaping it: an exited

@@ -1,4 +1,5 @@
-//! macOS specifics: the kernel's record of when this process was created.
+//! macOS specifics: the kernel's record of when this process was created, and the list
+//! of every process.
 
 use std::time::{Duration, SystemTime};
 
@@ -33,4 +34,22 @@ pub(super) fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs:
         .read(true)
         .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
+}
+
+/// Every process id in the system, from `proc_listallpids`; empty if it fails.
+pub(super) fn all_pids() -> Vec<libc::pid_t> {
+    // SAFETY: with no buffer it only counts.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let Ok(count) = usize::try_from(count) else {
+        return Vec::new();
+    };
+    // Room for processes started between the two calls.
+    let mut pids: Vec<libc::pid_t> = vec![0; count + 64];
+    let bytes = libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::pid_t>())
+        .unwrap_or(libc::c_int::MAX);
+    // SAFETY: writes at most `bytes` bytes into `pids`, which holds that many.
+    let found = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(usize::try_from(found).unwrap_or(0).min(pids.len()));
+    pids.retain(|pid| *pid > 0);
+    pids
 }

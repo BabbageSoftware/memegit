@@ -1,0 +1,239 @@
+/**
+ * Each tab's terminal session, as the interface knows it: the session id the core
+ * issued, whether the panel is shown, and the queue of typed input. Nothing here
+ * loads xterm.js or starts a shell; a session starts only when `XtermHost` reports the
+ * panel's size for the first time.
+ *
+ * The core owns the session: it ends it when the tab closes, the repository goes or the
+ * app exits. Hiding the panel (or switching tabs) keeps it and its scrollback.
+ */
+import { useSyncExternalStore } from "react";
+import { Channel } from "@tauri-apps/api/core";
+import { commands, type RepoId } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { notifyError } from "../oplog/Notice";
+import { loadedXterm } from "./xtermChunk";
+
+/**
+ * Where a session's output goes: the tab's xterm.js instance. `done` is called once
+ * xterm.js has processed `bytes`; only then are they acknowledged to the core.
+ */
+export type Sink = { write: (bytes: Uint8Array, done: () => void) => void };
+
+/**
+ * Acknowledgements are joined: sent once this many bytes are processed, or
+ * {@link ACK_DELAY_MS} after the first unsent one, whichever comes first. A timer, not an
+ * animation frame: a hidden panel or an occluded window gets no frames, and its shell
+ * must not stall (xterm.js processes writes on timers too).
+ */
+export const ACK_BATCH = 64 * 1024;
+export const ACK_DELAY_MS = 16;
+
+export type Status = "idle" | "starting" | "open" | "exited" | "failed";
+
+type Entry = {
+  shown: boolean;
+  status: Status;
+  /** The core's session id, while open. */
+  term: number | null;
+  sink: Sink | null;
+  size: { cols: number; rows: number };
+  /** Typed input not yet sent; one write is in flight at a time, so input stays in order. */
+  pending: number[];
+  writing: boolean;
+  /**
+   * False once the core said the session has ended (its shell exited): typed input is
+   * dropped from then on, while its last output and the exit marker still arrive.
+   */
+  accepting: boolean;
+};
+
+const entries = new Map<RepoId, Entry>();
+const listeners = new Set<() => void>();
+
+function entry(repoId: RepoId): Entry {
+  let e = entries.get(repoId);
+  if (!e) {
+    e = { shown: false, status: "idle", term: null, sink: null, size: { cols: 80, rows: 24 }, pending: [], writing: false, accepting: true };
+    entries.set(repoId, e);
+  }
+  return e;
+}
+
+/** Replaces the entry (so `useSyncExternalStore` sees a change) and tells listeners. */
+function update(repoId: RepoId, change: Partial<Entry>) {
+  entries.set(repoId, { ...entry(repoId), ...change });
+  for (const l of [...listeners]) l();
+}
+
+function subscribe(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+}
+
+const report = (e: unknown) => notifyError(toCoreError(e));
+
+/** Whether tab `repoId`'s bottom panel shows the terminal. */
+export function useTerminalShown(repoId: RepoId): boolean {
+  return useSyncExternalStore(subscribe, () => entries.get(repoId)?.shown ?? false);
+}
+
+/** Tab `repoId`'s session status. */
+export function useTerminalStatus(repoId: RepoId): Status {
+  return useSyncExternalStore(subscribe, () => entries.get(repoId)?.status ?? "idle");
+}
+
+export function setTerminalShown(repoId: RepoId, shown: boolean): void {
+  update(repoId, { shown });
+}
+
+/**
+ * The panel's terminal is ready at `cols` × `rows`, writing output to `sink`. Starts the
+ * tab's session the first time; later calls (the panel shown again) only take the sink.
+ */
+export function terminalReady(repoId: RepoId, cols: number, rows: number, sink: Sink): void {
+  const e = entry(repoId);
+  update(repoId, { sink, size: { cols, rows } });
+  if (e.status === "idle") open(repoId);
+}
+
+/** Starts a new session after the shell exited or failed to start. */
+export function restartTerminal(repoId: RepoId): void {
+  const e = entry(repoId);
+  if (e.status === "exited" || e.status === "failed") open(repoId);
+}
+
+function open(repoId: RepoId) {
+  const { cols, rows } = entry(repoId).size;
+  update(repoId, { status: "starting", term: null, pending: [], writing: false, accepting: true });
+  const onData = new Channel<ArrayBuffer>();
+  let term: number | null = null;
+  let exited = false;
+  // Processed bytes not yet acknowledged, and the timer that will send them.
+  let unacked = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const sendAck = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    // Held until the session id is in: output can arrive before `termOpen` answers.
+    if (term === null || unacked === 0) return;
+    const bytes = unacked;
+    unacked = 0;
+    // Its only refusal is "no longer open": the session ended, and nothing waits.
+    commands.termAck(term, bytes).then(undefined, () => {});
+  };
+  const processed = (n: number) => {
+    unacked += n;
+    if (unacked >= ACK_BATCH) sendAck();
+    else timer ??= setTimeout(sendAck, ACK_DELAY_MS);
+  };
+  onData.onmessage = (buffer) => {
+    // An empty message: the shell exited, and the core has ended its session.
+    if (buffer.byteLength === 0) {
+      exited = true;
+      if (term !== null && entries.get(repoId)?.term === term) update(repoId, { status: "exited", term: null });
+      return;
+    }
+    const bytes = new Uint8Array(buffer);
+    const sink = entries.get(repoId)?.sink;
+    if (!sink) return; // the tab closed: its session is ended
+    let acked = false;
+    const done = () => {
+      if (acked) return;
+      acked = true;
+      processed(bytes.length);
+    };
+    try {
+      sink.write(bytes, done);
+    } catch (e) {
+      // xterm.js refuses input beyond its own limit by throwing; the window keeps it far
+      // below that. Never an uncaught exception, and never a stalled shell.
+      console.error("the terminal dropped output", e);
+      done();
+    }
+  };
+  commands.termOpen(repoId, cols, rows, onData).then(
+    (id) => {
+      term = id;
+      const now = entries.get(repoId);
+      // The tab closed meanwhile: its session is ended by the core already.
+      if (!now || now.status !== "starting") return;
+      if (exited) {
+        update(repoId, { status: "exited" });
+        return;
+      }
+      update(repoId, { status: "open", term: id });
+      sendAck();
+      // The panel may have been resized while the session started.
+      if (now.size.cols !== cols || now.size.rows !== rows) resizeTerminal(repoId, now.size.cols, now.size.rows);
+    },
+    (e) => {
+      if (entries.has(repoId)) update(repoId, { status: "failed" });
+      report(e);
+    },
+  );
+}
+
+/** Sends typed or pasted input; in order, joined while a write is in flight. */
+export function sendInput(repoId: RepoId, bytes: Uint8Array): void {
+  const e = entries.get(repoId);
+  if (!e || e.term === null || !e.accepting) return;
+  for (const b of bytes) e.pending.push(b);
+  flush(repoId);
+}
+
+function flush(repoId: RepoId) {
+  const e = entries.get(repoId);
+  if (!e || e.term === null || e.writing || e.pending.length === 0) return;
+  const term = e.term;
+  const data = e.pending;
+  e.pending = [];
+  e.writing = true;
+  commands.termWrite(term, data).then(
+    (taken) => {
+      const now = entries.get(repoId);
+      if (!now) return;
+      now.writing = false;
+      // The session has ended (the shell exited; its marker may still be on its way
+      // behind its last output): not a failure, and nothing more is sent to it.
+      if (!taken && now.term === term) {
+        now.accepting = false;
+        now.pending = [];
+        return;
+      }
+      flush(repoId);
+    },
+    (err) => {
+      const now = entries.get(repoId);
+      if (now) now.writing = false;
+      // Input typed as the shell exits has nowhere to go; that is not a failure.
+      if (now?.status === "open") report(err);
+    },
+  );
+}
+
+/** The panel's terminal now has `cols` × `rows`. */
+export function resizeTerminal(repoId: RepoId, cols: number, rows: number): void {
+  const e = entries.get(repoId);
+  if (!e) return;
+  e.size = { cols, rows };
+  if (e.term === null) return;
+  commands.termResize(e.term, cols, rows).then(undefined, (err) => {
+    if (entries.get(repoId)?.status === "open") report(err);
+  });
+}
+
+/**
+ * Tab `repoId` is closing: its session is ended and its xterm.js instance freed. The core
+ * also ends the session when the tab closes; this frees the interface's side.
+ */
+export function closeTerminal(repoId: RepoId): void {
+  const e = entries.get(repoId);
+  if (!e) return;
+  entries.delete(repoId);
+  for (const l of [...listeners]) l();
+  // Its only refusal is "no longer open": the core ended the session already (the shell
+  // exited, or the repository went), which is what was asked.
+  if (e.term !== null) commands.termClose(e.term).then(undefined, () => {});
+  loadedXterm()?.disposeTerminal(repoId);
+}
