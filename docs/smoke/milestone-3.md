@@ -6,7 +6,9 @@ something looks different, write down what you saw next to the step.
 You need:
 
 - A Mac set to switch between Light and Dark in **System Settings → Appearance**.
-- memegit built (`npm run tauri build`), in the project's `target/release` folder.
+- memegit built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/memegit.app`; open it by
+  double-clicking it in Finder.
 - A small test repository, made by pasting these lines into Terminal (they create
   `memegit-smoke-3` on the Desktop; delete it afterwards):
 
@@ -67,6 +69,13 @@ printf '<b>not bold</b>\n' > 'name with spaces.txt'
 - [ ] 10. Click `numbers.txt` in Staged: the diff is headed "Staged". Select the
   `+three` line only and press **Unstage selected lines**: Unstaged lists
   `numbers.txt` again, and the open Staged diff no longer shows `+three`.
+- [ ] 10a. Whole hunks: unstage `numbers.txt` completely (**−** in Staged), then
+  click it in Unstaged. Each change starts with a header line such as "Hunk 1 of 2 ·
+  was lines 1–6, now lines 1–6", with a **Stage hunk** button at its right. Press
+  **Stage hunk** on the second header: Staged lists `numbers.txt` and the open
+  diff shows only the first change. Click `numbers.txt` in Staged: its header
+  button reads **Unstage hunk**; press it and the file leaves Staged. While a
+  staging runs, the header buttons are greyed out.
 - [ ] 11. A file with no newline at the end: click `no-newline.txt` in
   Unstaged. The last lines are marked "no newline at end of file". Select the
   removed and added last lines and stage them: in a terminal,
@@ -87,9 +96,13 @@ printf '<b>not bold</b>\n' > 'name with spaces.txt'
 
 - [ ] 13. Click **↺** on `numbers.txt` in Unstaged. A dialog asks before
   discarding and says what is lost. It is marked "⚠ This cannot be undone.",
-  and its **Discard** button is filled red, unlike every other button, in both
-  Light and Dark. Focus is on **Cancel** (it has the focus ring). Press Return: the dialog closes and nothing changed. Click **↺**
+  and its **Discard** button is filled in the danger colour (crimson in Light,
+  pink in Dark), unlike every other button. Focus is on **Cancel** (it has the
+  focus ring). Press Return: the dialog closes and nothing changed. Click **↺**
   again and press Escape: same. Focus is back on the **↺** button each time.
+- [ ] 13a. Click **↺** again and click **Discard** at once, within half a second
+  of the dialog appearing: nothing happens (the button is not armed yet). Wait a
+  moment and press Escape.
 - [ ] 14. Click **↺** again, press Tab to move to **Discard**, press Return: the
   file's unstaged changes are gone (any staged lines stay staged).
 - [ ] 15. Discard an intent-to-add file: click **↺** on `later.txt`. The dialog
@@ -130,22 +143,32 @@ printf '<b>not bold</b>\n' > 'name with spaces.txt'
   `second line` on its own line. The message box keeps your message. Dismiss
   the notice with ×. Delete the hook afterwards
   (`rm ~/Desktop/memegit-smoke-3/.git/hooks/pre-commit`).
+- [ ] 21a. Cancelling a local write: make a hook that waits, with
+  `printf '#!/bin/sh\nsleep 60\n' > ~/Desktop/memegit-smoke-3/.git/hooks/pre-commit && chmod +x ~/Desktop/memegit-smoke-3/.git/hooks/pre-commit`.
+  Stage a file, type a message and press **Commit**. A line under the toolbar
+  says "Committing…" with a **Cancel** button; the other write buttons are greyed
+  out. Press **Cancel**: it reads "Cancelling…", then within a few seconds the
+  line goes, no failure notice appears, no commit was made (the graph's top
+  commit is unchanged), the file is still staged and your message is still in
+  the box. Delete the hook afterwards.
 
-## Conflicts are listed, not acted on
+## Conflicts are shown
 
 - [ ] 22. In Terminal, in `memegit-smoke-3`, commit everything, then run:
   `git switch -qc side && echo side > clash.txt && git add . && git commit -qm side && git switch -q - && echo main > clash.txt && git add . && git commit -qm main && git merge side`.
-  The panel shows "A merge is in progress." and a **Conflicted** list with
-  `clash.txt`, with no stage or discard buttons on it. Run `git merge --abort`
-  afterwards.
+  A banner under the toolbar reads "The merge stopped. 1 conflicted file left:
+  resolve each one in the working changes, then continue.", with **Continue**
+  (greyed out), and **Abort**. The panel has a **Conflicted** list with
+  `clash.txt`, with no stage or discard buttons on it. (Milestone 4 resolves
+  conflicts.) Run `git merge --abort` afterwards: the banner goes.
 
 ## Starting from the Dock or Finder (the login shell's tools)
 
 - [ ] 23. Pick a repository whose commit hook or signing setup needs a tool that
   is only on your login shell's PATH (for example a hook that runs a tool
   installed with Homebrew or a version manager, or `gpg` for signing). Quit
-  memegit. Start it from the Dock or by double-clicking it in Finder — not from
-  a terminal. Commit in that repository: the hook or signing runs and the
+  memegit. Start it from the Dock or by double-clicking `memegit.app` in Finder
+  — not from a terminal. Commit in that repository: the hook or signing runs and the
   commit succeeds.
 - [ ] 24. Afterwards, in Terminal run
   `ps -axo pid,ppid,etime,command | grep "[_]memegit_env_"`. Nothing started

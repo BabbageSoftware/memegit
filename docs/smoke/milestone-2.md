@@ -27,8 +27,11 @@ A second paragraph, with <i>tags</i> that stay as text.'
 
 ## Launch and appearance
 
-- [ ] 1. Quit memegit if it is running and open it (double-click `memegit` in the
-  project's `target/release` folder). Open the large repository with **Open…**.
+- [ ] 0. Build the app if you have not since the last change: in the project
+  folder, run `npm ci && npm run tauri build` (see `README.md`).
+- [ ] 1. Quit memegit if it is running and open it (double-click `memegit.app` in
+  the project's `target/release/bundle/macos` folder). Open the large repository
+  with **Open…**.
   The graph shows its first rows within about a second.
 - [ ] 2. With Appearance set to Light, look closely at the graph: lines, dots
   and text are sharp, not blurry or doubled, on the Retina display. The colours
@@ -53,11 +56,17 @@ A second paragraph, with <i>tags</i> that stay as text.'
   and reopen the large repository's tab, and while its graph is still loading
   switch to the other tab and straight back. The graph finishes loading and
   shows its rows; nothing is blank or stuck.
+- [ ] 6a. In the large repository's tab, scroll the graph far down, click a
+  commit, drag the border between the graph and the right-hand pane to make the
+  pane wider, and type a word in **Search commits**. Switch to the other tab and
+  back. The graph is scrolled where you left it, the same commit is selected, the
+  pane has the width you gave it, and the search still holds your word.
 
 ## Commit details
 
-- [ ] 7. In `memegit-smoke`, before you click anything, the right-hand pane says
-  to select a commit. Click the newest commit. The right-hand pane shows its
+- [ ] 7. In `memegit-smoke`, before you click anything, the right-hand pane shows
+  the working changes (none here: every file is committed). Click the newest
+  commit. The right-hand pane shows its
   message, the author with date, its id and its parent, and the list of changed
   files: `large.txt`, `many-lines.txt`, `notes.txt`, `picture.bin`, each with a
   letter (A for added, M for modified).
@@ -106,8 +115,9 @@ A second paragraph, with <i>tags</i> that stay as text.'
 
 - [ ] 18. With `memegit-smoke` open in its tab, a commit selected and a diff
   showing, move the `memegit-smoke` folder to the Trash in Finder. Within a few
-  seconds the window says the repository is no longer available; the graph,
-  details and diff panel are gone, and no error messages keep appearing.
+  seconds the window says the repository is no longer available and that its
+  folder was moved or deleted, and to close the tab; the graph, details and diff
+  panel are gone, and no error messages keep appearing.
 - [ ] 19. Switch to the other tab and back. The `memegit-smoke` tab still says
   the repository is no longer available. Close the tab with its **×**.
   (Put the folder back from the Trash, or empty it, afterwards.)

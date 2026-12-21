@@ -6,7 +6,11 @@ looks different, write down what you saw next to the step.
 You need:
 
 - A Mac set to switch between Light and Dark in **System Settings → Appearance**.
-- memegit built (`npm run tauri build`), in the project's `target/release` folder.
+- memegit built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
+  double-clicking it in Finder. At startup no notice may say that Git cannot ask
+  for a password in this run; if one does, the bundle lacks `memegit-askpass`:
+  rebuild before going on.
 - Two real remotes that you choose and control. Write their addresses here before you
   start. Never write a password, a token or an account name into this file.
   - HTTPS remote: `<HTTPS-REMOTE-ADDRESS — e.g. https://host/owner/repo.git — fill in>`
@@ -42,9 +46,11 @@ from this session.
    It names the same clone. The field shows dots, and there is no button to show the
    password.
 5. [ ] Type a wrong password and press Enter. The clone fails with an error notice
-   that says the sign-in failed. No new tab opens. The folder
-   `~/Desktop/memegit-smoke-5/<repo>` does not exist.
-6. [ ] Clone again with the right password. The progress box shows Git's phases
+   that shows Git's own text (for example "Authentication failed for …"). No new
+   tab opens. The folder `~/Desktop/memegit-smoke-5/<repo>` does not exist.
+6. [ ] The notice has an **Edit and try again…** button. Press it: the notice goes
+   and the clone dialog opens again with the same address and folder filled in.
+   Clone again with the right password. The progress box shows Git's phases
    ("Receiving objects 37%" and so on), then goes away. A new tab opens for the
    repository and is selected.
 
@@ -73,7 +79,16 @@ Use a password or token that you can revoke afterwards.
 
 6. [ ] `git -C ~/Desktop/memegit-smoke-5/<repo> remote get-url origin` prints the
    address with the user name and without the password.
-7. [ ] Revoke the password or token.
+7. [ ] Clone the same address with the password inside it once more, into a
+   folder where it fails (for example, pick the folder holding the clone you just
+   made, so the new folder already exists and is not empty). The failure notice
+   has **Edit and try again…**; press it. The reopened dialog's address keeps the
+   user name and holds no password: `https://<user>@host/owner/repo.git`.
+8. [ ] An address with a query: click **Clone…** and paste the HTTPS address with
+   `?x=1` at its end. Choose the folder and click **Clone**. A notice says the
+   address cannot be cloned; nothing is created. Press **Edit and try again…**,
+   remove `?x=1` and press **Escape** (no need to clone again).
+9. [ ] Revoke the password or token.
 
 ## 3. SSH: a passphrase, and a first connection to an unknown host
 
@@ -132,21 +147,26 @@ Use a password or token that you can revoke afterwards.
 
 1. [ ] In Terminal, clone the HTTPS remote a second time somewhere else. Commit
    there, and push. The remote is now ahead of your memegit tab.
-2. [ ] In the memegit tab, make a different commit and click **Push**. A
-   confirmation opens, titled "Force push main to origin/main?". Its text quotes the
-   rejection and names `git push --force-with-lease`. It says what the push overwrites
-   on the remote and which commit the lease is on (the short id of `origin/main`).
-3. [ ] Click **Cancel**. Nothing is pushed.
-4. [ ] Push one more commit from the Terminal clone. Click **Push** in memegit
-   again. While the confirmation is open, fetch from Terminal:
+2. [ ] In the memegit tab, make a different commit and click **Push**. A notice says
+   "Pushing main in <repo> was refused." with the remote's reason, and has a
+   **Force push…** button. Switch to another tab and back: the notice is still
+   there.
+3. [ ] Press **Force push…**. A confirmation opens, titled "Force push main to
+   origin/main?". Its text quotes the rejection and names
+   `git push --force-with-lease`. It says what the push overwrites on the remote
+   and which commit the lease is on (the short id of `origin/main`). Click
+   **Cancel**. Nothing is pushed, and the notice with its button stays.
+4. [ ] Push one more commit from the Terminal clone. Press **Force push…** on the
+   notice again. While the confirmation is open, fetch from Terminal:
    `git -C <tab's folder> fetch`. The confirmation closes by itself, because
    `origin/main` moved.
-5. [ ] Click **Push** again, look at `origin/main` in the graph, and confirm with
-   **Force push**. The remote's `main` is now your commit.
+5. [ ] Press **Force push…** again, look at `origin/main` in the graph (the
+   confirmation now names its new short id), and confirm with **Force push**. The
+   notice goes, and the remote's `main` is now your commit.
 6. [ ] Push from the Terminal clone again (with `--force`) so the remote moves.
-   Without fetching, force push from memegit once more: open the confirmation, then
-   confirm it. The push fails with "is no longer at …, the commit you confirmed". It
-   is not offered again.
+   Without fetching, push from memegit and press **Force push…** on the new notice,
+   then confirm it. The push fails with "is no longer at …, the commit you
+   confirmed". No second force is offered for that failure.
 7. [ ] If you can install a server-side hook or branch protection that refuses
    pushes, do it. Push from memegit. The failure is shown as a notice, and no force is
    offered.
@@ -171,12 +191,20 @@ Use a password or token that you can revoke afterwards.
    open, trigger a confirmation from the references panel with the mouse. The
    confirmation does not take the focus. What you type keeps going into the password
    field.
+4. [ ] The progress box out of the way of dialogs: make the window as small as it
+   goes (drag its corner), start a fetch, and while it waits for the password look
+   at the progress box. While the password dialog (or any dialog) is open, the box
+   is a thin band along the top edge of the window, one line per operation, and no
+   part of any dialog lies under it or touches it. Its **Cancel** works with the
+   mouse and the password field keeps the focus. Close the dialog: the box goes
+   back to the bottom right corner.
 
 ## 10. Closing the tab during a fetch
 
 1. [ ] Click **Fetch** in the large repository's tab, and close the tab while it runs.
-   The progress box shows the fetch as cancelled and then goes away. No error notice
-   appears, and no password dialog appears afterwards.
+   A confirmation asks first: "Close <repo>?", saying that the fetch is cancelled.
+   Click **Close tab**. The progress box shows the fetch as cancelled and then goes
+   away. No error notice appears, and no password dialog appears afterwards.
 
 ## 11. Light and dark
 

@@ -6,7 +6,9 @@ looks different, write down what you saw next to the step.
 You need:
 
 - A Mac set to switch between Light and Dark in **System Settings → Appearance**.
-- memegit built (`npm run tauri build`), in the project's `target/release` folder.
+- memegit built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/memegit.app`; open it by
+  double-clicking it in Finder.
 - A test repository, made by pasting these lines into Terminal (they create
   `memegit-smoke-4` on the Desktop; delete it afterwards):
 
@@ -61,7 +63,9 @@ Open `memegit-smoke-4` with **Open…**.
   feature** (in the danger colour). The first item has focus.
 - [ ] 2. Press Down and Up: focus moves through the items and wraps at the ends.
   Press Escape: the menu closes and focus is back on `feature`. With `feature`
-  focused, press Shift+F10: the same menu opens below the line.
+  focused, press Shift+F10: the same menu opens below the line. Each line also
+  has a **⋯** button at its right ("Actions for feature" to VoiceOver): clicking
+  it opens the same menu under it. The focused menu item has a visible outline.
 - [ ] 3. Right-click `main` (HEAD): only **New branch from main…** and
   **Rename main…**.
 - [ ] 4. Right-click a commit row in the graph. The menu offers **Cherry-pick
@@ -99,9 +103,16 @@ Open `memegit-smoke-4` with **Open…**.
   conflict editor opens in the bottom panel, with the markers highlighted and a
   note saying which part is “Current branch” and which “Incoming change”.
 - [ ] 12. Take a side: click **Take Current branch**. The file leaves the
-  Conflicted list; **Continue** becomes enabled. Click **Abort** →
+  Conflicted list without a question (you had not edited it, and nothing changed
+  it on disk); **Continue** becomes enabled. Click **Abort** →
   confirm **Abort the merge**. The banner goes, and a line says “The merge was
   aborted. HEAD is on main at …”. Dismiss it.
+- [ ] 12a. Merge `feature` again and open `story.txt` in the editor. In Terminal,
+  overwrite it: `printf 'resolved by hand\n' > ~/Desktop/memegit-smoke-4/story.txt`.
+  Back in memegit, before the editor reloads (or after; both are fine), click
+  **Take Current branch**. If the editor still showed the old text, a
+  confirmation says `story.txt` changed on disk and asks before replacing it;
+  **Cancel** leaves the file as you wrote it. Abort the merge.
 - [ ] 13. Merge `feature` again. Open `story.txt` in the editor and change the
   conflicted part to `TWO from both`, deleting the marker lines. “unsaved
   edits” appears. Click a commit in the graph, then **← Working changes**: the
@@ -209,10 +220,16 @@ Open `memegit-smoke-4` with **Open…**.
 
 - [ ] 25. Open `memegit-smoke-4-long` (on `long`). Right-click `main` → **Rebase
   long onto main**. While it runs, a line under the toolbar says “Rebasing onto
-  main…” with a moving band; **Branch**, **Stash**, every Stage/Unstage button
+  main…” with a moving band and a **Cancel** button; **Branch**, **Stash**, every Stage/Unstage button
   and every menu item are disabled, their tooltips saying to wait for
   “Rebasing onto main” to finish. Clicking them does nothing. When it ends the
   line goes and they are enabled again.
+- [ ] 25a. Start the same rebase again (put `long` back first with
+  `git -C ~/Desktop/memegit-smoke-4-long reset -q --hard ORIG_HEAD` if needed)
+  and press **Cancel** on the running line while it runs. It reads
+  “Cancelling…”, then the line goes without a failure notice. Git's own state
+  decides what is left: either no rebase started, or a stopped rebase whose
+  banner offers **Abort**.
 
 ## Withdrawing and the theme
 

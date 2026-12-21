@@ -8,8 +8,10 @@ something looks different, write down what you saw next to the step.
 You need:
 
 - A Mac set to switch between Light and Dark in **System Settings → Appearance**.
-- memegit built (`npm run tauri build`), in the project's `target/release` folder.
-  Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
+- memegit built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
+  double-clicking it in Finder or from the Dock, not from a terminal. Revert
+  `src-tauri/Cargo.toml` afterwards if the build changed it.
 - One remote that you choose and control, with a branch `main` you may push to and
   force push to. Write its address here before you start. Never write a password, a
   token or an account name into this file.
@@ -61,6 +63,19 @@ that was force-quit) may already be there. You may remove old ones with
    rows appear within a second.
 5. [ ] Quit memegit (⌘Q) and start it again. The three tabs come back, in the same
    order, with the same tab selected.
+6. [ ] Keyboard on the tabs: click the selected tab, then press Right and Left. The
+   next or previous tab is selected and shown; Home and End go to the first and the
+   last. Tab from the tab bar moves on to **Open…** (the other tabs are reached with
+   the arrows, not with Tab).
+7. [ ] In the large repository's tab, scroll the graph down and select a commit, then
+   switch to another tab and back. The graph is where you left it, with the same
+   commit selected.
+8. [ ] A gone tab stays until you close it: quit memegit. In Finder, move
+   `~/Desktop/memegit-smoke-6/local` to the Desktop. Start memegit. The `local` tab is
+   still there; selected, it says the repository is no longer available, that its
+   folder was moved or deleted, and to close the tab. Switch tabs and back: it still
+   says so. Quit and start again: it is still there. Move the folder back, then close
+   the tab with its **×** and open the folder again with **Open…**.
 
 ## 2. History
 
@@ -73,11 +88,13 @@ that was force-quit) may already be there. You may remove old ones with
 
 1. [ ] In the `local` tab, create two files in its folder with Finder or a text editor.
    They appear under Unstaged within a moment.
-2. [ ] Stage one file with its button; stage one hunk of the other from its diff; then
-   select one line of a remaining hunk and stage just that line. Each shows under Staged.
+2. [ ] Stage one file with its button; stage one hunk of the other with the **Stage
+   hunk** button on that hunk's header in its diff; then select one line of a remaining
+   hunk and press **Stage selected lines**. Each shows under Staged.
 3. [ ] Unstage the line again. It goes back to Unstaged.
 4. [ ] Unstage the staged file with its button: it goes back to Unstaged. Stage it
-   again. Open the staged hunk's diff and unstage that hunk: it goes back to Unstaged.
+   again. Open the staged hunk's diff and press **Unstage hunk** on its header: it goes
+   back to Unstaged.
    Stage both again.
 5. [ ] Write a message and click **Commit**. The graph shows the new commit.
 6. [ ] Turn on **Amend**: the message box fills with the last message. Change it and
@@ -117,9 +134,10 @@ that was force-quit) may already be there. You may remove old ones with
    The pull follows your Git configuration (merge, rebase or fast-forward only).
 2. [ ] Create a new branch, commit, and click **Push**. The branch is pushed and gets
    an upstream; the references list shows its remote branch.
-3. [ ] Amend that commit and use **Force push**. A confirmation names the remote branch
-   and the commit you last fetched; confirm. The operation log (step 10) shows
-   `--force-with-lease`.
+3. [ ] Amend that commit and click **Push**. The remote refuses it: a notice says the
+   push was refused and has a **Force push…** button. Press it. A confirmation names the
+   remote branch and the commit you last fetched; confirm. The notice goes, and the
+   operation log (section 10) shows `--force-with-lease`.
 
 ## 7. Conflicts
 
@@ -171,8 +189,9 @@ that was force-quit) may already be there. You may remove old ones with
    Note the two numbers, here called SHELL and JOB. In the Terminal app run
    `ps -o pid,ppid,command -p SHELL,JOB` (with the numbers). It shows two
    lines: your shell with `-l` (its parent is memegit's id) and `sleep 1000`
-   (its parent is SHELL). Close the repository's tab in memegit. Within a few
-   seconds run the same `ps -o …` command again. A clean run prints only the
+   (its parent is SHELL). Close the repository's tab in memegit: a confirmation
+   asks first, saying the terminal's shell and any program in it are ended; click
+   **Close tab**. Within a few seconds run the same `ps -o …` command again. A clean run prints only the
    header line `  PID  PPID COMMAND`.
 14. [ ] Open the repository again, show the terminal, run
    `sleep 1000 & echo shell=$$ job=$!` again and note the new numbers. Quit
@@ -205,6 +224,11 @@ that was force-quit) may already be there. You may remove old ones with
 20. [ ] With the terminal shown, click a changed file in the working changes (or in a
    commit's details). The panel switches to **Diff** and shows that file's diff. Click
    **Operation log**, then click another file: the diff comes up again.
+20a. [ ] The terminal takes no key while a dialog is open: in the terminal run `cat`
+   (it echoes what you type). Click **Branch** in the toolbar so the name dialog opens,
+   type `abc` and press Escape. The dialog closes; the terminal shows nothing new
+   (no `abc`). Do the same while a confirmation is open (for example **↺** on a changed
+   file, then Escape). Click in the terminal and press Ctrl-C to end `cat`.
 21. [ ] Show the terminal and start a long build or output, for example
    `for i in $(seq 1 10); do seq 1 20000; sleep 1; done`. While it runs, click a file
    so the diff shows, and wait until it would have finished (about fifteen seconds).
@@ -236,13 +260,23 @@ that was force-quit) may already be there. You may remove old ones with
 2. [ ] Run a command that fails (for example, push with the network off, or delete a
    branch that is checked out in another worktree). An error notice appears with a
    **Show in operation log** link. Click it. The bottom panel opens on the operation
-   log, with that command's entry marked, opened and scrolled into view.
+   log, with that command's entry marked, opened and scrolled into view. Switch to
+   another tab: its bottom panel shows the operation log too (a followed link shows
+   the log in every tab, and in the window with no tab, until you choose another
+   member there). If a terminal was running in that tab, it is only hidden: click
+   **Terminal** and its session is there with its output.
 3. [ ] Click the collapse button at the right of the strip: the panel shrinks to its
    strip. Click it again: it opens on the same member.
 4. [ ] Close every tab. The bottom panel's strip shows **Operation log** only, and the
    log is open below it (after step 3 the panel shows the log, expanded).
 
 ## 11. The login shell's environment
+
+0. [ ] Started from the Dock or Finder (not a terminal), memegit's Git commands see
+   your login shell's tools: in a repository with a hook or signing that needs a tool
+   from your shell's PATH (for example one installed with Homebrew), commit. It
+   succeeds. No notice says the environment could not be read, and none says that Git
+   cannot ask for passwords.
 
 1. [ ] Quit memegit. Add `sleep 10` as the first line of your login shell's profile
    file (`<your login shell's profile file, e.g. ~/.zprofile — fill in>`). Start
