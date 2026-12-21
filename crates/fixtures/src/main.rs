@@ -47,9 +47,10 @@ const TOPICS: [&str; 12] = [
     "onboarding",
     "metrics",
 ];
-/// The text file rewritten by the commit tagged `DIFF_TAG`.
+/// The text file rewritten by the commit tagged `DIFF_TAG`: it starts with
+/// `BIG_FILE_LINES` lines and that commit doubles it.
 const BIG_FILE: &str = "data/big.txt";
-const BIG_FILE_LINES: usize = 2000;
+const BIG_FILE_LINES: usize = 1000;
 const DIFF_TAG: &str = "fixture/diff-2000";
 
 type Result<T> = std::result::Result<T, String>;
@@ -434,11 +435,17 @@ fn source_text(file: usize, version: u64) -> String {
     text
 }
 
-/// The big text file; the `rewritten` version changes every second line,
-/// so its diff is 1,000 lines removed and 1,000 added.
+/// The big text file. The `rewritten` version changes every second
+/// original line and appends as many lines again, so its diff is 500 lines
+/// removed and 1,500 added: 2,000 changed lines with an old and a new side.
 fn big_text(rewritten: bool) -> String {
-    let mut text = String::with_capacity(BIG_FILE_LINES * 40);
-    for line in 0..BIG_FILE_LINES {
+    let lines = if rewritten {
+        2 * BIG_FILE_LINES
+    } else {
+        BIG_FILE_LINES
+    };
+    let mut text = String::with_capacity(lines * 24);
+    for line in 0..lines {
         let stamp = u64::from(rewritten && line % 2 == 0);
         let value = hash3(0xb16, line as u64, stamp);
         writeln!(text, "row {line:04}: {value:016x}").unwrap();
@@ -607,6 +614,10 @@ fn write_history(dir: &Path, options: &HistoryOptions) -> Result<()> {
         }
         Ok(())
     })?;
+    // One tidy pack, as a fresh clone has; no commit-graph, which a clone
+    // also lacks.
+    run_git(dir, &["repack", "-a", "-d", "--quiet"])?;
+    run_git(dir, &["prune", "--expire=now"])?;
     run_git(dir, &["reset", "--hard", "--quiet"])?;
     Ok(())
 }
