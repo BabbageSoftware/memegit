@@ -312,3 +312,114 @@ test("progress of another repository is ignored", async () => {
   await frame();
   expect(commands.graphRows).not.toHaveBeenCalled();
 });
+
+const spacerHeight = () => (screen.getByLabelText("Commit graph").firstElementChild as HTMLElement).style.height;
+const FAR = 50_000;
+
+/** Renders the graph scrolled to row FAR with the first graph's rows drawn there. */
+async function scrolledFar() {
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  const scroller = screen.getByLabelText("Commit graph");
+  scroller.scrollTop = FAR * ROW_HEIGHT;
+  fireEvent.scroll(scroller);
+  await frame();
+  await frame();
+  return scroller;
+}
+
+/** From now on the core serves generation 1, rows tagged "n", `known` of them. */
+function serveNew(known: number) {
+  core = { generation: 1, rowAt: (i) => row(i, "n"), indexOf: () => null };
+  commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+    Promise.resolve({
+      generation: 1,
+      rows: Array.from({ length: Math.max(0, Math.min(end, known) - start) }, (_, i) => row(start + i, "n")),
+    }),
+  );
+}
+
+test("a new graph still walking above the position keeps the old rows and the scroll position", async () => {
+  const scroller = await scrolledFar();
+  expect(shown(`summary ${FAR}`)).toBe(true);
+  serveNew(1000);
+  await replaceGraph(1, 1000, false);
+  for (let i = 0; i < 3; i++) await frame();
+  expect(scroller.scrollTop).toBe(FAR * ROW_HEIGHT);
+  expect(spacerHeight()).toBe(`${100_000 * ROW_HEIGHT}px`);
+  expect(shown(`summary ${FAR}`)).toBe(true);
+  serveNew(3000);
+  await replaceGraph(1, 3000, false);
+  await frame();
+  expect(scroller.scrollTop).toBe(FAR * ROW_HEIGHT);
+});
+
+test("a new graph arriving while the old rows in view had not arrived keeps the scroll position", async () => {
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await frame();
+  // The far pages never arrive from the old graph.
+  commands.graphRows.mockImplementation(() => new Promise(() => {}));
+  const scroller = screen.getByLabelText("Commit graph");
+  scroller.scrollTop = FAR * ROW_HEIGHT;
+  fireEvent.scroll(scroller);
+  await frame();
+  serveNew(1000);
+  await replaceGraph(1, 1000, false);
+  for (let i = 0; i < 3; i++) await frame();
+  expect(scroller.scrollTop).toBe(FAR * ROW_HEIGHT);
+  expect(spacerHeight()).toBe(`${100_000 * ROW_HEIGHT}px`);
+});
+
+test("a new graph that completes above the position ends the view at its last rows", async () => {
+  const scroller = await scrolledFar();
+  serveNew(1000);
+  await replaceGraph(1, 1000, false);
+  await frame();
+  await replaceGraph(1, 1000, true);
+  await frame();
+  await frame();
+  expect(spacerHeight()).toBe(`${1000 * ROW_HEIGHT}px`);
+  expect(scroller.scrollTop).toBe(1000 * ROW_HEIGHT - VIEWPORT);
+  expect(shown("summary n999")).toBe(true);
+  expect(shown(`summary ${FAR}`)).toBe(false);
+});
+
+test("a new graph that completes longer keeps the position", async () => {
+  const scroller = await scrolledFar();
+  serveNew(150_000);
+  await replaceGraph(1, 150_000, true);
+  await frame();
+  await frame();
+  expect(scroller.scrollTop).toBe(FAR * ROW_HEIGHT);
+  expect(shown(`summary n${FAR}`)).toBe(true);
+  expect(spacerHeight()).toBe(`${150_000 * ROW_HEIGHT}px`);
+});
+
+test("a pending reveal is cancelled by scrolling by hand, choosing a row, or another selection", async () => {
+  for (const cancel of ["wheel", "click", "select"] as const) {
+    const onSelect = vi.fn();
+    const handle = createRef<GraphHandle>();
+    commands.graphLen.mockResolvedValue({ generation: 0, known: 1000, complete: false });
+    core.indexOf = () => null;
+    const { rerender, unmount } = render(
+      <GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={onSelect} />,
+    );
+    await frame();
+    await frame();
+    await act(async () => handle.current!.reveal(row(40_000).oid));
+    const scroller = screen.getByLabelText("Commit graph");
+    if (cancel === "wheel") fireEvent.wheel(scroller);
+    if (cancel === "click") fireEvent.click(scroller, { clientY: 3 * ROW_HEIGHT + 2 });
+    if (cancel === "select") rerender(<GraphCanvas ref={handle} repoId={3} selectedOid={row(7).oid} onSelect={onSelect} />);
+    const before = scroller.scrollTop;
+    // The walk reaches the commit after all.
+    core.indexOf = plainIndex;
+    await replaceGraph(0, 50_000, false);
+    await frame();
+    expect(scroller.scrollTop, cancel).toBe(before);
+    expect(onSelect, cancel).not.toHaveBeenCalledWith(row(40_000).oid);
+    unmount();
+    core.indexOf = plainIndex;
+  }
+});

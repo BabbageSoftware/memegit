@@ -14,6 +14,7 @@ const commands = vi.hoisted(() => ({
   graphLen: vi.fn(),
   graphRows: vi.fn(),
   graphIndexOf: vi.fn(),
+  repoGone: vi.fn(),
   measureMark: vi.fn(),
   measureConfig: vi.fn(),
 }));
@@ -39,6 +40,7 @@ beforeEach(() => {
   commands.graphLen.mockResolvedValue({ generation: 0, known: 0, complete: true });
   commands.graphRows.mockResolvedValue({ generation: 0, rows: [] });
   commands.graphIndexOf.mockResolvedValue({ generation: 0, index: null });
+  commands.repoGone.mockResolvedValue(false);
   commands.measureMark.mockResolvedValue(undefined);
   commands.measureConfig.mockResolvedValue({ active: false, scroll: false });
   // jsdom has no canvas; the graph skips drawing without a context.

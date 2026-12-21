@@ -3,7 +3,7 @@
  * centre, and a right-hand pane that later tasks fill. The side panes are resizable.
  */
 import { useEffect, useRef, useState, type PointerEvent } from "react";
-import type { RepoId } from "../../ipc/bindings";
+import { commands, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { GraphCanvas, type GraphHandle } from "../graph/GraphCanvas";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
@@ -23,7 +23,21 @@ export function Workspace({ repoId, onError }: Props) {
   // Refresh entry points for the "repository changed" event of a later task.
   const refs = useRef<RefsHandle>(null);
   const graph = useRef<GraphHandle>(null);
-  const [gone, setGone] = useState(false);
+  // Whether the folder is gone, as the core says: asked on every mount, since the
+  // `RepoGone` event comes only once and this view is remounted on each tab switch.
+  // Nothing else is asked for until the answer is in.
+  const [gone, setGone] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    commands.repoGone(repoId).then(
+      (g) => current && setGone((was) => was || g),
+      (e) => current && onError(e),
+    );
+    return () => {
+      current = false;
+    };
+  }, [repoId]);
 
   useEffect(() => {
     // The graph follows reference changes by itself: the core replaces it and its
@@ -37,12 +51,15 @@ export function Workspace({ repoId, onError }: Props) {
     return () => stops.forEach((stop) => stop());
   }, [repoId]);
 
-  /** A reference was chosen: select its commit and scroll the graph to it. */
+  /**
+   * A reference was chosen: the graph selects its commit and scrolls to it once it
+   * finds it, and changes nothing if the commit is not in the graph.
+   */
   function jump(oid: string) {
-    setSelectedOid(oid);
     graph.current?.reveal(oid);
   }
 
+  if (gone === null) return <div className="min-h-0 flex-1" />;
   if (gone) {
     // The panes are gone with their requests; the tab can still be closed.
     return (

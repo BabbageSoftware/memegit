@@ -47,6 +47,8 @@ export type RowView = {
   row: (index: number) => GraphRow | undefined;
   /** The rows are the previous generation's, kept until the current one's arrive. */
   stale: boolean;
+  /** The current generation has every row of the range. */
+  covered: boolean;
 };
 
 export type RowCache = {
@@ -230,8 +232,10 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
   function moveTo(g: number) {
     // Keep what is on screen: the current pages if they cover the range in view, or the
     // older pages already kept aside if the current ones never did.
+    // Checked against the whole range in view, not cut to the current generation's
+    // length, which may still be 0 for a graph just started.
     const range = lastRange;
-    if (pages.size > 0 && (!stale || (range && covers(pages, range[0], Math.min(range[1], known))))) {
+    if (pages.size > 0 && (!stale || (range && covers(pages, range[0], range[1])))) {
       stale = pages;
     }
     pages = new Map();
@@ -245,11 +249,11 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
       const current = covers(pages, first, currentLast);
       if (stale && !current && covers(stale, first, last)) {
         const old = stale;
-        return { row: (i) => rowIn(old, i), stale: true };
+        return { row: (i) => rowIn(old, i), stale: true, covered: false };
       }
       // The current generation is drawn from now on: the old rows are no longer needed.
       if (current) stale = null;
-      return { row: (i) => rowIn(pages, i), stale: false };
+      return { row: (i) => rowIn(pages, i), stale: false, covered: current };
     },
     ensure,
     generation: () => generation,

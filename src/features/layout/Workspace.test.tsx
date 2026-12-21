@@ -7,6 +7,7 @@ const commands = vi.hoisted(() => ({
   graphLen: vi.fn(),
   graphRows: vi.fn(),
   graphIndexOf: vi.fn(),
+  repoGone: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -62,7 +63,10 @@ beforeEach(() => {
     head: { Branch: "main" },
     locals: [{ name: "feat/x", oid: oidOf(300), upstream: null, ahead: 0, behind: 0, is_head: false }],
     remotes: [],
-    tags: [{ name: "v2", oid: oidOf(9_000) }],
+    tags: [
+      { name: "v2", oid: oidOf(9_000) },
+      { name: "elsewhere", oid: oidOf(500_000) },
+    ],
     stashes: [],
   });
   commands.graphLen.mockResolvedValue({ generation: 0, known: 100_000, complete: true });
@@ -70,8 +74,9 @@ beforeEach(() => {
     Promise.resolve({ generation: 0, rows: Array.from({ length: end - start }, (_, i) => row(start + i)) }),
   );
   commands.graphIndexOf.mockImplementation((_id: number, oid: string) =>
-    Promise.resolve({ generation: 0, index: Number(oid) }),
+    Promise.resolve({ generation: 0, index: Number(oid) < 100_000 ? Number(oid) : null }),
   );
+  commands.repoGone.mockResolvedValue(false);
 });
 afterEach(() => {
   cleanup();
@@ -119,4 +124,40 @@ test("RepoGone shows the repository as unavailable and stops requests", async ()
   await frame();
   await new Promise((r) => setTimeout(r, 1500));
   for (const c of Object.values(commands)) expect(c).not.toHaveBeenCalled();
+});
+
+test("a gone repository stays unavailable after its tab is switched away and back", async () => {
+  const { rerender } = render(<Workspace key={5} repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  await emit("gone", { id: 5 });
+  // The core now says repository 5's folder is gone.
+  const goneInCore = (id: number) => Promise.resolve(id === 5);
+  commands.repoGone.mockImplementation(goneInCore);
+  rerender(<Workspace key={6} repoId={6} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  vi.clearAllMocks();
+  commands.repoGone.mockImplementation(goneInCore);
+  rerender(<Workspace key={5} repoId={5} onError={() => {}} />);
+  expect((await screen.findByRole("status")).textContent).toBe("This repository is no longer available.");
+  await frame();
+  await frame();
+  expect(commands.repoGone).toHaveBeenCalledTimes(1);
+  expect(commands.repoGone).toHaveBeenCalledWith(5);
+  for (const [name, c] of Object.entries(commands)) if (name !== "repoGone") expect(c).not.toHaveBeenCalled();
+});
+
+test("a reference whose commit is not in the completed graph changes nothing", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  fireEvent.click(await screen.findByRole("button", { name: "v2" }));
+  await frame();
+  await frame();
+  const top = graph().scrollTop;
+  expect(liveText()).toContain("summary 9000");
+  fireEvent.click(screen.getByRole("button", { name: "elsewhere" }));
+  await frame();
+  await frame();
+  expect(commands.graphIndexOf).toHaveBeenCalledWith(5, oidOf(500_000));
+  expect(graph().scrollTop).toBe(top);
+  expect(liveText()).toContain("summary 9000");
 });

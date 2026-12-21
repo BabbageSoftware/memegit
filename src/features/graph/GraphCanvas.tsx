@@ -16,8 +16,9 @@ export type GraphHandle = {
   /** Re-reads the graph's length and generation; a replaced graph is fetched afresh. */
   refresh(): void;
   /**
-   * Scrolls to commit `oid`, now or when the walk reaches it; does nothing if the walk
-   * completes without it.
+   * Selects commit `oid` and scrolls to it, now or when the walk reaches it. Does
+   * nothing if the walk completes without it; scrolling by hand, choosing a row or
+   * another selection cancels it.
    */
   reveal(oid: string): void;
 };
@@ -32,29 +33,27 @@ type Props = {
 };
 
 type Hooks = Pick<Props, "onSelect" | "onError"> & {
-  onKnown: (known: number) => void;
   onLive: (text: string) => void;
 };
 
 export function GraphCanvas({ repoId, selectedOid, onSelect, onError, ref }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const spacerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<GraphView | null>(null);
-  const [known, setKnown] = useState(0);
   const [live, setLive] = useState("");
-  const hooks = useRef<Hooks>({ onSelect, onError, onKnown: setKnown, onLive: setLive });
-  hooks.current = { onSelect, onError, onKnown: setKnown, onLive: setLive };
+  const hooks = useRef<Hooks>({ onSelect, onError, onLive: setLive });
+  hooks.current = { onSelect, onError, onLive: setLive };
   const selected = useRef(selectedOid);
   selected.current = selectedOid;
 
   useEffect(() => {
-    const view = new GraphView(repoId, scrollerRef.current!, canvasRef.current!, hooks);
+    const view = new GraphView(repoId, scrollerRef.current!, spacerRef.current!, canvasRef.current!, hooks);
     viewRef.current = view;
     view.select(selected.current);
     return () => {
       view.dispose();
       viewRef.current = null;
-      setKnown(0);
       setLive("");
     };
   }, [repoId]);
@@ -82,12 +81,16 @@ export function GraphCanvas({ repoId, selectedOid, onSelect, onError, ref }: Pro
         aria-describedby={`graph-selection-${repoId}`}
         className="absolute inset-0 overflow-x-hidden overflow-y-auto outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
         onScroll={() => viewRef.current?.schedule()}
+        // Scrolling by hand (wheel or scrollbar) cancels a pending reveal.
+        onWheel={() => viewRef.current?.cancelReveal()}
+        onPointerDown={() => viewRef.current?.cancelReveal()}
         onClick={(e: MouseEvent) => viewRef.current?.click(e.clientY)}
         onKeyDown={(e: KeyboardEvent) => {
           if (viewRef.current?.key(e.key)) e.preventDefault();
         }}
       >
-        <div style={{ height: known * ROW_HEIGHT }} />
+        {/* As tall as the rows shown; its height is set by the view, frame by frame. */}
+        <div ref={spacerRef} />
       </div>
       <div id={`graph-selection-${repoId}`} aria-live="polite" className="sr-only">
         {live}
@@ -128,6 +131,7 @@ class GraphView {
   constructor(
     private readonly id: RepoId,
     private readonly scroller: HTMLDivElement,
+    private readonly spacer: HTMLDivElement,
     private readonly canvas: HTMLCanvasElement,
     private readonly hooks: { current: Hooks },
   ) {
@@ -188,17 +192,24 @@ class GraphView {
     this.schedule();
   }
 
+  /**
+   * Sets the scroll height. Done here, not through React, so the height, the scroll
+   * position and the rows drawn change in the same frame: a graph that ends above the
+   * position lands on its last rows at once.
+   */
   private setShownRows() {
     const rows = Math.max(this.known, this.held);
-    if (rows !== this.shownRows) {
-      this.shownRows = rows;
-      this.hooks.current.onKnown(rows);
-    }
+    if (rows === this.shownRows) return;
+    this.shownRows = rows;
+    this.spacer.style.height = `${rows * ROW_HEIGHT}px`;
+    const max = Math.max(0, rows * ROW_HEIGHT - this.scroller.clientHeight);
+    if (this.scroller.scrollTop > max) this.scroller.scrollTop = max;
   }
 
   /** The selection as the owner holds it. */
   select(oid: string | null) {
     if (oid === this.selectedOid) return;
+    if (this.revealOid !== oid) this.revealOid = null;
     this.selectedOid = oid;
     this.selectedIndex = -1;
     this.hooks.current.onLive("");
@@ -209,6 +220,10 @@ class GraphView {
   reveal(oid: string) {
     this.revealOid = oid;
     this.locate();
+  }
+
+  cancelReveal() {
+    this.revealOid = null;
   }
 
   /**
@@ -227,15 +242,21 @@ class GraphView {
         if (generation > this.generation) return this.refresh();
         if (generation < this.generation) return this.locate();
         if (index !== null) {
-          if (oid === this.selectedOid) this.foundAt(index);
           if (oid === this.revealOid) {
+            // The commit to show: select it, then scroll to it.
             this.revealOid = null;
+            if (oid !== this.selectedOid) {
+              this.selectedOid = oid;
+              this.hooks.current.onSelect(oid);
+            }
             this.revealRow(index);
           }
+          if (oid === this.selectedOid) this.foundAt(index);
         } else if (this.complete) {
-          // The walk is over and the commit is not in this graph.
+          // The walk is over and the commit is not in this graph. A reference to show
+          // changes nothing; the selection, if it was this commit, is gone.
           if (oid === this.revealOid) this.revealOid = null;
-          if (oid === this.selectedOid) this.hooks.current.onSelect(null);
+          else if (oid === this.selectedOid) this.hooks.current.onSelect(null);
         }
         // The other commit may still need finding.
         if (oid !== (this.revealOid ?? (this.selectedIndex < 0 ? this.selectedOid : null))) this.locate();
@@ -270,6 +291,7 @@ class GraphView {
 
   /** Selects row `index` because the person chose it. */
   private choose(index: number, row: GraphRow) {
+    this.revealOid = null;
     this.selectedOid = row.oid;
     this.found(index, row);
     this.scrollIntoView(index);
@@ -299,15 +321,19 @@ class GraphView {
         return true;
       }
       case "PageDown":
+        this.cancelReveal();
         s.scrollTop += page;
         return true;
       case "PageUp":
+        this.cancelReveal();
         s.scrollTop -= page;
         return true;
       case "Home":
+        this.cancelReveal();
         s.scrollTop = 0;
         return true;
       case "End":
+        this.cancelReveal();
         s.scrollTop = s.scrollHeight;
         return true;
       default:
@@ -354,15 +380,22 @@ class GraphView {
     }
     const ctx = this.canvas.getContext("2d");
     if (!ctx) return;
-    const scrollTop = s.scrollTop;
-    const [first, last] = visibleRange(scrollTop, height, this.shownRows);
+    let scrollTop = s.scrollTop;
+    let [first, last] = visibleRange(scrollTop, height, this.shownRows);
     this.cache.ensure(Math.max(0, first - 1), last);
     // The current graph's rows once it has all of them for this range (up to its end if
     // it is complete); until then the previous graph's, if they cover it. Never a mix.
-    const view = this.cache.view(first, last, this.complete ? Math.min(last, this.known) : last);
-    if (!view.stale && this.held) {
+    const currentLast = () => (this.complete ? Math.min(last, this.known) : last);
+    let view = this.cache.view(first, last, currentLast());
+    // The old height is kept until the new graph covers the view or is complete; then
+    // the view may end above the position, and lands on the new graph's last rows.
+    if (this.held && (view.covered || this.complete)) {
       this.held = 0;
       this.setShownRows();
+      scrollTop = s.scrollTop;
+      [first, last] = visibleRange(scrollTop, height, this.shownRows);
+      this.cache.ensure(Math.max(0, first - 1), last);
+      view = this.cache.view(first, last, currentLast());
     }
     const result = drawGraph({
       ctx,

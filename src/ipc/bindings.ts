@@ -43,6 +43,11 @@ export const commands = {
 	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<number[]>("graph_search", { id, query }, options),
 	/** The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet. */
 	graphIndexOf: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphIndex_Serialize>("graph_index_of", { id, oid }, options),
+	/**
+	 * Whether repository `id`'s folder has disappeared. A tab whose folder is gone shows
+	 * only that, whenever it is shown: the `RepoGone` event comes once.
+	 */
+	repoGone: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("repo_gone", { id }, options),
 	/** One file's diff in commit `oid` against its first parent. `path` is repo-relative. */
 	diffCommitFile: (id: RepoId, oid: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<FileDiff_Serialize>("diff_commit_file", { id, oid, path }, options),
 	/** One file's staged (HEAD to index) or unstaged (index to working tree) diff. */

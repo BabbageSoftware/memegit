@@ -22,7 +22,7 @@ const page = (rows: GraphRow[], generation = 0): GraphPage => ({ generation, row
  * A fetch whose replies the test releases by hand. The graph that answers is the one
  * current when the reply is released: `current.generation`, rows tagged `current.tag`.
  */
-function manualFetch(total = 100_000, current = { generation: 0, tag: "a" }) {
+function manualFetch(total = 100_000, current: { generation: number; tag: string; total?: number } = { generation: 0, tag: "a" }) {
   const pending: { start: number; end: number; resolve: () => void; reject: (e: unknown) => void }[] = [];
   const fetch = vi.fn((_id: number, start: number, end: number) => {
     return new Promise<GraphPage>((resolve, reject) => {
@@ -31,7 +31,7 @@ function manualFetch(total = 100_000, current = { generation: 0, tag: "a" }) {
         end,
         resolve: () => {
           const rows = [];
-          for (let i = start; i < Math.min(end, total); i++) rows.push(row(i, current.tag));
+          for (let i = start; i < Math.min(end, current.total ?? total); i++) rows.push(row(i, current.tag));
           resolve(page(rows, current.generation));
         },
         reject,
@@ -310,4 +310,28 @@ test("dispose and invalidate stop pending retries", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("a new generation that knows few rows yet keeps the old rows that covered the view", async () => {
+  const current: { generation: number; tag: string; total?: number } = { generation: 0, tag: "old" };
+  const { fetch, flush } = manualFetch(100_000, current);
+  const cache = createRowCache(1, fetch);
+  cache.setKnown(100_000);
+  cache.setGeneration(0);
+  cache.ensure(0, 26);
+  await flush();
+  // Generation 1 has laid out 5 rows: its first page arrives, short of the view.
+  current.generation = 1;
+  current.tag = "one";
+  current.total = 5;
+  cache.setKnown(5);
+  cache.setGeneration(1);
+  await flush();
+  expect(cache.get(3)?.oid).toBe("one3");
+  // Replaced again, still knowing no rows: generation 0's rows are still the ones to draw.
+  cache.setKnown(0);
+  cache.setGeneration(2);
+  const v = cache.view(0, 26, 26);
+  expect(v.stale).toBe(true);
+  expect(v.row(12)?.oid).toBe("old12");
 });

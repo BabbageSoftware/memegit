@@ -69,7 +69,16 @@ pub async fn graph_rows(
     start: u32,
     end: u32,
 ) -> Result<GraphPage, CoreError> {
-    let graph = state.graph(id)?;
+    graph_rows_in(&state, id, start, end).await
+}
+
+async fn graph_rows_in(
+    state: &AppState,
+    id: RepoId,
+    start: u32,
+    end: u32,
+) -> Result<GraphPage, CoreError> {
+    let graph = live_graph(state, id)?;
     off_runtime(move || Ok(page(&graph, start, end))).await
 }
 
@@ -80,8 +89,35 @@ pub async fn graph_index_of(
     id: RepoId,
     oid: String,
 ) -> Result<GraphIndex, CoreError> {
-    let graph = state.graph(id)?;
+    graph_index_of_in(&state, id, oid).await
+}
+
+async fn graph_index_of_in(
+    state: &AppState,
+    id: RepoId,
+    oid: String,
+) -> Result<GraphIndex, CoreError> {
+    let graph = live_graph(state, id)?;
     off_runtime(move || Ok(index_of(&graph, &oid))).await
+}
+
+/// Whether repository `id`'s folder has disappeared. A tab whose folder is gone shows
+/// only that, whenever it is shown: the `RepoGone` event comes once.
+#[tauri::command]
+pub fn repo_gone(state: State<'_, AppState>, id: RepoId) -> Result<bool, CoreError> {
+    repo_gone_in(&state, id)
+}
+
+fn repo_gone_in(state: &AppState, id: RepoId) -> Result<bool, CoreError> {
+    state.is_gone(id)
+}
+
+/// Repository `id`'s graph, unless its tab is closed or its folder is gone: then the
+/// error every other command for it gives. Takes `session` and `gone`, then `graphs`,
+/// one at a time; the store is read after every lock is released.
+fn live_graph(state: &AppState, id: RepoId) -> Result<Arc<Graph>, CoreError> {
+    state.repo(id)?;
+    state.graph(id)
 }
 
 fn page(graph: &Graph, start: u32, end: u32) -> GraphPage {
@@ -101,7 +137,11 @@ fn index_of(graph: &Graph, oid: &str) -> GraphIndex {
 /// How many graph rows are known, whether the walk is complete, and the graph's generation.
 #[tauri::command]
 pub async fn graph_len(state: State<'_, AppState>, id: RepoId) -> Result<GraphLength, CoreError> {
-    let graph = state.graph(id)?;
+    graph_len_in(&state, id)
+}
+
+fn graph_len_in(state: &AppState, id: RepoId) -> Result<GraphLength, CoreError> {
+    let graph = live_graph(state, id)?;
     let len = graph.store.len();
     Ok(GraphLength {
         generation: graph.generation,
@@ -118,7 +158,15 @@ pub async fn graph_search(
     id: RepoId,
     query: String,
 ) -> Result<Vec<u32>, CoreError> {
-    let graph = state.graph(id)?;
+    graph_search_in(&state, id, query).await
+}
+
+async fn graph_search_in(
+    state: &AppState,
+    id: RepoId,
+    query: String,
+) -> Result<Vec<u32>, CoreError> {
+    let graph = live_graph(state, id)?;
     off_runtime(move || Ok(graph.store.search(&query))).await
 }
 
@@ -357,6 +405,67 @@ mod tests {
             exact: false,
         };
         (dir, graph, oids)
+    }
+
+    /// An app state with one open repository, `a`, whose folder is reported gone.
+    fn gone_repo() -> (tempfile::TempDir, AppState, RepoId) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("a");
+        std::fs::create_dir_all(&path).unwrap();
+        let out = std::process::Command::new("git")
+            .args(["-c", "commit.gpgsign=false", "init", "-q"])
+            .current_dir(&path)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let id = state.open(&path).unwrap().id;
+        state.mark_gone(id);
+        (dir, state, id)
+    }
+
+    fn is_missing(e: CoreError) {
+        assert_eq!(e.kind, ErrorKind::NotARepo);
+        assert!(e.message.contains("is missing"), "{}", e.message);
+    }
+
+    #[test]
+    fn every_graph_command_on_a_gone_repository_gives_the_missing_folder_error() {
+        let (_dir, state, id) = gone_repo();
+        is_missing(graph_len_in(&state, id).unwrap_err());
+        is_missing(tauri::async_runtime::block_on(graph_rows_in(&state, id, 0, 10)).unwrap_err());
+        is_missing(
+            tauri::async_runtime::block_on(graph_search_in(&state, id, "x".into())).unwrap_err(),
+        );
+        is_missing(
+            tauri::async_runtime::block_on(graph_index_of_in(&state, id, "0".repeat(40)))
+                .unwrap_err(),
+        );
+        // The same error the repository's other commands give.
+        is_missing(state.repo(id).unwrap_err());
+    }
+
+    #[test]
+    fn repo_gone_tells_whether_the_folder_is_gone() {
+        let (_dir, state, id) = gone_repo();
+        assert!(repo_gone_in(&state, id).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let other = state.open(&path).unwrap().id;
+        assert!(!repo_gone_in(&state, other).unwrap());
+        state.close(other).unwrap();
+        assert_eq!(
+            repo_gone_in(&state, other).unwrap_err().kind,
+            ErrorKind::NotARepo
+        );
     }
 
     #[test]
