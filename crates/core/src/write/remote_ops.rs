@@ -22,11 +22,12 @@ use std::sync::{Arc, Mutex};
 
 use unicode_normalization::UnicodeNormalization;
 
+use crate::platform::{self, DirIdentity};
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
 use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_cancellable};
 use crate::write::progress::{Progress, Throttle, parse_line};
 use crate::write::{CancelToken, GitCmd, GitRunner, RepoWriter, WriteTurn};
-use crate::{CoreError, ErrorKind, HeadState, Repo, Result, platform};
+use crate::{CoreError, ErrorKind, HeadState, Repo, Result};
 
 /// Placed before the subcommand of every command here.
 const NO_PROGRAM_TRANSPORTS: [&str; 4] = [
@@ -165,12 +166,20 @@ struct Claim {
 
 impl Claim {
     /// Also holds the identity of the folder at `dest`, which exists now; refused when
-    /// another clone holds it. Holds nothing more where the platform gives no identity.
+    /// another clone holds it, and when `dest` is no longer a folder (replaced since it
+    /// was prepared). Holds nothing more where the platform gives no identity.
     fn claim_identity(&mut self) -> Result<()> {
-        let Some((device, inode)) = platform::dir_identity(&self.dest) else {
-            return Ok(());
+        let entry = match platform::dir_identity(&self.dest) {
+            DirIdentity::Folder(device, inode) => Held::Dir(device, inode),
+            DirIdentity::Unsupported => return Ok(()),
+            DirIdentity::NotAFolder => {
+                return Err(refused(format!(
+                    "{} changed while the clone was being prepared and is no longer a \
+                     folder. Choose another folder.",
+                    self.dest.display()
+                )));
+            }
         };
-        let entry = Held::Dir(device, inode);
         let mut cloning = CLONING.lock().unwrap_or_else(|e| e.into_inner());
         if !cloning.insert(entry.clone()) {
             return Err(busy(&self.dest));
@@ -726,6 +735,25 @@ mod tests {
         let err = second.into_inner().unwrap().unwrap_err();
         assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
         assert!(err.message.contains("already running"), "{err:?}");
+    }
+
+    /// A folder replaced by something else between its preparation and the identity claim
+    /// gives no identity: the clone is refused and removes nothing.
+    #[test]
+    fn a_folder_replaced_after_preparation_is_refused_and_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let dest = base.join("repo");
+        let mut claim = claim_destination(&dest, ClaimName::Yes).unwrap();
+        assert!(matches!(prepare_destination(&dest).unwrap(), Made::Folder));
+        std::fs::remove_dir(&dest).unwrap();
+        std::fs::write(&dest, "someone else's file\n").unwrap();
+
+        let err = claim.claim_identity().unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+        assert!(err.message.contains("Choose another folder"), "{err:?}");
+        drop(claim);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"someone else's file\n");
     }
 
     /// The other order: A creates the folder, B finds it empty and claims its identity

@@ -43,10 +43,12 @@ pub(super) fn is_executable(path: &Path) -> bool {
 }
 
 /// Device and inode of the folder at `path`, not following a symbolic link.
-pub(super) fn dir_identity(path: &Path) -> Option<(u64, u64)> {
+pub(super) fn dir_identity(path: &Path) -> super::DirIdentity {
     use std::os::unix::fs::MetadataExt;
-    let meta = path.symlink_metadata().ok()?;
-    meta.is_dir().then(|| (meta.dev(), meta.ino()))
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => super::DirIdentity::Folder(meta.dev(), meta.ino()),
+        _ => super::DirIdentity::NotAFolder,
+    }
 }
 
 /// A program that answers nothing and exits non-zero, for prompts no one may answer.

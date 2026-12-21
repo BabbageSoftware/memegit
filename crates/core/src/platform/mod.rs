@@ -89,10 +89,20 @@ pub fn is_executable(path: &Path) -> bool {
     imp::is_executable(path)
 }
 
-/// The identity of the folder at `path` (device and inode), read without following a
-/// symbolic link: two paths with the same identity are one folder on disk. `None` when
-/// `path` is not a real folder, cannot be read, or the platform gives no identity.
-pub fn dir_identity(path: &Path) -> Option<(u64, u64)> {
+/// What [`dir_identity`] found at a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirIdentity {
+    /// A real folder, with its device and inode: two paths with the same identity are
+    /// one folder on disk.
+    Folder(u64, u64),
+    /// Not a real folder (missing, a file, a symbolic link), or it cannot be read.
+    NotAFolder,
+    /// This platform gives no identity for folders.
+    Unsupported,
+}
+
+/// The identity of the folder at `path`, read without following a symbolic link.
+pub fn dir_identity(path: &Path) -> DirIdentity {
     imp::dir_identity(path)
 }
 
