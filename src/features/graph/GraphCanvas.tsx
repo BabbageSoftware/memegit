@@ -136,6 +136,7 @@ class GraphView {
   dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.frame);
+    this.cache.dispose();
     for (const stop of this.stops) stop();
   }
 

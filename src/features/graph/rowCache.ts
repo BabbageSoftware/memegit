@@ -18,20 +18,33 @@ export const LOOK_AHEAD_PAGES = 1;
  * per row on average), so this bounds the cache to about 3,000 rows.
  */
 export const MAX_PAGES = 6;
+/**
+ * Requests on their way at once. A fast jump crosses many pages; only the pages still
+ * wanted when a slot frees are asked for, the visible ones first.
+ */
+export const MAX_IN_FLIGHT = 4;
+/** After a page fails, it is not asked for again for this long. */
+export const RETRY_MS = 1000;
 
 export type FetchRows = (id: RepoId, start: number, end: number) => Promise<GraphRow[]>;
 
 export type RowCacheOptions = {
-  /** Called after a page arrives, so the owner can redraw. */
+  /** Called after a page arrives, or when a failed page may be retried, so the owner can redraw. */
   onRows?: () => void;
-  /** Called when a request fails. The page is asked for again by the next `ensure`. */
+  /**
+   * Called when a request fails: once, until a page arrives again. A failed page is
+   * retried after {@link RETRY_MS}.
+   */
   onError?: (e: unknown) => void;
 };
 
 export type RowCache = {
   /** The row at `index`, if its page has arrived. */
   get(index: number): GraphRow | undefined;
-  /** Makes sure rows `start..end` and one page either side are fetched or on their way. */
+  /**
+   * Plans rows `start..end` and one page either side: the visible pages first, then the
+   * look-ahead. Pages planned earlier and no longer wanted are not asked for.
+   */
   ensure(start: number, end: number): void;
   /** Drops every page and every reply on its way, then fetches the last range ensured. */
   invalidate(): void;
@@ -40,6 +53,8 @@ export type RowCache = {
    * core was still laying the graph out, is fetched again once more of it is known.
    */
   setKnown(known: number): void;
+  /** Stops retry timers; replies still on their way are dropped. */
+  dispose(): void;
 };
 
 type Page = { rows: GraphRow[]; used: number };
@@ -47,21 +62,37 @@ type Page = { rows: GraphRow[]; used: number };
 export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOptions = {}): RowCache {
   const pages = new Map<number, Page>();
   const inFlight = new Set<number>();
+  /** Pages that failed, until they may be asked for again. */
+  const resting = new Map<number, ReturnType<typeof setTimeout>>();
   // Replies are tagged with the epoch they were asked in; `invalidate` moves to the next.
   let epoch = 0;
   let known = Infinity;
   let clock = 0;
-  let wanted: { first: number; last: number } | null = null;
+  /** The pages wanted now, in the order to ask for them. */
+  let plan: number[] = [];
   let lastRange: [number, number] | null = null;
+  /** A failure has been reported and no page has arrived since. */
+  let reported = false;
 
   function isComplete(page: number, p: Page) {
     return p.rows.length >= Math.min(PAGE_SIZE, known - page * PAGE_SIZE);
   }
 
-  function request(page: number) {
-    if (inFlight.has(page)) return;
+  function needs(page: number) {
+    if (inFlight.has(page) || resting.has(page)) return false;
     const have = pages.get(page);
-    if (have && isComplete(page, have)) return;
+    return !have || !isComplete(page, have);
+  }
+
+  /** Asks for planned pages while a slot is free. */
+  function pump() {
+    for (const page of plan) {
+      if (inFlight.size >= MAX_IN_FLIGHT) return;
+      if (needs(page)) request(page);
+    }
+  }
+
+  function request(page: number) {
     inFlight.add(page);
     const asked = epoch;
     const start = page * PAGE_SIZE;
@@ -69,23 +100,40 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
       (rows) => {
         if (asked !== epoch) return;
         inFlight.delete(page);
-        pages.set(page, { rows, used: ++clock });
-        evict();
+        reported = false;
+        // A page the view has moved past is not worth a slot in a full cache.
+        if (plan.includes(page) || pages.size < MAX_PAGES) {
+          pages.set(page, { rows, used: ++clock });
+          evict();
+        }
+        pump();
         options.onRows?.();
       },
       (e) => {
         if (asked !== epoch) return;
         inFlight.delete(page);
-        options.onError?.(e);
+        resting.set(
+          page,
+          setTimeout(() => {
+            resting.delete(page);
+            pump();
+            options.onRows?.();
+          }, RETRY_MS),
+        );
+        if (!reported) {
+          reported = true;
+          options.onError?.(e);
+        }
+        pump();
       },
     );
   }
 
-  /** Drops the least recently used pages outside the range last asked for. */
+  /** Drops the least recently used pages outside the plan. */
   function evict() {
     if (pages.size <= MAX_PAGES) return;
     const spare = [...pages.entries()]
-      .filter(([page]) => !wanted || page < wanted.first || page > wanted.last)
+      .filter(([page]) => !plan.includes(page))
       .sort((a, b) => a[1].used - b[1].used);
     for (const [page] of spare) {
       if (pages.size <= MAX_PAGES) break;
@@ -97,18 +145,28 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
     lastRange = [start, end];
     const end_ = Math.min(end, known);
     if (end_ <= start) {
-      wanted = null;
+      plan = [];
       return;
     }
     const lastPage = Math.floor((known - 1) / PAGE_SIZE);
-    const first = Math.max(0, Math.floor(start / PAGE_SIZE) - LOOK_AHEAD_PAGES);
-    const last = Math.min(lastPage, Math.floor((end_ - 1) / PAGE_SIZE) + LOOK_AHEAD_PAGES);
-    wanted = { first, last };
-    for (let page = first; page <= last; page++) {
+    const first = Math.floor(start / PAGE_SIZE);
+    const last = Math.floor((end_ - 1) / PAGE_SIZE);
+    plan = [];
+    for (let page = first; page <= last; page++) plan.push(page);
+    for (let k = 1; k <= LOOK_AHEAD_PAGES; k++) {
+      if (last + k <= lastPage) plan.push(last + k);
+      if (first - k >= 0) plan.push(first - k);
+    }
+    for (const page of plan) {
       const have = pages.get(page);
       if (have) have.used = ++clock;
-      request(page);
     }
+    pump();
+  }
+
+  function clearResting() {
+    for (const timer of resting.values()) clearTimeout(timer);
+    resting.clear();
   }
 
   return {
@@ -121,10 +179,18 @@ export function createRowCache(id: RepoId, fetch: FetchRows, options: RowCacheOp
       epoch++;
       pages.clear();
       inFlight.clear();
+      clearResting();
+      reported = false;
       if (lastRange) ensure(lastRange[0], lastRange[1]);
     },
     setKnown(n) {
       known = n;
+    },
+    dispose() {
+      epoch++;
+      inFlight.clear();
+      clearResting();
+      plan = [];
     },
   };
 }

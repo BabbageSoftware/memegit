@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import type { GraphRow } from "../../ipc/bindings";
-import { createRowCache, MAX_PAGES, PAGE_SIZE } from "./rowCache";
+import { createRowCache, MAX_IN_FLIGHT, MAX_PAGES, PAGE_SIZE, RETRY_MS } from "./rowCache";
 
 function row(index: number, tag = "a"): GraphRow {
   return {
@@ -149,15 +149,96 @@ test("the cache keeps a bounded number of pages", async () => {
   expect(cache.get((MAX_PAGES * 3 - 1) * PAGE_SIZE)).toBeDefined();
 });
 
-test("a failed page is reported and asked for again", async () => {
-  const onError = vi.fn();
-  const fetch = vi.fn().mockRejectedValueOnce({ kind: "Internal", message: "x" }).mockResolvedValue([row(0)]);
-  const cache = createRowCache(1, fetch, { onError });
-  cache.setKnown(1);
-  cache.ensure(0, 1);
+test("a fast sweep asks for few pages and serves the last window first", async () => {
+  const { fetch, pending, flush } = manualFetch();
+  const cache = createRowCache(1, fetch);
+  cache.setKnown(100_000);
+  // Replies are held while the view crosses 50 pages, one per frame.
+  for (let page = 0; page < 50; page++) cache.ensure(page * PAGE_SIZE + 10, page * PAGE_SIZE + 40);
+  expect(fetch.mock.calls.length).toBeLessThanOrEqual(MAX_IN_FLIGHT + 3);
+  // As the held replies come back, the next requests are the last window, visible page first.
+  fetch.mockClear();
+  const held = pending.splice(0);
+  for (const p of held) p.resolve();
   await new Promise((r) => setTimeout(r, 0));
-  expect(onError).toHaveBeenCalledTimes(1);
-  cache.ensure(0, 1);
-  await new Promise((r) => setTimeout(r, 0));
-  expect(cache.get(0)?.oid).toBe("a0");
+  expect(ranges(fetch)).toEqual([
+    [49 * PAGE_SIZE, 50 * PAGE_SIZE],
+    [50 * PAGE_SIZE, 51 * PAGE_SIZE],
+    [48 * PAGE_SIZE, 49 * PAGE_SIZE],
+  ]);
+  await flush();
+  expect(cache.get(49 * PAGE_SIZE + 20)).toBeDefined();
+});
+
+test("a page that keeps failing is reported once", async () => {
+  vi.useFakeTimers();
+  try {
+    const onError = vi.fn();
+    const fetch = vi.fn().mockRejectedValue({ kind: "Io", message: "gone" });
+    const cache = createRowCache(1, fetch, { onError });
+    cache.setKnown(100_000);
+    for (let i = 0; i < 30; i++) {
+      cache.ensure(0, 30);
+      await vi.advanceTimersByTimeAsync(RETRY_MS / 3);
+    }
+    expect(onError).toHaveBeenCalledTimes(1);
+    // Retried, but no faster than the backoff allows.
+    expect(fetch.mock.calls.filter(([, s]) => s === 0).length).toBeLessThanOrEqual(11);
+    expect(cache.get(0)).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a failed page is retried after the backoff and the owner is asked to redraw", async () => {
+  vi.useFakeTimers();
+  try {
+    const onError = vi.fn();
+    const onRows = vi.fn();
+    const fetch = vi.fn().mockRejectedValueOnce({ kind: "Internal", message: "x" }).mockResolvedValue([row(0)]);
+    const cache = createRowCache(1, fetch, { onError, onRows });
+    cache.setKnown(1);
+    cache.ensure(0, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onError).toHaveBeenCalledTimes(1);
+    cache.ensure(0, 1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    // No further `ensure`: the backoff ends, the page is asked for again and arrives.
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(cache.get(0)?.oid).toBe("a0");
+    expect(onRows).toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("dispose and invalidate stop pending retries", async () => {
+  vi.useFakeTimers();
+  try {
+    const onRows = vi.fn();
+    const fetch = vi.fn().mockRejectedValue({ kind: "Io", message: "gone" });
+    const cache = createRowCache(1, fetch, { onRows, onError: () => {} });
+    cache.setKnown(1);
+    cache.ensure(0, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    cache.dispose();
+    await vi.advanceTimersByTimeAsync(RETRY_MS * 3);
+    expect(onRows).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    const again = createRowCache(1, fetch, { onRows, onError: () => {} });
+    again.setKnown(1);
+    again.ensure(0, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    fetch.mockClear();
+    again.invalidate(); // asks again at once, with no timer left behind
+    await vi.advanceTimersByTimeAsync(0);
+    again.dispose();
+    await vi.advanceTimersByTimeAsync(RETRY_MS * 3);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(onRows).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
