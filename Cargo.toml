@@ -10,6 +10,9 @@ publish = false
 
 [workspace.dependencies]
 memegit-core = { path = "crates/core" }
+gix = { version = "0.91.0", default-features = false, features = ["sha1", "parallel"] }
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
+tempfile = "3.27.0"
 thiserror = "2.0.21"

@@ -1,0 +1,84 @@
+//! `TestRepo`: a real Git repository in a temporary folder, built with the `git` on `PATH`.
+#![allow(dead_code)] // each test file uses a different part of the helper
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use memegit_core::Repo;
+
+/// A repository in its own temporary folder, removed on drop.
+///
+/// Git runs with no system config and an empty global config, so the user's settings
+/// (hooks, signing, default branch) cannot change what a test sees.
+pub struct TestRepo {
+    _root: tempfile::TempDir,
+    path: PathBuf,
+    global_config: PathBuf,
+}
+
+impl TestRepo {
+    /// An empty repository on branch `main`, with a test identity.
+    pub fn new() -> Self {
+        let root = tempfile::tempdir().expect("create temp dir");
+        let base = root.path().canonicalize().expect("canonicalize temp dir");
+        let path = base.join("repo");
+        let global_config = base.join("gitconfig");
+        std::fs::create_dir(&path).expect("create repo dir");
+        std::fs::write(&global_config, "").expect("write empty global config");
+        let repo = Self {
+            _root: root,
+            path,
+            global_config,
+        };
+        repo.git(&["init", "-q", "-b", "main"]);
+        repo.git(&["config", "user.name", "Test"]);
+        repo.git(&["config", "user.email", "test@example.com"]);
+        repo.git(&["config", "commit.gpgsign", "false"]);
+        repo
+    }
+
+    /// The working tree root (canonical).
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The repository opened through the core.
+    pub fn repo(&self) -> Repo {
+        Repo::open(&self.path).expect("open test repo")
+    }
+
+    /// Writes `contents` to `rel`, creating parent folders.
+    pub fn write(&self, rel: &str, contents: &[u8]) {
+        let file = self.path.join(rel);
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).expect("create parent dirs");
+        }
+        std::fs::write(file, contents).expect("write file");
+    }
+
+    /// Runs `git args` in the working tree and returns trimmed stdout; panics on failure.
+    pub fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&self.path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &self.global_config)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_MESSAGES", "C")
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    /// Stages everything and commits with `msg`; returns the new commit's id.
+    pub fn commit(&self, msg: &str) -> String {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "--allow-empty", "-m", msg]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+}

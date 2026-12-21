@@ -1,5 +1,11 @@
 //! Tauri shell: registers typed commands and starts the window.
 
+mod commands;
+mod events;
+mod settings;
+pub mod state;
+
+use tauri::Manager;
 use tauri_specta::{Builder, collect_commands};
 
 /// The app's version, as built.
@@ -11,14 +17,32 @@ fn app_version() -> String {
 /// Every command and type the interface can reach; also the source of `src/ipc/bindings.ts`.
 fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
-        .commands(collect_commands![app_version])
+        .commands(collect_commands![
+            app_version,
+            commands::repo::startup_check,
+            commands::repo::repo_open_dialog,
+            commands::repo::repo_open_recent,
+            commands::repo::repo_init_dialog,
+            commands::repo::repo_close,
+            commands::repo::session_restore,
+            commands::repo::tab_activate,
+        ])
+        .events(events::all())
         .typ::<memegit_core::CoreError>()
 }
 
 pub fn run() {
     let builder = specta_builder();
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(builder.invoke_handler())
+        .setup(move |app| {
+            builder.mount_events(app)?;
+            let config_dir = app.path().app_config_dir()?;
+            let git = memegit_core::platform::locate_git();
+            app.manage(state::AppState::new(config_dir, git));
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running memegit");
 }

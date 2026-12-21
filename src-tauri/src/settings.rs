@@ -1,0 +1,152 @@
+//! The settings file: theme, recent repositories, and the open tabs.
+//!
+//! Lives at `<app_config_dir>/settings.json`. Every function takes the directory,
+//! so the logic runs in tests without an app.
+
+use std::path::Path;
+
+use memegit_core::{CoreError, ErrorKind, Result};
+use serde::{Deserialize, Serialize};
+
+const FILE: &str = "settings.json";
+
+/// The persisted settings. Unknown or missing fields fall back to defaults.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: Theme,
+    /// Working tree paths, most recently opened first.
+    pub recent: Vec<String>,
+    /// Working tree paths of the open tabs, in tab order.
+    pub open_tabs: Vec<String>,
+    /// Index into `open_tabs`.
+    pub active_tab: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// Reads the settings in `dir`. A missing file gives defaults; an unreadable one is
+/// kept as `settings.json.bad` and defaults are used, so a bad file never stops launch.
+pub fn load(dir: &Path) -> Settings {
+    let path = dir.join(FILE);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Settings::default();
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(settings) => settings,
+        Err(_) => {
+            // Keep the unreadable file for the user; a failed rename only loses the copy.
+            let _ = std::fs::rename(&path, dir.join(format!("{FILE}.bad")));
+            Settings::default()
+        }
+    }
+}
+
+/// Writes the settings to `dir` atomically: a temporary file, then a rename.
+pub fn save(dir: &Path, settings: &Settings) -> Result<()> {
+    let tmp = dir.join(format!("{FILE}.tmp"));
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let json = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
+        let mut file = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut file, &json)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, dir.join(FILE))
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        io_error(&dir.join(FILE), e)
+    })
+}
+
+fn io_error(path: &Path, e: std::io::Error) -> CoreError {
+    CoreError {
+        kind: ErrorKind::Io,
+        message: format!("Could not save settings to {}.", path.display()),
+        detail: Some(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load(dir.path()), Settings::default());
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings {
+            theme: Theme::Dark,
+            recent: vec!["/a".into(), "/b".into()],
+            open_tabs: vec!["/b".into()],
+            active_tab: 0,
+        };
+        save(&dir.path().join("nested"), &s).unwrap();
+        assert_eq!(load(&dir.path().join("nested")), s);
+    }
+
+    #[test]
+    fn settings_survive_a_corrupt_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(FILE), b"{ not json").unwrap();
+        assert_eq!(load(dir.path()), Settings::default());
+        assert_eq!(
+            std::fs::read(dir.path().join("settings.json.bad")).unwrap(),
+            b"{ not json"
+        );
+        assert!(!dir.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn settings_write_is_atomic() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let big = |n: usize| Settings {
+            recent: (0..2000).map(|i| format!("/repo/{n}/{i}")).collect(),
+            ..Settings::default()
+        };
+        save(&path, &big(0)).unwrap();
+
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = {
+            let (path, stop) = (path.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut reads = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let text = std::fs::read_to_string(path.join(FILE)).unwrap();
+                    let parsed: Settings = serde_json::from_str(&text)
+                        .unwrap_or_else(|e| panic!("partial file observed: {e}"));
+                    assert_eq!(parsed.recent.len(), 2000);
+                    reads += 1;
+                }
+                reads
+            })
+        };
+        for n in 1..200 {
+            save(&path, &big(n)).unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(reader.join().unwrap() > 0);
+
+        let names: Vec<_> = std::fs::read_dir(&path)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec![FILE.to_string()],
+            "no temporary file left behind"
+        );
+    }
+}

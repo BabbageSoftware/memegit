@@ -1,0 +1,190 @@
+//! An open repository: where it lives, what HEAD is, and safe paths inside it.
+
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use crate::platform::GitLocation;
+use crate::{CoreError, ErrorKind, Result};
+
+/// An open, non-bare repository. Cheap to clone and safe to share between threads;
+/// [`Repo::gix`] hands out a `gix::Repository` for the calling thread.
+#[derive(Clone)]
+pub struct Repo {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    sync: gix::ThreadSafeRepository,
+    /// Canonical working tree root.
+    workdir: PathBuf,
+    /// Canonical `.git` directory (or the worktree's git dir).
+    git_dir: PathBuf,
+}
+
+/// What HEAD points at.
+#[derive(serde::Serialize, specta::Type, Clone, PartialEq, Debug)]
+pub enum HeadState {
+    /// On a branch that has commits: its short name.
+    Branch(String),
+    /// Not on a branch: the commit id in hex.
+    Detached(String),
+    /// On a branch with no commits yet: its short name.
+    Unborn(String),
+}
+
+/// Environment for a `git` child that must never wait on a person. The askpass
+/// variables join these once the askpass helper exists.
+const NO_PROMPT_ENV: [(&str, &str); 6] = [
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("SSH_ASKPASS_REQUIRE", "force"),
+    ("GIT_EDITOR", "true"),
+    ("GIT_SEQUENCE_EDITOR", "true"),
+    ("GIT_MERGE_AUTOEDIT", "no"),
+    ("LC_MESSAGES", "C"),
+];
+
+impl Repo {
+    /// Opens the repository containing `path`, searching upward from it.
+    ///
+    /// `NotARepo` when no repository contains `path`; `BareRepo` when it has no working tree.
+    pub fn open(path: &Path) -> Result<Repo> {
+        let sync = gix::ThreadSafeRepository::discover(path).map_err(|e| CoreError {
+            kind: ErrorKind::NotARepo,
+            message: format!("{} is not a Git repository.", path.display()),
+            detail: Some(e.to_string()),
+        })?;
+        let Some(workdir) = sync.work_dir() else {
+            return Err(CoreError::new(
+                ErrorKind::BareRepo,
+                format!(
+                    "{} is a bare repository, which has no working files to show.",
+                    path.display()
+                ),
+            ));
+        };
+        let workdir = canonical(workdir)?;
+        let git_dir = canonical(sync.git_dir())?;
+        Ok(Repo {
+            inner: Arc::new(Inner {
+                sync,
+                workdir,
+                git_dir,
+            }),
+        })
+    }
+
+    /// Runs `git init` in the existing folder `path` and opens the result.
+    pub fn init(path: &Path, git: &GitLocation) -> Result<Repo> {
+        let out = Command::new(&git.path)
+            .args(["init", "--quiet"])
+            .current_dir(path)
+            .envs(NO_PROMPT_ENV)
+            .output()
+            .map_err(|e| io_error(path, e))?;
+        if !out.status.success() {
+            return Err(CoreError {
+                kind: ErrorKind::GitFailed,
+                message: format!("git init failed in {}.", path.display()),
+                detail: Some(String::from_utf8_lossy(&out.stderr).into_owned()),
+            });
+        }
+        Repo::open(path)
+    }
+
+    /// The working tree root, canonical.
+    pub fn workdir(&self) -> &Path {
+        &self.inner.workdir
+    }
+
+    /// The git directory, canonical.
+    pub fn git_dir(&self) -> &Path {
+        &self.inner.git_dir
+    }
+
+    /// The working tree folder's name, for tab titles.
+    pub fn name(&self) -> String {
+        match self.inner.workdir.file_name() {
+            Some(name) => name.to_string_lossy().into_owned(),
+            None => self.inner.workdir.display().to_string(),
+        }
+    }
+
+    /// Where HEAD points now, read fresh from disk.
+    pub fn head(&self) -> Result<HeadState> {
+        let repo = self.gix();
+        let head = repo.head().map_err(|e| CoreError {
+            kind: ErrorKind::Io,
+            message: "Could not read HEAD.".into(),
+            detail: Some(e.to_string()),
+        })?;
+        let short = |name: &gix::refs::FullNameRef| name.shorten().to_string();
+        Ok(match (head.referent_name(), head.id()) {
+            (Some(name), _) if head.is_unborn() => HeadState::Unborn(short(name)),
+            (Some(name), _) => HeadState::Branch(short(name)),
+            (None, Some(id)) => HeadState::Detached(id.to_string()),
+            (None, None) => {
+                return Err(CoreError::new(ErrorKind::Io, "HEAD points at nothing."));
+            }
+        })
+    }
+
+    /// Turns a repo-relative path from the interface into an absolute path that is
+    /// guaranteed to stay inside the working tree, following existing symlinks.
+    ///
+    /// `PathOutsideRepo` for absolute paths, `..`, NUL bytes, or a symlink that leaves the tree.
+    pub fn resolve_inside(&self, rel: &str) -> Result<PathBuf> {
+        let outside = || {
+            CoreError::new(
+                ErrorKind::PathOutsideRepo,
+                format!("{rel:?} is outside the repository."),
+            )
+        };
+        if rel.contains('\0') {
+            return Err(outside());
+        }
+        let rel_path = Path::new(rel);
+        if !rel_path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(outside());
+        }
+        let joined = self.inner.workdir.join(rel_path);
+        // The deepest part of the path that exists decides where it really leads.
+        let existing = joined
+            .ancestors()
+            .find(|p| p.symlink_metadata().is_ok())
+            .ok_or_else(outside)?;
+        let real = existing.canonicalize().map_err(|_| outside())?;
+        if !real.starts_with(&self.inner.workdir) {
+            return Err(outside());
+        }
+        Ok(joined)
+    }
+
+    /// A `gix` handle for the calling thread.
+    pub fn gix(&self) -> gix::Repository {
+        self.inner.sync.to_thread_local()
+    }
+}
+
+impl std::fmt::Debug for Repo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Repo")
+            .field("workdir", &self.inner.workdir)
+            .finish_non_exhaustive()
+    }
+}
+
+fn canonical(path: &Path) -> Result<PathBuf> {
+    path.canonicalize().map_err(|e| io_error(path, e))
+}
+
+fn io_error(path: &Path, e: std::io::Error) -> CoreError {
+    CoreError {
+        kind: ErrorKind::Io,
+        message: format!("Could not access {}.", path.display()),
+        detail: Some(e.to_string()),
+    }
+}

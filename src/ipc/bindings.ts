@@ -8,6 +8,26 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/** The app's version, as built. */
 	appVersion: (options?: InvokeOptions) => __TAURI_INVOKE<string>("app_version", undefined, options),
+	/** Succeeds when a Git at least 2.35 was found at launch. */
+	startupCheck: (options?: InvokeOptions) => __TAURI_INVOKE<null>("startup_check", undefined, options),
+	/**
+	 * Asks for a folder with the native dialog and opens the repository in it.
+	 * `None` when the dialog is cancelled.
+	 */
+	repoOpenDialog: (options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo | null>("repo_open_dialog", undefined, options),
+	/** Opens the `index`th entry of the recent list (`u32`: the bindings refuse `usize`). */
+	repoOpenRecent: (index: number, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo>("repo_open_recent", { index }, options),
+	/**
+	 * Asks for a folder with the native dialog, runs `git init` there, and opens it.
+	 * `None` when the dialog is cancelled.
+	 */
+	repoInitDialog: (options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo | null>("repo_init_dialog", undefined, options),
+	/** Closes a tab. */
+	repoClose: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<null>("repo_close", { id }, options),
+	/** The tabs to show at launch; saved tabs that no longer open are listed in `dropped`. */
+	sessionRestore: (options?: InvokeOptions) => __TAURI_INVOKE<SessionState>("session_restore", undefined, options),
+	/** Records which tab is active, so it is active again next launch. */
+	tabActivate: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<null>("tab_activate", { id }, options),
 };
 
 /** Built-in Tauri events */
@@ -66,6 +86,36 @@ export type CoreError_Serialize = {
 
 /**  What went wrong, so the interface can choose how to present it. */
 export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "PathOutsideRepo" | "GitFailed" | "NotMerged" | "Cancelled" | "PromptRefused" | "Busy" | "Io" | "Internal";
+
+/**  What HEAD points at. */
+export type HeadState = 
+/**  On a branch that has commits: its short name. */
+({ Branch: string }) & { Detached?: never; Unborn?: never } | 
+/**  Not on a branch: the commit id in hex. */
+({ Detached: string }) & { Branch?: never; Unborn?: never } | 
+/**  On a branch with no commits yet: its short name. */
+({ Unborn: string }) & { Branch?: never; Detached?: never };
+
+/**  The interface's handle for an open repository. Issued on open; never reused. */
+export type RepoId = number;
+
+/**  An open repository as the tab bar shows it. */
+export type RepoInfo = {
+	id: RepoId,
+	name: string,
+	path: string,
+	head: HeadState,
+};
+
+/**  The tabs restored at launch. */
+export type SessionState = {
+	tabs: RepoInfo[],
+	/**  Index into `tabs`; 0 when there are none. `u32`: the bindings refuse `usize`. */
+	active: number,
+	recent: string[],
+	/**  Saved tab paths that no longer open; already removed from the settings. */
+	dropped: string[],
+};
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

@@ -1,0 +1,154 @@
+mod common;
+
+use std::process::Command;
+
+use common::TestRepo;
+use memegit_core::platform::{MIN_GIT, locate_git, parse_git_version};
+use memegit_core::{ErrorKind, HeadState, Repo};
+
+#[test]
+fn open_rejects_a_plain_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert_eq!(
+        Repo::open(tmp.path()).unwrap_err().kind,
+        ErrorKind::NotARepo
+    );
+}
+
+#[test]
+fn open_rejects_a_missing_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gone = tmp.path().join("gone");
+    assert_eq!(Repo::open(&gone).unwrap_err().kind, ErrorKind::NotARepo);
+}
+
+#[test]
+fn open_rejects_a_bare_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("bare.git");
+    let status = Command::new("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&bare)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(Repo::open(&bare).unwrap_err().kind, ErrorKind::BareRepo);
+}
+
+#[test]
+fn open_from_a_subfolder_finds_the_root() {
+    let t = TestRepo::new();
+    t.write("a/b/file.txt", b"x");
+    let r = Repo::open(&t.path().join("a/b")).unwrap();
+    assert_eq!(r.workdir(), t.path());
+    assert_eq!(r.git_dir(), t.path().join(".git"));
+    assert_eq!(r.name(), "repo");
+}
+
+#[test]
+fn repo_is_send_sync_and_hands_out_thread_local_handles() {
+    fn assert_send_sync<T: Send + Sync + Clone>() {}
+    assert_send_sync::<Repo>();
+    let t = TestRepo::new();
+    let r = t.repo();
+    let clone = r.clone();
+    let workdir = std::thread::spawn(move || clone.gix().workdir().map(|p| p.to_path_buf()))
+        .join()
+        .unwrap();
+    assert!(workdir.is_some());
+}
+
+#[test]
+fn resolve_inside_rejects_escapes() {
+    let t = TestRepo::new();
+    let r = t.repo();
+    for p in ["../x", "/etc/passwd", "a/../../x", "a/\0b"] {
+        assert_eq!(
+            r.resolve_inside(p).unwrap_err().kind,
+            ErrorKind::PathOutsideRepo,
+            "{p:?}"
+        );
+    }
+    assert_eq!(
+        r.resolve_inside("dir/file name.txt").unwrap(),
+        t.path().join("dir/file name.txt")
+    );
+}
+
+#[test]
+fn resolve_inside_rejects_a_symlink_that_leaves_the_repo() {
+    let t = TestRepo::new();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), t.path().join("link")).unwrap();
+    let r = t.repo();
+    assert_eq!(
+        r.resolve_inside("link").unwrap_err().kind,
+        ErrorKind::PathOutsideRepo
+    );
+    assert_eq!(
+        r.resolve_inside("link/new.txt").unwrap_err().kind,
+        ErrorKind::PathOutsideRepo
+    );
+}
+
+#[test]
+fn resolve_inside_allows_a_symlink_that_stays_inside() {
+    let t = TestRepo::new();
+    t.write("real/file.txt", b"x");
+    std::os::unix::fs::symlink(t.path().join("real"), t.path().join("alias")).unwrap();
+    assert!(t.repo().resolve_inside("alias/file.txt").is_ok());
+}
+
+#[test]
+fn head_reports_branch_detached_and_unborn() {
+    let unborn = TestRepo::new();
+    assert_eq!(
+        unborn.repo().head().unwrap(),
+        HeadState::Unborn("main".into())
+    );
+
+    let branch = TestRepo::new();
+    branch.commit("first");
+    assert_eq!(
+        branch.repo().head().unwrap(),
+        HeadState::Branch("main".into())
+    );
+
+    let detached = TestRepo::new();
+    let oid = detached.commit("first");
+    detached.git(&["checkout", "-q", "--detach"]);
+    assert_eq!(detached.repo().head().unwrap(), HeadState::Detached(oid));
+}
+
+#[test]
+fn init_creates_a_repository_that_opens() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap().join("new project");
+    std::fs::create_dir(&dir).unwrap();
+    let git = locate_git().unwrap();
+    let r = Repo::init(&dir, &git).unwrap();
+    assert_eq!(r.workdir(), dir);
+    assert!(matches!(r.head().unwrap(), HeadState::Unborn(_)));
+}
+
+#[test]
+fn parses_git_versions() {
+    assert_eq!(
+        parse_git_version("git version 2.54.0 (Apple Git-157)"),
+        Some((2, 54, 0))
+    );
+    assert_eq!(
+        parse_git_version("git version 2.35.1.windows.2"),
+        Some((2, 35, 1))
+    );
+    assert_eq!(parse_git_version("git version 2.40\n"), Some((2, 40, 0)));
+    assert_eq!(parse_git_version("nonsense"), None);
+    assert_eq!(parse_git_version("git version x.y.z"), None);
+}
+
+#[test]
+fn locate_git_finds_a_new_enough_git() {
+    let git = locate_git().unwrap();
+    assert!(git.path.is_absolute(), "{:?}", git.path);
+    assert!(git.version >= MIN_GIT, "{:?}", git.version);
+}
