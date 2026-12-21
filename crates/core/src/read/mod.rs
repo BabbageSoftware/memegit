@@ -2,7 +2,9 @@
 //! `status::status_with_git`, the reference for the status tests and benchmark, runs `git`.
 
 pub mod commits;
+pub mod diff;
 pub mod refs;
+pub mod renames;
 pub mod status;
 
 use gix::bstr::BStr;

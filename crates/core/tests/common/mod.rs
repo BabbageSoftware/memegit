@@ -152,7 +152,7 @@ impl TestRepo {
         env.extend(self.isolation_env());
         let oplog = Arc::new(OpLog::new(|_| {}));
         let git = memegit_core::platform::locate_git().expect("locate git");
-        let runner = GitRunner::new(git, EnvSource::fixed(env), oplog.clone(), None);
+        let runner = GitRunner::new(git, EnvSource::fixed(env), oplog.clone(), None, None);
         (RepoWriter::new(self.repo(), Arc::new(runner)), oplog)
     }
 

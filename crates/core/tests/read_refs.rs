@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use common::TestRepo;
 use memegit_core::read::commits::{self, ChangeKind, FileChange};
@@ -556,4 +556,73 @@ fn refs_list_with_upstreams_on_history_fixture_is_fast() {
         .collect();
     assert!(wrong.is_empty(), "{wrong:?}");
     assert!(elapsed.as_millis() < 200, "{elapsed:?}");
+}
+
+#[test]
+fn details_bounds_the_rename_search_on_huge_files() {
+    let t = TestRepo::new();
+    let big: String = (0..5_000_000).map(|i| format!("line {i}\n")).collect();
+    assert!(big.len() > 50 * 1024 * 1024);
+    t.write("big_a.txt", big.as_bytes());
+    t.commit("big");
+    std::fs::remove_file(t.path().join("big_a.txt")).unwrap();
+    t.write("big_b.txt", format!("{big}one more\n").as_bytes());
+    let oid = t.commit("near-copy");
+    let repo = t.repo();
+
+    let started = Instant::now();
+    let d = commits::details(&repo, &oid).unwrap();
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_millis(100), "took {elapsed:?}");
+    // Each is larger than the diff size limit, so they are not compared.
+    assert_eq!(
+        d.files,
+        [
+            change("big_a.txt", None, ChangeKind::Deleted),
+            change("big_b.txt", None, ChangeKind::Added),
+        ]
+    );
+}
+
+#[test]
+fn details_bounds_the_rename_search_on_many_files() {
+    let t = TestRepo::new();
+    for i in 0..3_000 {
+        t.write(
+            &format!("old/{i}.txt"),
+            format!("old file {i}\n").as_bytes(),
+        );
+    }
+    t.write("keep/x.txt", b"moved unchanged\n");
+    t.commit("old");
+    t.git(&["rm", "-q", "-r", "old"]);
+    for i in 0..3_000 {
+        t.write(
+            &format!("new/{i}.txt"),
+            format!("new file {i}\n").as_bytes(),
+        );
+    }
+    t.git(&["mv", "keep/x.txt", "moved.txt"]);
+    let oid = t.commit("new");
+    let repo = t.repo();
+
+    let started = Instant::now();
+    let d = commits::details(&repo, &oid).unwrap();
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+    assert_eq!(d.files.len(), 6_001);
+    // Past the pair limit only exact renames are found.
+    assert!(d.files.contains(&change(
+        "moved.txt",
+        Some("keep/x.txt"),
+        ChangeKind::Renamed
+    )));
+    assert!(
+        d.files
+            .contains(&change("old/7.txt", None, ChangeKind::Deleted))
+    );
+    assert!(
+        d.files
+            .contains(&change("new/7.txt", None, ChangeKind::Added))
+    );
 }

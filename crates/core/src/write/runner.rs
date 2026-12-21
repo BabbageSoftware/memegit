@@ -15,6 +15,7 @@ use tokio::sync::Notify;
 
 use crate::oplog::OpLog;
 use crate::platform::{self, GitLocation};
+use crate::prompt::PromptHub;
 use crate::write::env::EnvSource;
 use crate::{CoreError, ErrorKind, Result};
 
@@ -40,6 +41,10 @@ const GIT_CHILD_VARS: [&str; 5] = [
     "GIT_PREFIX",
     "GIT_REFLOG_ACTION",
 ];
+
+/// Where the askpass helper finds the prompt socket, and the token it presents.
+const ASKPASS_SOCK: &str = "MEMEGIT_ASKPASS_SOCK";
+const ASKPASS_TOKEN: &str = "MEMEGIT_ASKPASS_TOKEN";
 
 /// How long output is still read after `git` exits, for a background process
 /// that inherited its pipes and keeps them open.
@@ -138,23 +143,31 @@ pub struct GitRunner {
     env: EnvSource,
     oplog: Arc<OpLog>,
     askpass: PathBuf,
+    prompts: Option<Arc<PromptHub>>,
     fallback_logged: AtomicBool,
 }
 
 impl GitRunner {
     /// `askpass`: the prompt helper; `None` until it exists, when prompts are
-    /// answered by a program that answers nothing.
+    /// answered by a program that answers nothing. `prompts`: the hub the helper
+    /// asks; each command gets a token of its own, and secret answers are
+    /// registered with `oplog`'s redactions.
     pub fn new(
         git: GitLocation,
         env: EnvSource,
         oplog: Arc<OpLog>,
         askpass: Option<PathBuf>,
+        prompts: Option<Arc<PromptHub>>,
     ) -> GitRunner {
+        if let Some(hub) = &prompts {
+            hub.attach_log(oplog.clone());
+        }
         GitRunner {
             git,
             env,
             oplog,
             askpass: askpass.unwrap_or_else(platform::no_answer_program),
+            prompts,
             fallback_logged: AtomicBool::new(false),
         }
     }
@@ -162,7 +175,9 @@ impl GitRunner {
     /// Runs `git cmd.args` in `cwd` and logs it.
     ///
     /// `GitFailed` (stderr in `detail`) when the exit code is not in `ok_codes`;
-    /// `Cancelled` when `cancel` fires first; `Io` when `git` cannot start.
+    /// `PromptRefused` instead when a credential prompt of this command was
+    /// cancelled or timed out; `Cancelled` when `cancel` fires first; `Io` when
+    /// `git` cannot start.
     pub async fn run(&self, cwd: &Path, cmd: GitCmd, cancel: &CancelToken) -> Result<GitOutput> {
         let env = tokio::select! {
             env = self.env.get() => env,
@@ -189,12 +204,25 @@ impl GitRunner {
                 .record(&display, started_ms, duration, exit_code, output);
         };
 
+        // Valid while this command runs; dropped on every return below, which
+        // withdraws any prompt it still has pending.
+        let token = self.prompts.as_ref().map(|hub| hub.issue_token());
+        let prompt_env = match (&self.prompts, &token) {
+            (Some(hub), Some(token)) => vec![
+                (
+                    ASKPASS_SOCK.to_string(),
+                    hub.socket_path().to_string_lossy().into_owned(),
+                ),
+                (ASKPASS_TOKEN.to_string(), token.value().to_string()),
+            ],
+            _ => Vec::new(),
+        };
         let mut command = tokio::process::Command::new(&self.git.path);
         command
             .args(&args)
             .current_dir(cwd)
             .env_clear()
-            .envs(child_env(&env, &self.askpass, extra_env))
+            .envs(child_env(&env, &self.askpass, prompt_env, extra_env))
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -244,6 +272,16 @@ impl GitRunner {
         }
         // Both are shown to the person: redact Git's output and the arguments.
         let shown = self.oplog.redact(&stderr);
+        if token.as_ref().is_some_and(|t| t.refused()) {
+            return Err(CoreError {
+                kind: ErrorKind::PromptRefused,
+                message: format!(
+                    "git {} stopped: the credential prompt was cancelled or not answered in time.",
+                    subcommand(&args)
+                ),
+                detail: Some(shown),
+            });
+        }
         Err(CoreError {
             kind: ErrorKind::GitFailed,
             message: self
@@ -280,18 +318,24 @@ impl GitRunner {
     }
 }
 
-/// The child's environment: the source minus redirecting variables, then the
-/// required variables, then `extra`.
+/// The child's environment: the source minus redirecting variables and any
+/// inherited prompt variables, then the required variables, then `prompt` (the
+/// socket and token), then `extra`.
 fn child_env(
     base: &HashMap<String, String>,
     askpass: &Path,
+    prompt: Vec<(String, String)>,
     extra: Vec<(String, String)>,
 ) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = base
         .iter()
         .filter(|(k, _)| {
             let k = k.as_str();
-            !REDIRECT_VARS.contains(&k) && !GIT_CHILD_VARS.contains(&k) && k != "LC_ALL"
+            !REDIRECT_VARS.contains(&k)
+                && !GIT_CHILD_VARS.contains(&k)
+                && k != "LC_ALL"
+                && k != ASKPASS_SOCK
+                && k != ASKPASS_TOKEN
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
@@ -312,6 +356,7 @@ fn child_env(
     ] {
         env.push((k.into(), v.into()));
     }
+    env.extend(prompt);
     env.extend(extra);
     env
 }
@@ -594,11 +639,13 @@ mod tests {
             ("GIT_CONFIG_COUNT", "1"),
             ("LC_ALL", "de_DE.UTF-8"),
             ("HOME", "/home/me"),
+            ("MEMEGIT_ASKPASS_SOCK", "/elsewhere"),
+            ("MEMEGIT_ASKPASS_TOKEN", "inherited"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-        let env: HashMap<_, _> = child_env(&base, Path::new("/ask"), vec![])
+        let env: HashMap<_, _> = child_env(&base, Path::new("/ask"), vec![], vec![])
             .into_iter()
             .collect();
         assert!(!env.contains_key("GIT_DIR"));
@@ -612,6 +659,7 @@ mod tests {
         assert_eq!(env["LANG"], "de_DE.UTF-8");
         assert_eq!(env["LC_MESSAGES"], "C");
         assert_eq!(env["HOME"], "/home/me");
+        assert!(!env.contains_key(ASKPASS_SOCK) && !env.contains_key(ASKPASS_TOKEN));
     }
 
     #[test]

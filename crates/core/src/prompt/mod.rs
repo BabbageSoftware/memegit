@@ -1,0 +1,224 @@
+//! Credential prompts (§7.5). When Git or SSH needs a username, password or
+//! passphrase it runs the askpass helper, which asks the [`PromptHub`] over a
+//! private local socket; the hub raises the prompt in the interface and sends the
+//! answer back.
+//!
+//! The wire protocol, shared with `crates/askpass` (which repeats it, so the helper
+//! needs nothing from this crate): every message is a frame, a 4-byte big-endian
+//! length then that many bytes, at most [`MAX_FRAME`]. The helper sends two frames,
+//! its token and the prompt text. The hub answers with one frame holding the
+//! answer, or closes the connection without a frame to refuse; it never says why.
+
+mod hub;
+
+use std::io::{self, Read, Write};
+use std::time::Duration;
+
+pub use hub::{PromptHub, PromptToken};
+
+/// How long a prompt waits for the person before it is cancelled. The helper gives
+/// up a little later than this, so the hub always answers first.
+pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// The largest frame either side sends or accepts, in bytes.
+pub const MAX_FRAME: usize = 64 * 1024;
+
+/// The most characters of prompt text shown.
+pub const MAX_TEXT_CHARS: usize = 1000;
+
+/// A prompt to show the person.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, specta::Type)]
+pub struct PromptRequest {
+    /// Names the prompt in [`PromptHub::answer`]. Increases by one from 1. A plain
+    /// TypeScript `number`: never near 2^32.
+    #[specta(type = u32)]
+    pub prompt_id: u64,
+    /// What Git or SSH asked, as plain text: at most [`MAX_TEXT_CHARS`] characters,
+    /// no control characters except line breaks.
+    pub text: String,
+    /// True when the answer should be typed hidden (a password or passphrase).
+    pub secret: bool,
+}
+
+/// What the hub tells the interface.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PromptEvent {
+    /// Show this prompt. Only one is shown at a time.
+    Requested(PromptRequest),
+    /// The prompt shown is no longer wanted (its Git command ended, or it timed
+    /// out): close it without answering.
+    Withdrawn { prompt_id: u64 },
+}
+
+/// Writes one frame. Fails without writing when `bytes` exceeds [`MAX_FRAME`].
+pub fn write_frame(w: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() > MAX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "frame too long",
+        ));
+    }
+    let mut frame = Vec::with_capacity(4 + bytes.len());
+    frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    frame.extend_from_slice(bytes);
+    w.write_all(&frame)?;
+    w.flush()
+}
+
+/// Reads one frame. `InvalidData` when it announces more than [`MAX_FRAME`] bytes;
+/// `UnexpectedEof` when the connection closes first.
+pub fn read_frame(r: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len)?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_FRAME {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too long"));
+    }
+    let mut bytes = vec![0u8; len];
+    r.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Prompt text from Git, SSH or a remote server, made safe to show as plain text:
+/// terminal escape sequences, control characters (except line breaks) and
+/// bidirectional overrides removed; `\r\n` and lone `\r` become `\n`; capped at
+/// [`MAX_TEXT_CHARS`].
+pub(crate) fn clean_text(raw: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(raw);
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    let mut count = 0;
+    while let Some(c) = chars.next() {
+        if count >= MAX_TEXT_CHARS {
+            break;
+        }
+        match c {
+            '\r' => {
+                if chars.peek() != Some(&'\n') {
+                    out.push('\n');
+                    count += 1;
+                }
+            }
+            '\n' => {
+                out.push('\n');
+                count += 1;
+            }
+            '\u{1b}' => skip_escape(&mut chars),
+            '\u{9b}' => skip_csi(&mut chars),
+            '\u{9d}' => skip_osc(&mut chars),
+            c if c.is_control() || is_bidi_control(c) => {}
+            c => {
+                out.push(c);
+                count += 1;
+            }
+        }
+    }
+    out
+}
+
+/// After ESC: skips a CSI (`ESC [`), an OSC (`ESC ]`), or any other escape
+/// sequence (intermediate bytes 0x20–0x2F, then one final character).
+fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    match chars.next() {
+        Some('[') => skip_csi(chars),
+        Some(']') => skip_osc(chars),
+        Some(c) if ('\u{20}'..='\u{2f}').contains(&c) => {
+            while chars
+                .next_if(|c| ('\u{20}'..='\u{2f}').contains(c))
+                .is_some()
+            {}
+            chars.next();
+        }
+        _ => {}
+    }
+}
+
+/// Skips a control sequence's parameters up to and including its final byte.
+fn skip_csi(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    for c in chars.by_ref() {
+        if ('\u{40}'..='\u{7e}').contains(&c) {
+            break;
+        }
+    }
+}
+
+/// Skips an operating-system command up to BEL or ST (`ESC \` or U+009C).
+fn skip_osc(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{7}' | '\u{9c}' => break,
+            '\u{1b}' => {
+                if chars.peek() == Some(&'\\') {
+                    chars.next();
+                }
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Characters that reorder how text around them is displayed.
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// False for a username prompt or a host-key confirmation, whose answers are shown
+/// as typed; true for everything else (passwords, passphrases, PINs).
+pub(crate) fn is_secret(text: &str) -> bool {
+    let start = text.trim_start();
+    let username = start
+        .get(..8)
+        .is_some_and(|s| s.eq_ignore_ascii_case("username"));
+    !(username || text.contains("(yes/no"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_round_trip_and_oversized_ones_are_refused() {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, b"token").unwrap();
+        write_frame(&mut buf, b"").unwrap();
+        let mut r = buf.as_slice();
+        assert_eq!(read_frame(&mut r).unwrap(), b"token");
+        assert_eq!(read_frame(&mut r).unwrap(), b"");
+        assert_eq!(
+            read_frame(&mut r).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        assert!(write_frame(&mut Vec::new(), &vec![0; MAX_FRAME + 1]).is_err());
+        let huge = ((MAX_FRAME + 1) as u32).to_be_bytes();
+        assert_eq!(
+            read_frame(&mut huge.as_slice()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn escape_sequences_and_controls_are_removed() {
+        assert_eq!(clean_text(b"\x1b[1;31mred\x1b[0m"), "red");
+        assert_eq!(
+            clean_text(b"a\x1b]8;;http://x\x1b\\link\x1b]8;;\x07b"),
+            "alinkb"
+        );
+        assert_eq!(clean_text(b"a\x1b(Bb\x00c\x7fd"), "abcd");
+        assert_eq!(clean_text("x\u{202e}y\u{2067}z".as_bytes()), "xyz");
+        assert_eq!(clean_text(b"one\r\ntwo\rthree\n"), "one\ntwo\nthree\n");
+    }
+
+    #[test]
+    fn secret_unless_username_or_yes_no() {
+        assert!(!is_secret("Username for 'https://x': "));
+        assert!(!is_secret("  uSeRnAmE: "));
+        assert!(!is_secret("Continue (yes/no)? "));
+        assert!(is_secret("Password for 'https://x': "));
+        assert!(is_secret("User: "));
+        assert!(is_secret(""));
+    }
+}

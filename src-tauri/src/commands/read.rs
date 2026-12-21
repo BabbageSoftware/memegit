@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use memegit_core::read::commits::{self, CommitDetails};
+use memegit_core::read::diff::{self, FileDiff, WorktreeSide};
 use memegit_core::read::refs::{self, Refs};
 use memegit_core::read::status::{self, Status};
 use memegit_core::{CoreError, ErrorKind, Repo};
@@ -28,6 +29,30 @@ pub async fn commit_details(
 ) -> Result<CommitDetails, CoreError> {
     let repo = state.repo(id)?;
     blocking(repo, move |repo| commits::details(&repo, &oid)).await
+}
+
+/// One file's diff in commit `oid` against its first parent. `path` is repo-relative.
+#[tauri::command]
+pub async fn diff_commit_file(
+    state: State<'_, AppState>,
+    id: RepoId,
+    oid: String,
+    path: String,
+) -> Result<FileDiff, CoreError> {
+    let repo = state.repo(id)?;
+    blocking(repo, move |repo| diff::commit_file(&repo, &oid, &path)).await
+}
+
+/// One file's staged (HEAD to index) or unstaged (index to working tree) diff.
+#[tauri::command]
+pub async fn diff_worktree_file(
+    state: State<'_, AppState>,
+    id: RepoId,
+    path: String,
+    side: WorktreeSide,
+) -> Result<FileDiff, CoreError> {
+    let repo = state.repo(id)?;
+    blocking(repo, move |repo| diff::worktree_file(&repo, &path, side)).await
 }
 
 /// Staged, unstaged and conflicted files, and the operation in progress.

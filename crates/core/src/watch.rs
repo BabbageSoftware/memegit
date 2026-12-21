@@ -6,8 +6,12 @@
 //! the repository's ignore rules (`.gitignore` files, `.git/info/exclude`, `core.excludesFile`),
 //! and the answer for each folder is remembered, so a burst inside `node_modules/` costs
 //! one lookup per event after the first. The remembered answers are forgotten when an
-//! ignore file changes. Like `git status`, this treats a tracked file inside an ignored
-//! folder as ignored for the purpose of waking the interface.
+//! ignore file changes. Unlike `git status`, a change to a tracked file inside an ignored
+//! folder does not wake the interface.
+//!
+//! A linked worktree keeps its branches, tags and `packed-refs` in the main repository's
+//! git directory (the common directory), so that is watched as well; only `refs/`,
+//! `packed-refs` and `config` there count, decided from the first path component.
 //!
 //! A burst of events produces one callback after [`QUIET`] without events, and a
 //! continuous storm at most one every [`MAX_WAIT`].
@@ -90,18 +94,24 @@ pub fn watch_with_gone(
         let _ = events_tx.send(message);
     })
     .map_err(|e| watch_error(repo.workdir(), e))?;
-    events
-        .watch(repo.workdir(), notify::RecursiveMode::Recursive)
-        .map_err(|e| watch_error(repo.workdir(), e))?;
-    if !repo.git_dir().starts_with(repo.workdir()) {
+    let common = common_dir(repo);
+    // The working tree, then each git directory not already inside a watched folder:
+    // the common directory first, which holds a linked worktree's git directory.
+    let mut roots = vec![repo.workdir().to_path_buf()];
+    for dir in common.iter().map(PathBuf::as_path).chain([repo.git_dir()]) {
+        if !roots.iter().any(|root| dir.starts_with(root)) {
+            roots.push(dir.to_path_buf());
+        }
+    }
+    for root in &roots {
         events
-            .watch(repo.git_dir(), notify::RecursiveMode::Recursive)
-            .map_err(|e| watch_error(repo.git_dir(), e))?;
+            .watch(root, notify::RecursiveMode::Recursive)
+            .map_err(|e| watch_error(root, e))?;
     }
     let repo = repo.clone();
     let thread = std::thread::Builder::new()
         .name("memegit-watch".into())
-        .spawn(move || report(&repo, &rx, on_change, on_gone))
+        .spawn(move || report(&repo, common.as_deref(), &rx, on_change, on_gone))
         .map_err(|e| watch_error(Path::new(""), e))?;
     Ok(Watcher {
         events: Some(events),
@@ -127,6 +137,7 @@ impl Drop for Watcher {
 /// without waking while nothing happens.
 fn report(
     repo: &Repo,
+    common: Option<&Path>,
     rx: &mpsc::Receiver<Message>,
     on_change: impl Fn(Vec<ChangeScope>),
     on_gone: impl FnOnce(),
@@ -150,7 +161,9 @@ fn report(
                     pending.extend([ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs]);
                 }
                 for path in &paths {
-                    let scope = match classify(repo.git_dir(), repo.workdir(), path) {
+                    let scope = classify(repo.git_dir(), repo.workdir(), path)
+                        .or_else(|| common.and_then(|common| classify_common(common, path)));
+                    let scope = match scope {
                         Some(ChangeScope::Worktree) if ignores.is_ignored(repo.workdir(), path) => {
                             None
                         }
@@ -203,6 +216,29 @@ pub fn classify(git_dir: &Path, workdir: &Path, changed: &Path) -> Option<Change
         return None;
     }
     Some(ChangeScope::Worktree)
+}
+
+/// The common git directory when it differs from the repository's own (a linked
+/// worktree), canonical.
+fn common_dir(repo: &Repo) -> Option<PathBuf> {
+    let common = repo.gix().common_dir().to_path_buf();
+    let common = common.canonicalize().unwrap_or(common);
+    (common != repo.git_dir()).then_some(common)
+}
+
+/// A path in the common directory of a linked worktree: only shared references count.
+/// Everything else there (objects, other worktrees, logs) is decided by the first path
+/// component alone.
+fn classify_common(common: &Path, changed: &Path) -> Option<ChangeScope> {
+    let rel = changed.strip_prefix(common).ok()?;
+    if rel.extension().is_some_and(|e| e == "lock") {
+        return None;
+    }
+    let mut parts = rel.components();
+    let first = parts.next()?.as_os_str();
+    let only = parts.next().is_none();
+    (first == "refs" || only && (first == "packed-refs" || first == "config"))
+        .then_some(ChangeScope::Refs)
 }
 
 /// `rel` is relative to the git directory.

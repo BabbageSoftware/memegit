@@ -1,12 +1,14 @@
 //! One commit's details and the files it changed.
 
+use std::collections::HashMap;
+
 use gix::bstr::BStr;
 use gix::hash::ObjectId;
 use gix::object::tree::diff::ChangeDetached;
 use gix::objs::tree::{EntryKind, EntryMode};
 use serde::Serialize;
 
-use super::{lossy, read_error};
+use super::{lossy, read_error, renames};
 use crate::{CoreError, ErrorKind, Repo, Result};
 
 /// The author or committer of a commit.
@@ -55,7 +57,8 @@ pub struct CommitDetails {
     pub time: i64,
     pub parents: Vec<String>,
     /// Files changed against the first parent (against nothing for a root commit),
-    /// sorted by path. Renames are detected at Git's default 50% similarity.
+    /// sorted by path. Renames are detected as described in `read::renames`: exact renames
+    /// always, renames with edits at Git's default 50% similarity within bounded work.
     pub files: Vec<FileChange>,
 }
 
@@ -98,12 +101,30 @@ pub fn details(repo: &Repo, oid: &str) -> Result<CommitDetails> {
         },
         None => None,
     };
-    let rewrites = gix::diff::Rewrites::default();
-    let options = gix::diff::Options::default().with_rewrites(Some(rewrites));
+    // Renames are paired by `renames::find`, whose cost is bounded, not by `gix`'s
+    // rewrite tracking, which compares every added and deleted file in the commit.
+    let options = gix::diff::Options::default().with_rewrites(None);
     let changes = gix
         .diff_tree_to_tree(parent_tree.as_ref(), &tree, options)
         .map_err(|e| read_error(format!("Could not list the files commit {oid} changed."), e))?;
-    let mut files: Vec<FileChange> = changes.iter().filter_map(file_change).collect();
+    let renamed: HashMap<String, String> = renames::find(&gix, &changes)?
+        .into_iter()
+        .map(|r| (lossy(r.from.as_ref()), lossy(r.to.as_ref())))
+        .collect();
+    let mut files: Vec<FileChange> = changes
+        .iter()
+        .filter_map(file_change)
+        .filter(|f| !(f.kind == ChangeKind::Deleted && renamed.contains_key(&f.path)))
+        .collect();
+    let sources: HashMap<&String, &String> = renamed.iter().map(|(from, to)| (to, from)).collect();
+    for file in &mut files {
+        if file.kind == ChangeKind::Added
+            && let Some(from) = sources.get(&file.path)
+        {
+            file.kind = ChangeKind::Renamed;
+            file.old_path = Some((*from).clone());
+        }
+    }
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
     Ok(CommitDetails {

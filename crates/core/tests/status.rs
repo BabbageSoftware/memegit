@@ -289,3 +289,193 @@ fn a_tree_with_many_top_level_entries_is_walked_whole() {
         ]
     );
 }
+
+#[test]
+fn intent_to_add_is_an_unstaged_addition() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    t.write("later.txt", b"later\n");
+    t.git(&["add", "-N", "later.txt"]);
+
+    let s = status_of(&t);
+    assert!(s.staged.is_empty());
+    assert_eq!(s.unstaged, [change("later.txt", ChangeKind::Added)]);
+}
+
+/// Runs a command that is not `git` in the working tree; panics on failure.
+fn run(t: &TestRepo, program: &str, args: &[&str]) {
+    let ok = std::process::Command::new(program)
+        .args(args)
+        .current_dir(t.path())
+        .status()
+        .expect("run command")
+        .success();
+    assert!(ok, "{program} {args:?} failed");
+}
+
+#[test]
+fn type_changes_are_reported() {
+    let t = TestRepo::new();
+    t.write("link.txt", b"was a file\n");
+    t.write("dir", b"was a file\n");
+    t.write("target.txt", b"target\n");
+    t.commit("files");
+    std::fs::remove_file(t.path().join("link.txt")).unwrap();
+    run(&t, "ln", &["-s", "target.txt", "link.txt"]);
+    std::fs::remove_file(t.path().join("dir")).unwrap();
+    t.write("dir/inside.txt", b"now a folder\n");
+
+    let s = status_of(&t);
+    assert_eq!(
+        s.unstaged,
+        [
+            // Git lists no `dir/` here (normal untracked mode): only the file's deletion.
+            change("dir", ChangeKind::Deleted),
+            change("link.txt", ChangeKind::TypeChanged),
+        ]
+    );
+}
+
+#[test]
+fn a_staged_file_deleted_from_the_working_tree_is_both() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    t.write("c.txt", b"c\n");
+    t.git(&["add", "c.txt"]);
+    std::fs::remove_file(t.path().join("c.txt")).unwrap();
+
+    let s = status_of(&t);
+    assert_eq!(s.staged, [change("c.txt", ChangeKind::Added)]);
+    assert_eq!(s.unstaged, [change("c.txt", ChangeKind::Deleted)]);
+}
+
+#[test]
+fn a_nested_untracked_repository_is_one_folder() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    t.write("nested/file.txt", b"inside\n");
+    run(&t, "git", &["-C", "nested", "init", "-q"]);
+
+    let s = status_of(&t);
+    assert_eq!(s.unstaged, [change("nested/", ChangeKind::Untracked)]);
+}
+
+/// A repository with a submodule `sub` checked out and committed.
+fn with_submodule() -> (TestRepo, TestRepo) {
+    let sub = TestRepo::new();
+    sub.write("s.txt", b"s\n");
+    sub.commit("sub first");
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    let url = sub.path().to_str().unwrap().to_owned();
+    t.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        &url,
+        "sub",
+    ]);
+    t.commit("add submodule");
+    (t, sub)
+}
+
+#[test]
+fn a_clean_submodule_is_not_listed() {
+    let (t, _sub) = with_submodule();
+    let s = status_of(&t);
+    assert_eq!(s, Status::default());
+}
+
+#[test]
+fn a_submodule_with_a_new_commit_is_modified() {
+    let (t, _sub) = with_submodule();
+    run(
+        &t,
+        "git",
+        &[
+            "-C",
+            "sub",
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@e",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "new",
+        ],
+    );
+    let s = status_of(&t);
+    assert_eq!(s.unstaged, [change("sub", ChangeKind::Modified)]);
+}
+
+#[test]
+fn a_submodule_with_only_untracked_content_is_modified() {
+    let (t, _sub) = with_submodule();
+    t.write("sub/untracked.txt", b"new\n");
+    let s = status_of(&t);
+    assert_eq!(s.unstaged, [change("sub", ChangeKind::Modified)]);
+}
+
+#[test]
+fn negated_and_nested_ignore_patterns_apply() {
+    let t = TestRepo::new();
+    t.write(".gitignore", b"*.log\n!keep.log\n");
+    t.write("src/.gitignore", b"gen/\n");
+    t.write("src/main.rs", b"fn main() {}\n");
+    t.commit("ignores");
+    t.write("debug.log", b"log\n");
+    t.write("keep.log", b"kept\n");
+    t.write("src/gen/out.rs", b"generated\n");
+    t.write("gen/top.rs", b"not ignored at the top\n");
+
+    let s = status_of(&t);
+    assert_eq!(
+        s.unstaged,
+        [
+            change("gen/", ChangeKind::Untracked),
+            change("keep.log", ChangeKind::Untracked),
+        ]
+    );
+}
+
+#[test]
+fn a_racily_clean_file_is_still_seen_as_modified() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"aaaa\n");
+    t.commit("first");
+    // Same size, and the same modification time as the index: only content tells.
+    t.write("a.txt", b"bbbb\n");
+    let index = t.path().join(".git/index");
+    let when = std::fs::metadata(&index).unwrap().modified().unwrap();
+    let file = std::fs::File::options()
+        .write(true)
+        .open(t.path().join("a.txt"))
+        .unwrap();
+    file.set_modified(when).unwrap();
+
+    let s = status_of(&t);
+    assert_eq!(s.unstaged, [change("a.txt", ChangeKind::Modified)]);
+}
+
+#[test]
+fn a_case_only_rename_is_a_rename() {
+    let t = TestRepo::new();
+    t.write(
+        "a.txt",
+        b"a line long enough to be recognised after the move\n",
+    );
+    t.commit("first");
+    t.git(&["mv", "-f", "a.txt", "A.txt"]);
+
+    let s = status_of(&t);
+    assert_eq!(s.staged, [renamed("a.txt", "A.txt")]);
+    assert!(s.unstaged.is_empty());
+}

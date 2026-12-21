@@ -1,9 +1,9 @@
 //! Everything that differs between operating systems lives under this module.
 //!
-//! This file holds the portable part of locating Git and of reading the login
-//! shell's environment; `unix.rs` supplies the places to look, how to tell a file
-//! is executable, and how children are grouped and killed; `macos.rs` the process
-//! start time.
+//! This file holds the portable part of locating Git, of reading the login shell's
+//! environment and of the credential-prompt transport; `unix.rs` supplies the
+//! places to look, how to tell a file is executable, how children are grouped and
+//! killed, and the prompt socket; `macos.rs` the process start time.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -72,6 +72,16 @@ pub fn locate_git() -> Result<GitLocation> {
 #[cfg(target_os = "macos")]
 pub fn process_start_time() -> std::time::SystemTime {
     macos::process_start_time()
+}
+
+/// Opens `path` for reading without following a symlink anywhere in it and without
+/// blocking, so a file or a parent folder swapped for a symlink, or a file swapped for a
+/// FIFO, after it was checked cannot redirect or hang the read. `path` must contain no
+/// symlink itself (a canonical working tree root qualifies). The caller checks the opened
+/// file's type before reading it.
+#[cfg(target_os = "macos")]
+pub fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    macos::open_no_follow(path)
 }
 
 /// The environment of the user's login shell (`$SHELL -ilc`), so `git` children
@@ -184,6 +194,113 @@ pub fn lead_own_group(cmd: &mut tokio::process::Command) {
 /// no prompt may be answered.
 pub fn no_answer_program() -> PathBuf {
     PathBuf::from(imp::NO_ANSWER)
+}
+
+/// Listens for credential prompts on a local socket at `path`. The folder holding it
+/// is made owner-only (0700), anything already at `path` is removed (never reused),
+/// and the socket is owner-only (0600).
+///
+/// `Io` when the path is too long for a socket, or the folder cannot be made private.
+pub fn prompt_listen(path: &Path) -> Result<PromptListener> {
+    let len = path.as_os_str().len();
+    if len > imp::MAX_SOCKET_PATH {
+        return Err(CoreError {
+            kind: ErrorKind::Io,
+            message: format!(
+                "The prompt socket path is too long ({len} bytes; at most {} fit).",
+                imp::MAX_SOCKET_PATH
+            ),
+            detail: Some(path.display().to_string()),
+        });
+    }
+    let io_error = |what: &str, e: std::io::Error| CoreError {
+        kind: ErrorKind::Io,
+        message: format!("Could not {what} for credential prompts."),
+        detail: Some(format!("{}: {e}", path.display())),
+    };
+    let dir = path
+        .parent()
+        .ok_or_else(|| io_error("use the socket folder", std::io::ErrorKind::NotFound.into()))?;
+    imp::make_private_dir(dir).map_err(|e| io_error("make the socket folder private", e))?;
+    let listener = imp::listen(path).map_err(|e| io_error("listen", e))?;
+    Ok(PromptListener(listener))
+}
+
+/// Connects to the prompt socket at `path`.
+pub fn prompt_connect(path: &Path) -> std::io::Result<PromptStream> {
+    imp::connect(path).map(PromptStream)
+}
+
+/// A socket accepting prompt connections.
+pub struct PromptListener(imp::Listener);
+
+impl PromptListener {
+    /// Waits for the next connection. `Ok(None)` when the process at the other end
+    /// runs as another user: that connection is closed without a word.
+    pub fn accept(&self) -> std::io::Result<Option<PromptStream>> {
+        let (stream, _) = self.0.accept()?;
+        Ok(imp::peer_is_same_user(&stream).then_some(PromptStream(stream)))
+    }
+}
+
+/// One prompt connection.
+pub struct PromptStream(imp::Stream);
+
+impl PromptStream {
+    /// Limits how long any one read or write may wait; `None` waits forever.
+    pub fn set_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        self.0.set_read_timeout(timeout)?;
+        self.0.set_write_timeout(timeout)
+    }
+}
+
+impl std::io::Read for PromptStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl std::io::Write for PromptStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// Fills `buf` from the operating system's secure random generator.
+pub fn random_bytes(buf: &mut [u8]) -> Result<()> {
+    imp::random_bytes(buf).map_err(|e| CoreError {
+        kind: ErrorKind::Internal,
+        message: "The system random generator failed.".into(),
+        detail: Some(e.to_string()),
+    })
+}
+
+/// Creates a new, randomly named folder inside `parent` that only this user can
+/// enter (mode 0700), and returns its path. Names are short, so a socket inside fits.
+pub fn create_private_dir(parent: &Path, prefix: &str) -> Result<PathBuf> {
+    let mut last = None;
+    for _ in 0..8 {
+        let mut bytes = [0u8; 6];
+        random_bytes(&mut bytes)?;
+        let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let path = parent.join(format!("{prefix}{name}"));
+        match imp::create_private_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => {
+                last = Some(e);
+                break;
+            }
+        }
+    }
+    Err(CoreError {
+        kind: ErrorKind::Io,
+        message: format!("Could not create a private folder in {}.", parent.display()),
+        detail: last.map(|e| e.to_string()),
+    })
 }
 
 /// Reads `major.minor.patch` from `git --version` output; extra parts are ignored
