@@ -17,7 +17,8 @@
 import { useSyncExternalStore } from "react";
 import { commands, type CoreError } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
-import { showLogEntry, useBottomPanel } from "../layout/panelState";
+import { entryMissing, showLogEntry, useBottomPanel } from "../layout/panelState";
+import { visibleText } from "./text";
 
 /** How many notices are kept at once; the oldest go first. */
 export const MAX_NOTICES = 5;
@@ -99,7 +100,7 @@ function ShellEnvNotice({ reason }: { reason: string }) {
           started with. Hooks, credential helpers and signing programs may not find their tools.
         </p>
         <p className="mt-1 max-h-20 overflow-auto text-xs break-words whitespace-pre-wrap text-fg-muted">
-          <bdi>{reason}</bdi>
+          <bdi>{visibleText(reason)}</bdi>
         </p>
       </div>
       <button
@@ -116,6 +117,17 @@ function ShellEnvNotice({ reason }: { reason: string }) {
   );
 }
 
+/**
+ * Opens the operation log on entry `seq` if the log still keeps it. If not, the link
+ * says so and the bottom panel is left as it is.
+ */
+function followLink(seq: number) {
+  commands.oplogList().then(
+    (kept) => (kept.some((e) => e.seq === seq) ? showLogEntry(seq) : entryMissing(seq)),
+    (e) => notifyError(toCoreError(e)),
+  );
+}
+
 function ErrorList({ shown }: { shown: Notice[] }) {
   const { missing } = useBottomPanel();
   return (
@@ -126,14 +138,14 @@ function ErrorList({ shown }: { shown: Notice[] }) {
             <p className="break-words whitespace-pre-wrap text-accent">{error.message}</p>
             {error.detail && (
               <pre className="mt-1 max-h-40 overflow-auto font-mono text-xs break-words whitespace-pre-wrap text-fg-muted">
-                {error.detail}
+                {visibleText(error.detail)}
               </pre>
             )}
             {logEntry !== null &&
               (missing.has(logEntry) ? (
                 <p className="mt-1 text-xs text-fg-muted">This command is no longer in the operation log.</p>
               ) : (
-                <button className="mt-1 text-xs text-accent hover:underline" onClick={() => showLogEntry(logEntry)}>
+                <button className="mt-1 text-xs text-accent hover:underline" onClick={() => followLink(logEntry)}>
                   Show in operation log
                 </button>
               ))}

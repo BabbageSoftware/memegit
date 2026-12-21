@@ -11,6 +11,9 @@
  * In the box, Enter and Shift+Enter select the next and previous match (wrapping at the
  * ends) and scroll it into view through the graph; Escape clears the query and returns
  * focus to the graph. Keys elsewhere are not touched.
+ *
+ * Each key press supersedes the answer on its way. A count taken while the graph's walk
+ * was still running is shown as a lower bound ("17+ matches", "3 of 17+").
  */
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { commands, type GraphMatches, type RepoId } from "../../ipc/bindings";
@@ -86,8 +89,10 @@ export function SearchBox({ repoId, graph }: Props) {
 
   function change(value: string) {
     setQuery(value);
-    if (timer.current) clearTimeout(timer.current);
-    if (value === "") return clear();
+    // Whatever was asked before is superseded now, not when the pause ends: an answer
+    // arriving during the pause belongs to text no longer in the box.
+    clear();
+    if (value === "") return;
     timer.current = setTimeout(() => {
       timer.current = null;
       search(value);
@@ -104,7 +109,7 @@ export function SearchBox({ repoId, graph }: Props) {
     }
     if (e.key !== "Enter") return;
     e.preventDefault();
-    if (!found || found.rows.length === 0 || found.generation !== newest.current) return;
+    if (!found || found.query !== query || found.rows.length === 0 || found.generation !== newest.current) return;
     const n = found.rows.length;
     const at = found.at < 0 ? (e.shiftKey ? n - 1 : 0) : (found.at + (e.shiftKey ? n - 1 : 1)) % n;
     setFound({ ...found, at });
@@ -127,15 +132,17 @@ export function SearchBox({ repoId, graph }: Props) {
         className="min-w-0 flex-1 rounded border border-border bg-bg px-2 py-0.5 outline-none focus:border-accent"
       />
       <span id={countId} aria-live="polite" className="shrink-0 text-fg-muted">
-        {found && query !== "" ? describe(found) : ""}
+        {found && found.query === query ? describe(found) : ""}
       </span>
     </div>
   );
 }
 
+/** The count; while the walk was incomplete it is a lower bound, marked "+". */
 function describe(f: Found): string {
   const n = f.rows.length;
-  if (n === 0) return "No matches";
-  if (f.at >= 0) return `${f.at + 1} of ${n}`;
-  return n === 1 ? "1 match" : `${n} matches`;
+  const more = f.complete ? "" : "+";
+  if (n === 0) return f.complete ? "No matches" : "No matches yet";
+  if (f.at >= 0) return `${f.at + 1} of ${n}${more}`;
+  return n === 1 && f.complete ? "1 match" : `${n}${more} matches`;
 }

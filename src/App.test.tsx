@@ -41,6 +41,8 @@ vi.mock("./ipc/bindings", () => ({
 
 import App from "./App";
 import { clearNotices } from "./features/oplog/Notice";
+import { CommitBox } from "./features/changes/CommitBox";
+import { getDraft, setDraft } from "./features/conflicts/drafts";
 
 afterEach(cleanup);
 
@@ -160,4 +162,25 @@ test("closing the active tab with the conflict editor open asks nothing more of 
     c.mock.calls.slice(before[i]).filter((args) => args[0] === 4 && name !== "repoClose").map(() => name),
   );
   expect(after).toEqual([]);
+});
+
+test("a tab that leaves the session is forgotten, also when its re-opened folder gets a new id", async () => {
+  const old = { id: 4, name: "proj", path: "/work/proj", head: { Unborn: "main" } };
+  commands.sessionRestore.mockResolvedValue({ tabs: [old], active: 0, recent: [], dropped: [] });
+  render(<App />);
+  fireEvent.change(await screen.findByRole("textbox", { name: "Commit message" }), { target: { value: "Half written" } });
+  setDraft(4, "a.txt", { base: "", text: "edited" });
+
+  // The folder was gone and is back: opening it gives the tab a new id.
+  const fresh = { ...old, id: 5 };
+  commands.repoOpenDialog.mockResolvedValue(fresh);
+  commands.sessionRestore.mockResolvedValue({ tabs: [fresh], active: 0, recent: [], dropped: [] });
+  fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(commands.status).toHaveBeenCalledWith(5);
+  expect(getDraft(4, "a.txt")).toBeUndefined();
+  cleanup();
+  render(<CommitBox repoId={4} hasStaged busy={false} write={() => Promise.resolve(true)} />);
+  expect((screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement).value).toBe("");
 });

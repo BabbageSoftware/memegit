@@ -30,6 +30,7 @@
  * is no longer the one the person was asked about (see `sameTarget`).
  */
 import { createPortal } from "react-dom";
+import { chooseMember } from "../layout/panelState";
 import { useEffect, useRef, useState } from "react";
 import { commands, type FileChange, type FileDiff, type LineSelection, type RepoId, type Status } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
@@ -145,7 +146,9 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
     return request;
   }
 
+  /** The person chose a file: its diff is read and the bottom panel shows the diff. */
   function open(c: Chosen) {
+    chooseMember("diff");
     setConflict(null);
     chosen.current = c;
     lineGate.current = null;
@@ -165,6 +168,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
 
   /** Opens conflicted `path` in the conflict editor, closing any diff. */
   function openConflict(path: string) {
+    chooseMember("diff");
     close();
     setConflict(path);
   }

@@ -24,6 +24,7 @@ import { BottomPanel } from "../layout/BottomPanel";
 import { resetBottomPanel } from "../layout/panelState";
 import { clearNotices, Notices, notifyError } from "./Notice";
 import { OpLogPanel } from "./OpLogPanel";
+import { visibleText } from "./text";
 
 function entry(seq: number, over: Partial<OpLogEntry> = {}): OpLogEntry {
   return {
@@ -79,38 +80,61 @@ test("an entry added while the list is still on its way is kept, once", async ()
 });
 
 test("a failed operation raises a notice whose link opens that log entry", async () => {
+  const scrolled = vi.fn();
+  Element.prototype.scrollIntoView = scrolled;
   render(
     <>
       <Notices />
       <BottomPanel />
     </>,
   );
-  // Closed, the panel holds no entries and asks for none.
+  // Closed, the panel holds no entries.
   expect(screen.queryByRole("list", { name: "Operation log" })).toBeNull();
-  expect(commands.oplogList).not.toHaveBeenCalled();
+  const pressed = () => screen.getByRole("button", { name: "Operation log" }).getAttribute("aria-pressed");
 
+  // An entry the log no longer keeps: the link says so, and the panel is left alone.
+  act(() => notifyError({ kind: "GitFailed", message: "an old failure", detail: null, log_entry: 99 }));
+  fireEvent.click(screen.getByRole("button", { name: "Show in operation log" }));
+  await settle();
+  expect(screen.getByText("This command is no longer in the operation log.")).toBeTruthy();
+  expect(pressed()).toBe("false");
+  expect(screen.queryByRole("list", { name: "Operation log" })).toBeNull();
+
+  // A kept entry: the panel opens on the log, with that entry marked, opened, scrolled to
+  // and focused.
   act(() =>
     notifyError({ kind: "GitFailed", message: "git command-2 failed", detail: "fatal: no", log_entry: 2 }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Show in operation log" }));
   await settle();
+  await settle();
+  expect(pressed()).toBe("true");
   const marked = screen.getByRole("listitem", { current: true });
   expect(marked.querySelector("[data-command]")!.textContent).toBe("git command-2");
   expect(within(marked).getByText("output of 2")).toBeTruthy();
   // The only one marked: matched by its id, not by its text.
   expect(screen.getAllByRole("listitem", { current: true })).toHaveLength(1);
+  expect(scrolled).toHaveBeenCalled();
+  expect(document.activeElement).toBe(within(marked).getByRole("button"));
 
-  // An entry the log no longer keeps: the link says so and marks nothing else.
-  act(() => notifyError({ kind: "GitFailed", message: "an old failure", detail: null, log_entry: 99 }));
-  const notices = screen.getAllByRole("alert");
-  fireEvent.click(within(notices[1]).getByRole("button", { name: "Show in operation log" }));
-  await settle();
-  expect(within(notices[1]).getByText("This command is no longer in the operation log.")).toBeTruthy();
-  expect(screen.queryAllByRole("listitem", { current: true })).toHaveLength(0);
+  // Closed by the person, it stays closed as entries arrive.
+  fireEvent.click(within(marked).getByRole("button"));
+  expect(within(marked).queryByText("output of 2")).toBeNull();
+  await act(async () => added.listeners.forEach((l) => l({ payload: entry(4) })));
+  expect(within(screen.getByRole("listitem", { current: true })).queryByText("output of 2")).toBeNull();
 
   // A failure that ran no command has no link.
   act(() => notifyError({ kind: "Io", message: "disk full", detail: null }));
-  expect(within(screen.getAllByRole("alert")[2]).queryByRole("button", { name: "Show in operation log" })).toBeNull();
+  const io = screen.getAllByRole("alert").find((n) => n.textContent!.includes("disk full"))!;
+  expect(within(io).queryByRole("button", { name: "Show in operation log" })).toBeNull();
+  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+});
+
+test("notice details and the shell reason show invisible characters as code points", async () => {
+  render(<Notices />);
+  act(() => notifyError({ kind: "GitFailed", message: "push failed", detail: "remote: \u202Eok\u200B\uFEFF\u2028done" }));
+  expect(screen.getByRole("alert").querySelector("pre")!.textContent).toBe("remote: [U+202E]ok[U+200B][U+FEFF][U+2028]done");
+  expect(visibleText("a\u2060b\u200Dc\u2029")).toBe("a[U+2060]b[U+200D]c[U+2029]");
 });
 
 test("log output renders as text", async () => {
@@ -134,13 +158,13 @@ test("log output renders as text", async () => {
 
 test("the fallback-environment notice appears when the shell environment lookup failed", async () => {
   const notice = await import("./Notice");
-  commands.shellEnvFallback.mockResolvedValue("The login shell /bin/zsh did not answer within 5000 ms.");
+  commands.shellEnvFallback.mockResolvedValue("The login shell /bin/zsh did not answer within 5000 ms.\u202E");
   render(<notice.Notices />);
   await act(async () => notice.checkShellEnv());
   const status = screen.getByRole("status");
   expect(status.textContent).toContain("could not read your login shell’s environment");
   expect(status.textContent).toContain("Hooks, credential helpers and signing programs may not find their tools");
-  expect(status.textContent).toContain("The login shell /bin/zsh did not answer within 5000 ms.");
+  expect(status.textContent).toContain("The login shell /bin/zsh did not answer within 5000 ms.[U+202E]");
 
   // Once per run: asking again does not ask the core again or repeat it.
   await act(async () => notice.checkShellEnv());

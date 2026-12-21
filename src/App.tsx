@@ -52,6 +52,17 @@ export default function App() {
     setNotices((list) => [...list, ...added.filter((n) => !list.includes(n))]);
   }
 
+  // Every tab that left the session (closed, dropped, or replaced under a new id when
+  // its gone folder was opened again) is forgotten, once its view is gone: forgetting
+  // while it is shown would open its conflict editor afresh, asking the closed
+  // repository for its file.
+  const shownTabs = useRef<RepoId[]>([]);
+  useEffect(() => {
+    const now = tabs.map((t) => t.id);
+    for (const id of shownTabs.current) if (!now.includes(id)) forgetTab(id);
+    shownTabs.current = now;
+  }, [tabs]);
+
   /** Re-reads the session after any command that changes it. */
   function refresh(): Promise<void> {
     return commands.sessionRestore().then(applySession, report);
@@ -68,17 +79,8 @@ export default function App() {
   function close(id: RepoId) {
     // A fetch, pull or push still running for the tab is cancelled: nothing would show it.
     cancelRepoOps(id);
-    commands.repoClose(id).then(
-      // Its conflict-editor drafts and notes go with the tab, once the tab is gone:
-      // forgetting them while it is shown would open its editor afresh, asking the
-      // closed repository for its file.
-      () =>
-        refresh().then(() => {
-          discardAll(id);
-          forgetCommitDraft(id);
-        }),
-      report,
-    );
+    // What else is kept for the tab is forgotten once the session no longer lists it.
+    commands.repoClose(id).then(refresh, report);
   }
 
   // The header shows the active tab's HEAD. When its references change, HEAD is read
@@ -166,6 +168,13 @@ export default function App() {
       {!active && <BottomPanel />}
     </div>
   );
+}
+
+/** Drops what the interface keeps for tab `id`, which has left the session. */
+function forgetTab(id: RepoId) {
+  cancelRepoOps(id);
+  discardAll(id);
+  forgetCommitDraft(id);
 }
 
 function describeHead(head: HeadState): string {

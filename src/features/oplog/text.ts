@@ -1,8 +1,9 @@
 /**
  * Text from Git, a remote or a hook, made safe to show as plain text: control
- * characters (except line breaks and tabs) and every bidirectional mark, embedding,
- * override and isolate become a visible `[U+XXXX]`, so they cannot reorder, hide or
- * imitate what is around them. A carriage return (Git's progress lines) is a line break.
+ * characters (except line breaks and tabs), every bidirectional mark, embedding,
+ * override and isolate, zero-width and invisible format characters, and the Unicode
+ * line and paragraph separators become a visible `[U+XXXX]`, so they cannot reorder,
+ * hide or imitate what is around them. A carriage return (Git's progress lines) is a line break.
  */
 // Built from code points, so this file holds none of the characters it matches.
 const INVISIBLE = new RegExp(
@@ -12,9 +13,12 @@ const INVISIBLE = new RegExp(
       "\\u000b-\\u001f",
       "\\u007f-\\u009f",
       "\\u061c",
-      "\\u200e\\u200f",
+      "\\u200b-\\u200f",
+      "\\u2028\\u2029",
       "\\u202a-\\u202e",
+      "\\u2060-\\u2064",
       "\\u2066-\\u2069",
+      "\\ufeff",
     ].join("") +
     "]",
   "gu",

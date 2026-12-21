@@ -12,13 +12,14 @@
  * Everything shown is text: commands and output may hold anything a remote or a hook
  * printed, so control and bidirectional characters are shown as code points.
  *
- * The entry a notice's link asks for (`target` in the panel state) is opened, marked and
- * scrolled to; if the log no longer keeps it, the link is told so and nothing is marked.
+ * The entry a notice's link asks for (`target` in the panel state) is opened, marked,
+ * scrolled to and focused, once per link followed; if the log no longer keeps it, the link
+ * is told so and nothing is marked.
  */
 import { useEffect, useRef, useState } from "react";
 import { commands, events, type OpLogEntry } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
-import { entryMissing, useBottomPanel } from "../layout/panelState";
+import { entryMissing, takeLink, useBottomPanel } from "../layout/panelState";
 import { notifyError } from "./Notice";
 import { visibleText } from "./text";
 
@@ -66,19 +67,18 @@ export function OpLogPanel() {
     };
   }, []);
 
-  // The entry a link asked for: opened and marked, or reported missing.
+  // The entry a link asked for, once per link followed (not again as entries arrive, so
+  // an entry the person closed stays closed): opened, scrolled to and focused, or, if
+  // the log no longer keeps it, reported missing.
   useEffect(() => {
-    if (target === null || entries === null) return;
-    if (!entries.some((e) => e.seq === target)) {
-      entryMissing(target);
-      return;
-    }
-    setOpen((o) => (o.has(target) ? o : new Set([...o, target])));
-  }, [target, asked, entries]);
-
-  useEffect(() => {
+    if (entries === null) return;
+    const seq = takeLink();
+    if (seq === null) return;
+    if (!entries.some((e) => e.seq === seq)) return entryMissing(seq);
+    setOpen((o) => (o.has(seq) ? o : new Set([...o, seq])));
     marked.current?.scrollIntoView?.({ block: "nearest" });
-  }, [target, asked, entries !== null]);
+    marked.current?.querySelector("button")?.focus();
+  }, [target, asked, entries]);
 
   if (entries === null) return <p className="p-3 text-xs text-fg-muted">Reading the operation log…</p>;
   if (entries.length === 0) return <p className="p-3 text-xs text-fg-muted">No Git command has run yet.</p>;

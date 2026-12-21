@@ -155,7 +155,12 @@ test("a search answer for a replaced graph is dropped and the search runs again"
   await act(async () => answers[1]({ generation: 0, complete: true, rows: [4, 8] }));
   expect(commands.graphSearch).toHaveBeenCalledTimes(3);
   await act(async () => answers[2]({ generation: 1, complete: false, rows: [3] }));
-  expect(count()).toBe("1 match");
+  // Taken while the walk was still running: a lower bound.
+  expect(count()).toBe("1+ matches");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(count()).toBe("1 of 1+");
+  expect(shown).toEqual([[3, 1]]);
+  shown.length = 0;
   // The walk completes: the rows it added are searched too.
   await act(async () => progress.listeners.forEach((l) => l({ payload: { id: 3, generation: 1, known: 99, complete: true } })));
   expect(commands.graphSearch).toHaveBeenCalledTimes(4);
@@ -234,4 +239,23 @@ test("Enter and Shift+Enter move to the next and previous match and scroll it in
   expect((input as HTMLInputElement).value).toBe("");
   expect(count()).toBe("");
   expect(document.activeElement).toBe(scroller);
+});
+
+test("an answer arriving while the next query waits out its pause is dropped", async () => {
+  vi.useFakeTimers();
+  const answers: ((m: unknown) => void)[] = [];
+  commands.graphSearch.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+  const { input, shown } = renderBox();
+  fireEvent.change(input, { target: { value: "fix" } });
+  await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
+  // Typing goes on before the answer comes; the answer is for text no longer in the box.
+  fireEvent.change(input, { target: { value: "fixup" } });
+  await act(async () => answers[0]({ generation: 0, complete: true, rows: [1, 2, 3] }));
+  expect(count()).toBe("");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(shown).toEqual([]);
+  await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
+  expect(commands.graphSearch).toHaveBeenLastCalledWith(3, "fixup");
+  await act(async () => answers[1]({ generation: 0, complete: false, rows: [] }));
+  expect(count()).toBe("No matches yet");
 });

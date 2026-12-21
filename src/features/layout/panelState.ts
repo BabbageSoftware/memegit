@@ -52,6 +52,19 @@ export function showLogEntry(seq: number): void {
   set({ member: "oplog", collapsed: false, target: seq, asked: state.asked + 1 });
 }
 
+/** The `asked` count of the last link the log acted on. */
+let handled = 0;
+
+/**
+ * The entry of a link followed and not yet acted on, or `null`; taking it marks it acted
+ * on, so a log mounted again later (another tab shown) does not act on it again.
+ */
+export function takeLink(): number | null {
+  if (state.target === null || handled === state.asked) return null;
+  handled = state.asked;
+  return state.target;
+}
+
 /** The log no longer keeps entry `seq`: its link says so, and nothing is marked. */
 export function entryMissing(seq: number): void {
   if (state.missing.has(seq) && state.target !== seq) return;
@@ -60,5 +73,6 @@ export function entryMissing(seq: number): void {
 
 /** Back to the start: the diff, expanded, nothing marked. For tests. */
 export function resetBottomPanel(): void {
+  handled = 0;
   set(initial);
 }

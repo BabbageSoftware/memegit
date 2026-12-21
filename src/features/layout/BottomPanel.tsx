@@ -5,7 +5,8 @@
  * - The diff: a host element the commit details and the working changes put the open
  *   file's diff into (through a portal). It is always mounted while the panel is, so a
  *   diff keeps its place when another member is shown; it takes no room while empty.
- *   A diff appearing in it shows the diff.
+ *   Only the person's choosing a file (`chooseMember("diff")` in the commit details and
+ *   the working changes) switches to it; a diff re-rendered by a refresh never does.
  * - The operation log: mounted only while shown, so a hidden log holds nothing.
  *
  * Without `onDiffHost` (no repository open) the diff is not a member, and the panel
@@ -36,19 +37,6 @@ export function BottomPanel({ onDiffHost }: Props) {
 
   useEffect(() => {
     onDiffHost?.(host);
-  }, [host]);
-
-  // A diff put into the host is what the person asked to see.
-  useEffect(() => {
-    if (!host || typeof MutationObserver === "undefined") return;
-    let had = host.childElementCount > 0;
-    const watch = new MutationObserver(() => {
-      const has = host.childElementCount > 0;
-      if (has && !had) chooseMember("diff");
-      had = has;
-    });
-    watch.observe(host, { childList: true });
-    return () => watch.disconnect();
   }, [host]);
 
   const open = !panel.collapsed;

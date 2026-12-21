@@ -6,17 +6,23 @@ const commands = vi.hoisted(() => ({
   settingsGet: vi.fn(),
   settingsSetTheme: vi.fn(),
   promptCurrent: vi.fn(() => Promise.resolve([])),
+  promptAnswer: vi.fn(() => Promise.resolve(null)),
 }));
-vi.mock("../../ipc/bindings", () => ({
-  commands,
-  events: {
-    promptRequested: { listen: () => Promise.resolve(() => {}) },
-    promptWithdrawn: { listen: () => Promise.resolve(() => {}) },
-  },
-}));
+type Listener = (e: { payload: unknown }) => void;
+const prompts = vi.hoisted(() => ({ map: new Map<string, Listener[]>() }));
+vi.mock("../../ipc/bindings", () => {
+  const event = (name: string) => ({
+    listen: (cb: Listener) => {
+      prompts.map.set(name, [...(prompts.map.get(name) ?? []), cb]);
+      return Promise.resolve(() => prompts.map.set(name, (prompts.map.get(name) ?? []).filter((l) => l !== cb)));
+    },
+  });
+  return { commands, events: { promptRequested: event("requested"), promptWithdrawn: event("withdrawn") } };
+});
 
 import { confirm } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
+import { PromptLayer, resetPromptsForTests } from "../remotes/PromptDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { chooseTheme, resetTheme, startTheme } from "./theme";
 
@@ -179,4 +185,49 @@ test("both themes define every colour variable", () => {
   const used = new Set([...css.matchAll(/var\((--mg-[\w-]+)\)/g)].map((m) => m[1]));
   for (const name of used) expect(light.has(name) || shared.has(name), name).toBe(true);
   expect(used.has("--mg-danger")).toBe(true);
+});
+
+test("the settings dialog is inert under a credential prompt and under its withdrawn notice", async () => {
+  startTheme(vi.fn());
+  await settle();
+  resetPromptsForTests();
+  const onClose = vi.fn();
+  render(
+    <>
+      <SettingsDialog onClose={onClose} />
+      <PromptLayer />
+    </>,
+  );
+  await settle();
+  const settings = () => screen.getByRole("dialog", { name: "Settings", hidden: true });
+  const emit = async (name: string, payload: unknown) => {
+    await act(async () => (prompts.map.get(name) ?? []).forEach((l) => l({ payload })));
+    await settle();
+  };
+  await emit("requested", {
+    prompt_id: 1,
+    text: "Password for 'https://git.example.com': ",
+    secret: true,
+    context: { op_id: null, operation: "Fetch", asker: { kind: "Repository", id: 1, name: "app" } },
+  });
+  expect(settings().closest("[inert]")).not.toBeNull();
+  fireEvent.keyDown(settings(), { key: "Escape" });
+  fireEvent.keyDown(screen.getByRole("radio", { name: "Dark", hidden: true }), { key: " " });
+  expect(onClose).not.toHaveBeenCalled();
+  expect(commands.settingsSetTheme).not.toHaveBeenCalled();
+
+  // Withdrawn, the prompt stays as a notice above: still inert.
+  await emit("withdrawn", { prompt_id: 1 });
+  expect(screen.getByText(/no longer needs this/)).toBeTruthy();
+  expect(settings().closest("[inert]")).not.toBeNull();
+  fireEvent.keyDown(settings(), { key: "Escape" });
+  expect(onClose).not.toHaveBeenCalled();
+
+  // Closed: the settings dialog takes keys again, focus on the chosen theme.
+  fireEvent.click(screen.getByRole("button", { name: "Close" }), { detail: 1 });
+  await settle();
+  expect(settings().closest("[inert]")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("radio", { name: "System" }));
+  fireEvent.keyDown(settings(), { key: "Escape" });
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

@@ -10,6 +10,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { chooseMember } from "../layout/panelState";
 import { commands, type ChangeKind, type CommitDetails as Details, type FileDiff, type RepoId } from "../../ipc/bindings";
 import { DiffView } from "../diff/DiffView";
 
@@ -53,7 +54,9 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
     };
   }, [repoId, oid]);
 
+  /** The person chose `path`: its diff is read and the bottom panel shows the diff. */
   function open(path: string) {
+    chooseMember("diff");
     const request = ++diffRequest.current;
     setShown({ oid, path, diff: null });
     commands.diffCommitFile(repoId, oid, path).then(

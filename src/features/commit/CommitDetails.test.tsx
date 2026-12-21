@@ -2,12 +2,18 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { CommitDetails_Serialize, FileDiff_Serialize } from "../../ipc/bindings";
 
-const commands = vi.hoisted(() => ({ commitDetails: vi.fn(), diffCommitFile: vi.fn() }));
-vi.mock("../../ipc/bindings", () => ({ commands }));
+const commands = vi.hoisted(() => ({ commitDetails: vi.fn(), diffCommitFile: vi.fn(), oplogList: vi.fn(() => Promise.resolve([])) }));
+vi.mock("../../ipc/bindings", () => ({
+  commands,
+  events: { opLogAdded: { listen: () => Promise.resolve(() => {}) } },
+}));
 vi.mock("../diff/DiffEditor", () => ({
   default: ({ text }: { text: string }) => <pre data-testid="diff-editor">{text}</pre>,
 }));
 
+import { useState } from "react";
+import { BottomPanel } from "../layout/BottomPanel";
+import { resetBottomPanel } from "../layout/panelState";
 import { CommitDetails } from "./CommitDetails";
 
 const A = "a".repeat(40);
@@ -49,6 +55,7 @@ const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetBottomPanel();
   commands.commitDetails.mockImplementation((_id: number, oid: string) =>
     Promise.resolve(oid === A ? details(A, "First\n\nbody", ["src/a.ts", "src/b.ts"]) : details(B, "Second", ["src/z.ts"])),
   );
@@ -209,4 +216,37 @@ test("a late rejection of an older request changes nothing on screen", async () 
   await act(async () => oldDetails.reject({ kind: "Io", message: "late", detail: null }));
   expect(screen.queryByText("Could not read this commit.")).toBeNull();
   expect(screen.getByText("src/z.ts")).toBeTruthy();
+});
+
+test("choosing a file while the log is shown or the panel is collapsed shows its diff", async () => {
+  function WithPanel() {
+    const [host, setHost] = useState<HTMLElement | null>(null);
+    return (
+      <>
+        <CommitDetails repoId={3} oid={A} onError={() => {}} diffHost={host} />
+        <BottomPanel onDiffHost={setHost} />
+      </>
+    );
+  }
+  render(<WithPanel />);
+  const pressed = (name: string) => screen.getByRole("button", { name }).getAttribute("aria-pressed") === "true";
+  const diffVisible = () => screen.getByTestId("diff-editor").closest("[hidden]") === null;
+  fireEvent.click(await screen.findByRole("button", { name: /src\/a\.ts/ }));
+  await screen.findByTestId("diff-editor");
+  expect(diffVisible()).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "Operation log" }));
+  await settle();
+  expect(diffVisible()).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: /src\/b\.ts/ }));
+  await settle();
+  expect(pressed("Diff")).toBe(true);
+  expect(diffVisible()).toBe(true);
+  expect(screen.getByTestId("diff-editor").textContent).toBe("a:src/b.ts");
+
+  fireEvent.click(screen.getByRole("button", { name: "Collapse the bottom panel" }));
+  fireEvent.click(screen.getByRole("button", { name: /src\/b\.ts/ }));
+  await settle();
+  expect(pressed("Diff")).toBe(true);
+  expect(diffVisible()).toBe(true);
 });

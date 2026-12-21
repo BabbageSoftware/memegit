@@ -164,7 +164,9 @@ pub struct AppState {
     /// One watcher per open tab, dropped when the tab closes. Locked before `session`
     /// when both are needed.
     watchers: Mutex<HashMap<RepoId, Watcher>>,
-    /// Tabs whose folder disappeared.
+    /// Open tabs whose folder disappeared; never a closed tab's id. Lock order: after
+    /// `session` (taken inside `change` and by `mark_gone` while `session` is held), and
+    /// no other lock is taken while it is held.
     gone: Mutex<HashSet<RepoId>>,
     /// Set once by [`AppState::start_writes`].
     writes: OnceLock<Writes>,
@@ -309,8 +311,14 @@ impl AppState {
     }
 
     /// Records that tab `id`'s folder disappeared: its commands fail from now on.
+    /// Ignored for an id that is not an open tab (a late report from a closed or
+    /// replaced tab's watcher). Takes `session`, then `gone`, so a close or a
+    /// replacement cannot slip in between the check and the insert.
     pub fn mark_gone(&self, id: RepoId) {
-        lock(&self.gone).insert(id);
+        let session = self.lock();
+        if session.tabs.iter().any(|(tab, _)| *tab == id) {
+            lock(&self.gone).insert(id);
+        }
     }
 
     /// Whether open tab `id`'s folder has disappeared; `NotARepo` once the tab is closed.
@@ -1149,6 +1157,23 @@ mod tests {
         // Closing a gone tab forgets it entirely.
         state.mark_gone(fresh);
         state.close(fresh).unwrap();
+        assert!(lock(&state.gone).is_empty());
+    }
+
+    #[test]
+    fn a_late_gone_report_for_a_tab_no_longer_open_is_ignored() {
+        let f = Fixture::new();
+        let state = f.state();
+        let path = f.repo("a");
+        let old = state.open(&path).unwrap().id;
+        state.mark_gone(old);
+        let fresh = state.open(&path).unwrap().id;
+        // The old watcher's report, still in flight, arrives after the replacement.
+        state.mark_gone(old);
+        assert!(!lock(&state.gone).contains(&old));
+        state.close(fresh).unwrap();
+        state.mark_gone(fresh);
+        state.mark_gone(RepoId(999));
         assert!(lock(&state.gone).is_empty());
     }
 

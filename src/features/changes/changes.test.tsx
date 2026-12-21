@@ -14,6 +14,7 @@ const commands = vi.hoisted(() => ({
   refsList: vi.fn(),
   commitDetails: vi.fn(),
   fileRead: vi.fn(),
+  oplogList: vi.fn(() => Promise.resolve([])),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -28,7 +29,7 @@ const { listeners, event } = vi.hoisted(() => {
 });
 vi.mock("../../ipc/bindings", () => ({
   commands,
-  events: { repoChanged: event("changed"), repoGone: event("gone") },
+  events: { repoChanged: event("changed"), repoGone: event("gone"), opLogAdded: event("oplog") },
 }));
 vi.mock("../../measure/measure", () => ({ stageIfMeasuring: vi.fn(), stagedListPainted: vi.fn() }));
 // The real editor is CodeMirror; the stand-in shows the text and lets a test select
@@ -47,6 +48,9 @@ import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { clearNotices, Notices } from "../oplog/Notice";
 import { ChangesPanel } from "./ChangesPanel";
 import { CommitBox, forgetCommitDraft } from "./CommitBox";
+import { useState } from "react";
+import { BottomPanel } from "../layout/BottomPanel";
+import { resetBottomPanel } from "../layout/panelState";
 
 const HEAD = "h".repeat(40);
 
@@ -122,6 +126,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   listeners.map.clear();
   clearNotices();
+  resetBottomPanel();
   commands.status.mockResolvedValue(status());
   commands.diffWorktreeFile.mockResolvedValue(diff("b.txt", "stamp-1"));
   for (const write of [commands.stage, commands.unstage, commands.stageLines, commands.unstageLines, commands.discard]) {
@@ -454,4 +459,60 @@ test("a closed tab's commit message draft is forgotten", () => {
   forgetCommitDraft(41);
   render(<CommitBox repoId={41} hasStaged busy={false} write={write} />);
   expect(box().value).toBe("");
+});
+
+/** The working changes with the workspace's bottom panel as their diff host. */
+async function showWithPanel() {
+  function WithPanel() {
+    const [host, setHost] = useState<HTMLElement | null>(null);
+    return (
+      <>
+        <ChangesPanel repoId={1} diffHost={host} />
+        <BottomPanel onDiffHost={setHost} />
+      </>
+    );
+  }
+  render(<WithPanel />);
+  await settle();
+}
+const pressed = (name: string) => screen.getByRole("button", { name }).getAttribute("aria-pressed") === "true";
+const diffVisible = () => screen.getByTestId("diff-editor").closest("[hidden]") === null;
+
+test("choosing a file while the log is shown or the panel is collapsed shows its diff", async () => {
+  await showWithPanel();
+  fireEvent.click(screen.getByText("b.txt"));
+  await settle();
+  expect(pressed("Diff")).toBe(true);
+  expect(diffVisible()).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "Operation log" }));
+  await settle();
+  expect(pressed("Diff")).toBe(false);
+  expect(diffVisible()).toBe(false);
+  // Another file: the diff is shown again.
+  fireEvent.click(screen.getByText("a.txt"));
+  await settle();
+  expect(pressed("Diff")).toBe(true);
+  expect(diffVisible()).toBe(true);
+
+  // The same file again, with the panel collapsed: it expands on the diff.
+  fireEvent.click(screen.getByRole("button", { name: "Collapse the bottom panel" }));
+  expect(diffVisible()).toBe(false);
+  fireEvent.click(screen.getByText("a.txt"));
+  await settle();
+  expect(pressed("Diff")).toBe(true);
+  expect(diffVisible()).toBe(true);
+});
+
+test("a refresh that reads the chosen diff again does not switch the panel away from the log", async () => {
+  await showWithPanel();
+  fireEvent.click(screen.getByText("b.txt"));
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Operation log" }));
+  await settle();
+  commands.diffWorktreeFile.mockResolvedValue(diff("b.txt", "stamp-2"));
+  await emit("changed", { id: 1, scopes: ["Worktree", "Index"] });
+  expect(commands.diffWorktreeFile).toHaveBeenCalledTimes(2);
+  expect(pressed("Operation log")).toBe(true);
+  expect(pressed("Diff")).toBe(false);
 });
