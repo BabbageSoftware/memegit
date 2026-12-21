@@ -20,6 +20,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use unicode_normalization::UnicodeNormalization;
+
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
 use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_cancellable};
 use crate::write::progress::{Progress, Throttle, parse_line};
@@ -35,8 +37,9 @@ const NO_PROGRAM_TRANSPORTS: [&str; 4] = [
 ];
 
 /// Destinations of the clones running now in this process, as canonical parent plus
-/// folder name, so two clones can never share one folder (see [`claim_destination`]).
-static CLONING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+/// folder name, folded (see [`claim_key`]), so two clones can never share one folder
+/// (see [`claim_destination`]).
+static CLONING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Clones `url` into the folder `dest`, which must not exist (its parent must) or must
 /// be an empty folder that is not a symbolic link. `url` passes [`CloneUrl::parse`]
@@ -44,7 +47,8 @@ static CLONING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 /// the credential prompt instead). Submodules are not cloned.
 ///
 /// Refused while another clone in this process goes into the same folder, however its
-/// path is spelled.
+/// path is spelled, or into a folder of the same parent whose name differs only by letter
+/// case or Unicode normalisation form.
 ///
 /// On failure or cancellation, removes what this call created and nothing else: `dest`
 /// itself when it did not exist before, otherwise only what is now inside it. Symbolic
@@ -58,7 +62,7 @@ pub async fn clone(
 ) -> Result<Repo> {
     let url = CloneUrl::parse(url)?;
     let claim = claim_destination(dest)?;
-    let dest = claim.0.clone();
+    let dest = claim.dest.clone();
     let parent = dest.parent().expect("a claimed destination has a parent");
     let dest_arg = dest
         .to_str()
@@ -95,19 +99,33 @@ pub async fn clone(
 }
 
 /// A destination held in [`CLONING`], released when dropped.
-struct Claim(PathBuf);
+struct Claim {
+    /// The canonical parent joined with the folder name as given.
+    dest: PathBuf,
+    /// The entry in [`CLONING`].
+    key: String,
+}
 
 impl Drop for Claim {
     fn drop(&mut self) {
         CLONING
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.0);
+            .remove(&self.key);
     }
 }
 
+/// `dest` folded so that spellings a case- or normalisation-insensitive volume (the macOS
+/// default) reads as one folder give one key: Unicode-decomposed, lower-cased, then
+/// composed. Applied on every volume, so on a sensitive one two clones into folders whose
+/// names differ only that way also run one at a time.
+fn claim_key(dest: &Path) -> String {
+    let decomposed: String = dest.to_string_lossy().nfd().collect();
+    decomposed.to_lowercase().nfc().collect()
+}
+
 /// Records `dest` (an absolute path) as being cloned into, keyed by its canonical parent
-/// and its folder name; refused when another clone holds it.
+/// and its folder name (see [`claim_key`]); refused when another clone holds it.
 fn claim_destination(dest: &Path) -> Result<Claim> {
     let full_path = || refused("The destination must be a full path to a folder.");
     let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else {
@@ -121,16 +139,17 @@ fn claim_destination(dest: &Path) -> Result<Claim> {
         message: format!("The folder {} does not exist.", parent.display()),
         detail: Some(e.to_string()),
     })?;
-    let key = parent.join(name);
+    let dest = parent.join(name);
+    let key = claim_key(&dest);
     let mut cloning = CLONING.lock().unwrap_or_else(|e| e.into_inner());
     if !cloning.insert(key.clone()) {
         return Err(refused(format!(
             "Another clone into {} is already running. Wait for it to finish, or choose \
              another folder.",
-            key.display()
+            dest.display()
         )));
     }
-    Ok(Claim(key))
+    Ok(Claim { dest, key })
 }
 
 impl RepoWriter {

@@ -1080,6 +1080,36 @@ async fn two_clones_issued_together_one_proceeds_the_other_is_refused() {
     assert!(dest.join("a.txt").exists());
 }
 
+/// Two clones issued together into `parent`, into folders named `a` and `b`: exactly
+/// one proceeds, the other is refused before Git runs and removes nothing.
+async fn one_of_two_spellings_proceeds(a: &str, b: &str) {
+    let remote = remote_with_commit();
+    let (_dir, parent) = parent_dir();
+    let (url, never) = (remote.url(), CancelToken::new());
+    let (dest_a, dest_b) = (parent.join(a), parent.join(b));
+    let (first, second) = tokio::join!(
+        clone_with(&remote, &url, &dest_a, Seen::default(), &never),
+        clone_with(&remote, &url, &dest_b, Seen::default(), &never),
+    );
+    let (ok, refused): (Vec<_>, Vec<_>) = [first, second].into_iter().partition(Result::is_ok);
+    assert_eq!((ok.len(), refused.len()), (1, 1), "{refused:?}");
+    assert_refused(refused[0].as_ref().unwrap_err(), "already running");
+    let cloned = ok[0].as_ref().unwrap().workdir().to_path_buf();
+    assert!(cloned.join("a.txt").exists());
+    assert!(cloned.join(".git").exists());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn two_clones_whose_folder_names_differ_only_by_case_run_one_at_a_time() {
+    one_of_two_spellings_proceeds("Repo", "repo").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn two_clones_whose_folder_names_differ_only_by_unicode_form_run_one_at_a_time() {
+    // "café" composed (U+00E9) and decomposed (e + U+0301).
+    one_of_two_spellings_proceeds("caf\u{e9}", "cafe\u{301}").await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn pull_into_a_clone_of_an_empty_repository_takes_the_first_commit() {
     let remote = TestRepo::new_bare();

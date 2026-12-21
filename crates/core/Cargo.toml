@@ -12,6 +12,7 @@ specta.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 notify.workspace = true
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 tempfile.workspace = true
