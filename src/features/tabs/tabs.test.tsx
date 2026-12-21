@@ -14,6 +14,8 @@ const commands = vi.hoisted(() => ({
   tabActivate: vi.fn(),
 }));
 vi.mock("../../ipc/bindings", () => ({ commands }));
+// The repository's panes have their own tests; these are about tabs.
+vi.mock("../layout/Workspace", () => ({ Workspace: () => null }));
 
 import App from "../../App";
 import { TabBar } from "./TabBar";

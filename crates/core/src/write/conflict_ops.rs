@@ -243,7 +243,7 @@ struct StageEntry {
 /// before anything runs, when `path` is not a valid path or is not conflicted.
 fn conflict_stages(repo: &Repo, path: &str) -> Result<[Option<StageEntry>; 3]> {
     repo.check_relative(path)?;
-    let gix = repo.gix();
+    let gix = repo.gix_for_read()?;
     let not_conflicted = || refused(format!("{path:?} has no conflict to resolve."));
     if !gix.index_path().exists() {
         return Err(not_conflicted());

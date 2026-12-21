@@ -1,0 +1,115 @@
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { createRef } from "react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Refs_Serialize } from "../../ipc/bindings";
+
+const commands = vi.hoisted(() => ({ refsList: vi.fn() }));
+vi.mock("../../ipc/bindings", () => ({ commands }));
+
+import { RefsPanel, type RefsHandle } from "./RefsPanel";
+
+const oid = (c: string) => c.repeat(40);
+
+const refs: Refs_Serialize = {
+  head: { Branch: "main" },
+  locals: [
+    { name: "feat/x", oid: oid("b"), upstream: null, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: "origin/main", ahead: 2, behind: 1, is_head: true },
+  ],
+  remotes: [{ name: "origin/main", oid: oid("a") }],
+  tags: [
+    { name: "v1.0", oid: oid("f") },
+    { name: "on-a-blob", oid: null },
+  ],
+  stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  commands.refsList.mockResolvedValue(refs);
+});
+afterEach(cleanup);
+
+test("RefsPanel groups Local, Remote, Tags, Stashes and marks HEAD", async () => {
+  render(<RefsPanel repoId={2} onJump={() => {}} />);
+  const local = await screen.findByRole("group", { name: /Local/ });
+  expect(within(local).getByText("feat/x")).toBeTruthy();
+  const main = within(local).getByRole("button", { name: /main/ });
+  expect(main.getAttribute("aria-current")).toBe("true");
+  expect(within(main).getByText("HEAD")).toBeTruthy();
+  expect(main.textContent).toContain("↑2");
+  expect(main.textContent).toContain("↓1");
+  expect(within(local).getByRole("button", { name: /feat\/x/ }).getAttribute("aria-current")).toBeNull();
+  expect(within(screen.getByRole("group", { name: /Remote/ })).getByText("origin/main")).toBeTruthy();
+  expect(within(screen.getByRole("group", { name: /Tags/ })).getByText("v1.0")).toBeTruthy();
+  expect(within(screen.getByRole("group", { name: /Stashes/ })).getByText(/WIP on main: tidy/)).toBeTruthy();
+  expect(commands.refsList).toHaveBeenCalledWith(2);
+});
+
+test("ref names render as text", async () => {
+  commands.refsList.mockResolvedValue({
+    ...refs,
+    locals: [{ name: "<img src=x>", oid: oid("d"), upstream: null, ahead: 0, behind: 0, is_head: false }],
+  });
+  const { container } = render(<RefsPanel repoId={2} onJump={() => {}} />);
+  expect(await screen.findByText("<img src=x>")).toBeTruthy();
+  expect(container.querySelector("img")).toBeNull();
+});
+
+test("choosing a branch jumps to its commit", async () => {
+  const onJump = vi.fn();
+  render(<RefsPanel repoId={2} onJump={onJump} />);
+  fireEvent.click(await screen.findByRole("button", { name: /feat\/x/ }));
+  expect(onJump).toHaveBeenCalledWith(oid("b"));
+});
+
+test("remote branches and tags jump to their commit; a tag with none is plain text", async () => {
+  const onJump = vi.fn();
+  render(<RefsPanel repoId={2} onJump={onJump} />);
+  fireEvent.click(await screen.findByRole("button", { name: "origin/main" }));
+  fireEvent.click(screen.getByRole("button", { name: "v1.0" }));
+  expect(onJump.mock.calls).toEqual([[oid("a")], [oid("f")]]);
+  expect(screen.getByText("on-a-blob")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "on-a-blob" })).toBeNull();
+});
+
+test("a detached HEAD is shown and marked", async () => {
+  commands.refsList.mockResolvedValue({ ...refs, head: { Detached: oid("e") } });
+  render(<RefsPanel repoId={2} onJump={() => {}} />);
+  const local = await screen.findByRole("group", { name: /Local/ });
+  const head = within(local).getByRole("button", { name: /detached at eeeeeee/ });
+  expect(head.getAttribute("aria-current")).toBe("true");
+});
+
+test("refresh re-reads the references and a failure is reported", async () => {
+  const onError = vi.fn();
+  const handle = createRef<RefsHandle>();
+  render(<RefsPanel repoId={2} onJump={() => {}} onError={onError} ref={handle} />);
+  await screen.findByText("feat/x");
+  commands.refsList.mockRejectedValue({ kind: "Io", message: "gone", detail: null });
+  handle.current!.refresh();
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledWith({ kind: "Io", message: "gone", detail: null }));
+  expect(commands.refsList).toHaveBeenCalledTimes(2);
+});
+
+test("a long list keeps only the lines in view in the document", async () => {
+  const tags = Array.from({ length: 2000 }, (_, i) => ({ name: `tag-${String(i).padStart(4, "0")}`, oid: null }));
+  commands.refsList.mockResolvedValue({ ...refs, tags });
+  render(<RefsPanel repoId={2} onJump={() => {}} />);
+  const group = await screen.findByRole("group", { name: "Tags (2000)" });
+  expect(within(group).getByText("tag-0000")).toBeTruthy();
+  expect(within(group).queryByText("tag-1500")).toBeNull();
+  expect(group.childElementCount).toBeLessThan(100);
+  const nav = screen.getByRole("navigation", { name: "References" });
+  nav.scrollTop = 1500 * 22;
+  fireEvent.scroll(nav);
+  expect(await screen.findByText("tag-1500")).toBeTruthy();
+  expect(screen.queryByText("tag-0000")).toBeNull();
+});
+
+test("a section folds away", async () => {
+  render(<RefsPanel repoId={2} onJump={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: /Tags/, expanded: true }));
+  expect(screen.queryByText("v1.0")).toBeNull();
+  expect(screen.getByRole("button", { name: /Tags/, expanded: false })).toBeTruthy();
+});

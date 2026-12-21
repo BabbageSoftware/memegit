@@ -280,12 +280,6 @@ fn summary(message: &[u8]) -> String {
         .into_owned()
 }
 
-/// A repository handle of the walk's own, so the pack and index pages the walk reads are
-/// unmapped (and leave resident memory) when it ends. Falls back to a shared handle.
-fn walk_repository(repo: &Repo) -> gix::Repository {
-    gix::open(repo.git_dir()).unwrap_or_else(|_| repo.gix())
-}
-
 /// How the walk orders commits.
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -314,7 +308,13 @@ fn run_with(
         last: None,
     };
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let mut walk = Walk::new(walk_repository(repo), shared, mode);
+        // A handle of the walk's own, so the pack and index pages the walk reads are
+        // unmapped (and leave resident memory) when it ends.
+        let gix = match repo.gix_for_read() {
+            Ok(gix) => gix,
+            Err(e) => return (Err(e), false),
+        };
+        let mut walk = Walk::new(gix, shared, mode);
         walk.lanes = lanes;
         let result = walk.run(&mut reporter);
         walk.publish(&mut reporter, false);

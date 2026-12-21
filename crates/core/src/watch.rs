@@ -94,7 +94,7 @@ pub fn watch_with_gone(
         let _ = events_tx.send(message);
     })
     .map_err(|e| watch_error(repo.workdir(), e))?;
-    let common = common_dir(repo);
+    let common = common_dir(repo)?;
     // The working tree, then each git directory not already inside a watched folder:
     // the common directory first, which holds a linked worktree's git directory.
     let mut roots = vec![repo.workdir().to_path_buf()];
@@ -142,8 +142,9 @@ fn report(
     on_change: impl Fn(Vec<ChangeScope>),
     on_gone: impl FnOnce(),
 ) {
-    let gix = repo.gix();
-    let mut ignores = Ignores::new(&gix);
+    // Kept while watching. Ignore rules come from files only, so it never maps a pack.
+    let gix = repo.gix_for_read().ok();
+    let mut ignores = Ignores::new(gix.as_ref());
     let mut pending: Vec<ChangeScope> = Vec::new();
     // When the current burst started and when its last event arrived.
     let mut burst: Option<(Instant, Instant)> = None;
@@ -220,10 +221,10 @@ pub fn classify(git_dir: &Path, workdir: &Path, changed: &Path) -> Option<Change
 
 /// The common git directory when it differs from the repository's own (a linked
 /// worktree), canonical.
-fn common_dir(repo: &Repo) -> Option<PathBuf> {
-    let common = repo.gix().common_dir().to_path_buf();
+fn common_dir(repo: &Repo) -> Result<Option<PathBuf>> {
+    let common = repo.gix_for_read()?.common_dir().to_path_buf();
     let common = common.canonicalize().unwrap_or(common);
-    (common != repo.git_dir()).then_some(common)
+    Ok((common != repo.git_dir()).then_some(common))
 }
 
 /// A path in the common directory of a linked worktree: only shared references count.
@@ -268,7 +269,8 @@ fn classify_git(rel: &Path) -> Option<ChangeScope> {
 /// Answers "is this working tree path ignored?" with the repository's ignore rules,
 /// remembering the answer for each folder.
 struct Ignores<'repo> {
-    gix: &'repo gix::Repository,
+    /// `None` when the repository could not be opened: then nothing counts as ignored.
+    gix: Option<&'repo gix::Repository>,
     /// Ignore rules as of the last [`Ignores::forget`]; `None` until first needed, or
     /// when they could not be read (then nothing counts as ignored).
     stack: Option<gix::AttributeStack<'repo>>,
@@ -276,7 +278,7 @@ struct Ignores<'repo> {
 }
 
 impl<'repo> Ignores<'repo> {
-    fn new(gix: &'repo gix::Repository) -> Self {
+    fn new(gix: Option<&'repo gix::Repository>) -> Self {
         Self {
             gix,
             stack: None,
@@ -319,11 +321,10 @@ impl<'repo> Ignores<'repo> {
     }
 
     fn excluded(&mut self, rel: &Path, is_dir: bool) -> bool {
-        if self.stack.is_none() {
+        if let (None, Some(gix)) = (&self.stack, self.gix) {
             // Ignore rules only: no index is needed to tell whether a path is ignored.
-            let empty = gix::index::State::new(self.gix.object_hash());
-            self.stack = self
-                .gix
+            let empty = gix::index::State::new(gix.object_hash());
+            self.stack = gix
                 .excludes(
                     &empty,
                     None,

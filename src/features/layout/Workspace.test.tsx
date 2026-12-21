@@ -1,0 +1,163 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { GraphRow } from "../../ipc/bindings";
+
+const commands = vi.hoisted(() => ({
+  refsList: vi.fn(),
+  graphLen: vi.fn(),
+  graphRows: vi.fn(),
+  graphIndexOf: vi.fn(),
+  repoGone: vi.fn(),
+}));
+type Listener = (e: { payload: unknown }) => void;
+const { listeners, event } = vi.hoisted(() => {
+  const listeners = { map: new Map<string, Listener[]>() };
+  const event = (name: string) => ({
+    listen: (cb: Listener) => {
+      listeners.map.set(name, [...(listeners.map.get(name) ?? []), cb]);
+      return Promise.resolve(() => listeners.map.set(name, (listeners.map.get(name) ?? []).filter((l) => l !== cb)));
+    },
+  });
+  return { listeners, event };
+});
+vi.mock("../../ipc/bindings", () => ({
+  commands,
+  events: { graphProgress: event("progress"), repoChanged: event("changed"), repoGone: event("gone") },
+}));
+vi.mock("../../measure/measure", () => ({ markFirstGraphRows: vi.fn(), scrollIfMeasuring: vi.fn() }));
+
+import { ROW_HEIGHT } from "../graph/draw";
+import { Workspace } from "./Workspace";
+
+const VIEWPORT = 600;
+const oidOf = (i: number) => String(i).padStart(40, "0");
+function row(i: number): GraphRow {
+  return { oid: oidOf(i), lane: 0, color: 0, edges: [], is_merge: false, summary: `summary ${i}`, author: "a", time: 0, refs: [] };
+}
+
+let frames: FrameRequestCallback[] = [];
+async function frame() {
+  await act(async () => {
+    const run = frames;
+    frames = [];
+    for (const cb of run) cb(performance.now());
+    await new Promise((r) => setTimeout(r, 0));
+  });
+}
+async function emit(name: string, payload: unknown) {
+  await act(async () => {
+    for (const l of listeners.map.get(name) ?? []) l({ payload });
+  });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  listeners.map.clear();
+  frames = [];
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(VIEWPORT);
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  commands.refsList.mockResolvedValue({
+    head: { Branch: "main" },
+    locals: [{ name: "feat/x", oid: oidOf(300), upstream: null, ahead: 0, behind: 0, is_head: false }],
+    remotes: [],
+    tags: [
+      { name: "v2", oid: oidOf(9_000) },
+      { name: "elsewhere", oid: oidOf(500_000) },
+    ],
+    stashes: [],
+  });
+  commands.graphLen.mockResolvedValue({ generation: 0, known: 100_000, complete: true });
+  commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+    Promise.resolve({ generation: 0, rows: Array.from({ length: end - start }, (_, i) => row(start + i)) }),
+  );
+  commands.graphIndexOf.mockImplementation((_id: number, oid: string) =>
+    Promise.resolve({ generation: 0, index: Number(oid) < 100_000 ? Number(oid) : null }),
+  );
+  commands.repoGone.mockResolvedValue(false);
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const graph = () => screen.getByLabelText("Commit graph");
+const liveText = () => document.getElementById(graph().getAttribute("aria-describedby")!)!.textContent;
+
+test("a reference click scrolls the graph to its commit and selects it", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  fireEvent.click(await screen.findByRole("button", { name: "v2" }));
+  await frame();
+  await frame();
+  expect(commands.graphIndexOf).toHaveBeenCalledWith(5, oidOf(9_000));
+  expect(graph().scrollTop).toBe(9_000 * ROW_HEIGHT - VIEWPORT / 2);
+  expect(liveText()).toContain("summary 9000");
+});
+
+test("a reference change refetches the references", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  await emit("changed", { id: 5, scopes: ["Worktree"] });
+  expect(commands.refsList).toHaveBeenCalledTimes(1);
+  await emit("changed", { id: 6, scopes: ["Refs"] });
+  expect(commands.refsList).toHaveBeenCalledTimes(1);
+  await emit("changed", { id: 5, scopes: ["Refs"] });
+  expect(commands.refsList).toHaveBeenCalledTimes(2);
+});
+
+test("RepoGone shows the repository as unavailable and stops requests", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  await frame();
+  await frame();
+  await emit("gone", { id: 5 });
+  expect(screen.getByRole("status").textContent).toBe("This repository is no longer available.");
+  expect(screen.queryByLabelText("Commit graph")).toBeNull();
+  vi.clearAllMocks();
+  await emit("progress", { id: 5, generation: 1, known: 100_000, complete: true });
+  await emit("changed", { id: 5, scopes: ["Refs"] });
+  await frame();
+  await frame();
+  await new Promise((r) => setTimeout(r, 1500));
+  for (const c of Object.values(commands)) expect(c).not.toHaveBeenCalled();
+});
+
+test("a gone repository stays unavailable after its tab is switched away and back", async () => {
+  const { rerender } = render(<Workspace key={5} repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  await emit("gone", { id: 5 });
+  // The core now says repository 5's folder is gone.
+  const goneInCore = (id: number) => Promise.resolve(id === 5);
+  commands.repoGone.mockImplementation(goneInCore);
+  rerender(<Workspace key={6} repoId={6} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  vi.clearAllMocks();
+  commands.repoGone.mockImplementation(goneInCore);
+  rerender(<Workspace key={5} repoId={5} onError={() => {}} />);
+  expect((await screen.findByRole("status")).textContent).toBe("This repository is no longer available.");
+  await frame();
+  await frame();
+  expect(commands.repoGone).toHaveBeenCalledTimes(1);
+  expect(commands.repoGone).toHaveBeenCalledWith(5);
+  for (const [name, c] of Object.entries(commands)) if (name !== "repoGone") expect(c).not.toHaveBeenCalled();
+});
+
+test("a reference whose commit is not in the completed graph changes nothing", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  fireEvent.click(await screen.findByRole("button", { name: "v2" }));
+  await frame();
+  await frame();
+  const top = graph().scrollTop;
+  expect(liveText()).toContain("summary 9000");
+  fireEvent.click(screen.getByRole("button", { name: "elsewhere" }));
+  await frame();
+  await frame();
+  expect(commands.graphIndexOf).toHaveBeenCalledWith(5, oidOf(500_000));
+  expect(graph().scrollTop).toBe(top);
+  expect(liveText()).toContain("summary 9000");
+});

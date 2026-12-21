@@ -217,7 +217,8 @@ if (m.error || typeof m.launch_ms !== "number") {
   process.exit(1);
 }
 if (repoArgs !== "0" && typeof m.first_graph_ms !== "number") {
-  console.log("measure-memory: note: no graph rows were drawn, so this total has no graph in it");
+  console.error("measure-memory: FAIL: no graph rows were drawn, so this total has no graph in it");
+  process.exit(1);
 }
 JS
 

@@ -296,6 +296,15 @@ impl AppState {
         lock(&self.gone).insert(id);
     }
 
+    /// Whether open tab `id`'s folder has disappeared; `NotARepo` once the tab is closed.
+    pub fn is_gone(&self, id: RepoId) -> Result<bool> {
+        let open = self.lock().tabs.iter().any(|(tab, _)| *tab == id);
+        if !open {
+            return Err(closed());
+        }
+        Ok(lock(&self.gone).contains(&id))
+    }
+
     /// Makes writes possible: `env` is where `git` children get their environment,
     /// `on_add` hears of each operation log entry. Later calls change nothing.
     pub fn start_writes(

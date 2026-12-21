@@ -27,6 +27,16 @@ pub struct RefLabel {
     pub kind: RefKind,
 }
 
+/// A remote branch or tag and the commit it points at, for the sidebar.
+#[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
+pub struct RefTarget {
+    /// The short name, e.g. "origin/main" or "v1.0".
+    pub name: String,
+    /// The commit, after peeling annotated tags. `None` when the reference ends at
+    /// something other than a commit (a tag on a blob or tree) or cannot be read.
+    pub oid: Option<String>,
+}
+
 /// A local branch and where it stands against its upstream.
 #[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
 pub struct BranchInfo {
@@ -56,15 +66,15 @@ pub struct StashInfo {
 pub struct Refs {
     pub head: HeadState,
     pub locals: Vec<BranchInfo>,
-    pub remotes: Vec<RefLabel>,
-    pub tags: Vec<RefLabel>,
+    pub remotes: Vec<RefTarget>,
+    pub tags: Vec<RefTarget>,
     pub stashes: Vec<StashInfo>,
 }
 
 /// Reads HEAD, the local branches with their upstream counts, remote branches, tags and stashes.
 pub fn list(repo: &Repo) -> Result<Refs> {
-    let head = repo.head()?;
-    let gix = repo.gix();
+    let gix = repo.gix_for_read()?;
+    let head = crate::repo::head_state(&gix)?;
     let platform = gix
         .references()
         .map_err(|e| read_error("Could not read the references.", e))?;
@@ -110,14 +120,14 @@ pub fn list(repo: &Repo) -> Result<Refs> {
     let iter = platform
         .remote_branches()
         .map_err(|e| read_error("Could not read the remote branches.", e))?;
-    for reference in iter.flatten() {
+    for mut reference in iter.flatten() {
         // `origin/HEAD` only names another remote branch.
         if reference.target().try_name().is_some() {
             continue;
         }
-        remotes.push(RefLabel {
+        remotes.push(RefTarget {
             name: short(reference.name()),
-            kind: RefKind::Remote,
+            oid: peeled_commit(&gix, &mut reference),
         });
     }
 
@@ -125,10 +135,10 @@ pub fn list(repo: &Repo) -> Result<Refs> {
     let iter = platform
         .tags()
         .map_err(|e| read_error("Could not read the tags.", e))?;
-    for reference in iter.flatten() {
-        tags.push(RefLabel {
+    for mut reference in iter.flatten() {
+        tags.push(RefTarget {
             name: short(reference.name()),
-            kind: RefKind::Tag,
+            oid: peeled_commit(&gix, &mut reference),
         });
     }
 
@@ -139,6 +149,13 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         tags,
         stashes: stashes(&gix)?,
     })
+}
+
+/// The commit `reference` ends at after peeling tags; `None` for any other object.
+fn peeled_commit(gix: &gix::Repository, reference: &mut gix::Reference<'_>) -> Option<String> {
+    let id = reference.peel_to_id().ok()?.detach();
+    let header = gix.find_header(id).ok()?;
+    (header.kind() == gix::object::Kind::Commit).then(|| id.to_string())
 }
 
 /// A reference's name without its `refs/heads/`, `refs/remotes/` or `refs/tags/` prefix.

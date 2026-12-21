@@ -253,7 +253,7 @@ fn line_patch(
     let expected = patch::prove(&diff, selection, reverse, &text, &sides.old, &sides.new)?;
 
     // The index entry the patch applies to must be the one the diff was read from.
-    let hash = repo.gix().object_hash();
+    let hash = repo.gix_for_read()?.object_hash();
     let (index_kind, index_bytes) = if reverse {
         (sides.new_kind, &sides.new)
     } else {
@@ -285,7 +285,7 @@ struct IndexEntry {
 /// `path`'s entry in the index as it is on disk now (not a cached copy); `None` when the
 /// index or the entry does not exist.
 fn index_entry(repo: &Repo, path: &str) -> Result<Option<IndexEntry>> {
-    let gix = repo.gix();
+    let gix = repo.gix_for_read()?;
     if !gix.index_path().exists() {
         return Ok(None);
     }
@@ -308,7 +308,7 @@ fn new_file_mode(repo: &Repo, diff: &FileDiff) -> Result<&'static str> {
         return Ok("100644");
     }
     let trust_executable_bit = repo
-        .gix()
+        .gix_for_read()?
         .config_snapshot()
         .boolean("core.fileMode")
         .unwrap_or(true);
@@ -331,7 +331,7 @@ struct DiscardPlan {
 }
 
 fn plan_discard(repo: &Repo, paths: &[String]) -> Result<DiscardPlan> {
-    let gix = repo.gix();
+    let gix = repo.gix_for_read()?;
     let index = if gix.index_path().exists() {
         Some(gix.open_index().map_err(|e| CoreError {
             kind: ErrorKind::Io,

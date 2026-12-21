@@ -122,7 +122,7 @@ pub enum WorktreeSide {
 pub fn commit_file(repo: &Repo, oid: &str, path: &str) -> Result<FileDiff> {
     let id = parse_oid(oid)?;
     repo.check_relative(path)?;
-    let gix = repo.gix();
+    let gix = repo.gix_for_read()?;
     let not_a_commit = || {
         CoreError::new(
             ErrorKind::Internal,
@@ -233,7 +233,7 @@ pub(crate) fn worktree_file_sides(
     side: WorktreeSide,
 ) -> Result<(FileDiff, DiffSides)> {
     repo.check_relative(path)?;
-    let gix = repo.gix();
+    let gix = repo.gix_for_read()?;
     let index = gix
         .index_or_empty()
         .map_err(|e| read_error("Could not read the index.", e))?;
