@@ -9,7 +9,7 @@ pub mod state;
 use std::sync::Arc;
 
 use tauri::Manager;
-use tauri_specta::{Builder, collect_commands};
+use tauri_specta::{Builder, Event, collect_commands};
 
 /// The app's version, as built.
 #[tauri::command]
@@ -30,6 +30,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::repo::session_restore,
             commands::repo::tab_activate,
             measure::measure_mark,
+            commands::misc::oplog_list,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()
@@ -58,6 +59,11 @@ pub fn run() {
                 Some(_) => state::AppState::without_settings(git),
                 None => state::AppState::new(app.path().app_config_dir()?, git),
             };
+            let handle = app.handle().clone();
+            state.start_writes(memegit_core::write::EnvSource::start(), move |entry| {
+                // Only fails once the window is gone; the entry stays in the log.
+                let _ = events::OpLogAdded(entry.clone()).emit(&handle);
+            });
             if let Some(m) = &measurement {
                 if let Some(repo) = &m.args().repo
                     && let Err(e) = state.open(repo)

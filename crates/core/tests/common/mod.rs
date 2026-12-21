@@ -75,10 +75,43 @@ impl TestRepo {
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
     }
 
+    /// The variables that keep a `git` child away from the user's system and global
+    /// config, for commands run through the core rather than [`TestRepo::git`].
+    pub fn isolation_env(&self) -> Vec<(String, String)> {
+        vec![
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            (
+                "GIT_CONFIG_GLOBAL".into(),
+                self.global_config.to_string_lossy().into_owned(),
+            ),
+        ]
+    }
+
+    /// Installs `script` as the executable hook `name` (for example `pre-commit`).
+    pub fn hook(&self, name: &str, script: &str) {
+        let file = self.path.join(".git/hooks").join(name);
+        write_executable(&file, script);
+    }
+
     /// Stages everything and commits with `msg`; returns the new commit's id.
     pub fn commit(&self, msg: &str) -> String {
         self.git(&["add", "-A"]);
         self.git(&["commit", "-q", "--allow-empty", "-m", msg]);
         self.git(&["rev-parse", "HEAD"])
     }
+}
+
+/// Writes `script` to `file` and marks it executable.
+pub fn write_executable(file: &Path, script: &str) {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).expect("create parent dirs");
+    }
+    std::fs::write(file, script).expect("write script");
+    let ok = Command::new("chmod")
+        .arg("+x")
+        .arg(file)
+        .status()
+        .expect("run chmod")
+        .success();
+    assert!(ok, "chmod +x {}", file.display());
 }
