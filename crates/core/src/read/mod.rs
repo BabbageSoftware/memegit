@@ -3,9 +3,12 @@
 
 pub mod commits;
 pub mod diff;
+mod file;
 pub mod refs;
 pub mod renames;
 pub mod status;
+
+pub use file::file_text;
 
 use gix::bstr::BStr;
 

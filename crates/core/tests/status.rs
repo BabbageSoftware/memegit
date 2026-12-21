@@ -175,6 +175,60 @@ fn in_progress_reports_each_operation() {
     assert_eq!(status_of(&t).in_progress, None);
 }
 
+/// What `git status` itself says is in progress: the oracle for the sequencer cases.
+fn git_says_in_progress(t: &TestRepo) -> Option<OpKind> {
+    let text = t.git(&["status"]);
+    if text.contains("You are currently cherry-picking")
+        || text.contains("Cherry-pick currently in progress")
+    {
+        Some(OpKind::CherryPick)
+    } else if text.contains("You are currently reverting")
+        || text.contains("Revert currently in progress")
+    {
+        Some(OpKind::Revert)
+    } else {
+        None
+    }
+}
+
+#[test]
+fn a_multi_commit_pick_or_revert_stopped_between_commits_is_in_progress() {
+    // `other` gets a second commit; its first conflicts with `main`.
+    let t = diverged();
+    t.git(&["checkout", "-q", "other"]);
+    t.write("k.txt", b"second\n");
+    t.commit("second on other");
+    t.git(&["checkout", "-q", "main"]);
+    assert!(!t.try_git(&["cherry-pick", "other~1", "other"]));
+    assert_eq!(status_of(&t).in_progress, Some(OpKind::CherryPick));
+    // Resolving and committing by hand ends the first pick: only `sequencer/` is left.
+    t.write("f.txt", b"resolved\n");
+    t.git(&["add", "f.txt"]);
+    t.git(&["commit", "-q", "--no-edit"]);
+    assert!(!t.path().join(".git/CHERRY_PICK_HEAD").exists());
+    assert!(t.path().join(".git/sequencer/todo").exists());
+    assert_eq!(git_says_in_progress(&t), Some(OpKind::CherryPick));
+    assert_eq!(status_of(&t).in_progress, Some(OpKind::CherryPick));
+
+    let t = TestRepo::new();
+    t.write("f.txt", b"base\n");
+    t.commit("base");
+    t.write("f.txt", b"one\n");
+    let one = t.commit("one");
+    t.write("g.txt", b"g\n");
+    let two = t.commit("two");
+    t.write("f.txt", b"three\n");
+    t.commit("three");
+    // Reverting `one` conflicts with `three`; `two` would follow it.
+    assert!(!t.try_git(&["revert", "--no-edit", &one, &two]));
+    t.write("f.txt", b"resolved\n");
+    t.git(&["add", "f.txt"]);
+    t.git(&["commit", "-q", "--no-edit"]);
+    assert!(!t.path().join(".git/REVERT_HEAD").exists());
+    assert_eq!(git_says_in_progress(&t), Some(OpKind::Revert));
+    assert_eq!(status_of(&t).in_progress, Some(OpKind::Revert));
+}
+
 #[test]
 fn ignored_files_are_absent() {
     let t = TestRepo::new();

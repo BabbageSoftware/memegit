@@ -6,7 +6,7 @@ use memegit_core::oplog::OpLogEntry;
 use memegit_core::prompt::PromptRequest;
 use memegit_core::watch::{self, ChangeScope, Watcher};
 use memegit_core::write::progress::Progress;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
@@ -17,6 +17,17 @@ use crate::state::{AppState, RepoId};
 pub struct RepoChanged {
     pub id: RepoId,
     pub scopes: Vec<ChangeScope>,
+}
+
+/// More of a repository's commit graph is known. Sent at most 10 times a second per
+/// graph; the last one for a graph has `complete: true`. `generation` numbers the graph:
+/// rows read from an older generation belong to a graph since replaced.
+#[derive(Serialize, Deserialize, specta::Type, tauri_specta::Event, Clone, Copy, Debug)]
+pub struct GraphProgress {
+    pub id: RepoId,
+    pub generation: u32,
+    pub known: u32,
+    pub complete: bool,
 }
 
 /// Repository `id`'s folder disappeared (deleted, renamed or unmounted). Its commands
@@ -66,6 +77,7 @@ pub struct PromptWithdrawn {
 pub fn all() -> tauri_specta::Events {
     tauri_specta::collect_events![
         ClonePasswordIgnored,
+        GraphProgress,
         OpLogAdded,
         OpProgress,
         PromptRequested,
@@ -79,7 +91,11 @@ pub fn all() -> tauri_specta::Events {
 /// or a memegit write made it: write commands call this as soon as they finish, so the
 /// interface refetches without waiting for the file system.
 pub fn repo_changed(app: &AppHandle, id: RepoId, scopes: Vec<ChangeScope>) {
-    // TODO(Task 6 join): on `ChangeScope::Refs`, replace this repository's graph store here.
+    // A reference change replaces the graph: starting a store returns at once, and a
+    // burst of changes starts at most two (see `AppState::refs_changed`).
+    if let Some(state) = app.try_state::<AppState>() {
+        state.repo_changed(id, &scopes);
+    }
     if let Err(e) = (RepoChanged { id, scopes }).emit(app) {
         eprintln!("memegit: could not send RepoChanged: {e}");
     }

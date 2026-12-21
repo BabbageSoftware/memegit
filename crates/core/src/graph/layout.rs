@@ -1,0 +1,496 @@
+//! Lane assignment, and the compact record it leaves behind.
+//!
+//! The walk places commits one at a time with [`Lanes::place`]. Each lane is either free
+//! or carries a line down to the commit it is waiting for. A commit takes the leftmost lane
+//! waiting for it (any other lanes waiting for it end there), or the leftmost free lane if
+//! none is. Its first parent then continues in its lane, unless a lane already waits for
+//! that parent; every other parent joins the lane already waiting for it or starts a new
+//! line in the leftmost free lane, with a new colour. Lanes are reused as soon as a line
+//! ends, so the number of lanes follows the number of branches alive at once.
+//!
+//! [`Log`] keeps only what each placement decided (a few 16-bit words per commit), plus the
+//! lane colours every [`CHECKPOINT`] rows. [`Log::layout`] replays from the nearest
+//! checkpoint to rebuild the edges of any range of rows.
+//!
+//! [`Column`] and [`Packed`] hold the store's per-row data in fixed blocks, so growing
+//! never copies or over-allocates by more than one block.
+
+use std::ops::Index;
+
+use super::Edge;
+
+/// Rows per storage block.
+const BLOCK: usize = 4096;
+
+/// An append-only column of values in blocks of [`BLOCK`].
+pub(super) struct Column<T> {
+    blocks: Vec<Vec<T>>,
+    len: usize,
+}
+
+impl<T> Default for Column<T> {
+    fn default() -> Self {
+        Self {
+            blocks: Vec::new(),
+            len: 0,
+        }
+    }
+}
+
+impl<T> Column<T> {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn push(&mut self, value: T) {
+        if self.len.is_multiple_of(BLOCK) {
+            self.blocks.push(Vec::with_capacity(BLOCK));
+        }
+        if let Some(block) = self.blocks.last_mut() {
+            block.push(value);
+            self.len += 1;
+        }
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.blocks.len() * (BLOCK * size_of::<T>() + size_of::<Vec<T>>())
+    }
+}
+
+impl<T> Index<usize> for Column<T> {
+    type Output = T;
+    fn index(&self, i: usize) -> &T {
+        &self.blocks[i / BLOCK][i % BLOCK]
+    }
+}
+
+/// An append-only list of variable-length runs, one per row, kept per block of
+/// [`BLOCK`] rows; a block's buffer is trimmed to size when the block is full.
+pub(super) struct Packed<T> {
+    blocks: Vec<Vec<T>>,
+    /// Where each row's run ends in its block.
+    ends: Column<u32>,
+}
+
+impl<T> Default for Packed<T> {
+    fn default() -> Self {
+        Self {
+            blocks: Vec::new(),
+            ends: Column::default(),
+        }
+    }
+}
+
+impl<T: Copy> Packed<T> {
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    pub fn push(&mut self, run: &[T]) {
+        let row = self.ends.len();
+        if row.is_multiple_of(BLOCK) {
+            if let Some(full) = self.blocks.last_mut() {
+                full.shrink_to_fit();
+            }
+            self.blocks.push(Vec::new());
+        }
+        if let Some(block) = self.blocks.last_mut() {
+            block.extend_from_slice(run);
+            self.ends.push(block.len() as u32);
+        }
+    }
+
+    pub fn get(&self, row: usize) -> &[T] {
+        let block = &self.blocks[row / BLOCK];
+        let start = match row % BLOCK {
+            0 => 0,
+            _ => self.ends[row - 1] as usize,
+        };
+        &block[start..self.ends[row] as usize]
+    }
+
+    pub fn shrink_to_fit(&mut self) {
+        if let Some(last) = self.blocks.last_mut() {
+            last.shrink_to_fit();
+        }
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.blocks
+            .iter()
+            .map(|b| b.capacity() * size_of::<T>() + size_of::<Vec<T>>())
+            .sum::<usize>()
+            + self.ends.heap_bytes()
+    }
+}
+
+/// Rows between two snapshots of the lanes.
+pub(super) const CHECKPOINT: usize = 256;
+
+/// A free lane in a checkpoint and in the replayed state.
+const FREE: u16 = u16::MAX;
+/// Set in a row's parent count when the commit is a merge.
+const MERGE: u16 = 0x8000;
+/// How a parent's line leaves the commit: in the commit's lane, with its colour.
+const CONTINUE: u16 = 0;
+/// Into lane `k`, which already waits for the parent: `[JOIN, k]`.
+const JOIN: u16 = 1;
+/// Into lane `k`, a new line of colour `c`: `[NEW, k, c]`.
+const NEW: u16 = 2;
+
+/// The walk ran out of lanes (more than 65,534 lines alive at once).
+#[derive(Debug)]
+pub(super) struct TooManyLanes;
+
+#[derive(Clone, Copy)]
+struct RowRecord {
+    lane: u16,
+    color: u16,
+}
+
+/// Every placed row's decisions. Each row's `ops` words are
+/// `[n, ended lanes × n, parents | MERGE, (CONTINUE | JOIN k | NEW k c) × parents]`.
+#[derive(Default)]
+pub(super) struct Log {
+    rows: Column<RowRecord>,
+    ops: Packed<u16>,
+    /// Checkpoint `i`: the lane colours (or `FREE`) at the top of row `i * CHECKPOINT`.
+    checkpoints: Packed<u16>,
+}
+
+/// One row's lane, colour and lines, as [`Log::layout`] rebuilds them.
+pub(super) struct Placed {
+    pub lane: u16,
+    pub color: u16,
+    pub is_merge: bool,
+    pub edges: Vec<Edge>,
+}
+
+enum Out {
+    Continue,
+    Join(u16),
+    New(u16, u16),
+}
+
+/// One row's words, split.
+struct Ops<'a> {
+    ended: &'a [u16],
+    is_merge: bool,
+    parents: usize,
+    outs: &'a [u16],
+}
+
+impl Ops<'_> {
+    fn outs(&self) -> impl Iterator<Item = Out> + '_ {
+        let mut words = self.outs;
+        (0..self.parents).map_while(move |_| {
+            let (out, used) = match *words {
+                [CONTINUE, ..] => (Out::Continue, 1),
+                [JOIN, k, ..] => (Out::Join(k), 2),
+                [NEW, k, c, ..] => (Out::New(k, c), 3),
+                _ => return None,
+            };
+            words = &words[used..];
+            Some(out)
+        })
+    }
+}
+
+impl Log {
+    /// Rows placed.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Moves every row of `chunk` (placed by the same [`Lanes`]) onto the end of this log.
+    pub fn append(&mut self, chunk: &mut Log) {
+        for row in 0..chunk.rows.len() {
+            self.rows.push(chunk.rows[row]);
+            self.ops.push(chunk.ops.get(row));
+        }
+        for checkpoint in 0..chunk.checkpoints.len() {
+            self.checkpoints.push(chunk.checkpoints.get(checkpoint));
+        }
+        *chunk = Log::default();
+    }
+
+    pub fn shrink_to_fit(&mut self) {
+        self.ops.shrink_to_fit();
+        self.checkpoints.shrink_to_fit();
+    }
+
+    /// Heap bytes held.
+    pub fn heap_bytes(&self) -> usize {
+        self.rows.heap_bytes() + self.ops.heap_bytes() + self.checkpoints.heap_bytes()
+    }
+
+    fn ops_of(&self, row: usize) -> Ops<'_> {
+        let words = self.ops.get(row);
+        let ended = usize::from(words[0]);
+        let header = words[1 + ended];
+        Ops {
+            ended: &words[1..1 + ended],
+            is_merge: header & MERGE != 0,
+            parents: usize::from(header & !MERGE),
+            outs: &words[2 + ended..],
+        }
+    }
+
+    /// Lanes, colours and edges of rows `start..end`. The edges of the last row placed
+    /// assume nothing comes after it: only ask for it once the walk is over.
+    pub fn layout(&self, start: usize, end: usize) -> Vec<Placed> {
+        let end = end.min(self.rows.len());
+        if start >= end {
+            return Vec::new();
+        }
+        let first = start - start % CHECKPOINT;
+        let mut lanes = self.checkpoints.get(first / CHECKPOINT).to_vec();
+        let set = |lanes: &mut Vec<u16>, lane: u16, color: u16| {
+            let lane = usize::from(lane);
+            if lane >= lanes.len() {
+                lanes.resize(lane + 1, FREE);
+            }
+            lanes[lane] = color;
+        };
+        let mut out = Vec::with_capacity(end - start);
+        for row in first..end {
+            let RowRecord { lane, color, .. } = self.rows[row];
+            let ops = self.ops_of(row);
+            set(&mut lanes, lane, FREE);
+            for &ended in ops.ended {
+                set(&mut lanes, ended, FREE);
+            }
+            for parent in ops.outs() {
+                match parent {
+                    Out::Continue => set(&mut lanes, lane, color),
+                    Out::New(k, c) => set(&mut lanes, k, c),
+                    Out::Join(_) => {}
+                }
+            }
+            if row < start {
+                continue;
+            }
+            // Lines waiting for the next commit bend into its lane; the rest go straight on.
+            let next = (row + 1 < self.rows.len()).then(|| (self.rows[row + 1].lane, row + 1));
+            let next = next.map(|(lane, r)| (lane, self.ops_of(r).ended));
+            let target = |k: u16| match next {
+                Some((next_lane, ended)) if k == next_lane || ended.contains(&k) => next_lane,
+                _ => k,
+            };
+            let mut edges = Vec::new();
+            let mut own: Vec<u16> = Vec::new();
+            for parent in ops.outs() {
+                let (k, c) = match parent {
+                    Out::Continue => (lane, color),
+                    Out::New(k, c) => (k, c),
+                    Out::Join(k) => (k, lanes.get(usize::from(k)).copied().unwrap_or(color)),
+                };
+                if !matches!(parent, Out::Join(_)) {
+                    own.push(k);
+                }
+                edges.push(Edge {
+                    from: lane,
+                    to: target(k),
+                    color: c,
+                });
+            }
+            for (k, &c) in lanes.iter().enumerate() {
+                let k = k as u16;
+                if c != FREE && !own.contains(&k) {
+                    edges.push(Edge {
+                        from: k,
+                        to: target(k),
+                        color: c,
+                    });
+                }
+            }
+            out.push(Placed {
+                lane,
+                color,
+                is_merge: ops.is_merge,
+                edges,
+            });
+        }
+        out
+    }
+}
+
+/// The walk's view of the lanes: which commit each one waits for.
+#[derive(Default)]
+pub(super) struct Lanes {
+    /// Per lane: the commit (walk node number) it waits for, and its line's colour.
+    slots: Vec<Option<(u32, u16)>>,
+    next_color: u16,
+    placed: usize,
+    ended: Vec<u16>,
+    words: Vec<u16>,
+    /// Lanes allowed, lowered by tests to reach the limit with a small history.
+    #[cfg(test)]
+    pub limit: Option<usize>,
+}
+
+impl Lanes {
+    /// Places commit `node` in the next row, with lines to `parents` (walk node numbers,
+    /// none of them placed yet), and records the decisions in `log`.
+    pub fn place(
+        &mut self,
+        node: u32,
+        parents: &[u32],
+        is_merge: bool,
+        log: &mut Log,
+    ) -> Result<(), TooManyLanes> {
+        if parents.len() >= usize::from(MERGE) {
+            return Err(TooManyLanes);
+        }
+        if self.placed.is_multiple_of(CHECKPOINT) {
+            self.words.clear();
+            self.words
+                .extend(self.slots.iter().map(|s| s.map_or(FREE, |(_, c)| c)));
+            log.checkpoints.push(&self.words);
+        }
+
+        self.ended.clear();
+        let mut mine = None;
+        for (k, slot) in self.slots.iter_mut().enumerate() {
+            if let Some((waiting, color)) = *slot
+                && waiting == node
+            {
+                match mine {
+                    None => mine = Some((k, color)),
+                    Some(_) => self.ended.push(k as u16),
+                }
+                *slot = None;
+            }
+        }
+        let (lane, color) = match mine {
+            Some(found) => found,
+            None => (self.free_lane()?, self.new_color()),
+        };
+
+        let ops = &mut self.words;
+        ops.clear();
+        ops.push(self.ended.len() as u16);
+        ops.extend(&self.ended);
+        ops.push(parents.len() as u16 | if is_merge { MERGE } else { 0 });
+        for (i, &parent) in parents.iter().enumerate() {
+            let waiting = self
+                .slots
+                .iter()
+                .position(|s| matches!(s, Some((n, _)) if *n == parent));
+            if let Some(k) = waiting {
+                self.words.extend([JOIN, k as u16]);
+            } else if i == 0 {
+                self.slots[lane] = Some((parent, color));
+                self.words.push(CONTINUE);
+            } else {
+                let k = self.free_lane()?;
+                let c = self.new_color();
+                self.slots[k] = Some((parent, c));
+                self.words.extend([NEW, k as u16, c]);
+            }
+        }
+        while matches!(self.slots.last(), Some(None)) {
+            self.slots.pop();
+        }
+        log.ops.push(&self.words);
+        log.rows.push(RowRecord {
+            lane: lane as u16,
+            color,
+        });
+        self.placed += 1;
+        Ok(())
+    }
+
+    /// The leftmost free lane, added on the right if every lane is busy.
+    fn free_lane(&mut self) -> Result<usize, TooManyLanes> {
+        if let Some(k) = self.slots.iter().position(Option::is_none) {
+            return Ok(k);
+        }
+        #[cfg(test)]
+        let max = self.limit.unwrap_or(usize::from(FREE));
+        #[cfg(not(test))]
+        let max = usize::from(FREE);
+        if self.slots.len() >= max {
+            return Err(TooManyLanes);
+        }
+        self.slots.push(None);
+        Ok(self.slots.len() - 1)
+    }
+
+    fn new_color(&mut self) -> u16 {
+        let color = self.next_color;
+        self.next_color = self.next_color.wrapping_add(1);
+        color
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout(commits: &[(u32, &[u32])]) -> Vec<Placed> {
+        let mut lanes = Lanes::default();
+        let mut log = Log::default();
+        for &(node, parents) in commits {
+            lanes
+                .place(node, parents, parents.len() > 1, &mut log)
+                .unwrap();
+        }
+        log.layout(0, log.len())
+    }
+
+    fn lines(row: &Placed) -> Vec<(u16, u16)> {
+        row.edges.iter().map(|e| (e.from, e.to)).collect()
+    }
+
+    #[test]
+    fn a_merge_opens_a_lane_that_closes_at_the_merged_commit() {
+        // 0 merges 1 and 2; 1 → 3; 2 → 3.
+        let rows = layout(&[(0, &[1, 2]), (1, &[3]), (2, &[3]), (3, &[])]);
+        assert_eq!(lines(&rows[0]), [(0, 0), (0, 1)]);
+        assert_eq!(rows[1].lane, 0);
+        assert_eq!(lines(&rows[1]), [(0, 0), (1, 1)]);
+        // 2 sits in lane 1; its parent 3 is already waited for in lane 0.
+        assert_eq!(rows[2].lane, 1);
+        assert_eq!(lines(&rows[2]), [(1, 0), (0, 0)]);
+        assert_eq!(rows[3].lane, 0);
+        assert!(rows[3].edges.is_empty());
+    }
+
+    #[test]
+    fn lines_waiting_for_one_commit_converge_on_it() {
+        // Two tips whose first parent is the same commit.
+        let rows = layout(&[(0, &[2]), (1, &[2]), (2, &[])]);
+        assert_eq!(rows[1].lane, 1);
+        assert_eq!(lines(&rows[1]), [(1, 0), (0, 0)]);
+        assert_eq!(rows[2].lane, 0);
+    }
+
+    #[test]
+    fn layout_from_a_checkpoint_matches_layout_from_the_start() {
+        let mut commits: Vec<(u32, Vec<u32>)> = Vec::new();
+        for i in 0..1000u32 {
+            let parents = if i % 7 == 0 {
+                vec![i + 1, i + 3]
+            } else {
+                vec![i + 1]
+            };
+            commits.push((i, parents));
+        }
+        commits.push((1000, vec![]));
+        let mut lanes = Lanes::default();
+        let mut log = Log::default();
+        for (node, parents) in &commits {
+            let parents: Vec<u32> = parents.iter().copied().filter(|&p| p <= 1000).collect();
+            lanes
+                .place(*node, &parents, parents.len() > 1, &mut log)
+                .unwrap();
+        }
+        let whole = log.layout(0, log.len());
+        let part = log.layout(600, 700);
+        for (a, b) in whole[600..700].iter().zip(&part) {
+            assert_eq!((a.lane, a.color, &a.edges), (b.lane, b.color, &b.edges));
+        }
+    }
+}

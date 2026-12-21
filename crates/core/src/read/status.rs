@@ -532,6 +532,27 @@ fn in_progress(git_dir: &Path) -> Option<OpKind> {
     } else if has("REVERT_HEAD") {
         Some(OpKind::Revert)
     } else {
+        sequencer_in_progress(git_dir)
+    }
+}
+
+/// A cherry-pick or revert of several commits that stopped between two of them (its
+/// current commit was committed by hand, say) has no `CHERRY_PICK_HEAD` or `REVERT_HEAD`,
+/// only Git's `sequencer/todo`. Git reads the first command there, as here: `pick` (or
+/// `p`) or `revert`, followed by a space or tab.
+fn sequencer_in_progress(git_dir: &Path) -> Option<OpKind> {
+    let todo = std::fs::read(git_dir.join("sequencer/todo")).ok()?;
+    let start = todo
+        .iter()
+        .position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))?;
+    let line = &todo[start..];
+    let command =
+        |name: &[u8]| line.starts_with(name) && matches!(line.get(name.len()), Some(b' ' | b'\t'));
+    if command(b"pick") || command(b"p") {
+        Some(OpKind::CherryPick)
+    } else if command(b"revert") {
+        Some(OpKind::Revert)
+    } else {
         None
     }
 }

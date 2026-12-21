@@ -128,6 +128,28 @@ impl TestRepo {
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
     }
 
+    /// Commits nothing new with `msg`, authored and committed at `seconds` since the Unix
+    /// epoch; returns the new commit's id.
+    pub fn commit_at(&self, msg: &str, seconds: i64) -> String {
+        let date = format!("{seconds} +0000");
+        let out = Command::new("git")
+            .args(["commit", "-q", "--allow-empty", "-m", msg])
+            .current_dir(&self.path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &self.global_config)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git commit failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        self.git(&["rev-parse", "HEAD"])
+    }
+
     /// Runs `git args` in the working tree with the same isolated config; `true` when it
     /// succeeds. For commands expected to stop part way, such as a conflicting merge.
     pub fn try_git(&self, args: &[&str]) -> bool {
@@ -164,6 +186,28 @@ impl TestRepo {
     }
 }
 
+/// Creates a symbolic link at `link` (any path) pointing at `target`, as written.
+pub fn symlink(target: &str, link: &Path) {
+    let ok = Command::new("ln")
+        .arg("-s")
+        .arg(target)
+        .arg(link)
+        .status()
+        .expect("run ln")
+        .success();
+    assert!(ok, "ln -s {target} {}", link.display());
+}
+
+/// Whether `file` has its executable bit set, as `test -x` sees it.
+pub fn is_executable(file: &Path) -> bool {
+    Command::new("test")
+        .arg("-x")
+        .arg(file)
+        .status()
+        .expect("run test")
+        .success()
+}
+
 /// Writes `script` to `file` and marks it executable.
 pub fn write_executable(file: &Path, script: &str) {
     if let Some(parent) = file.parent() {
@@ -177,6 +221,37 @@ pub fn write_executable(file: &Path, script: &str) {
         .expect("run chmod")
         .success();
     assert!(ok, "chmod +x {}", file.display());
+}
+
+impl TestRepo {
+    /// Runs `git args` and returns its standard output exactly as printed; panics on failure.
+    pub fn git_bytes(&self, args: &[&str]) -> Vec<u8> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&self.path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &self.global_config)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_MESSAGES", "C")
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    }
+
+    /// The bytes the index holds for `rel`.
+    pub fn index_content(&self, rel: &str) -> Vec<u8> {
+        self.git_bytes(&["cat-file", "blob", &format!(":{rel}")])
+    }
+
+    /// The bytes on disk at `rel`.
+    pub fn read(&self, rel: &str) -> Vec<u8> {
+        std::fs::read(self.path.join(rel)).expect("read file")
+    }
 }
 
 impl TestRepo {
