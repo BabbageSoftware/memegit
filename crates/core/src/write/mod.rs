@@ -1,13 +1,17 @@
 //! Everything that changes a repository runs the real `git` through here: one
 //! [`RepoWriter`] queue per repository over a shared [`GitRunner`].
 
+pub mod branch_ops;
 mod commit_ops;
 pub mod env;
+pub mod history_ops;
 mod index_ops;
 pub mod patch;
 pub mod queue;
 pub mod runner;
+pub mod stash_ops;
 
 pub use env::EnvSource;
-pub use queue::RepoWriter;
+pub use history_ops::{OpOutcome, ResetMode};
+pub use queue::{RepoWriter, WriteTurn};
 pub use runner::{CancelToken, GitCmd, GitOutput, GitRunner, LineCallback};

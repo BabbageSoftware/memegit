@@ -34,7 +34,7 @@ fn setup_with(repo: TestRepo, env: EnvSource, askpass: Option<PathBuf>) -> Setup
     let oplog = Arc::new(OpLog::new(move |_: &OpLogEntry| {
         counter.fetch_add(1, Ordering::SeqCst);
     }));
-    let runner = GitRunner::new(locate_git().unwrap(), env, oplog.clone(), askpass);
+    let runner = GitRunner::new(locate_git().unwrap(), env, oplog.clone(), askpass, None);
     let writer = RepoWriter::new(repo.repo(), Arc::new(runner));
     Setup {
         repo,
@@ -668,4 +668,37 @@ async fn a_deleted_repository_folder_fails_clearly() {
     let err = s.writer.run(cmd(&["status"])).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::Io);
     assert!(err.message.contains("no longer exists"), "{}", err.message);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_turn_holds_the_queue_across_commands_until_dropped() {
+    let s = setup();
+    let turn = s.writer.turn().await;
+    turn.run(cmd(&["--version"])).await.unwrap();
+    let other = s.writer.run(cmd(&["--version"]));
+    tokio::pin!(other);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut other)
+            .await
+            .is_err(),
+        "a command ran while another turn was held"
+    );
+    turn.run(cmd(&["--version"])).await.unwrap();
+    drop(turn);
+    other.await.unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "current_thread")]
+async fn waiting_for_a_turn_already_held_panics_in_debug_builds() {
+    let s = setup();
+    let writer = Arc::new(s.writer);
+    let held = writer.clone();
+    let task = tokio::spawn(async move {
+        let _turn = held.turn().await;
+        let _ = held.run(cmd(&["--version"])).await;
+    });
+    assert!(task.await.unwrap_err().is_panic());
+    // The turn was freed as the task unwound.
+    writer.run(cmd(&["--version"])).await.unwrap();
 }

@@ -90,3 +90,105 @@ fn new_session() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// The prompt transport: a Unix domain socket.
+pub(super) type Listener = std::os::unix::net::UnixListener;
+pub(super) type Stream = std::os::unix::net::UnixStream;
+
+/// The longest socket path the kernel accepts, in bytes, not counting the final NUL
+/// (`sizeof(sockaddr_un.sun_path) - 1`).
+pub(super) const MAX_SOCKET_PATH: usize = {
+    // SAFETY: `sockaddr_un` is plain data; all-zero is a valid value.
+    let addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_path.len() - 1
+};
+
+/// Makes `dir` a folder only this user can enter: created with mode 0700 if missing;
+/// an existing one must be a real folder (not a link) owned by this user, and is set
+/// to 0700.
+pub(super) fn make_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.is_dir() {
+        return Err(io::Error::other("it is not a folder"));
+    }
+    // SAFETY: plain system call with no arguments.
+    if meta.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::other("it belongs to another user"));
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Creates a new folder at `path`, mode 0700; fails if anything is already there.
+pub(super) fn create_private_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+/// Removes whatever is at `path` (a socket left by a crashed run) and listens on a
+/// new socket there, readable and writable by this user only.
+pub(super) fn listen(path: &Path) -> io::Result<Listener> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let listener = Listener::bind(path)?;
+    // The folder is 0700, so nobody else can reach the socket in between.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+pub(super) fn connect(path: &Path) -> io::Result<Stream> {
+    Stream::connect(path)
+}
+
+/// True when the process at the other end of `stream` runs as this user.
+pub(super) fn peer_is_same_user(stream: &Stream) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: plain system call with no arguments.
+    let me = unsafe { libc::geteuid() };
+    peer_uid(stream.as_raw_fd()) == Some(me)
+}
+
+#[cfg(target_os = "linux")]
+fn peer_uid(fd: libc::c_int) -> Option<libc::uid_t> {
+    // SAFETY: `ucred` is plain data; getsockopt writes at most `len` bytes into it.
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    (rc == 0).then_some(cred.uid)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peer_uid(fd: libc::c_int) -> Option<libc::uid_t> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: plain system call writing two integers we own.
+    let rc = unsafe { libc::getpeereid(fd, &mut uid, &mut gid) };
+    (rc == 0).then_some(uid)
+}
+
+/// Fills `buf` from the operating system's secure random generator.
+pub(super) fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
+    // getentropy gives at most 256 bytes per call.
+    for chunk in buf.chunks_mut(256) {
+        // SAFETY: writes exactly `chunk.len()` bytes into memory we own.
+        if unsafe { libc::getentropy(chunk.as_mut_ptr().cast(), chunk.len()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}

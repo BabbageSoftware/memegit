@@ -2741,6 +2741,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "memegit-askpass"
+version = "0.1.0"
+dependencies = [
+ "memegit-core",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "memegit-core"
 version = "0.1.0"
 dependencies = [

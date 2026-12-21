@@ -3,9 +3,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use memegit_core::Repo;
-use memegit_core::oplog::{OpLog, OpLogEntry};
+use memegit_core::oplog::OpLog;
+use memegit_core::write::{EnvSource, GitRunner, RepoWriter};
 
 /// A repository in its own temporary folder, removed on drop.
 ///
@@ -143,6 +145,17 @@ impl TestRepo {
             .success()
     }
 
+    /// A write queue on this repository whose `git` children see this process's
+    /// environment plus [`TestRepo::isolation_env`], with the operation log it records to.
+    pub fn writer(&self) -> (RepoWriter, Arc<OpLog>) {
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.extend(self.isolation_env());
+        let oplog = Arc::new(OpLog::new(|_| {}));
+        let git = memegit_core::platform::locate_git().expect("locate git");
+        let runner = GitRunner::new(git, EnvSource::fixed(env), oplog.clone(), None, None);
+        (RepoWriter::new(self.repo(), Arc::new(runner)), oplog)
+    }
+
     /// Stages everything and commits with `msg`; returns the new commit's id.
     pub fn commit(&self, msg: &str) -> String {
         self.git(&["add", "-A"]);
@@ -167,21 +180,6 @@ pub fn write_executable(file: &Path, script: &str) {
 }
 
 impl TestRepo {
-    /// A write queue on this repository whose `git` children see the test process's
-    /// environment plus [`TestRepo::isolation_env`], with the operation log it records to.
-    pub fn writer(&self) -> (memegit_core::write::RepoWriter, std::sync::Arc<OpLog>) {
-        use memegit_core::write::{EnvSource, GitRunner, RepoWriter};
-        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-        env.extend(self.isolation_env());
-        let oplog = std::sync::Arc::new(OpLog::new(|_: &OpLogEntry| {}));
-        let git = memegit_core::platform::locate_git().expect("git");
-        let runner = GitRunner::new(git, EnvSource::fixed(env), oplog.clone(), None);
-        (
-            RepoWriter::new(self.repo(), std::sync::Arc::new(runner)),
-            oplog,
-        )
-    }
-
     /// Runs `git args` and returns its standard output exactly as printed; panics on failure.
     pub fn git_bytes(&self, args: &[&str]) -> Vec<u8> {
         let out = Command::new("git")

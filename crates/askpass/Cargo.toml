@@ -1,0 +1,16 @@
+[package]
+name = "memegit-askpass"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Started by Git and SSH many times: standard library only.
+[[bin]]
+name = "memegit-askpass"
+path = "src/main.rs"
+
+[dev-dependencies]
+memegit-core.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt"] }
