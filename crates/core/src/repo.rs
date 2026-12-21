@@ -176,6 +176,29 @@ impl Repo {
         Ok(joined)
     }
 
+    /// Checks, by its text alone, that a repo-relative path from the interface names something
+    /// inside the working tree. Touches no file system and follows no symlink, so a tracked
+    /// symlink that points outside the repository still passes; use [`Repo::resolve_inside`]
+    /// before writing file content.
+    ///
+    /// `PathOutsideRepo` for an empty or absolute path, a NUL byte, or any component that is
+    /// empty, `.`, `..` or `.git` in any letter case.
+    pub fn check_relative(&self, rel: &str) -> Result<()> {
+        let valid = !rel.is_empty()
+            && !rel.contains('\0')
+            && rel.split('/').all(|name| {
+                !matches!(name, "" | "." | "..") && !is_dot_git(std::ffi::OsStr::new(name))
+            });
+        if valid {
+            Ok(())
+        } else {
+            Err(CoreError::new(
+                ErrorKind::PathOutsideRepo,
+                format!("{rel:?} is outside the repository."),
+            ))
+        }
+    }
+
     /// A `gix` handle for the calling thread.
     pub fn gix(&self) -> gix::Repository {
         self.inner.sync.to_thread_local()

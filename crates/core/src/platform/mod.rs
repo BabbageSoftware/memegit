@@ -69,6 +69,14 @@ pub fn process_start_time() -> std::time::SystemTime {
     macos::process_start_time()
 }
 
+/// Opens `path` for reading without following a symlink at its end and without blocking,
+/// so a file swapped for a symlink or a FIFO after it was checked cannot redirect or hang
+/// the read. The caller checks the opened file's type before reading it.
+#[cfg(target_os = "macos")]
+pub fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    macos::open_no_follow(path)
+}
+
 /// Reads `major.minor.patch` from `git --version` output; extra parts are ignored
 /// (`2.35.1.windows.2`) and a missing patch counts as 0.
 pub fn parse_git_version(s: &str) -> Option<(u32, u32, u32)> {

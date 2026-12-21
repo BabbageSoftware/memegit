@@ -31,6 +31,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::repo::tab_activate,
             commands::read::refs_list,
             commands::read::commit_details,
+            commands::read::diff_commit_file,
+            commands::read::diff_worktree_file,
             measure::measure_mark,
         ])
         .events(events::all())

@@ -32,6 +32,10 @@ export const commands = {
 	refsList: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<Refs_Serialize>("refs_list", { id }, options),
 	/** One commit's message, people, parents and changed files. `oid` is a full 40-character id. */
 	commitDetails: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<CommitDetails_Serialize>("commit_details", { id, oid }, options),
+	/** One file's diff in commit `oid` against its first parent. `path` is repo-relative. */
+	diffCommitFile: (id: RepoId, oid: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<FileDiff_Serialize>("diff_commit_file", { id, oid, path }, options),
+	/** One file's staged (HEAD to index) or unstaged (index to working tree) diff. */
+	diffWorktreeFile: (id: RepoId, path: string, side: WorktreeSide, options?: InvokeOptions) => __TAURI_INVOKE<FileDiff_Serialize>("diff_worktree_file", { id, path, side }, options),
 	/**
 	 * Records a measurement mark. Does nothing unless the app was started with
 	 * `--measure`: it never writes a file or exits otherwise.
@@ -172,6 +176,72 @@ export type CoreError_Serialize = {
 	detail: string | null,
 };
 
+/**  What a file diff contains. */
+export type DiffBody = DiffBody_Serialize | DiffBody_Deserialize;
+
+/**  What a file diff contains. */
+export type DiffBody_Deserialize = 
+/**  Line changes; empty when the content is the same. */
+({ Text: Hunk_Deserialize[] }) & { TooLarge?: never } | 
+/**
+ *  Either side has a NUL byte in its first 8,000 bytes, or is a working-tree entry that
+ *  is neither a file nor a symbolic link (a FIFO, socket or device), which is never opened.
+ */
+"Binary" | 
+/**  Either side is larger than [`MAX_DIFF_BYTES`]; `bytes` is the larger side's size. */
+({ TooLarge: {
+	bytes: number,
+} }) & { Text?: never };
+
+/**  What a file diff contains. */
+export type DiffBody_Serialize = 
+/**  Line changes; empty when the content is the same. */
+({ Text: Hunk_Serialize[] }) & { TooLarge?: never } | 
+/**
+ *  Either side has a NUL byte in its first 8,000 bytes, or is a working-tree entry that
+ *  is neither a file nor a symbolic link (a FIFO, socket or device), which is never opened.
+ */
+"Binary" | 
+/**  Either side is larger than [`MAX_DIFF_BYTES`]; `bytes` is the larger side's size. */
+({ TooLarge: {
+	bytes: number,
+} }) & { Text?: never };
+
+/**  One line of a hunk. */
+export type DiffLine = DiffLine_Serialize | DiffLine_Deserialize;
+
+/**  One line of a hunk. */
+export type DiffLine_Deserialize = {
+	kind: LineKind,
+	/**  1-based line number in the old side; `None` for an added line. */
+	old_no?: number | null,
+	/**  1-based line number in the new side; `None` for a deleted line. */
+	new_no?: number | null,
+	/**
+	 *  The line without its line ending (`\n` or `\r\n`), decoded lossily, and cut to
+	 *  [`MAX_LINE_CHARS`] characters plus `…` when longer.
+	 */
+	text: string,
+	/**  This is its file's last line and no newline follows it. */
+	no_newline: boolean,
+};
+
+/**  One line of a hunk. */
+export type DiffLine_Serialize = {
+	kind: LineKind,
+	/**  1-based line number in the old side; `None` for an added line. */
+	old_no: number | null,
+	/**  1-based line number in the new side; `None` for a deleted line. */
+	new_no: number | null,
+	/**
+	 *  The line without its line ending (`\n` or `\r\n`), decoded lossily, and cut to
+	 *  [`MAX_LINE_CHARS`] characters plus `…` when longer.
+	 */
+	text: string,
+	/**  This is its file's last line and no newline follows it. */
+	no_newline: boolean,
+};
+
 /**  What went wrong, so the interface can choose how to present it. */
 export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "PathOutsideRepo" | "GitFailed" | "NotMerged" | "Cancelled" | "PromptRefused" | "Busy" | "Io" | "Internal";
 
@@ -203,6 +273,43 @@ export type FileChange_Serialize = {
 	kind: ChangeKind,
 };
 
+/**  One file's diff. */
+export type FileDiff = FileDiff_Serialize | FileDiff_Deserialize;
+
+/**  One file's diff. */
+export type FileDiff_Deserialize = {
+	/**  The repo-relative path asked for. */
+	path: string,
+	/**  The path before a rename. */
+	old_path?: string | null,
+	kind: ChangeKind,
+	body: DiffBody_Deserialize,
+	/**  More than [`MAX_DIFF_LINES`] lines changed; only the first ones are present. */
+	truncated: boolean,
+	/**
+	 *  The compared text has CRLF line endings (after Git's line-ending conversion, as
+	 *  `git diff` compares it). The `\r` is removed from each line's `text`.
+	 */
+	crlf: boolean,
+};
+
+/**  One file's diff. */
+export type FileDiff_Serialize = {
+	/**  The repo-relative path asked for. */
+	path: string,
+	/**  The path before a rename. */
+	old_path: string | null,
+	kind: ChangeKind,
+	body: DiffBody_Serialize,
+	/**  More than [`MAX_DIFF_LINES`] lines changed; only the first ones are present. */
+	truncated: boolean,
+	/**
+	 *  The compared text has CRLF line endings (after Git's line-ending conversion, as
+	 *  `git diff` compares it). The `\r` is removed from each line's `text`.
+	 */
+	crlf: boolean,
+};
+
 /**  What HEAD points at. */
 export type HeadState = 
 /**  On a branch that has commits: its short name. */
@@ -211,6 +318,42 @@ export type HeadState =
 ({ Detached: string }) & { Branch?: never; Unborn?: never } | 
 /**  On a branch with no commits yet: its short name. */
 ({ Unborn: string }) & { Branch?: never; Detached?: never };
+
+/**
+ *  A run of changed lines with their context. The numbers follow a `git diff` hunk
+ *  header (`@@ -old_start,old_lines +new_start,new_lines @@`) and describe the lines
+ *  actually present, also when the diff was truncated inside this hunk.
+ */
+export type Hunk = Hunk_Serialize | Hunk_Deserialize;
+
+/**
+ *  A run of changed lines with their context. The numbers follow a `git diff` hunk
+ *  header (`@@ -old_start,old_lines +new_start,new_lines @@`) and describe the lines
+ *  actually present, also when the diff was truncated inside this hunk.
+ */
+export type Hunk_Deserialize = {
+	old_start: number,
+	old_lines: number,
+	new_start: number,
+	new_lines: number,
+	lines: DiffLine_Deserialize[],
+};
+
+/**
+ *  A run of changed lines with their context. The numbers follow a `git diff` hunk
+ *  header (`@@ -old_start,old_lines +new_start,new_lines @@`) and describe the lines
+ *  actually present, also when the diff was truncated inside this hunk.
+ */
+export type Hunk_Serialize = {
+	old_start: number,
+	old_lines: number,
+	new_start: number,
+	new_lines: number,
+	lines: DiffLine_Serialize[],
+};
+
+/**  What a line in a hunk is. */
+export type LineKind = "Context" | "Add" | "Del";
 
 /**  A moment the interface reports. */
 export type MeasureMark = 
@@ -304,6 +447,13 @@ export type StashInfo = {
 	message: string,
 	oid: string,
 };
+
+/**  Which pair a working-tree diff compares. */
+export type WorktreeSide = 
+/**  The index against the working tree, as `git diff`. */
+"Unstaged" | 
+/**  HEAD against the index, as `git diff --cached`. */
+"Staged";
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

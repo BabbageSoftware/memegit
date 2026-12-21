@@ -23,3 +23,13 @@ pub(super) fn process_start_time() -> SystemTime {
         + Duration::from_secs(info.pbi_start_tvsec)
         + Duration::from_micros(info.pbi_start_tvusec)
 }
+
+/// Opens `path` for reading without following a symlink at its end and without waiting:
+/// a FIFO opened this way does not block until a writer appears.
+pub(super) fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
