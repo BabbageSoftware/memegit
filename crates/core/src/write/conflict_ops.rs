@@ -39,7 +39,7 @@ impl RepoWriter {
     /// stays in progress.
     pub async fn op_continue(&self) -> Result<OpOutcome> {
         let turn = self.turn().await?;
-        let status = read_status(turn.repo()).await?;
+        let status = read_status(&turn).await?;
         let kind = in_progress(&status, "continue")?;
         if !status.conflicted.is_empty() {
             let count = status.conflicted.len();
@@ -63,7 +63,7 @@ impl RepoWriter {
     /// [`RepoWriter::op_continue`].
     pub async fn op_skip(&self) -> Result<OpOutcome> {
         let turn = self.turn().await?;
-        let status = read_status(turn.repo()).await?;
+        let status = read_status(&turn).await?;
         let kind = in_progress(&status, "skip")?;
         if kind == OpKind::Merge {
             return Err(refused(
@@ -85,7 +85,7 @@ impl RepoWriter {
     /// have moved HEAD" and only ends the sequence). Refused when nothing is in progress.
     pub async fn op_abort(&self) -> Result<()> {
         let turn = self.turn().await?;
-        let status = read_status(turn.repo()).await?;
+        let status = read_status(&turn).await?;
         let kind = in_progress(&status, "abort")?;
         turn.run(GitCmd::new([command(kind), "--abort"]))
             .await

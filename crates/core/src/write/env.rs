@@ -62,6 +62,21 @@ impl EnvSource {
         }
     }
 
+    /// [`EnvSource::get`] for a thread that may block, never an async task: waits for the
+    /// lookup by checking every 10 ms.
+    pub fn get_blocking(&self) -> Arc<HashMap<String, String>> {
+        let mut rx = self.rx.clone();
+        loop {
+            if let Some(resolved) = rx.borrow_and_update().as_ref() {
+                return resolved.env.clone();
+            }
+            if rx.has_changed().is_err() {
+                return Arc::new(inherited());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// True once the lookup has ended in falling back to the inherited environment.
     pub fn fell_back(&self) -> bool {
         self.fallback_reason().is_some()

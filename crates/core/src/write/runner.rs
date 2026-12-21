@@ -21,7 +21,7 @@ use crate::{CoreError, ErrorKind, Result};
 
 /// Variables that would point Git at another repository, index or object store.
 /// Removed from the inherited environment; [`GitCmd::extra_env`] may set them.
-const REDIRECT_VARS: [&str; 7] = [
+pub(crate) const REDIRECT_VARS: [&str; 7] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -34,7 +34,7 @@ const REDIRECT_VARS: [&str; 7] = [
 /// Variables Git sets for its own children (hooks, aliases). Inherited when
 /// memegit is started from inside one, they would change what Git does; removed
 /// unless [`GitCmd::extra_env`] sets them.
-const GIT_CHILD_VARS: [&str; 5] = [
+pub(crate) const GIT_CHILD_VARS: [&str; 5] = [
     "GIT_CONFIG_PARAMETERS",
     "GIT_EXEC_PATH",
     "GIT_QUARANTINE_PATH",
@@ -348,6 +348,15 @@ impl GitRunner {
     /// `text` with registered secrets and URL credentials removed.
     pub fn redact(&self, text: &str) -> String {
         self.oplog.redact(text)
+    }
+
+    /// How a status read runs `git status` when it may not read in-process: this
+    /// runner's Git and environment.
+    pub fn git_status(&self) -> crate::read::status::GitStatus {
+        crate::read::status::GitStatus {
+            git: self.git.clone(),
+            env: self.env.clone(),
+        }
     }
 
     /// Says once in the log that the login shell's environment is not in use.

@@ -43,7 +43,7 @@ impl RepoWriter {
     /// nothing.
     pub async fn merge(&self, rev: &str) -> Result<OpOutcome> {
         let turn = self.turn().await?;
-        ensure_not_stopped(turn.repo()).await?;
+        ensure_not_stopped(&turn).await?;
         let target = revision_arg(turn.repo(), rev)?;
         run_may_stop(
             &turn,
@@ -57,7 +57,7 @@ impl RepoWriter {
     /// commits they brought in are replayed one by one, so the result is linear.
     pub async fn rebase(&self, onto: &str) -> Result<OpOutcome> {
         let turn = self.turn().await?;
-        ensure_not_stopped(turn.repo()).await?;
+        ensure_not_stopped(&turn).await?;
         let target = revision_arg(turn.repo(), onto)?;
         run_may_stop(
             &turn,
@@ -71,7 +71,7 @@ impl RepoWriter {
     pub async fn cherry_pick(&self, oid: &str) -> Result<OpOutcome> {
         let id = parse_oid(oid)?;
         let turn = self.turn().await?;
-        ensure_not_stopped(turn.repo()).await?;
+        ensure_not_stopped(&turn).await?;
         single_parent_commit(turn.repo(), id, "cherry-pick")?;
         run_may_stop(
             &turn,
@@ -85,7 +85,7 @@ impl RepoWriter {
     pub async fn revert(&self, oid: &str) -> Result<OpOutcome> {
         let id = parse_oid(oid)?;
         let turn = self.turn().await?;
-        ensure_not_stopped(turn.repo()).await?;
+        ensure_not_stopped(&turn).await?;
         single_parent_commit(turn.repo(), id, "revert")?;
         run_may_stop(
             &turn,
@@ -160,7 +160,7 @@ pub(crate) async fn run_may_stop_as(
         Err(e) if e.kind == ErrorKind::GitFailed => e,
         Err(e) => return Err(e),
     };
-    let Ok(state) = read_status(turn.repo()).await else {
+    let Ok(state) = read_status(turn).await else {
         return Err(err);
     };
     if !state.conflicted.is_empty() {
@@ -181,10 +181,12 @@ pub(crate) async fn run_may_stop_as(
     }
 }
 
-/// The repository's status, read on the blocking pool so the async executor is free.
-pub(crate) async fn read_status(repo: &Repo) -> Result<Status> {
-    let repo = repo.clone();
-    tokio::task::spawn_blocking(move || status::status(&repo))
+/// The status of the repository `turn` writes to, read on the blocking pool so the async
+/// executor is free; through `git status` when [`status::status`] says so.
+pub(crate) async fn read_status(turn: &WriteTurn<'_>) -> Result<Status> {
+    let repo = turn.repo().clone();
+    let git = turn.git_status();
+    tokio::task::spawn_blocking(move || status::status(&repo, &git))
         .await
         .map_err(|e| CoreError {
             kind: ErrorKind::Internal,
@@ -205,8 +207,8 @@ pub(crate) fn op_name(kind: OpKind) -> &'static str {
 
 /// Refuses to start an operation while another one waits to be finished, as Git does,
 /// so a failure afterwards can be told apart from a stop the command caused.
-pub(crate) async fn ensure_not_stopped(repo: &Repo) -> Result<()> {
-    let status = read_status(repo).await?;
+pub(crate) async fn ensure_not_stopped(turn: &WriteTurn<'_>) -> Result<()> {
+    let status = read_status(turn).await?;
     let message = match status.in_progress {
         Some(kind) => format!(
             "A {} is in progress. Continue or abort it first.",

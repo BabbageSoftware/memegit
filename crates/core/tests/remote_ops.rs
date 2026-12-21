@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use common::{TestRepo, http_401_server, silent_http_server};
 use memegit_core::oplog::OpLog;
-use memegit_core::read::status;
 use memegit_core::write::progress::Progress;
 use memegit_core::write::remote_ops::{self, CloneUrl, check_clone_url, clone_folder_name};
 use memegit_core::write::{CancelToken, OpOutcome};
@@ -811,7 +810,7 @@ async fn pull_that_conflicts_returns_conflicts() {
         .await
         .unwrap();
     assert_eq!(outcome, OpOutcome::Conflicts);
-    let state = status::status(&ours.repo()).unwrap();
+    let state = common::status(&ours.repo()).unwrap();
     assert_eq!(state.conflicted.len(), 1);
 }
 

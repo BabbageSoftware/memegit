@@ -16,7 +16,7 @@ fn status_of(t: &TestRepo) -> Status {
     let by_git = status::status_with_git(&repo, &git).expect("git status");
     let by_gix = status::status_with_gix(&repo).expect("gix status");
     assert_eq!(by_git, by_gix, "the git and gix implementations disagree");
-    assert_eq!(status::status(&repo).expect("status"), by_git);
+    assert_eq!(common::status(&repo).expect("status"), by_git);
     by_git
 }
 
@@ -286,7 +286,7 @@ fn a_missing_working_tree_is_an_error_not_a_panic() {
     t.commit("first");
     let repo = t.repo();
     std::fs::remove_dir_all(t.path()).unwrap();
-    assert!(status::status(&repo).is_err());
+    assert!(common::status(&repo).is_err());
     assert!(status::status_with_gix(&repo).is_err());
 }
 
@@ -532,4 +532,111 @@ fn a_case_only_rename_is_a_rename() {
     let s = status_of(&t);
     assert_eq!(s.staged, [renamed("a.txt", "A.txt")]);
     assert!(s.unstaged.is_empty());
+}
+
+/// A repository whose `*.bin` files go through filter driver `probe`, whose clean
+/// command is `clean`; `required` as given. `a.bin` is committed, then touched so its
+/// stat no longer matches the index and its content must be checked again.
+fn filtered(clean: &str, required: bool) -> TestRepo {
+    let t = TestRepo::new();
+    t.write(".gitattributes", b"*.bin filter=probe\n");
+    t.write("a.bin", b"content\n");
+    t.commit("init");
+    t.git(&["config", "filter.probe.clean", clean]);
+    t.git(&["config", "filter.probe.smudge", "cat"]);
+    t.git(&[
+        "config",
+        "filter.probe.required",
+        if required { "true" } else { "false" },
+    ]);
+    // Same content, new modification time: only a content check can tell it unchanged.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    t.write("a.bin", b"content\n");
+    t
+}
+
+/// A program `name`, in a folder beside the repository, that runs `body`; returns the
+/// folder.
+fn program(t: &TestRepo, name: &str, body: &str) -> std::path::PathBuf {
+    let bin = t.path().parent().unwrap().join("bin");
+    common::write_executable(&bin.join(name), &format!("#!/bin/sh\n{body}\n"));
+    bin
+}
+
+/// The facts that decide the route: reading in-process runs a configured clean filter
+/// inside this process, and a required one whose program is missing fails the read.
+#[test]
+fn the_in_process_read_would_run_a_configured_filter_and_fail_without_its_program() {
+    let t = filtered("", false);
+    let marker = t.path().join("filter-ran");
+    let bin = program(&t, "probe", &format!("touch '{}'\ncat", marker.display()));
+    t.git(&[
+        "config",
+        "filter.probe.clean",
+        bin.join("probe").to_str().unwrap(),
+    ]);
+    status::status_with_gix(&t.repo()).unwrap();
+    assert!(marker.exists(), "gix ran the filter's program");
+
+    let t = filtered("memegit-no-such-filter-program clean", true);
+    let err = status::status_with_gix(&t.repo()).unwrap_err();
+    assert!(
+        err.detail
+            .unwrap_or_default()
+            .contains("memegit-no-such-filter-program")
+    );
+}
+
+#[test]
+fn a_repository_with_a_filter_driver_is_read_by_git_with_the_runner_path() {
+    // As Git LFS: required, its program found only on the login shell's PATH. `a.bin` was
+    // touched, so reading it needs the filter.
+    let t = filtered("lfs-like clean", true);
+    let bin = program(&t, "lfs-like", "cat");
+    t.write("b.txt", b"staged\n");
+    t.git(&["add", "b.txt"]);
+    let repo = t.repo();
+    assert_eq!(
+        status::status_route(&repo).unwrap(),
+        status::StatusRoute::Git
+    );
+
+    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    env.extend(t.isolation_env());
+    let git = |env: std::collections::HashMap<String, String>| status::GitStatus {
+        git: locate_git().unwrap(),
+        env: memegit_core::write::EnvSource::fixed(env),
+    };
+    // Without the program on its PATH, Git cannot read it either: the PATH given is used.
+    assert!(status::status(&repo, &git(env.clone())).is_err());
+
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        env.get("PATH").cloned().unwrap_or_default()
+    );
+    env.insert("PATH".into(), path);
+    let got = status::status(&repo, &git(env)).expect("git status with the runner's PATH");
+    assert_eq!(got.staged, [change("b.txt", ChangeKind::Added)]);
+    assert!(got.unstaged.is_empty(), "{:?}", got.unstaged);
+}
+
+#[test]
+fn a_repository_without_a_filter_driver_is_read_in_process() {
+    let t = TestRepo::new();
+    t.write(".gitattributes", b"*.txt text eol=lf\n");
+    t.write("a.txt", b"one\n");
+    t.commit("init");
+    // A filter attribute alone, with no driver configured, runs nothing.
+    t.write(".gitattributes", b"*.txt filter=unset\n");
+    t.git(&["config", "filter.other.required", "true"]);
+    assert_eq!(
+        status::status_route(&t.repo()).unwrap(),
+        status::StatusRoute::InProcess
+    );
+    t.git(&["config", "filter.other.process", "x"]);
+    assert_eq!(
+        status::status_route(&t.repo()).unwrap(),
+        status::StatusRoute::Git
+    );
 }

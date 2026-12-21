@@ -330,7 +330,7 @@ impl RepoWriter {
                  or set its upstream."
             )));
         }
-        ensure_not_stopped(turn.repo()).await?;
+        ensure_not_stopped(&turn).await?;
         let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
         args.extend(["pull", "--progress"]);
         let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);

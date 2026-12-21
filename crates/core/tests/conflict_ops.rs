@@ -6,12 +6,12 @@ mod common;
 use common::{TestRepo, is_executable, symlink, write_executable};
 use memegit_core::read;
 use memegit_core::read::diff::MAX_DIFF_BYTES;
-use memegit_core::read::status::{self, OpKind, Status};
+use memegit_core::read::status::{OpKind, Status};
 use memegit_core::write::{ConflictSide, OpOutcome};
 use memegit_core::{ErrorKind, HeadState};
 
 fn status_of(repo: &TestRepo) -> Status {
-    status::status(&repo.repo()).expect("status")
+    common::status(&repo.repo()).expect("status")
 }
 
 fn read_file(repo: &TestRepo, rel: &str) -> Vec<u8> {

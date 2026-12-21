@@ -42,7 +42,7 @@ impl RepoWriter {
     pub async fn stash_apply(&self, index: u32, oid: &str) -> Result<OpOutcome> {
         let turn = self.turn().await?;
         let entry = stash_entry(&turn, index, oid)?;
-        ensure_not_stopped(turn.repo()).await?;
+        ensure_not_stopped(&turn).await?;
         run_may_stop(&turn, GitCmd::new(["stash", "apply", entry.as_str()])).await
     }
 
@@ -52,7 +52,7 @@ impl RepoWriter {
     pub async fn stash_pop(&self, index: u32, oid: &str) -> Result<OpOutcome> {
         let turn = self.turn().await?;
         let entry = stash_entry(&turn, index, oid)?;
-        ensure_not_stopped(turn.repo()).await?;
+        ensure_not_stopped(&turn).await?;
         run_may_stop(&turn, GitCmd::new(["stash", "pop", entry.as_str()])).await
     }
 

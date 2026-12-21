@@ -1,7 +1,7 @@
 mod common;
 
 use common::TestRepo;
-use memegit_core::read::status::{self, OpKind};
+use memegit_core::read::status::OpKind;
 use memegit_core::write::{OpOutcome, ResetMode};
 use memegit_core::{ErrorKind, HeadState};
 
@@ -90,7 +90,7 @@ async fn merge_with_conflict_returns_conflicts() {
     let repo = diverged_with_conflict();
     let (writer, _) = repo.writer();
     assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
-    let status = status::status(&repo.repo()).unwrap();
+    let status = common::status(&repo.repo()).unwrap();
     assert_eq!(status.in_progress, Some(OpKind::Merge));
     assert_eq!(status.conflicted, vec!["a.txt".to_string()]);
 }
@@ -126,7 +126,7 @@ async fn operations_refuse_to_start_while_another_is_in_progress() {
 
     // A hard reset is how the person gets out; the queue is still usable.
     writer.reset(&head, ResetMode::Hard).await.unwrap();
-    assert_eq!(status::status(&repo.repo()).unwrap().in_progress, None);
+    assert_eq!(common::status(&repo.repo()).unwrap().in_progress, None);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -174,7 +174,7 @@ async fn rebase_with_conflict_returns_conflicts() {
     let repo = diverged_with_conflict();
     let (writer, _) = repo.writer();
     assert_eq!(writer.rebase("other").await.unwrap(), OpOutcome::Conflicts);
-    let status = status::status(&repo.repo()).unwrap();
+    let status = common::status(&repo.repo()).unwrap();
     assert_eq!(status.in_progress, Some(OpKind::Rebase));
     assert_eq!(status.conflicted, vec!["a.txt".to_string()]);
 }
@@ -222,7 +222,7 @@ async fn failing_pre_rebase_hook_stops_the_rebase_and_reaches_the_detail() {
         "{err:?}"
     );
     assert_eq!(head_oid(&repo), head);
-    assert_eq!(status::status(&repo.repo()).unwrap().in_progress, None);
+    assert_eq!(common::status(&repo.repo()).unwrap().in_progress, None);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -265,7 +265,7 @@ async fn cherry_pick_and_revert_with_conflict_return_conflicts() {
         writer.cherry_pick(&other).await.unwrap(),
         OpOutcome::Conflicts
     );
-    let status = status::status(&repo.repo()).unwrap();
+    let status = common::status(&repo.repo()).unwrap();
     assert_eq!(status.in_progress, Some(OpKind::CherryPick));
     assert_eq!(status.conflicted, vec!["a.txt".to_string()]);
     repo.git(&["cherry-pick", "--abort"]);
@@ -275,7 +275,7 @@ async fn cherry_pick_and_revert_with_conflict_return_conflicts() {
     repo.commit("main again");
     let change = repo.git(&["rev-parse", "main~1"]);
     assert_eq!(writer.revert(&change).await.unwrap(), OpOutcome::Conflicts);
-    let status = status::status(&repo.repo()).unwrap();
+    let status = common::status(&repo.repo()).unwrap();
     assert_eq!(status.in_progress, Some(OpKind::Revert));
     assert_eq!(status.conflicted, vec!["a.txt".to_string()]);
 }
@@ -400,7 +400,7 @@ async fn failing_pre_merge_commit_hook_is_an_error_and_the_merge_stays_in_progre
             .contains("merge hook refuses"),
         "{err:?}"
     );
-    let status = status::status(&repo.repo()).unwrap();
+    let status = common::status(&repo.repo()).unwrap();
     assert_eq!(status.in_progress, Some(OpKind::Merge));
     assert!(status.conflicted.is_empty());
     assert_eq!(head_oid(&repo), main);
@@ -429,7 +429,7 @@ async fn empty_cherry_pick_is_an_error_and_stays_in_progress() {
         err.detail.as_deref().unwrap_or("").contains("empty"),
         "{err:?}"
     );
-    let status = status::status(&repo.repo()).unwrap();
+    let status = common::status(&repo.repo()).unwrap();
     assert_eq!(status.in_progress, Some(OpKind::CherryPick));
     assert_eq!(head_oid(&repo), main);
 }

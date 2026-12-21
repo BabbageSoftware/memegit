@@ -216,7 +216,9 @@ pub async fn diff_worktree_file(
     blocking(repo, move |repo| diff::worktree_file(&repo, &path, side)).await
 }
 
-/// Staged, unstaged and conflicted files, and the operation in progress.
+/// Staged, unstaged and conflicted files, and the operation in progress. A repository
+/// that configures a filter driver (Git LFS, say) is read with `git status`, with the
+/// environment `git` children get.
 #[tauri::command]
 pub async fn status(
     state: State<'_, AppState>,
@@ -224,8 +226,12 @@ pub async fn status(
     id: RepoId,
 ) -> Result<Status, CoreError> {
     let repo = state.repo(id)?;
+    let git = state.runner()?.git_status();
     let runs = runs.inner().clone();
-    blocking(repo, move |repo| runs.run(id, || status::status(&repo))).await
+    blocking(repo, move |repo| {
+        runs.run(id, || status::status(&repo, &git))
+    })
+    .await
 }
 
 /// Status is asked for after every change event, so calls for one repository overlap.

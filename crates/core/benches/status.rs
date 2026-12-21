@@ -27,7 +27,11 @@ fn main() {
         status::status_with_git(&repo, &git)
     });
     let by_gix = measure("gix status", || status::status_with_gix(&repo));
-    let shipped = measure("status (shipped)", || status::status(&repo));
+    let shipped_git = status::GitStatus {
+        git: git.clone(),
+        env: memegit_core::write::EnvSource::fixed(std::env::vars().collect()),
+    };
+    let shipped = measure("status (shipped)", || status::status(&repo, &shipped_git));
 
     let index_after = std::fs::metadata(&index).and_then(|m| m.modified()).ok();
     assert_eq!(

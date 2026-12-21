@@ -56,7 +56,11 @@ export const commands = {
 	diffCommitFile: (id: RepoId, oid: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<FileDiff_Serialize>("diff_commit_file", { id, oid, path }, options),
 	/** One file's staged (HEAD to index) or unstaged (index to working tree) diff. */
 	diffWorktreeFile: (id: RepoId, path: string, side: WorktreeSide, options?: InvokeOptions) => __TAURI_INVOKE<FileDiff_Serialize>("diff_worktree_file", { id, path, side }, options),
-	/** Staged, unstaged and conflicted files, and the operation in progress. */
+	/**
+	 * Staged, unstaged and conflicted files, and the operation in progress. A repository
+	 * that configures a filter driver (Git LFS, say) is read with `git status`, with the
+	 * environment `git` children get.
+	 */
 	status: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("status", { id }, options),
 	/**
 	 * Records a measurement mark. Does nothing unless the app was started with

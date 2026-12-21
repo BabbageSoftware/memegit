@@ -192,6 +192,12 @@ impl WriteTurn<'_> {
         &self.writer.repo
     }
 
+    /// How a status read in this turn runs `git status`; see
+    /// [`GitRunner::git_status`].
+    pub fn git_status(&self) -> crate::read::status::GitStatus {
+        self.writer.runner.git_status()
+    }
+
     /// The token the turn was taken with, which stops its commands.
     pub fn cancel(&self) -> &CancelToken {
         &self.cancel
