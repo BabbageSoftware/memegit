@@ -537,7 +537,7 @@ fn read_file(full: &Path, size: u64) -> std::io::Result<Content> {
 /// Converts working-tree bytes to the form Git stores, as `git add` would, using only the
 /// built-in conversions (line endings, `working-tree-encoding`, `ident`). Filter drivers
 /// such as Git LFS are never started: their files are compared as they are on disk.
-fn to_git_form(
+pub(crate) fn to_git_form(
     gix: &gix::Repository,
     index: &gix::index::State,
     path: &str,

@@ -23,7 +23,7 @@ use crate::read::commits::ChangeKind;
 use crate::read::diff::{TreeEntry, blob_id, tree_entry_at};
 use crate::read::status::{StatusRoute, status_route, status_with_gix};
 use crate::steps::engine::{Action, ActionRun, Check, Guard, PlanCtx, Planned, Refusal, cut_list};
-use crate::steps::record::{Recorded, UndoStore};
+use crate::steps::record::{HeadRecord, Recorded, UndoStore};
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::steps::{CannotUndo, Cover, CoverRequest, StepKind, UndoLine};
 use crate::write::conflict_ops::save_file;
@@ -882,7 +882,9 @@ fn blobs_exist(repo: &Repo, ids: &[ObjectId]) -> std::result::Result<(), Refusal
 }
 
 /// Writes the saved bytes of every `Present` path back, raw, kind and executable bit
-/// restored; checks each path is as `after.paths` says. `None` when nothing was saved.
+/// restored; checks each path is as `after.paths` says, and that a folder the step left
+/// where content goes back holds nothing the after index does not track (what it does
+/// track, `reset --keep` takes away). `None` when nothing was saved.
 pub(crate) fn write_content_back(
     ctx: &PlanCtx<'_>,
 ) -> std::result::Result<Option<Action>, Refusal> {
@@ -892,14 +894,31 @@ pub(crate) fn write_content_back(
     }
     let paths: Vec<String> = present.iter().map(|(path, ..)| path.clone()).collect();
     let ids: Vec<ObjectId> = present.iter().map(|(_, _, id)| *id).collect();
-    let (as_left, as_left_guard) = paths_as_left(ctx, &paths);
+    let (as_left, _) = paths_as_left(ctx, &paths);
+    let folders: Vec<String> = ctx
+        .after
+        .files
+        .left_as
+        .iter()
+        .filter(|(path, shape)| *shape == Shape::Folder && paths.contains(path))
+        .map(|(path, _)| path.clone())
+        .collect();
+    let after_index = match folders.is_empty() {
+        true => None,
+        false => copy_of(&ctx.after.files.index)?,
+    };
     let kept = ids.clone();
     let check: Check = Box::new(move |repo: &Repo| {
         blobs_exist(repo, &kept)?;
-        as_left(repo)
+        as_left(repo)?;
+        if folders.is_empty() {
+            return Ok(());
+        }
+        let tracked = read_copy(repo, after_index.as_deref())?;
+        folders_hold_only_tracked(repo, &folders, tracked.as_deref())
     });
     let guard: Guard = Arc::new(move |repo: &Repo| {
-        let inner = as_left_guard(repo)?;
+        let inner = emptied_or_as_now(repo, &paths)?;
         let ids = ids.clone();
         let check: Check = Box::new(move |repo: &Repo| {
             blobs_exist(repo, &ids)?;
@@ -916,6 +935,105 @@ pub(crate) fn write_content_back(
         run: ActionRun::InProcess { words, work },
         check,
         guard,
+    }))
+}
+
+/// `Files Git does not track are where the undo would write: …`
+fn in_the_way(paths: &[String]) -> Refusal {
+    Refusal::Moved(format!(
+        "Files Git does not track are where the undo would write: {}. Move them away first.",
+        cut_list(paths)
+    ))
+}
+
+/// Refuses, as in the way, the first entry under each folder (walked without following a
+/// link, in name order) that `tracked` does not hold at its path: a file, a link, anything
+/// else, or an empty folder.
+fn folders_hold_only_tracked(
+    repo: &Repo,
+    folders: &[String],
+    tracked: Option<&gix::index::State>,
+) -> std::result::Result<(), Refusal> {
+    for folder in folders {
+        if let Some(found) = untracked_under(repo.workdir(), folder, tracked)
+            .map_err(|e| Refusal::Failed(io_error(format!("Could not look at {folder:?}."), e)))?
+        {
+            return Err(in_the_way(&[found]));
+        }
+    }
+    Ok(())
+}
+
+/// The first entry under `rel` that `tracked` does not hold, if any.
+fn untracked_under(
+    workdir: &Path,
+    rel: &str,
+    tracked: Option<&gix::index::State>,
+) -> std::io::Result<Option<String>> {
+    let mut names: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(workdir.join(rel))? {
+        let name = entry?.file_name();
+        names.push(name.to_string_lossy().into_owned());
+    }
+    if names.is_empty() {
+        return Ok(Some(rel.to_owned()));
+    }
+    names.sort();
+    for name in names {
+        let path = format!("{rel}/{name}");
+        let meta = std::fs::symlink_metadata(workdir.join(&path))?;
+        if meta.is_dir() {
+            if let Some(found) = untracked_under(workdir, &path, tracked)? {
+                return Ok(Some(found));
+            }
+            continue;
+        }
+        let held =
+            tracked.is_some_and(|index| index.entry_by_path(path.as_bytes().as_bstr()).is_some());
+        if !held {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+/// The guard of [`write_content_back`]: each path as it is now, except that a path where
+/// a folder is now passes later when that folder is empty or gone (the write removes an
+/// empty folder first). A non-empty folder there, or a file or link that appeared, does
+/// not pass.
+fn emptied_or_as_now(repo: &Repo, paths: &[String]) -> Result<Check> {
+    let hash = repo.gix_for_read()?.object_hash();
+    let (mut folders, mut others) = (Vec::new(), Vec::new());
+    for path in paths {
+        match state_now(repo.workdir(), hash, path)? {
+            Now::Folder => folders.push(path.clone()),
+            now => others.push((path.clone(), Some(recorded(&now)))),
+        }
+    }
+    Ok(Box::new(move |repo: &Repo| {
+        compare(repo, &others)?;
+        let hash = repo.gix_for_read().map_err(Refusal::Failed)?.object_hash();
+        for path in &folders {
+            match state_now(repo.workdir(), hash, path).map_err(Refusal::Failed)? {
+                Now::State(PathState::Absent) => {}
+                Now::Folder => {
+                    let found = untracked_under(repo.workdir(), path, None).map_err(|e| {
+                        Refusal::Failed(io_error(format!("Could not look at {path:?}."), e))
+                    })?;
+                    match found {
+                        // Only the folder itself: it is empty.
+                        Some(found) if found == *path => {}
+                        Some(found) => return Err(in_the_way(&[found])),
+                        None => return Err(in_the_way(std::slice::from_ref(path))),
+                    }
+                }
+                Now::BeneathFile(file) | Now::Linked(file) => return Err(in_the_way(&[file])),
+                Now::State(PathState::Present { .. }) | Now::Other => {
+                    return Err(in_the_way(std::slice::from_ref(path)));
+                }
+            }
+        }
+        Ok(())
     }))
 }
 
@@ -950,10 +1068,14 @@ fn parents(repo: &Repo, rel: &str, create: bool) -> Result<()> {
 }
 
 /// The first pass of the in-process work: nothing on the way to `rel` is a link or a
-/// file, and no folder is at `rel` itself.
-fn writable(repo: &Repo, rel: &str) -> Result<()> {
+/// file, and no folder is at `rel` itself (`empty_folder`: except an empty real folder,
+/// which the write removes first).
+fn writable(repo: &Repo, rel: &str, empty_folder: bool) -> Result<()> {
     parents(repo, rel, false)?;
-    if std::fs::symlink_metadata(repo.workdir().join(rel)).is_ok_and(|meta| meta.is_dir()) {
+    let full = repo.workdir().join(rel);
+    if std::fs::symlink_metadata(&full).is_ok_and(|meta| meta.is_dir())
+        && !(empty_folder && is_empty_folder(&full))
+    {
         return Err(CoreError::new(
             ErrorKind::Io,
             format!("A folder is at {rel:?}; memegit does not replace it."),
@@ -962,15 +1084,27 @@ fn writable(repo: &Repo, rel: &str) -> Result<()> {
     Ok(())
 }
 
+/// A real folder (not a link) with nothing in it.
+fn is_empty_folder(full: &Path) -> bool {
+    std::fs::symlink_metadata(full).is_ok_and(|meta| meta.is_dir())
+        && std::fs::read_dir(full).is_ok_and(|mut entries| entries.next().is_none())
+}
+
 /// The in-process work of [`write_content_back`]: every path is checked first, so a
 /// path in the way stops it before anything is written.
 fn write_back(repo: &Repo, present: &[(String, SavedKind, ObjectId)]) -> Result<String> {
     for (path, ..) in present {
-        writable(repo, path)?;
+        writable(repo, path, true)?;
     }
     let gix = repo.gix_for_read()?;
     for (path, kind, id) in present {
         parents(repo, path, true)?;
+        let full = repo.workdir().join(path);
+        if is_empty_folder(&full) {
+            // `remove_dir` removes only an empty folder, never a link.
+            std::fs::remove_dir(&full)
+                .map_err(|e| io_error(format!("Could not write {path:?} back."), e))?;
+        }
         let blob = gix
             .find_blob(*id)
             .map_err(|e| io_error(format!("The saved content of {path:?} is gone."), e))?;
@@ -1023,6 +1157,254 @@ fn write_one(repo: &Repo, rel: &str, kind: SavedKind, bytes: &[u8]) -> Result<()
     }
 }
 
+/// After a hard-reset undo's `reset --keep` (and the index), removes each tracked file the
+/// person had deleted before the step that `reset --keep` checked out again: a path saved
+/// absent before and left absent by the step. Up front each such path must still be
+/// absent. A path is removed only when it is a file or link holding the blob the commit
+/// before or after the step has there (a file compared as Git would store it, through
+/// its line-ending and encoding conversions, without a filter driver); never through a
+/// link, never a folder. `None` when there is no such path.
+pub(crate) fn remove_left_by_git(
+    ctx: &PlanCtx<'_>,
+) -> std::result::Result<Option<Action>, Refusal> {
+    let commit = |head: &HeadRecord| match head {
+        HeadRecord::Branch { id, .. } | HeadRecord::Detached(id) => Some(*id),
+        HeadRecord::Unborn(_) => None,
+    };
+    let commits = [commit(&ctx.before.head), commit(&ctx.after.head)];
+    let shaped: HashSet<&str> = ctx
+        .after
+        .files
+        .left_as
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .collect();
+    let after: HashMap<&str, PathState> = ctx
+        .after
+        .files
+        .paths
+        .iter()
+        .map(|(path, state)| (path.as_str(), *state))
+        .collect();
+    let deleted: Vec<String> = ctx
+        .before
+        .files
+        .content
+        .iter()
+        .filter(|saved| saved.was == PathState::Absent)
+        .filter(|saved| {
+            after.get(saved.path.as_str()) == Some(&PathState::Absent)
+                && !shaped.contains(saved.path.as_str())
+        })
+        .map(|saved| saved.path.clone())
+        .collect();
+    if deleted.is_empty() {
+        return Ok(None);
+    }
+    let expected: Vec<(String, Expected)> = deleted
+        .iter()
+        .map(|path| (path.clone(), Some((PathState::Absent, None))))
+        .collect();
+    let check: Check = Box::new(move |repo: &Repo| compare(repo, &expected));
+    let again = deleted.clone();
+    let guard: Guard = Arc::new(move |_: &Repo| {
+        let paths = again.clone();
+        let check: Check =
+            Box::new(move |repo: &Repo| git_wrote_or_nothing(repo, &paths, &commits).map(|_| ()));
+        Ok(check)
+    });
+    let words = format!(
+        "memegit removes {} Git wrote where none was before the step",
+        files(deleted.len())
+    );
+    let work = Arc::new(move |repo: &Repo| {
+        let remove =
+            git_wrote_or_nothing(repo, &deleted, &commits).map_err(|refusal| match refusal {
+                Refusal::Moved(sentence) => CoreError::new(ErrorKind::Io, sentence),
+                Refusal::Failed(e) => e,
+                Refusal::Cannot(_) => CoreError::new(ErrorKind::Io, "The saved data is gone."),
+            })?;
+        for path in &remove {
+            std::fs::remove_file(repo.workdir().join(path))
+                .map_err(|e| io_error(format!("Could not remove {path:?}."), e))?;
+        }
+        Ok(remove.join("\n"))
+    });
+    Ok(Some(Action {
+        run: ActionRun::InProcess { words, work },
+        check,
+        guard,
+    }))
+}
+
+/// `memegit cannot tell whether G is the file Git wrote back. …`
+fn not_known_as_gits(path: &str) -> Refusal {
+    Refusal::Moved(format!(
+        "memegit cannot tell whether {path} is the file Git wrote back. {path} was not there \
+         before this step: delete it and press ⌘Z to finish the undo, or keep it."
+    ))
+}
+
+/// Each path is absent, a real folder, or a file or link holding exactly the blob one of
+/// `commits` has at that path (a link: its text; a file: its raw bytes, or those bytes as
+/// Git would store them; the executable bit aside): the paths of the last sort, which Git
+/// wrote. Anything else refuses, naming it; a path beyond a link or a file is in the way.
+fn git_wrote_or_nothing(
+    repo: &Repo,
+    paths: &[String],
+    commits: &[Option<ObjectId>],
+) -> std::result::Result<Vec<String>, Refusal> {
+    let gix = repo.gix_for_read().map_err(Refusal::Failed)?;
+    let hash = gix.object_hash();
+    let mut git_wrote = Vec::new();
+    for path in paths {
+        let (kind, id) = match state_now(repo.workdir(), hash, path).map_err(Refusal::Failed)? {
+            Now::State(PathState::Absent) | Now::Folder => continue,
+            Now::State(PathState::Present { kind, id }) => (kind, id),
+            Now::BeneathFile(file) | Now::Linked(file) => return Err(in_the_way(&[file])),
+            Now::Other => return Err(in_the_way(std::slice::from_ref(path))),
+        };
+        let mut blobs = Vec::new();
+        for commit in commits.iter().flatten() {
+            if let Some((mode, blob)) = blob_at(&gix, *commit, path)?
+                && same_kind(kind, mode)
+            {
+                blobs.push(blob);
+            }
+        }
+        let held = blobs.contains(&id)
+            || (kind != SavedKind::Link && converted_is_one_of(repo, &gix, path, &blobs)?);
+        if !held {
+            return Err(not_known_as_gits(path));
+        }
+        git_wrote.push(path.clone());
+    }
+    Ok(git_wrote)
+}
+
+/// Whether the file at `path`, converted as Git would store it (line endings, `text` and
+/// `eol` attributes, encodings; no filter driver is run), hashes to one of `blobs`.
+fn converted_is_one_of(
+    repo: &Repo,
+    gix: &gix::Repository,
+    path: &str,
+    blobs: &[ObjectId],
+) -> std::result::Result<bool, Refusal> {
+    if blobs.is_empty() {
+        return Ok(false);
+    }
+    let bytes = std::fs::read(repo.workdir().join(path))
+        .map_err(|e| Refusal::Failed(io_error(format!("Could not read {path:?}."), e)))?;
+    let index = gix
+        .index_or_empty()
+        .map_err(|e| Refusal::Failed(io_error("Could not read the index.".into(), e)))?;
+    for blob in blobs {
+        let indexed = gix.find_blob(*blob).map(|b| b.data.clone()).ok();
+        let stored =
+            crate::read::diff::to_git_form(gix, &index, path, bytes.clone(), indexed.as_deref())
+                .map_err(Refusal::Failed)?;
+        if blob_id(gix.object_hash(), &stored).map_err(Refusal::Failed)? == *blob {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The mode and blob `commit`'s tree has at `path`, if a blob or link is there.
+fn blob_at(
+    gix: &gix::Repository,
+    commit: ObjectId,
+    path: &str,
+) -> std::result::Result<Option<(gix::object::tree::EntryKind, ObjectId)>, Refusal> {
+    let unreadable =
+        |e: &dyn std::fmt::Display| Refusal::Failed(io_error("Could not read a commit.".into(), e));
+    let Some(object) = gix.try_find_object(commit).map_err(|e| unreadable(&e))? else {
+        return Err(Refusal::Cannot(CannotUndo::DataGone));
+    };
+    let tree = object
+        .try_into_commit()
+        .map_err(|e| unreadable(&e))?
+        .tree()
+        .map_err(|e| unreadable(&e))?;
+    let entry = tree
+        .lookup_entry_by_path(path)
+        .map_err(|e| unreadable(&e))?;
+    Ok(entry
+        .map(|e| (e.mode().kind(), e.object_id()))
+        .filter(|(kind, _)| {
+            !matches!(
+                kind,
+                gix::object::tree::EntryKind::Tree | gix::object::tree::EntryKind::Commit
+            )
+        }))
+}
+
+/// A saved kind matches a tree entry's: a file either way for a blob, a link for a link.
+fn same_kind(kind: SavedKind, mode: gix::object::tree::EntryKind) -> bool {
+    use gix::object::tree::EntryKind as E;
+    match kind {
+        SavedKind::File | SavedKind::Executable => matches!(mode, E::Blob | E::BlobExecutable),
+        SavedKind::Link => mode == E::Link,
+    }
+}
+
+/// The first path (in path order) that is a file in the index or in HEAD's commit and is
+/// now, on disk, a real folder holding at least one file, link or other entry at any
+/// depth: Git's hard reset deletes those to write the file back. Only the paths the
+/// status lists as changed are looked at (a file replaced by a folder is listed as
+/// deleted, a staged deletion too), and every index entry flagged assume-valid
+/// (`--assume-unchanged`, `core.ignoreStat`), which the status skips and Git's reset does
+/// not; a submodule is skipped. Reads the status the way the copy set does, so no filter
+/// program runs in-process; needs no undo record.
+pub(crate) fn folder_where_a_tracked_file_was(repo: &Repo) -> Result<Option<String>> {
+    let mut tracked = changes(repo)?.tracked;
+    let gix = repo.gix_for_read()?;
+    let index = gix
+        .index_or_empty()
+        .map_err(|e| list_failed("Could not read the index.", &e))?;
+    tracked.extend(
+        index
+            .entries()
+            .iter()
+            .filter(|entry| entry.flags.contains(gix::index::entry::Flags::ASSUME_VALID))
+            .filter_map(|entry| entry.path(&index).to_str().ok().map(str::to_owned)),
+    );
+    for path in tracked {
+        let full = repo.workdir().join(&path);
+        if !std::fs::symlink_metadata(&full).is_ok_and(|meta| meta.is_dir()) {
+            continue;
+        }
+        let submodule = match index.entry_by_path(BStr::new(&path)) {
+            Some(entry) => entry.mode == gix::index::entry::Mode::COMMIT,
+            None => gix
+                .head_tree()
+                .ok()
+                .and_then(|tree| tree.lookup_entry_by_path(&path).ok().flatten())
+                .is_none_or(|entry| {
+                    entry.mode().kind() != gix::object::tree::EntryKind::Blob
+                        && entry.mode().kind() != gix::object::tree::EntryKind::BlobExecutable
+                        && entry.mode().kind() != gix::object::tree::EntryKind::Link
+                }),
+        };
+        if !submodule && holds_an_entry(&full) {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the folder `full` holds anything but folders, at any depth (never entering a
+/// link).
+fn holds_an_entry(full: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(full) else {
+        return false;
+    };
+    entries.flatten().any(|entry| match entry.file_type() {
+        Ok(t) if t.is_dir() => holds_an_entry(&entry.path()),
+        _ => true,
+    })
+}
+
 /// Removes the paths absent before and present after (and folders the step created that
 /// are now empty); same check.
 pub(crate) fn remove_created(ctx: &PlanCtx<'_>) -> std::result::Result<Option<Action>, Refusal> {
@@ -1057,7 +1439,7 @@ pub(crate) fn remove_created(ctx: &PlanCtx<'_>) -> std::result::Result<Option<Ac
 /// The in-process work of [`remove_created`].
 fn remove_paths(repo: &Repo, paths: &[String], folders: &[String]) -> Result<String> {
     for path in paths {
-        writable(repo, path)?;
+        writable(repo, path, false)?;
     }
     for path in paths {
         let full = repo.workdir().join(path);
@@ -1097,7 +1479,8 @@ enum Content {
 type Found = (String, Option<std::fs::Metadata>);
 
 /// The bytes the files and links among `paths` hold (a link: its text), and each path
-/// found; folders and paths beyond a link or file are left out.
+/// found (a folder holding only empty folders: as absent); other folders and paths beyond
+/// a link or file are left out.
 fn sizes(workdir: &Path, paths: &[String]) -> (u64, Vec<Found>) {
     let mut total = 0u64;
     let mut found = Vec::new();
@@ -1108,6 +1491,11 @@ fn sizes(workdir: &Path, paths: &[String]) -> (u64, Vec<Found>) {
                 found.push((path.clone(), Some(meta)));
             }
             Ok(TreeEntry::Missing) => found.push((path.clone(), None)),
+            // A folder holding nothing but empty folders where a tracked file was: saved
+            // as absent, so the undo removes the file the step writes there.
+            Ok(TreeEntry::Found(meta)) if meta.is_dir() && !holds_an_entry(&workdir.join(path)) => {
+                found.push((path.clone(), None))
+            }
             // Folders (submodules) are not copied; a path beyond a link or a file is
             // refused by the write itself.
             _ => {}
