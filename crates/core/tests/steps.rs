@@ -449,6 +449,35 @@ async fn a_stopped_rebase_finished_outside_the_app_cannot_be_undone() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_step_made_during_an_operation_that_ended_outside_the_app_cannot_be_undone() {
+    let repo = diverged(&["a.txt"]);
+    let (writer, _) = repo.writer();
+    assert!(!repo.try_git(&["merge", "other"]));
+    repo.write("a.txt", b"resolved\n");
+    writer.conflict_mark_resolved("a.txt").await.unwrap();
+    assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
+    repo.git(&["commit", "-q", "--no-edit"]);
+
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(
+        plan.refusal.as_deref(),
+        Some("Cannot be undone: part of the finished merge.")
+    );
+    repo.write("c.txt", b"new\n");
+    writer.stage(&paths(&["c.txt"])).await.unwrap();
+    assert_eq!(
+        states(&writer),
+        [
+            (2, UndoState::CanBeUndone),
+            (
+                1,
+                UndoState::Cannot(CannotUndo::PartOfFinished(OpKind::Merge))
+            ),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn undo_refuses_while_an_operation_started_elsewhere_is_in_progress() {
     let repo = diverged(&["a.txt"]);
     repo.write("c.txt", b"new\n");

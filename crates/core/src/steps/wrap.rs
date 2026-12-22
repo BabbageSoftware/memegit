@@ -131,6 +131,8 @@ impl RepoWriter {
                 }
                 _ => false,
             };
+            // So did one that steps made during it, with no open step, still wait on.
+            let closed_outside = timeline.operations_ended_outside(op_at_start) || closed_outside;
             let join = match spec.kind {
                 StepKind::Continue | StepKind::Skip | StepKind::Abort => {
                     timeline.open().and_then(|(open, op)| {
@@ -253,7 +255,9 @@ impl RepoWriter {
             _ => None,
         };
 
-        let holds_gc = holds_gc && undo == UndoState::CanBeUndone;
+        // The flag is kept whatever the state (`Timeline::holds_gc` asks for an undoable
+        // step); the log line says so only once the step can be undone.
+        let logs_gc = holds_gc && undo == UndoState::CanBeUndone;
         let ended = match (before_record.in_progress, after.in_progress) {
             (Some(kind), None) => Some(kind),
             _ => None,
@@ -301,7 +305,7 @@ impl RepoWriter {
         for gone in dropped {
             self.steps.store.remove_step(gone);
         }
-        if holds_gc {
+        if logs_gc {
             scope::with(scope, turn.log_line(GC_HELD, Some(0), "", false)).await;
         }
         drop(turn);
@@ -322,7 +326,7 @@ impl RepoWriter {
     ) -> Result<T> {
         self.steps.store.promise(None);
         let scope = Arc::new(StepScope::joined(join.number));
-        let result = scope::with(scope, body(&turn)).await;
+        let result = scope::with(scope.clone(), body(&turn)).await;
         let ok = result.is_ok();
         let (store, repo) = (self.steps.store.clone(), self.repo().clone());
         let Join {
@@ -333,9 +337,10 @@ impl RepoWriter {
         } = join;
         let (after, after_failed) =
             blocking(move || record::after(&spec, number, true, &before, &repo, &store)).await?;
-        {
+        let logs_gc = {
             let mut timeline = self.steps.timeline();
             let ended = after.in_progress.is_none();
+            let mut logs_gc = false;
             if let Some(step) = timeline.get_mut(number) {
                 step.duration_ms = step.duration_ms.saturating_add(millis(clock.elapsed()));
                 step.ok = ok;
@@ -352,11 +357,17 @@ impl RepoWriter {
                     } else {
                         UndoState::CanBeUndone
                     };
+                    // A step filed in progress says it holds gc once it can be undone.
+                    logs_gc = step.holds_gc && step.undo == UndoState::CanBeUndone;
                 }
             }
             if ended {
                 timeline.operation_ended(op, kind == StepKind::Abort);
             }
+            logs_gc
+        };
+        if logs_gc {
+            scope::with(scope, turn.log_line(GC_HELD, Some(0), "", false)).await;
         }
         drop(turn);
         self.steps.notify();

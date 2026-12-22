@@ -336,10 +336,13 @@ fn head_free(spec: &StepSpec) -> bool {
 }
 
 /// The checks every undo passes before its planner's: HEAD where the step left it, no
-/// operation in progress (unless the step was made during that one), no sparse checkout
-/// or split index.
+/// operation in progress (unless the step was made during that one), the operation a
+/// step was made during still in progress, no sparse checkout or split index.
+///
+/// Finishing a partly undone step skips the HEAD check: its first actions may have
+/// moved HEAD, and its recaptured guards check the state the stop left.
 fn generic_checks(repo: &Repo, t: &Targeted) -> std::result::Result<(), Stop> {
-    if !head_free(&t.spec) {
+    if t.remaining.is_none() && !head_free(&t.spec) {
         let now = HeadRecord::read(repo).map_err(Stop::Failed)?;
         if !now.same_place(&t.after.head) {
             return Err(Stop::Refuse(format!(
@@ -349,10 +352,18 @@ fn generic_checks(repo: &Repo, t: &Targeted) -> std::result::Result<(), Stop> {
             )));
         }
     }
-    if let Some(kind) = in_progress(repo.git_dir())
+    let now = in_progress(repo.git_dir());
+    if let Some(kind) = now
         && t.before.in_progress != Some(kind)
     {
         return Err(Stop::Refuse(operation_sentence(kind)));
+    }
+    if let Some(kind) = t.before.in_progress
+        && now != Some(kind)
+    {
+        return Err(Stop::Refuse(cannot_sentence(&CannotUndo::PartOfFinished(
+            kind,
+        ))));
     }
     if unsupported(repo).map_err(Stop::Failed)? {
         return Err(Stop::Refuse(NOT_SUPPORTED.into()));
@@ -705,6 +716,85 @@ mod tests {
         assert_eq!(cut_list(&names(2)), "f0, f1");
         assert_eq!(cut_list(&names(5)), "f0, f1, f2, f3, f4");
         assert_eq!(cut_list(&names(17)), "f0, f1, f2, f3, f4 and 12 more");
+    }
+
+    /// `git args` in `dir` with no user or system config; returns trimmed stdout.
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    #[test]
+    fn finishing_a_partly_undone_step_does_not_ask_for_head_where_the_step_left_it() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a.txt"), "base\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(
+            &dir,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "base",
+            ],
+        );
+        git(&dir, &["branch", "feat"]);
+        let id = gix::ObjectId::from_hex(git(&dir, &["rev-parse", "HEAD"]).as_bytes()).unwrap();
+        let repo = Repo::open(&dir).unwrap();
+        // A create-and-switch to `feat` whose undo switched back to `main` and then
+        // stopped before `git branch -D feat`.
+        let mut t = Targeted {
+            number: 1,
+            kind: StepKind::BranchCreate,
+            title: "Create branch feat".into(),
+            spec: StepSpec {
+                kind: StepKind::BranchCreate,
+                args: StepArgs::Create {
+                    name: "feat".into(),
+                    start: "main".into(),
+                    checkout: true,
+                },
+            },
+            before: Arc::new(Record::generic(
+                HeadRecord::Branch {
+                    name: "main".into(),
+                    id,
+                },
+                None,
+            )),
+            after: Arc::new(Record::generic(
+                HeadRecord::Branch {
+                    name: "feat".into(),
+                    id,
+                },
+                None,
+            )),
+            remaining: Some(Arc::new(Remaining {
+                lines: Vec::new(),
+                actions: Arc::new(Vec::new()),
+                commit_message: None,
+            })),
+        };
+        assert!(generic_checks(&repo, &t).is_ok());
+
+        t.remaining = None;
+        assert!(matches!(
+            generic_checks(&repo, &t),
+            Err(Stop::Refuse(m)) if m == "You are on main now; this step was made on feat."
+        ));
     }
 
     #[test]

@@ -396,6 +396,23 @@ impl Timeline {
         }
     }
 
+    /// Each operation that steps which can still be undone were made during, and that is
+    /// not in progress `now`, ended outside the app: those steps cannot be undone any
+    /// more. Returns whether any step changed.
+    pub(crate) fn operations_ended_outside(&mut self, now: Option<OpKind>) -> bool {
+        let ended: Vec<OpKind> = self
+            .steps
+            .iter()
+            .filter(|s| s.undo == UndoState::CanBeUndone)
+            .filter_map(|s| s.before.in_progress)
+            .filter(|k| now != Some(*k))
+            .collect();
+        for &kind in &ended {
+            self.operation_ended(kind, false);
+        }
+        !ended.is_empty()
+    }
+
     /// Drops the oldest steps over [`MAX_STEPS`], never an open or partly undone one;
     /// returns the numbers dropped.
     pub(crate) fn drop_over_limit(&mut self) -> Vec<u32> {
