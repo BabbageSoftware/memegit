@@ -13,7 +13,8 @@
  * of the pair's first action that is not disabled shows; leaving it clears the ghost.
  * Dropped there, the workspace is handed what was dragged and opens the drop menu, which
  * keeps the ghost; a drop never runs anything. Ended anywhere else, by `pointercancel`,
- * Escape or the window losing focus, the drag does nothing and the ghost is cleared.
+ * Escape, the window losing focus or a move with no button down (its release was lost),
+ * the drag does nothing and the ghost is cleared.
  *
  * The click a browser may send after a drag (to the capture target, to the element under
  * the pointer, or none at all) is stopped wherever it lands. The stopping starts when the
@@ -164,7 +165,10 @@ export function watchPress(repoId: RepoId, e: PointerEvent, capture: Element, so
   unwait?.();
   const p: Press = { repoId, pointerId: e.pointerId, x: e.clientX, y: e.clientY, capture, source: what, started: null, stop: () => {} };
   const move = (ev: PointerEvent) => {
-    if (ev.pointerId === p.pointerId) moved(p, ev);
+    if (ev.pointerId !== p.pointerId) return;
+    // No button down: its pointer-up was lost (released outside the window, say).
+    if (ev.buttons === 0) end("cancel");
+    else moved(p, ev);
   };
   const up = (ev: PointerEvent) => {
     if (ev.pointerId === p.pointerId) end("up", ev.clientX, ev.clientY);

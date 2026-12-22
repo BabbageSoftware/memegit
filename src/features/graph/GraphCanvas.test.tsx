@@ -1368,7 +1368,7 @@ describe("dragging from the graph", () => {
   /** Presses at (x, y in the graph) and moves `by` px to the right. */
   function press(x: number, y: number, by: number, over: Partial<PointerEventInit> = {}) {
     fireEvent.pointerDown(scroller(), { button: 0, clientX: x, clientY: y, pointerId: 1, ...over });
-    fireEvent.pointerMove(scroller(), { clientX: x + by, clientY: y, pointerId: 1 });
+    fireEvent.pointerMove(scroller(), { clientX: x + by, clientY: y, pointerId: 1, buttons: 1 });
   }
   const source = () => currentDrag()?.source ?? null;
 
@@ -1457,7 +1457,7 @@ describe("dragging from the graph", () => {
     await replaceGraph(1);
     await frame();
     await frame();
-    fireEvent.pointerMove(scroller(), { clientX: 400, clientY: -90, pointerId: 1 });
+    fireEvent.pointerMove(scroller(), { clientX: 400, clientY: -90, pointerId: 1, buttons: 1 });
     fireEvent.pointerUp(scroller(), { clientX: 400, clientY: -90, pointerId: 1 });
     expect(dropped).toHaveBeenCalledWith({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } }, 400, -90);
   });

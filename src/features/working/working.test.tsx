@@ -224,7 +224,7 @@ describe("WorkingRow as a drop target", () => {
     return row;
   }
   const move = async (y: number) => {
-    fireEvent.pointerMove(from, { clientX: 40, clientY: y, pointerId: 1 });
+    fireEvent.pointerMove(from, { clientX: 40, clientY: y, pointerId: 1, buttons: 1 });
     await act(async () => new Promise((r) => setTimeout(r, 0)));
   };
 

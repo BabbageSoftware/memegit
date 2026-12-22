@@ -161,7 +161,7 @@ describe("dragging from the list", () => {
   /** Presses `el` and moves the pointer 20 px; returns what is dragged, if anything. */
   function drag(el: Element) {
     fireEvent.pointerDown(el, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
-    fireEvent.pointerMove(el, { clientX: 30, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(el, { clientX: 30, clientY: 10, pointerId: 1, buttons: 1 });
     const source = currentDrag()?.source ?? null;
     fireEvent.pointerUp(el, { clientX: 30, clientY: 10, pointerId: 1 });
     return source;
