@@ -121,7 +121,9 @@ The core says, for a commit that has no row, whether the scope is the reason:
 - in Current branch: the commit is the target of a branch, remote branch or tag that the
   walk did not reach.
 
-Only then does the scope change. Everything else stays as today: a commit older than the
+Only then does the scope change. (Known edge, accepted: in Current branch a tag that points
+at something other than a commit counts as left out, so clicking it changes the scope to All
+and shows nothing.) Everything else stays as today: a commit older than the
 limit gets the existing notice and no scope change; a stash, or a commit that is in no
 graph, does nothing. If All, once built, finds the commit older than its limit, the existing
 "older than the loaded commits" notice is shown instead, and the scope stays All.
@@ -160,8 +162,9 @@ is disabled with the chip's reason when `user.email` is not set.
     above its descendant.
   - A walked commit that gets no row still counts as placed for the test that decides
     whether the sorted walk is needed, so Mine needs it exactly when All would.
-  - "Cut at the limit", "older than the limit" and the count of commits searched keep
-    counting walked commits, as today.
+  - "Cut at the limit" and "older than the limit" keep counting walked commits, as today.
+    The number of commits searched stays the number of rows, which is why a narrow scope's
+    search count names the scope and not a number.
 - The person's e-mail is read from Git's configuration as Git reads it (all the usual
   scopes, the repository's own value winning) each time a graph starts, in any scope. It is
   an input of the walk, given by the caller, so a test or the bench can name any author. A
