@@ -101,11 +101,12 @@ font, across the whole width of the history pane. It does not scroll with the co
   by `, ` (`Working changes: no changes` when clean). It is pressed (`aria-pressed`) and has
   the selection tint while no commit is selected. Choosing it deselects the commit, which
   shows the working changes in the right pane, exactly as "← Working changes" does.
-- Keys: it is in the tab order just before the graph. Up on the graph's first row moves the
-  focus to the working row and deselects the commit. Down on the working row moves the focus
-  to the graph. Nothing else about the graph's keys changes.
-- It is always there: with a clean tree, with no commits yet, while the graph loads, in every
-  scope.
+- Keys: it is in the tab order just before the graph. Up in the graph, with the first row
+  selected or with no commit selected, moves the focus to the working row and deselects the
+  commit. Down on the working row moves the focus to the graph (and Down there selects the
+  first row in view, as today). Nothing else about the graph's keys changes.
+- It is always there, and always 24 px tall: with a clean tree, with no commits yet, before
+  the first status is read, while the graph loads, in every scope.
 
 ### The ghost
 
@@ -120,12 +121,14 @@ A ghost is shown while one of these actions is the one about to be chosen:
 | `commit.reset.soft`, `.mixed`, `.hard` | reset to that commit |
 
 "About to be chosen" means: its item in a menu (the reference menu, the commit menu, the drop
-menu) has the keyboard focus or the pointer is on it, whichever happened last; or the thing
-being dragged is held over the working row and this is the first of its actions that is not
-disabled. An item that is disabled, or is not in the table, shows no ghost. Closing the menu
-or ending the drag removes the ghost.
+menu) has the focus; or the thing being dragged is held over the working row and this is the
+first of its actions that is not disabled. In every menu, moving the pointer onto an item that
+is not disabled now gives it the focus, so there is one highlighted item, not two. A disabled
+item never has the focus and so never shows a ghost; with the pointer on one, the ghost stays
+with the item that has the focus. An item that is not in the table shows no ghost. Closing the
+menu or ending the drag removes the ghost.
 
-The core answers with one of five outcomes. The working row's summary is replaced by a
+The core answers with one of six outcomes. The working row's summary is replaced by a
 sentence in the accent colour, and the graph marks rows **that are in view**:
 
 | Outcome | Meaning | Marks in the graph |
@@ -134,6 +137,7 @@ sentence in the accent colour, and the graph marks rows **that are in view**:
 | Moves | the branch would point at an existing commit | a dashed pill with the branch's name, before that row's own labels |
 | Adds | one new commit would be made on top of HEAD | a dashed ring around each parent's dot, and a dashed line to it from the top-left of the graph, under the working row's ring |
 | Copies | commits of the branch would be copied onto a commit | a dashed pill `B +N` before that row's own labels |
+| Moot | Git would most likely find nothing to do and stop | none |
 | Unknown | memegit did not work it out | none |
 
 All marks are in the accent colour, dashed (4 on, 3 off), 1.5 px. The lines and rings are
@@ -156,7 +160,9 @@ written with the thousands separator the commit limit uses, and `1 commit` is si
 | Rebase, Moves | `Rebase: B would move forward N commits to X.` |
 | Rebase, Copies | `Rebase: up to N commits of B would be copied onto X.` |
 | Cherry-pick, Adds | `Cherry-pick: a copy of X would be added on top of B.` |
+| Cherry-pick, Moot | `Cherry-pick: B already contains X, so there may be nothing to copy.` |
 | Revert, Adds | `Revert: a new commit undoing X would be added on top of B.` |
+| Revert, Moot | `Revert: B does not contain X, so there may be nothing to undo.` |
 | Reset, Nothing | `Reset: B is already at X. Nothing would change.` |
 | Reset, Moves, some leave and some join | `Reset: B would move to X; N commits would leave it and M would join it.` |
 | Reset, Moves, some leave, none join | `Reset: B would move back to X; N commits would leave it.` |
@@ -174,7 +180,7 @@ pair (see Drag), the row does not change.
 ### Drag
 
 - **What can be dragged.** In the branch list: a branch that is not the current one, a remote
-  branch, a tag. In the graph: a commit row. Pressing on the pill of a branch that is not the
+  branch, a tag (one whose commit is known; the others have no menu today either). In the graph: a commit row. Pressing on the pill of a branch that is not the
   current one, of a remote branch or of a tag drags that reference; pressing anywhere else on
   the row drags the commit.
 - **Starting.** The primary button, no modifier key, and 4 px of movement. Less than that is
@@ -182,7 +188,8 @@ pair (see Drag), the row does not change.
   is drawn), on a row that is not loaded, or below the last row starts nothing.
 - **While dragging.** A small chip follows the pointer with the name of what is dragged (the
   reference's short name, or the commit's 7 characters and its summary, cut to fit 240 px).
-  The graph still scrolls with the wheel. Nothing but the working row reacts.
+  The graph and the branch list still scroll with the wheel. No text is selected by a drag.
+  Nothing but the working row reacts.
 - **Over the working row.** The row is outlined in the accent colour and shows the ghost of
   the first action of the pair that is not disabled.
 - **Dropping on the working row** opens a menu at the pointer, named `X and B`, holding the
@@ -194,8 +201,10 @@ pair (see Drag), the row does not change.
   The first item that is not disabled has the focus, so its ghost stays up. If the list is
   empty (a reference, with no commit on the current branch yet), nothing opens.
 - **Ending anywhere else**, pressing Escape, or the window losing focus ends the drag with no
-  effect. The click that the browser sends after a drag is swallowed: a drag never selects a
-  row or jumps to a branch.
+  effect. The click that the browser may send after a drag is swallowed wherever it lands: a
+  drag never selects a row, never jumps to a branch and never presses the working row. The
+  swallowing ends with that click, or with the next press of a button or key, or after
+  300 ms, whichever comes first, so it can never eat a click the person meant.
 - **Without a pointer** there is no drag. The same actions, with the same ghosts, are in the
   menus that Shift+F10 or the Menu key opens on a branch or a commit; the palette runs them
   without a ghost.
@@ -210,20 +219,13 @@ written, no step recorded:
 ```rust
 pub enum ForecastKind { Merge, Rebase, CherryPick, Revert, Reset }
 
-pub enum Outcome {
+pub enum Forecast {
     Nothing,
     Moves { to: String, leaves: u32, joins: u32 },
     Adds { parents: Vec<String>, joins: u32 },
     Copies { onto: String, commits: u32 },
+    Moot,
     Unknown,
-}
-
-pub struct Forecast {
-    /// HEAD's commit when the answer was worked out; None on a branch with no commit.
-    pub head: Option<String>,
-    /// The commit `rev` names (a tag is followed to its commit).
-    pub target: String,
-    pub outcome: Outcome,
 }
 
 impl Repo {
@@ -235,35 +237,57 @@ impl Repo {
 40-character ids. It rests on one walk, the one that already counts a branch against its
 upstream (`ahead_behind` in `read/refs.rs`), made to work for any two commits and to report:
 commits only HEAD has (`ahead`), commits only the target has (`behind`), whether any `ahead`
-commit is a merge, whether the two share a commit at all, and whether it gave up.
+commit is a merge, and whether it gave up. It gives up when it has read 10,000 commits, and
+when it meets a commit that is not in the repository (the edge of a shallow clone): counts
+past such an edge would be wrong.
 
 Rules, with `head` = HEAD's commit and `target` = the commit `rev` names:
 
-- No commit on the current branch: `Unknown` for every kind.
-- **CherryPick, Revert:** `Adds { parents: [head], joins: 1 }`. No walk.
+- No commit on the current branch, or a merge, rebase, cherry-pick or revert is stopped half
+  way (Git refuses all five actions then): `Unknown` for every kind.
+- The walk gave up: `Unknown` for every kind. Two histories that share no commit end here
+  too, in any repository of size, because only reading both to the end shows it.
+- **CherryPick:** `behind == 0` (HEAD already contains the commit) → `Moot`; else
+  `Adds { parents: [head], joins: 1 }`.
+- **Revert:** `behind > 0` (HEAD does not contain the commit) → `Moot`; else
+  `Adds { parents: [head], joins: 1 }`.
 - **Reset:** `target == head` → `Nothing`; else `Moves { to: target, leaves: ahead, joins: behind }`.
 - **Merge:**
-  - `branch.<current>.mergeoptions` is set → `Unknown`.
+  - `branch.<current>.mergeoptions` is set, or `merge.verifySignatures` is true → `Unknown`.
   - `behind == 0` → `Nothing`.
-  - `ahead == 0` and `merge.ff` is not `false` → `Moves { to: target, leaves: 0, joins: behind }`.
+  - `ahead == 0` and `merge.ff` is not false → `Moves { to: target, leaves: 0, joins: behind }`.
   - `merge.ff` is `only` (and `ahead > 0`) → `Unknown` (Git would refuse).
   - otherwise → `Adds { parents: [head, target], joins: behind }`.
+  `merge.ff` is a Git boolean or `only`: every spelling of false Git accepts counts as false.
 - **Rebase:**
   - `ahead == 0` and `behind == 0` → `Nothing`.
   - `ahead == 0` → `Moves { to: target, leaves: 0, joins: behind }`.
   - `behind == 0` and no `ahead` commit is a merge → `Nothing`.
-  - otherwise → `Copies { onto: target, commits: ahead }` ("up to": Git leaves out merges and
-    commits whose change is already there).
-- The two commits share no commit → `Unknown` for Merge, Rebase (Reset still answers).
-- **The walk gives up after reading 10,000 commits** → `Unknown` (Reset included). The
-  branch list's own counts keep their walk without a limit, at the speed they have today.
+  - `behind == 0`, an `ahead` commit is a merge, and `rebase.rebaseMerges` is set to anything
+    but false → `Unknown` (Git keeps the merges and may have nothing to do).
+  - otherwise → `Copies { onto: target, commits: ahead }` ("up to": Git leaves out commits
+    whose change is already there, and merges unless told to keep them).
+- The branch list's own counts keep their walk without a limit, at the speed they have today.
+
+Known limits of the forecast, accepted:
+
+- The walk trusts commit dates the way the branch list's counts do. In a history whose dates
+  run backwards a count can be off, and Nothing or Moves can read as Adds.
+- A branch or tag merged more than 10,000 commits ago gets "no preview", not "already
+  contains".
+- Configuration is read in-process, as `user.email` is for the Mine scope. A setting that
+  exists only in a file the login shell points Git at (`GIT_CONFIG_GLOBAL`,
+  `XDG_CONFIG_HOME` set in the shell profile) is seen by the `git` the app runs and not by
+  the forecast.
+- With `rebase.updateRefs`, other branches move with a rebase; the sentence names only `B`.
 
 A Tauri command `forecast(id, kind, rev) -> Forecast` runs it on a blocking thread, as
 `refs_list` does. Types go through the generated bindings.
 
 **Gate (bench on the 100,000-commit fixture, in `cargo bench -p memegit-core -- --gate`):**
 a forecast of a merge of a commit 50 commits from HEAD: median under 5 ms; of a commit
-farther than the walk's limit (the answer is `Unknown`): median under 50 ms. These two
+farther than the walk's limit (the answer is `Unknown`), for a merge and for a cherry-pick:
+median under 50 ms each. These two
 numbers are estimates made before measuring; the 50 ms is the requirement and the 10,000 is
 the knob: if 10,000 commits cannot be read in 50 ms, the limit goes down, not the gate up.
 
@@ -272,9 +296,9 @@ the knob: if 10,000 commits cannot be read in 50 ms, the limit goes down, not th
 - **Actions carry what to ask.** `Action` gets an optional field naming the forecast
   (`kind`, `rev`, and the name `X` for the sentence). The reference and commit action
   builders fill it for the ids in the table above. Nothing else about an action changes.
-- **Menus report the item about to be chosen.** `Menu` tells its owner when an item gets the
-  focus or the pointer; the reference menu, the commit menu and the drop menu pass that
-  item's forecast request (or none) to the ghost.
+- **Menus report the item about to be chosen.** `Menu` tells its owner which item has the
+  focus; the reference menu, the commit menu and the drop menu pass that item's forecast
+  request (or none) to the ghost.
 - **One ghost per repository tab.** A small store holds the current request and the core's
   answer. A new request replaces the old one; an answer to a request that is no longer
   current is dropped. When the repository's references change while a ghost is shown, the
@@ -289,7 +313,11 @@ the knob: if 10,000 commits cannot be read in 50 ms, the limit goes down, not th
   row counter, the first-rows mark and the scroll script are untouched; the graph's scroller
   is 24 px shorter and its own arithmetic does not change.
 - **Drag** is built on pointer events with pointer capture, as the pane dividers are, not on
-  HTML drag and drop (the window's native file-drop handling stays as it is). While no button
+  HTML drag and drop (the window's native file-drop handling stays as it is). The capture is
+  taken by something that outlives the drag (the graph's scroller, the branch list's own
+  element, not one of its lines, which leave the document when the list scrolls). A captured
+  pointer sends the working row no enter or leave events, so "over the working row" is the
+  pointer's position tested against the row's rectangle on each move. While no button
   is down, moving the pointer over the graph or the branch list runs nothing but an early
   return. The chip is moved by writing its style, not by rendering. Finding the pill under a
   press reuses the label layout of the draw code as a pure function, run once per press.
@@ -344,7 +372,7 @@ Git's data and configuration, and it says `Unknown` where it has not read enough
 - Where the new interface modules live and what the stores look like.
 - The chip's look, the exact curve of the dashed lines, the outline of the working row while
   it is a drop target.
-- How `Menu` reports the item about to be chosen.
+- How `Menu` reports the item that has the focus.
 - Whether the general walk and the branch list's walk are one function with a limit or two.
 
 ## Decided without the owner (delegated)
@@ -365,3 +393,29 @@ shape what gets built; each can be reversed, at the cost named.
 - **No conflict forecast.** Possible later with `git merge-tree`, at the cost of a spawned
   process per preview.
 - **The walk reads at most 10,000 commits**; past that the ghost says "no preview".
+
+## Settled after the builder check
+
+A second reader checked this document against the code and against Git 2.54 before planning.
+What changed:
+
+- **Cherry-pick and revert are not always a new commit.** Git adds nothing when the commit is
+  already in the branch (cherry-pick) or not in it (revert), and that is the commonest drag: a
+  commit from lower in the graph. Both now use the walk and have an outcome of their own,
+  Moot, with a sentence that says why.
+- **More configuration decides the answer:** `rebase.rebaseMerges`, `merge.verifySignatures`,
+  every spelling of a false `merge.ff`. Where the forecast cannot be sure it says Unknown.
+- **A stopped operation** (merge, rebase, cherry-pick, revert half way) makes every forecast
+  Unknown: Git refuses the action.
+- **A shallow clone's edge** makes the walk give up instead of counting short.
+- **The answer is the outcome alone.** The first draft also returned HEAD's commit and the
+  target; nothing used them.
+- **Menus:** the pointer now moves the focus, in every menu, so "the item about to be chosen"
+  is one thing. This changes menus that exist (two items could look highlighted before).
+- **Drag details that a builder would have had to guess:** how long the click after a drag
+  is swallowed, what holds the pointer capture, how "over the working row" is known, no text
+  selection, references without a commit are not draggable.
+- **Keys:** Up with no commit selected goes to the working row too.
+- Left as they were, with the limits now written down under "Known limits of the forecast":
+  commit dates out of order, very old merged branches, configuration visible only to the
+  login shell.
