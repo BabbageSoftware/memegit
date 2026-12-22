@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-const commands = vi.hoisted(() => ({ measureMark: vi.fn(), measureConfig: vi.fn(), refsList: vi.fn() }));
+const commands = vi.hoisted(() => ({ measureMark: vi.fn(), measureConfig: vi.fn(), refsList: vi.fn(), shellEnvFallback: vi.fn() }));
 vi.mock("../ipc/bindings", () => ({ commands }));
 
 import {
@@ -38,6 +38,7 @@ beforeEach(() => {
   queued = [];
   clock = 0;
   commands.measureMark.mockReset().mockResolvedValue(undefined);
+  commands.shellEnvFallback.mockReset().mockResolvedValue(null);
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => queued.push(cb));
   vi.spyOn(performance, "now").mockImplementation(() => clock);
 });
@@ -46,6 +47,9 @@ afterEach(() => {
   vi.restoreAllMocks();
   document.body.replaceChildren();
 });
+
+/** Runs every pending promise callback. */
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 /** The gate's verdict: at least 95% of 60 fps slots were not missed. */
 const passes = (s: { frames: number; over_budget: number }) => s.frames > 0 && (s.frames - s.over_budget) / s.frames >= 0.95;
@@ -239,9 +243,39 @@ test("runStageScript times the click on Stage until the staged list showing the 
   };
   document.body.append(folder, file);
   const done = runStageScript();
+  await flush(); // the environment lookup has already ended
   await steps(10, 6);
   expect(await done).toBe(40); // two frames to the repaint, two more until it is presented
   expect(commands.measureMark.mock.calls).toEqual([["StageShown", null, 40]]);
   folder.remove();
   file.remove();
 });
+
+for (const outcome of ["resolved", "rejected"] as const) {
+  test(`runStageScript clicks only after the environment lookup has ended (${outcome})`, async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    let settle!: () => void;
+    commands.shellEnvFallback.mockReturnValue(
+      new Promise((resolve, reject) => (settle = () => (outcome === "resolved" ? resolve("shell timed out") : reject(new Error("no runner"))))),
+    );
+    const file = document.createElement("button");
+    file.dataset.stagePath = "a.txt";
+    const clicks: number[] = [];
+    file.onclick = () => {
+      clicks.push(clock);
+      requestAnimationFrame(() => stagedListPainted(["a.txt"]));
+    };
+    document.body.append(file);
+    const done = runStageScript();
+    await steps(10, 5);
+    expect(clicks).toEqual([]);
+    settle();
+    await flush();
+    await steps(10, 4);
+    expect(clicks).toHaveLength(1);
+    // Timed from the click, not from the start of the wait.
+    expect(await done).toBe(30);
+    expect(error).toHaveBeenCalledTimes(outcome === "rejected" ? 1 : 0);
+    file.remove();
+  });
+}

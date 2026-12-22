@@ -4,7 +4,9 @@
  * box. Choosing a file shows its diff in `diffHost` (the workspace's bottom panel), or
  * below the lists when none is given.
  *
- * The core owns all state; this panel only shows what it last read. The status comes
+ * The core owns all state; this panel only shows what it last read, except that the rows
+ * of a whole-file stage or unstage move as soon as it succeeds, before the status read
+ * that confirms or corrects them (`moveEarly` in `statusStore.ts`). The status comes
  * from the repository's status store (`statusStore.ts`), shared with the conflict
  * banner: read on every `RepoChanged` of this repository and after every write, never
  * two reads at once, so an older status never replaces a newer one. The chosen diff is
@@ -51,7 +53,7 @@ import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { CommitBox } from "./CommitBox";
 import { FileList } from "./FileList";
-import { refreshStatus, subscribeStatus } from "./statusStore";
+import { moveEarly, refreshStatus, subscribeStatus, type FileWrite } from "./statusStore";
 
 type Props = {
   repoId: RepoId;
@@ -237,18 +239,30 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
   /**
    * Runs `op` unless a write is under way (then a notice says which), then reads the
    * status and the chosen diff again, whatever the outcome. A failure is shown as a notice. Resolves whether `op`
-   * ran and succeeded, and with the diff request made afterwards.
+   * ran and succeeded, and with the diff request made afterwards. When `early` names a
+   * whole-file stage or unstage that succeeded, its rows move before the status is read.
    */
-  function runWrite(label: string, op: (opId: string) => Promise<unknown>): Promise<{ ok: boolean; diffRequest: number | null } | null> {
+  function runWrite(
+    label: string,
+    op: (opId: string) => Promise<unknown>,
+    early?: { write: FileWrite; paths: string[] },
+  ): Promise<{ ok: boolean; diffRequest: number | null } | null> {
     if (!alive.current) return Promise.resolve(null);
     return gatedWrite(repoId, label, op, { refresh: false }).then((r) => {
       if (r === null) return null;
       if (!alive.current) return { ok: r.ok, diffRequest: null };
+      if (r.ok && early) moveEarly(repoId, early.write, early.paths);
       return { ok: r.ok, diffRequest: refresh() };
     });
   }
 
   const write = (label: string, op: (opId: string) => Promise<unknown>) => runWrite(label, op).then((r) => r?.ok ?? false);
+
+  /** Stages or unstages whole files `paths`; their rows move as soon as it succeeds. */
+  function writeFiles(label: string, fileWrite: FileWrite, paths: string[]) {
+    const send = fileWrite === "stage" ? commands.stage : commands.unstage;
+    runWrite(label, (opId) => send(repoId, paths, opId), { write: fileWrite, paths });
+  }
 
   function applyLines(selection: LineSelection[]) {
     const c = chosen.current;
@@ -386,7 +400,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
               <button
                 disabled={writing}
                 className="rounded px-1.5 text-xs font-normal tracking-normal normal-case hover:bg-bg hover:text-fg disabled:opacity-50"
-                onClick={() => write("Staging all files", (opId) => commands.stage(repoId, status.unstaged.map((f) => f.path), opId))}
+                onClick={() => writeFiles("Staging all files", "stage", status.unstaged.map((f) => f.path))}
               >
                 Stage all
               </button>
@@ -413,7 +427,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
                 label={`Stage ${f.path}`}
                 disabled={writing}
                 stagePath={f.path}
-                onClick={() => write(`Staging ${f.path}`, (opId) => commands.stage(repoId, [f.path], opId))}
+                onClick={() => writeFiles(`Staging ${f.path}`, "stage", [f.path])}
               >
                 +
               </RowButton>
@@ -428,7 +442,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
               <button
                 disabled={writing}
                 className="rounded px-1.5 text-xs font-normal tracking-normal normal-case hover:bg-bg hover:text-fg disabled:opacity-50"
-                onClick={() => write("Unstaging all files", (opId) => commands.unstage(repoId, stagedPaths, opId))}
+                onClick={() => writeFiles("Unstaging all files", "unstage", stagedPaths)}
               >
                 Unstage all
               </button>
@@ -447,7 +461,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
                 label={`Unstage ${f.path}`}
                 disabled={writing}
                 // A rename is unstaged whole: the new name leaves the index, the old one returns.
-                onClick={() => write(`Unstaging ${f.path}`, (opId) => commands.unstage(repoId, f.old_path ? [f.old_path, f.path] : [f.path], opId))}
+                onClick={() => writeFiles(`Unstaging ${f.path}`, "unstage", f.old_path ? [f.old_path, f.path] : [f.path])}
               >
                 −
               </RowButton>
