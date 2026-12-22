@@ -814,3 +814,34 @@ fn both_walks_hold_the_same_commits_when_clocks_are_out_of_order() {
     assert_eq!(summaries, ["M", "A", "B", "P"]);
     assert_lines_at_the_cut(&exact, t.path());
 }
+
+#[test]
+fn a_commit_reached_and_not_loaded_is_known_to_be_past_the_limit() {
+    // c0 ← … ← c9, a tag on c1, and a commit no reference reaches (like a stash).
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let ids: Vec<String> = (0..10)
+            .map(|i| t.commit_at(&format!("c{i}"), T + i))
+            .collect();
+        t.git(&["tag", "old", &ids[1]]);
+        let tree = t.git(&["rev-parse", "HEAD^{tree}"]);
+        let loose = t.git(&["commit-tree", &tree, "-p", &ids[9], "-m", "stash-like"]);
+        let store = limited(&t.repo(), 4, exact);
+        assert!(store.len().truncated);
+        assert!(
+            store.past_limit(&ids[5]),
+            "a parent of the last row, exact: {exact}"
+        );
+        assert!(store.past_limit(&ids[1]), "a tagged commit, exact: {exact}");
+        assert!(!store.past_limit(&ids[3]), "never reached, exact: {exact}");
+        assert!(
+            !store.past_limit(&loose),
+            "no reference reaches it, exact: {exact}"
+        );
+        assert!(!store.past_limit(&ids[9]), "loaded, exact: {exact}");
+        assert!(!store.past_limit("not an id"));
+        // A graph that holds its whole history has nothing past its limit.
+        let whole = limited(&t.repo(), 100, exact);
+        assert!(!whole.past_limit(&ids[1]) && !whole.past_limit(&loose));
+    }
+}

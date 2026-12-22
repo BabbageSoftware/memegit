@@ -15,6 +15,10 @@
  * a button on it: a rejected push offers "Force push…" this way, so nothing opens by
  * itself. An action belongs to a repository; its notices go when that tab is forgotten.
  *
+ * `notifyInfo` shows information that is not a failure (normal behaviour the person
+ * should know about) the way the startup notices are shown: as a status, announced
+ * politely, outside the list of errors, until dismissed.
+ *
  * `checkShellEnv` asks the core once per run whether Git runs without the login shell's
  * environment; if so, an informational notice says so until dismissed.
  * `checkPromptHelper` does the same for Git being unable to ask for passwords in this run
@@ -41,6 +45,8 @@ export type NoticeAction = {
 type Notice = { id: number; error: CoreError; logEntry: number | null; action: NoticeAction | null };
 
 let notices: Notice[] = [];
+/** Informational notices, oldest first; see `notifyInfo`. */
+let infos: { id: number; message: string }[] = [];
 let nextId = 1;
 const listeners = new Set<() => void>();
 
@@ -71,6 +77,17 @@ export function notifyError(err: CoreError, action: NoticeAction | null = null):
   set([...notices, { id: nextId++, error: { kind: err.kind, message: err.message, detail }, logEntry, action }].slice(-MAX_NOTICES));
 }
 
+/**
+ * Shows `message` as information, not as an error: polite, outside the errors list,
+ * until dismissed. The same message again while it is shown is not added twice; only the
+ * latest {@link MAX_NOTICES} are kept.
+ */
+export function notifyInfo(message: string): void {
+  if (infos.some((i) => i.message === message)) return;
+  infos = [...infos, { id: nextId++, message }].slice(-MAX_NOTICES);
+  set([...notices]);
+}
+
 /** Removes the notices whose action acts on repository `repoId` (its tab has gone). */
 export function forgetNotices(repoId: RepoId): void {
   if (notices.some((n) => n.action?.repoId === repoId)) set(notices.filter((n) => n.action?.repoId !== repoId));
@@ -78,6 +95,7 @@ export function forgetNotices(repoId: RepoId): void {
 
 /** Removes every notice. */
 export function clearNotices(): void {
+  infos = [];
   set([]);
 }
 
@@ -149,21 +167,34 @@ export function Notices() {
           helper or an SSH agent that already holds the key still works.
         </StartupNotice>
       )}
+      {infos.map(({ id, message }) => (
+        <StartupNotice
+          key={id}
+          onDismiss={() => {
+            infos = infos.filter((i) => i.id !== id);
+            set([...notices]);
+          }}
+        >
+          {visibleText(message)}
+        </StartupNotice>
+      ))}
       {shown.length > 0 && <ErrorList shown={shown} />}
     </>
   );
 }
 
 /** The login shell's environment could not be read: what that means, in plain words. */
-/** An informational notice from startup, with the core's reason, until dismissed. */
-function StartupNotice({ reason, onDismiss, children }: { reason: string; onDismiss: () => void; children: ReactNode }) {
+/** An informational notice, with the core's reason if it gave one, until dismissed. */
+function StartupNotice({ reason, onDismiss, children }: { reason?: string; onDismiss: () => void; children: ReactNode }) {
   return (
     <div role="status" className="flex shrink-0 items-start gap-2 border-b border-border bg-surface px-3 py-1 text-sm">
       <div className="min-w-0 flex-1">
         <p>{children}</p>
-        <p className="mt-1 max-h-20 overflow-auto text-xs break-words whitespace-pre-wrap text-fg-muted">
-          <bdi>{visibleText(reason)}</bdi>
-        </p>
+        {reason !== undefined && (
+          <p className="mt-1 max-h-20 overflow-auto text-xs break-words whitespace-pre-wrap text-fg-muted">
+            <bdi>{visibleText(reason)}</bdi>
+          </p>
+        )}
       </div>
       <button
         aria-label="Dismiss"

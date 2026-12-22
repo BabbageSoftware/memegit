@@ -10,7 +10,7 @@ const commands = vi.hoisted(() => ({
 }));
 const measure = vi.hoisted(() => ({ markFirstGraphRows: vi.fn(), scrollIfMeasuring: vi.fn() }));
 vi.mock("../../measure/measure", () => measure);
-const notice = vi.hoisted(() => ({ notifyError: vi.fn() }));
+const notice = vi.hoisted(() => ({ notifyError: vi.fn(), notifyInfo: vi.fn() }));
 vi.mock("../oplog/Notice", () => notice);
 const progress = vi.hoisted(() => ({ listeners: [] as ((e: { payload: GraphProgress }) => void)[] }));
 vi.mock("../../ipc/bindings", () => ({
@@ -45,7 +45,13 @@ function row(index: number, tag = ""): GraphRow {
 }
 
 /** The graph the fake core serves. */
-let core: { generation: number; rowAt: (i: number) => GraphRow; indexOf: (oid: string) => number | null };
+let core: {
+  generation: number;
+  rowAt: (i: number) => GraphRow;
+  indexOf: (oid: string) => number | null;
+  /** Whether the walk reached the commit and stopped at its limit before loading it. */
+  pastLimit?: (oid: string) => boolean;
+};
 const plainIndex = (oid: string) => (/^\d{40}$/.test(oid) ? Number(oid) : null);
 
 /** What the canvas showed in the last frame. */
@@ -94,7 +100,7 @@ beforeEach(() => {
     }),
   );
   commands.graphIndexOf.mockImplementation((_id: number, oid: string) =>
-    Promise.resolve({ generation: core.generation, index: core.indexOf(oid) }),
+    Promise.resolve({ generation: core.generation, index: core.indexOf(oid), past_limit: core.pastLimit?.(oid) ?? false }),
   );
 });
 afterEach(() => {
@@ -452,6 +458,8 @@ function serveTruncated() {
     const i = plainIndex(oid);
     return i !== null && i < LIMIT ? i : null;
   };
+  // The walk reached these (references and parents of the last rows) and did not load them.
+  core.pastLimit = (oid) => oid === row(5000).oid;
 }
 
 test("a graph cut at its limit ends with one line below its last row, reachable from the keyboard", async () => {
@@ -503,11 +511,37 @@ test("revealing a commit older than the loaded commits says so once the walk is 
   await frame();
   await act(async () => handle.current!.reveal(row(5000).oid));
   // Still walking: it may yet be reached.
-  expect(notice.notifyError).not.toHaveBeenCalled();
+  expect(notice.notifyInfo).not.toHaveBeenCalled();
   await replaceGraph(0, LIMIT, true, true);
-  expect(notice.notifyError).toHaveBeenCalledTimes(1);
-  expect(notice.notifyError.mock.calls[0][0]).toMatchObject({ message: older });
+  // Information, not an error.
+  expect(notice.notifyInfo).toHaveBeenCalledTimes(1);
+  expect(notice.notifyInfo).toHaveBeenCalledWith(older);
+  expect(notice.notifyError).not.toHaveBeenCalled();
   expect(screen.getByLabelText("Commit graph").scrollTop).toBe(0);
+});
+
+test("revealing a stash in a cut graph says nothing: the walk never reaches stashes", async () => {
+  serveTruncated();
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await act(async () => handle.current!.reveal("c".repeat(40)));
+  await frame();
+  expect(commands.graphIndexOf).toHaveBeenCalledWith(3, "c".repeat(40));
+  expect(notice.notifyInfo).not.toHaveBeenCalled();
+  expect(notice.notifyError).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Commit graph").scrollTop).toBe(0);
+});
+
+test("a selection no longer in the history is deselected without a notice in a cut graph", async () => {
+  const onSelect = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={"a".repeat(40)} onSelect={onSelect} />);
+  serveTruncated();
+  await frame();
+  await frame();
+  expect(onSelect).toHaveBeenCalledWith(null);
+  expect(notice.notifyInfo).not.toHaveBeenCalled();
+  expect(notice.notifyError).not.toHaveBeenCalled();
 });
 
 test("a selected commit beyond a smaller limit is deselected with a notice", async () => {
@@ -518,7 +552,7 @@ test("a selected commit beyond a smaller limit is deselected with a notice", asy
   core.generation = 1;
   await replaceGraph(1, LIMIT, true, true);
   expect(onSelect).toHaveBeenCalledWith(null);
-  expect(notice.notifyError.mock.calls[0][0]).toMatchObject({ message: older });
+  expect(notice.notifyInfo).toHaveBeenCalledWith(older);
 });
 
 test("a commit the whole walk never reached is not said to be older than the limit", async () => {
@@ -528,4 +562,5 @@ test("a commit the whole walk never reached is not said to be older than the lim
   await frame();
   await act(async () => handle.current!.reveal("f".repeat(40)));
   expect(notice.notifyError).not.toHaveBeenCalled();
+  expect(notice.notifyInfo).not.toHaveBeenCalled();
 });

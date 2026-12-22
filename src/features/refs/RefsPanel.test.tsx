@@ -129,3 +129,11 @@ test("rows with a menu have a visible button that opens it; only that button say
   // A tag that names no commit has no menu.
   expect(screen.queryByRole("button", { name: "Actions for on-a-blob" })).toBeNull();
 });
+
+test("a stash jumps to its commit, which no graph walk reaches (the graph says nothing of a limit)", async () => {
+  const onJump = vi.fn();
+  render(<RefsPanel repoId={2} onJump={onJump} />);
+  const stashes = await screen.findByRole("group", { name: /Stashes/ });
+  fireEvent.click(within(stashes).getByText(/WIP on main: tidy/));
+  expect(onJump).toHaveBeenCalledWith(oid("c"));
+});

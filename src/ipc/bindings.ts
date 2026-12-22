@@ -626,6 +626,12 @@ export type GraphIndex_Deserialize = {
 	generation: number,
 	/**  The commit's row; `None` when it is not among the rows known yet. */
 	index?: number | null,
+	/**
+	 *  The walk reached the commit and stopped at the commit limit before loading it (a
+	 *  parent of a loaded commit, or a commit a reference points at). `false` for any
+	 *  other commit.
+	 */
+	past_limit: boolean,
 };
 
 /**  Where a commit is in one generation of a repository's commit graph. */
@@ -634,6 +640,12 @@ export type GraphIndex_Serialize = {
 	generation: number,
 	/**  The commit's row; `None` when it is not among the rows known yet. */
 	index: number | null,
+	/**
+	 *  The walk reached the commit and stopped at the commit limit before loading it (a
+	 *  parent of a loaded commit, or a commit a reference points at). `false` for any
+	 *  other commit.
+	 */
+	past_limit: boolean,
 };
 
 /**  How much of a repository's commit graph is known, and which graph that is. */

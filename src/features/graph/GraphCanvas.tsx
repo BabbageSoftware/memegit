@@ -11,14 +11,14 @@
  * A graph holds at most the newest N commits (the core's limit). When the completed walk
  * stopped there with older history left, one line below the last row says so; it
  * scrolls with the rows, and Down from the last row reads it out. A commit asked for
- * (a reference to show, or the selection) that such a graph does not hold gets a notice
- * saying it is older than the commits loaded.
+ * (a reference to show, or the selection) that the walk reached and did not load gets an
+ * informational notice saying it is older than the commits loaded.
  */
 import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
 import { commands, type GraphLength, type GraphRow, type RepoId } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
-import { notifyError } from "../oplog/Notice";
+import { notifyInfo } from "../oplog/Notice";
 import { drawGraph, readTheme, ROW_HEIGHT, TextFitter, type Theme, visibleRange } from "./draw";
 import { endLine, olderThanLoaded } from "./limitText";
 import { createRowCache, type RowCache } from "./rowCache";
@@ -29,9 +29,9 @@ export type GraphHandle = {
   refresh(): void;
   /**
    * Selects commit `oid` and scrolls to it, now or when the walk reaches it. Does
-   * nothing if the walk completes without it, except in a graph cut at its limit: then a
-   * notice says the commit is older than the commits loaded. Scrolling by hand, choosing
-   * a row or another selection cancels it.
+   * nothing if the walk completes without it, except when the walk reached it and stopped
+   * at its limit before loading it: then a notice says the commit is older than the
+   * commits loaded. Scrolling by hand, choosing a row or another selection cancels it.
    */
   reveal(oid: string): void;
   /**
@@ -319,7 +319,7 @@ class GraphView {
     if (!oid) return;
     this.locating = true;
     commands.graphIndexOf(this.id, oid).then(
-      ({ generation, index }) => {
+      ({ generation, index, past_limit }) => {
         this.locating = false;
         if (this.disposed) return;
         if (generation > this.generation) return this.refresh();
@@ -337,9 +337,11 @@ class GraphView {
           if (oid === this.selectedOid) this.foundAt(index);
         } else if (this.complete) {
           // The walk is over and the commit is not in this graph. A reference to show
-          // changes nothing; the selection, if it was this commit, is gone. In a graph
-          // cut at its limit, the commit is older than the rows loaded: that is said.
-          if (this.truncated) notifyError({ kind: "Internal", message: olderThanLoaded(this.known), detail: null });
+          // changes nothing; the selection, if it was this commit, is gone. A commit the
+          // walk reached and did not load because it stopped at its limit is older than
+          // the rows loaded: that is said. Any other (a stash, a commit no longer in the
+          // history) is not in the history the graph walks, so nothing is said.
+          if (past_limit) notifyInfo(olderThanLoaded(this.known));
           if (oid === this.revealOid) this.revealOid = null;
           else if (oid === this.selectedOid) this.hooks.current.onSelect(null);
         }

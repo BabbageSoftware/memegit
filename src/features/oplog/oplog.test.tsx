@@ -23,7 +23,7 @@ vi.mock("../../ipc/bindings", () => ({
 
 import { BottomPanel } from "../layout/BottomPanel";
 import { resetBottomPanel } from "../layout/panelState";
-import { clearNotices, Notices, notifyError } from "./Notice";
+import { clearNotices, Notices, notifyError, notifyInfo } from "./Notice";
 import { OpLogPanel } from "./OpLogPanel";
 import { oneLine, visibleText } from "./text";
 
@@ -222,4 +222,23 @@ test("the shell-environment and missing-helper notices show together", async () 
   render(<notice.Notices />);
   await act(async () => notice.checkStartupNotices());
   expect(screen.getAllByRole("status")).toHaveLength(2);
+});
+
+test("an informational notice is shown and announced politely, outside the errors", async () => {
+  render(<Notices />);
+  act(() => notifyError({ kind: "Io", message: "disk full", detail: null }));
+  act(() => notifyInfo("That commit is older than the newest 1,000 commits loaded."));
+  const info = screen.getByRole("status");
+  expect(info.textContent).toContain("That commit is older than the newest 1,000 commits loaded.");
+  expect(screen.getByRole("list", { name: "Errors" }).contains(info)).toBe(false);
+  expect(screen.getAllByRole("alert").map((a) => a.textContent)).toEqual([expect.stringContaining("disk full")]);
+  // The same information again while shown is not added twice.
+  act(() => notifyInfo("That commit is older than the newest 1,000 commits loaded."));
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+  fireEvent.click(within(info).getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByRole("status")).toBeNull();
+  // Cleared with the rest.
+  act(() => notifyInfo("again"));
+  act(() => clearNotices());
+  expect(screen.queryByRole("status")).toBeNull();
 });

@@ -44,6 +44,10 @@ pub struct GraphIndex {
     pub generation: u32,
     /// The commit's row; `None` when it is not among the rows known yet.
     pub index: Option<u32>,
+    /// The walk reached the commit and stopped at the commit limit before loading it (a
+    /// parent of a loaded commit, or a commit a reference points at). `false` for any
+    /// other commit.
+    pub past_limit: bool,
 }
 
 /// The rows of one generation of a repository's commit graph that match a search.
@@ -163,6 +167,7 @@ fn index_of(graph: &Graph, oid: &str) -> GraphIndex {
     GraphIndex {
         generation: graph.generation,
         index: graph.store.index_of(oid),
+        past_limit: graph.store.past_limit(oid),
     }
 }
 
@@ -534,12 +539,31 @@ mod tests {
             index_of(&graph, &oids[2]),
             GraphIndex {
                 generation: 3,
-                index: Some(2)
+                index: Some(2),
+                past_limit: false,
             }
         );
         assert_eq!(index_of(&graph, &"0".repeat(40)).index, None);
         assert_eq!(index_of(&graph, "not an id").index, None);
         assert_eq!(index_of(&graph, &oids[0][..8]).index, None, "full ids only");
+    }
+
+    #[test]
+    fn graph_index_of_says_when_a_commit_was_reached_past_the_limit() {
+        // Newest first: oids[0] "three", oids[1] "two", oids[2] "one". Two loaded.
+        let (_dir, graph, oids) = graph_limited(1, &["one", "two", "three"], 2);
+        let past = index_of(&graph, &oids[2]);
+        assert_eq!(
+            (past.index, past.past_limit),
+            (None, true),
+            "the last row's parent"
+        );
+        let loaded = index_of(&graph, &oids[0]);
+        assert_eq!((loaded.index, loaded.past_limit), (Some(0), false));
+        assert!(
+            !index_of(&graph, &"0".repeat(40)).past_limit,
+            "never reached"
+        );
     }
 
     #[test]

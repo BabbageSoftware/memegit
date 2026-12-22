@@ -90,6 +90,8 @@ pub(super) struct Data {
     error: Option<CoreError>,
     /// The streaming walk met a parent placed before its child.
     needs_exact: bool,
+    /// Commits reached and not loaded when the walk stopped at its limit, sorted.
+    unloaded: Vec<ObjectId>,
 }
 
 impl Data {
@@ -135,6 +137,7 @@ impl Data {
                 .sum::<usize>()
             + self.messages.heap_bytes()
             + self.by_oid.capacity() * 4
+            + self.unloaded.capacity() * size_of::<ObjectId>()
             + self.rows_to_nodes.capacity() * 4
             + self
                 .labels
@@ -255,6 +258,22 @@ impl GraphStore {
         (row < known).then_some(row as u32)
     }
 
+    /// Whether commit `oid` (a full 40-character id) was reached by the walk and not
+    /// loaded because the walk stopped at its limit: a parent of a loaded commit, or a
+    /// commit a reference points at. `false` for any other commit, loaded or not (one no
+    /// reference reaches, such as a stash, or one older than those reached). Meaningful
+    /// once complete.
+    pub fn past_limit(&self, oid: &str) -> bool {
+        let valid = oid.len() == 40 && oid.bytes().all(|b| b.is_ascii_hexdigit());
+        let Some(id) = ObjectId::from_hex(oid.to_ascii_lowercase().as_bytes())
+            .ok()
+            .filter(|_| valid)
+        else {
+            return false;
+        };
+        read(&self.shared).unloaded.binary_search(&id).is_ok()
+    }
+
     /// Rows, ascending, whose full message or author name or email contains `query`
     /// (ignoring case), or whose id starts with `query` when it is at least four
     /// hexadecimal digits. Searches the rows known so far.
@@ -338,7 +357,7 @@ fn run_with(
         // unmapped (and leave resident memory) when it ends.
         let gix = match repo.gix_for_read() {
             Ok(gix) => gix,
-            Err(e) => return (Err(e), false, false),
+            Err(e) => return (Err(e), false, false, Vec::new()),
         };
         let mut walk = Walk::new(gix, shared, mode, limit as usize);
         walk.lanes = lanes;
@@ -348,11 +367,12 @@ fn run_with(
             Some(problem) if result.is_ok() => Err(problem),
             _ => result,
         };
-        (result, walk.inexact, walk.truncated)
+        let unloaded = std::mem::take(&mut walk.unloaded);
+        (result, walk.inexact, walk.truncated, unloaded)
     }));
-    let (error, needs_exact, truncated) = match outcome {
-        Ok((Ok(()), inexact, truncated)) => (None, inexact, truncated),
-        Ok((Err(e), inexact, truncated)) => (Some(e), inexact, truncated),
+    let (error, needs_exact, truncated, unloaded) = match outcome {
+        Ok((Ok(()), inexact, truncated, unloaded)) => (None, inexact, truncated, unloaded),
+        Ok((Err(e), inexact, truncated, unloaded)) => (Some(e), inexact, truncated, unloaded),
         Err(_) => (
             Some(CoreError::new(
                 ErrorKind::Internal,
@@ -360,6 +380,7 @@ fn run_with(
             )),
             false,
             false,
+            Vec::new(),
         ),
     };
     if shared.stop.load(Ordering::Relaxed) {
@@ -384,6 +405,7 @@ fn run_with(
         };
         data.error = error;
         data.needs_exact = needs_exact;
+        data.unloaded = unloaded;
         data.len
     };
     reporter.finish(len);
@@ -466,6 +488,8 @@ struct Walk<'a> {
     taken: usize,
     /// The walk stopped at `limit` with commits reached and not taken.
     truncated: bool,
+    /// Those commits, sorted.
+    unloaded: Vec<ObjectId>,
     /// A parent was placed before its child: no more rows are placed.
     inexact: bool,
     /// Walk node number of every commit reached.
@@ -504,6 +528,7 @@ impl<'a> Walk<'a> {
             limit,
             taken: 0,
             truncated: false,
+            unloaded: Vec::new(),
             inexact: false,
             nodes: Default::default(),
             times: Vec::new(),
@@ -581,7 +606,7 @@ impl<'a> Walk<'a> {
 
     /// Takes the next commit from the queue (newest committer time first), or `None` when
     /// the queue is empty or `limit` commits are taken. In that last case, a commit still
-    /// queued sets `truncated`.
+    /// queued sets `truncated`, and the commits still queued are kept in `unloaded`.
     fn next(&mut self) -> Option<u32> {
         while let Some((time, Reverse(node))) = self.queue.pop() {
             let n = node as usize;
@@ -590,6 +615,15 @@ impl<'a> Walk<'a> {
             }
             if self.taken == self.limit {
                 self.truncated = true;
+                // Every commit reached and not taken is still pending.
+                let status = &self.status;
+                self.unloaded = self
+                    .pending
+                    .iter()
+                    .filter(|&(&n, _)| status[n as usize] == Status::Queued)
+                    .map(|(_, p)| p.oid)
+                    .collect();
+                self.unloaded.sort_unstable();
                 return None;
             }
             self.taken += 1;
