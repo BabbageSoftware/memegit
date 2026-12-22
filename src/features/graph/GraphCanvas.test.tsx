@@ -704,34 +704,102 @@ async function selectedFar(onSelect: (oid: string | null) => void) {
   return scroller;
 }
 
+/**
+ * From now on the core's answers for rows wait until `release` is called; they are then
+ * the rows of `core` as it is at that time.
+ */
+function holdRows() {
+  const held: (() => void)[] = [];
+  commands.graphRows.mockImplementation(
+    (_id: number, start: number, end: number) =>
+      new Promise((resolve) =>
+        held.push(() =>
+          resolve({ generation: core.generation, rows: Array.from({ length: Math.max(0, Math.min(end, 100_000) - start) }, (_, i) => core.rowAt(start + i)) }),
+        ),
+      ),
+  );
+  return {
+    release: async () => {
+      await act(async () => held.splice(0).forEach((r) => r()));
+      await frame();
+    },
+  };
+}
+
+/** No row of the frame drawn was left blank, and the rows drawn include `summary`. */
+function drawnWithoutBlank(scroller: HTMLElement, blankBefore: number, summary: string) {
+  expect(Number(scroller.dataset.blankRowsTotal)).toBe(blankBefore);
+  expect(shown(summary)).toBe(true);
+}
+
 test("after a scope change the graph scrolls to the selected commit when it is kept", async () => {
   const onSelect = vi.fn();
   const scroller = await selectedFar(onSelect);
+  const blank = Number(scroller.dataset.blankRowsTotal);
+  const before = scroller.scrollTop;
+  const rows = holdRows();
   core = { generation: 1, rowAt: (i) => (i === 3 ? row(400) : row(i, "m")), indexOf: (oid) => (oid === row(400).oid ? 3 : null) };
   await replaceGraph(1, 2000, true, false, { scope: "Mine", email: ANA });
   for (let i = 0; i < 3; i++) await frame();
+  // The new rows at the commit have not arrived: the old rows stay drawn where they were.
+  expect(scroller.scrollTop).toBe(before);
+  drawnWithoutBlank(scroller, blank, "summary 400");
+  expect(shown("summary m")).toBe(false);
+  await rows.release();
+  await frame();
   expect(onSelect).not.toHaveBeenCalled();
   expect(3 * ROW_HEIGHT).toBeGreaterThanOrEqual(scroller.scrollTop);
   expect(4 * ROW_HEIGHT).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
+  await rows.release();
+  drawnWithoutBlank(scroller, blank, "summary m4");
   expect(liveText()).toContain("summary 400");
 });
 
 test("after a scope change that drops the selection the graph is at the top", async () => {
   const onSelect = vi.fn();
   const scroller = await selectedFar(onSelect);
+  const blank = Number(scroller.dataset.blankRowsTotal);
+  const before = scroller.scrollTop;
+  const rows = holdRows();
   core = { generation: 1, rowAt: (i) => row(i, "m"), indexOf: () => null };
   await replaceGraph(1, 2000, true, false, { scope: "CurrentBranch" });
   for (let i = 0; i < 3; i++) await frame();
   expect(onSelect).toHaveBeenCalledWith(null);
+  expect(scroller.scrollTop).toBe(before);
+  drawnWithoutBlank(scroller, blank, "summary 400");
+  await rows.release();
+  await rows.release();
   expect(scroller.scrollTop).toBe(0);
+  drawnWithoutBlank(scroller, blank, "summary m0");
 });
 
 test("after a scope change with nothing selected the graph is at the top", async () => {
   const scroller = await scrolledFar();
-  serveNew(5000);
+  const blank = Number(scroller.dataset.blankRowsTotal);
+  const rows = holdRows();
+  core = { generation: 1, rowAt: (i) => row(i, "n"), indexOf: () => null };
   await replaceGraph(1, 5000, true, false, { scope: "CurrentBranch" });
   for (let i = 0; i < 3; i++) await frame();
+  expect(scroller.scrollTop).toBe(FAR * ROW_HEIGHT);
+  drawnWithoutBlank(scroller, blank, `summary ${FAR}`);
+  expect(shown("summary n")).toBe(false);
+  await rows.release();
+  await rows.release();
   expect(scroller.scrollTop).toBe(0);
+  drawnWithoutBlank(scroller, blank, "summary n0");
+  expect(shown(`summary ${FAR}`)).toBe(false);
+});
+
+test("scrolling by hand while the new graph's rows are on their way cancels the jump", async () => {
+  const scroller = await scrolledFar();
+  const rows = holdRows();
+  core = { generation: 1, rowAt: (i) => row(i, "n"), indexOf: () => null };
+  await replaceGraph(1, 100_000, true, false, { scope: "CurrentBranch" });
+  await frame();
+  fireEvent.wheel(scroller);
+  await rows.release();
+  await rows.release();
+  expect(scroller.scrollTop).toBe(FAR * ROW_HEIGHT);
 });
 
 /** The commit a branch of another line points at: no row in Current branch. */
@@ -847,4 +915,50 @@ test("a stash or unknown commit changes nothing", async () => {
   expect(commands.graphSetScope).not.toHaveBeenCalled();
   expect(notice.notifyInfo).not.toHaveBeenCalled();
   expect(onSelect).not.toHaveBeenCalled();
+});
+
+test("a reveal whose scope change is refused ends there, the selection kept", async () => {
+  serveCurrentBranch({ reached: () => true, at: 7 });
+  commands.graphSetScope.mockRejectedValue({ kind: "Internal", message: "no" });
+  const onSelect = vi.fn();
+  const onError = vi.fn();
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={row(3).oid} onSelect={onSelect} onError={onError} />);
+  await frame();
+  await act(async () => handle.current!.reveal(OTHER));
+  await frame();
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+  // Reported once, by the error path; no notice besides.
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(notice.notifyInfo).not.toHaveBeenCalled();
+  // The reveal is over: a later graph that holds the commit does not show it.
+  core = { generation: 1, rowAt: (i) => (i === 7 ? row(7, "b") : row(i, "a")), indexOf: (oid) => (oid === OTHER ? 7 : oid === row(3).oid ? 3 : null) };
+  await replaceGraph(1, 1000, true, false, { scope: "All", limit: 1000, email: ANA });
+  await frame();
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+});
+
+test("a reveal whose next graph is complete and still leaves the commit out ends there", async () => {
+  serveCurrentBranch({ reached: () => true, at: 7 });
+  // The graph in place answers (a race); the graph after it is again Current branch.
+  commands.graphSetScope.mockResolvedValue(len({ known: 50, scope: "CurrentBranch", limit: 1000, email: ANA }));
+  const onSelect = vi.fn();
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={row(3).oid} onSelect={onSelect} />);
+  await frame();
+  await act(async () => handle.current!.reveal(OTHER));
+  await frame();
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+  core.generation = 1;
+  await replaceGraph(1, 50, true, false, { scope: "CurrentBranch", limit: 1000, email: ANA });
+  await frame();
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+  expect(notice.notifyInfo).not.toHaveBeenCalled();
+  // Ended: an All graph that comes later does not show it, and the selection stays.
+  core = { generation: 2, rowAt: (i) => (i === 7 ? row(7, "b") : row(i, "a")), indexOf: (oid) => (oid === OTHER ? 7 : oid === row(3).oid ? 3 : null) };
+  await replaceGraph(2, 1000, true, false, { scope: "All", limit: 1000, email: ANA });
+  await frame();
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
 });

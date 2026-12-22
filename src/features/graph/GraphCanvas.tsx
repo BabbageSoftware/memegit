@@ -217,11 +217,18 @@ class GraphView {
    * out: asked once per reveal, and its row found gets the notice.
    */
   private widenedFor: string | null = null;
+  /** The generation in place when the scope was changed for `widenedFor`. */
+  private widenedAt = -1;
   /**
    * The scope just changed with a commit selected: the view goes to it once its row is
    * found, or to the top when the selection is dropped.
    */
   private scopeMoved = false;
+  /**
+   * Where the view goes after a scope change, once the new graph's rows there have
+   * arrived: until then the old rows stay drawn where they are, never a blank view.
+   */
+  private jumpTop: number | null = null;
   private frame = 0;
   private disposed = false;
   private theme: Theme;
@@ -279,12 +286,15 @@ class GraphView {
     );
   }
 
-  setScope(scope: GraphScope) {
+  setScope(scope: GraphScope, failed?: () => void) {
     // The answer is the graph now in place: a new one in `scope`, or, when something
     // replaced the graph in the same moment, the one before. Either is applied as is.
     commands.graphSetScope(this.id, scope).then(
       (len) => this.apply(len),
-      (e) => this.report(e),
+      (e) => {
+        this.report(e);
+        if (!this.disposed) failed?.();
+      },
     );
   }
 
@@ -331,7 +341,7 @@ class GraphView {
   private scopeChanged() {
     this.pendingTop = null;
     this.scopeMoved = this.selectedOid !== null;
-    if (!this.scopeMoved) this.scroller.scrollTop = 0;
+    if (!this.scopeMoved) this.jumpWhenLoaded(0);
   }
 
   /**
@@ -378,6 +388,7 @@ class GraphView {
     this.revealOid = null;
     this.pendingTop = null;
     this.scopeMoved = false;
+    this.jumpTop = null;
   }
 
   showRow(index: number, generation: number) {
@@ -420,10 +431,14 @@ class GraphView {
               this.selectedOid = oid;
               this.hooks.current.onSelect(oid);
             }
-            this.revealRow(index);
             if (this.widenedFor === oid) {
+              // Shown in the All graph that replaced the scope: the old rows stay drawn
+              // until the new ones at the commit have arrived.
               this.widenedFor = null;
+              this.jumpWhenLoaded(this.revealTop(index));
               notifyInfo(SHOWING_ALL);
+            } else {
+              this.revealRow(index);
             }
           }
           if (oid === this.selectedOid) this.foundAt(index);
@@ -434,7 +449,12 @@ class GraphView {
           // asked; a selection the scope leaves out is only dropped, below.
           if (this.widenedFor !== oid) {
             this.widenedFor = oid;
-            this.setScope("All");
+            this.widenedAt = this.generation;
+            this.setScope("All", () => this.endWidenedReveal(oid));
+          } else if (this.generation > this.widenedAt) {
+            // A graph after the one the scope was changed from is complete and still
+            // leaves the commit out (another scope was chosen meanwhile): the reveal ends.
+            this.endWidenedReveal(oid);
           }
         } else if (this.complete) {
           // The walk is over and the commit is not in this graph. A reference to show
@@ -451,7 +471,7 @@ class GraphView {
           } else if (oid === this.selectedOid) {
             if (this.scopeMoved) {
               this.scopeMoved = false;
-              this.scroller.scrollTop = 0;
+              this.jumpWhenLoaded(0);
             }
             this.hooks.current.onSelect(null);
           }
@@ -494,7 +514,17 @@ class GraphView {
   private landAfterScopeChange(index: number) {
     if (!this.scopeMoved) return;
     this.scopeMoved = false;
-    this.revealRow(index);
+    this.jumpWhenLoaded(this.revealTop(index));
+  }
+
+  /**
+   * The scope change made to show `oid` did not happen (the command failed, or the graph
+   * that followed still leaves it out): the reveal ends, the selection stays as it was.
+   */
+  private endWidenedReveal(oid: string) {
+    if (this.widenedFor !== oid) return;
+    this.widenedFor = null;
+    if (this.revealOid === oid) this.revealOid = null;
   }
 
   /** The selected commit as last found; null while unknown. */
@@ -508,6 +538,7 @@ class GraphView {
   private choose(index: number, row: GraphRow) {
     this.revealOid = null;
     this.scopeMoved = false;
+    this.jumpTop = null;
     this.selectedOid = row.oid;
     this.found(index, row);
     this.scrollIntoView(index);
@@ -593,10 +624,38 @@ class GraphView {
 
   /** Scrolls row `index` to the middle unless it is already in view. */
   private revealRow(index: number) {
+    this.jumpTop = null;
+    const top = this.revealTop(index);
+    if (top !== null) this.scroller.scrollTop = top;
+  }
+
+  /** Where `revealRow` scrolls to for row `index`; null when it is already in view. */
+  private revealTop(index: number): number | null {
     const s = this.scroller;
     const top = index * ROW_HEIGHT;
-    if (top >= s.scrollTop && top + ROW_HEIGHT <= s.scrollTop + s.clientHeight) return;
-    s.scrollTop = Math.max(0, top - s.clientHeight / 2);
+    if (top >= s.scrollTop && top + ROW_HEIGHT <= s.scrollTop + s.clientHeight) return null;
+    return Math.max(0, top - s.clientHeight / 2);
+  }
+
+  /** Scrolls to `top` (if not null) in the first frame that has the new rows there. */
+  private jumpWhenLoaded(top: number | null) {
+    if (top === null) return;
+    this.jumpTop = top;
+    this.schedule();
+  }
+
+  /**
+   * Plans the rows at the pending jump's position and, once the current generation has
+   * every one of them, scrolls there. True when the view is now there.
+   */
+  private landJump(height: number): boolean {
+    const top = this.jumpTop!;
+    const [first, last] = visibleRange(top, height, this.complete ? this.known : Number.MAX_SAFE_INTEGER);
+    this.cache.ensure(Math.max(0, first - 1), last);
+    for (let i = first; i < last; i++) if (!this.cache.get(i)) return false;
+    this.jumpTop = null;
+    this.scroller.scrollTop = top;
+    return true;
   }
 
   /** Asks for a draw in the next animation frame; one at a time. */
@@ -628,16 +687,21 @@ class GraphView {
     }
     const ctx = this.canvas.getContext("2d");
     if (!ctx) return;
+    // A jump after a scope change waits for its rows; meanwhile only those are asked
+    // for, and the rows in view (the old graph's) stay drawn.
+    const waiting = this.jumpTop !== null && !this.landJump(height);
     let scrollTop = s.scrollTop;
     let [first, last] = visibleRange(scrollTop, height, this.shownRows);
-    this.cache.ensure(Math.max(0, first - 1), last);
+    if (!waiting) this.cache.ensure(Math.max(0, first - 1), last);
     // The current graph's rows once it has all of them for this range (up to its end if
     // it is complete); until then the previous graph's, if they cover it. Never a mix.
-    const currentLast = () => (this.complete ? Math.min(last, this.known) : last);
+    // While a jump waits, the new graph never counts as covering the old position, even
+    // when it ends above it: the old rows stay drawn there.
+    const currentLast = () => (this.complete && !waiting ? Math.min(last, this.known) : last);
     let view = this.cache.view(first, last, currentLast());
     // The old height is kept until the new graph covers the view or is complete; then
     // the view may end above the position, and lands on the new graph's last rows.
-    if (this.held && (view.covered || this.complete)) {
+    if (this.held && !waiting && (view.covered || this.complete)) {
       this.held = 0;
       this.setShownRows();
       scrollTop = s.scrollTop;

@@ -15,7 +15,10 @@ import { NO_EMAIL, SCOPES } from "./limitText";
 
 type Props = { info: GraphInfo | null; onChoose: (scope: GraphScope) => void };
 
-const CHIP = "shrink-0 rounded border px-2 py-0.5 text-xs outline-none focus-visible:outline-2 focus-visible:outline-accent aria-disabled:opacity-50";
+// No `outline-none`: in Tailwind 4 it sets `--tw-outline-style: none`, which `outline-2`
+// then reads, and the focus ring would never show. `outline-solid` sets the style itself.
+const CHIP =
+  "shrink-0 rounded border px-2 py-0.5 text-xs focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-accent aria-disabled:opacity-50";
 // Marked by more than colour: a filled background, a heavier border and heavier text.
 const ON = "border-accent bg-surface font-semibold text-fg ring-1 ring-accent";
 const OFF = "border-border text-fg-muted hover:text-fg";

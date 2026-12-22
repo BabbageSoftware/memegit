@@ -104,3 +104,13 @@ test("the checked chip differs from the others by more than colour", () => {
   expect(on).toContain("font-semibold");
   expect(off).not.toContain("font-semibold");
 });
+
+test("a chip with keyboard focus shows a ring: no outline-none to cancel it", () => {
+  render(<ScopeChips info={info("All")} onChoose={() => {}} />);
+  for (const r of screen.getAllByRole("radio")) {
+    const classes = r.className.split(/\s+/);
+    expect(classes).toContain("focus-visible:outline-solid");
+    expect(classes).not.toContain("outline-none");
+    expect(classes).not.toContain("outline-hidden");
+  }
+});
