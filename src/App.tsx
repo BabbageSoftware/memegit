@@ -27,6 +27,7 @@ import { installPaletteShortcut } from "./features/palette/shortcut";
 import { openPalette } from "./features/palette/store";
 import { installUndoShortcut } from "./features/undo/shortcut";
 import { UndoDialog } from "./features/undo/UndoDialog";
+import { forgetSteps } from "./features/steps/store";
 
 const SettingsDialog = lazy(() => import("./features/settings/SettingsDialog"));
 
@@ -305,6 +306,7 @@ function forgetTab(id: RepoId) {
   discardAll(id);
   forgetCommitDraft(id);
   forgetNotices(id);
+  forgetSteps(id);
 }
 
 type MessagesProps = {

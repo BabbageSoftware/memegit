@@ -7,7 +7,7 @@ vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).
 import type { StepInfo, StepList } from "./store";
 import { commands, emit, resetBindings } from "../../test/bindings";
 import { clearNotices, Notices } from "../oplog/Notice";
-import { onUndoRequest, requestUndo, resetStepsForTests, stepsOf, subscribeSteps, useSteps } from "./store";
+import { forgetSteps, onUndoRequest, requestUndo, resetStepsForTests, stepsOf, subscribeSteps, useSteps } from "./store";
 import { blockedText, cannotText, coverText, failedText, stateText, targetLabel, waitText } from "./words";
 
 const settle = async () => {
@@ -116,6 +116,35 @@ test("a failed read is reported as a notice", async () => {
   render(createElement(Notices));
   expect(result.current).toBeNull();
   expect(screen.getByText("The tab was closed.")).toBeTruthy();
+});
+
+test("a closed tab's steps are dropped, and a read that fails after it closed says nothing", async () => {
+  const pending = deferred<StepList>();
+  let fail!: (e: unknown) => void;
+  const failing = new Promise<StepList>((_, reject) => (fail = reject));
+  commands.stepsList.mockResolvedValueOnce(listOf("Stage a.txt")).mockReturnValueOnce(failing).mockReturnValueOnce(pending.promise);
+  renderHook(() => useSteps(1));
+  await settle();
+  expect(stepsOf(1)).toEqual(listOf("Stage a.txt"));
+  const told = vi.fn();
+  const stop = subscribeSteps(told);
+
+  // A StepsChanged as the tab closes starts a read; the tab closes; the read fails.
+  await emit("stepsChanged", { id: 1 });
+  await settle();
+  forgetSteps(1);
+  expect(stepsOf(1)).toBeNull();
+  expect(told).toHaveBeenCalled();
+  await act(async () => fail({ kind: "NotARepo", message: "The tab was closed.", detail: null }));
+  await settle();
+  render(createElement(Notices));
+  expect(screen.queryByText("The tab was closed.")).toBeNull();
+
+  // Nothing is read again for it.
+  await emit("stepsChanged", { id: 1 });
+  await settle();
+  expect(commands.stepsList).toHaveBeenCalledTimes(2);
+  stop();
 });
 
 test("requestUndo reaches every subscriber with the repository", () => {
