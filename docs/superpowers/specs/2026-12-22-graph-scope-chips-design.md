@@ -59,8 +59,8 @@ A row of three chips at the left of the bar above the graph, before the search f
 
 - Exactly one chip is chosen. The chosen chip is marked by more than colour (a filled
   background and a heavier border), and is announced as checked.
-- The chips are one radio group named "Commits shown": Tab reaches the chosen chip, Left and
-  Right move and choose, as radio buttons do.
+- The chips are one radio group named "Commits shown": Tab reaches the chosen chip; Left, Right,
+  Up and Down move and choose, as radio buttons do.
 - Choosing a chip redraws the graph in that scope. The rows of the old graph stay on screen
   until the new graph covers the view (the existing behaviour for a new generation). The
   selected commit stays selected if the new graph holds it; otherwise the selection is
@@ -269,3 +269,7 @@ change; that the bench must name an author.
   tab's graph is next rebuilt (a commit, a fetch, a checkout, a scope change), not at once;
   a branch whose `merge` value is a short name, or that has two `merge` values, may show an
   upstream where Git reports none or another.
+- **Known and open after the fix wave:** when a commit is selected and Mine is chosen in a
+  repository with none of the person's commits among those walked, the sentence that says so
+  is shown but is not announced to a screen reader (dropping the selection clears the
+  announcement). With nothing selected it is announced.
