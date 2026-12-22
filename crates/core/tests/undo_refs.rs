@@ -378,6 +378,39 @@ async fn l13_delete_undo_restores_every_branch_setting() {
     assert_undone(&writer, 1);
 }
 
+/// Settings for the deleted branch were written again after the delete: the undo refuses
+/// with its own line instead of adding the saved ones a second time.
+#[tokio::test(flavor = "current_thread")]
+async fn delete_undo_refuses_when_branch_settings_exist_again() {
+    let repo = based();
+    repo.git(&["branch", "feat"]);
+    repo.git(&["config", "branch.feat.remote", "origin"]);
+    let (writer, _) = repo.writer();
+    writer.branch_delete("feat", true).await.unwrap();
+    repo.git(&["config", "branch.feat.remote", "upstream"]);
+
+    let sentence = "Settings for the branch feat exist again in this repository's \
+                    configuration; memegit does not add the saved ones a second time. \
+                    Remove the section branch.feat first.";
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal.as_deref(), Some(sentence));
+    let before = repo.state();
+    let err = undo_newest(&writer).await.unwrap_err();
+    assert_eq!(err.message, sentence);
+    assert_eq!(repo.state(), before);
+    assert_eq!(
+        repo.git(&["config", "--get-all", "branch.feat.remote"]),
+        "upstream"
+    );
+
+    repo.git(&["config", "--remove-section", "branch.feat"]);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(
+        repo.git(&["config", "--get-all", "branch.feat.remote"]),
+        "origin"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn undo_plan_hides_credentials_of_a_restored_branch_setting() {
     let repo = based();
