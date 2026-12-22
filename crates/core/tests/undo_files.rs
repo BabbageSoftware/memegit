@@ -741,6 +741,93 @@ async fn l8_discard_undo_whose_index_put_fails_is_partly_undone_then_finished() 
     assert_eq!(state_of(&writer, discard), UndoState::Undone);
 }
 
+/// A discard of `a.txt` (changed) and `new.txt` (untracked) whose undo wrote the content
+/// back and then stopped at the staging area (`index.lock` held). Returns the step's
+/// number and the files and index before the discard.
+async fn discard_stopped_half_way(
+    repo: &TestRepo,
+    writer: &RepoWriter,
+) -> (u32, common::RepoState) {
+    let before = repo.state();
+    writer.discard(&paths(&["a.txt", "new.txt"])).await.unwrap();
+    let discard = newest(writer).number;
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, b"").unwrap();
+    let err = undo_newest(writer).await.unwrap_err();
+    std::fs::remove_file(&lock).unwrap();
+    assert!(
+        err.message.starts_with("The undo stopped half-way"),
+        "{err:?}"
+    );
+    assert_eq!(state_of(writer, discard), UndoState::PartlyUndone);
+    (discard, before)
+}
+
+fn is_finish_of(target: &UndoTarget, step: u32) -> bool {
+    matches!(target, UndoTarget::Step { number, finish: true, .. } if *number == step)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_partly_undone_step_can_still_be_finished_after_a_push() {
+    let remote = TestRepo::new_bare();
+    let repo = TestRepo::clone_from(&remote);
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    repo.write("new.txt", b"new\n");
+    let (writer, _) = repo.writer();
+    let (discard, before) = discard_stopped_half_way(&repo, &writer).await;
+
+    writer
+        .push(
+            None,
+            None,
+            |_| {},
+            &memegit_core::write::CancelToken::new(),
+        )
+        .await
+        .unwrap();
+    let target = writer.steps().target;
+    assert!(is_finish_of(&target, discard), "{target:?}");
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None);
+    assert_eq!(plan.title, Some("Finish undo: Discard 2 files".into()));
+
+    undo_newest(&writer).await.unwrap();
+    let after = repo.state();
+    assert_eq!(after.files, before.files);
+    assert_eq!(after.index, before.index);
+    assert_eq!(state_of(&writer, discard), UndoState::Undone);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_partly_undone_step_is_finished_before_a_newer_stage_is_undone() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.write("b.txt", b"b\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    repo.write("new.txt", b"new\n");
+    let (writer, _) = repo.writer();
+    let (discard, before) = discard_stopped_half_way(&repo, &writer).await;
+
+    // A stage that leaves the staging area's entries as they are.
+    writer.stage(&paths(&["b.txt"])).await.unwrap();
+    let stage = newest(&writer).number;
+    assert_eq!(state_of(&writer, stage), UndoState::CanBeUndone);
+    let target = writer.steps().target;
+    assert!(is_finish_of(&target, discard), "{target:?}");
+
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_eq!(state_of(&writer, discard), UndoState::Undone);
+    let target = writer.steps().target;
+    assert!(
+        matches!(target, UndoTarget::Step { number, finish: false, .. } if number == stage),
+        "{target:?}"
+    );
+}
+
 #[tokio::test]
 async fn copies_are_deleted_when_their_step_falls_off() {
     let repo = TestRepo::new();

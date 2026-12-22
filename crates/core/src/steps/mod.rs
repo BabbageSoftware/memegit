@@ -331,8 +331,23 @@ impl Timeline {
         self.steps.iter().any(|s| s.holds_gc && s.undoable())
     }
 
-    /// What Cmd+Z means, without its first command.
+    /// What Cmd+Z means, without its first command. A partly undone step comes first,
+    /// wherever it is and whatever is above it: finishing only completes an undo already
+    /// half done, and the guards recaptured at the stop check every action still to run.
     pub(crate) fn target(&self) -> UndoTarget {
+        if let Some(step) = self
+            .steps
+            .iter()
+            .rev()
+            .find(|s| s.undo == UndoState::PartlyUndone)
+        {
+            return UndoTarget::Step {
+                number: step.number,
+                title: step.title.clone(),
+                finish: true,
+                first_command: None,
+            };
+        }
         for step in self.steps.iter().rev() {
             if let Some(block) = step.blocks() {
                 return UndoTarget::Blocked {
