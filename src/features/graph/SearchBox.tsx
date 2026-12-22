@@ -18,16 +18,19 @@
  * Each key press supersedes the answer on its way. A count taken while the graph's walk
  * was still running is shown as a lower bound ("17+ matches", "3 of 17+"). A graph cut
  * at its commit limit holds only the newest commits, and the count says so ("3 matches
- * in the newest 1,000 commits").
+ * in the newest 1,000 commits"). A graph in a narrower scope says that instead ("3 of 12
+ * in this branch", "2 matches in your commits").
+ *
+ * The bar holds what the owner puts before the field (the scope chips), in one row.
  */
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
 import { commands, type GraphMatches, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onGraphProgress } from "../../ipc/events";
 import { notifyError } from "../oplog/Notice";
 import { saveView, viewOf } from "../layout/viewState";
 import type { GraphHandle } from "./GraphCanvas";
-import { commitCount } from "./limitText";
+import { commitCount, searchWhere } from "./limitText";
 
 /** How long typing must pause before the query is sent. */
 export const SEARCH_PAUSE_MS = 150;
@@ -37,11 +40,13 @@ type Props = {
   graph: RefObject<GraphHandle | null>;
   /** Receives the query box, for the palette's Search commits. */
   inputRef?: Ref<HTMLInputElement>;
+  /** Shown in the bar before the query box. */
+  before?: ReactNode;
 };
 
 type Found = GraphMatches & { query: string; at: number };
 
-export function SearchBox({ repoId, graph, inputRef }: Props) {
+export function SearchBox({ repoId, graph, inputRef, before }: Props) {
   const [query, setQueryState] = useState(() => viewOf(repoId).query);
   const setQuery = (q: string) => {
     saveView(repoId, { query: q });
@@ -133,6 +138,7 @@ export function SearchBox({ repoId, graph, inputRef }: Props) {
 
   return (
     <div className="flex shrink-0 items-center gap-2 border-b border-border px-2 py-1 text-xs">
+      {before}
       <input
         ref={inputRef}
         type="search"
@@ -155,11 +161,14 @@ export function SearchBox({ repoId, graph, inputRef }: Props) {
 }
 
 /**
- * The count; while the walk was incomplete it is a lower bound, marked "+". From a graph
- * cut at its limit, it says the commits searched were the newest ones.
+ * The count; while the walk was incomplete it is a lower bound, marked "+". It names the
+ * graph's scope when that is not All; in All, from a graph cut at its limit, it says the
+ * commits searched were the newest ones.
  */
 function describe(f: Found): string {
   const count = counted(f);
+  const where = searchWhere(f.scope);
+  if (where) return count + where;
   return f.truncated ? `${count} in the newest ${commitCount(f.searched)} commits` : count;
 }
 

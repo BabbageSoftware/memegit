@@ -223,3 +223,27 @@ test("Cmd+Z, Enter undoes the newest step of the active repository", async () =>
   expect(commands.undoRun).toHaveBeenCalledWith(alpha.id, 5, expect.any(String));
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+test("a click on Current branch asks the core for the active tab, and the chip follows the core's answer", async () => {
+  commands.graphLen.mockResolvedValue({ generation: 0, known: 0, complete: true, truncated: false, scope: "All", limit: 1000, email: "ana@example.com" });
+  let answer!: (len: unknown) => void;
+  commands.graphSetScope.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  render(<App />);
+  expect(await screen.findByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
+  await settle();
+  const chips = screen.getByRole("radiogroup", { name: "Commits shown" });
+  const current = within(chips).getByRole("radio", { name: "Current branch" });
+  expect(within(chips).getByRole("radio", { name: "All" }).getAttribute("aria-checked")).toBe("true");
+
+  fireEvent.click(current);
+  await settle();
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+  expect(commands.graphSetScope).toHaveBeenCalledWith(alpha.id, "CurrentBranch");
+  // Not before the core answers.
+  expect(current.getAttribute("aria-checked")).toBe("false");
+
+  await act(async () => answer({ generation: 1, known: 0, complete: false, truncated: false, scope: "CurrentBranch", limit: 1000, email: "ana@example.com" }));
+  await settle();
+  expect(current.getAttribute("aria-checked")).toBe("true");
+  expect(within(chips).getByRole("radio", { name: "All" }).getAttribute("aria-checked")).toBe("false");
+});

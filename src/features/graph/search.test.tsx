@@ -296,3 +296,34 @@ test("a search of a graph cut at its limit says its results are from the newest 
   expect(count()).toBe("1 match");
   vi.useRealTimers();
 });
+
+test("the count names a scope that is not All, and only All speaks of the newest commits", async () => {
+  vi.useFakeTimers();
+  const answers: ((m: unknown) => void)[] = [];
+  commands.graphSearch.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+  const { input } = renderBox();
+  const ask = async (q: string, answer: object) => {
+    fireEvent.change(input, { target: { value: q } });
+    await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
+    await act(async () => answers[answers.length - 1]({ generation: 0, complete: true, searched: 1000, ...answer }));
+  };
+  const rows12 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
+  await ask("fix", { scope: "CurrentBranch", truncated: true, rows: rows12 });
+  expect(count()).toBe("12 matches in this branch");
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(count()).toBe("3 of 12 in this branch");
+  await ask("nothing", { scope: "CurrentBranch", truncated: false, rows: [] });
+  expect(count()).toBe("No matches in this branch");
+
+  await ask("mine", { scope: "Mine", truncated: true, rows: [4, 8] });
+  expect(count()).toBe("2 matches in your commits");
+
+  await ask("all", { scope: "All", truncated: true, rows: [4, 8] });
+  expect(count()).toBe(`2 matches in the newest ${(1000).toLocaleString()} commits`);
+  await ask("whole", { scope: "All", truncated: false, rows: [4] });
+  expect(count()).toBe("1 match");
+  vi.useRealTimers();
+});

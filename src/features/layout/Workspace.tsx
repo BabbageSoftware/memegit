@@ -3,7 +3,7 @@
  * centre, on the right the selected commit's details or, when no commit is selected,
  * the working changes, and along the bottom the collapsible panel (`BottomPanel`) with the
  * chosen file's diff or the operation log. The side panes are resizable; the graph has
- * its search box above it. Above them: the toolbar, the banner of a
+ * its scope chips and search box above it. Above them: the toolbar, the banner of a
  * stopped merge, rebase, cherry-pick or revert, and, while a write of this repository
  * runs, a line saying what is running, with Cancel (every write can be cancelled).
  *
@@ -30,7 +30,8 @@ import { CommitDetails } from "../commit/CommitDetails";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
 import { discardAll } from "../conflicts/drafts";
 import { CommitMenu } from "../graph/CommitMenu";
-import { GraphCanvas, type GraphHandle } from "../graph/GraphCanvas";
+import { GraphCanvas, type GraphHandle, type GraphInfo } from "../graph/GraphCanvas";
+import { ScopeChips } from "../graph/ScopeChips";
 import { SearchBox } from "../graph/SearchBox";
 import type { CommitTarget, DialogRequest, Watch, Workbench } from "../refs/actions";
 import { BranchDialog } from "../refs/BranchDialog";
@@ -91,6 +92,10 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
   // Refresh entry points for the "repository changed" event of a later task.
   const refs = useRef<RefsHandle>(null);
   const graph = useRef<GraphHandle>(null);
+  // The scope, limit and e-mail of the graph in place, as the graph reports them.
+  const [graphInfo, setGraphInfo] = useState<GraphInfo | null>(null);
+  const graphInfoNow = useRef(graphInfo);
+  graphInfoNow.current = graphInfo;
   // Whether the folder is gone, as the core says: asked on every mount, since the
   // `RepoGone` event comes only once and this view is remounted on each tab switch.
   // Nothing else is asked for until the answer is in.
@@ -159,6 +164,7 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
       selected: () => graph.current?.selectedCommit?.() ?? null,
       selectedOid: () => selectedNow.current,
       graph: () => graph.current,
+      graphInfo: () => graphInfoNow.current,
       showFileDiff: (side, path) => {
         selectNone();
         askChanges(repoId, { kind: "showFile", side, path });
@@ -325,7 +331,12 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
         </aside>
         <Resizer label="Resize references" value={left} onChange={setLeft} />
         <section aria-label="History" className="flex min-w-0 flex-1 flex-col">
-          <SearchBox repoId={repoId} graph={graph} inputRef={searchInput} />
+          <SearchBox
+            repoId={repoId}
+            graph={graph}
+            inputRef={searchInput}
+            before={<ScopeChips info={graphInfo} onChoose={(scope) => graph.current?.setScope(scope)} />}
+          />
           <GraphCanvas
             ref={graph}
             repoId={repoId}
@@ -333,6 +344,7 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
             onSelect={setSelectedOid}
             scrollTop={initial.scrollTop}
             onScrolled={(top) => saveView(repoId, { scrollTop: top })}
+            onInfo={setGraphInfo}
             onError={onError}
             onMenu={(commit, x, y) => setMenu({ kind: "Commit", commit, x, y })}
           />
