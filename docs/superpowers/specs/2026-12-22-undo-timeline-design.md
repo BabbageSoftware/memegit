@@ -578,3 +578,14 @@ direction of never losing work.
    housekeeping ran in between.
 6. **Undo commands are shown with secrets hidden**, exactly as the operation log hides
    them.
+
+## Settled while building
+
+Decisions made during the build, after reviews found cases the design did not cover.
+
+1. **The index keeps its time across an undo.** An undo that puts the saved staging area back gives the index file the modification time Git gave the original. Git re-reads a file only when its index entry is not older than the index, so an index put back with a new time made Git trust entries it should have checked again: an edit of the same size made in the second Git wrote the index disappeared from `git status` until the file changed again.
+2. **A hard reset is refused when a folder with files stands where a tracked file was.** If a path that is a file in the index or in HEAD's commit is a folder on disk holding at least one file or link, Git's hard reset would delete those files. memegit refuses the reset before Git runs, names the path, and says to move the files away first, the same way discard refuses that shape. It does not try to save and restore them: that route failed for nested folders, for repositories with line-ending conversion or filters, and when the target commit lacks the file. An untracked folder where only the target commit has a file is still copied and brought back by undo.
+3. **Undo of a hard reset keeps a deletion.** A tracked file the person had deleted before the reset, which `git reset --keep` writes again during the undo, is removed again, and only when it holds exactly what Git wrote (compared through Git's own conversion where line endings or filters apply).
+4. **Undo of a hard reset refuses a file in a folder the reset made.** If the reset replaced an untracked file by a folder and the person later put a file inside that folder, undo refuses before changing anything and names the file. If the file appears while the undo runs, the undo stops half-way and can be finished once the file is moved.
+5. **Enter on a focused Cancel cancels the undo dialog.** Elsewhere in the dialog Enter runs the undo, once.
+6. **A failed step whose main command succeeded says "failed"**, not "exit 0", in the receipt.
