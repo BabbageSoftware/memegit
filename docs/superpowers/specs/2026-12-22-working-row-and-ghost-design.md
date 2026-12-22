@@ -203,8 +203,10 @@ pair (see Drag), the row does not change.
 - **Ending anywhere else**, pressing Escape, or the window losing focus ends the drag with no
   effect. The click that the browser may send after a drag is swallowed wherever it lands: a
   drag never selects a row, never jumps to a branch and never presses the working row. The
-  swallowing ends with that click, or with the next press of a button or key, or after
-  300 ms, whichever comes first, so it can never eat a click the person meant.
+  swallowing starts when the button is released (a drag ended by Escape or by the window
+  losing focus, with the button still down, waits for that release) and ends with that
+  click, or with the next press of a button or key, or after 300 ms, whichever comes first,
+  so it can never eat a click the person meant.
 - **Without a pointer** there is no drag. The same actions, with the same ghosts, are in the
   menus that Shift+F10 or the Menu key opens on a branch or a commit; the palette runs them
   without a ghost.
