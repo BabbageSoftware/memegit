@@ -106,6 +106,16 @@ describe("WorkingRow", () => {
     expect(p.onChoose).toHaveBeenCalledTimes(1);
   });
 
+  test("a click gives it the focus, so Down after a click goes down", async () => {
+    const p = props();
+    render(<WorkingRow {...p} selected={false} />);
+    const row = screen.getByRole("button", { name: "Working changes" });
+    fireEvent.click(row);
+    expect(document.activeElement).toBe(row);
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(p.onDown).toHaveBeenCalledTimes(1);
+  });
+
   test("is 24 px tall before the first status and after it", async () => {
     render(<WorkingRow {...props()} />);
     const row = screen.getByRole("button", { name: "Working changes" });

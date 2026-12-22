@@ -4,7 +4,8 @@
  * 0's dots are drawn, then `Working changes`, then the summary in the muted colour.
  *
  * It is a button, pressed while no commit is selected; choosing it shows the working
- * changes. Down moves the focus to the graph; no other key does anything here.
+ * changes. A click gives it the focus (WebKit gives a clicked button none), so Down after
+ * a click works. Down moves the focus to the graph; no other key does anything here.
  *
  * While a ghost is current (an action about to be chosen), its sentence stands in place of
  * the summary, in the accent colour, and is said again in a polite live region; the row
@@ -21,7 +22,7 @@
  * It is 24 px tall whatever it holds, before the first status too: the graph's scroller
  * below it redraws whenever its height changes.
  */
-import type { KeyboardEvent, Ref } from "react";
+import type { KeyboardEvent, MouseEvent, Ref } from "react";
 import type { RepoId } from "../../ipc/bindings";
 import { useStatus } from "../changes/statusStore";
 import { useDrag } from "../drag/drag";
@@ -75,7 +76,10 @@ export function WorkingRow({ repoId, selected, onChoose, onDown, ref }: Props) {
         data-drop={drop}
         style={{ height: `${ROW_HEIGHT}px` }}
         className={`${ROW} ${selected ? "bg-(--mg-selection)" : "hover:bg-surface"} ${drop === "over" ? DROP_OVER : ""}`}
-        onClick={onChoose}
+        onClick={(e: MouseEvent<HTMLButtonElement>) => {
+          e.currentTarget.focus();
+          onChoose();
+        }}
         onKeyDown={(e: KeyboardEvent) => {
           if (e.key !== "ArrowDown") return;
           e.preventDefault();
