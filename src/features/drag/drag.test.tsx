@@ -1,0 +1,349 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useMemo, useRef, useState, type RefObject } from "react";
+import { afterEach, beforeEach, describe, expect, test, vi, type Mock } from "vitest";
+import type { GraphRow, Refs_Serialize } from "../../ipc/bindings";
+
+const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+  refsList: vi.fn(),
+  graphLen: vi.fn(),
+  graphRows: vi.fn(),
+  graphIndexOf: vi.fn(),
+  status: vi.fn(),
+  merge: vi.fn(),
+  rebase: vi.fn(),
+  forecast: vi.fn(),
+}));
+vi.mock("../../ipc/bindings", () => ({
+  commands,
+  events: {
+    stepsChanged: { listen: () => Promise.resolve(() => {}) },
+    repoChanged: { listen: () => Promise.resolve(() => {}) },
+    repoGone: { listen: () => Promise.resolve(() => {}) },
+    graphProgress: { listen: () => Promise.resolve(() => {}) },
+  },
+}));
+vi.mock("../../measure/measure", () => ({ markFirstGraphRows: vi.fn(), scrollIfMeasuring: vi.fn() }));
+
+import { commitMenuEntries } from "../actions/commitActions";
+import { pairEntries } from "../actions/pairActions";
+import { refMenuEntries } from "../actions/refActions";
+import type { Action } from "../actions/types";
+import { GraphCanvas } from "../graph/GraphCanvas";
+import { ROW_HEIGHT } from "../graph/draw";
+import type { CommitTarget, Workbench } from "../refs/actions";
+import type { RefTarget } from "../refs/RefMenu";
+import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
+import { WorkingRow } from "../working/WorkingRow";
+import { dragName, useDropTarget, type DragSource } from "./drag";
+import { DragChip } from "./DragChip";
+import { DropMenu } from "./DropMenu";
+
+const oid = (c: string) => c.repeat(40);
+const refs: Refs_Serialize = {
+  head: { Branch: "main" },
+  locals: [
+    { name: "feature", oid: oid("b"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: true },
+  ],
+  remotes: [{ name: "origin/main", oid: oid("a") }],
+  tags: [],
+  stashes: [],
+};
+const unborn: Refs_Serialize = { ...refs, head: { Unborn: "main" } };
+
+function benchOf(r: Refs_Serialize | null): Workbench {
+  return { repoId: 1, refs: () => r, watch: () => ({ signal: new AbortController().signal, stop() {} }), openDialog: vi.fn() };
+}
+const featureRef: RefTarget = { kind: "Local", name: "feature", oid: oid("b"), isHead: false };
+const feature: DragSource = { kind: "Ref", target: featureRef };
+const commit: CommitTarget = { oid: oid("d"), summary: "Fix it", isMerge: false };
+
+const ids = (actions: Action[]) => actions.map((a) => a.id);
+const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+
+describe("dragName", () => {
+  test("a branch is its name; a commit its first 7 characters", () => {
+    expect(dragName(feature)).toBe("feature");
+    expect(dragName({ kind: "Commit", commit })).toBe("ddddddd");
+  });
+});
+
+describe("pairEntries", () => {
+  test("a reference: merge, then rebase", () => {
+    expect(ids(pairEntries(benchOf(refs), feature, null))).toEqual(["ref.merge", "ref.rebase"]);
+  });
+  test("a commit: cherry-pick, revert, then the three resets", () => {
+    expect(ids(pairEntries(benchOf(refs), { kind: "Commit", commit }, null))).toEqual([
+      "commit.cherryPick",
+      "commit.revert",
+      "commit.reset.soft",
+      "commit.reset.mixed",
+      "commit.reset.hard",
+    ]);
+  });
+  test("a reference while the current branch has no commit: nothing", () => {
+    expect(pairEntries(benchOf(unborn), feature, null)).toEqual([]);
+  });
+  test("while a write runs every entry is disabled with the busy text", () => {
+    for (const source of [feature, { kind: "Commit", commit } as DragSource]) {
+      const all = pairEntries(benchOf(refs), source, "Wait for it");
+      expect(all.length).toBeGreaterThan(0);
+      expect(all.every((a) => a.disabled === "Wait for it")).toBe(true);
+    }
+  });
+  test("labels are the reference and commit menus' own", () => {
+    const bench = benchOf(refs);
+    const menu = (entries: ReturnType<typeof refMenuEntries>) =>
+      new Map(entries.filter((e): e is Action => e !== "separator").map((a) => [a.id, a.label]));
+    const refMenu = menu(refMenuEntries(bench, featureRef, null));
+    for (const a of pairEntries(bench, feature, null)) expect(a.label).toBe(refMenu.get(a.id));
+    const commitMenu = menu(commitMenuEntries(bench, commit, null));
+    for (const a of pairEntries(bench, { kind: "Commit", commit }, null)) expect(a.label).toBe(commitMenu.get(a.id));
+  });
+});
+
+// ---- Dragging, with the branch list, the working row and the graph as the workspace wires them.
+
+const VIEWPORT = 600;
+/** Where the working row is on screen. */
+const ROW_TOP = 100;
+const graphRow = (i: number): GraphRow => ({
+  oid: String(i).padStart(40, "0"),
+  lane: 0,
+  color: 0,
+  edges: [],
+  is_merge: false,
+  summary: `summary ${i}`,
+  author: "a",
+  time: 0,
+  refs: [],
+});
+
+let frames: FrameRequestCallback[] = [];
+async function frame() {
+  await act(async () => {
+    const run = frames;
+    frames = [];
+    for (const cb of run) cb(performance.now());
+    await new Promise((r) => setTimeout(r, 0));
+  });
+}
+
+type Spies = { onJump: Mock<(oid: string) => void>; onChoose: Mock<() => void>; onSelect: Mock<(oid: string | null) => void> };
+
+function Harness({ spies, handle }: { spies: Spies; handle: RefObject<RefsHandle | null> }) {
+  const refsNow = useRef<Refs_Serialize | null>(null);
+  const bench = useMemo<Workbench>(
+    () => ({ repoId: 1, refs: () => refsNow.current, watch: () => ({ signal: new AbortController().signal, stop() {} }), openDialog: vi.fn() }),
+    [],
+  );
+  const row = useRef<HTMLButtonElement>(null);
+  const [drop, setDrop] = useState<{ source: DragSource; x: number; y: number } | null>(null);
+  useDropTarget(1, bench, row, (source, x, y) => setDrop({ source, x, y }));
+  return (
+    <>
+      <RefsPanel ref={handle} repoId={1} onJump={spies.onJump} onRefs={(r) => (refsNow.current = r)} />
+      <WorkingRow ref={row} repoId={1} selected={false} onChoose={spies.onChoose} onDown={() => {}} />
+      <GraphCanvas repoId={1} selectedOid={null} onSelect={spies.onSelect} refs={bench.refs} />
+      <DragChip repoId={1} />
+      {drop && <DropMenu bench={bench} source={drop.source} x={drop.x} y={drop.y} onClose={() => setDrop(null)} />}
+    </>
+  );
+}
+
+describe("dragging onto the working row", () => {
+  let spies: Spies;
+  const handle = { current: null as RefsHandle | null };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    frames = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(VIEWPORT);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+    commands.refsList.mockResolvedValue(refs);
+    commands.graphLen.mockResolvedValue({ generation: 0, known: 1000, complete: true, truncated: false, scope: "All", limit: 100_000, email: null });
+    commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+      Promise.resolve({ generation: 0, rows: Array.from({ length: Math.min(end, 1000) - start }, (_, i) => graphRow(start + i)) }),
+    );
+    commands.graphIndexOf.mockResolvedValue({ generation: 0, index: null, past_limit: false, outside_scope: false });
+    commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: [], in_progress: null });
+    commands.forecast.mockResolvedValue({ Adds: { parents: [oid("a"), oid("b")], joins: 2 } });
+    spies = { onJump: vi.fn(), onChoose: vi.fn(), onSelect: vi.fn() };
+    render(<Harness spies={spies} handle={handle} />);
+    await screen.findByText("feature");
+    await frame();
+    await frame();
+    // The working row is on screen at ROW_TOP, the width of the pane.
+    workingRow().getBoundingClientRect = () => new DOMRect(0, ROW_TOP, 800, ROW_HEIGHT);
+  });
+  afterEach(() => {
+    // Ends any drag, and the click swallowing after it.
+    fireEvent.blur(window);
+    fireEvent.pointerDown(document.body);
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const workingRow = () => screen.getByRole("button", { name: /^Working changes/ });
+  const line = () => screen.getByRole("button", { name: /^feature/ });
+  const nav = () => screen.getByRole("navigation", { name: "References" });
+  const scroller = () => screen.getByLabelText("Commit graph");
+  const ON_ROW = { clientX: 40, clientY: ROW_TOP + 10 };
+  const OFF_ROW = { clientX: 40, clientY: 400 };
+
+  /** Presses the `feature` line and moves the pointer to `to`. */
+  async function dragFeature(to: { clientX: number; clientY: number }) {
+    fireEvent.pointerDown(line(), { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(line(), { clientX: 30, clientY: 30, pointerId: 1 });
+    fireEvent.pointerMove(nav(), { ...to, pointerId: 1 });
+    await settle();
+  }
+
+  test("a drop of a branch on the row opens a menu of the pair's actions, the first focused, and runs nothing", async () => {
+    await dragFeature(ON_ROW);
+    fireEvent.pointerUp(nav(), { ...ON_ROW, pointerId: 1 });
+    await settle();
+    const menu = screen.getByRole("menu", { name: "feature and main" });
+    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Merge feature into main", "Rebase main onto feature"]);
+    expect(document.activeElement?.textContent).toBe("Merge feature into main");
+    expect(commands.merge).not.toHaveBeenCalled();
+    expect(commands.rebase).not.toHaveBeenCalled();
+  });
+
+  test("over the row the first action's ghost shows; off the row the row invites the drop", async () => {
+    await dragFeature(ON_ROW);
+    expect(commands.forecast).toHaveBeenCalledWith(1, "Merge", "refs/heads/feature");
+    expect(workingRow().textContent).toContain("Merge: a new merge commit would join feature into main, bringing in 2 commits.");
+    expect(workingRow().textContent).not.toContain("Drop");
+    fireEvent.pointerMove(nav(), { ...OFF_ROW, pointerId: 1 });
+    await settle();
+    expect(workingRow().textContent).not.toContain("Merge:");
+    expect(workingRow().textContent).toContain("Drop feature here to choose what to do with main");
+  });
+
+  test("the chip names what is dragged and follows the pointer", async () => {
+    await dragFeature(OFF_ROW);
+    const chip = document.querySelector<HTMLElement>("[data-drag-chip]")!;
+    expect(chip.textContent).toBe("feature");
+    const at = chip.style.transform;
+    fireEvent.pointerMove(nav(), { clientX: 60, clientY: 420, pointerId: 1 });
+    expect(chip.style.transform).not.toBe(at);
+    fireEvent.pointerUp(nav(), { clientX: 60, clientY: 420, pointerId: 1 });
+    await settle();
+    expect(document.querySelector("[data-drag-chip]")).toBeNull();
+  });
+
+  test("a drag that ends off the row opens nothing and clears the ghost", async () => {
+    await dragFeature(ON_ROW);
+    fireEvent.pointerMove(nav(), { ...OFF_ROW, pointerId: 1 });
+    fireEvent.pointerUp(nav(), { ...OFF_ROW, pointerId: 1 });
+    await settle();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(workingRow().textContent).not.toContain("Merge:");
+    expect(workingRow().textContent).not.toContain("Drop");
+  });
+
+  test("Escape during a drag ends it: a later pointer-up on the row opens nothing", async () => {
+    await dragFeature(ON_ROW);
+    fireEvent.keyDown(window, { key: "Escape" });
+    await settle();
+    expect(workingRow().textContent).not.toContain("Merge:");
+    fireEvent.pointerUp(nav(), { ...ON_ROW, pointerId: 1 });
+    await settle();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  test("the window losing focus during a drag ends it: a later pointer-up on the row opens nothing", async () => {
+    await dragFeature(ON_ROW);
+    fireEvent.blur(window);
+    await settle();
+    expect(workingRow().textContent).not.toContain("Merge:");
+    fireEvent.pointerUp(nav(), { ...ON_ROW, pointerId: 1 });
+    await settle();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  test("the click after a drag reaches nothing, wherever it lands", async () => {
+    for (const target of [workingRow, line, scroller]) {
+      await dragFeature(OFF_ROW);
+      fireEvent.pointerUp(nav(), { ...OFF_ROW, pointerId: 1 });
+      fireEvent.click(target(), { clientY: 2 * ROW_HEIGHT + 5 });
+    }
+    expect(spies.onChoose).not.toHaveBeenCalled();
+    expect(spies.onJump).not.toHaveBeenCalled();
+    expect(spies.onSelect).not.toHaveBeenCalled();
+  });
+
+  test("after a drop, the first real click on a menu item runs it", async () => {
+    commands.merge.mockResolvedValue("Done");
+    await dragFeature(ON_ROW);
+    fireEvent.pointerUp(nav(), { ...ON_ROW, pointerId: 1 });
+    await settle();
+    // WebKit sent no click after the drop: the next press ends the swallowing.
+    const item = screen.getByRole("menuitem", { name: "Merge feature into main" });
+    fireEvent.pointerDown(item);
+    fireEvent.click(item);
+    await settle();
+    expect(commands.merge).toHaveBeenCalledWith(1, "refs/heads/feature", expect.any(String));
+  });
+
+  test("with no click after a drag, a click 300 ms later reaches the working row", async () => {
+    await dragFeature(OFF_ROW);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent.pointerUp(nav(), { ...OFF_ROW, pointerId: 1 });
+    vi.advanceTimersByTime(300);
+    fireEvent.click(workingRow());
+    expect(spies.onChoose).toHaveBeenCalledTimes(1);
+  });
+
+  test("a secondary button, a modifier key or 3 px of movement start no drag; the 3 px press still jumps", async () => {
+    const chip = () => document.querySelector("[data-drag-chip]");
+    fireEvent.pointerDown(line(), { button: 2, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(nav(), { ...OFF_ROW, pointerId: 1 });
+    await settle();
+    expect(chip()).toBeNull();
+    fireEvent.pointerUp(nav(), { ...OFF_ROW, pointerId: 1 });
+
+    fireEvent.pointerDown(line(), { button: 0, metaKey: true, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(nav(), { ...OFF_ROW, pointerId: 1 });
+    await settle();
+    expect(chip()).toBeNull();
+    fireEvent.pointerUp(nav(), { ...OFF_ROW, pointerId: 1 });
+
+    fireEvent.pointerDown(line(), { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(line(), { clientX: 13, clientY: 10, pointerId: 1 });
+    await settle();
+    expect(chip()).toBeNull();
+    expect(workingRow().textContent).not.toContain("Drop");
+    fireEvent.pointerUp(line(), { clientX: 13, clientY: 10, pointerId: 1 });
+    fireEvent.click(line());
+    expect(spies.onJump).toHaveBeenCalledWith(oid("b"));
+  });
+
+  test("the source survives a references read that reorders the list during the drag", async () => {
+    await dragFeature(OFF_ROW);
+    commands.refsList.mockResolvedValue({
+      ...refs,
+      locals: [{ name: "aardvark", oid: oid("e"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false }, ...refs.locals],
+    });
+    await act(async () => handle.current!.refresh());
+    await settle();
+    fireEvent.pointerMove(nav(), { ...ON_ROW, pointerId: 1 });
+    fireEvent.pointerUp(nav(), { ...ON_ROW, pointerId: 1 });
+    await settle();
+    expect(screen.getByRole("menu", { name: "feature and main" })).toBeTruthy();
+  });
+});

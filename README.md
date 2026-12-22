@@ -78,6 +78,17 @@ loaded per repository): Mine shows your commits among the newest N commits walke
 newest N. The scope belongs to each tab, starts at All, and is not remembered across
 launches.
 
+The **working row**, pinned above the graph, stands for the working tree: it says what is
+in conflict, staged, changed and untracked, and choosing it shows the working changes.
+While a merge, rebase, cherry-pick, revert or reset is about to be chosen (its menu item
+has the focus), a **ghost** shows what it would do, as the core reads it from the
+repository: a sentence in the working row and dashed marks on the commits in view. Where
+the core cannot be sure it says there is no preview. A branch, remote branch or tag can be
+dragged from the branch list, and a commit, a branch pill or a tag pill from the graph, onto
+the working row: held there it shows the ghost of the first thing that could be done, and
+dropped there it opens a menu of what can be done with it and the current branch. A drop
+only opens that menu; nothing runs until an item is chosen.
+
 ## Keyboard
 
 Cmd+K opens the command palette: every action, branch, tag, stash, changed file, repository and loaded commit; Cmd+K again (or Esc) closes it. Action rows show the Git command they run. The status bar at the bottom shows the current branch and the last Git command with its time; click it to see that command in the operation log.

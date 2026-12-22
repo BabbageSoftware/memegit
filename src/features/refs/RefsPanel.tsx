@@ -5,9 +5,25 @@
  *
  * A reference's menu opens with a right click, the context-menu key or Shift+F10; the
  * owner is handed the reference as it is now, and shows the menu.
+ *
+ * A branch that is not the current one, a remote branch and a tag that names a commit can
+ * be dragged (`drag/drag.ts`): a press on its line is watched, and the list's own element,
+ * which outlives the lines (they leave the document as the list scrolls), holds the
+ * pointer while dragging. What is dragged is the reference as it was when pressed.
  */
-import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref } from "react";
+import {
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { commands, type RepoId, type Refs_Serialize } from "../../ipc/bindings";
+import { watchPress } from "../drag/drag";
 import type { RefTarget } from "./RefMenu";
 
 /** Height of one line of the panel; only the lines in view are in the document. */
@@ -25,6 +41,9 @@ type Line = () => ReactNode;
 
 /** Opens the menu of `target` at a point in the window. */
 type OpenMenu = (target: RefTarget, x: number, y: number) => void;
+
+/** The press handler of a line that drags `target`. */
+type Press = (target: RefTarget) => (e: PointerEvent) => void;
 
 /** What other parts of the interface can ask of the panel. */
 export type RefsHandle = {
@@ -87,7 +106,11 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
     return () => watch.disconnect();
   }, []);
 
-  const sections = refs ? lines(refs, onJump, onMenu) : null;
+  const press: Press = (target) => (e) => {
+    const list = scroller.current;
+    if (list) watchPress(repoId, e.nativeEvent, list, () => ({ kind: "Ref", target }));
+  };
+  const sections = refs ? lines(refs, onJump, press, onMenu) : null;
   const first = Math.max(0, Math.floor(scrollTop / LINE_HEIGHT) - OVERSCAN);
   const last = Math.ceil((scrollTop + view) / LINE_HEIGHT) + OVERSCAN;
   let at = 0;
@@ -153,7 +176,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
 }
 
 /** Every line of every section, each drawn on demand. */
-function lines(refs: Refs_Serialize, onJump: (oid: string) => void, onMenu?: OpenMenu): Record<SectionName, Line[]> {
+function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press, onMenu?: OpenMenu): Record<SectionName, Line[]> {
   const menu = (target: RefTarget) => (onMenu ? (x: number, y: number) => onMenu(target, x, y) : undefined);
   const head = refs.head;
   const local: Line[] = [];
@@ -177,11 +200,13 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, onMenu?: Ope
     ));
   }
   for (const b of refs.locals) {
+    const target: RefTarget = { kind: "Local", name: b.name, oid: b.oid, isHead: b.is_head };
     local.push(() => (
       <Item
         current={b.is_head}
         onClick={() => onJump(b.oid)}
-        onMenu={menu({ kind: "Local", name: b.name, oid: b.oid, isHead: b.is_head })}
+        onPress={b.is_head ? undefined : press(target)}
+        onMenu={menu(target)}
         menuLabel={`Actions for ${b.name}`}
         title={b.upstream ?? undefined}
       >
@@ -206,6 +231,7 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, onMenu?: Ope
     Remote: refs.remotes.map((r) => () => (
       <Item
         onClick={r.oid ? () => onJump(r.oid!) : undefined}
+        onPress={r.oid ? press({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
         onMenu={r.oid ? menu({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
         menuLabel={`Actions for ${r.name}`}
       >
@@ -215,6 +241,7 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, onMenu?: Ope
     Tags: refs.tags.map((t) => () => (
       <Item
         onClick={t.oid ? () => onJump(t.oid!) : undefined}
+        onPress={t.oid ? press({ kind: "Tag", name: t.name, oid: t.oid }) : undefined}
         onMenu={t.oid ? menu({ kind: "Tag", name: t.name, oid: t.oid }) : undefined}
         menuLabel={`Actions for ${t.name}`}
       >
@@ -238,6 +265,8 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, onMenu?: Ope
 type ItemProps = {
   current?: boolean;
   onClick?: () => void;
+  /** A press on the line, which may become a drag of it. */
+  onPress?: (e: PointerEvent) => void;
   /** Opens the line's menu at a point. */
   onMenu?: (x: number, y: number) => void;
   /** What the line's menu button is called: "Actions for main". */
@@ -250,11 +279,11 @@ type ItemProps = {
  * One line; a button when choosing it does something. A line with a menu also has a
  * visible button that opens it (as a right-click or the context-menu key on the line do).
  */
-function Item({ current, onClick, onMenu, menuLabel, title, children }: ItemProps) {
+function Item({ current, onClick, onPress, onMenu, menuLabel, title, children }: ItemProps) {
   if (onClick && onMenu && menuLabel) {
     return (
       <div className="group flex h-full w-full min-w-0 items-stretch hover:bg-bg">
-        <Item current={current} onClick={onClick} onMenu={onMenu} title={title}>
+        <Item current={current} onClick={onClick} onPress={onPress} onMenu={onMenu} title={title}>
           {children}
         </Item>
         <button
@@ -281,6 +310,7 @@ function Item({ current, onClick, onMenu, menuLabel, title, children }: ItemProp
       aria-current={current ? "true" : undefined}
       title={title}
       onClick={onClick}
+      onPointerDown={onPress}
       onContextMenu={
         onMenu &&
         ((e: MouseEvent) => {

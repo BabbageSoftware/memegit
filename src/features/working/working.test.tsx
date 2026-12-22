@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { ChangeKind, FileChange, Status } from "../../ipc/bindings";
+import type { ChangeKind, FileChange, Refs_Serialize, Status } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
@@ -21,6 +21,7 @@ vi.mock("../../ipc/bindings", () => ({
 }));
 
 import { refreshStatus } from "../changes/statusStore";
+import { setDropTarget, watchPress } from "../drag/drag";
 import { showGhost } from "../ghost/ghostStore";
 import { WorkingRow } from "./WorkingRow";
 import { workingName, workingParts, workingSummary } from "./workingText";
@@ -171,5 +172,78 @@ describe("WorkingRow with a ghost", () => {
     expect(row.textContent).toContain("3 staged · 5 changed · 2 untracked");
     expect(row.hasAttribute("data-ghost")).toBe(false);
     expect(live()?.textContent).toBe("");
+  });
+});
+
+describe("WorkingRow as a drop target", () => {
+  const oid = (c: string) => c.repeat(40);
+  const refsOf = (head: Refs_Serialize["head"]): Refs_Serialize => ({ head, locals: [], remotes: [], tags: [], stashes: [] });
+  let stopTarget: () => void;
+  let from: HTMLElement;
+
+  beforeEach(() => {
+    commands.status.mockReset();
+    commands.status.mockResolvedValue(st());
+    commands.forecast.mockReset();
+    commands.forecast.mockResolvedValue("Unknown");
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+    // What is dragged is pressed here: the branch `feature`.
+    from = document.createElement("div");
+    from.addEventListener("pointerdown", (e) =>
+      watchPress(4, e, from, () => ({ kind: "Ref", target: { kind: "Local", name: "feature", oid: oid("b"), isHead: false } })),
+    );
+    document.body.append(from);
+  });
+  afterEach(() => {
+    fireEvent.blur(window);
+    fireEvent.pointerDown(document.body);
+    stopTarget();
+    from.remove();
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  async function show(head: Refs_Serialize["head"]) {
+    render(<WorkingRow repoId={4} selected={false} onChoose={vi.fn()} onDown={vi.fn()} />);
+    const row = await screen.findByRole("button", { name: "Working changes: no changes" });
+    row.getBoundingClientRect = () => new DOMRect(0, 0, 800, 24);
+    const bench = { repoId: 4, refs: () => refsOf(head), watch: () => ({ signal: new AbortController().signal, stop() {} }), openDialog() {} };
+    stopTarget = setDropTarget(4, { bench, row: () => row, drop: vi.fn() });
+    return row;
+  }
+  const move = async (y: number) => {
+    fireEvent.pointerMove(from, { clientX: 40, clientY: y, pointerId: 1 });
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+  };
+
+  test("carries data-drop: ready while a drag is live elsewhere, over while it is on the row", async () => {
+    const row = await show({ Branch: "main" });
+    expect(row.hasAttribute("data-drop")).toBe(false);
+    fireEvent.pointerDown(from, { button: 0, clientX: 40, clientY: 300, pointerId: 1 });
+    await move(320);
+    expect(row.getAttribute("data-drop")).toBe("ready");
+    expect(row.textContent).toContain("Drop feature here to choose what to do with main");
+    await move(10);
+    expect(row.getAttribute("data-drop")).toBe("over");
+    await move(320);
+    expect(row.getAttribute("data-drop")).toBe("ready");
+    fireEvent.pointerUp(from, { clientX: 40, clientY: 320, pointerId: 1 });
+    await act(async () => {});
+    expect(row.hasAttribute("data-drop")).toBe(false);
+    expect(row.textContent).toContain("No changes");
+  });
+
+  test("with nothing to offer for the pair, the row neither marks itself nor changes its text", async () => {
+    const row = await show({ Unborn: "main" });
+    fireEvent.pointerDown(from, { button: 0, clientX: 40, clientY: 300, pointerId: 1 });
+    await move(320);
+    expect(row.hasAttribute("data-drop")).toBe(false);
+    expect(row.textContent).toBe("Working changesNo changes");
+    await move(10);
+    expect(row.hasAttribute("data-drop")).toBe(false);
+    expect(row.textContent).toBe("Working changesNo changes");
+    expect(commands.forecast).not.toHaveBeenCalled();
   });
 });

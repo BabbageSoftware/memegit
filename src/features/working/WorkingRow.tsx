@@ -11,14 +11,20 @@
  * carries `data-ghost` with the outcome's name, and with `adds` the ring is dashed in the
  * accent colour.
  *
- * It reads the status and the ghost itself, so a change of either renders this row and
- * nothing around it.
+ * While something is dragged that could be dropped here (the pair has actions), the row is
+ * a drop target: `data-drop="ready"` and, in place of the summary, `Drop X here to choose
+ * what to do with B`; with the pointer on it, `data-drop="over"`, an outline in the accent
+ * colour, and the ghost of the pair's first action.
+ *
+ * It reads the status, the ghost and the drag itself, so a change of any renders this row
+ * and nothing around it.
  * It is 24 px tall whatever it holds, before the first status too: the graph's scroller
  * below it redraws whenever its height changes.
  */
 import type { KeyboardEvent, Ref } from "react";
 import type { RepoId } from "../../ipc/bindings";
 import { useStatus } from "../changes/statusStore";
+import { useDrag } from "../drag/drag";
 import { useGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostSentence } from "../ghost/ghostText";
 import { LANE_0_X, ROW_HEIGHT } from "../graph/draw";
@@ -38,6 +44,9 @@ function outcome(ghost: Ghost): string {
 const ROW =
   "relative flex w-full shrink-0 items-center gap-2 pr-3 pl-6 text-left text-[12px] leading-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-accent";
 
+/** The outline while a drag is on the row. */
+const DROP_OVER = "outline-2 outline-solid -outline-offset-2 outline-accent";
+
 type Props = {
   repoId: RepoId;
   /** No commit is selected. */
@@ -53,6 +62,8 @@ export function WorkingRow({ repoId, selected, onChoose, onDown, ref }: Props) {
   const ghost = useGhost(repoId);
   const sentence = ghost === null ? null : ghostSentence(ghost);
   const kind = ghost === null ? undefined : outcome(ghost);
+  const drag = useDrag(repoId);
+  const drop = drag?.offered ? (drag.over ? "over" : "ready") : undefined;
   return (
     <>
       <button
@@ -61,8 +72,9 @@ export function WorkingRow({ repoId, selected, onChoose, onDown, ref }: Props) {
         aria-label={workingName(status)}
         aria-pressed={selected}
         data-ghost={kind}
+        data-drop={drop}
         style={{ height: `${ROW_HEIGHT}px` }}
-        className={`${ROW} ${selected ? "bg-(--mg-selection)" : "hover:bg-surface"}`}
+        className={`${ROW} ${selected ? "bg-(--mg-selection)" : "hover:bg-surface"} ${drop === "over" ? DROP_OVER : ""}`}
         onClick={onChoose}
         onKeyDown={(e: KeyboardEvent) => {
           if (e.key !== "ArrowDown") return;
@@ -76,7 +88,9 @@ export function WorkingRow({ repoId, selected, onChoose, onDown, ref }: Props) {
           className={`absolute top-1/2 -translate-y-1/2 rounded-full border ${kind === "adds" ? "border-dashed border-accent" : "border-fg-muted"}`}
         />
         <span className="shrink-0 text-fg">Working changes</span>
-        {sentence === null ? (
+        {drop === "ready" ? (
+          <span className="min-w-0 truncate text-fg-muted">{`Drop ${drag!.name} here to choose what to do with ${drag!.branch}`}</span>
+        ) : sentence === null ? (
           <span className="min-w-0 truncate text-fg-muted">{workingSummary(status)}</span>
         ) : (
           <span className="min-w-0 truncate text-accent">{sentence}</span>
