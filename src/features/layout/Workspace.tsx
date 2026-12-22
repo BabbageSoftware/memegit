@@ -15,6 +15,9 @@
  * mounted only while open. A menu or dialog keeps the subject it was opened on; it is
  * withdrawn when a references read shows that subject gone (the branch deleted or
  * renamed, the stash list changed), and with everything else when the repository goes.
+ *
+ * A branch, tag or commit dragged from the list or the graph onto the working row opens
+ * the drop menu there (`drag/`); the drag itself renders only the row and its chip.
  */
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { commands, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
@@ -33,6 +36,9 @@ import { CommitMenu } from "../graph/CommitMenu";
 import { GraphCanvas, type GraphHandle, type GraphInfo } from "../graph/GraphCanvas";
 import { ScopeChips } from "../graph/ScopeChips";
 import { SearchBox } from "../graph/SearchBox";
+import { DragChip } from "../drag/DragChip";
+import { useDropTarget, type DragSource } from "../drag/drag";
+import { DropMenu } from "../drag/DropMenu";
 import { WorkingRow } from "../working/WorkingRow";
 import type { CommitTarget, DialogRequest, Watch, Workbench } from "../refs/actions";
 import { BranchDialog } from "../refs/BranchDialog";
@@ -46,7 +52,8 @@ import { cancelWrite, useRunningWrite } from "./writeGate";
 
 type OpenMenu =
   | { kind: "Ref"; target: RefTarget; x: number; y: number }
-  | { kind: "Commit"; commit: CommitTarget; x: number; y: number };
+  | { kind: "Commit"; commit: CommitTarget; x: number; y: number }
+  | { kind: "Drop"; source: DragSource; x: number; y: number };
 
 /** Whether reference `target` is still in `refs` as it was. */
 function stillThere(target: RefTarget, refs: Refs_Serialize): boolean {
@@ -214,7 +221,10 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
       w.ctrl.abort();
       watches.current.delete(w);
     }
-    setMenu((m) => (m?.kind === "Ref" && !stillThere(m.target, r) ? null : m));
+    setMenu((m) => {
+      const target = m?.kind === "Ref" ? m.target : m?.kind === "Drop" && m.source.kind === "Ref" ? m.source.target : null;
+      return target !== null && !stillThere(target, r) ? null : m;
+    });
     setDialog((d) => (d?.kind === "RenameBranch" && !r.locals.some((b) => b.name === d.name) ? null : d));
   }
 
@@ -254,6 +264,8 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
     ];
     return () => stops.forEach((stop) => stop());
   }, [repoId]);
+
+  useDropTarget(repoId, bench, workingRow, (source, x, y) => setMenu({ kind: "Drop", source, x, y }));
 
   // Measurement mode only: after the scripted scroll, time the 2,000-line diff.
   useEffect(
@@ -356,6 +368,7 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
             onInfo={setGraphInfo}
             onError={onError}
             onMenu={(commit, x, y) => setMenu({ kind: "Commit", commit, x, y })}
+            refs={bench.refs}
             onLeaveTop={() => {
               setSelectedOid(null);
               workingRow.current?.focus();
@@ -391,6 +404,8 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
       {menu?.kind === "Commit" && (
         <CommitMenu bench={bench} commit={menu.commit} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />
       )}
+      {menu?.kind === "Drop" && <DropMenu bench={bench} source={menu.source} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />}
+      <DragChip repoId={repoId} />
       {(dialog?.kind === "CreateBranch" || dialog?.kind === "RenameBranch") && (
         <BranchDialog bench={bench} request={dialog} onClose={() => setDialog(null)} />
       )}

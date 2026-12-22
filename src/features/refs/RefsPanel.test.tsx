@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createRef } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Refs_Serialize } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
@@ -13,6 +13,7 @@ const commands = vi.hoisted(() => ({
 }));
 vi.mock("../../ipc/bindings", () => ({ commands, events: { stepsChanged: { listen: () => Promise.resolve(() => {}) } } }));
 
+import { currentDrag } from "../drag/drag";
 import { RefsPanel, type RefsHandle } from "./RefsPanel";
 
 const oid = (c: string) => c.repeat(40);
@@ -143,4 +144,45 @@ test("a stash jumps to its commit, which no graph walk reaches (the graph says n
   const stashes = await screen.findByRole("group", { name: /Stashes/ });
   fireEvent.click(within(stashes).getByText(/WIP on main: tidy/));
   expect(onJump).toHaveBeenCalledWith(oid("c"));
+});
+
+describe("dragging from the list", () => {
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+  });
+  afterEach(() => {
+    fireEvent.blur(window);
+    fireEvent.pointerDown(document.body);
+    vi.restoreAllMocks();
+  });
+
+  /** Presses `el` and moves the pointer 20 px; returns what is dragged, if anything. */
+  function drag(el: Element) {
+    fireEvent.pointerDown(el, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(el, { clientX: 30, clientY: 10, pointerId: 1 });
+    const source = currentDrag()?.source ?? null;
+    fireEvent.pointerUp(el, { clientX: 30, clientY: 10, pointerId: 1 });
+    return source;
+  }
+
+  test("another branch, a remote branch and a tag with a commit are dragged, held by the list", async () => {
+    render(<RefsPanel repoId={2} onJump={() => {}} />);
+    const nav = await screen.findByRole("navigation", { name: "References" });
+    expect(drag(screen.getByRole("button", { name: /^feat\/x/ }))).toEqual({ kind: "Ref", target: { kind: "Local", name: "feat/x", oid: oid("b"), isHead: false } });
+    expect(Element.prototype.setPointerCapture).toHaveBeenLastCalledWith(1);
+    expect(vi.mocked(Element.prototype.setPointerCapture).mock.contexts.at(-1)).toBe(nav);
+    expect(drag(screen.getByRole("button", { name: "origin/main" }))).toEqual({ kind: "Ref", target: { kind: "Remote", name: "origin/main", oid: oid("a") } });
+    expect(drag(screen.getByRole("button", { name: "v1.0" }))).toEqual({ kind: "Ref", target: { kind: "Tag", name: "v1.0", oid: oid("f") } });
+  });
+
+  test("the current branch, a stash and a tag without a commit start no drag", async () => {
+    render(<RefsPanel repoId={2} onJump={() => {}} />);
+    const local = await screen.findByRole("group", { name: /Local/ });
+    expect(drag(within(local).getByRole("button", { name: /^main/ }))).toBeNull();
+    expect(drag(within(screen.getByRole("group", { name: /Stashes/ })).getByText(/WIP on main: tidy/))).toBeNull();
+    expect(drag(screen.getByText("on-a-blob"))).toBeNull();
+    expect(Element.prototype.setPointerCapture).not.toHaveBeenCalled();
+  });
 });

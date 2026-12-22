@@ -23,16 +23,23 @@
  *
  * The view follows its repository's ghost itself (no React render): a changed ghost
  * schedules a frame, which draws its marks on the rows in view.
+ *
+ * A press on a row may become a drag (`drag/drag.ts`) of that row's commit, or of the
+ * reference whose pill is under the press when it is another branch than the current one,
+ * a remote branch or a tag. Nothing starts from the rightmost 16 px (the scrollbar), from
+ * a row whose data is not loaded, or below the last row. The scroller holds the pointer
+ * while dragging. What is dragged is held by name and commit id, never by row.
  */
-import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
-import { commands, type GraphLength, type GraphRow, type GraphScope, type RepoId } from "../../ipc/bindings";
+import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
+import { commands, type GraphLength, type GraphRow, type GraphScope, type RefLabel, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
+import { watchPress, type DragSource } from "../drag/drag";
 import { currentGhost, subscribeGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
 import { notifyInfo } from "../oplog/Notice";
 import type { CommitTarget } from "../refs/actions";
-import { drawGraph, readTheme, ROW_HEIGHT, TextFitter, type Theme, visibleRange } from "./draw";
+import { drawGraph, graphColumnWidth, labelAt, readTheme, ROW_HEIGHT, TextFitter, type Theme, visibleRange } from "./draw";
 import { endLine, NO_EMAIL, noneMine, olderThanLoaded, SHOWING_ALL } from "./limitText";
 import { createRowCache, type RowCache } from "./rowCache";
 
@@ -90,10 +97,15 @@ type Props = {
   onInfo?: (info: GraphInfo) => void;
   /** Up was pressed with the first row selected or with no commit selected. Without it, Up behaves as before. */
   onLeaveTop?: () => void;
+  /** The references as last read: which local branch is current (its pill drags the commit). */
+  refs?: () => Refs_Serialize | null;
   ref?: Ref<GraphHandle>;
 };
 
-type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo" | "onLeaveTop"> & {
+/** The rightmost px of the scroller, where the scrollbar is drawn: no drag starts there. */
+const SCROLLBAR = 16;
+
+type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs"> & {
   onLive: (text: string) => void;
   /**
    * The line below the last row, and its row; `null` when the graph is not cut and is
@@ -102,15 +114,15 @@ type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onI
   onEnd: (end: { row: number; text: string } | null) => void;
 };
 
-export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, scrollTop = 0, onScrolled, onInfo, onLeaveTop, ref }: Props) {
+export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, scrollTop = 0, onScrolled, onInfo, onLeaveTop, refs, ref }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const spacerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<GraphView | null>(null);
   const [live, setLive] = useState("");
   const [end, setEnd] = useState<{ row: number; text: string } | null>(null);
-  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, onLive: setLive, onEnd: setEnd });
-  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, onLive: setLive, onEnd: setEnd };
+  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, onLive: setLive, onEnd: setEnd });
+  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, onLive: setLive, onEnd: setEnd };
   const selected = useRef(selectedOid);
   selected.current = selectedOid;
   const restoreTop = useRef(scrollTop);
@@ -160,7 +172,10 @@ export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, sc
         onScroll={() => viewRef.current?.schedule()}
         // Scrolling by hand (wheel or scrollbar) cancels a pending reveal.
         onWheel={() => viewRef.current?.cancelReveal()}
-        onPointerDown={() => viewRef.current?.cancelReveal()}
+        onPointerDown={(e: PointerEvent) => {
+          viewRef.current?.cancelReveal();
+          viewRef.current?.press(e.nativeEvent);
+        }}
         onClick={(e: MouseEvent) => viewRef.current?.click(e.clientY)}
         onContextMenu={(e: MouseEvent) => {
           if (viewRef.current?.menuAt(e.clientX, e.clientY)) e.preventDefault();
@@ -596,6 +611,40 @@ class GraphView {
     const row = index < this.known ? this.cache.get(index) : undefined;
     this.scroller.focus();
     if (row) this.choose(index, row);
+  }
+
+  /** A press on the scroller: watched, in case it becomes a drag. */
+  press(e: globalThis.PointerEvent) {
+    watchPress(this.id, e, this.scroller, () => this.dragAt(e.clientX, e.clientY));
+  }
+
+  /** What a press at a point drags: a reference by its pill, else the row's commit; null for nothing. */
+  private dragAt(clientX: number, clientY: number): DragSource | null {
+    const s = this.scroller;
+    const box = s.getBoundingClientRect();
+    const x = clientX - box.left;
+    const width = s.clientWidth;
+    if (x >= width - SCROLLBAR) return null;
+    const index = Math.floor((clientY - box.top + s.scrollTop) / ROW_HEIGHT);
+    const row = index >= 0 && index < this.known ? this.cache.get(index) : undefined;
+    if (!row) return null;
+    const label = labelAt(row, x, graphColumnWidth(this.lanes, width), width, this.text);
+    if (label && this.draggable(label)) {
+      const { name, kind } = label;
+      const oid = row.oid;
+      if (kind === "Local") return { kind: "Ref", target: { kind, name, oid, isHead: false } };
+      if (kind === "Remote" || kind === "Tag") return { kind: "Ref", target: { kind, name, oid } };
+    }
+    return { kind: "Commit", commit: { oid: row.oid, summary: row.summary, isMerge: row.is_merge } };
+  }
+
+  /** A pill that drags its reference: another branch than the current one, a remote branch or a tag. */
+  private draggable(label: RefLabel): boolean {
+    if (label.kind === "Remote" || label.kind === "Tag") return true;
+    if (label.kind !== "Local") return false;
+    const head = this.hooks.current.refs?.()?.head;
+    const current = head && "Branch" in head ? head.Branch : undefined;
+    return label.name !== current;
   }
 
   /** Opens the menu of the row at a point; true when there is a row there. */

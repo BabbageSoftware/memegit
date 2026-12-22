@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi, type Mock } from "vitest";
 import { resetViews } from "../layout/viewState";
-import type { GraphLength_Serialize, GraphProgress, GraphRow } from "../../ipc/bindings";
+import type { GraphLength_Serialize, GraphProgress, GraphRow, RefLabel, Refs_Serialize } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
@@ -38,7 +38,8 @@ import { createRef } from "react";
 import type { Forecast } from "../../ipc/bindings";
 import { showGhost } from "../ghost/ghostStore";
 import { GraphCanvas, type GraphHandle } from "./GraphCanvas";
-import { ROW_HEIGHT } from "./draw";
+import { currentDrag, setDropTarget, type DragSource } from "../drag/drag";
+import { drawGraph, labelAt, ROW_HEIGHT, TextFitter } from "./draw";
 import { PAGE_SIZE } from "./rowCache";
 
 function row(index: number, tag = ""): GraphRow {
@@ -1271,4 +1272,193 @@ test("with no ghost nothing is dashed, and a frame draws as much as one whose ma
   await frame();
   expect({ fillText: count("fillText"), stroke: count("stroke") }).toEqual(plain);
   expect(calls.some((c) => c.name === "setLineDash")).toBe(false);
+});
+
+// ---- Labels under a point, and drags from the graph.
+
+/** The pills drawn in the last frame on row `index`: their x and width, in drawing order. */
+function pillsOn(index: number): { x: number; w: number }[] {
+  const top = index * ROW_HEIGHT + ROW_HEIGHT / 2 - 8;
+  return calls.filter((c) => c.name === "roundRect" && c.args[1] === top).map((c) => ({ x: c.args[0] as number, w: c.args[2] as number }));
+}
+
+test("labelAt finds the pill under a point where drawGraph drew it, and nothing beside the pills", async () => {
+  recordCalls();
+  const labels: RefLabel[] = [
+    { name: "main", kind: "Local" },
+    { name: "origin/main", kind: "Remote" },
+  ];
+  core.rowAt = (i) => (i === 2 ? { ...row(2), refs: labels } : row(i));
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await frame();
+  await frame();
+  const pills = pillsOn(2);
+  expect(pills).toHaveLength(2);
+  const text = new TextFitter();
+  const r = { ...row(2), refs: labels };
+  // The graph column of one lane, in a canvas 800 px wide.
+  const at = (x: number) => labelAt(r, x, 18, 800, text);
+  expect(at(pills[1].x + 2)).toEqual(labels[1]);
+  expect(at(pills[0].x + 2)).toEqual(labels[0]);
+  expect(at(pills[0].x - 1)).toBeNull();
+  expect(at(pills[1].x + pills[1].w + 1)).toBeNull();
+});
+
+test("a ghost pill with no room on its row is not drawn; the summary is", () => {
+  recordCalls();
+  const ctx = HTMLCanvasElement.prototype.getContext.call(document.createElement("canvas"), "2d") as CanvasRenderingContext2D;
+  const draw = (width: number) =>
+    drawGraph({
+      ctx,
+      width,
+      height: ROW_HEIGHT,
+      dpr: 1,
+      scrollTop: 0,
+      rowCount: 1,
+      row: () => row(0),
+      selectedOid: null,
+      theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "12px x" },
+      lanes: 1,
+      now: 0,
+      text: new TextFitter(),
+      ghost: { label: { oid: row(0).oid, text: "main" }, parents: [] },
+    });
+  draw(800);
+  expect(count("roundRect")).toBe(1);
+  expect(texts).toContain("main");
+  // 300 px wide: the author's column starts at 60, and labels need to start before 20.
+  draw(300);
+  expect(count("roundRect")).toBe(0);
+  expect(texts).not.toContain("main");
+});
+
+describe("dragging from the graph", () => {
+  const refsOf = (head: string): Refs_Serialize => ({
+    head: { Branch: head },
+    locals: [],
+    remotes: [],
+    tags: [],
+    stashes: [],
+  });
+  let dropped: Mock<(source: DragSource, x: number, y: number) => void>;
+  let stopTarget: () => void;
+  let workingRow: HTMLElement;
+
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+    workingRow = document.createElement("div");
+    workingRow.getBoundingClientRect = () => new DOMRect(0, -100, 800, ROW_HEIGHT);
+    document.body.append(workingRow);
+    dropped = vi.fn();
+    const bench = { repoId: 3, refs: () => refsOf("main"), watch: () => ({ signal: new AbortController().signal, stop() {} }), openDialog() {} };
+    stopTarget = setDropTarget(3, { bench, row: () => workingRow, drop: dropped });
+  });
+  afterEach(() => {
+    fireEvent.blur(window);
+    fireEvent.pointerDown(document.body);
+    stopTarget();
+    workingRow.remove();
+  });
+
+  const at = (index: number) => index * ROW_HEIGHT + 5;
+  const scroller = () => screen.getByLabelText("Commit graph");
+  /** Presses at (x, y in the graph) and moves `by` px to the right. */
+  function press(x: number, y: number, by: number, over: Partial<PointerEventInit> = {}) {
+    fireEvent.pointerDown(scroller(), { button: 0, clientX: x, clientY: y, pointerId: 1, ...over });
+    fireEvent.pointerMove(scroller(), { clientX: x + by, clientY: y, pointerId: 1 });
+  }
+  const source = () => currentDrag()?.source ?? null;
+
+  async function showGraph() {
+    recordCalls();
+    core.rowAt = (i) =>
+      i === 3
+        ? {
+            ...row(3),
+            refs: [
+              { name: "HEAD", kind: "Head" },
+              { name: "feature", kind: "Local" },
+              { name: "main", kind: "Local" },
+              { name: "v1", kind: "Tag" },
+            ],
+          }
+        : row(i);
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} refs={() => refsOf("main")} />);
+    await frame();
+    await frame();
+    await frame();
+  }
+  let onSelect: Mock<(oid: string | null) => void>;
+  beforeEach(() => {
+    onSelect = vi.fn();
+  });
+
+  test("a press on a row moved 10 px drags its commit, by id", async () => {
+    await showGraph();
+    press(400, at(3), 10);
+    expect(source()).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
+  });
+
+  test("a press on another branch's or a tag's pill drags that reference; on the current branch's or HEAD's, the commit", async () => {
+    await showGraph();
+    const [head, feature, main, tag] = pillsOn(3);
+    press(feature.x + 2, at(3), 10);
+    expect(source()).toEqual({ kind: "Ref", target: { kind: "Local", name: "feature", oid: row(3).oid, isHead: false } });
+    fireEvent.pointerUp(scroller(), { pointerId: 1 });
+    press(tag.x + 2, at(3), 10);
+    expect(source()).toEqual({ kind: "Ref", target: { kind: "Tag", name: "v1", oid: row(3).oid } });
+    fireEvent.pointerUp(scroller(), { pointerId: 1 });
+    for (const pill of [head, main]) {
+      press(pill.x + 2, at(3), 10);
+      expect(source()).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
+      fireEvent.pointerUp(scroller(), { pointerId: 1 });
+    }
+  });
+
+  test("the scrollbar's 16 px, a row not loaded and the space below the last row start nothing", async () => {
+    await showGraph();
+    press(800 - 16, at(3), -10);
+    expect(source()).toBeNull();
+    fireEvent.pointerUp(scroller(), { pointerId: 1 });
+    // Far below: the row exists but its data has not been asked for.
+    scroller().scrollTop = 50_000 * ROW_HEIGHT;
+    press(400, at(10), 10);
+    expect(source()).toBeNull();
+    fireEvent.pointerUp(scroller(), { pointerId: 1 });
+    cleanup();
+    commands.graphLen.mockResolvedValue(len({ known: 5 }));
+    await showGraph();
+    press(400, at(6), 10);
+    expect(source()).toBeNull();
+  });
+
+  test("a press moved 3 px then clicked selects the row as before; a drag selects nothing", async () => {
+    await showGraph();
+    press(400, at(2), 3);
+    expect(source()).toBeNull();
+    fireEvent.pointerUp(scroller(), { clientX: 403, clientY: at(2), pointerId: 1 });
+    fireEvent.click(scroller(), { clientX: 403, clientY: at(2) });
+    expect(onSelect).toHaveBeenCalledWith(row(2).oid);
+    onSelect.mockClear();
+    press(400, at(4), 10);
+    fireEvent.pointerUp(scroller(), { clientX: 410, clientY: at(4), pointerId: 1 });
+    fireEvent.click(scroller(), { clientX: 410, clientY: at(4) });
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  test("a graph replaced during a drag: the drop still names the commit pressed", async () => {
+    await showGraph();
+    press(400, at(3), 10);
+    core.generation = 1;
+    core.rowAt = (i) => row(i, "n");
+    await replaceGraph(1);
+    await frame();
+    await frame();
+    fireEvent.pointerMove(scroller(), { clientX: 400, clientY: -90, pointerId: 1 });
+    fireEvent.pointerUp(scroller(), { clientX: 400, clientY: -90, pointerId: 1 });
+    expect(dropped).toHaveBeenCalledWith({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } }, 400, -90);
+  });
 });

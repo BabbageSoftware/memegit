@@ -9,7 +9,7 @@
  * parent's dot with a line to it from the top of lane 0. With no ghost a frame does one
  * null check more than without the feature.
  */
-import type { GraphRow, RefKind } from "../../ipc/bindings";
+import type { GraphRow, RefKind, RefLabel } from "../../ipc/bindings";
 import type { GhostMarks } from "../ghost/ghostText";
 
 /** Height of one row, in CSS pixels. */
@@ -99,6 +99,50 @@ export function visibleRange(scrollTop: number, height: number, rowCount: number
   return [first, Math.max(first, last)];
 }
 
+/** The width of the graph column for `lanes` lanes in a canvas `width` wide. */
+export function graphColumnWidth(lanes: number, width: number): number {
+  return Math.min(PAD + lanes * LANE_WIDTH, Math.floor(width * MAX_GRAPH_SHARE));
+}
+
+/** Where the author's column starts in a canvas `width` wide. */
+function authorColumn(width: number): number {
+  return width - PAD - DATE_WIDTH - PAD - AUTHOR_WIDTH;
+}
+
+/**
+ * Called for each label placed: `index` is its index in the row's labels, or -1 for a
+ * ghost's pill; `shown` is its text cut to fit; it is drawn at `x`, `w` wide.
+ */
+type Place = (index: number, shown: string, x: number, w: number) => void;
+
+/**
+ * The layout of a row's labels, shared by the draw loop and `labelAt`: a ghost's pill
+ * (when `ghost` is not null), then the row's own labels, from `x`, each placed only while
+ * it starts before `end`. Returns the x where the summary starts.
+ */
+function placeLabels(refs: RefLabel[], ghost: string | null, x: number, end: number, text: TextFitter, place: Place): number {
+  for (let k = ghost === null ? 0 : -1; k < refs.length; k++) {
+    if (x > end) break;
+    const shown = text.fit(k < 0 ? ghost! : refs[k].name, Math.min(LABEL_MAX_WIDTH, end - x - 8));
+    const w = text.width(shown) + 8;
+    place(k, shown, x, w);
+    x += w + 4;
+  }
+  return x;
+}
+
+/**
+ * The label of `row` drawn under canvas x, or null. Shares the label layout with the draw
+ * loop; a ghost's pill on the row is not counted.
+ */
+export function labelAt(row: GraphRow, x: number, graphWidth: number, width: number, text: TextFitter): RefLabel | null {
+  let hit: RefLabel | null = null;
+  placeLabels(row.refs, null, graphWidth + PAD, authorColumn(width) - 40, text, (k, _shown, left, w) => {
+    if (x >= left && x < left + w) hit = row.refs[k];
+  });
+  return hit;
+}
+
 export function drawGraph(input: DrawInput): DrawResult {
   const { ctx, width, height, dpr, scrollTop, rowCount, row, selectedOid, theme, now, text, ghost } = input;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -109,7 +153,7 @@ export function drawGraph(input: DrawInput): DrawResult {
 
   const [first, last] = visibleRange(scrollTop, height, rowCount);
   const y = (index: number) => index * ROW_HEIGHT - scrollTop;
-  const graphWidth = Math.min(PAD + input.lanes * LANE_WIDTH, Math.floor(width * MAX_GRAPH_SHARE));
+  const graphWidth = graphColumnWidth(input.lanes, width);
   const laneX = (lane: number) => PAD + lane * LANE_WIDTH + LANE_WIDTH / 2;
   const colour = (n: number) => theme.lanes[n % theme.lanes.length];
 
@@ -182,7 +226,15 @@ export function drawGraph(input: DrawInput): DrawResult {
 
   // Text.
   const dateX = width - PAD - DATE_WIDTH;
-  const authorX = dateX - PAD - AUTHOR_WIDTH;
+  const authorX = authorColumn(width);
+  // What the label callback draws for the row in hand.
+  let cy = 0;
+  let labels: RefLabel[] = [];
+  let laneColour = "";
+  const place: Place = (k, shown, x, w) => {
+    if (k < 0) drawGhostLabel(ctx, theme, shown, x, w, cy);
+    else drawLabel(ctx, theme, shown, labels[k].kind, laneColour, x, w, cy);
+  };
   for (let i = first; i < last; i++) {
     const r = row(i);
     if (!r) {
@@ -192,13 +244,10 @@ export function drawGraph(input: DrawInput): DrawResult {
     drawn++;
     for (const e of r.edges) lanesUsed = Math.max(lanesUsed, e.from + 1, e.to + 1);
     lanesUsed = Math.max(lanesUsed, r.lane + 1);
-    const cy = y(i) + ROW_HEIGHT / 2;
-    let x = graphWidth + PAD;
-    if (i === ghostRow) x = drawGhostLabel(ctx, text, theme, ghost!.label!.text, x, cy, authorX - 40 - x) + 4;
-    for (const ref of r.refs) {
-      if (x > authorX - 40) break;
-      x = drawLabel(ctx, text, theme, ref.name, ref.kind, colour(r.color), x, cy, authorX - 40 - x) + 4;
-    }
+    cy = y(i) + ROW_HEIGHT / 2;
+    labels = r.refs;
+    laneColour = colour(r.color);
+    const x = placeLabels(r.refs, i === ghostRow ? ghost!.label!.text : null, graphWidth + PAD, authorX - 40, text, place);
     ctx.fillStyle = theme.fg;
     ctx.fillText(text.fit(r.summary, authorX - PAD - x), x, cy);
     ctx.fillStyle = theme.muted;
@@ -253,10 +302,8 @@ function drawGhostParents(
   return labelRow;
 }
 
-/** A ghost's pill: dashed, stroked only, its text in the accent colour; returns the x just past it. */
-function drawGhostLabel(ctx: CanvasRenderingContext2D, text: TextFitter, theme: Theme, name: string, x: number, cy: number, room: number): number {
-  const shown = text.fit(name, Math.min(LABEL_MAX_WIDTH, room - 8));
-  const w = text.width(shown) + 8;
+/** A ghost's pill: dashed, stroked only, its text in the accent colour. */
+function drawGhostLabel(ctx: CanvasRenderingContext2D, theme: Theme, shown: string, x: number, w: number, cy: number) {
   ctx.beginPath();
   ctx.roundRect(x, cy - 8, w, 16, 8);
   ctx.setLineDash(GHOST_DASH);
@@ -266,23 +313,10 @@ function drawGhostLabel(ctx: CanvasRenderingContext2D, text: TextFitter, theme: 
   ctx.setLineDash(NO_DASH);
   ctx.fillStyle = theme.accent;
   ctx.fillText(shown, x + 4, cy);
-  return x + w;
 }
 
-/** A reference label; returns the x just past it. */
-function drawLabel(
-  ctx: CanvasRenderingContext2D,
-  text: TextFitter,
-  theme: Theme,
-  name: string,
-  kind: RefKind,
-  laneColour: string,
-  x: number,
-  cy: number,
-  room: number,
-): number {
-  const shown = text.fit(name, Math.min(LABEL_MAX_WIDTH, room - 8));
-  const w = text.width(shown) + 8;
+/** A reference label, `w` wide at `x`. */
+function drawLabel(ctx: CanvasRenderingContext2D, theme: Theme, shown: string, kind: RefKind, laneColour: string, x: number, w: number, cy: number) {
   const top = cy - 8;
   ctx.beginPath();
   ctx.roundRect(x, top, w, 16, kind === "Tag" ? 1 : 8);
@@ -301,7 +335,6 @@ function drawLabel(
     ctx.fillStyle = kind === "Tag" ? theme.fg : theme.muted;
   }
   ctx.fillText(shown, x + 4, cy);
-  return x + w;
 }
 
 /** "45s", "12m", "3h", "6d"; older than four weeks, the date. */
