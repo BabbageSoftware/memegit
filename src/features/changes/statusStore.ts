@@ -4,18 +4,24 @@
  * per panel.
  *
  * Reads never overlap: one asked for while another runs is made once that one ends, so
- * answers arrive in order and an older status never replaces a newer one. The status is
+ * answers arrive in order and an older status never replaces a newer one.
  * A read that answers exactly what was read last tells no one, so an unchanged status
- * re-renders nothing. The status is
- * read when a listener subscribes (unless a read is already on its way, whose answer
- * it then gets), on every `RepoChanged` of the repository (the
- * operation in progress follows `Refs`, the files `Worktree` and `Index`), and when
+ * re-renders nothing.
+ *
+ * The one prediction the interface makes lives here: when a whole-file stage or unstage
+ * succeeds, `moveEarly` moves its rows at once, from the status held, where that status
+ * determines the result (`earlyStatus`). The read made after the write replaces them; a
+ * read that started before the move is not applied, and is made again.
+ *
+ * The status is read when a listener subscribes (unless a read is already on its way,
+ * whose answer it then gets), on every `RepoChanged` of the repository (the operation
+ * in progress follows `Refs`, the files `Worktree` and `Index`), and when
  * `refreshStatus` asks, as after every write. Once the repository is gone nothing more
  * is read. With no listener left, the repository's entry is dropped and late answers are
  * ignored.
  */
 import { useEffect, useState } from "react";
-import { commands, type RepoId, type Status } from "../../ipc/bindings";
+import { commands, type FileChange, type RepoId, type Status } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { notifyError } from "../oplog/Notice";
@@ -34,6 +40,8 @@ type Entry = {
   listeners: Set<StatusListener>;
   running: boolean;
   again: boolean;
+  /** Early moves made so far: a read started before the latest one is not applied. */
+  moves: number;
   gone: boolean;
   dropped: boolean;
   stops: (() => void)[];
@@ -48,11 +56,17 @@ function read(repoId: RepoId, e: Entry) {
     return;
   }
   e.running = true;
+  const moves = e.moves;
   commands
     .status(repoId)
     .then(
       (s) => {
         if (e.dropped || e.gone) return;
+        // Rows moved early after this read started: it may hold the old lists. Read again.
+        if (e.moves !== moves) {
+          e.again = true;
+          return;
+        }
         if (!e.failed && e.last && sameStatus(e.last, s)) return;
         e.failed = false;
         e.last = s;
@@ -88,11 +102,153 @@ function sameStatus(a: Status, b: Status): boolean {
   );
 }
 
+/** A whole-file write whose rows move early: `commands.stage` or `commands.unstage`. */
+export type FileWrite = "stage" | "unstage";
+
+type Kind = FileChange["kind"];
+/** A file's entries after the write; undefined when the held status does not determine them. */
+type Outcome = { staged: Kind | null; unstaged: Kind | null } | undefined;
+
+/**
+ * Staging a whole file (`git add --all`): the index takes the working tree's version,
+ * so the file leaves the unstaged list and is staged as HEAD compared with the working
+ * tree. `s` and `u` are its staged and unstaged kinds before.
+ */
+function staged(s: Kind | null, u: Kind | null): Outcome {
+  const to = (kind: Kind | null): Outcome => ({ staged: kind, unstaged: null });
+  if (s === null) {
+    if (u === "Modified" || u === "TypeChanged" || u === "Deleted" || u === "Added") return to(u);
+    if (u === "Untracked") return to("Added");
+  }
+  if ((s === "Modified" || s === "TypeChanged") && u === "Deleted") return to("Deleted");
+  // A type change against the index or against HEAD stays one against HEAD.
+  if ((s === "Modified" && u === "TypeChanged") || (s === "TypeChanged" && u === "Modified")) return to("TypeChanged");
+  if (s === "Added") {
+    if (u === "Modified" || u === "TypeChanged") return to("Added");
+    if (u === "Deleted") return to(null);
+  }
+  // Modified twice, type changed twice, or deleted and untracked again: the working tree may match HEAD.
+  return undefined;
+}
+
+/**
+ * Unstaging a whole file (`git restore --staged`): the index takes HEAD's version, so
+ * the file leaves the staged list and is listed unstaged as HEAD compared with the
+ * working tree. A staged addition is never moved: its folder may hold nothing tracked
+ * afterwards (then Git lists the folder, not the file), and on an unborn branch every
+ * staged file is one.
+ */
+function unstaged(s: Kind | null, u: Kind | null): Outcome {
+  const to = (kind: Kind | null): Outcome => ({ staged: null, unstaged: kind });
+  if (s === "Modified" || s === "TypeChanged") {
+    if (u === null) return to(s);
+    if (u === "Deleted") return to("Deleted");
+    if (u !== s && (u === "Modified" || u === "TypeChanged")) return to("TypeChanged");
+  }
+  if (s === "Deleted" && u === null) return to("Deleted");
+  return undefined;
+}
+
+/** The folders above `path`, each ending in `/`. */
+function ancestors(path: string): string[] {
+  const out: string[] = [];
+  for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) out.push(path.slice(0, i + 1));
+  return out;
+}
+
+const isSurrogate = (c: number) => c >= 0xd800 && c <= 0xdfff;
+
+/** The core's order: by the paths' UTF-8 bytes, which is code point order. */
+function byPath(a: FileChange, b: FileChange): number {
+  const x = a.path;
+  const y = b.path;
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const p = x.charCodeAt(i);
+    const q = y.charCodeAt(i);
+    if (p === q) continue;
+    // A surrogate is part of a code point above every one a single unit holds.
+    if (isSurrogate(p) !== isSurrogate(q)) return isSurrogate(p) ? 1 : -1;
+    return p - q;
+  }
+  return x.length - y.length;
+}
+
+/** Merges two lists sorted by {@link byPath}. */
+function merge(a: FileChange[], b: FileChange[]): FileChange[] {
+  if (b.length === 0) return a;
+  const out: FileChange[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) out.push(byPath(a[i], b[j]) <= 0 ? a[i++] : b[j++]);
+  return out.concat(a.slice(i), b.slice(j));
+}
+
+/**
+ * The status a successful `write` of whole files `paths` leads to, computed from the
+ * held status `s`, in the core's order. Only files whose result `s` determines move; the
+ * rest stay as they are for the next read to show: an untracked folder, a rename, a
+ * conflicted or unlisted path, a file whose working tree may match HEAD, a staged
+ * addition or deletion Git may pair with another into a rename, and a file whose
+ * removal from the index or return to it may change how its folder is listed. Returns
+ * `s` itself when nothing moves.
+ */
+export function earlyStatus(s: Status, write: FileWrite, paths: string[]): Status {
+  const stagedBy = new Map(s.staged.map((c) => [c.path, c]));
+  const unstagedBy = new Map(s.unstaged.map((c) => [c.path, c]));
+  const moves = new Map<string, NonNullable<Outcome>>();
+  let unknown = false;
+  for (const path of new Set(paths)) {
+    const was = { s: stagedBy.get(path), u: unstagedBy.get(path) };
+    const outcome =
+      path.endsWith("/") || was.s?.old_path || was.u?.old_path
+        ? undefined
+        : (write === "stage" ? staged : unstaged)(was.s?.kind ?? null, was.u?.kind ?? null);
+    if (outcome) moves.set(path, outcome);
+    else unknown = true;
+  }
+  const pairable = (o: NonNullable<Outcome>) => o.staged === "Added" || o.staged === "Deleted";
+  if (write === "stage") {
+    // Git pairs a staged addition and deletion of similar content into a rename.
+    const after = [...s.staged.filter((c) => !moves.has(c.path)).map((c) => c.kind), ...[...moves.values()].map((o) => o.staged)];
+    const pairs = after.includes("Renamed") || (after.includes("Added") && after.includes("Deleted"));
+    // A path whose result is unknown (an untracked folder, say) may add the other half.
+    if ([...moves.values()].some(pairable) && (unknown || pairs)) {
+      for (const [path, o] of moves) if (pairable(o)) moves.delete(path);
+    }
+    // Leaving the index can leave a folder holding only untracked files, listed as one entry.
+    const holdsUntracked = new Set(
+      s.unstaged.filter((c) => c.kind === "Untracked" && !moves.has(c.path)).flatMap((c) => ancestors(c.path)),
+    );
+    for (const [path, o] of moves) {
+      if (o.staged !== null && o.staged !== "Deleted") continue;
+      if (ancestors(path).some((d) => holdsUntracked.has(d))) moves.delete(path);
+    }
+  } else {
+    // Returning to the index takes the file, or a folder above it, out of an untracked folder entry.
+    const folders = new Set(s.unstaged.filter((c) => c.kind === "Untracked" && c.path.endsWith("/")).map((c) => c.path));
+    for (const path of moves.keys()) {
+      const inFolder = [...ancestors(path), `${path}/`].some((d) => folders.has(d));
+      if (stagedBy.get(path)?.kind === "Deleted" && inFolder) moves.delete(path);
+    }
+  }
+  if (moves.size === 0) return s;
+  const entries = (side: "staged" | "unstaged") =>
+    [...moves]
+      .filter(([, o]) => o[side] !== null)
+      .map(([path, o]): FileChange => ({ path, old_path: null, kind: o[side]! }))
+      .sort(byPath);
+  return {
+    ...s,
+    staged: merge(s.staged.filter((c) => !moves.has(c.path)), entries("staged")),
+    unstaged: merge(s.unstaged.filter((c) => !moves.has(c.path)), entries("unstaged")),
+  };
+}
+
 /** Follows `repoId`'s status; returns the function that stops following it. */
 export function subscribeStatus(repoId: RepoId, listener: StatusListener): () => void {
   let e = entries.get(repoId);
   if (!e) {
-    const entry: Entry = { last: null, failed: false, listeners: new Set(), running: false, again: false, gone: false, dropped: false, stops: [] };
+    const entry: Entry = { last: null, failed: false, listeners: new Set(), running: false, again: false, moves: 0, gone: false, dropped: false, stops: [] };
     entry.stops = [
       onRepoChanged(repoId, () => read(repoId, entry)),
       onRepoGone(repoId, () => (entry.gone = true)),
@@ -117,6 +273,22 @@ export function subscribeStatus(repoId: RepoId, listener: StatusListener): () =>
 export function refreshStatus(repoId: RepoId): void {
   const e = entries.get(repoId);
   if (e) read(repoId, e);
+}
+
+/**
+ * After a successful whole-file `write` of `paths`: moves their rows between the lists at
+ * once (see {@link earlyStatus}), without waiting for the status read. The caller reads
+ * the status after every write all the same; that read confirms or corrects the move.
+ * Nothing moves while no status is held.
+ */
+export function moveEarly(repoId: RepoId, write: FileWrite, paths: string[]): void {
+  const e = entries.get(repoId);
+  if (!e?.last || e.gone || e.dropped) return;
+  const s = earlyStatus(e.last, write, paths);
+  if (s === e.last) return;
+  e.moves++;
+  e.last = s;
+  for (const l of [...e.listeners]) l.status(s);
 }
 
 /** The latest status of `repoId`; null until the first read is in. */

@@ -220,9 +220,15 @@ export function stagedListPainted(staged: string[]): void {
  * The staging timing: clicks the Stage button of the first unstaged file (an element
  * with `data-stage-path`, not an untracked folder) and times the click until the staged
  * list showing that file has been presented, sending it as `StageShown`. Resolves with
- * the time.
+ * the time. It clicks only once the login shell's environment lookup has ended
+ * (`shell_env_fallback` answers then, or fails), so the timing does not include a write's
+ * wait for it, which only a write within moments of launch pays.
  */
 export async function runStageScript(): Promise<number> {
+  await commands.shellEnvFallback().then(
+    () => {},
+    (e) => console.error("shell_env_fallback failed", e),
+  );
   const button = await waitForElement(
     () => [...document.querySelectorAll<HTMLElement>("[data-stage-path]")].find((el) => !el.dataset.stagePath!.endsWith("/")),
     "unstaged file to stage",

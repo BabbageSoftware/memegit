@@ -1,6 +1,8 @@
 //! Staging, unstaging, discarding and committing. Paths are repo-relative. Each command
 //! reports the views it may have changed as soon as it returns, whether it succeeded or
-//! failed, so the interface refetches real state and never predicts it.
+//! failed, so the interface refetches real state and never predicts it, with one
+//! exception: when a whole-file stage or unstage succeeds, the interface moves the rows
+//! between its lists at once, and the status read that follows corrects them.
 //!
 //! `op_id`, when given, names the write as an operation (a UUID the interface makes, as
 //! for fetch): `op_cancel` then stops it, ending it as `Cancelled`. Without one the write

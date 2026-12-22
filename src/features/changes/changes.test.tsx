@@ -130,7 +130,8 @@ beforeEach(() => {
   listeners.map.clear();
   clearNotices();
   resetBottomPanel();
-  commands.status.mockResolvedValue(status());
+  // An answer a test queued and never used is not left for the next test.
+  commands.status.mockReset().mockResolvedValue(status());
   commands.diffWorktreeFile.mockResolvedValue(diff("b.txt", "stamp-1"));
   for (const write of [commands.stage, commands.unstage, commands.stageLines, commands.unstageLines, commands.discard]) {
     write.mockResolvedValue(null);
@@ -588,4 +589,122 @@ test("a path with a line break in it cannot add lines to the Discard confirmatio
   expect(dialog.textContent).toContain("a[U+000A][U+000A]All is safe.txt");
   fireEvent.keyDown(dialog, { key: "Escape" });
   await settle();
+});
+
+/** The paths each list shows. */
+function lists() {
+  const names = (label: string) =>
+    within(screen.getByRole("list", { name: label }))
+      .queryAllByRole("button")
+      .map((b) => b.title)
+      .filter((t) => !/^(Stage|Unstage|Discard) /.test(t));
+  return { unstaged: names("Unstaged changes"), staged: names("Staged changes") };
+}
+
+test("after a successful stage the staged list shows the file while the status read is still pending", async () => {
+  await show();
+  const read = deferred<Status_Serialize>();
+  commands.status.mockReturnValue(read.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Stage b.txt" }));
+  await settle();
+  // The read is made after the write, as before, and has not answered yet.
+  expect(commands.status).toHaveBeenCalledTimes(2);
+  expect(lists()).toEqual({ unstaged: ["c/"], staged: ["a.txt", "b.txt"] });
+  const { stagedListPainted } = await import("../../measure/measure");
+  expect(vi.mocked(stagedListPainted)).toHaveBeenLastCalledWith(["a.txt", "b.txt"]);
+  await act(async () => read.resolve(status({ staged: [{ path: "a.txt", old_path: null, kind: "Added" }, { path: "b.txt", old_path: null, kind: "Modified" }], unstaged: [{ path: "c/", old_path: null, kind: "Untracked" }] })));
+  await settle();
+  expect(lists()).toEqual({ unstaged: ["c/"], staged: ["a.txt", "b.txt"] });
+});
+
+test("a read started before the write that answers the old status does not put the lists back", async () => {
+  await show();
+  const op = deferred<null>();
+  commands.stage.mockReturnValueOnce(op.promise);
+  const old = deferred<Status_Serialize>();
+  const after = deferred<Status_Serialize>();
+  commands.status.mockReturnValueOnce(old.promise).mockReturnValueOnce(after.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Stage b.txt" }));
+  // A change arrives while the write runs: its read starts before the write has finished.
+  await emit("changed", { id: 1, scopes: ["Worktree"] });
+  expect(commands.status).toHaveBeenCalledTimes(2);
+  await act(async () => op.resolve(null));
+  await settle();
+  expect(lists()).toEqual({ unstaged: ["c/"], staged: ["a.txt", "b.txt"] });
+  await act(async () => old.resolve(status()));
+  await settle();
+  expect(lists()).toEqual({ unstaged: ["c/"], staged: ["a.txt", "b.txt"] });
+  // A read made after the write follows, and its answer is shown.
+  expect(commands.status).toHaveBeenCalledTimes(3);
+  await act(async () => after.resolve(status({ unstaged: [] })));
+  await settle();
+  expect(lists()).toEqual({ unstaged: [], staged: ["a.txt"] });
+});
+
+test("a confirming read that differs from the early lists replaces them", async () => {
+  await show();
+  const read = deferred<Status_Serialize>();
+  commands.status.mockReturnValueOnce(read.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Stage b.txt" }));
+  await settle();
+  expect(lists()).toEqual({ unstaged: ["c/"], staged: ["a.txt", "b.txt"] });
+  // b.txt was changed again as it was staged.
+  await act(async () =>
+    read.resolve(status({ staged: [{ path: "a.txt", old_path: null, kind: "Added" }, { path: "b.txt", old_path: null, kind: "Modified" }] })),
+  );
+  await settle();
+  expect(lists()).toEqual({ unstaged: ["b.txt", "c/"], staged: ["a.txt", "b.txt"] });
+});
+
+test("a failed, refused or cancelled stage moves nothing", async () => {
+  await show();
+  const before = lists();
+  commands.status.mockReturnValue(new Promise(() => {}));
+  commands.stage.mockRejectedValueOnce({ kind: "GitFailed", message: "git add failed.", detail: null });
+  fireEvent.click(screen.getByRole("button", { name: "Stage b.txt" }));
+  await settle();
+  expect(lists()).toEqual(before);
+  commands.stage.mockRejectedValueOnce({ kind: "Cancelled", message: "Cancelled.", detail: null });
+  fireEvent.click(screen.getByRole("button", { name: "Stage b.txt" }));
+  await settle();
+  expect(lists()).toEqual(before);
+  // Refused: another write of the repository is running.
+  const other = deferred<null>();
+  runWrite(1, "Fetching", () => other.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Stage all" }));
+  await settle();
+  expect(lists()).toEqual(before);
+  await act(async () => other.resolve(null));
+});
+
+test("an untracked folder and a rename do not move early", async () => {
+  commands.status.mockResolvedValue(
+    status({
+      staged: [{ path: "new.txt", old_path: "old.txt", kind: "Renamed" }],
+      unstaged: [{ path: "c/", old_path: null, kind: "Untracked" }],
+    }),
+  );
+  await show();
+  commands.status.mockReturnValue(new Promise(() => {}));
+  fireEvent.click(screen.getByRole("button", { name: "Stage c/" }));
+  await settle();
+  expect(commands.stage).toHaveBeenCalledWith(1, ["c/"], expect.any(String));
+  fireEvent.click(screen.getByRole("button", { name: "Unstage new.txt" }));
+  await settle();
+  expect(commands.unstage).toHaveBeenCalledWith(1, ["old.txt", "new.txt"], expect.any(String));
+  expect(lists()).toEqual({ unstaged: ["c/"], staged: ["old.txt → new.txt"] });
+});
+
+test("unstage all moves the rows at once", async () => {
+  await show();
+  commands.status.mockReturnValue(new Promise(() => {}));
+  commands.status.mockClear();
+  // a.txt is a staged addition: it waits for the read. Stage all first gives a modification to unstage.
+  fireEvent.click(screen.getByRole("button", { name: "Stage all" }));
+  await settle();
+  expect(lists()).toEqual({ unstaged: ["c/"], staged: ["a.txt", "b.txt"] });
+  fireEvent.click(screen.getByRole("button", { name: "Unstage all" }));
+  await settle();
+  expect(commands.unstage).toHaveBeenCalledWith(1, ["a.txt", "b.txt"], expect.any(String));
+  expect(lists()).toEqual({ unstaged: ["b.txt", "c/"], staged: ["a.txt"] });
 });
