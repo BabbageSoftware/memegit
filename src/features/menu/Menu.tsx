@@ -1,8 +1,9 @@
 /**
  * A context menu at a point: mounted when opened, unmounted when closed. Focus moves to
- * its first enabled item; Up and Down (wrapping), Home and End move between items, and
- * the pointer moving onto an enabled item gives it the focus, so one item is highlighted,
- * never two (a disabled item never has the focus). Enter or Space chooses one; Escape,
+ * its first enabled item, or to the menu's box when no item is enabled; Up and Down
+ * (wrapping), Home and End move between items, and the pointer moving onto an enabled
+ * item gives it the focus, so one item is highlighted, never two (a disabled item never
+ * has the focus). Enter or Space chooses one; Escape,
  * Tab, a press outside, losing the window or a modal layer coming up
  * (`layout/layers.ts`) closes it.
  * Focus then returns to what had it before the menu opened, if it is still there.
@@ -62,7 +63,7 @@ export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
   useEffect(() => {
     const el = box.current;
     before.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    buttons()[0]?.focus();
+    (buttons()[0] ?? el)?.focus();
     const outside = (e: PointerEvent) => {
       if (!box.current?.contains(e.target as Node)) close.current();
     };
@@ -104,10 +105,12 @@ export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
       ref={box}
       role="menu"
       aria-label={label}
+      // Takes the focus when no item can, so Escape and Tab still close the menu.
+      tabIndex={-1}
       onKeyDown={onKeyDown}
       onContextMenu={(e) => e.preventDefault()}
       style={{ left: at.x, top: at.y }}
-      className="fixed z-40 flex max-w-md min-w-48 flex-col rounded-md border border-border bg-bg py-1 text-sm text-fg shadow-lg"
+      className="fixed z-40 flex outline-none max-w-md min-w-48 flex-col rounded-md border border-border bg-bg py-1 text-sm text-fg shadow-lg"
     >
       {items.map((item, i) =>
         item === "separator" ? (
