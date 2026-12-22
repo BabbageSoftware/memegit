@@ -84,10 +84,12 @@ You need:
    error says "The undo stopped half-way: … Could not write "notes/two/b.txt" back.
    Press ⌘Z to finish it." `notes/one/a.txt` is back; `notes/two/b.txt` is not. The
    operation log shows the step as "partly undone" with a **Finish undo** button. Run
-   `chmod u+w notes/two` in the terminal panel. Stage any file (a newer step), then
-   press **Cmd+Z**: the dialog is headed "Finish undo: Discard notes/", not the newer
-   step. Press **Enter**: both files are back, byte for byte, and the row says
-   "undone".
+   `chmod u+w notes/two` in the terminal panel. Change a tracked file and stage it (a
+   newer step); the discard's row still says "partly undone" and has no button. Press
+   **Cmd+Z**: the dialog is headed "Undo: Stage <the file>", the newer step. Press
+   **Enter**: the file is unstaged. Press **Cmd+Z** again: the dialog is headed "Finish
+   undo: Discard notes/". Press **Enter**: both files are back, byte for byte, and the
+   row says "undone".
 8. [ ] A hard reset over a folder where a tracked file was. In the terminal panel,
    replace a tracked file `x.txt` with a folder: `rm x.txt && mkdir x.txt && echo keep >
    x.txt/inside.txt`. Right-click an older commit, **Reset main here: hard…**, confirm:

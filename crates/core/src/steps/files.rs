@@ -191,12 +191,19 @@ pub(crate) fn record_before(
                 record.new_folders = new_folders(repo.workdir(), &saved);
                 record.content = saved;
             }
-            Content::TooLarge(_) | Content::TooManyFiles(_)
+            outgrew @ (Content::TooLarge(_) | Content::TooManyFiles(_))
                 if promise_covers(store.promised(), spec) =>
             {
+                let message = match outgrew {
+                    Content::TooManyFiles(files) => format!(
+                        "What undo needs is {files} files, more than the {} it keeps a copy of.",
+                        store.file_limit()
+                    ),
+                    _ => "What undo needs is larger than it keeps.".into(),
+                };
                 return Err(CoreError {
                     kind: ErrorKind::Io,
-                    message: "What undo needs is larger than it keeps.".into(),
+                    message,
                     detail: Some(OUTGREW.into()),
                     log_entry: None,
                 });

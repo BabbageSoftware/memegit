@@ -712,8 +712,13 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
 }
 
 /// Runs one action within `turn`; an in-process action is logged as one line. A Git
-/// command that fails counts as having changed nothing (Git refuses before it writes);
-/// in-process work says itself, and one that panicked counts as a change.
+/// command that fails is taken as having changed nothing, so when it was the first
+/// action the step stays undoable from the start. That assumes Git refused before it
+/// wrote, which holds for the refusals these commands meet (a held lock, a path
+/// `--keep` will not touch, a ref that moved) but not for an I/O error part-way through
+/// a checkout; what such a failure wrote is then seen by the next attempt's up-front
+/// checks, which refuse and name it. In-process work says itself whether it changed
+/// anything, and one that panicked counts as a change.
 async fn run_action(turn: &WriteTurn<'_>, action: &Action) -> std::result::Result<(), WorkFailed> {
     match &action.run {
         ActionRun::Git {

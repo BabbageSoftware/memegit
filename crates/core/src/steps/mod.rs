@@ -341,37 +341,38 @@ impl Timeline {
         self.steps.iter().any(|s| s.holds_gc && s.undoable())
     }
 
-    /// What Cmd+Z means, without its first command. A partly undone step comes first,
-    /// wherever it is and whatever is above it: finishing only completes an undo already
-    /// half done, and the guards recaptured at the stop check every action still to run.
+    /// What Cmd+Z means, without its first command: the newest step that can be undone
+    /// or finished. Work done after an undo stopped half-way is therefore undone first,
+    /// newest first, and then the finish is offered: the guards of the half-done undo
+    /// were captured before that work and pass again once it is undone. A step that
+    /// blocks (a push, an open operation) hides the steps that can be undone below it,
+    /// except a partly undone one: finishing only completes work already half done, and
+    /// its guards still check every action, so the target is then its finish.
     pub(crate) fn target(&self) -> UndoTarget {
-        if let Some(step) = self
-            .steps
-            .iter()
-            .rev()
-            .find(|s| s.undo == UndoState::PartlyUndone)
-        {
-            return UndoTarget::Step {
-                number: step.number,
-                title: step.title.clone(),
-                finish: true,
-                first_command: None,
-            };
-        }
-        for step in self.steps.iter().rev() {
+        let act_on = |step: &Step| UndoTarget::Step {
+            number: step.number,
+            title: step.title.clone(),
+            finish: step.undo == UndoState::PartlyUndone,
+            first_command: None,
+        };
+        for (i, step) in self.steps.iter().enumerate().rev() {
             if let Some(block) = step.blocks() {
-                return UndoTarget::Blocked {
-                    number: step.number,
-                    block,
+                return match self
+                    .steps
+                    .iter()
+                    .take(i)
+                    .rev()
+                    .find(|s| s.undo == UndoState::PartlyUndone)
+                {
+                    Some(partly) => act_on(partly),
+                    None => UndoTarget::Blocked {
+                        number: step.number,
+                        block,
+                    },
                 };
             }
             if step.undoable() {
-                return UndoTarget::Step {
-                    number: step.number,
-                    title: step.title.clone(),
-                    finish: step.undo == UndoState::PartlyUndone,
-                    first_command: None,
-                };
+                return act_on(step);
             }
         }
         UndoTarget::Nothing {

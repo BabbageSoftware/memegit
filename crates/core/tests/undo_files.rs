@@ -12,7 +12,7 @@ use std::path::Path;
 use common::{TestRepo, newest, symlink, undo_newest, write_executable};
 use memegit_core::Repo;
 use memegit_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
-use memegit_core::steps::{CannotUndo, Cover, CoverRequest, UndoState, UndoTarget};
+use memegit_core::steps::{CannotUndo, Cover, CoverRequest, UndoState, UndoTarget, Wait};
 use memegit_core::write::patch::LineSelection;
 use memegit_core::write::{ConflictSide, RepoWriter};
 
@@ -826,6 +826,11 @@ async fn a_discard_that_outgrew_its_promise_in_files_is_refused_and_changes_noth
     let before = repo.state();
     let err = writer.discard(&paths(&["out/"])).await.unwrap_err();
     assert!(err.message.starts_with(NO_RECORD), "{err:?}");
+    assert!(
+        err.message
+            .ends_with("What undo needs is 4 files, more than the 3 it keeps a copy of."),
+        "{err:?}"
+    );
     assert_eq!(repo.state(), before);
 }
 
@@ -1031,8 +1036,24 @@ async fn a_partly_undone_step_can_still_be_finished_after_a_push() {
     assert_eq!(state_of(&writer, discard), UndoState::Undone);
 }
 
+/// What the rows of `stage` and `discard` say they wait for.
+fn rows_of(writer: &RepoWriter, stage: u32, discard: u32) -> (Option<Wait>, Option<Wait>) {
+    let list = writer.steps();
+    let wait = |n: u32| {
+        list.steps
+            .iter()
+            .find(|s| s.number == n)
+            .unwrap()
+            .waiting
+            .clone()
+    };
+    (wait(stage), wait(discard))
+}
+
+/// Work done after an undo stopped half-way is undone first, newest first; then the
+/// finish is offered, and its guards, captured before that work, pass again.
 #[tokio::test(flavor = "current_thread")]
-async fn a_partly_undone_step_is_finished_before_a_newer_stage_is_undone() {
+async fn a_step_made_after_a_half_way_stop_is_undone_first_and_then_the_finish() {
     let repo = TestRepo::new();
     repo.write("a.txt", b"one\n");
     repo.write("b.txt", b"b\n");
@@ -1042,21 +1063,76 @@ async fn a_partly_undone_step_is_finished_before_a_newer_stage_is_undone() {
     let (writer, _) = repo.writer();
     let (discard, before) = discard_stopped_half_way(&repo, &writer).await;
 
-    // A stage that leaves the staging area's entries as they are.
+    // A stage of a file with changes: the staging area differs from the stop's.
+    repo.write("b.txt", b"b changed\n");
     writer.stage(&paths(&["b.txt"])).await.unwrap();
     let stage = newest(&writer).number;
-    assert_eq!(state_of(&writer, stage), UndoState::CanBeUndone);
-    let target = writer.steps().target;
-    assert!(is_finish_of(&target, discard), "{target:?}");
-
-    undo_newest(&writer).await.unwrap();
-    assert_eq!(repo.state(), before);
-    assert_eq!(state_of(&writer, discard), UndoState::Undone);
     let target = writer.steps().target;
     assert!(
         matches!(target, UndoTarget::Step { number, finish: false, .. } if number == stage),
         "{target:?}"
     );
+    // The stage is the target; the partly undone step below it waits for it.
+    assert_eq!(
+        rows_of(&writer, stage, discard),
+        (None, Some(Wait::StepAbove))
+    );
+    assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+
+    undo_newest(&writer).await.unwrap();
+    let target = writer.steps().target;
+    assert!(is_finish_of(&target, discard), "{target:?}");
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None);
+    assert_eq!(plan.title, Some("Finish undo: Discard 2 files".into()));
+
+    undo_newest(&writer).await.unwrap();
+    let after = repo.state();
+    assert_eq!(after.index, before.index);
+    assert_eq!(repo.read("a.txt"), b"two\n");
+    assert_eq!(repo.read("new.txt"), b"new\n");
+    assert_eq!(repo.read("b.txt"), b"b changed\n");
+    assert_eq!(state_of(&writer, discard), UndoState::Undone);
+}
+
+/// Half-way stop, a push, then a stage of a changed file: the stage above the push is
+/// undone first; then the push does not hide the finish below it.
+#[tokio::test(flavor = "current_thread")]
+async fn after_a_half_way_stop_and_a_push_a_newer_stage_is_undone_first_and_then_the_finish() {
+    let remote = TestRepo::new_bare();
+    let repo = TestRepo::clone_from(&remote);
+    repo.write("a.txt", b"one\n");
+    repo.write("b.txt", b"b\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    repo.write("new.txt", b"new\n");
+    let (writer, _) = repo.writer();
+    let (discard, before) = discard_stopped_half_way(&repo, &writer).await;
+    writer
+        .push(None, None, |_| {}, &memegit_core::write::CancelToken::new())
+        .await
+        .unwrap();
+
+    repo.write("b.txt", b"b changed\n");
+    writer.stage(&paths(&["b.txt"])).await.unwrap();
+    let stage = newest(&writer).number;
+    let target = writer.steps().target;
+    assert!(
+        matches!(target, UndoTarget::Step { number, finish: false, .. } if number == stage),
+        "{target:?}"
+    );
+    // Below the push, the partly undone step waits for the push, not for "the step above".
+    assert_eq!(rows_of(&writer, stage, discard), (None, Some(Wait::Push)));
+
+    undo_newest(&writer).await.unwrap();
+    let target = writer.steps().target;
+    assert!(is_finish_of(&target, discard), "{target:?}");
+    assert_eq!(rows_of(&writer, stage, discard).1, None);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state().index, before.index);
+    assert_eq!(repo.read("a.txt"), b"two\n");
+    assert_eq!(repo.read("new.txt"), b"new\n");
+    assert_eq!(state_of(&writer, discard), UndoState::Undone);
 }
 
 /// The content write-back fails after it wrote the first of two files: the step is partly
