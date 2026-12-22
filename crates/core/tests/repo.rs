@@ -194,3 +194,55 @@ fn each_read_handle_has_an_object_store_of_its_own() {
     assert_eq!(a.git_dir(), b.git_dir());
     assert_eq!(a.workdir(), b.workdir());
 }
+
+#[test]
+fn user_email_is_what_git_resolves() {
+    let t = TestRepo::new();
+    t.git(&["config", "user.email", " Ada@Example.com "]);
+    let email = t.repo().user_email();
+    assert_eq!(email.as_deref(), Some("Ada@Example.com"));
+    assert_eq!(
+        email.as_deref(),
+        Some(t.git(&["config", "user.email"]).trim())
+    );
+}
+
+/// Names the repository [`user_email_in_isolation`] reads, and what it must find.
+const EMAIL_REPO: &str = "MEMEGIT_TEST_EMAIL_REPO";
+
+/// Runs [`user_email_in_isolation`] in a child of this test binary whose environment
+/// keeps Git's system and global configuration out (see [`TestRepo::isolation_env`]):
+/// the core reads configuration in this process, so setting the variables here would
+/// change every other test running beside this one. Panics if the child's check fails.
+fn assert_no_user_email(t: &TestRepo) {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["user_email_in_isolation", "--exact", "--ignored"])
+        .envs(t.isolation_env())
+        .env(EMAIL_REPO, t.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+#[ignore = "run by user_email_is_none_when_unset_or_empty in an isolated child"]
+fn user_email_in_isolation() {
+    let Some(path) = std::env::var_os(EMAIL_REPO) else {
+        return;
+    };
+    let repo = Repo::open(std::path::Path::new(&path)).unwrap();
+    assert_eq!(repo.user_email(), None);
+}
+
+#[test]
+fn user_email_is_none_when_unset_or_empty() {
+    let t = TestRepo::new();
+    t.git(&["config", "--unset", "user.email"]);
+    assert_no_user_email(&t);
+    t.git(&["config", "user.email", ""]);
+    assert_no_user_email(&t);
+}

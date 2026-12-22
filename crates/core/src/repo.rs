@@ -120,6 +120,18 @@ impl Repo {
         head_state(&self.gix_for_read()?)
     }
 
+    /// `user.email` as Git resolves it for this repository, trimmed; `None` when unset or empty.
+    /// Read fresh each call: every scope Git reads (system, global, the repository's own),
+    /// the repository's own value winning. `None` too when the repository cannot be read.
+    pub fn user_email(&self) -> Option<String> {
+        let gix = self.gix_for_read().ok()?;
+        let config = gix.config_snapshot();
+        let email = config.plumbing().string_by("user", None, "email")?;
+        let email = gix::bstr::ByteSlice::to_str_lossy(email.as_slice());
+        let email = email.trim();
+        (!email.is_empty()).then(|| email.to_string())
+    }
+
     /// Turns a repo-relative path from the interface into an absolute path that is
     /// guaranteed to stay inside the working tree, following existing symlinks.
     ///
