@@ -3,6 +3,11 @@ import { StrictMode, useEffect } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
+// The matcher as it is, counted.
+vi.mock("./match", async (original) => {
+  const actual = await original<typeof import("./match")>();
+  return { ...actual, rankItems: vi.fn(actual.rankItems), fuzzyMatch: vi.fn(actual.fuzzyMatch) };
+});
 
 import type { Refs_Serialize, Status } from "../../ipc/bindings";
 import { commands, emit, resetBindings } from "../../test/bindings";
@@ -22,6 +27,7 @@ import { RefMenu } from "../refs/RefMenu";
 import { TabBar } from "../tabs/TabBar";
 import { Palette } from "./Palette";
 import { loadPreviews, previewText, resetPreviewsForTests } from "./previews";
+import { fuzzyMatch, rankItems } from "./match";
 import { installPaletteShortcut, isPaletteShortcut } from "./shortcut";
 import { closePalette, openPalette } from "./store";
 
@@ -702,16 +708,20 @@ test("previews are asked for once, however often they are loaded (StrictMode run
   expect(previewText(null)).toBeNull();
 });
 
-test("a failed previews read is reported and asked again on the next load", async () => {
+test("a failed previews read is reported and asked again when the palette next opens", async () => {
   resetPreviewsForTests();
   commands.previewTemplates.mockRejectedValueOnce({ kind: "Internal", message: "no", detail: null });
   const report = vi.fn();
   loadPreviews(report);
   await settle();
   expect(report).toHaveBeenCalledWith({ kind: "Internal", message: "no", detail: null });
-  loadPreviews(report);
+  expect(previewText("Fetch")).toBeNull();
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
   await settle();
   expect(previewText("Fetch")).toBe(FETCH);
+  expect(optionNamed("Fetch")!.querySelector(".font-mono")!.textContent).toBe("git -c … fetch --all --prune --progress");
 });
 
 // Workspace wiring the palette reaches (review findings of the action list).
@@ -881,4 +891,202 @@ test("step two's title shows repository text with its marks: heading, accessible
   const heading = document.getElementById(screen.getAllByRole("group")[0].getAttribute("aria-labelledby")!)!;
   expect(heading.textContent).toBe(title);
   expect(dialog.textContent).not.toContain("\u202E");
+});
+
+// Final fix wave.
+
+test("references with no commit get no row and are no picker's target, as in the sidebar", async () => {
+  refsNow = {
+    ...REFS,
+    remotes: [...REFS.remotes, { name: "origin/unreadable", oid: null }],
+    tags: [...REFS.tags, { name: "junio-gpg-pub", oid: null }],
+  };
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("junio");
+  expect(labels()).not.toContain("junio-gpg-pub");
+  type("unreadable");
+  expect(labels()).not.toContain("origin/unreadable");
+  type("check out a tag");
+  key("Enter");
+  expect(labels()).toEqual(["v1"]);
+  key("Escape");
+  type("merge into");
+  key("Enter");
+  expect(labels()).toEqual(["feat", "origin/main", "v1"]);
+});
+
+test("a long label truncates inside its row, whose title is the whole text; the list never scrolls sideways", async () => {
+  const long = `src/main/java/com/example/${"deeply/nested/".repeat(8)}TheFileThatMatters.java`;
+  render(<Harness app={makeApp()} ws={workspace({ status: () => ({ ...STATUS, unstaged: [{ path: long, old_path: null, kind: "Modified" }] }) })} />);
+  await settle();
+  pressK();
+  type("thefilethatmatters");
+  const row = optionNamed(long)!;
+  const label = row.firstElementChild!;
+  expect(label.className.split(" ")).toEqual(expect.arrayContaining(["min-w-0", "truncate"]));
+  expect(label.className.split(" ")).not.toContain("shrink-0");
+  expect(label.getAttribute("title")).toBe(long);
+  const right = row.lastElementChild!;
+  expect(right.textContent).toBe("unstaged");
+  expect(right.className.split(" ")).toEqual(expect.arrayContaining(["shrink-0", "max-w-[55%]", "truncate"]));
+  expect(row.className.split(" ")).toContain("flex");
+  expect(screen.getByRole("listbox").className.split(" ")).toEqual(expect.arrayContaining(["overflow-y-auto", "overflow-x-hidden"]));
+});
+
+test("a held Enter (key repeat) never runs a row, in step one or step two", async () => {
+  commands.merge.mockResolvedValue("Done");
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  fireEvent.keyDown(combobox(), { key: "Enter", repeat: true });
+  await settle();
+  expect(commands.fetch).not.toHaveBeenCalled();
+  type("merge into");
+  key("Enter");
+  expect(labels()).toEqual(["feat", "origin/main", "v1"]);
+  const repeated = fireEvent.keyDown(combobox(), { key: "Enter", repeat: true });
+  expect(repeated).toBe(false);
+  await settle();
+  expect(commands.merge).not.toHaveBeenCalled();
+  expect(screen.getByRole("combobox")).toBeTruthy();
+});
+
+test("Cmd+K again closes the palette, from either step, and focus returns to where it was", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  const message = screen.getByRole("textbox", { name: "Commit message" });
+  message.focus();
+  pressK(message);
+  expect(document.activeElement).toBe(combobox());
+  const again = pressK(combobox());
+  expect(again).toBe(false);
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(document.activeElement).toBe(message);
+  pressK(message);
+  type("merge into");
+  key("Enter");
+  expect(labels()).toEqual(["feat", "origin/main", "v1"]);
+  pressK(combobox());
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(document.activeElement).toBe(message);
+});
+
+test("a held Cmd+K (key repeat) neither opens nor closes the palette", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  fireEvent.keyDown(document.body, { key: "k", metaKey: true, repeat: true });
+  expect(screen.queryByRole("combobox")).toBeNull();
+  pressK();
+  fireEvent.keyDown(combobox(), { key: "k", metaKey: true, repeat: true });
+  expect(screen.getByRole("combobox")).toBeTruthy();
+});
+
+test("Cmd+K during an input method's composition leaves the open palette open", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  fireEvent.keyDown(combobox(), { key: "k", metaKey: true, isComposing: true });
+  fireEvent.keyDown(combobox(), { key: "k", metaKey: true, keyCode: 229 });
+  expect(screen.getByRole("combobox")).toBeTruthy();
+});
+
+test("the active disabled row shows why at the right, and Enter on it says why", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  act(() => {
+    runWrite(1, "Pushing alpha", () => new Promise<void>((r) => (release = r)));
+  });
+  const reason = "Wait for “Pushing alpha” to finish";
+  const fetch = optionNamed("Fetch")!;
+  expect(fetch.getAttribute("aria-selected")).toBe("true");
+  expect(fetch.lastElementChild!.textContent).toBe(reason);
+  expect(fetch.querySelector(".font-mono")).toBeNull();
+  key("Enter");
+  expect(live()).toBe(reason);
+  // Not active: the command again.
+  key("ArrowDown");
+  expect(optionNamed("Fetch")!.querySelector(".font-mono")!.textContent).toBe("git -c … fetch --all --prune --progress");
+});
+
+test("the ranking is not run again for arrow keys, the pointer or the count announcement", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("e");
+  const ranks = () => vi.mocked(rankItems).mock.calls.length;
+  const after = ranks();
+  expect(after).toBeGreaterThan(0);
+  key("ArrowDown");
+  key("ArrowDown");
+  key("End");
+  fireEvent.mouseMove(options()[1]);
+  fireEvent.mouseMove(options()[2]);
+  await act(async () => new Promise((r) => setTimeout(r, 450)));
+  expect(live()).toMatch(/results?$/);
+  expect(ranks()).toBe(after);
+  type("ef");
+  expect(ranks()).toBeGreaterThan(after);
+});
+
+test("commit rows carry no match marks", async () => {
+  commands.graphSearch.mockResolvedValue({ generation: 0, complete: true, truncated: false, searched: 10, rows: [3] });
+  commands.graphRows.mockResolvedValue({
+    generation: 0,
+    rows: [{ oid: oid("d"), lane: 0, color: 0, edges: [], is_merge: false, summary: "Fix the alpha bug", author: "alf", time: 0, refs: [] }],
+  });
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  vi.mocked(fuzzyMatch).mockClear();
+  type("alf");
+  await act(async () => new Promise((r) => setTimeout(r, 200)));
+  await settle();
+  const row = optionNamed("Fix the alpha bug")!;
+  expect(row.querySelectorAll("mark").length).toBe(0);
+  expect(vi.mocked(fuzzyMatch).mock.calls.some(([, text]) => text === "Fix the alpha bug")).toBe(false);
+});
+
+test("opening the palette asks for the templates when none are held; rows show them on arrival without a key", async () => {
+  resetPreviewsForTests();
+  commands.previewTemplates.mockClear();
+  let answer: (list: { key: string; template: string }[]) => void = () => {};
+  commands.previewTemplates.mockReturnValueOnce(new Promise((r) => (answer = r)));
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  expect(commands.previewTemplates).toHaveBeenCalledTimes(1);
+  expect(optionNamed("Fetch")!.querySelector(".font-mono")).toBeNull();
+  await act(async () => answer([{ key: "Fetch", template: FETCH }]));
+  expect(optionNamed("Fetch")!.querySelector(".font-mono")!.textContent).toBe("git -c … fetch --all --prune --progress");
+  closePalette();
+  pressK();
+  expect(commands.previewTemplates).toHaveBeenCalledTimes(1);
+});
+
+test("the palette's Amend last commit… turns Amend on and never off", async () => {
+  withHistory();
+  commands.status.mockResolvedValue(CHANGES);
+  render(<WithWorkspace />);
+  await settle();
+  const box = () => screen.getByRole("checkbox", { name: "Amend last commit" }) as HTMLInputElement;
+  fireEvent.click(box());
+  await settle();
+  expect(box().checked).toBe(true);
+  pressK();
+  type("amend");
+  expect(labels()[0]).toBe("Amend last commit…");
+  key("Enter");
+  await settle();
+  expect(box().checked).toBe(true);
+  // The checkbox itself still turns it off.
+  fireEvent.click(box());
+  expect(box().checked).toBe(false);
+  pressK();
+  type("amend");
+  key("Enter");
+  await settle();
+  expect(box().checked).toBe(true);
 });

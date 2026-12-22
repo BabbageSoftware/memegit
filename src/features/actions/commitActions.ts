@@ -5,13 +5,16 @@
  * current branch yet.
  */
 import { checkout, cherryPick, headName, reset, revert, short, type CommitTarget, type Workbench } from "../refs/actions";
+import { oneLine } from "../oplog/text";
 import type { Action, Entry } from "./types";
 
 type Item = Omit<Action, "kind" | "disabled">;
 
 export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: string | null): Entry[] {
   const refs = bench.refs();
+  // In titles, shown as repository text.
   const branch = headName(refs?.head);
+  const shown = oneLine(branch);
   const unborn = refs !== null && "Unborn" in refs.head && refs.head.Unborn !== undefined;
   const id = short(commit.oid);
   const merge = commit.isMerge ? "memegit cannot do this with a merge commit: it needs a choice of parent" : null;
@@ -22,7 +25,7 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
       {
         id: "commit.cherryPick",
         label: `Cherry-pick ${id}`,
-        title: `Applies ${id}'s changes on top of ${branch}`,
+        title: `Applies ${id}'s changes on top of ${shown}`,
         preview: "CherryPick",
         run: () => cherryPick(bench, commit),
       },
@@ -32,7 +35,7 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
       {
         id: "commit.revert",
         label: `Revert ${id}`,
-        title: `Commits the opposite of ${id}'s changes on ${branch}`,
+        title: `Commits the opposite of ${id}'s changes on ${shown}`,
         preview: "Revert",
         run: () => revert(bench, commit),
       },

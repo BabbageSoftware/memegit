@@ -7,12 +7,14 @@
  * Keys: Up/Down move, Home/End jump, Enter runs the row's default, Tab on a reference
  * opens its menu's items (step two), as Enter on a picker opens the references it
  * accepts. Backspace in an empty input or Esc in step two goes back; Esc in step one
- * closes. Running a row closes the palette first, so a confirmation it asks for opens
+ * closes, and Cmd+K closes from either step. A held key's repeats run nothing and toggle
+ * nothing. Running a row closes the palette first, so a confirmation it asks for opens
  * with focus already back where it was before the palette, and returns it there.
  *
  * The input is a combobox over a listbox of labelled groups; the active row is its
  * `aria-activedescendant`. The count of results is said politely after a pause, and
- * step two's title at once.
+ * step two's title at once. Why the active row is disabled is shown at its right and
+ * said when Enter is pressed on it.
  */
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { flushSync } from "react-dom";
@@ -27,8 +29,8 @@ import { oneLine, shortCommand } from "../oplog/text";
 import type { RefTarget } from "../refs/RefMenu";
 import { useCommitSearch } from "./commitSearch";
 import type { Ranges } from "./match";
-import { previewText } from "./previews";
-import { isComposing } from "./shortcut";
+import { previewText, usePreviews } from "./previews";
+import { isComposing, isPaletteShortcut } from "./shortcut";
 import { buildSections, menuRows, pickerRows, refDefault, type Row, type Section } from "./sections";
 import { closePalette, usePaletteOpen } from "./store";
 
@@ -50,6 +52,8 @@ function PaletteDialog() {
   // Re-rendered as writes start and end, so rows follow the write gate live.
   const write = useRunningWrite(ws?.bench.repoId ?? NO_REPO);
   const busy = ws ? busyText(write?.label ?? null) : null;
+  // Re-rendered when the core's templates arrive, so rows show them without a key.
+  usePreviews();
   const [query, setQuery] = useState("");
   const [step, setStep] = useState<(Step & { back: string }) | null>(null);
   const [active, setActive] = useState(0);
@@ -121,7 +125,9 @@ function PaletteDialog() {
   }
 
   function run(row: Row | undefined) {
-    if (!row || disabledOf(row) !== null) return;
+    if (!row) return;
+    const why = disabledOf(row);
+    if (why !== null) return setLive(why);
     switch (row.type) {
       case "action": {
         const entry = row.entry;
@@ -169,6 +175,13 @@ function PaletteDialog() {
    */
   function onLayerKey(e: KeyboardEvent): boolean {
     if (isComposing(e)) return true;
+    // Cmd+K again closes, from either step; the window's listener never sees it.
+    if (isPaletteShortcut(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) closePalette();
+      return true;
+    }
     if (e.key !== "Tab" || e.shiftKey || step) return false;
     const row = rows[at];
     if (row?.type !== "ref") return false;
@@ -196,6 +209,8 @@ function PaletteDialog() {
         return move(last);
       case "Enter":
         e.preventDefault();
+        // A held Enter's repeats would run step two's first row: they run nothing.
+        if (e.repeat) return;
         return run(rows[at]);
       case "Backspace":
         if (step && query === "") {
@@ -236,7 +251,7 @@ function PaletteDialog() {
             onKeyDown={onKeyDown}
             className="w-full shrink-0 border-b border-border bg-bg px-3 py-2 outline-none"
           />
-          <div role="listbox" id={listId} aria-label="Results" className="min-h-0 overflow-y-auto py-1">
+          <div role="listbox" id={listId} aria-label="Results" className="min-h-0 overflow-x-hidden overflow-y-auto py-1">
             {sections.map((s, k) => (
               <div key={`${s.id}:${s.heading}`} role="group" aria-labelledby={`${listId}-${s.id}`}>
                 <div id={`${listId}-${s.id}`} className="px-3 pt-2 pb-0.5 text-xs text-fg-muted">
@@ -287,15 +302,28 @@ function Option({ row, id, active, disabled, onRun, onHover }: OptionProps) {
       onMouseMove={() => !active && onHover()}
       onClick={onRun}
     >
-      <span className="min-w-0 shrink-0 truncate">{marked(row.text, row.ranges)}</span>
-      <Detail row={row} preview={action?.preview ?? null} />
+      <span className="min-w-0 truncate" title={row.text}>
+        {marked(row.text, row.ranges)}
+      </span>
+      <Detail row={row} preview={action?.preview ?? null} why={active ? disabled : null} />
     </div>
   );
 }
 
-/** The row's right side: the Git command an action runs, a file's side, a commit's id. */
-function Detail({ row, preview }: { row: Row; preview: PreviewKey | null }) {
-  const right = "ml-auto min-w-0 truncate text-fg-muted";
+/**
+ * The row's right side: why it is disabled while it is the active row (`why`), else the
+ * Git command an action runs, a file's side, a commit's id. At most a little over half
+ * the row; the label gives way first.
+ */
+function Detail({ row, preview, why }: { row: Row; preview: PreviewKey | null; why: string | null }) {
+  const right = "ml-auto min-w-0 max-w-[55%] shrink-0 truncate text-fg-muted";
+  if (why !== null) {
+    return (
+      <span className={`${right} text-xs`} title={why}>
+        {why}
+      </span>
+    );
+  }
   if (row.type === "action" || row.type === "run") {
     const template = previewText(preview);
     if (!template) return null;

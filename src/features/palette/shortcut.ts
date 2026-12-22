@@ -1,7 +1,9 @@
 /**
  * Cmd+K, the palette's shortcut, from anywhere in the window: a text field, the graph,
  * the terminal (which lets ⌘ keys through to the window and keeps this one from the
- * shell). It opens the palette only while no dialog, confirmation or prompt is open.
+ * shell). It opens the palette only while no dialog, confirmation or prompt is open; a
+ * held key's repeats open nothing. Cmd+K while the palette is open is the palette's own
+ * (it closes it) and does not reach this listener.
  */
 import { topLayer } from "../layout/layers";
 import { openPalette } from "./store";
@@ -25,7 +27,7 @@ export function installPaletteShortcut(): () => void {
   const onKey = (e: KeyboardEvent) => {
     if (isComposing(e) || !isPaletteShortcut(e)) return;
     e.preventDefault();
-    if (topLayer() === null) openPalette();
+    if (!e.repeat && topLayer() === null) openPalette();
   };
   window.addEventListener("keydown", onKey);
   return () => window.removeEventListener("keydown", onKey);

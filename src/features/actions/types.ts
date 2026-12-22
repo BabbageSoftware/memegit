@@ -7,6 +7,7 @@
 import type { RepoId } from "../../ipc/bindings";
 import { writeInFlight } from "../layout/writeGate";
 import type { MenuItem } from "../menu/Menu";
+import { oneLine } from "../oplog/text";
 import type { RefTarget } from "../refs/RefMenu";
 import type { PreviewKey } from "./previewKey";
 
@@ -50,9 +51,9 @@ export function toMenuItem(a: Action): MenuItem {
   return { label: a.label, onSelect: a.run, disabled: !!a.disabled, title: a.disabled ?? a.title, danger: a.danger };
 }
 
-/** The reason writes are disabled while `running` runs, or null. */
+/** The reason writes are disabled while `running` runs, or null. The label may hold repository text. */
 export function busyText(running: string | null): string | null {
-  return running ? `Wait for “${running}” to finish` : null;
+  return running ? `Wait for “${oneLine(running)}” to finish` : null;
 }
 
 /** The reason writes of `repoId` are disabled now, or null. */

@@ -5,6 +5,8 @@
  */
 import { useSyncExternalStore } from "react";
 import { subscribeContext, workspaceContext, type WorkspaceContext } from "../actions/context";
+import { notifyError } from "../oplog/Notice";
+import { loadPreviews } from "./previews";
 
 let open = false;
 let openedOn: WorkspaceContext | null = null;
@@ -27,7 +29,9 @@ function set(next: boolean) {
   for (const l of [...listeners]) l();
 }
 
+/** Opens the palette; asks for the command templates again if none are held. */
 export function openPalette(): void {
+  loadPreviews(notifyError);
   set(true);
 }
 

@@ -7,6 +7,7 @@ import { commands, type RepoId, type Refs_Serialize, type Status } from "../../i
 import { moveEarly, refreshStatus, type FileWrite } from "../changes/statusStore";
 import { abort, conflictedFiles, cont, skip, SKIPPABLE } from "../conflicts/finish";
 import { OP_NAME } from "../conflicts/labels";
+import { oneLine } from "../oplog/text";
 import { gatedWrite } from "../layout/gatedWrite";
 import type { WriteResult } from "../layout/writeGate";
 import { headName, headOid, short, type Workbench } from "../refs/actions";
@@ -15,13 +16,13 @@ import { pushWithForceOffer } from "../remotes/push";
 import type { PreviewKey } from "./previewKey";
 import type { Action } from "./types";
 
-/** The current branch and its upstream, as the toolbar describes Push. */
+/** The current branch and its upstream, as the toolbar describes Push; names shown as repository text. */
 function pushTitle(refs: Refs_Serialize | null): string {
   const head = refs?.head;
   if (!head || !("Branch" in head) || head.Branch === undefined) return "Push the current branch";
   const branch = refs?.locals.find((b) => b.name === head.Branch);
-  if (branch?.upstream) return `Push ${head.Branch} to ${branch.upstream}`;
-  return `Push ${head.Branch} and make the remote branch its upstream`;
+  if (branch?.upstream) return `Push ${oneLine(head.Branch)} to ${oneLine(branch.upstream)}`;
+  return `Push ${oneLine(head.Branch)} and make the remote branch its upstream`;
 }
 
 /** Push's variant: one that sets the upstream when the head branch has none. */
@@ -67,7 +68,7 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       id: "branch.new",
       label: "New branch…",
       short: "Branch",
-      title: `Create a branch at ${headName(refs?.head)}`,
+      title: `Create a branch at ${oneLine(headName(refs?.head))}`,
       disabled: busy ?? (at ? null : "There is no commit to branch from yet"),
       preview: "BranchCreateSwitch",
       run: () => at && bench.openDialog({ kind: "CreateBranch", start: at, startLabel: `${headName(refs?.head)} (${short(at)})` }),
@@ -162,7 +163,7 @@ export function commitAction(focusCommitBox: () => void): Action {
   return { kind: "run", id: "changes.commit", label: "Commit…", disabled: null, preview: "Commit", run: focusCommitBox };
 }
 
-/** Turns Amend over and moves focus to the commit message. */
+/** Turns Amend on (never off) and moves focus to the commit message. */
 export function amendAction(toggleAmend: () => void): Action {
   return { kind: "run", id: "changes.amend", label: "Amend last commit…", disabled: null, preview: "CommitAmend", run: toggleAmend };
 }

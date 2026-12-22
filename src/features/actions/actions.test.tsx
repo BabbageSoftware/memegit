@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Refs_Serialize, Status } from "../../ipc/bindings";
+import type { OpKind, Refs_Serialize, Status } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
   status: vi.fn(),
@@ -19,7 +19,8 @@ import { commitMenuEntries } from "./commitActions";
 import { useProvideWorkspace, workspaceContext, type AppContext, type WorkspaceContext } from "./context";
 import { paletteActions } from "./paletteActions";
 import { refMenuEntries, refPickers } from "./refActions";
-import type { Action, Entry, PaletteEntry } from "./types";
+import { toolbarActions } from "./repoActions";
+import { busyText, type Action, type Entry, type PaletteEntry } from "./types";
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 const oid = (c: string) => c.repeat(40);
@@ -210,4 +211,143 @@ test("the provided workspace is withdrawn only by its own unmount", () => {
   expect(workspaceContext()).toBe(b);
   second.unmount();
   expect(workspaceContext()).toBeNull();
+});
+
+// Final fix wave.
+
+/** Each action's id and the preview key it names, in order. */
+const keysOf = (entries: (Entry | PaletteEntry)[]) => entries.filter((e): e is Action | PaletteEntry => e !== "separator").map((a) => [a.id, a.preview]);
+
+test("every action names the preview key of what it runs", () => {
+  const ws = workspace({ selected: () => ({ oid: oid("d"), summary: "Fix it", isMerge: false }) });
+  const VIEW = [
+    ["view.diff", null],
+    ["view.terminal", null],
+    ["view.oplog", null],
+    ["view.collapse", null],
+    ["view.search", null],
+    ["view.back", null],
+  ];
+  expect(keysOf(paletteActions(app, ws))).toEqual([
+    ["remote.fetch", "Fetch"],
+    ["remote.pull", "Pull"],
+    ["remote.push", "Push"],
+    ["changes.commit", "Commit"],
+    ["branch.new", "BranchCreateSwitch"],
+    ["stash.save", "StashSave"],
+    ["changes.amend", "CommitAmend"],
+    ["changes.stageAll", "Stage"],
+    ["changes.unstageAll", "Unstage"],
+    ["ref.switch", "SwitchLocal"],
+    ["ref.merge", "Merge"],
+    ["ref.rebase", "Rebase"],
+    ["ref.branch", "BranchCreateSwitch"],
+    ["ref.rename", "BranchRename"],
+    ["ref.delete", "BranchDelete"],
+    ["ref.checkout", "CheckoutDetached"],
+    ["stash.apply", "StashApply"],
+    ["stash.pop", "StashPop"],
+    ["stash.drop", "StashDrop"],
+    ["commit.cherryPick", "CherryPick"],
+    ["commit.revert", "Revert"],
+    ["commit.reset.soft", "ResetSoft"],
+    ["commit.reset.mixed", "ResetMixed"],
+    ["commit.reset.hard", "ResetHard"],
+    ["commit.branch", "BranchCreateSwitch"],
+    ["commit.checkout", "CheckoutDetached"],
+    ["repo.open", null],
+    ["repo.new", null],
+    ["repo.clone", "Clone"],
+    ["app.settings", null],
+    ["repo.close", null],
+    ...VIEW,
+  ]);
+
+  // Push sets the upstream when the head branch has none.
+  const noUpstream: Refs_Serialize = { ...REFS, locals: REFS.locals.map((b) => ({ ...b, upstream: null })) };
+  const pushOf = (refs: Refs_Serialize) => paletteActions(app, workspace({ bench: { ...bench, refs: () => refs } })).find((a) => a.id === "remote.push")!.preview;
+  expect(pushOf(REFS)).toBe("Push");
+  expect(pushOf(noUpstream)).toBe("PushSetUpstream");
+
+  // An unborn HEAD: Unstage all is the unborn variant, and nothing merges or rebases.
+  const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: REFS.remotes, tags: REFS.tags, stashes: [] };
+  const unbornBench = { ...bench, refs: () => unborn };
+  const unbornKeys = keysOf(paletteActions(app, workspace({ bench: unbornBench })));
+  expect(unbornKeys).toContainEqual(["changes.unstageAll", "UnstageUnborn"]);
+  expect(unbornKeys.map(([id]) => id)).not.toContain("ref.merge");
+  expect(keysOf(refMenuEntries(unbornBench, { kind: "Remote", name: "origin/y", oid: oid("e") }, null))).toEqual([
+    ["ref.switch", "SwitchTrack"],
+    ["ref.branch", "BranchCreateSwitch"],
+  ]);
+
+  // Each reference kind's menu.
+  const menu = (t: RefTarget) => keysOf(refMenuEntries(bench, t, null));
+  expect(menu(TARGETS[0])).toEqual([
+    ["ref.switch", "SwitchLocal"],
+    ["ref.merge", "Merge"],
+    ["ref.rebase", "Rebase"],
+    ["ref.branch", "BranchCreateSwitch"],
+    ["ref.rename", "BranchRename"],
+    ["ref.delete", "BranchDelete"],
+  ]);
+  expect(menu(TARGETS[1])).toEqual([
+    ["ref.branch", "BranchCreateSwitch"],
+    ["ref.rename", "BranchRename"],
+  ]);
+  for (const [name, key] of [
+    ["origin/y", "SwitchTrack"],
+    ["origin/x", "SwitchLocal"],
+  ]) {
+    expect(menu({ kind: "Remote", name, oid: oid("e") })).toEqual([
+      ["ref.switch", key],
+      ["ref.merge", "Merge"],
+      ["ref.rebase", "Rebase"],
+      ["ref.branch", "BranchCreateSwitch"],
+    ]);
+  }
+  expect(menu(TARGETS[3])).toEqual([
+    ["ref.merge", "Merge"],
+    ["ref.rebase", "Rebase"],
+    ["ref.branch", "BranchCreateSwitch"],
+    ["ref.checkout", "CheckoutDetached"],
+  ]);
+  expect(menu(TARGETS[4])).toEqual([
+    ["stash.apply", "StashApply"],
+    ["stash.pop", "StashPop"],
+    ["stash.drop", "StashDrop"],
+  ]);
+
+  // Each kind of stopped operation.
+  const stopped = (op: OpKind) => keysOf(paletteActions(app, workspace({ status: () => ({ ...CHANGED, in_progress: op }) }))).filter(([id]) => String(id).startsWith("op."));
+  expect(stopped("Merge")).toEqual([
+    ["op.continue", "MergeContinue"],
+    ["op.abort", "MergeAbort"],
+  ]);
+  for (const op of ["Rebase", "CherryPick", "Revert"] as const) {
+    expect(stopped(op)).toEqual([
+      ["op.continue", `${op}Continue`],
+      ["op.skip", `${op}Skip`],
+      ["op.abort", `${op}Abort`],
+    ]);
+  }
+});
+
+test("titles and busy reasons that hold repository text show it with its marks", () => {
+  const evil = "evil\u202Eabc";
+  const refs: Refs_Serialize = {
+    ...REFS,
+    head: { Branch: evil },
+    locals: [{ name: evil, oid: oid("a"), upstream: "origin/\u202Ex", ahead: 0, behind: 0, is_head: true }],
+  };
+  const evilBench = { ...bench, refs: () => refs };
+  const titles = [
+    ...toolbarActions(evilBench, refs, "alpha", null).map((a) => a.title),
+    ...actionsOf(commitMenuEntries(evilBench, { oid: oid("d"), summary: "Fix it", isMerge: false }, null)).map((a) => a.title),
+    toolbarActions(evilBench, { ...refs, locals: [] }, "alpha", null)[2].title,
+    busyText(`Pushing ${evil}`),
+  ];
+  expect(titles.filter((t) => t?.includes("evil")).length).toBeGreaterThanOrEqual(5);
+  for (const t of titles) expect(t ?? "").not.toContain("\u202E");
+  expect(titles).toContain("Push evil[U+202E]abc to origin/[U+202E]x");
+  expect(titles).toContain("Wait for “Pushing evil[U+202E]abc” to finish");
 });

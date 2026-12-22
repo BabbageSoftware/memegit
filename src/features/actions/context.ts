@@ -25,6 +25,7 @@ export type WorkspaceContext = {
   graph: () => GraphHandle | null;
   showFileDiff: (side: "Unstaged" | "Staged", path: string) => void;
   focusCommitBox: () => void;
+  /** Asks the commit box to turn Amend on (never off) and moves focus to the message. */
   toggleAmend: () => void;
   focusCommitSearch: () => void;
   backToWorkingChanges: () => void;

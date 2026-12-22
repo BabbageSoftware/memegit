@@ -41,12 +41,12 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
   amendNow.current = amend;
   const box = useRef<HTMLTextAreaElement>(null);
 
-  // The palette's Commit… moves focus to the message; Amend last commit… turns Amend
-  // over, then moves focus there.
+  // The palette's Commit… moves focus to the message; Amend last commit… turns Amend on
+  // (never off: it says "amend"), then moves focus there.
   useEffect(
     () =>
       onChangesRequest(repoId, ["focusMessage", "amend"], (r) => {
-        if (r.kind === "amend") toggleAmend(!amendNow.current);
+        if (r.kind === "amend" && !amendNow.current) toggleAmend(true);
         box.current?.focus();
       }),
     [repoId],

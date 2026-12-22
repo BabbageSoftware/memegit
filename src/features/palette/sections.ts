@@ -5,6 +5,10 @@
  * Every string shown is made safe with `oneLine`, and matched on as shown, so the
  * marked ranges fall on the characters drawn. And step two: the references a picker
  * accepts, or one reference's menu items.
+ *
+ * The last ranking of each list is kept, keyed by the query and the list, so a render
+ * that changes neither (an arrow key, the pointer, the count announcement, a write
+ * starting) does not run the matcher again.
  */
 import type { RefTarget_Serialize as CoreRef, RepoId, Refs_Serialize, Status } from "../../ipc/bindings";
 import type { AppContext, WorkspaceContext } from "../actions/context";
@@ -14,7 +18,7 @@ import type { Action, PaletteEntry, RefPicker } from "../actions/types";
 import { oneLine } from "../oplog/text";
 import type { RefTarget } from "../refs/RefMenu";
 import type { CommitSearch } from "./commitSearch";
-import { fuzzyMatch, rankItems, type Ranges } from "./match";
+import { rankItems, type Ranges } from "./match";
 
 export const PER_SECTION = 8;
 export const IN_ALL = 50;
@@ -36,9 +40,42 @@ export type Section = { id: "actions" | "refs" | "files" | "repos" | "commits"; 
 
 type Item<T> = { key: string; text: string; value: T };
 
-/** Ranks `items` by `query`, keeping at most `limit`. */
-function ranked<T>(query: string, items: readonly Item<T>[], limit: number): (Item<T> & { ranges: Ranges })[] {
-  return rankItems(query, items, (i) => i.text, limit).map(({ item, match }) => ({ ...item, ranges: match.ranges }));
+/**
+ * Which list a ranking is of: the list itself where it is kept between reads (references,
+ * files), otherwise its keys and texts (`contentId`), which are all the ranking depends on.
+ */
+type ListId = object | string;
+type Ranking = { list: ListId; query: string; limit: number; order: { item: Item<unknown>; ranges: Ranges }[] };
+/** Per kind of list (`slot`), its last ranking. */
+const lastRanking = new Map<string, Ranking>();
+
+/** The identity of a list rebuilt on each render: its keys and texts. */
+function contentId(items: readonly Item<unknown>[]): string {
+  return items.map((i) => `${i.key}\u0000${i.text}`).join("\n");
+}
+
+/**
+ * Ranks `items` by `query`, keeping at most `limit`. The ranking of `slot` is reused while
+ * its `list` (`items` unless given) and the query are unchanged; a list rebuilt on each
+ * render then takes its items as they are now, by key, so what an item holds besides its
+ * text (an action's availability) is always current.
+ */
+function ranked<T>(
+  slot: string,
+  query: string,
+  items: readonly Item<T>[],
+  limit: number,
+  list: ListId = items,
+): (Item<T> & { ranges: Ranges })[] {
+  const last = lastRanking.get(slot);
+  if (last && last.list === list && last.query === query && last.limit === limit) {
+    if (typeof list !== "string") return last.order.map(({ item, ranges }) => ({ ...(item as Item<T>), ranges }));
+    const byKey = new Map(items.map((i) => [i.key, i]));
+    return last.order.map(({ item, ranges }) => ({ ...byKey.get(item.key)!, ranges }));
+  }
+  const order = rankItems(query, items, (i) => i.text, limit).map(({ item, match }) => ({ item, ranges: match.ranges }));
+  lastRanking.set(slot, { list, query, limit, order });
+  return order.map(({ item, ranges }) => ({ ...item, ranges }));
 }
 
 // The searchable lists, built once per references read and per status read (the same
@@ -46,28 +83,29 @@ function ranked<T>(query: string, items: readonly Item<T>[], limit: number): (It
 const refLists = new WeakMap<Refs_Serialize, Item<RefTarget>[]>();
 const fileLists = new WeakMap<Status, Item<{ side: "Unstaged" | "Staged"; path: string }>[]>();
 
-/** Locals, remotes, tags, then stashes, as `RefTarget`s with the text shown. */
+/**
+ * Locals, remotes, tags, then stashes, as `RefTarget`s with the text shown. A remote
+ * branch or tag with no commit (a tag on a blob or tree, a reference that cannot be read)
+ * is left out, as the sidebar gives it no click and no menu.
+ */
 export function refItems(refs: Refs_Serialize | null): Item<RefTarget>[] {
   if (!refs) return [];
   let list = refLists.get(refs);
   if (!list) {
-    const named = (prefix: string, kind: "Remote" | "Tag") => (r: CoreRef) => ({
-      key: `${prefix}:${r.name}`,
-      text: oneLine(r.name),
-      value: { kind, name: r.name, oid: r.oid } as RefTarget,
-    });
+    const named = (prefix: string, kind: "Remote" | "Tag") => (r: CoreRef): Item<RefTarget>[] =>
+      r.oid === null ? [] : [{ key: `${prefix}:${r.name}`, text: oneLine(r.name), value: { kind, name: r.name, oid: r.oid } }];
     list = [
-      ...refs.locals.map((b) => ({
+      ...refs.locals.map((b): Item<RefTarget> => ({
         key: `l:${b.name}`,
         text: oneLine(b.name),
-        value: { kind: "Local", name: b.name, oid: b.oid, isHead: b.is_head } as RefTarget,
+        value: { kind: "Local", name: b.name, oid: b.oid, isHead: b.is_head },
       })),
-      ...refs.remotes.map(named("r", "Remote")),
-      ...refs.tags.map(named("t", "Tag")),
-      ...refs.stashes.map((s) => ({
+      ...refs.remotes.flatMap(named("r", "Remote")),
+      ...refs.tags.flatMap(named("t", "Tag")),
+      ...refs.stashes.map((s): Item<RefTarget> => ({
         key: `s:${s.index}:${s.oid}`,
         text: oneLine(`Stash ${s.index}: ${s.message}`),
-        value: { kind: "Stash", index: s.index, oid: s.oid, message: s.message } as RefTarget,
+        value: { kind: "Stash", index: s.index, oid: s.oid, message: s.message },
       })),
     ];
     refLists.set(refs, list);
@@ -117,14 +155,14 @@ export function buildSections(
   add(
     "actions",
     "Actions",
-    ranked(query, actions, PER_SECTION).map(({ key, text, ranges, value }) => ({ type: "action", key, text, ranges, entry: value })),
+    ranked("actions", query, actions, PER_SECTION, contentId(actions)).map(({ key, text, ranges, value }) => ({ type: "action", key, text, ranges, entry: value })),
   );
 
   if (ws) {
     add(
       "refs",
       "Branches and tags",
-      ranked(query, refItems(ws.bench.refs()), PER_SECTION).map(({ key, text, ranges, value }) => {
+      ranked("refs", query, refItems(ws.bench.refs()), PER_SECTION).map(({ key, text, ranges, value }) => {
         const d = refDefault(ws, value, busy);
         return { type: "ref", key, text, ranges, target: value, disabled: d.kind === "run" ? d.action.disabled : null };
       }),
@@ -132,7 +170,7 @@ export function buildSections(
     add(
       "files",
       "Changed files",
-      ranked(query, fileItems(ws.status()), PER_SECTION).map(({ key, text, ranges, value }) => ({ type: "file", key, text, ranges, ...value })),
+      ranked("files", query, fileItems(ws.status()), PER_SECTION).map(({ key, text, ranges, value }) => ({ type: "file", key, text, ranges, ...value })),
     );
   }
 
@@ -144,7 +182,7 @@ export function buildSections(
     add(
       "repos",
       "Repositories",
-      ranked(query, repos, PER_SECTION).map(({ key, text, ranges, value }) => ({ key, text, ranges, ...value })),
+      ranked("repos", query, repos, PER_SECTION, contentId(repos)).map(({ key, text, ranges, value }) => ({ key, text, ranges, ...value })),
     );
   }
 
@@ -152,10 +190,8 @@ export function buildSections(
     add(
       "commits",
       commits.heading,
-      commits.rows.slice(0, PER_SECTION).map((c) => {
-        const text = oneLine(c.summary);
-        return { type: "commit", key: `c:${c.oid}`, text, ranges: fuzzyMatch(query, text)?.ranges ?? [], oid: c.oid };
-      }),
+      // No marks: the core found these by summary, author or id, not by the fuzzy matcher.
+      commits.rows.slice(0, PER_SECTION).map((c) => ({ type: "commit", key: `c:${c.oid}`, text: oneLine(c.summary), ranges: [], oid: c.oid })),
     );
   }
 
@@ -170,8 +206,10 @@ export function buildSections(
 
 /** Step two of a picker: the references it accepts, each with the menu's item for it. */
 export function pickerRows(query: string, ws: WorkspaceContext, picker: RefPicker): Row[] {
-  const accepted = refItems(ws.bench.refs()).filter((i) => picker.accepts(i.value));
-  return ranked(query, accepted, IN_ALL).map(({ key, text, ranges, value }) => ({ type: "run", key, text, ranges, action: picker.forTarget(value) }));
+  const all = refItems(ws.bench.refs());
+  // What a picker accepts depends on HEAD, which is in the same references read as `all`.
+  const accepted = all.filter((i) => picker.accepts(i.value));
+  return ranked(`pick:${picker.id}`, query, accepted, IN_ALL, all).map(({ key, text, ranges, value }) => ({ type: "run", key, text, ranges, action: picker.forTarget(value) }));
 }
 
 /** Step two of a reference: its menu's items, separators dropped. */
@@ -179,5 +217,5 @@ export function menuRows(query: string, ws: WorkspaceContext, target: RefTarget,
   const items = refMenuEntries(ws.bench, target, busy)
     .filter((e): e is Action => e !== "separator")
     .map((a) => ({ key: `m:${a.id}`, text: oneLine(a.label), value: a }));
-  return ranked(query, items, IN_ALL).map(({ key, text, ranges, value }) => ({ type: "run", key, text, ranges, action: value }));
+  return ranked("menu", query, items, IN_ALL, contentId(items)).map(({ key, text, ranges, value }) => ({ type: "run", key, text, ranges, action: value }));
 }

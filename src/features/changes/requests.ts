@@ -1,11 +1,10 @@
 /**
  * Requests to the working changes from outside them (the palette, through the
- * workspace): show a file's diff, focus the commit message, turn Amend over. The panel
+ * workspace): show a file's diff, focus the commit message, turn Amend on. The panel
  * and the commit box may not be mounted yet when asked (a commit was selected, or the
  * status is still being read), so a request is held until a subscriber of its kind
  * takes it, and is delivered once. At most one request of each kind is held per
- * repository: a newer one replaces it, so two quick asks never queue up (two Amend
- * toggles would undo each other). Held requests go when their workspace does
+ * repository: a newer one replaces it, so two quick asks never queue up. Held requests go when their workspace does
  * (`dropChanges`): a request is never delivered to a later mount of the panel.
  */
 import type { RepoId } from "../../ipc/bindings";
