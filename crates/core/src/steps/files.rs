@@ -23,7 +23,7 @@ use crate::read::commits::ChangeKind;
 use crate::read::diff::{TreeEntry, blob_id, tree_entry_at};
 use crate::read::status::{StatusRoute, status_route, status_with_gix};
 use crate::steps::engine::{Action, ActionRun, Check, Guard, PlanCtx, Planned, Refusal, cut_list};
-use crate::steps::record::{Recorded, UndoStore};
+use crate::steps::record::{HeadRecord, Recorded, UndoStore};
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::steps::{CannotUndo, Cover, CoverRequest, StepKind, UndoLine};
 use crate::write::conflict_ops::save_file;
@@ -1145,6 +1145,180 @@ fn write_one(repo: &Repo, rel: &str, kind: SavedKind, bytes: &[u8]) -> Result<()
     }
 }
 
+/// After a hard-reset undo's `reset --keep` (and the index), removes what Git wrote at a
+/// path that was not a file before the step: a tracked file the person had deleted, which
+/// `reset --keep` checks out again (saved absent, absent after the step), and a file the
+/// reset wrote where the person's folder was (a folder on the way to a saved path). A path
+/// is removed only when it is a file or link holding exactly the blob Git has for it, at
+/// the commit before the step or after it; never through a link. Up front each path must
+/// be as the step left it: absent, or, for a folder on the way, absent, a folder, or the
+/// blob of the commit after the step. `None` when there is no such path.
+pub(crate) fn remove_left_by_git(
+    ctx: &PlanCtx<'_>,
+) -> std::result::Result<Option<Action>, Refusal> {
+    let commit = |head: &HeadRecord| match head {
+        HeadRecord::Branch { id, .. } | HeadRecord::Detached(id) => Some(*id),
+        HeadRecord::Unborn(_) => None,
+    };
+    let (tip, target) = (commit(&ctx.before.head), commit(&ctx.after.head));
+    let shapes: HashMap<&str, Shape> = ctx
+        .after
+        .files
+        .left_as
+        .iter()
+        .map(|(path, shape)| (path.as_str(), *shape))
+        .collect();
+    let after: HashMap<&str, PathState> = ctx
+        .after
+        .files
+        .paths
+        .iter()
+        .map(|(path, state)| (path.as_str(), *state))
+        .collect();
+    let mut deleted = Vec::new();
+    let mut folders = BTreeSet::new();
+    for saved in &ctx.before.files.content {
+        let path = saved.path.as_str();
+        match saved.was {
+            PathState::Absent => {
+                if after.get(path) == Some(&PathState::Absent) && !shapes.contains_key(path) {
+                    deleted.push(saved.path.clone());
+                }
+            }
+            PathState::Present { .. } => {
+                if shapes.get(path) == Some(&Shape::BeneathFile) {
+                    let mut at = 0;
+                    while let Some(slash) = path[at..].find('/') {
+                        folders.insert(path[..at + slash].to_owned());
+                        at += slash + 1;
+                    }
+                }
+            }
+        }
+    }
+    let folders: Vec<String> = folders.into_iter().collect();
+    if deleted.is_empty() && folders.is_empty() {
+        return Ok(None);
+    }
+    let all: Vec<String> = deleted.iter().chain(&folders).cloned().collect();
+
+    let expected: Vec<(String, Expected)> = deleted
+        .iter()
+        .map(|path| (path.clone(), Some((PathState::Absent, None))))
+        .collect();
+    let up_front = folders.clone();
+    let check: Check = Box::new(move |repo: &Repo| {
+        compare(repo, &expected)?;
+        git_wrote_or_nothing(repo, &up_front, &[target]).map(|_| ())
+    });
+    let again = all.clone();
+    let guard: Guard = Arc::new(move |_: &Repo| {
+        let paths = again.clone();
+        let check: Check = Box::new(move |repo: &Repo| {
+            git_wrote_or_nothing(repo, &paths, &[tip, target]).map(|_| ())
+        });
+        Ok(check)
+    });
+    let words = format!(
+        "memegit removes {} Git wrote where none was before the step",
+        files(all.len())
+    );
+    let work = Arc::new(move |repo: &Repo| {
+        let remove =
+            git_wrote_or_nothing(repo, &all, &[tip, target]).map_err(|refusal| match refusal {
+                Refusal::Moved(sentence) => CoreError::new(ErrorKind::Io, sentence),
+                Refusal::Failed(e) => e,
+                Refusal::Cannot(_) => CoreError::new(ErrorKind::Io, "The saved data is gone."),
+            })?;
+        for path in &remove {
+            std::fs::remove_file(repo.workdir().join(path))
+                .map_err(|e| io_error(format!("Could not remove {path:?}."), e))?;
+        }
+        Ok(remove.join("\n"))
+    });
+    Ok(Some(Action {
+        run: ActionRun::InProcess { words, work },
+        check,
+        guard,
+    }))
+}
+
+/// Each path is absent, a real folder, or a file or link holding exactly the blob one of
+/// `commits` has at that path (kind and raw bytes; a file's executable bit aside): the
+/// paths of the last sort, which Git wrote. Anything else refuses as in the way, and a
+/// path beyond a link or a file always does.
+fn git_wrote_or_nothing(
+    repo: &Repo,
+    paths: &[String],
+    commits: &[Option<ObjectId>],
+) -> std::result::Result<Vec<String>, Refusal> {
+    let gix = repo.gix_for_read().map_err(Refusal::Failed)?;
+    let hash = gix.object_hash();
+    let mut git_wrote = Vec::new();
+    for path in paths {
+        let (kind, id) = match state_now(repo.workdir(), hash, path).map_err(Refusal::Failed)? {
+            Now::State(PathState::Absent) | Now::Folder => continue,
+            Now::State(PathState::Present { kind, id }) => (kind, id),
+            Now::BeneathFile(file) | Now::Linked(file) => return Err(in_the_way(&[file])),
+            Now::Other => return Err(in_the_way(std::slice::from_ref(path))),
+        };
+        let mut held = false;
+        for commit in commits.iter().flatten() {
+            if blob_at(&gix, *commit, path)?
+                .is_some_and(|(mode, blob)| blob == id && same_kind(kind, mode))
+            {
+                held = true;
+                break;
+            }
+        }
+        if !held {
+            return Err(Refusal::Moved(format!(
+                "These files changed after this step: {path}."
+            )));
+        }
+        git_wrote.push(path.clone());
+    }
+    Ok(git_wrote)
+}
+
+/// The mode and blob `commit`'s tree has at `path`, if a blob or link is there.
+fn blob_at(
+    gix: &gix::Repository,
+    commit: ObjectId,
+    path: &str,
+) -> std::result::Result<Option<(gix::object::tree::EntryKind, ObjectId)>, Refusal> {
+    let unreadable =
+        |e: &dyn std::fmt::Display| Refusal::Failed(io_error("Could not read a commit.".into(), e));
+    let Some(object) = gix.try_find_object(commit).map_err(|e| unreadable(&e))? else {
+        return Err(Refusal::Cannot(CannotUndo::DataGone));
+    };
+    let tree = object
+        .try_into_commit()
+        .map_err(|e| unreadable(&e))?
+        .tree()
+        .map_err(|e| unreadable(&e))?;
+    let entry = tree
+        .lookup_entry_by_path(path)
+        .map_err(|e| unreadable(&e))?;
+    Ok(entry
+        .map(|e| (e.mode().kind(), e.object_id()))
+        .filter(|(kind, _)| {
+            !matches!(
+                kind,
+                gix::object::tree::EntryKind::Tree | gix::object::tree::EntryKind::Commit
+            )
+        }))
+}
+
+/// A saved kind matches a tree entry's: a file either way for a blob, a link for a link.
+fn same_kind(kind: SavedKind, mode: gix::object::tree::EntryKind) -> bool {
+    use gix::object::tree::EntryKind as E;
+    match kind {
+        SavedKind::File | SavedKind::Executable => matches!(mode, E::Blob | E::BlobExecutable),
+        SavedKind::Link => mode == E::Link,
+    }
+}
+
 /// Removes the paths absent before and present after (and folders the step created that
 /// are now empty); same check.
 pub(crate) fn remove_created(ctx: &PlanCtx<'_>) -> std::result::Result<Option<Action>, Refusal> {
@@ -1401,6 +1575,23 @@ pub fn hard_reset_copy_set(repo: &Repo, target: ObjectId) -> Result<Vec<String>>
     let gix = repo.gix_for_read()?;
     let index = gix.index_or_empty().map_err(|e| list_failed(FAILED, &e))?;
     let tracked = |path: &str| index.entry_by_path(BStr::new(path)).is_some();
+    let workdir = repo.workdir();
+    // A folder at a path the reset writes as a file (a tracked file replaced by a folder):
+    // Git deletes everything in it, ignored files included, whether or not the path is in
+    // the index. A submodule's folder is left alone.
+    let folder_at = |path: &str| {
+        std::fs::symlink_metadata(workdir.join(path)).is_ok_and(|meta| meta.is_dir())
+            && index
+                .entry_by_path(BStr::new(path))
+                .is_none_or(|entry| entry.mode != gix::index::entry::Mode::COMMIT)
+    };
+    let mut under = Vec::new();
+    for path in &set {
+        if folder_at(path) {
+            files_under(workdir, path, &mut under);
+        }
+    }
+    set.extend(under);
     let tree = gix
         .find_commit(target)
         .map_err(|e| list_failed(FAILED, &e))?
@@ -1411,7 +1602,6 @@ pub fn hard_reset_copy_set(repo: &Repo, target: ObjectId) -> Result<Vec<String>>
         .breadthfirst
         .files()
         .map_err(|e| list_failed(FAILED, &e))?;
-    let workdir = repo.workdir();
     let mut prefixes = HashSet::new();
     for entry in entries {
         if !entry.mode.is_blob_or_symlink() {
@@ -1434,6 +1624,11 @@ pub fn hard_reset_copy_set(repo: &Repo, target: ObjectId) -> Result<Vec<String>>
             }
         }
         if tracked(path) {
+            if folder_at(path) {
+                let mut under = Vec::new();
+                files_under(workdir, path, &mut under);
+                set.extend(under);
+            }
             continue;
         }
         match tree_entry_at(workdir, path) {

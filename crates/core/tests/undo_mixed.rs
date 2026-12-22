@@ -616,3 +616,149 @@ async fn apply_undo_refuses_when_the_apply_left_a_folder_where_a_tracked_file_wa
     assert_eq!(undo_newest(&writer).await.unwrap_err().message, sentence);
     assert_eq!(repo.state(), moved);
 }
+
+#[tokio::test]
+async fn a_hard_reset_undo_keeps_a_tracked_file_the_person_had_deleted_deleted() {
+    for staged in [false, true] {
+        // `G` is tracked at the tip, not in the target; the person deleted it.
+        let repo = based();
+        let target = repo.git(&["rev-parse", "HEAD"]);
+        repo.write("G", b"tracked at the tip\n");
+        repo.commit("add G");
+        if staged {
+            repo.git(&["rm", "-q", "G"]);
+        } else {
+            std::fs::remove_file(repo.path().join("G")).unwrap();
+        }
+        let (writer, _) = repo.writer();
+        let before = repo.state();
+        let status = repo.git(&["status", "--porcelain", "--ignored"]);
+        writer.reset(&target, ResetMode::Hard).await.unwrap();
+        let step = newest(&writer).number;
+
+        undo_newest(&writer).await.unwrap();
+        assert!(!repo.path().join("G").exists(), "staged: {staged}");
+        assert_eq!(repo.state(), before, "staged: {staged}");
+        assert_eq!(repo.git(&["status", "--porcelain", "--ignored"]), status);
+        assert_undone(&writer, step);
+    }
+}
+
+/// Tracked file `d` at the tip and in the target; the person deleted it and made a folder
+/// `d/` in its place with an untracked and an ignored file. Returns the repository and the
+/// target.
+fn folder_where_a_tracked_file_was() -> (TestRepo, String) {
+    let repo = TestRepo::new();
+    repo.write(".gitignore", b"*.log\n");
+    repo.write("base.txt", b"base\n");
+    repo.write("d", b"a tracked file\n");
+    let target = repo.commit("target");
+    repo.write("base.txt", b"base, later\n");
+    repo.commit("tip");
+    std::fs::remove_file(repo.path().join("d")).unwrap();
+    repo.write("d/x.txt", b"the person's\n");
+    repo.write("d/y.log", b"the person's, ignored\n");
+    (repo, target)
+}
+
+#[tokio::test]
+async fn a_hard_reset_over_a_folder_that_replaced_a_tracked_file_brings_its_files_back() {
+    let (repo, target) = folder_where_a_tracked_file_was();
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    let status = repo.git(&["status", "--porcelain", "--ignored"]);
+    writer.reset(&target, ResetMode::Hard).await.unwrap();
+    // Git deleted the folder's files and wrote `d` as a file.
+    assert_eq!(repo.read("d"), b"a tracked file\n");
+    let step = newest(&writer);
+    assert_eq!(step.undo, UndoState::CanBeUndone);
+
+    undo_newest(&writer).await.unwrap();
+    assert!(repo.path().join("d").is_dir());
+    assert_eq!(repo.read("d/x.txt"), b"the person's\n");
+    assert_eq!(repo.read("d/y.log"), b"the person's, ignored\n");
+    assert_eq!(repo.git(&["status", "--porcelain", "--ignored"]), status);
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, step.number);
+}
+
+#[tokio::test]
+async fn the_removal_after_a_hard_reset_undo_leaves_a_file_the_person_changed() {
+    let (repo, target) = folder_where_a_tracked_file_was();
+    let (writer, _) = repo.writer();
+    writer.reset(&target, ResetMode::Hard).await.unwrap();
+    let step = newest(&writer).number;
+
+    // The person edits `d`, the file the reset wrote, before the undo: it refuses up front.
+    repo.write("d", b"edited by the person\n");
+    let moved = repo.state();
+    let sentence = "These files changed after this step: d.";
+    assert_eq!(
+        writer.undo_plan().await.unwrap().refusal.as_deref(),
+        Some(sentence)
+    );
+    assert_eq!(undo_newest(&writer).await.unwrap_err().message, sentence);
+    assert_eq!(repo.state(), moved);
+    assert_eq!(repo.read("d"), b"edited by the person\n");
+    assert_eq!(state_of(&writer, step), UndoState::CanBeUndone);
+}
+
+#[tokio::test]
+async fn finishing_still_refuses_a_file_that_appeared_where_the_folder_was() {
+    for link in [false, true] {
+        let (repo, target, _) = file_where_the_target_has_a_folder();
+        let (writer, _) = repo.writer();
+        writer.reset(&target, ResetMode::Hard).await.unwrap();
+        let step = newest(&writer).number;
+        repo.hook(
+            "reference-transaction",
+            "#!/bin/sh\ncat >/dev/null\n[ \"$1\" = committed ] && mkdir -p p && \
+             printf \"the person's\\n\" > p/extra.txt\nexit 0\n",
+        );
+        let err = undo_newest(&writer).await.unwrap_err();
+        assert!(err.message.starts_with(HALF_WAY), "{err:?}");
+        std::fs::remove_file(repo.path().join(".git/hooks/reference-transaction")).unwrap();
+
+        // The folder is gone, and something of the person's is at `p`.
+        std::fs::remove_file(repo.path().join("p/extra.txt")).unwrap();
+        std::fs::remove_dir(repo.path().join("p")).unwrap();
+        if link {
+            common::symlink("elsewhere", &repo.path().join("p"));
+        } else {
+            repo.write("p", b"mine\n");
+        }
+        let moved = repo.state();
+        let sentence =
+            "Files Git does not track are where the undo would write: p. Move them away first.";
+        assert_eq!(
+            writer.undo_plan().await.unwrap().refusal.as_deref(),
+            Some(sentence),
+            "link: {link}"
+        );
+        assert_eq!(undo_newest(&writer).await.unwrap_err().message, sentence);
+        assert_eq!(repo.state(), moved, "link: {link}");
+        assert_eq!(state_of(&writer, step), UndoState::PartlyUndone);
+    }
+}
+
+#[tokio::test]
+async fn an_apply_with_an_intent_to_add_entry_is_handled() {
+    // Git refuses to merge any stash while an intent-to-add entry exists ("Your local
+    // changes to the following files would be overwritten by merge: x"); it has already
+    // written the stash's untracked files by then.
+    let repo = stashed();
+    let (oid, _) = stash_top(&repo);
+    repo.write("x", b"intent to add\n");
+    repo.git(&["add", "-N", "x"]);
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    let err = writer.stash_apply(0, &oid).await.unwrap_err();
+    assert!(err.message.contains("would be overwritten"), "{err:?}");
+    let step = newest(&writer);
+    assert_eq!(step.kind, StepKind::StashApply);
+    // The index, with its intent-to-add entry, and `x` are as they were.
+    assert_eq!(repo.state().index, before.index);
+    assert_eq!(repo.read("x"), b"intent to add\n");
+    // The intent-to-add entry counts as an uncommitted change: not undoable.
+    assert_eq!(step.undo, UndoState::Cannot(CannotUndo::UncommittedChanges));
+}

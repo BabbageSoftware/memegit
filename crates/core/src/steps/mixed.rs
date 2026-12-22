@@ -43,10 +43,12 @@ fn undo_reset_mixed(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> 
 }
 
 /// Reset hard: the branch and its files back with `reset --keep`, then the staging area,
-/// then the saved content, then removal of what the reset brought back where nothing was
-/// (a deleted tracked file).
+/// then removal of what Git wrote where no file was before the step (a deleted tracked
+/// file `reset --keep` checks out again, a file where the person's folder was), then the
+/// saved content, then removal of what the reset brought back where nothing was.
 fn undo_reset_hard(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     let mut actions = vec![refs::reset_keep_back(ctx)?, files::put_index_back(ctx)?];
+    actions.extend(files::remove_left_by_git(ctx)?);
     actions.extend(files::write_content_back(ctx)?);
     actions.extend(files::remove_created(ctx)?);
     let mut lines = vec![refs::moved_line(ctx), files::staging_line()];
