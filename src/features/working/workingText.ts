@@ -30,14 +30,22 @@ export function workingParts(status: Status | null): string[] | null {
 
 /** Parts joined by " · "; "No changes" for []; "" for null. */
 export function workingSummary(status: Status | null): string {
-  const parts = workingParts(status);
-  if (parts === null) return "";
-  return parts.length === 0 ? "No changes" : parts.join(" · ");
+  return summaryOf(workingParts(status));
 }
 
 /** "Working changes: a, b" | "Working changes: no changes" | "Working changes" (before the first status). */
 export function workingName(status: Status | null): string {
-  const parts = workingParts(status);
+  return nameOf(workingParts(status));
+}
+
+/** `workingSummary` of parts already worked out. */
+export function summaryOf(parts: string[] | null): string {
+  if (parts === null) return "";
+  return parts.length === 0 ? "No changes" : parts.join(" · ");
+}
+
+/** `workingName` of parts already worked out. */
+export function nameOf(parts: string[] | null): string {
   if (parts === null) return "Working changes";
   return `Working changes: ${parts.length === 0 ? "no changes" : parts.join(", ")}`;
 }

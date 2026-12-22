@@ -7,7 +7,7 @@
  * A ghost (what an action about to be chosen would do) adds dashed marks in the accent
  * colour on rows in view: a pill before one row's own labels, and a ring around each
  * parent's dot with a line to it from the top of lane 0. With no ghost a frame does one
- * null check more than without the feature.
+ * null check, one integer compare per row in view, and allocates no marks.
  */
 import type { GraphRow, RefKind, RefLabel } from "../../ipc/bindings";
 import type { GhostMarks } from "../ghost/ghostText";
