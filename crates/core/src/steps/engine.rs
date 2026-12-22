@@ -445,8 +445,10 @@ pub(crate) async fn blocking<T: Send + 'static>(
 
 impl RepoWriter {
     /// The repository's steps, newest first, and what Cmd+Z means. The target's first
-    /// command comes from its planner, without running any check.
+    /// command comes from its planner, without running any check. An operation finished
+    /// or aborted outside the app since the last write is noticed first.
     pub fn steps(&self) -> StepList {
+        self.notice_ended_outside();
         let (steps, mut target, probe) = {
             let timeline = self.steps.timeline();
             let target = timeline.target();
@@ -470,8 +472,10 @@ impl RepoWriter {
 
     /// What undoing the step Cmd+Z means would do, with every check run; or why it cannot
     /// be done. Takes no write turn and changes nothing in the repository. A step whose
-    /// saved data Git removed is marked as such.
+    /// saved data Git removed is marked as such; an operation that ended outside the app
+    /// is noticed first.
     pub async fn undo_plan(&self) -> Result<UndoPlan> {
+        self.notice_ended_outside();
         let refusal = |sentence: String| UndoPlan {
             step: None,
             title: None,
@@ -563,6 +567,22 @@ impl RepoWriter {
         .await??;
         self.steps.store.promise(cover.undoable.then_some(request));
         Ok(cover)
+    }
+
+    /// Closes the steps of an operation that ended outside the app since the last write
+    /// (a few `stat` calls, no Git process), as the next write would, and tells the
+    /// listener once. Skipped while a write holds the turn: its own command may be what
+    /// ends the operation, and the write closes it itself.
+    fn notice_ended_outside(&self) {
+        let Some(idle) = self.try_idle_turn() else {
+            return;
+        };
+        let now = in_progress(self.repo().git_dir());
+        let changed = self.steps.timeline().close_ended_outside(now);
+        drop(idle);
+        if changed {
+            self.steps.notify();
+        }
     }
 
     /// Step `number` as recorded, if it is kept.

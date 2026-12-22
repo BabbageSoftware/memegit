@@ -10,7 +10,7 @@ use crate::steps::engine::blocking;
 use crate::steps::record::{self, Before, Record, records_run, refuses_without_record};
 use crate::steps::scope::{self, MainRule, StepScope};
 use crate::steps::spec::{self, StepArgs, StepSpec, main_keys};
-use crate::steps::{CannotUndo, Step, StepKind, UndoState, files, refs};
+use crate::steps::{ANOTHER_PROGRAM, CannotUndo, Step, StepKind, UndoState, files, refs};
 use crate::write::runner::epoch_ms;
 use crate::write::{CancelToken, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Result};
@@ -22,9 +22,6 @@ const NO_RECORD: &str = "memegit could not keep what undo needs, so nothing was 
 /// The line a step that keeps gc off logs.
 const GC_HELD: &str =
     "memegit keeps Git's automatic gc off in this repository while this step can be undone";
-
-/// Who ended an open operation the app did not see end.
-const ANOTHER_PROGRAM: &str = "another program";
 
 /// The kinds that may be made while an operation is stopped and still be undone.
 fn stage_family(kind: StepKind) -> bool {
@@ -124,21 +121,8 @@ impl RepoWriter {
         let op_at_start = in_progress(repo.git_dir());
         let (closed_outside, join, number, undone) = {
             let mut timeline = self.steps.timeline();
-            // An open operation that is no longer in progress ended outside the app.
-            let closed_outside = match timeline.open() {
-                Some((open, kind)) if op_at_start != Some(kind) => {
-                    if let Some(step) = timeline.get_mut(open) {
-                        step.undo = UndoState::Cannot(CannotUndo::EndedBy {
-                            title: ANOTHER_PROGRAM.into(),
-                        });
-                    }
-                    timeline.operation_ended(kind, false);
-                    true
-                }
-                _ => false,
-            };
-            // So did one that steps made during it, with no open step, still wait on.
-            let closed_outside = timeline.operations_ended_outside(op_at_start) || closed_outside;
+            // An operation that is no longer in progress ended outside the app.
+            let closed_outside = timeline.close_ended_outside(op_at_start);
             let join = match spec.kind {
                 StepKind::Continue | StepKind::Skip | StepKind::Abort => {
                     timeline.open().and_then(|(open, op)| {

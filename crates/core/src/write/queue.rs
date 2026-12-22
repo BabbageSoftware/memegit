@@ -133,6 +133,12 @@ impl RepoWriter {
         }
     }
 
+    /// The write turn, only if no write holds it now: for a short look that must not run
+    /// while a write is under way (its command may be changing what is looked at).
+    pub(crate) fn try_idle_turn(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.turn.try_lock().ok()
+    }
+
     /// Debug builds: panics when the calling task already holds the turn.
     fn assert_not_holding(&self) {
         if cfg!(debug_assertions)

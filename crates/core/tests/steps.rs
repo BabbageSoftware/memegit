@@ -458,10 +458,15 @@ async fn a_step_made_during_an_operation_that_ended_outside_the_app_cannot_be_un
     assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
     repo.git(&["commit", "-q", "--no-edit"]);
 
+    // Noticed when the plan is asked for, before any write.
     let plan = writer.undo_plan().await.unwrap();
     assert_eq!(
         plan.refusal.as_deref(),
-        Some("Cannot be undone: part of the finished merge.")
+        Some("Nothing to undo in this repository.")
+    );
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::PartOfFinished(OpKind::Merge))
     );
     repo.write("c.txt", b"new\n");
     writer.stage(&paths(&["c.txt"])).await.unwrap();
@@ -489,6 +494,81 @@ async fn undo_refuses_while_an_operation_started_elsewhere_is_in_progress() {
     assert_eq!(
         plan.refusal.as_deref(),
         Some("A merge is in progress. Abort it to go back to where it started, or finish it.")
+    );
+}
+
+/// A merge that stopped in the app and was committed in a terminal: the next read of the
+/// timeline (with no write in between) closes its step, and Cmd+Z no longer says a merge
+/// is in progress.
+#[tokio::test(flavor = "current_thread")]
+async fn a_merge_finished_outside_the_app_is_noticed_when_the_timeline_is_read() {
+    let repo = diverged(&["a.txt"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    writer.on_steps_changed(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    repo.write("a.txt", b"resolved\n");
+    repo.git(&["add", "a.txt"]);
+    repo.git(&["commit", "-q", "--no-edit"]);
+
+    let list = writer.steps();
+    assert_eq!(
+        list.steps[0].undo,
+        UndoState::Cannot(CannotUndo::EndedBy {
+            title: "another program".into()
+        })
+    );
+    assert_eq!(list.target, UndoTarget::Nothing { older: false });
+    assert_eq!(heard.load(Ordering::SeqCst), 1);
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(
+        plan.refusal.as_deref(),
+        Some("Nothing to undo in this repository.")
+    );
+    writer.steps();
+    assert_eq!(heard.load(Ordering::SeqCst), 1);
+}
+
+/// While a write holds the turn, a read leaves the open step alone: the write's own
+/// command may be what ends the operation, and the write closes it itself.
+#[tokio::test(flavor = "current_thread")]
+async fn a_read_during_a_write_leaves_the_open_step_to_the_write() {
+    let repo = diverged(&["a.txt"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    repo.write("a.txt", b"resolved\n");
+    repo.git(&["add", "a.txt"]);
+    repo.git(&["commit", "-q", "--no-edit"]);
+    let turn = writer.turn().await.unwrap();
+    assert_eq!(
+        writer.steps().steps[0].undo,
+        UndoState::InProgress(OpKind::Merge)
+    );
+    drop(turn);
+    assert_eq!(
+        writer.steps().steps[0].undo,
+        UndoState::Cannot(CannotUndo::EndedBy {
+            title: "another program".into()
+        })
+    );
+}
+
+/// The same, read first through `undo_plan`.
+#[tokio::test(flavor = "current_thread")]
+async fn undo_plan_notices_a_merge_finished_outside_the_app() {
+    let repo = diverged(&["a.txt"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    repo.write("a.txt", b"resolved\n");
+    repo.git(&["add", "a.txt"]);
+    repo.git(&["commit", "-q", "--no-edit"]);
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(
+        plan.refusal.as_deref(),
+        Some("Nothing to undo in this repository.")
     );
 }
 

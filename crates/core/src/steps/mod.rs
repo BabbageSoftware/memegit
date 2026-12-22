@@ -43,6 +43,8 @@ pub const MAX_STEPS: usize = 30;
 pub const MAX_COPY_BYTES: u64 = 256 * 1024 * 1024;
 /// Where undo keeps its index copies, relative to the worktree's git directory.
 pub const UNDO_DIR: &str = "memegit/undo";
+/// Who ended an open operation the app did not see end.
+pub(crate) const ANOTHER_PROGRAM: &str = "another program";
 
 /// What kind of write a step is.
 #[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -426,6 +428,26 @@ impl Timeline {
             self.operation_ended(kind, false);
         }
         !ended.is_empty()
+    }
+
+    /// The operations that are no longer in progress `now` ended outside the app: the open
+    /// step of one closes as ended by another program, and the steps made during one that
+    /// could still be undone cannot be any more. Returns whether any step changed.
+    pub(crate) fn close_ended_outside(&mut self, now: Option<OpKind>) -> bool {
+        let closed = match self.open() {
+            Some((open, kind)) if now != Some(kind) => {
+                if let Some(step) = self.get_mut(open) {
+                    step.undo = UndoState::Cannot(CannotUndo::EndedBy {
+                        title: ANOTHER_PROGRAM.into(),
+                    });
+                }
+                self.operation_ended(kind, false);
+                true
+            }
+            _ => false,
+        };
+        // So did one that steps made during it, with no open step, still wait on.
+        self.operations_ended_outside(now) || closed
     }
 
     /// Drops the oldest steps over [`MAX_STEPS`], never an open or partly undone one;
