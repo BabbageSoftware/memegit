@@ -549,3 +549,32 @@ undo is announced through the existing notices ("Undone: Discard 3 files").
 11. Carried from the palette plan: a branch whose upstream is a local branch counts as
     having an upstream configured (`upstream_configured` from `branch.<name>.remote` and
     `.merge` both being set); the core test covers it.
+
+## Settled after the pre-flight check of the plan
+
+A check of the plan against this design and the code, on 2026-12-22, found points this
+design left open or worded loosely. They are settled here, without asking, in the
+direction of never losing work.
+
+1. **An operation that ended outside the app.** When a merge or rebase that stopped in
+   the app is finished or aborted by another program (the terminal panel included), its
+   open step closes as "ended by another program: cannot be undone" the next time the app
+   writes. A `continue`, `skip` or `abort` pressed after that does not join it. Without
+   this, undo could have taken commits made in the terminal off the branch.
+2. **Published.** "Already contained in the branch's upstream" is decided against what
+   the step made: undo is refused when the upstream reaches the step's result now and did
+   not when the step ended. A pull or merge that only fast-forwards made nothing, so it is
+   never refused as published.
+3. **A promise the confirmation made is kept.** If a discard or hard reset was confirmed
+   under "You can undo this with ⌘Z." and the copy can no longer be kept when the write
+   starts (the files grew past the limit, or the copy fails), the write is refused and
+   nothing changes. Asked again, the confirmation says it cannot be undone.
+4. **Undo never writes or deletes through a symbolic link.** A folder that became a link
+   after the step is something in the way; the undo refuses.
+5. **Staging steps do not hold automatic gc off.** Holding it for every stage would hold
+   it nearly always. Instead the undo of a staging step first checks that every object its
+   saved staging area names still exists, and answers "the saved data is gone" if not.
+   Cost: unstaging a file that was staged more than two weeks ago cannot be undone if Git's
+   housekeeping ran in between.
+6. **Undo commands are shown with secrets hidden**, exactly as the operation log hides
+   them.
