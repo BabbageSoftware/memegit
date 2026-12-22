@@ -101,6 +101,17 @@ pub fn is_executable(path: &Path) -> bool {
     imp::is_executable(path)
 }
 
+/// Turns the execute bits of the file at `path` on (for each read bit) or off. Follows no
+/// symbolic link: `path` must be a regular file.
+pub fn set_executable(path: &Path, on: bool) -> std::io::Result<()> {
+    imp::set_executable(path, on)
+}
+
+/// Creates a symbolic link at `at` whose target is `target`, as raw bytes.
+pub fn make_symlink(target: &[u8], at: &Path) -> std::io::Result<()> {
+    imp::make_symlink(target, at)
+}
+
 /// What [`dir_identity`] found at a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirIdentity {
