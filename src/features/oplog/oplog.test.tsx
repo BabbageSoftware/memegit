@@ -35,6 +35,9 @@ function entry(seq: number, over: Partial<OpLogEntry> = {}): OpLogEntry {
     duration_ms: 12,
     exit_code: 0,
     output: `output of ${seq}`,
+    repo: null,
+    step: null,
+    main: false,
     ...over,
   };
 }

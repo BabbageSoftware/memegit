@@ -16,6 +16,8 @@
 //! from `gix`'s snapshot taken when the repository was opened, so a setting changed since
 //! is seen.
 
+use crate::steps::StepKind;
+use crate::steps::spec::{StepArgs, StepSpec};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -281,18 +283,24 @@ impl RepoWriter {
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
     ) -> Result<()> {
-        let turn = self.turn_cancellable(cancel).await?;
-        if remote_names(&turn, cancel).await?.is_empty() {
-            return Ok(());
-        }
-        let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
-        args.extend(["fetch", "--all", "--prune", "--progress"]);
-        let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
-        let result = turn
-            .run_as(cmd, PromptOperation::Fetch, op_id, cancel)
-            .await;
-        flush(&pacer);
-        result.map(|_| ())
+        let spec = StepSpec {
+            kind: StepKind::Fetch,
+            args: StepArgs::None,
+        };
+        self.step_cancellable(spec, cancel, async |turn| {
+            if remote_names(turn, cancel).await?.is_empty() {
+                return Ok(());
+            }
+            let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
+            args.extend(["fetch", "--all", "--prune", "--progress"]);
+            let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+            let result = turn
+                .run_as(cmd, PromptOperation::Fetch, op_id, cancel)
+                .await;
+            flush(&pacer);
+            result.map(|_| ())
+        })
+        .await
     }
 
     /// `git pull --progress`: the person's configuration (`pull.rebase`, `pull.ff`)
@@ -311,32 +319,38 @@ impl RepoWriter {
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
     ) -> Result<OpOutcome> {
-        let turn = self.turn_cancellable(cancel).await?;
-        let branch = match turn.repo().head()? {
-            // A branch with no commits yet (a clone of an empty repository) can pull too.
-            HeadState::Branch(name) | HeadState::Unborn(name) => name,
-            HeadState::Detached(_) => {
-                return Err(refused(
-                    "HEAD is detached (not on a branch), so there is no upstream to pull \
-                     from. Switch to a branch first.",
-                ));
-            }
+        let spec = StepSpec {
+            kind: StepKind::Pull,
+            args: StepArgs::None,
         };
-        let remote = config_value(&turn, &format!("branch.{branch}.remote"), cancel).await?;
-        let merge = config_value(&turn, &format!("branch.{branch}.merge"), cancel).await?;
-        if remote.is_none() || merge.is_none() {
-            return Err(refused(format!(
-                "The branch {branch:?} has no upstream branch to pull from. Push it first, \
-                 or set its upstream."
-            )));
-        }
-        ensure_not_stopped(&turn).await?;
-        let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
-        args.extend(["pull", "--progress"]);
-        let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
-        let result = run_may_stop_as(&turn, cmd, PromptOperation::Pull, op_id, cancel).await;
-        flush(&pacer);
-        result
+        self.step_cancellable(spec, cancel, async |turn| {
+            let branch = match turn.repo().head()? {
+                // A branch with no commits yet (a clone of an empty repository) can pull too.
+                HeadState::Branch(name) | HeadState::Unborn(name) => name,
+                HeadState::Detached(_) => {
+                    return Err(refused(
+                        "HEAD is detached (not on a branch), so there is no upstream to pull \
+                         from. Switch to a branch first.",
+                    ));
+                }
+            };
+            let remote = config_value(turn, &format!("branch.{branch}.remote"), cancel).await?;
+            let merge = config_value(turn, &format!("branch.{branch}.merge"), cancel).await?;
+            if remote.is_none() || merge.is_none() {
+                return Err(refused(format!(
+                    "The branch {branch:?} has no upstream branch to pull from. Push it first, \
+                     or set its upstream."
+                )));
+            }
+            ensure_not_stopped(turn).await?;
+            let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
+            args.extend(["pull", "--progress"]);
+            let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+            let result = run_may_stop_as(turn, cmd, PromptOperation::Pull, op_id, cancel).await;
+            flush(&pacer);
+            result
+        })
+        .await
     }
 
     /// Pushes the current branch; never tags.
@@ -371,83 +385,91 @@ impl RepoWriter {
                 "Cannot force push: the expected commit id is not valid.",
             ));
         }
-        let turn = self.turn_cancellable(cancel).await?;
-        let plan = push_plan(&turn, cancel).await?;
-        let mut args: Vec<String> = NO_PROGRAM_TRANSPORTS.map(String::from).to_vec();
-        args.extend(["push", "--progress", "--porcelain", "--no-follow-tags"].map(String::from));
-        if plan.sets_upstream {
-            args.push("--set-upstream".into());
-        }
-        if let Some(lease) = lease {
-            args.push(format!("--force-with-lease={}:{lease}", plan.target));
-        }
-        args.extend([
-            "--".to_string(),
-            plan.remote.clone(),
-            format!("{}:{}", plan.source, plan.target),
-        ]);
-        let mut cmd = GitCmd::new(args.clone());
-        // 1: some ref was not updated. Its status line is read before failing.
-        cmd.ok_codes = vec![0, 1];
-        let (cmd, pacer) = with_progress(cmd, on_progress);
-        let result = turn.run_as(cmd, PromptOperation::Push, op_id, cancel).await;
-        flush(&pacer);
-        let out = result?;
-        if out.code == 0 {
-            return Ok(());
-        }
-        let err = turn.failure(&out, &args);
-        if err.kind != ErrorKind::GitFailed {
-            return Err(err);
-        }
-        let remote_branch = format!(
-            "{}/{}",
-            plan.remote,
-            plan.target
-                .strip_prefix("refs/heads/")
-                .unwrap_or(&plan.target)
-        );
-        let line = status_line(&out.stdout, &plan.source, &plan.target);
-        let status = line
-            .as_ref()
-            .and_then(|(flag, summary)| classify(flag, summary));
-        // Git prints some reasons only in its status table (a server's `ng` text, for
-        // example): the one line's summary joins the detail, as text from the server.
-        let mut err = err;
-        if let Some((_, summary)) = &line {
-            let note = format!(
-                "Git's status for {}: {}",
-                plan.target,
-                shown_summary(summary)
+        let spec = StepSpec {
+            kind: StepKind::Push,
+            args: StepArgs::None,
+        };
+        self.step_cancellable(spec, cancel, async |turn| {
+            let plan = push_plan(turn, cancel).await?;
+            let mut args: Vec<String> = NO_PROGRAM_TRANSPORTS.map(String::from).to_vec();
+            args.extend(
+                ["push", "--progress", "--porcelain", "--no-follow-tags"].map(String::from),
             );
-            err.detail = Some(match err.detail {
-                Some(detail) if !detail.is_empty() => format!("{detail}\n{note}"),
-                _ => note,
-            });
-        }
-        Err(match (status, lease) {
-            (Some(PushStatus::Behind), None) => CoreError {
-                kind: ErrorKind::PushRejected,
-                message: format!(
-                    "The push was refused: {remote_branch} has commits that this branch \
-                     does not have. Pull first, or force push with a lease."
-                ),
-                detail: err.detail,
-                log_entry: err.log_entry,
-            },
-            (Some(PushStatus::StaleLease), Some(lease)) => CoreError {
-                kind: ErrorKind::GitFailed,
-                message: format!(
-                    "The forced push was refused: {remote_branch} is no longer at {}, \
-                     the commit you confirmed. Fetch, look at what changed, and decide \
-                     again.",
-                    &lease[..lease.len().min(10)]
-                ),
-                detail: err.detail,
-                log_entry: err.log_entry,
-            },
-            _ => err,
+            if plan.sets_upstream {
+                args.push("--set-upstream".into());
+            }
+            if let Some(lease) = lease {
+                args.push(format!("--force-with-lease={}:{lease}", plan.target));
+            }
+            args.extend([
+                "--".to_string(),
+                plan.remote.clone(),
+                format!("{}:{}", plan.source, plan.target),
+            ]);
+            let mut cmd = GitCmd::new(args.clone());
+            // 1: some ref was not updated. Its status line is read before failing.
+            cmd.ok_codes = vec![0, 1];
+            let (cmd, pacer) = with_progress(cmd, on_progress);
+            let result = turn.run_as(cmd, PromptOperation::Push, op_id, cancel).await;
+            flush(&pacer);
+            let out = result?;
+            if out.code == 0 {
+                return Ok(());
+            }
+            let err = turn.failure(&out, &args);
+            if err.kind != ErrorKind::GitFailed {
+                return Err(err);
+            }
+            let remote_branch = format!(
+                "{}/{}",
+                plan.remote,
+                plan.target
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(&plan.target)
+            );
+            let line = status_line(&out.stdout, &plan.source, &plan.target);
+            let status = line
+                .as_ref()
+                .and_then(|(flag, summary)| classify(flag, summary));
+            // Git prints some reasons only in its status table (a server's `ng` text, for
+            // example): the one line's summary joins the detail, as text from the server.
+            let mut err = err;
+            if let Some((_, summary)) = &line {
+                let note = format!(
+                    "Git's status for {}: {}",
+                    plan.target,
+                    shown_summary(summary)
+                );
+                err.detail = Some(match err.detail {
+                    Some(detail) if !detail.is_empty() => format!("{detail}\n{note}"),
+                    _ => note,
+                });
+            }
+            Err(match (status, lease) {
+                (Some(PushStatus::Behind), None) => CoreError {
+                    kind: ErrorKind::PushRejected,
+                    message: format!(
+                        "The push was refused: {remote_branch} has commits that this branch \
+                         does not have. Pull first, or force push with a lease."
+                    ),
+                    detail: err.detail,
+                    log_entry: err.log_entry,
+                },
+                (Some(PushStatus::StaleLease), Some(lease)) => CoreError {
+                    kind: ErrorKind::GitFailed,
+                    message: format!(
+                        "The forced push was refused: {remote_branch} is no longer at {}, \
+                         the commit you confirmed. Fetch, look at what changed, and decide \
+                         again.",
+                        &lease[..lease.len().min(10)]
+                    ),
+                    detail: err.detail,
+                    log_entry: err.log_entry,
+                },
+                _ => err,
+            })
         })
+        .await
     }
 
     /// Where [`RepoWriter::push`] would push the current branch now, and the commit the

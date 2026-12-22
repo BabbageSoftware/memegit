@@ -7,6 +7,7 @@ pub mod platform;
 pub mod prompt;
 pub mod read;
 pub mod repo;
+pub mod steps;
 pub mod terminal;
 pub mod watch;
 pub mod write;

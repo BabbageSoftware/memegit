@@ -84,7 +84,7 @@ test("middleCut keeps the start and the end", () => {
 test("no receipt before the first command; then the newest git command with its time", async () => {
   render(<StatusBar head={{ Branch: "main" }} refs={null} />);
   expect(screen.queryByRole("button")).toBeNull();
-  await fire({ seq: 4, command: "git add --all --pathspec-from-file=- --pathspec-file-nul --", started_ms: 0, duration_ms: 24, exit_code: 0, output: "" });
+  await fire({ seq: 4, command: "git add --all --pathspec-from-file=- --pathspec-file-nul --", started_ms: 0, duration_ms: 24, exit_code: 0, output: "", repo: null, step: null, main: false });
   const b = screen.getByRole("button", { name: "Last command: git add --all --pathspec-from-file=- --pathspec-file-nul --, 24 ms. Show in the operation log." });
   expect(b.textContent).toContain(" · 24 ms");
   fireEvent.click(b);
@@ -95,13 +95,13 @@ test("receipts of odd entries", async () => {
   // Review Focus 4
   render(<StatusBar head={{ Branch: "evil\u202Eabc" }} refs={null} />);
   expect(screen.getByText(/evil\[U\+202E\]abc/)).toBeTruthy();
-  await fire({ seq: 1, command: "(read login shell environment)", started_ms: 0, duration_ms: 0, exit_code: null, output: "" });
+  await fire({ seq: 1, command: "(read login shell environment)", started_ms: 0, duration_ms: 0, exit_code: null, output: "", repo: null, step: null, main: false });
   expect(screen.queryByRole("button")).toBeNull();
-  await fire({ seq: 2, command: "git fetch --all", started_ms: 0, duration_ms: 9, exit_code: null, output: "" });
+  await fire({ seq: 2, command: "git fetch --all", started_ms: 0, duration_ms: 9, exit_code: null, output: "", repo: null, step: null, main: false });
   expect(screen.getByRole("button").textContent).toContain("did not finish");
   expect(screen.getByRole("button").outerHTML).toContain("text-danger");
   const long = "git push -- origin " + "x".repeat(300);
-  await fire({ seq: 3, command: long, started_ms: 0, duration_ms: 812, exit_code: 1, output: "" });
+  await fire({ seq: 3, command: long, started_ms: 0, duration_ms: 812, exit_code: 1, output: "", repo: null, step: null, main: false });
   const b = screen.getByRole("button");
   expect(b.getAttribute("title")).toBe(`${long} · exit 1`);
   expect(b.textContent).toMatch(/^git push -- origin x+…x+ · exit 1$/);
@@ -135,7 +135,7 @@ test("the receipt keeps the entry's seq, command, time and exit code, not its ou
     return null;
   }
   render(<Probe />);
-  await fire({ seq: 7, command: "git fetch --all", started_ms: 5, duration_ms: 12, exit_code: 0, output: "x".repeat(65_536) });
+  await fire({ seq: 7, command: "git fetch --all", started_ms: 5, duration_ms: 12, exit_code: 0, output: "x".repeat(65_536), repo: null, step: null, main: false });
   expect(held).toEqual({ seq: 7, command: "git fetch --all", duration_ms: 12, exit_code: 0 });
 });
 

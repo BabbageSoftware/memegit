@@ -864,6 +864,21 @@ export type OpLogEntry_Deserialize = {
 	exit_code?: number | null,
 	/**  Standard output then standard error, redacted and capped. */
 	output: string,
+	/**
+	 *  The tab id of the repository the command ran in; `None` for a command that ran in
+	 *  none (a clone, the login-shell lookup).
+	 */
+	repo?: number | null,
+	/**
+	 *  The number of the step it belongs to in that repository's timeline; `None` for a
+	 *  command outside every step (a helper read that takes a write turn).
+	 */
+	step?: number | null,
+	/**
+	 *  True for the step's main command: its first command that matches one of the
+	 *  kind's preview templates (for an undo, its first action).
+	 */
+	main: boolean,
 };
 
 /**  One command in the log. */
@@ -879,6 +894,21 @@ export type OpLogEntry_Serialize = {
 	exit_code: number | null,
 	/**  Standard output then standard error, redacted and capped. */
 	output: string,
+	/**
+	 *  The tab id of the repository the command ran in; `None` for a command that ran in
+	 *  none (a clone, the login-shell lookup).
+	 */
+	repo: number | null,
+	/**
+	 *  The number of the step it belongs to in that repository's timeline; `None` for a
+	 *  command outside every step (a helper read that takes a write turn).
+	 */
+	step: number | null,
+	/**
+	 *  True for the step's main command: its first command that matches one of the
+	 *  kind's preview templates (for an undo, its first action).
+	 */
+	main: boolean,
 };
 
 /**  How an operation that can stop part way ended. */

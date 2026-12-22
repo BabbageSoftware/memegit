@@ -1,0 +1,525 @@
+//! The wrapper every public write method of [`RepoWriter`] goes through: it takes the
+//! turn, records what the kind can change, runs the method with every log entry tagged
+//! with its step, records again, files the step and sets every state the call changes.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::read::status::{OpKind, in_progress};
+use crate::steps::engine::blocking;
+use crate::steps::record::{self, Before, Record, records_run, refuses_without_record};
+use crate::steps::scope::{self, MainRule, StepScope};
+use crate::steps::spec::{self, StepArgs, StepSpec, main_keys};
+use crate::steps::{CannotUndo, Step, StepKind, UndoState, files, refs};
+use crate::write::runner::epoch_ms;
+use crate::write::{CancelToken, RepoWriter, WriteTurn};
+use crate::{CoreError, ErrorKind, Result};
+
+/// The refusal of a write whose confirmation may have promised undo, when what undo needs
+/// could not be kept.
+const NO_RECORD: &str = "memegit could not keep what undo needs, so nothing was changed.";
+
+/// The line a step that keeps gc off logs.
+const GC_HELD: &str =
+    "memegit keeps Git's automatic gc off in this repository while this step can be undone";
+
+/// Who ended an open operation the app did not see end.
+const ANOTHER_PROGRAM: &str = "another program";
+
+/// The kinds that may be made while an operation is stopped and still be undone.
+fn stage_family(kind: StepKind) -> bool {
+    matches!(
+        kind,
+        StepKind::Stage
+            | StepKind::Unstage
+            | StepKind::StageLines
+            | StepKind::UnstageLines
+            | StepKind::TakeOurs
+            | StepKind::TakeTheirs
+            | StepKind::MarkResolved
+    )
+}
+
+/// The kinds that can stop part way and leave an operation open.
+fn opens_operation(kind: StepKind) -> bool {
+    matches!(
+        kind,
+        StepKind::Merge
+            | StepKind::Pull
+            | StepKind::Rebase
+            | StepKind::CherryPick
+            | StepKind::Revert
+    )
+}
+
+/// The open step a continue, skip or abort joins.
+struct Join {
+    number: u32,
+    op: OpKind,
+    spec: StepSpec,
+    before: Arc<Record>,
+}
+
+fn millis(elapsed: Duration) -> u32 {
+    u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX)
+}
+
+impl RepoWriter {
+    /// Calls `listener` whenever the timeline changes (a step filed, a state changed).
+    /// Set once; later calls are ignored.
+    pub fn on_steps_changed(&self, listener: impl Fn() + Send + Sync + 'static) {
+        self.steps.set_listener(Box::new(listener));
+    }
+
+    /// Tests: the most content one step copies, in place of [`MAX_COPY_BYTES`].
+    ///
+    /// [`MAX_COPY_BYTES`]: crate::steps::MAX_COPY_BYTES
+    #[doc(hidden)]
+    pub fn set_copy_limit(&self, bytes: u64) {
+        self.steps.store.set_limit(bytes);
+    }
+
+    /// Bench: the time the newest step's before and after records took.
+    #[doc(hidden)]
+    pub fn last_record_cost(&self) -> Option<Duration> {
+        self.steps.last_cost()
+    }
+
+    /// Runs `body` as one step of `spec`'s kind, in this repository's write turn.
+    pub(crate) async fn step<T>(
+        &self,
+        spec: StepSpec,
+        body: impl AsyncFnOnce(&WriteTurn<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let turn = self.turn().await?;
+        self.run_step(spec, turn, body).await
+    }
+
+    /// [`RepoWriter::step`] whose wait for the turn, and every command, `cancel` can stop.
+    pub(crate) async fn step_cancellable<T>(
+        &self,
+        spec: StepSpec,
+        cancel: &CancelToken,
+        body: impl AsyncFnOnce(&WriteTurn<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let turn = self.turn_cancellable(cancel).await?;
+        self.run_step(spec, turn, body).await
+    }
+
+    async fn run_step<T>(
+        &self,
+        spec: StepSpec,
+        turn: WriteTurn<'_>,
+        body: impl AsyncFnOnce(&WriteTurn<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let clock = Instant::now();
+        let started_ms = epoch_ms();
+        let repo = self.repo().clone();
+        let op_at_start = in_progress(repo.git_dir());
+        let (closed_outside, join, number, undone) = {
+            let mut timeline = self.steps.timeline();
+            // An open operation that is no longer in progress ended outside the app.
+            let closed_outside = match timeline.open() {
+                Some((open, kind)) if op_at_start != Some(kind) => {
+                    if let Some(step) = timeline.get_mut(open) {
+                        step.undo = UndoState::Cannot(CannotUndo::EndedBy {
+                            title: ANOTHER_PROGRAM.into(),
+                        });
+                    }
+                    timeline.operation_ended(kind, false);
+                    true
+                }
+                _ => false,
+            };
+            // So did one that steps made during it, with no open step, still wait on.
+            let closed_outside = timeline.operations_ended_outside(op_at_start) || closed_outside;
+            let join = match spec.kind {
+                StepKind::Continue | StepKind::Skip | StepKind::Abort => {
+                    timeline.open().and_then(|(open, op)| {
+                        let step = timeline.get(open)?;
+                        Some(Join {
+                            number: open,
+                            op,
+                            spec: step.spec.clone(),
+                            before: step.before.clone(),
+                        })
+                    })
+                }
+                _ => None,
+            };
+            let undone = match &spec.args {
+                StepArgs::Undo { step, .. } => timeline.get(*step).map(|s| s.title.clone()),
+                _ => None,
+            };
+            (closed_outside, join, timeline.next_number(), undone)
+        };
+        if let Some(join) = join {
+            return self.joined(join, spec.kind, turn, body, clock).await;
+        }
+
+        let record_clock = Instant::now();
+        let (store, kept, at) = (self.steps.store.clone(), spec.clone(), repo.clone());
+        let before = blocking(move || record::before(&kept, number, &at, &store)).await?;
+        let mut record_cost = record_clock.elapsed();
+        // What a confirmation was promised held for this write only.
+        self.steps.store.promise(None);
+        if let Some(cause) = &before.failed
+            && refuses_without_record(spec.kind)
+        {
+            if closed_outside {
+                self.steps.notify();
+            }
+            let detail = match &cause.detail {
+                Some(detail) => format!("{}\n{detail}", cause.message),
+                None => cause.message.clone(),
+            };
+            return Err(CoreError {
+                kind: ErrorKind::Io,
+                message: NO_RECORD.into(),
+                detail: Some(detail),
+                log_entry: None,
+            });
+        }
+
+        let title = spec::title(
+            &spec,
+            &before.record.head,
+            before.record.in_progress,
+            undone.as_deref(),
+        );
+        let rule = match spec.kind {
+            StepKind::Undo => MainRule::FirstAction,
+            kind => MainRule::Keys(main_keys(kind)),
+        };
+        let scope = Arc::new(StepScope::new(number, rule));
+        let result = scope::with(scope.clone(), body(&turn)).await;
+        let ok = result.is_ok();
+
+        let Before {
+            record: before_record,
+            cannot,
+            holds_gc,
+            unsupported,
+            failed,
+        } = before;
+        let records = records_run(spec.kind) && failed.is_none() && !unsupported;
+        let before_record = Arc::new(before_record);
+        let record_clock = Instant::now();
+        let (store, kept, at, held) = (
+            self.steps.store.clone(),
+            spec.clone(),
+            repo.clone(),
+            before_record.clone(),
+        );
+        let (after, after_failed) =
+            blocking(move || record::after(&kept, number, records, &held, &at, &store)).await?;
+        record_cost += record_clock.elapsed();
+        self.steps.set_last_cost(record_cost);
+
+        let undo = first_state(
+            spec.kind,
+            ok,
+            Recorders {
+                cannot,
+                unsupported,
+                failed: failed.is_some(),
+                after_failed,
+            },
+            &before_record,
+            &after,
+        );
+        // A commit that ends the open operation finishes its step: that step's after
+        // record is taken again, as a continue that ends it would.
+        let open_retake = match (spec.kind, after.in_progress) {
+            (StepKind::Commit, None) => {
+                let open = {
+                    let timeline = self.steps.timeline();
+                    timeline.open().and_then(|(open, _)| {
+                        let step = timeline.get(open)?;
+                        Some((open, step.spec.clone(), step.before.clone()))
+                    })
+                };
+                match open {
+                    Some((open, open_spec, open_before)) => {
+                        let (store, at) = (self.steps.store.clone(), repo.clone());
+                        Some(
+                            blocking(move || {
+                                record::after(&open_spec, open, true, &open_before, &at, &store)
+                            })
+                            .await?,
+                        )
+                    }
+                    None => None,
+                }
+            }
+            _ => None,
+        };
+
+        // The flag is kept whatever the state (`Timeline::holds_gc` asks for an undoable
+        // step); the log line says so only once the step can be undone.
+        let logs_gc = holds_gc && undo == UndoState::CanBeUndone;
+        let ended = match (before_record.in_progress, after.in_progress) {
+            (Some(kind), None) => Some(kind),
+            _ => None,
+        };
+        let dropped = {
+            let mut timeline = self.steps.timeline();
+            if let Some(kind) = ended {
+                timeline.operation_ended(kind, spec.kind == StepKind::Abort);
+            }
+            if after.in_progress.is_none()
+                && let Some((open, _)) = timeline.open()
+                && let Some(step) = timeline.get_mut(open)
+            {
+                step.undo = match open_retake {
+                    Some((retaken, failed)) => {
+                        step.after = Arc::new(retaken);
+                        if failed {
+                            UndoState::Cannot(CannotUndo::NotSupported)
+                        } else {
+                            UndoState::CanBeUndone
+                        }
+                    }
+                    None => UndoState::Cannot(CannotUndo::EndedBy {
+                        title: title.clone(),
+                    }),
+                };
+            }
+            timeline.file(Step {
+                number,
+                kind: spec.kind,
+                title,
+                spec,
+                started_ms,
+                duration_ms: millis(clock.elapsed()),
+                ok,
+                main: scope.main(),
+                undo,
+                before: before_record,
+                after: Arc::new(after),
+                holds_gc,
+                remaining: None,
+            });
+            timeline.drop_over_limit()
+        };
+        for gone in dropped {
+            self.steps.store.remove_step(gone);
+        }
+        if logs_gc {
+            scope::with(scope, turn.log_line(GC_HELD, Some(0), "", false)).await;
+        }
+        drop(turn);
+        self.steps.notify();
+        result
+    }
+
+    /// A continue, skip or abort that joins the open step: its entries are the open
+    /// step's, its time is added to it, and the open step's after record is taken again.
+    /// The open step closes when nothing is in progress any more.
+    async fn joined<T>(
+        &self,
+        join: Join,
+        kind: StepKind,
+        turn: WriteTurn<'_>,
+        body: impl AsyncFnOnce(&WriteTurn<'_>) -> Result<T>,
+        clock: Instant,
+    ) -> Result<T> {
+        self.steps.store.promise(None);
+        let scope = Arc::new(StepScope::joined(join.number));
+        let result = scope::with(scope.clone(), body(&turn)).await;
+        let ok = result.is_ok();
+        let (store, repo) = (self.steps.store.clone(), self.repo().clone());
+        let Join {
+            number,
+            op,
+            spec,
+            before,
+        } = join;
+        let (after, after_failed) =
+            blocking(move || record::after(&spec, number, true, &before, &repo, &store)).await?;
+        let logs_gc = {
+            let mut timeline = self.steps.timeline();
+            let ended = after.in_progress.is_none();
+            let mut logs_gc = false;
+            if let Some(step) = timeline.get_mut(number) {
+                step.duration_ms = step.duration_ms.saturating_add(millis(clock.elapsed()));
+                step.ok = ok;
+                step.after = Arc::new(after);
+                if ended {
+                    step.undo = if kind == StepKind::Abort {
+                        UndoState::Cannot(CannotUndo::Aborted(op))
+                    } else if !ok {
+                        UndoState::Cannot(CannotUndo::EndedBy {
+                            title: ANOTHER_PROGRAM.into(),
+                        })
+                    } else if after_failed {
+                        UndoState::Cannot(CannotUndo::NotSupported)
+                    } else {
+                        UndoState::CanBeUndone
+                    };
+                    // A step filed in progress says it holds gc once it can be undone.
+                    logs_gc = step.holds_gc && step.undo == UndoState::CanBeUndone;
+                }
+            }
+            if ended {
+                timeline.operation_ended(op, kind == StepKind::Abort);
+            }
+            logs_gc
+        };
+        if logs_gc {
+            scope::with(scope, turn.log_line(GC_HELD, Some(0), "", false)).await;
+        }
+        drop(turn);
+        self.steps.notify();
+        result
+    }
+}
+
+/// What the recorders said about a step.
+struct Recorders {
+    /// The kind's recorders said the step will not be undoable.
+    cannot: Option<CannotUndo>,
+    /// Sparse checkout or split index.
+    unsupported: bool,
+    /// The before-record failed.
+    failed: bool,
+    /// The after-record failed.
+    after_failed: bool,
+}
+
+/// The state a step is filed with (the "filed" rows of the state table, in order).
+fn first_state(
+    kind: StepKind,
+    ok: bool,
+    before: Recorders,
+    before_record: &Record,
+    after: &Record,
+) -> UndoState {
+    let cannot = UndoState::Cannot;
+    match kind {
+        StepKind::Push if ok => return cannot(CannotUndo::LeftThisMachine),
+        StepKind::Push | StepKind::Fetch => return cannot(CannotUndo::NothingToUndo),
+        StepKind::Undo => return cannot(CannotUndo::UndoOfUndo),
+        // Not joined: no open step of this operation.
+        StepKind::Continue | StepKind::Skip | StepKind::Abort => {
+            return cannot(match before_record.in_progress {
+                Some(op) => CannotUndo::NotStartedHere(op),
+                None => CannotUndo::NothingToUndo,
+            });
+        }
+        _ => {}
+    }
+    if before.unsupported {
+        return cannot(CannotUndo::NotSupported);
+    }
+    if let Some(reason) = before.cannot {
+        return cannot(reason);
+    }
+    if before.after_failed {
+        return cannot(CannotUndo::NotSupported);
+    }
+    if before.failed {
+        return cannot(CannotUndo::NoCopy);
+    }
+    if let Some(op) = before_record.in_progress
+        && !stage_family(kind)
+    {
+        return cannot(CannotUndo::MadeDuringOperation(op));
+    }
+    let unchanged = before_record.head == after.head
+        && before_record.in_progress == after.in_progress
+        && !refs::changed(&before_record.refs, &after.refs)
+        && !files::changed(&before_record.files, &after.files);
+    if !ok && unchanged {
+        return cannot(CannotUndo::NothingToUndo);
+    }
+    if opens_operation(kind)
+        && before_record.in_progress.is_none()
+        && let Some(op) = after.in_progress
+    {
+        return UndoState::InProgress(op);
+    }
+    UndoState::CanBeUndone
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::Repo;
+    use crate::oplog::OpLog;
+    use crate::platform;
+    use crate::steps::record::HeadRecord;
+    use crate::write::{EnvSource, GitRunner, OpOutcome};
+
+    /// `git args` in `dir` with no user or system config; returns trimmed stdout.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_commit_that_ends_a_merge_takes_the_merge_steps_after_record_again() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        for (key, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.com"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(&dir, &["config", key, value]);
+        }
+        let commit = |content: &str, message: &str| {
+            std::fs::write(dir.join("a.txt"), content).unwrap();
+            git(&dir, &["commit", "-q", "-a", "-m", message]);
+        };
+        std::fs::write(dir.join("a.txt"), "base\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-q", "-m", "base"]);
+        git(&dir, &["switch", "-q", "-c", "other"]);
+        commit("other\n", "other change");
+        git(&dir, &["switch", "-q", "main"]);
+        commit("main\n", "main change");
+
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        let oplog = Arc::new(OpLog::new(|_| {}));
+        let runner = GitRunner::new(
+            platform::locate_git().unwrap(),
+            EnvSource::fixed(env),
+            oplog,
+            None,
+            None,
+        );
+        let writer = RepoWriter::new(Repo::open(&dir).unwrap(), Arc::new(runner), 1);
+        assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+        let stopped = writer.steps.timeline().get(1).unwrap().after.head.clone();
+        std::fs::write(dir.join("a.txt"), "resolved\n").unwrap();
+        writer.conflict_mark_resolved("a.txt").await.unwrap();
+        writer.commit("merge", false).await.unwrap();
+
+        let merged = gix::ObjectId::from_hex(git(&dir, &["rev-parse", "HEAD"]).as_bytes()).unwrap();
+        let timeline = writer.steps.timeline();
+        let step = timeline.get(1).unwrap();
+        assert_eq!(step.undo, UndoState::CanBeUndone);
+        assert_ne!(step.after.head, stopped);
+        assert_eq!(
+            step.after.head,
+            HeadRecord::Branch {
+                name: "main".into(),
+                id: merged
+            }
+        );
+        assert_eq!(step.after.in_progress, None);
+    }
+}

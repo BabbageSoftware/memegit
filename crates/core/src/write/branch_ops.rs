@@ -6,6 +6,8 @@
 //! local changes: Git refuses a switch that would overwrite them. Each method holds one
 //! write turn for its checks and its command.
 
+use crate::steps::StepKind;
+use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::history_ops::{commit_id, refused, revision_arg};
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, HeadState, Repo, Result};
@@ -15,17 +17,27 @@ impl RepoWriter {
     /// then switches to it when `checkout`. From a remote branch, the new branch tracks
     /// it when Git's `branch.autoSetupMerge` says so (by default it does).
     pub async fn branch_create(&self, name: &str, start: &str, checkout: bool) -> Result<()> {
-        let turn = self.turn().await?;
-        check_new_branch_name(&turn, name).await?;
-        let start = revision_arg(turn.repo(), start)?;
-        let args: &[&str] = if checkout {
-            &["switch", "--create", name, "--end-of-options", &start]
-        } else {
-            &["branch", "--end-of-options", name, &start]
+        let spec = StepSpec {
+            kind: StepKind::BranchCreate,
+            args: StepArgs::Create {
+                name: name.into(),
+                start: start.into(),
+                checkout,
+            },
         };
-        turn.run(GitCmd::new(args.iter().copied()))
-            .await
-            .map(|_| ())
+        self.step(spec, async |turn| {
+            check_new_branch_name(turn, name).await?;
+            let start = revision_arg(turn.repo(), start)?;
+            let args: &[&str] = if checkout {
+                &["switch", "--create", name, "--end-of-options", &start]
+            } else {
+                &["branch", "--end-of-options", name, &start]
+            };
+            turn.run(GitCmd::new(args.iter().copied()))
+                .await
+                .map(|_| ())
+        })
+        .await
     }
 
     /// Switches to local branch `name`. When there is none and `name` is a remote
@@ -33,114 +45,144 @@ impl RepoWriter {
     /// points), otherwise creates `x` tracking `origin/x` and switches to it. Fails, and
     /// changes nothing, when local changes would be overwritten.
     pub async fn branch_switch(&self, name: &str) -> Result<()> {
-        let turn = self.turn().await?;
-        check_branch_name(&turn, name).await?;
-        let repo = turn.repo();
-        if has_ref(repo, &format!("refs/heads/{name}")) {
-            return switch_to_local(&turn, name).await;
-        }
-        let remote_ref = format!("refs/remotes/{name}");
-        if !has_ref(repo, &remote_ref) {
-            return Err(refused(format!("There is no branch named {name:?}.")));
-        }
-        let local = local_name_for_remote(repo, name);
-        if local == "HEAD" {
-            return Err(refused(format!(
-                "{name:?} only names the remote's default branch. Switch to that branch instead."
-            )));
-        }
-        check_new_branch_name(&turn, local).await?;
-        if has_ref(repo, &format!("refs/heads/{local}")) {
-            return switch_to_local(&turn, local).await;
-        }
-        turn.run(GitCmd::new([
-            "switch",
-            "--create",
-            local,
-            "--track",
-            "--end-of-options",
-            remote_ref.as_str(),
-        ]))
+        let spec = StepSpec {
+            kind: StepKind::Switch,
+            args: StepArgs::Switch { name: name.into() },
+        };
+        self.step(spec, async |turn| {
+            check_branch_name(turn, name).await?;
+            let repo = turn.repo();
+            if has_ref(repo, &format!("refs/heads/{name}")) {
+                return switch_to_local(turn, name).await;
+            }
+            let remote_ref = format!("refs/remotes/{name}");
+            if !has_ref(repo, &remote_ref) {
+                return Err(refused(format!("There is no branch named {name:?}.")));
+            }
+            let local = local_name_for_remote(repo, name);
+            if local == "HEAD" {
+                return Err(refused(format!(
+                    "{name:?} only names the remote's default branch. Switch to that branch instead."
+                )));
+            }
+            check_new_branch_name(turn, local).await?;
+            if has_ref(repo, &format!("refs/heads/{local}")) {
+                return switch_to_local(turn, local).await;
+            }
+            turn.run(GitCmd::new([
+                "switch",
+                "--create",
+                local,
+                "--track",
+                "--end-of-options",
+                remote_ref.as_str(),
+            ]))
+            .await
+            .map(|_| ())
+        })
         .await
-        .map(|_| ())
     }
 
     /// Detaches HEAD at commit `oid` (a full 40-character id). Fails, and changes
     /// nothing, when local changes would be overwritten.
     pub async fn checkout_detached(&self, oid: &str) -> Result<()> {
-        let turn = self.turn().await?;
-        let id = commit_id(turn.repo(), oid)?;
-        turn.run(GitCmd::new([
-            "switch",
-            "--detach",
-            "--end-of-options",
-            id.to_string().as_str(),
-        ]))
+        let spec = StepSpec {
+            kind: StepKind::CheckoutDetached,
+            args: StepArgs::Commit(oid.into()),
+        };
+        self.step(spec, async |turn| {
+            let id = commit_id(turn.repo(), oid)?;
+            turn.run(GitCmd::new([
+                "switch",
+                "--detach",
+                "--end-of-options",
+                id.to_string().as_str(),
+            ]))
+            .await
+            .map(|_| ())
+        })
         .await
-        .map(|_| ())
     }
 
     /// Renames local branch `old` to `new`; refuses when `new` exists. As in Git, the
     /// current branch can be renamed before it has commits.
     pub async fn branch_rename(&self, old: &str, new: &str) -> Result<()> {
-        let turn = self.turn().await?;
-        check_branch_name(&turn, old).await?;
-        check_new_branch_name(&turn, new).await?;
-        let repo = turn.repo();
-        let unborn_current = repo.head()? == HeadState::Unborn(old.to_string());
-        if !unborn_current && !has_ref(repo, &format!("refs/heads/{old}")) {
-            return Err(refused(format!("There is no branch named {old:?}.")));
-        }
-        turn.run(GitCmd::new([
-            "branch",
-            "--move",
-            "--end-of-options",
-            old,
-            new,
-        ]))
+        let spec = StepSpec {
+            kind: StepKind::BranchRename,
+            args: StepArgs::Rename {
+                old: old.into(),
+                new: new.into(),
+            },
+        };
+        self.step(spec, async |turn| {
+            check_branch_name(turn, old).await?;
+            check_new_branch_name(turn, new).await?;
+            let repo = turn.repo();
+            let unborn_current = repo.head()? == HeadState::Unborn(old.to_string());
+            if !unborn_current && !has_ref(repo, &format!("refs/heads/{old}")) {
+                return Err(refused(format!("There is no branch named {old:?}.")));
+            }
+            turn.run(GitCmd::new([
+                "branch",
+                "--move",
+                "--end-of-options",
+                old,
+                new,
+            ]))
+            .await
+            .map(|_| ())
+        })
         .await
-        .map(|_| ())
     }
 
     /// Deletes local branch `name`. Without `force`, a branch whose commits are not
     /// merged (into its upstream, or HEAD when it has none) is refused with `NotMerged`.
     /// The branch that is checked out is always refused.
     pub async fn branch_delete(&self, name: &str, force: bool) -> Result<()> {
-        let turn = self.turn().await?;
-        check_branch_name(&turn, name).await?;
-        let repo = turn.repo();
-        if !has_ref(repo, &format!("refs/heads/{name}")) {
-            return Err(refused(format!("There is no branch named {name:?}.")));
-        }
-        if repo.head()? == HeadState::Branch(name.to_string()) {
-            return Err(refused(format!(
-                "{name:?} is the branch checked out. Switch to another branch before deleting it."
-            )));
-        }
-        let flag = if force { "-D" } else { "-d" };
-        match turn
-            .run(GitCmd::new(["branch", flag, "--end-of-options", name]))
-            .await
-        {
-            Ok(_) => Ok(()),
-            // Git's own refusal; its messages are in English (`LC_MESSAGES=C`).
-            Err(e)
-                if !force
-                    && e.detail
-                        .as_deref()
-                        .is_some_and(|d| d.to_lowercase().contains("not fully merged")) =>
-            {
-                Err(CoreError {
-                    kind: ErrorKind::NotMerged,
-                    message: format!(
-                        "The branch {name:?} is not fully merged. Deleting it may lose commits."
-                    ),
-                    detail: e.detail,
-                    log_entry: e.log_entry,
-                })
+        let spec = StepSpec {
+            kind: StepKind::BranchDelete,
+            args: StepArgs::Delete {
+                name: name.into(),
+                force,
+            },
+        };
+        self.step(spec, async |turn| {
+            check_branch_name(turn, name).await?;
+            let repo = turn.repo();
+            if !has_ref(repo, &format!("refs/heads/{name}")) {
+                return Err(refused(format!("There is no branch named {name:?}.")));
             }
-            Err(e) => Err(e),
-        }
+            if repo.head()? == HeadState::Branch(name.to_string()) {
+                return Err(refused(format!(
+                    "{name:?} is the branch checked out. Switch to another branch before deleting it."
+                )));
+            }
+            let flag = if force { "-D" } else { "-d" };
+            match turn
+                .run(GitCmd::new(["branch", flag, "--end-of-options", name]))
+                .await
+            {
+                Ok(_) => Ok(()),
+                // Git's own refusal; its messages are in English (`LC_MESSAGES=C`).
+                Err(e)
+                    if !force
+                        && e.detail
+                            .as_deref()
+                            .is_some_and(|d| d.to_lowercase().contains("not fully merged")) =>
+                {
+                    Err(CoreError {
+                        kind: ErrorKind::NotMerged,
+                        message: format!(
+                            "The branch {name:?} is not fully merged. Deleting it may lose commits."
+                        ),
+                        detail: e.detail,
+                        log_entry: e.log_entry,
+                    })
+                }
+                Err(e) => Err(e),
+            }
+        })
+        .await
     }
 }
 
@@ -189,7 +231,7 @@ fn has_ref(repo: &Repo, full_name: &str) -> bool {
 
 /// The local branch name for remote branch `name` (`origin/x` → `x`): the part after
 /// the longest configured remote name it starts with, or after its first `/`.
-fn local_name_for_remote<'a>(repo: &Repo, name: &'a str) -> &'a str {
+pub(crate) fn local_name_for_remote<'a>(repo: &Repo, name: &'a str) -> &'a str {
     // Unreadable configuration names no remote, as a repository without remotes.
     let remotes = repo
         .gix_for_read()

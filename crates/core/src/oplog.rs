@@ -33,6 +33,24 @@ pub struct OpLogEntry {
     pub exit_code: Option<i32>,
     /// Standard output then standard error, redacted and capped.
     pub output: String,
+    /// The tab id of the repository the command ran in; `None` for a command that ran in
+    /// none (a clone, the login-shell lookup).
+    pub repo: Option<u32>,
+    /// The number of the step it belongs to in that repository's timeline; `None` for a
+    /// command outside every step (a helper read that takes a write turn).
+    pub step: Option<u32>,
+    /// True for the step's main command: its first command that matches one of the
+    /// kind's preview templates (for an undo, its first action).
+    pub main: bool,
+}
+
+/// Where an entry belongs: see [`OpLogEntry::repo`], [`OpLogEntry::step`] and
+/// [`OpLogEntry::main`].
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EntryTag {
+    pub repo: Option<u32>,
+    pub step: Option<u32>,
+    pub main: bool,
 }
 
 /// The log of the commands memegit ran, newest last.
@@ -94,6 +112,7 @@ impl OpLog {
         duration_ms: u32,
         exit_code: Option<i32>,
         output: &str,
+        tag: EntryTag,
     ) -> u64 {
         let entry = OpLogEntry {
             seq: self.next_seq.fetch_add(1, Ordering::Relaxed),
@@ -102,6 +121,9 @@ impl OpLog {
             duration_ms,
             exit_code,
             output: cap(self.redact(output)),
+            repo: tag.repo,
+            step: tag.step,
+            main: tag.main,
         };
         {
             let mut entries = self.entries();
@@ -202,7 +224,7 @@ mod tests {
     fn keeps_the_last_500_entries() {
         let log = log();
         for i in 0..600 {
-            log.record(&format!("git c{i}"), 0, 0, Some(0), "");
+            log.record(&format!("git c{i}"), 0, 0, Some(0), "", EntryTag::default());
         }
         let entries = log.list();
         assert_eq!(entries.len(), MAX_ENTRIES);
@@ -215,7 +237,7 @@ mod tests {
     fn caps_output_keeping_start_and_end() {
         let log = log();
         let output = format!("START{}é{}END", "a".repeat(40_000), "b".repeat(40_000));
-        log.record("git x", 0, 0, Some(0), &output);
+        log.record("git x", 0, 0, Some(0), &output, EntryTag::default());
         let kept = &log.list()[0].output;
         assert!(kept.len() <= MAX_OUTPUT_BYTES + 64);
         assert!(kept.starts_with("START"));
@@ -263,6 +285,7 @@ mod tests {
             0,
             Some(128),
             "fatal: unable to access 'https://host/app.git?private_token=s3cret/': 403",
+            EntryTag::default(),
         );
         let entry = log.list().pop().unwrap();
         assert!(!entry.command.contains("s3cret"), "{}", entry.command);
@@ -273,7 +296,14 @@ mod tests {
     #[test]
     fn a_new_redaction_reaches_entries_already_kept() {
         let log = log();
-        log.record("git push", 0, 0, Some(0), "token abc123 used");
+        log.record(
+            "git push",
+            0,
+            0,
+            Some(0),
+            "token abc123 used",
+            EntryTag::default(),
+        );
         log.add_redaction("abc123".into());
         log.add_redaction(String::new());
         assert_eq!(log.list()[0].output, "token [redacted] used");
@@ -290,7 +320,7 @@ mod tests {
                 seen.store(len, Ordering::SeqCst);
             })
         });
-        log.record("git a", 0, 0, None, "");
+        log.record("git a", 0, 0, None, "", EntryTag::default());
         assert_eq!(seen.load(Ordering::SeqCst), 1);
     }
 }

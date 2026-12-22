@@ -385,3 +385,133 @@ pub fn silent_http_server() -> u16 {
     });
     port
 }
+
+/// Everything an undo must put back, for "compare everything again".
+#[derive(Debug, PartialEq, Eq)]
+pub struct RepoState {
+    /// `git symbolic-ref -q HEAD`, else `git rev-parse HEAD`, else `unborn`.
+    pub head: String,
+    /// `git for-each-ref --format=%(refname) %(objectname)`.
+    pub refs: Vec<String>,
+    /// `git reflog show --format=%H refs/stash` when `refs/stash` exists.
+    pub stash: Vec<String>,
+    /// `git config --local --get-regexp ^branch\.` lines, or empty.
+    pub branch_config: Vec<String>,
+    /// `git ls-files -s -z` entries.
+    pub index: Vec<String>,
+    /// Every path under the working tree except `.git`, ignored ones included: `'f'` for a
+    /// file or `'l'` for a symbolic link (its bytes are then the link's text), the
+    /// executable bit, and the bytes.
+    pub files: std::collections::BTreeMap<String, (char, bool, Vec<u8>)>,
+}
+
+impl TestRepo {
+    /// Runs `git args`; its trimmed standard output when it succeeds, else `None`.
+    fn git_ok(&self, args: &[&str]) -> Option<String> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&self.path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &self.global_config)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_MESSAGES", "C")
+            .output()
+            .expect("run git");
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+    }
+
+    /// The state an undo must put back: see [`RepoState`].
+    pub fn state(&self) -> RepoState {
+        let lines = |text: String| -> Vec<String> {
+            text.lines()
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        let head = self
+            .git_ok(&["symbolic-ref", "-q", "HEAD"])
+            .or_else(|| self.git_ok(&["rev-parse", "--verify", "-q", "HEAD"]))
+            .unwrap_or_else(|| "unborn".to_string());
+        let refs = lines(self.git(&["for-each-ref", "--format=%(refname) %(objectname)"]));
+        let stash = match self.git_ok(&["rev-parse", "--verify", "-q", "refs/stash"]) {
+            Some(_) => lines(self.git(&["reflog", "show", "--format=%H", "refs/stash"])),
+            None => Vec::new(),
+        };
+        let branch_config = self
+            .git_ok(&["config", "--local", "--get-regexp", r"^branch\."])
+            .map(lines)
+            .unwrap_or_default();
+        let index = self
+            .git_bytes(&["ls-files", "-s", "-z"])
+            .split(|b| *b == 0)
+            .filter(|e| !e.is_empty())
+            .map(|e| String::from_utf8_lossy(e).into_owned())
+            .collect();
+        let mut files = std::collections::BTreeMap::new();
+        walk(&self.path, &self.path, &mut files);
+        RepoState {
+            head,
+            refs,
+            stash,
+            branch_config,
+            index,
+            files,
+        }
+    }
+}
+
+/// Adds every file and symbolic link under `dir` to `files`, by its path relative to
+/// `root`; never enters `root/.git` and never follows a link.
+fn walk(
+    root: &Path,
+    dir: &Path,
+    files: &mut std::collections::BTreeMap<String, (char, bool, Vec<u8>)>,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    for entry in std::fs::read_dir(dir).expect("read folder") {
+        let entry = entry.expect("read folder entry");
+        let path = entry.path();
+        if dir == root && entry.file_name() == ".git" {
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(&path).expect("look at entry");
+        let rel = path
+            .strip_prefix(root)
+            .expect("inside the root")
+            .to_string_lossy()
+            .into_owned();
+        if meta.file_type().is_symlink() {
+            let text = std::fs::read_link(&path).expect("read link");
+            files.insert(
+                rel,
+                ('l', false, text.to_string_lossy().into_owned().into_bytes()),
+            );
+        } else if meta.is_dir() {
+            walk(root, &path, files);
+        } else {
+            let executable = meta.permissions().mode() & 0o111 != 0;
+            files.insert(
+                rel,
+                ('f', executable, std::fs::read(&path).expect("read file")),
+            );
+        }
+    }
+}
+
+/// The target's number from `writer.steps()`, then `writer.undo_run(number)`; panics when
+/// there is no `UndoTarget::Step`.
+pub async fn undo_newest(
+    writer: &RepoWriter,
+) -> memegit_core::Result<memegit_core::steps::UndoDone> {
+    match writer.steps().target {
+        memegit_core::steps::UndoTarget::Step { number, .. } => writer.undo_run(number).await,
+        other => panic!("no step to undo: {other:?}"),
+    }
+}
+
+/// `writer.steps().steps[0]` (the newest step).
+pub fn newest(writer: &RepoWriter) -> memegit_core::steps::StepInfo {
+    writer.steps().steps.into_iter().next().expect("a step")
+}

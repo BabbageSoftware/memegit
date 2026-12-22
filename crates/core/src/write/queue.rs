@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::Result;
 use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
 use crate::repo::Repo;
+use crate::steps::Steps;
 use crate::write::runner::{CancelToken, GitCmd, GitOutput, GitRunner};
 
 tokio::task_local! {
@@ -46,6 +47,9 @@ pub struct RepoWriter {
     /// The task holding the turn, when it is a tokio task: lets debug builds catch a
     /// task that waits for a turn it already holds, which would wait forever.
     holder: std::sync::Mutex<Option<tokio::task::Id>>,
+    /// The repository's timeline of steps, the folder for undo's copies, and the
+    /// listener told when the timeline changes. Lives exactly as long as the tab.
+    pub(crate) steps: Steps,
 }
 
 /// One repository's write turn, held until dropped (also on an error, a panic, or a
@@ -64,14 +68,18 @@ pub struct WriteTurn<'a> {
 
 impl RepoWriter {
     /// The queue of `repo`, open in the tab with id `repo_id`: credential prompts its
-    /// commands raise name that tab.
+    /// commands raise name that tab. Empties the repository's undo folder
+    /// (`<git dir>/memegit/undo/`), left over from an earlier session.
     pub fn new(repo: Repo, runner: Arc<GitRunner>, repo_id: u32) -> RepoWriter {
+        let steps = Steps::new(repo.git_dir());
+        steps.empty_store();
         RepoWriter {
             repo,
             runner,
             repo_id,
             turn: tokio::sync::Mutex::new(()),
             holder: std::sync::Mutex::new(None),
+            steps,
         }
     }
 
@@ -149,6 +157,13 @@ impl RepoWriter {
     }
 }
 
+impl Drop for RepoWriter {
+    /// The tab closed: its steps end, and so do the copies they kept.
+    fn drop(&mut self) {
+        self.steps.empty_store();
+    }
+}
+
 impl WriteTurn<'_> {
     /// Runs `cmd` in the working tree within this turn; the token the turn was taken
     /// with can stop it.
@@ -167,12 +182,13 @@ impl WriteTurn<'_> {
     /// `op_id` when it has one: a prompt it raises says so.
     pub async fn run_as(
         &self,
-        cmd: GitCmd,
+        mut cmd: GitCmd,
         operation: PromptOperation,
         op_id: Option<&str>,
         cancel: &CancelToken,
     ) -> Result<GitOutput> {
         let writer = self.writer;
+        cmd.hold_gc |= writer.steps.holds_gc();
         let context = PromptContext {
             op_id: op_id.map(str::to_string),
             operation,
@@ -190,6 +206,22 @@ impl WriteTurn<'_> {
     /// The repository this turn writes to.
     pub fn repo(&self) -> &Repo {
         &self.writer.repo
+    }
+
+    /// Records `words`, a line about work memegit did in-process, in the operation log,
+    /// tagged with this repository and the current step. `action`: the line is one of an
+    /// undo's actions, so it may be the step's main entry (only for a step whose main
+    /// command is its first action). Returns the entry's `seq`.
+    pub(crate) async fn log_line(
+        &self,
+        words: &str,
+        exit_code: Option<i32>,
+        output: &str,
+        action: bool,
+    ) -> u64 {
+        self.writer
+            .runner
+            .log_line(Some(self.writer.repo_id), words, exit_code, output, action)
     }
 
     /// How a status read in this turn runs `git status`; see

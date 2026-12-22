@@ -9,6 +9,8 @@
 //! Each method holds one write turn for its checks, its command and the reading of its
 //! outcome, so no other write can change the repository in between.
 
+use crate::steps::StepKind;
+use crate::steps::spec::{StepArgs, StepSpec};
 use gix::hash::ObjectId;
 use serde::{Deserialize, Serialize};
 
@@ -42,13 +44,19 @@ impl RepoWriter {
     /// commit with Git's default message. Something already merged is `Done` and changes
     /// nothing.
     pub async fn merge(&self, rev: &str) -> Result<OpOutcome> {
-        let turn = self.turn().await?;
-        ensure_not_stopped(&turn).await?;
-        let target = revision_arg(turn.repo(), rev)?;
-        run_may_stop(
-            &turn,
-            GitCmd::new(["merge", "--no-edit", "--end-of-options", target.as_str()]),
-        )
+        let spec = StepSpec {
+            kind: StepKind::Merge,
+            args: StepArgs::Rev(rev.into()),
+        };
+        self.step(spec, async |turn| {
+            ensure_not_stopped(turn).await?;
+            let target = revision_arg(turn.repo(), rev)?;
+            run_may_stop(
+                turn,
+                GitCmd::new(["merge", "--no-edit", "--end-of-options", target.as_str()]),
+            )
+            .await
+        })
         .await
     }
 
@@ -56,13 +64,19 @@ impl RepoWriter {
     /// of it. Like Git without `--rebase-merges`, merge commits are not replayed: the
     /// commits they brought in are replayed one by one, so the result is linear.
     pub async fn rebase(&self, onto: &str) -> Result<OpOutcome> {
-        let turn = self.turn().await?;
-        ensure_not_stopped(&turn).await?;
-        let target = revision_arg(turn.repo(), onto)?;
-        run_may_stop(
-            &turn,
-            GitCmd::new(["rebase", "--end-of-options", target.as_str()]),
-        )
+        let spec = StepSpec {
+            kind: StepKind::Rebase,
+            args: StepArgs::Rev(onto.into()),
+        };
+        self.step(spec, async |turn| {
+            ensure_not_stopped(turn).await?;
+            let target = revision_arg(turn.repo(), onto)?;
+            run_may_stop(
+                turn,
+                GitCmd::new(["rebase", "--end-of-options", target.as_str()]),
+            )
+            .await
+        })
         .await
     }
 
@@ -70,13 +84,19 @@ impl RepoWriter {
     /// parent, which memegit does not offer.
     pub async fn cherry_pick(&self, oid: &str) -> Result<OpOutcome> {
         let id = parse_oid(oid)?;
-        let turn = self.turn().await?;
-        ensure_not_stopped(&turn).await?;
-        single_parent_commit(turn.repo(), id, "cherry-pick")?;
-        run_may_stop(
-            &turn,
-            GitCmd::new(["cherry-pick", "--end-of-options", id.to_string().as_str()]),
-        )
+        let spec = StepSpec {
+            kind: StepKind::CherryPick,
+            args: StepArgs::Commit(oid.into()),
+        };
+        self.step(spec, async |turn| {
+            ensure_not_stopped(turn).await?;
+            single_parent_commit(turn.repo(), id, "cherry-pick")?;
+            run_may_stop(
+                turn,
+                GitCmd::new(["cherry-pick", "--end-of-options", id.to_string().as_str()]),
+            )
+            .await
+        })
         .await
     }
 
@@ -84,18 +104,24 @@ impl RepoWriter {
     /// choice of parent, which memegit does not offer.
     pub async fn revert(&self, oid: &str) -> Result<OpOutcome> {
         let id = parse_oid(oid)?;
-        let turn = self.turn().await?;
-        ensure_not_stopped(&turn).await?;
-        single_parent_commit(turn.repo(), id, "revert")?;
-        run_may_stop(
-            &turn,
-            GitCmd::new([
-                "revert",
-                "--no-edit",
-                "--end-of-options",
-                id.to_string().as_str(),
-            ]),
-        )
+        let spec = StepSpec {
+            kind: StepKind::Revert,
+            args: StepArgs::Commit(oid.into()),
+        };
+        self.step(spec, async |turn| {
+            ensure_not_stopped(turn).await?;
+            single_parent_commit(turn.repo(), id, "revert")?;
+            run_may_stop(
+                turn,
+                GitCmd::new([
+                    "revert",
+                    "--no-edit",
+                    "--end-of-options",
+                    id.to_string().as_str(),
+                ]),
+            )
+            .await
+        })
         .await
     }
 
@@ -103,23 +129,34 @@ impl RepoWriter {
     /// without asking: the interface confirms first.
     pub async fn reset(&self, oid: &str, mode: ResetMode) -> Result<()> {
         parse_oid(oid)?;
-        let turn = self.turn().await?;
-        let id = commit_id(turn.repo(), oid)?;
-        let mode = match mode {
-            ResetMode::Soft => "--soft",
-            ResetMode::Mixed => "--mixed",
-            ResetMode::Hard => "--hard",
+        let kind = match mode {
+            ResetMode::Soft => StepKind::ResetSoft,
+            ResetMode::Mixed => StepKind::ResetMixed,
+            ResetMode::Hard => StepKind::ResetHard,
         };
-        turn.run(GitCmd::new([
-            "reset",
-            "--quiet",
-            mode,
-            "--end-of-options",
-            id.to_string().as_str(),
-            "--",
-        ]))
+        let spec = StepSpec {
+            kind,
+            args: StepArgs::Reset { oid: oid.into() },
+        };
+        self.step(spec, async |turn| {
+            let id = commit_id(turn.repo(), oid)?;
+            let mode = match mode {
+                ResetMode::Soft => "--soft",
+                ResetMode::Mixed => "--mixed",
+                ResetMode::Hard => "--hard",
+            };
+            turn.run(GitCmd::new([
+                "reset",
+                "--quiet",
+                mode,
+                "--end-of-options",
+                id.to_string().as_str(),
+                "--",
+            ]))
+            .await
+            .map(|_| ())
+        })
         .await
-        .map(|_| ())
     }
 }
 

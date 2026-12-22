@@ -1,5 +1,7 @@
 //! Making a commit from the index, or amending the last one.
 
+use crate::steps::StepKind;
+use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::{GitCmd, RepoWriter};
 use crate::{CoreError, ErrorKind, Result};
 
@@ -46,34 +48,45 @@ impl RepoWriter {
         cmd.stdin = Some(message.as_bytes().to_vec());
         // Exit code 1 is both "nothing to commit" and a refusing hook: told apart below.
         cmd.ok_codes = vec![0, 1];
-        // One turn: the id read afterwards is this commit's.
-        let turn = self.turn().await?;
-        let out = turn.run(cmd).await.map_err(explain)?;
-        if out.code != 0 {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            // Git's own line, at the start of a line of its standard output.
-            if stdout
-                .lines()
-                .any(|line| NOTHING_TO_COMMIT.iter().any(|s| line.starts_with(s)))
-            {
-                return Err(CoreError::new(
-                    ErrorKind::GitFailed,
-                    "Nothing is staged to commit; stage changes first.",
-                ));
+        let kind = if amend {
+            StepKind::Amend
+        } else {
+            StepKind::Commit
+        };
+        let spec = StepSpec {
+            kind,
+            args: StepArgs::Message(message.into()),
+        };
+        // One step, one turn: the id read afterwards is this commit's.
+        self.step(spec, async |turn| {
+            let out = turn.run(cmd).await.map_err(explain)?;
+            if out.code != 0 {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                // Git's own line, at the start of a line of its standard output.
+                if stdout
+                    .lines()
+                    .any(|line| NOTHING_TO_COMMIT.iter().any(|s| line.starts_with(s)))
+                {
+                    return Err(CoreError::new(
+                        ErrorKind::GitFailed,
+                        "Nothing is staged to commit; stage changes first.",
+                    ));
+                }
+                // The cleaned-up message was empty (only comments, say).
+                if out.stderr.lines().any(|l| l == EMPTY_MESSAGE) {
+                    return Err(empty_message());
+                }
+                let output = self.redact(&format!("{stdout}{}", out.stderr));
+                return Err(explain(CoreError {
+                    kind: ErrorKind::GitFailed,
+                    message: refused_message(&output),
+                    detail: Some(output),
+                    log_entry: Some(out.log_entry),
+                }));
             }
-            // The cleaned-up message was empty (only comments, say).
-            if out.stderr.lines().any(|l| l == EMPTY_MESSAGE) {
-                return Err(empty_message());
-            }
-            let output = self.redact(&format!("{stdout}{}", out.stderr));
-            return Err(explain(CoreError {
-                kind: ErrorKind::GitFailed,
-                message: refused_message(&output),
-                detail: Some(output),
-                log_entry: Some(out.log_entry),
-            }));
-        }
-        head_id(turn.repo())
+            head_id(turn.repo())
+        })
+        .await
     }
 }
 

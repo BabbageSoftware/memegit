@@ -1,0 +1,489 @@
+//! Steps: every write the person starts is one step in the repository's timeline of the
+//! newest [`MAX_STEPS`], and the newest step that can be undone is what Cmd+Z means.
+//!
+//! The types here are sent to the interface. The timeline itself lives in the
+//! repository's [`RepoWriter`](crate::write::RepoWriter), which exists once per open tab,
+//! so the steps end with the tab. Every public write method goes through one wrapper
+//! (`RepoWriter::step`, in `wrap.rs`) that records what the kind can change, runs the
+//! method, records again and files the step; undo is a generic engine (`engine.rs`) that
+//! runs a per-kind planner (`refs.rs`, `files.rs`, `mixed.rs`).
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::read::status::OpKind;
+
+pub(crate) mod engine;
+#[doc(hidden)]
+pub mod files;
+#[doc(hidden)]
+pub mod mixed;
+pub(crate) mod record;
+#[doc(hidden)]
+pub mod refs;
+pub(crate) mod scope;
+pub(crate) mod spec;
+mod wrap;
+
+pub use engine::kinds_with_a_planner;
+pub use spec::step_lists;
+
+use engine::Remaining;
+use record::{Record, UndoStore};
+use scope::MainEntry;
+use spec::StepSpec;
+
+/// How many steps a repository keeps; older ones are dropped.
+pub const MAX_STEPS: usize = 30;
+/// The most file content one step copies, in bytes; above it the step cannot be undone.
+pub const MAX_COPY_BYTES: u64 = 256 * 1024 * 1024;
+/// Where undo keeps its index copies, relative to the worktree's git directory.
+pub const UNDO_DIR: &str = "memegit/undo";
+
+/// What kind of write a step is.
+#[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StepKind {
+    Stage,
+    Unstage,
+    StageLines,
+    UnstageLines,
+    Commit,
+    Amend,
+    BranchCreate,
+    Switch,
+    CheckoutDetached,
+    BranchRename,
+    BranchDelete,
+    Merge,
+    Pull,
+    Rebase,
+    CherryPick,
+    Revert,
+    ResetSoft,
+    ResetMixed,
+    ResetHard,
+    Discard,
+    StashSave,
+    StashApply,
+    StashPop,
+    StashDrop,
+    TakeOurs,
+    TakeTheirs,
+    MarkResolved,
+    Continue,
+    Skip,
+    Abort,
+    Fetch,
+    Push,
+    Undo,
+}
+
+/// Why a step cannot be undone.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub enum CannotUndo {
+    /// A push: it left this machine.
+    LeftThisMachine,
+    /// A fetch, or a step that failed and changed nothing.
+    NothingToUndo,
+    /// An undo cannot be undone.
+    UndoOfUndo,
+    /// Made while the operation ran, which has finished since.
+    PartOfFinished(OpKind),
+    /// The operation was aborted.
+    Aborted(OpKind),
+    /// The operation the step started was ended by another step (or another program).
+    EndedBy { title: String },
+    /// Made while an operation was in progress.
+    MadeDuringOperation(OpKind),
+    /// A continue, skip or abort of an operation that was not started in the app.
+    NotStartedHere(OpKind),
+    /// The content to copy was larger than [`MAX_COPY_BYTES`].
+    TooLarge { megabytes: u32 },
+    /// Apply or pop on top of uncommitted changes.
+    UncommittedChanges,
+    /// Git removed an object the undo needs.
+    DataGone,
+    /// Sparse checkout, split index, or a kind with no undo.
+    NotSupported,
+    /// What undo needs could not be kept (an I/O failure in the git directory).
+    NoCopy,
+}
+
+/// Where a step stands.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub enum UndoState {
+    CanBeUndone,
+    Undone,
+    /// An undo stopped half-way; it can be finished.
+    PartlyUndone,
+    /// The open step of an operation that stopped and is not finished.
+    InProgress(OpKind),
+    Cannot(CannotUndo),
+}
+
+/// Why a step that can be undone is not what Cmd+Z means now.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// A newer step comes first.
+    StepAbove,
+    /// A push above it: everything before it is published.
+    Push,
+    /// An operation in progress above it.
+    Operation(OpKind),
+}
+
+/// What stops Cmd+Z.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub enum Block {
+    Push,
+    Operation(OpKind),
+}
+
+/// What Cmd+Z means now.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub enum UndoTarget {
+    Step {
+        number: u32,
+        title: String,
+        /// The step is partly undone: Cmd+Z finishes its undo.
+        finish: bool,
+        /// The first command (or in-process action, in words) the undo would run;
+        /// `None` when the undo would be refused.
+        first_command: Option<String>,
+    },
+    Blocked {
+        number: u32,
+        block: Block,
+    },
+    Nothing {
+        /// Older steps were dropped by the limit.
+        older: bool,
+    },
+}
+
+/// One step, as the interface shows it.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
+pub struct StepInfo {
+    pub number: u32,
+    pub kind: StepKind,
+    pub title: String,
+    /// Milliseconds since the Unix epoch. A plain TypeScript `number`: never near 2^53.
+    #[specta(type = i32)]
+    pub started_ms: i64,
+    /// The sum of the wall time of every call in the step.
+    pub duration_ms: u32,
+    /// The last call in the step succeeded.
+    pub ok: bool,
+    /// The `seq` of the main command's log entry.
+    pub main_entry: Option<u32>,
+    /// The main command's text, as logged.
+    pub main_command: Option<String>,
+    pub main_exit_code: Option<i32>,
+    pub undo: UndoState,
+    pub waiting: Option<Wait>,
+}
+
+/// A repository's steps, newest first, and what Cmd+Z means.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
+pub struct StepList {
+    pub steps: Vec<StepInfo>,
+    pub target: UndoTarget,
+}
+
+/// One line of what an undo puts back, with the paths it names.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct UndoLine {
+    pub text: String,
+    pub paths: Vec<String>,
+}
+
+/// What undoing the step Cmd+Z means would do, or why it cannot be done.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct UndoPlan {
+    pub step: Option<u32>,
+    /// `Undo: <title>` or `Finish undo: <title>`.
+    pub title: Option<String>,
+    pub lines: Vec<UndoLine>,
+    /// The Git commands, filled in, and the in-process actions in words.
+    pub commands: Vec<String>,
+    pub refusal: Option<String>,
+}
+
+/// An undo that was done.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct UndoDone {
+    /// The undone step's title.
+    pub title: String,
+    /// An undone commit's message, for the commit box.
+    pub commit_message: Option<String>,
+}
+
+/// A write a confirmation asks about before it runs.
+#[derive(Deserialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub enum CoverRequest {
+    Discard { paths: Vec<String> },
+    ResetHard { oid: String },
+    References,
+}
+
+/// Whether the write asked about will be undoable, and if not, why.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct Cover {
+    pub undoable: bool,
+    pub reason: Option<CannotUndo>,
+}
+
+/// One kept step.
+pub(crate) struct Step {
+    pub number: u32,
+    pub kind: StepKind,
+    pub title: String,
+    pub spec: StepSpec,
+    pub started_ms: i64,
+    pub duration_ms: u32,
+    pub ok: bool,
+    pub main: Option<MainEntry>,
+    pub undo: UndoState,
+    pub before: Arc<Record>,
+    pub after: Arc<Record>,
+    /// The step depends on unreachable objects that an automatic gc could remove.
+    pub holds_gc: bool,
+    /// A partly undone step's actions still to run (the failed one first), with its
+    /// lines and an undone commit's message.
+    pub remaining: Option<Arc<Remaining>>,
+}
+
+impl Step {
+    fn undoable(&self) -> bool {
+        matches!(self.undo, UndoState::CanBeUndone | UndoState::PartlyUndone)
+    }
+
+    /// What this step blocks below it, if anything.
+    fn blocks(&self) -> Option<Block> {
+        match &self.undo {
+            UndoState::InProgress(k) => Some(Block::Operation(*k)),
+            UndoState::Cannot(CannotUndo::LeftThisMachine) if self.kind == StepKind::Push => {
+                Some(Block::Push)
+            }
+            _ => None,
+        }
+    }
+
+    fn info(&self, waiting: Option<Wait>) -> StepInfo {
+        StepInfo {
+            number: self.number,
+            kind: self.kind,
+            title: self.title.clone(),
+            started_ms: self.started_ms,
+            duration_ms: self.duration_ms,
+            ok: self.ok,
+            main_entry: self
+                .main
+                .as_ref()
+                .map(|m| u32::try_from(m.seq).unwrap_or(u32::MAX)),
+            main_command: self.main.as_ref().map(|m| m.command.clone()),
+            main_exit_code: self.main.as_ref().and_then(|m| m.exit_code),
+            undo: self.undo.clone(),
+            waiting,
+        }
+    }
+}
+
+/// A repository's steps, oldest first.
+#[derive(Default)]
+pub(crate) struct Timeline {
+    steps: VecDeque<Step>,
+    /// The number of the newest step filed (0 before the first).
+    last: u32,
+    /// Steps were dropped by the limit.
+    dropped: bool,
+}
+
+impl Timeline {
+    /// The number the next step gets.
+    pub(crate) fn next_number(&self) -> u32 {
+        self.last + 1
+    }
+
+    pub(crate) fn get(&self, number: u32) -> Option<&Step> {
+        self.steps.iter().find(|s| s.number == number)
+    }
+
+    pub(crate) fn get_mut(&mut self, number: u32) -> Option<&mut Step> {
+        self.steps.iter_mut().find(|s| s.number == number)
+    }
+
+    /// The open step: the one whose operation stopped and has not ended.
+    pub(crate) fn open(&self) -> Option<(u32, OpKind)> {
+        self.steps.iter().find_map(|s| match s.undo {
+            UndoState::InProgress(k) => Some((s.number, k)),
+            _ => None,
+        })
+    }
+
+    /// Whether the app's Git commands must keep automatic gc off: a kept step that
+    /// depends on unreachable objects can still be undone.
+    pub(crate) fn holds_gc(&self) -> bool {
+        self.steps.iter().any(|s| s.holds_gc && s.undoable())
+    }
+
+    /// What Cmd+Z means, without its first command.
+    pub(crate) fn target(&self) -> UndoTarget {
+        for step in self.steps.iter().rev() {
+            if let Some(block) = step.blocks() {
+                return UndoTarget::Blocked {
+                    number: step.number,
+                    block,
+                };
+            }
+            if step.undoable() {
+                return UndoTarget::Step {
+                    number: step.number,
+                    title: step.title.clone(),
+                    finish: step.undo == UndoState::PartlyUndone,
+                    first_command: None,
+                };
+            }
+        }
+        UndoTarget::Nothing {
+            older: self.dropped,
+        }
+    }
+
+    /// Every kept step, newest first, each that can be undone but is not the target
+    /// with what it waits for.
+    pub(crate) fn infos(&self) -> Vec<StepInfo> {
+        let target = match self.target() {
+            UndoTarget::Step { number, .. } => Some(number),
+            _ => None,
+        };
+        let mut above: Option<Wait> = None;
+        let mut infos = Vec::with_capacity(self.steps.len());
+        for step in self.steps.iter().rev() {
+            let waiting = (step.undoable() && target != Some(step.number))
+                .then(|| above.clone().unwrap_or(Wait::StepAbove));
+            infos.push(step.info(waiting));
+            match step.blocks() {
+                Some(Block::Push) => above = Some(Wait::Push),
+                Some(Block::Operation(k)) => above = Some(Wait::Operation(k)),
+                None => {}
+            }
+        }
+        infos
+    }
+
+    /// Adds `step`, the newest.
+    pub(crate) fn file(&mut self, step: Step) {
+        self.last = step.number;
+        self.steps.push_back(step);
+    }
+
+    /// The operation `kind` ended: each step made while it was in progress that could
+    /// still be undone cannot be any more.
+    pub(crate) fn operation_ended(&mut self, kind: OpKind, aborted: bool) {
+        for step in &mut self.steps {
+            if step.undo == UndoState::CanBeUndone && step.before.in_progress == Some(kind) {
+                step.undo = UndoState::Cannot(if aborted {
+                    CannotUndo::Aborted(kind)
+                } else {
+                    CannotUndo::PartOfFinished(kind)
+                });
+            }
+        }
+    }
+
+    /// Each operation that steps which can still be undone were made during, and that is
+    /// not in progress `now`, ended outside the app: those steps cannot be undone any
+    /// more. Returns whether any step changed.
+    pub(crate) fn operations_ended_outside(&mut self, now: Option<OpKind>) -> bool {
+        let ended: Vec<OpKind> = self
+            .steps
+            .iter()
+            .filter(|s| s.undo == UndoState::CanBeUndone)
+            .filter_map(|s| s.before.in_progress)
+            .filter(|k| now != Some(*k))
+            .collect();
+        for &kind in &ended {
+            self.operation_ended(kind, false);
+        }
+        !ended.is_empty()
+    }
+
+    /// Drops the oldest steps over [`MAX_STEPS`], never an open or partly undone one;
+    /// returns the numbers dropped.
+    pub(crate) fn drop_over_limit(&mut self) -> Vec<u32> {
+        let mut gone = Vec::new();
+        while self.steps.len() > MAX_STEPS {
+            let Some(at) = self.steps.iter().position(|s| {
+                !matches!(s.undo, UndoState::InProgress(_) | UndoState::PartlyUndone)
+            }) else {
+                break;
+            };
+            if let Some(step) = self.steps.remove(at) {
+                gone.push(step.number);
+            }
+            self.dropped = true;
+        }
+        gone
+    }
+}
+
+/// What a [`RepoWriter`](crate::write::RepoWriter) keeps for its steps.
+pub(crate) struct Steps {
+    timeline: Mutex<Timeline>,
+    pub(crate) store: Arc<UndoStore>,
+    listener: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// The time the newest step's before and after records took.
+    last_cost: Mutex<Option<Duration>>,
+}
+
+impl Steps {
+    pub(crate) fn new(git_dir: &Path) -> Steps {
+        Steps {
+            timeline: Mutex::new(Timeline::default()),
+            store: Arc::new(UndoStore::new(git_dir)),
+            listener: OnceLock::new(),
+            last_cost: Mutex::new(None),
+        }
+    }
+
+    /// The timeline, locked. Never held across an await or while the listener runs.
+    pub(crate) fn timeline(&self) -> MutexGuard<'_, Timeline> {
+        // Steps are replaced whole or changed field by field; one left by a panic is
+        // still consistent enough to show.
+        self.timeline.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn holds_gc(&self) -> bool {
+        self.timeline().holds_gc()
+    }
+
+    /// Sets the listener once; later calls are ignored.
+    pub(crate) fn set_listener(&self, listener: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.listener.set(listener);
+    }
+
+    /// Tells the listener the timeline changed. Call with no lock held.
+    pub(crate) fn notify(&self) {
+        if let Some(listener) = self.listener.get() {
+            listener();
+        }
+    }
+
+    pub(crate) fn set_last_cost(&self, cost: Duration) {
+        *self.last_cost.lock().unwrap_or_else(|e| e.into_inner()) = Some(cost);
+    }
+
+    pub(crate) fn last_cost(&self) -> Option<Duration> {
+        *self.last_cost.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Empties the undo folder; errors are ignored.
+    pub(crate) fn empty_store(&self) {
+        self.store.empty();
+    }
+}
