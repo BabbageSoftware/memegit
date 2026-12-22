@@ -20,7 +20,7 @@ You need:
   `src-tauri/Cargo.toml` afterwards if the build changed it.
 - The large fixture for sections 6 and 10: in the project folder, `npm run fixtures` (it
   builds `target/fixtures/history`, 100,000 commits). Do not change anything in it.
-- A mouse with a wheel for section 6, step 9. Without one, write "no mouse" next to it.
+- A mouse with a wheel for section 6, step 15. Without one, write "no mouse" next to it.
 - VoiceOver (Cmd+F5) for section 4.
 - Scroll bars that are always shown, for section 6: in **System Settings → Appearance**,
   set **Show scroll bars** to **Always**. Write down what it was, to put it back at the end.
@@ -105,12 +105,14 @@ Open `ghost` in memegit. Leave the graph at **All**.
    the working changes.
 5. [ ] With the focus still on the working row, press **Down**. The focus ring is on the
    graph. Press **Down** again: the first commit row in view is selected.
-6. [ ] Click the working row, then press **Shift+Tab** once: the focus leaves the row
-   upwards (the search field or a chip has it). Press **Tab** once: the focus ring is on
-   the working row again. Press **Tab** once more: the focus ring is on the graph.
+6. [ ] Click the working row: the click gives it the focus. Press **Shift+Tab** once: the
+   focus leaves the row upwards (the search field or a chip has it). Press **Tab** once:
+   the focus ring is on the working row again. Press **Tab** once more: the focus ring is
+   on the graph.
 7. [ ] Make the window short enough that the graph scrolls, then scroll the graph down
    with the wheel or the trackpad. The working row stays where it is, above the graph;
    only the commits move. Scroll back to the top.
+8. [ ] Click the working row, then press **Down**. The focus ring is on the graph.
 
 ## 3. Each kind of ghost, from the right-click menus
 
@@ -155,22 +157,34 @@ it names, without clicking. Then read the working row and look at the graph. Pre
    at a time, and the row's sentence changes from the merge's to the rebase's.
 10. [ ] Still in that menu, move the pointer onto **New branch from side…** (an item with
     no ghost). The row reads `No changes` and the dashed pill is gone. Press **Esc**.
+11. [ ] **A renamed annotated tag.** In Terminal run
+    `git tag -a v1 -m v1 ahead && git tag renamed v1 && git tag -d v1` (main is behind
+    the tag). Right-click `renamed` under **Tags**, point at **Merge renamed into main**.
+    The row reads `Merge: no preview for this one.` Press **Esc**, then in Terminal run
+    `git tag -d renamed`.
 
 ## 4. The ghost from the keyboard, and VoiceOver
 
-1. [ ] Click `side` in the branch list, then press **Shift+F10**. Its menu opens with the
-   first item focused. Press **Down** until **Merge side into main** is focused: the row
-   reads the merge commit sentence of section 3, step 3, and the rings are drawn.
+1. [ ] Right-click `side` in the branch list and press **Esc**: the menu closes and the
+   focus is on the line `side`. With `side` focused, press **Shift+F10**. Its menu opens
+   below the line with the first item focused. Press **Down** until **Merge side into
+   main** is focused: the row reads the merge commit sentence of section 3, step 3, and
+   the rings are drawn.
 2. [ ] Press **Esc**. The menu closes, and the row and the graph are as before (no
    sentence, no dashed mark).
 3. [ ] Click the commit row Main 1, then press **Shift+F10**. The commit menu opens with
    **Cherry-pick …** focused, and the row reads the sentence of section 3, step 7. Press
    **Esc**.
-4. [ ] Turn VoiceOver on (Cmd+F5). Click `side` in the branch list, press **Shift+F10**,
-   and press **Down** until **Merge side into main** is focused. VoiceOver says the item's
-   name, and after it the sentence `Merge: a new merge commit would join side into main,
-   bringing in 2 commits.`
+4. [ ] Turn VoiceOver on (Cmd+F5). Right-click `side` in the branch list and press
+   **Esc**, so the line `side` is focused. Press **Shift+F10**, and press **Down** until
+   **Merge side into main** is focused. VoiceOver says the item's name, and after it the
+   sentence `Merge: a new merge commit would join side into main, bringing in 2 commits.`
 5. [ ] Press **Esc** and turn VoiceOver off.
+6. [ ] **The pointer under a menu opened from the keyboard.** Right-click `side` and press
+   **Esc**, so the line `side` is focused. Rest the pointer just below the line `side`,
+   where the menu will open, and do not touch the mouse or trackpad. Press **Shift+F10**.
+   The first item has the focus and keeps it, though the pointer is over another item.
+   Move the pointer a little: the item under it takes the focus. Press **Esc**.
 
 ## 5. Dragging onto the working row
 
@@ -215,11 +229,27 @@ held until the step says to let go.
     there. No menu opens, nothing is selected in the graph, the row reads `No changes`.
 13. [ ] **Escape.** Drag `ahead` onto the working row and, still holding, press **Esc**.
     The chip goes, the outline and the sentence go. Then let go on the row: no menu opens.
-14. [ ] **No click after a drag.** Drag `ahead` down the branch list itself and let go on
+14. [ ] **Another app during a drag.** Drag `ahead` onto the working row and, still
+    holding, press **Cmd+Tab** to another app. Let go of the button there, then come back to
+    memegit with **Cmd+Tab**. There is no chip, no outline, no sentence and no menu. Click
+    the commit row Main 2: it is selected, as a click always does.
+15. [ ] **Letting go outside the window.** Drag `ahead` onto the working row, then move the
+    pointer out of memegit's window, still holding, and let go there. Come back into the
+    window: no chip, no outline, no sentence, no menu. Click the commit row Main 2: it is
+    selected.
+16. [ ] **No click after a drag.** Drag `ahead` down the branch list itself and let go on
     the line `side`. No menu opens, the graph does not jump to Side 2, and the selected
     row in the graph does not change.
-15. [ ] **No text selected.** Drag `ahead` from the branch list across the right pane and
+17. [ ] **A commit dropped on a commit.** Click the commit row Main 2, then drag the commit
+    row Side 1 (press on its summary) and let go on the commit row Main 1. The selection
+    does not change: Main 2 is still selected.
+18. [ ] **No text selected.** Drag `ahead` from the branch list across the right pane and
     the bottom panel, and let go there. No text anywhere in the window is highlighted.
+19. [ ] **A merge commit.** In Terminal run
+    `git switch -q -c joined ahead && git merge -q --no-edit side && git switch -q main`.
+    Drag the new commit row "Merge branch 'side' into joined" (press on its summary) onto
+    the working row and hold. The sentence starts with `Reset:`, not `Cherry-pick:`. Let
+    go, press **Esc**, then in Terminal run `git branch -D joined`.
 
 ## 6. Presses that stay what they were
 
@@ -227,22 +257,41 @@ held until the step says to let go.
    before.
 2. [ ] Press on a commit row, move the pointer by one or two pixels only, and let go. The
    row is selected and no chip appeared.
-3. [ ] Click `side` in the branch list without moving. The graph selects Side 2 and
+3. [ ] Click the working row, then press on a commit row and let go without moving: the
+   row is selected. Press **Down**: the selection moves to the next row (the press gave
+   the graph the focus).
+4. [ ] Click `side` in the branch list without moving. The graph selects Side 2 and
    scrolls to it, as before.
-4. [ ] Right-click `ahead` in the branch list and drag the pointer while the right button
+5. [ ] Right-click `ahead` in the branch list and drag the pointer while the right button
    is held. No chip appears; the menu is open. Press **Esc**.
-5. [ ] Hold **Cmd** and press on `ahead`, then drag. No chip appears.
-6. [ ] Press on `main` in the branch list (the current branch) and drag. No chip appears.
-7. [ ] Open `target/fixtures/history` in a second tab and wait for the graph. Press on the
+6. [ ] Hold **Cmd** and press on `ahead`, then drag. No chip appears.
+7. [ ] Press on `main` in the branch list (the current branch) and drag. No chip appears.
+8. [ ] Open `target/fixtures/history` in a second tab and wait for the graph. Press on the
    graph's scrollbar thumb (the rightmost strip of the graph) and drag it down. The graph
    scrolls and no chip appears.
-8. [ ] Still in the fixture's tab, press on a commit row and drag it a little, so the chip
-   appears; press **Esc**. Then scroll the graph with the wheel or trackpad: it scrolls as
-   before.
-9. [ ] **The wheel during a drag** (a mouse). Press on a commit row and hold the button;
-   drag until the chip shows. Still holding, roll the wheel over the graph. The graph
-   scrolls; the chip stays at the pointer. Press **Esc**, let go, and close the fixture's
-   tab.
+9. [ ] In **System Settings → Appearance**, set **Show scroll bars** to **When scrolling**.
+   In the fixture's tab, scroll the graph a little, then press on the scrollbar thumb that
+   appears and drag it. The graph scrolls and no chip appears. Set **Show scroll bars**
+   back to **Always**.
+10. [ ] Still in the fixture's tab, press on a commit row and drag it a little, so the chip
+    appears; press **Esc**. Then scroll the graph with the wheel or trackpad: it scrolls as
+    before.
+11. [ ] **Holding a drag above the graph.** Scroll the fixture's graph several screens
+    down. Drag a commit row up onto the working row and hold it there, still, for three
+    seconds. The graph does not move. Let go and press **Esc**.
+12. [ ] **The branch list's scrollbar.** In the fixture's tab, press on the branch list's
+    scrollbar thumb and drag it down. The list scrolls and no chip appears.
+13. [ ] **Holding a drag below the branch list.** Drag a branch from the fixture's list
+    down past the list's bottom edge and hold it there, still, for three seconds. The list
+    does not scroll by itself. Press **Esc** and let go.
+14. [ ] **A ghost and another tab.** Go to `ghost`'s tab. Right-click `side`, point at
+    **Merge side into main** (the sentence shows), then click the fixture's tab, then click
+    `ghost`'s tab again. Neither tab's working row shows a sentence, and no dashed mark is
+    left in either graph.
+15. [ ] **The wheel during a drag** (a mouse). Go to the fixture's tab. Press on a commit
+    row and hold the button; drag until the chip shows. Still holding, roll the wheel over
+    the graph. The graph scrolls; the chip stays at the pointer. Press **Esc**, let go, and
+    close the fixture's tab.
 
 ## 7. A drag while a fetch replaces the graph
 
@@ -253,6 +302,13 @@ held until the step says to let go.
    `ahead`.
 2. [ ] Still holding, move onto the working row and let go. The menu is named
    `ahead and main` and its first item is **Merge ahead into main**. Press **Esc**.
+3. [ ] **A drop while memegit fetches.** In Terminal run
+   `git config remote.origin.uploadpack "sleep 10; git-upload-pack"` (each fetch from
+   `origin` now takes ten seconds). Click **Fetch** in memegit's toolbar, then at once drag
+   `ahead` onto the working row and let go. The menu opens with every item disabled, and
+   the row shows no sentence. Press **Esc**: the menu closes.
+4. [ ] When the fetch has ended, in Terminal run
+   `git config --unset remote.origin.uploadpack`.
 
 ## 8. The dark theme
 
