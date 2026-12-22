@@ -1,0 +1,213 @@
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Refs_Serialize, Status } from "../../ipc/bindings";
+
+const commands = vi.hoisted(() => ({
+  status: vi.fn(),
+  merge: vi.fn(),
+}));
+vi.mock("../../ipc/bindings", () => {
+  const quiet = { listen: () => Promise.resolve(() => {}) };
+  return { commands, events: { repoChanged: quiet, repoGone: quiet } };
+});
+
+import { askChanges, onChangesRequest } from "../changes/requests";
+import { runWrite } from "../layout/writeGate";
+import type { CommitTarget, Workbench } from "../refs/actions";
+import { RefMenu, type RefTarget } from "../refs/RefMenu";
+import { commitMenuEntries } from "./commitActions";
+import { useProvideWorkspace, workspaceContext, type AppContext, type WorkspaceContext } from "./context";
+import { paletteActions } from "./paletteActions";
+import { refMenuEntries, refPickers } from "./refActions";
+import type { Action, Entry, PaletteEntry } from "./types";
+
+const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const oid = (c: string) => c.repeat(40);
+
+const REFS: Refs_Serialize = {
+  head: { Branch: "main" },
+  locals: [
+    { name: "feat", oid: oid("b"), upstream: null, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: "origin/main", ahead: 0, behind: 0, is_head: true },
+    { name: "x", oid: oid("e"), upstream: null, ahead: 0, behind: 0, is_head: false },
+  ],
+  remotes: [
+    { name: "origin/main", oid: oid("a") },
+    { name: "origin/x", oid: oid("e") },
+    { name: "origin/y", oid: oid("e") },
+  ],
+  tags: [{ name: "v1", oid: oid("f") }],
+  stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
+};
+
+const bench: Workbench = {
+  repoId: 1,
+  refs: () => REFS,
+  watch: () => ({ signal: new AbortController().signal, stop: () => {} }),
+  openDialog: vi.fn(),
+};
+
+const CHANGED: Status = {
+  staged: [{ path: "s.txt", old_path: null, kind: "Modified" }],
+  unstaged: [{ path: "u.txt", old_path: null, kind: "Modified" }],
+  conflicted: [],
+  in_progress: null,
+};
+
+function workspace(over: Partial<WorkspaceContext> = {}): WorkspaceContext {
+  return {
+    bench,
+    name: "alpha",
+    status: () => CHANGED,
+    selected: () => null,
+    graph: () => null,
+    showFileDiff: vi.fn(),
+    focusCommitBox: vi.fn(),
+    toggleAmend: vi.fn(),
+    focusCommitSearch: vi.fn(),
+    backToWorkingChanges: vi.fn(),
+    cancelRunning: vi.fn(),
+    ...over,
+  };
+}
+
+const app: AppContext = {
+  tabs: [{ id: 1, name: "alpha", path: "/r/alpha", head: { Branch: "main" } }],
+  activeId: 1,
+  recent: [],
+  openRepo: vi.fn(),
+  initRepo: vi.fn(),
+  cloneRepo: vi.fn(),
+  openSettings: vi.fn(),
+  activateTab: vi.fn(),
+  closeTab: vi.fn(),
+  openRecent: vi.fn(),
+};
+
+const TARGETS: RefTarget[] = [
+  { kind: "Local", name: "feat", oid: oid("b"), isHead: false },
+  { kind: "Local", name: "main", oid: oid("a"), isHead: true },
+  { kind: "Remote", name: "origin/y", oid: oid("e") },
+  { kind: "Tag", name: "v1", oid: oid("f") },
+  { kind: "Stash", index: 0, oid: oid("c"), message: "WIP on main: tidy" },
+];
+
+const actionsOf = (entries: Entry[]) => entries.filter((e): e is Action => e !== "separator");
+const labels = (entries: PaletteEntry[]) => entries.map((e) => e.label);
+const byLabel = (entries: PaletteEntry[], label: string) => entries.find((e) => e.label === label);
+
+let release: (() => void) | null = null;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  commands.status.mockResolvedValue(CHANGED);
+});
+afterEach(async () => {
+  cleanup();
+  release?.();
+  release = null;
+  await settle();
+});
+
+test("the reference menu shows exactly refMenuEntries", () => {
+  for (const target of TARGETS) {
+    render(<RefMenu bench={bench} target={target} x={0} y={0} onClose={() => {}} />);
+    const shown = screen.getAllByRole("menuitem").map((m) => m.textContent);
+    expect(shown).toEqual(actionsOf(refMenuEntries(bench, target, null)).map((a) => a.label));
+    cleanup();
+  }
+});
+
+test("refMenuEntries names the variant of its target", () => {
+  const switchOf = (name: string) =>
+    actionsOf(refMenuEntries(bench, { kind: "Remote", name, oid: oid("e") }, null)).find((a) => a.label === `Switch to ${name}`)!;
+  expect(switchOf("origin/x").preview).toBe("SwitchLocal");
+  expect(switchOf("origin/y").preview).toBe("SwitchTrack");
+  const commit: CommitTarget = { oid: oid("d"), summary: "Fix it", isMerge: false };
+  const hard = actionsOf(commitMenuEntries(bench, commit, null)).find((a) => a.id === "commit.reset.hard")!;
+  expect(hard.preview).toBe("ResetHard");
+  expect(hard.label).toBe("Reset main here: hard…");
+});
+
+test("pickers accept what the menus act on and run the menu's item", async () => {
+  commands.merge.mockResolvedValue("Done");
+  const merge = refPickers(workspace(), null).find((p) => p.label === "Merge into main…")!;
+  expect(merge.stepTitle).toBe("Merge into main: choose a branch");
+  expect(merge.accepts(TARGETS[0])).toBe(true);
+  expect(merge.accepts({ kind: "Remote", name: "origin/main", oid: oid("a") })).toBe(true);
+  expect(merge.accepts(TARGETS[3])).toBe(true);
+  expect(merge.accepts(TARGETS[1])).toBe(false);
+  const item = merge.forTarget(TARGETS[0]);
+  expect(item.label).toBe("Merge feat into main");
+  item.run();
+  await settle();
+  expect(commands.merge).toHaveBeenCalledWith(1, "refs/heads/feat", expect.any(String));
+});
+
+test("paletteActions lists the fixed order first", () => {
+  expect(labels(paletteActions(app, workspace())).slice(0, 6)).toEqual([
+    "Fetch",
+    "Pull",
+    "Push",
+    "Commit…",
+    "New branch…",
+    "Stash changes…",
+  ]);
+});
+
+test("with no workspace only the app actions are listed", () => {
+  expect(labels(paletteActions(app, null))).toEqual(["Open a repository…", "New repository…", "Clone a repository…", "Settings"]);
+});
+
+test("commit actions are listed only with a selected commit", () => {
+  expect(labels(paletteActions(app, workspace())).some((l) => l.startsWith("Cherry-pick"))).toBe(false);
+  const selected = () => ({ oid: oid("a"), summary: "Start", isMerge: false });
+  expect(labels(paletteActions(app, workspace({ selected })))).toContain("Cherry-pick aaaaaaa");
+});
+
+test("a busy repository disables every write with the menus' reason", async () => {
+  runWrite(1, "Pushing alpha", () => new Promise<void>((r) => (release = r)));
+  const entries = paletteActions(app, workspace());
+  const reason = "Wait for “Pushing alpha” to finish";
+  expect(byLabel(entries, "Fetch")!.disabled).toBe(reason);
+  expect(byLabel(entries, "Merge into main…")!.disabled).toBe(reason);
+  expect(byLabel(entries, "Stage all")!.disabled).toBe(reason);
+  expect(byLabel(entries, "Commit…")!.disabled).toBeNull();
+  for (const label of ["Show diff", "Show terminal", "Show operation log", "Search commits"]) {
+    expect(byLabel(entries, label)!.disabled).toBeNull();
+  }
+});
+
+test("askChanges is held until a panel takes it", () => {
+  askChanges(7, { kind: "showFile", side: "Staged", path: "a.txt" });
+  const focus = vi.fn();
+  const stopFocus = onChangesRequest(7, ["focusMessage"], focus);
+  expect(focus).not.toHaveBeenCalled();
+  const show = vi.fn();
+  const stop = onChangesRequest(7, ["showFile"], show);
+  expect(show).toHaveBeenCalledTimes(1);
+  expect(show).toHaveBeenCalledWith({ kind: "showFile", side: "Staged", path: "a.txt" });
+  stop();
+  const again = vi.fn();
+  onChangesRequest(7, ["showFile"], again)();
+  expect(again).not.toHaveBeenCalled();
+  stopFocus();
+});
+
+function Provides({ ctx }: { ctx: WorkspaceContext }) {
+  useProvideWorkspace(ctx);
+  return null;
+}
+
+test("the provided workspace is withdrawn only by its own unmount", () => {
+  const a = workspace({ name: "a" });
+  const b = workspace({ name: "b" });
+  const first = render(<Provides ctx={a} />);
+  expect(workspaceContext()).toBe(a);
+  const second = render(<Provides ctx={b} />);
+  expect(workspaceContext()).toBe(b);
+  first.unmount();
+  expect(workspaceContext()).toBe(b);
+  second.unmount();
+  expect(workspaceContext()).toBeNull();
+});

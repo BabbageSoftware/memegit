@@ -19,6 +19,7 @@ import { commands, type GraphLength, type GraphRow, type RepoId } from "../../ip
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
 import { notifyInfo } from "../oplog/Notice";
+import type { CommitTarget } from "../refs/actions";
 import { drawGraph, readTheme, ROW_HEIGHT, TextFitter, type Theme, visibleRange } from "./draw";
 import { endLine, olderThanLoaded } from "./limitText";
 import { createRowCache, type RowCache } from "./rowCache";
@@ -41,6 +42,11 @@ export type GraphHandle = {
   showRow(index: number, generation: number): void;
   /** Moves focus to the graph. */
   focus(): void;
+  /**
+   * The selected row as the view last found it; null while unknown. Optional in the type
+   * only so stand-in handles in tests need not have it; `GraphCanvas`'s always does.
+   */
+  selectedCommit?(): CommitTarget | null;
 };
 
 type Props = {
@@ -100,6 +106,7 @@ export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, sc
       reveal: (oid: string) => viewRef.current?.reveal(oid),
       showRow: (index: number, generation: number) => viewRef.current?.showRow(index, generation),
       focus: () => scrollerRef.current?.focus(),
+      selectedCommit: () => viewRef.current?.selectedCommit() ?? null,
     }),
     [],
   );
@@ -169,6 +176,8 @@ class GraphView {
   private selectedOid: string | null = null;
   /** The selected commit's row in the current generation; -1 while unknown. */
   private selectedIndex = -1;
+  /** The selected commit's row as last found, in any generation; null while unknown. */
+  private selectedRow: GraphRow | null = null;
   /** A commit to scroll to once its row is known. */
   private revealOid: string | null = null;
   /** A `graph_index_of` is on its way. */
@@ -277,6 +286,7 @@ class GraphView {
     if (this.revealOid !== oid) this.revealOid = null;
     this.selectedOid = oid;
     this.selectedIndex = -1;
+    this.selectedRow = null;
     this.hooks.current.onLive("");
     this.schedule();
     if (oid) this.locate();
@@ -372,8 +382,16 @@ class GraphView {
 
   private found(index: number, row: GraphRow) {
     this.selectedIndex = index;
+    this.selectedRow = row;
     this.hooks.current.onLive(row.summary);
     this.schedule();
+  }
+
+  /** The selected commit as last found; null while unknown. */
+  selectedCommit(): CommitTarget | null {
+    const row = this.selectedRow;
+    if (!row || row.oid !== this.selectedOid) return null;
+    return { oid: row.oid, summary: row.summary, isMerge: row.is_merge };
   }
 
   /** Selects row `index` because the person chose it. */

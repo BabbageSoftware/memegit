@@ -1,0 +1,64 @@
+/**
+ * Every action the palette lists, in its order: the toolbar's and the commit box's
+ * first, then the working changes', the stopped operation's, the running write's
+ * cancel, the reference pickers, the selected commit's, the repositories' and the
+ * view's. With no workspace shown, only opening, creating, cloning and Settings.
+ */
+import { runningWrite } from "../layout/writeGate";
+import { remoteOps } from "../remotes/ops";
+import { closeTabAction, tabBarActions, viewActions } from "./appActions";
+import { commitMenuEntries } from "./commitActions";
+import type { AppContext, WorkspaceContext } from "./context";
+import { refPickers } from "./refActions";
+import {
+  amendAction,
+  cancelAction,
+  commitAction,
+  finishActions,
+  stageAllAction,
+  toolbarActions,
+  unstageAllAction,
+} from "./repoActions";
+import { busyTitle, type Action, type PaletteEntry } from "./types";
+
+export function paletteActions(app: AppContext | null, ws: WorkspaceContext | null): PaletteEntry[] {
+  const repos = app ? tabBarActions(app) : [];
+  if (!ws) return repos;
+
+  const bench = ws.bench;
+  const repoId = bench.repoId;
+  const busy = busyTitle(repoId);
+  const refs = bench.refs();
+  const status = ws.status();
+  const head = refs?.head;
+  const unborn = head !== undefined && "Unborn" in head && head.Unborn !== undefined;
+  const [fetch, pull, push, newBranch, stash] = toolbarActions(bench, refs, ws.name, busy);
+
+  const write = runningWrite(repoId);
+  const remote = write ? remoteOps().find((o) => o.opId === write.opId && o.ended === null) : undefined;
+  const cancel = write ? [cancelAction(write.label, write.cancelling || (remote?.cancelling ?? false), ws.cancelRunning)] : [];
+
+  const selected = ws.selected();
+  const commit = selected ? commitMenuEntries(bench, selected, busy).filter((e): e is Action => e !== "separator") : [];
+
+  const close = app && app.activeId !== null ? [closeTabAction(app.activeId, ws.name, app.closeTab)] : [];
+
+  const present = <T,>(xs: (T | null)[]) => xs.filter((x): x is T => x !== null);
+  return [
+    fetch,
+    pull,
+    push,
+    commitAction(ws.focusCommitBox),
+    newBranch,
+    stash,
+    amendAction(ws.toggleAmend),
+    ...(status ? present([stageAllAction(repoId, status, busy), unstageAllAction(repoId, status, busy, { unborn })]) : []),
+    ...finishActions(repoId, status, busy),
+    ...cancel,
+    ...refPickers(ws, busy),
+    ...commit,
+    ...repos,
+    ...close,
+    ...viewActions(ws),
+  ];
+}

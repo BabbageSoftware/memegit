@@ -20,6 +20,11 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { commands, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { onScrollMeasured, runDiffScript } from "../../measure/measure";
+import { backAction } from "../actions/appActions";
+import { useProvideWorkspace, type WorkspaceContext } from "../actions/context";
+import { cancelAction } from "../actions/repoActions";
+import { askChanges } from "../changes/requests";
+import { currentStatus } from "../changes/statusStore";
 import { ChangesPanel } from "../changes/ChangesPanel";
 import { CommitDetails } from "../commit/CommitDetails";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
@@ -108,6 +113,11 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
     if (tracked) cancelOp(tracked.opId);
     else cancelWrite(repoId, onError);
   }
+  const cancelNow = useRef(cancelRunning);
+  cancelNow.current = cancelRunning;
+  const nameNow = useRef(name);
+  nameNow.current = name;
+  const searchInput = useRef<HTMLInputElement>(null);
   const refsNow = useRef<Refs_Serialize | null>(null);
   // Subjects of open confirmations, menus and dialogs, asked on every references read.
   const watches = useRef(new Set<{ still: (r: Refs_Serialize) => boolean; ctrl: AbortController }>());
@@ -130,6 +140,41 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
     }),
     [repoId],
   );
+
+  // What the palette acts on in this workspace: one object per repository, its functions
+  // reading what is current when called.
+  const context = useMemo<WorkspaceContext>(() => {
+    const selectNone = () => {
+      saveView(repoId, { selectedOid: null });
+      setSelected(null);
+    };
+    return {
+      bench,
+      get name() {
+        return nameNow.current;
+      },
+      status: () => currentStatus(repoId),
+      selected: () => graph.current?.selectedCommit?.() ?? null,
+      graph: () => graph.current,
+      showFileDiff: (side, path) => {
+        selectNone();
+        askChanges(repoId, { kind: "showFile", side, path });
+      },
+      focusCommitBox: () => {
+        selectNone();
+        askChanges(repoId, { kind: "focusMessage" });
+      },
+      toggleAmend: () => {
+        selectNone();
+        askChanges(repoId, { kind: "amend" });
+      },
+      focusCommitSearch: () => searchInput.current?.focus(),
+      backToWorkingChanges: selectNone,
+      cancelRunning: () => cancelNow.current(),
+    };
+  }, [repoId]);
+  // Provided only while the repository's own view is shown, not while checking or gone.
+  useProvideWorkspace(gone === false ? context : null);
 
   useEffect(() => {
     const life = new AbortController();
@@ -235,23 +280,25 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
     );
   }
 
+  const cancel = running ? cancelAction(running, cancelling, cancelRunning) : null;
+  const back = backAction(() => setSelectedOid(null));
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <Toolbar bench={bench} refs={refsShown} name={name} />
       <ConflictBanner repoId={repoId} />
-      {running && (
+      {cancel && (
         <div className="relative flex shrink-0 items-center gap-2 overflow-hidden border-b border-border bg-surface px-3 py-0.5 text-xs text-fg-muted">
           <div role="status" className="min-w-0 flex-1 truncate">
             {running}…
           </div>
           <button
             type="button"
-            aria-label={`Cancel ${running}`}
+            aria-label={cancel.label}
             className="shrink-0 rounded border border-border px-2 text-fg hover:bg-bg disabled:opacity-50"
-            disabled={cancelling}
-            onClick={cancelRunning}
+            disabled={cancel.disabled !== null}
+            onClick={() => cancel.run()}
           >
-            {cancelling ? "Cancelling…" : "Cancel"}
+            {cancel.disabled ?? cancel.short}
           </button>
           <span aria-hidden="true" className="mg-working" />
         </div>
@@ -269,7 +316,7 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
         </aside>
         <Resizer label="Resize references" value={left} onChange={setLeft} />
         <section aria-label="History" className="flex min-w-0 flex-1 flex-col">
-          <SearchBox repoId={repoId} graph={graph} />
+          <SearchBox repoId={repoId} graph={graph} inputRef={searchInput} />
           <GraphCanvas
             ref={graph}
             repoId={repoId}
@@ -291,9 +338,9 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
             <>
               <button
                 className="shrink-0 border-b border-border px-3 py-1 text-left text-xs text-fg-muted hover:bg-bg hover:text-fg"
-                onClick={() => setSelectedOid(null)}
+                onClick={() => back.run()}
               >
-                ← Working changes
+                {back.short ?? back.label}
               </button>
               <div className="min-h-0 flex-1">
                 <CommitDetails repoId={repoId} oid={selectedOid} onError={onError} diffHost={diffHost} />

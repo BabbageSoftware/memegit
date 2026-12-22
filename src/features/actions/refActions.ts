@@ -1,0 +1,169 @@
+/**
+ * What can be done with one reference (a local branch, a remote branch, a tag, a stash
+ * entry), as the reference menu offers it, and the palette's pickers that choose the
+ * reference first and then run the menu's own item for it.
+ *
+ * The reference is captured when the entries are built (its name, its commit, its
+ * stash index and commit); revisions go to the core as full reference names, so a
+ * branch and a tag of the same name are never confused.
+ */
+import {
+  checkout,
+  deleteBranch,
+  headName,
+  mergeInto,
+  rebaseOnto,
+  stashApply,
+  stashDrop,
+  stashPop,
+  switchTo,
+  type Workbench,
+} from "../refs/actions";
+import { fullName, type RefTarget } from "../refs/RefMenu";
+import type { WorkspaceContext } from "./context";
+import type { Action, Entry, RefPicker } from "./types";
+
+type Item = Omit<Action, "kind" | "disabled">;
+
+/** The reference menu's entries for `target`, in its order; `busy` disables each. */
+export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string | null): Entry[] {
+  const refs = bench.refs();
+  const head = refs?.head;
+  const current = headName(head);
+  const unborn = head !== undefined && "Unborn" in head && head.Unborn !== undefined;
+  const w = (item: Item): Action => ({ kind: "run", disabled: busy, ...item });
+
+  if (target.kind === "Stash") {
+    const { index, oid, message } = target;
+    return [
+      w({
+        id: "stash.apply",
+        label: `Apply stash ${index}`,
+        title: "Restores its changes and keeps the stash",
+        preview: "StashApply",
+        run: () => stashApply(bench, index, oid),
+      }),
+      w({
+        id: "stash.pop",
+        label: `Pop stash ${index}`,
+        title: "Restores its changes and drops the stash, unless they conflict",
+        preview: "StashPop",
+        run: () => stashPop(bench, index, oid),
+      }),
+      "separator",
+      w({ id: "stash.drop", label: `Drop stash ${index}…`, danger: true, preview: "StashDrop", run: () => stashDrop(bench, index, oid, message) }),
+    ];
+  }
+
+  const { name, oid } = target;
+  const full = fullName(target)!;
+  const newBranch = w({
+    id: "ref.branch",
+    label: `New branch from ${name}…`,
+    preview: "BranchCreateSwitch",
+    run: () => bench.openDialog({ kind: "CreateBranch", start: full, startLabel: name }),
+  });
+  const bringIn: Action[] = unborn
+    ? []
+    : [
+        w({ id: "ref.merge", label: `Merge ${name} into ${current}`, preview: "Merge", run: () => mergeInto(bench, full, name) }),
+        w({ id: "ref.rebase", label: `Rebase ${current} onto ${name}`, preview: "Rebase", run: () => rebaseOnto(bench, full, name) }),
+      ];
+  const rename = () =>
+    w({ id: "ref.rename", label: `Rename ${name}…`, preview: "BranchRename", run: () => bench.openDialog({ kind: "RenameBranch", name, oid }) });
+
+  if (target.kind === "Local") {
+    if (target.isHead) return [newBranch, rename()];
+    return [
+      w({ id: "ref.switch", label: `Switch to ${name}`, preview: "SwitchLocal", run: () => switchTo(bench, name) }),
+      ...bringIn,
+      "separator",
+      newBranch,
+      rename(),
+      w({ id: "ref.delete", label: `Delete ${name}`, danger: true, preview: "BranchDelete", run: () => deleteBranch(bench, name, oid) }),
+    ];
+  }
+  if (target.kind === "Remote") {
+    // The core switches to the local branch of that name (the part after the remote's
+    // name) when there is one, and creates one that tracks it otherwise.
+    const local = name.slice(name.indexOf("/") + 1);
+    const hasLocal = refs?.locals.some((b) => b.name === local) ?? false;
+    return [
+      w({
+        id: "ref.switch",
+        label: `Switch to ${name}`,
+        title: "Switches to the local branch for it, creating one that tracks it if there is none",
+        preview: hasLocal ? "SwitchLocal" : "SwitchTrack",
+        run: () => switchTo(bench, name),
+      }),
+      ...bringIn,
+      "separator",
+      newBranch,
+    ];
+  }
+  return [
+    ...bringIn,
+    "separator",
+    newBranch,
+    w({
+      id: "ref.checkout",
+      label: `Check out ${name}`,
+      title: "Detaches HEAD at the tag's commit",
+      preview: "CheckoutDetached",
+      run: () => checkout(bench, oid, name),
+    }),
+  ];
+}
+
+/**
+ * The palette's reference actions: each names what it accepts, and for a chosen
+ * reference runs the reference menu's own item (`id`) for it.
+ */
+export function refPickers(ws: WorkspaceContext, busy: string | null): RefPicker[] {
+  const bench = ws.bench;
+  const head = bench.refs()?.head;
+  const current = headName(head);
+  const unborn = head !== undefined && "Unborn" in head && head.Unborn !== undefined;
+  const isCurrent = (t: RefTarget) => t.kind === "Local" && (t.isHead || t.name === current);
+  const branchLike = (t: RefTarget) => (t.kind === "Local" && !isCurrent(t)) || t.kind === "Remote" || t.kind === "Tag";
+
+  const picker = (
+    id: string,
+    label: string,
+    stepTitle: string,
+    preview: RefPicker["preview"],
+    accepts: (t: RefTarget) => boolean,
+    danger?: boolean,
+  ): RefPicker => ({
+    kind: "pick",
+    id,
+    label,
+    stepTitle,
+    disabled: busy,
+    danger,
+    preview,
+    accepts,
+    forTarget: (target) => {
+      const item = refMenuEntries(bench, target, busy).find((e): e is Action => e !== "separator" && e.id === id);
+      if (!item) throw new Error(`${label} does not act on ${target.kind}`);
+      return item;
+    },
+  });
+
+  return [
+    picker("ref.switch", "Switch to…", "Switch to: choose a branch", "SwitchLocal", (t) => (t.kind === "Local" && !isCurrent(t)) || t.kind === "Remote"),
+    ...(unborn
+      ? []
+      : [
+          picker("ref.merge", `Merge into ${current}…`, `Merge into ${current}: choose a branch`, "Merge", branchLike),
+          picker("ref.rebase", `Rebase ${current} onto…`, `Rebase ${current} onto: choose a branch`, "Rebase", branchLike),
+        ]),
+    picker("ref.branch", "New branch from…", "New branch from: choose a reference", "BranchCreateSwitch", (t) => t.kind !== "Stash"),
+    picker("ref.rename", "Rename a branch…", "Rename: choose a branch", "BranchRename", (t) => t.kind === "Local"),
+    picker("ref.delete", "Delete a branch…", "Delete: choose a branch", "BranchDelete", (t) => t.kind === "Local" && !isCurrent(t), true),
+    picker("ref.checkout", "Check out a tag…", "Check out: choose a tag", "CheckoutDetached", (t) => t.kind === "Tag"),
+    picker("stash.apply", "Apply a stash…", "Apply: choose a stash", "StashApply", (t) => t.kind === "Stash"),
+    picker("stash.pop", "Pop a stash…", "Pop: choose a stash", "StashPop", (t) => t.kind === "Stash"),
+    picker("stash.drop", "Drop a stash…", "Drop: choose a stash", "StashDrop", (t) => t.kind === "Stash", true),
+  ];
+}

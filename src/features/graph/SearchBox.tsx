@@ -20,7 +20,7 @@
  * at its commit limit holds only the newest commits, and the count says so ("3 matches
  * in the newest 1,000 commits").
  */
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref, type RefObject } from "react";
 import { commands, type GraphMatches, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onGraphProgress } from "../../ipc/events";
@@ -35,11 +35,13 @@ export const SEARCH_PAUSE_MS = 150;
 type Props = {
   repoId: RepoId;
   graph: RefObject<GraphHandle | null>;
+  /** Receives the query box, for the palette's Search commits. */
+  inputRef?: Ref<HTMLInputElement>;
 };
 
 type Found = GraphMatches & { query: string; at: number };
 
-export function SearchBox({ repoId, graph }: Props) {
+export function SearchBox({ repoId, graph, inputRef }: Props) {
   const [query, setQueryState] = useState(() => viewOf(repoId).query);
   const setQuery = (q: string) => {
     saveView(repoId, { query: q });
@@ -132,6 +134,7 @@ export function SearchBox({ repoId, graph }: Props) {
   return (
     <div className="flex shrink-0 items-center gap-2 border-b border-border px-2 py-1 text-xs">
       <input
+        ref={inputRef}
         type="search"
         aria-label="Search commits"
         aria-describedby={countId}

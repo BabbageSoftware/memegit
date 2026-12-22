@@ -19,6 +19,7 @@ import { cancelRepoOps, remoteOps } from "./features/remotes/ops";
 import { ProgressToast } from "./features/remotes/ProgressToast";
 import { PromptLayer } from "./features/remotes/PromptDialog";
 import { closeTerminal, terminalRunning } from "./features/terminal/sessions";
+import { useProvideApp } from "./features/actions/context";
 
 const SettingsDialog = lazy(() => import("./features/settings/SettingsDialog"));
 
@@ -94,6 +95,35 @@ export default function App() {
   const refreshIfOpened = (info: unknown) => {
     if (info) refresh();
   };
+
+  useProvideApp({
+    tabs,
+    activeId,
+    recent,
+    openRepo,
+    initRepo,
+    cloneRepo: startClone,
+    openSettings: () => setSettings(true),
+    activateTab: activate,
+    closeTab: close,
+    openRecent,
+  });
+
+  function openRepo() {
+    commands.repoOpenDialog().then(refreshIfOpened, report);
+  }
+
+  function initRepo() {
+    commands.repoInitDialog().then(refreshIfOpened, report);
+  }
+
+  function startClone() {
+    setCloning({ address: "", dest: null });
+  }
+
+  function openRecent(index: number) {
+    commands.repoOpenRecent(index).then(refresh, report);
+  }
 
   function activate(id: RepoId) {
     commands.tabActivate(id).then(refresh, report);
@@ -184,9 +214,9 @@ export default function App() {
         activeId={activeId}
         onActivate={activate}
         onClose={close}
-        onOpen={() => commands.repoOpenDialog().then(refreshIfOpened, report)}
-        onInit={() => commands.repoInitDialog().then(refreshIfOpened, report)}
-        onClone={() => setCloning({ address: "", dest: null })}
+        onOpen={openRepo}
+        onInit={initRepo}
+        onClone={startClone}
         onSettings={() => setSettings(true)}
       />
       <Messages notices={notices} onDismissNotice={(i) => setNotices((l) => l.filter((_, j) => j !== i))} />
@@ -229,7 +259,7 @@ export default function App() {
                 <li key={path}>
                   <button
                     className="text-accent hover:underline"
-                    onClick={() => commands.repoOpenRecent(i).then(refresh, report)}
+                    onClick={() => openRecent(i)}
                   >
                     {path}
                   </button>
