@@ -1,0 +1,106 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import type { GraphScope } from "../../ipc/bindings";
+import type { GraphInfo } from "./GraphCanvas";
+import { NO_EMAIL } from "./limitText";
+import { ScopeChips } from "./ScopeChips";
+
+afterEach(cleanup);
+
+const info = (scope: GraphScope, email: string | null = "ana@example.com"): GraphInfo => ({ scope, limit: 1000, email });
+const chip = (name: string) => screen.getByRole("radio", { name });
+const checked = () =>
+  screen
+    .getAllByRole("radio")
+    .filter((r) => r.getAttribute("aria-checked") === "true")
+    .map((r) => r.textContent);
+
+test("three chips in a radio group named Commits shown; the graph's scope is checked", () => {
+  render(<ScopeChips info={info("CurrentBranch")} onChoose={() => {}} />);
+  const group = screen.getByRole("radiogroup", { name: "Commits shown" });
+  const radios = screen.getAllByRole("radio");
+  expect(radios.map((r) => r.textContent)).toEqual(["All", "Current branch", "Mine"]);
+  expect(radios.every((r) => group.contains(r))).toBe(true);
+  expect(chip("All").getAttribute("aria-checked")).toBe("false");
+  expect(chip("Current branch").getAttribute("aria-checked")).toBe("true");
+  expect(chip("Mine").getAttribute("aria-checked")).toBe("false");
+});
+
+test("a click on an unchecked chip asks for its scope; the checked chip follows info only", () => {
+  const onChoose = vi.fn();
+  const { rerender } = render(<ScopeChips info={info("All")} onChoose={onChoose} />);
+  fireEvent.click(chip("Mine"));
+  expect(onChoose).toHaveBeenCalledTimes(1);
+  expect(onChoose).toHaveBeenCalledWith("Mine");
+  expect(checked()).toEqual(["All"]);
+  rerender(<ScopeChips info={info("Mine")} onChoose={onChoose} />);
+  expect(checked()).toEqual(["Mine"]);
+});
+
+test("a click on the checked chip asks nothing", () => {
+  const onChoose = vi.fn();
+  render(<ScopeChips info={info("All")} onChoose={onChoose} />);
+  fireEvent.click(chip("All"));
+  expect(onChoose).not.toHaveBeenCalled();
+});
+
+test("Tab reaches only the checked chip; Right and Left move to the next and previous chip, wrapping, and choose it", () => {
+  const onChoose = vi.fn();
+  render(<ScopeChips info={info("CurrentBranch")} onChoose={onChoose} />);
+  expect(screen.getAllByRole("radio").map((r) => r.tabIndex)).toEqual([-1, 0, -1]);
+  chip("Current branch").focus();
+  fireEvent.keyDown(chip("Current branch"), { key: "ArrowRight" });
+  expect(document.activeElement).toBe(chip("Mine"));
+  expect(onChoose).toHaveBeenLastCalledWith("Mine");
+  fireEvent.keyDown(chip("Mine"), { key: "ArrowRight" });
+  expect(document.activeElement).toBe(chip("All"));
+  expect(onChoose).toHaveBeenLastCalledWith("All");
+  fireEvent.keyDown(chip("All"), { key: "ArrowLeft" });
+  expect(document.activeElement).toBe(chip("Mine"));
+  expect(onChoose).toHaveBeenLastCalledWith("Mine");
+  fireEvent.keyDown(chip("Mine"), { key: "ArrowLeft" });
+  expect(document.activeElement).toBe(chip("Current branch"));
+  // Back on the scope shown: nothing to ask.
+  expect(onChoose).toHaveBeenCalledTimes(3);
+});
+
+test("without user.email Mine is unavailable, says why, and is never chosen", () => {
+  const onChoose = vi.fn();
+  render(<ScopeChips info={info("All", null)} onChoose={onChoose} />);
+  const mine = chip("Mine");
+  expect(mine.getAttribute("aria-disabled")).toBe("true");
+  expect(mine.title).toBe(NO_EMAIL);
+  expect(chip("All").getAttribute("aria-disabled")).not.toBe("true");
+  fireEvent.click(mine);
+  expect(onChoose).not.toHaveBeenCalled();
+  chip("All").focus();
+  fireEvent.keyDown(chip("All"), { key: "ArrowLeft" });
+  // Mine is skipped: wrapping left from All lands on Current branch.
+  expect(document.activeElement).toBe(chip("Current branch"));
+  expect(onChoose).toHaveBeenLastCalledWith("CurrentBranch");
+  fireEvent.keyDown(chip("Current branch"), { key: "ArrowRight" });
+  expect(document.activeElement).toBe(chip("All"));
+  expect(onChoose).not.toHaveBeenCalledWith("Mine");
+});
+
+test("before the graph reports, no chip is checked and none can be chosen", () => {
+  const onChoose = vi.fn();
+  render(<ScopeChips info={null} onChoose={onChoose} />);
+  expect(checked()).toEqual([]);
+  for (const r of screen.getAllByRole("radio")) {
+    fireEvent.click(r);
+    fireEvent.keyDown(r, { key: "ArrowRight" });
+    fireEvent.keyDown(r, { key: "ArrowLeft" });
+  }
+  expect(onChoose).not.toHaveBeenCalled();
+});
+
+test("the checked chip differs from the others by more than colour", () => {
+  render(<ScopeChips info={info("All")} onChoose={() => {}} />);
+  const on = chip("All").className.split(/\s+/);
+  const off = chip("Mine").className.split(/\s+/);
+  const weight = on.filter((c) => /^font-|^border-\d|^ring-\d|^ring$/.test(c) && !off.includes(c));
+  expect(weight.length).toBeGreaterThan(0);
+  expect(on).toContain("font-semibold");
+  expect(off).not.toContain("font-semibold");
+});

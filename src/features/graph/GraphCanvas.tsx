@@ -15,7 +15,7 @@
  * informational notice saying it is older than the commits loaded.
  */
 import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
-import { commands, type GraphLength, type GraphRow, type RepoId } from "../../ipc/bindings";
+import { commands, type GraphLength, type GraphRow, type GraphScope, type RepoId } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
 import { notifyInfo } from "../oplog/Notice";
@@ -23,6 +23,12 @@ import type { CommitTarget } from "../refs/actions";
 import { drawGraph, readTheme, ROW_HEIGHT, TextFitter, type Theme, visibleRange } from "./draw";
 import { endLine, olderThanLoaded } from "./limitText";
 import { createRowCache, type RowCache } from "./rowCache";
+
+/**
+ * What the graph in place was built with, as the core reports it: its scope, its commit
+ * limit, and `user.email` when it started (`null` when Git has none).
+ */
+export type GraphInfo = { scope: GraphScope; limit: number; email: string | null };
 
 /** What other parts of the interface can ask of the graph. */
 export type GraphHandle = {
@@ -249,7 +255,7 @@ class GraphView {
     this.known = len.known;
     this.complete = len.complete;
     this.truncated = len.complete && len.truncated === true;
-    this.hooks.current.onEnd(this.truncated ? { row: len.known, text: endLine(len.known) } : null);
+    this.hooks.current.onEnd(this.truncated ? { row: len.known, text: endLine("All", len.known) } : null);
     this.cache.setKnown(len.known);
     this.cache.setGeneration(len.generation);
     if (replaced) this.selectedIndex = -1;
@@ -445,7 +451,7 @@ class GraphView {
         if (this.truncated && this.selectedIndex >= 0 && index === this.known) {
           // Past the last row of a cut graph: its end line, read out and scrolled to.
           this.scrollIntoView(index);
-          this.hooks.current.onLive(endLine(this.known));
+          this.hooks.current.onLive(endLine("All", this.known));
           return true;
         }
         const row = index >= 0 && index < this.known ? this.cache.get(index) : undefined;
