@@ -21,7 +21,7 @@ use gix::bstr::{BStr, ByteSlice};
 
 use crate::read::commits::ChangeKind;
 use crate::read::diff::{TreeEntry, blob_id, tree_entry_at};
-use crate::read::status::{Status, StatusRoute, status_route, status_with_git, status_with_gix};
+use crate::read::status::{StatusRoute, status_route, status_with_gix};
 use crate::steps::engine::{Action, ActionRun, Check, Guard, PlanCtx, Planned, Refusal, cut_list};
 use crate::steps::record::{Recorded, UndoStore};
 use crate::steps::spec::{StepArgs, StepSpec};
@@ -51,6 +51,9 @@ pub(crate) struct FilesRecord {
     /// Before: the folders that did not exist above a path saved as absent, so undo removes
     /// the folders the step created along with its files.
     pub new_folders: Vec<String>,
+    /// After: the paths of `paths` (recorded `Absent` there) that the step left as a
+    /// folder, beneath a file, or as something else.
+    pub left_as: Vec<(String, Shape)>,
 }
 
 /// An index copy in the undo folder; dropping the record deletes the file.
@@ -161,6 +164,22 @@ pub(crate) fn record_before(
             // Not a commit: the reset itself refuses.
             None => Vec::new(),
         }),
+        (StepKind::StashApply | StepKind::StashPop, StepArgs::Stash { oid, .. }) => {
+            // Which of the stash's paths are absent now: what the apply creates. No bytes
+            // are kept: Git refuses to overwrite an untracked file, and a tracked change
+            // makes the step not undoable.
+            let hash = gix.object_hash();
+            for path in stash_paths(&gix, oid)? {
+                if state_now(repo.workdir(), hash, &path)? == Now::State(PathState::Absent) {
+                    record.content.push(Saved {
+                        path,
+                        was: PathState::Absent,
+                    });
+                }
+            }
+            record.new_folders = new_folders(repo.workdir(), &record.content);
+            None
+        }
         _ => None,
     };
     if let Some(paths) = set {
@@ -206,12 +225,13 @@ pub(crate) fn record_after(
     let gix = repo.gix_for_read()?;
     let hash = gix.object_hash();
     record.index = Some(copy_index(&gix, store, number, "after")?);
-    let state = |path: &str| -> Result<PathState> {
-        Ok(match state_now(repo.workdir(), hash, path)? {
-            Now::State(state) => state,
-            // Nothing a file could be read from is there.
-            Now::Linked(_) | Now::Other => PathState::Absent,
-        })
+    let mut left_as = Vec::new();
+    let mut state = |path: &str| -> Result<PathState> {
+        let (state, shape) = recorded(&state_now(repo.workdir(), hash, path)?);
+        if let Some(shape) = shape {
+            left_as.push((path.to_owned(), shape));
+        }
+        Ok(state)
     };
     match (spec.kind, &spec.args) {
         (StepKind::StashApply | StepKind::StashPop, StepArgs::Stash { oid, .. }) => {
@@ -236,6 +256,7 @@ pub(crate) fn record_after(
             }
         }
     }
+    record.left_as = left_as;
     Ok(record)
 }
 
@@ -652,16 +673,46 @@ fn put_index(repo: &Repo, before: Option<&Path>) -> Result<String> {
 // ---------------------------------------------------------------------------------------
 // File content
 
-/// What is at a path now, found without following a symbolic link.
+/// What is at a path now, found without following a symbolic link. Recording and
+/// checking both read a path through [`state_now`], so they cannot disagree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Now {
-    /// Nothing (also when a folder on the way is a file), or a file or link.
+    /// Nothing, or a file or link with its content.
     State(PathState),
-    /// A folder or something else that is neither a file nor a link.
+    /// A real folder is at the path.
+    Folder,
+    /// A folder on the way is a file (named): the path lies beneath it.
+    BeneathFile(String),
+    /// Something that is neither a file, a link nor a folder.
     Other,
     /// A folder on the way is a symbolic link (named): undo never goes through it.
     Linked(String),
 }
+
+/// How a step left a path that is not absent, a file or a link; such a path is recorded
+/// `Absent` in [`FilesRecord::paths`] and its shape here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shape {
+    Folder,
+    BeneathFile,
+    Other,
+}
+
+/// What a path's state is recorded as: its [`PathState`], and its [`Shape`] when it is
+/// none of absent, file or link. A path beyond a symbolic link is recorded `Absent`: the
+/// check refuses it whatever the record says.
+fn recorded(now: &Now) -> (PathState, Option<Shape>) {
+    match now {
+        Now::State(state) => (*state, None),
+        Now::Folder => (PathState::Absent, Some(Shape::Folder)),
+        Now::BeneathFile(_) => (PathState::Absent, Some(Shape::BeneathFile)),
+        Now::Other => (PathState::Absent, Some(Shape::Other)),
+        Now::Linked(_) => (PathState::Absent, None),
+    }
+}
+
+/// What a check expects at a path: as recorded, or nothing known (never equal).
+type Expected = Option<(PathState, Option<Shape>)>;
 
 /// What is at `rel` in `workdir` now.
 fn state_now(workdir: &Path, hash: gix::hash::Kind, rel: &str) -> Result<Now> {
@@ -687,9 +738,12 @@ fn state_now(workdir: &Path, hash: gix::hash::Kind, rel: &str) -> Result<Now> {
                 return Ok(Now::Linked(walked));
             }
             if !meta.is_dir() {
-                return Ok(Now::State(PathState::Absent));
+                return Ok(Now::BeneathFile(walked));
             }
             continue;
+        }
+        if meta.is_dir() {
+            return Ok(Now::Folder);
         }
         if !(meta.is_file() || meta.file_type().is_symlink()) {
             return Ok(Now::Other);
@@ -720,17 +774,30 @@ fn read_raw(full: &Path, meta: &std::fs::Metadata) -> std::io::Result<(Vec<u8>, 
 }
 
 /// Compares each path with what is expected there; the refusal names what moved.
-fn compare(repo: &Repo, expected: &[(String, Option<Now>)]) -> std::result::Result<(), Refusal> {
+///
+/// A path beyond a symbolic link is always in the way. A path that is a folder, or lies
+/// beneath a file, is as the step left it only when the step left it so; otherwise that
+/// folder or file is in the way.
+fn compare(repo: &Repo, expected: &[(String, Expected)]) -> std::result::Result<(), Refusal> {
     let hash = repo.gix_for_read().map_err(Refusal::Failed)?.object_hash();
     let (mut in_way, mut changed) = (Vec::new(), Vec::new());
+    let mut block = |name: String| {
+        if !in_way.contains(&name) {
+            in_way.push(name);
+        }
+    };
     for (path, want) in expected {
-        match state_now(repo.workdir(), hash, path).map_err(Refusal::Failed)? {
-            Now::Linked(link) => {
-                if !in_way.contains(&link) {
-                    in_way.push(link);
-                }
-            }
-            now if Some(&now) == want.as_ref() => {}
+        let now = state_now(repo.workdir(), hash, path).map_err(Refusal::Failed)?;
+        if let Now::Linked(link) = now {
+            block(link);
+            continue;
+        }
+        if Some(recorded(&now)) == *want {
+            continue;
+        }
+        match now {
+            Now::BeneathFile(file) => block(file),
+            Now::Folder => block(path.clone()),
             _ => changed.push(path.clone()),
         }
     }
@@ -759,14 +826,21 @@ pub(crate) fn paths_as_left(ctx: &PlanCtx<'_>, paths: &[String]) -> (Check, Guar
         .iter()
         .map(|(path, state)| (path.as_str(), *state))
         .collect();
+    let shapes: HashMap<&str, Shape> = ctx
+        .after
+        .files
+        .left_as
+        .iter()
+        .map(|(path, shape)| (path.as_str(), *shape))
+        .collect();
     // A path the after-record does not hold cannot be shown unchanged.
-    let expected: Vec<(String, Option<Now>)> = paths
+    let expected: Vec<(String, Expected)> = paths
         .iter()
         .map(|path| {
-            (
-                path.clone(),
-                after.get(path.as_str()).map(|s| Now::State(*s)),
-            )
+            let left = after
+                .get(path.as_str())
+                .map(|state| (*state, shapes.get(path.as_str()).copied()));
+            (path.clone(), left)
         })
         .collect();
     let check: Check = Box::new(move |repo: &Repo| compare(repo, &expected));
@@ -775,7 +849,10 @@ pub(crate) fn paths_as_left(ctx: &PlanCtx<'_>, paths: &[String]) -> (Check, Guar
         let hash = repo.gix_for_read()?.object_hash();
         let captured = paths
             .iter()
-            .map(|path| Ok((path.clone(), Some(state_now(repo.workdir(), hash, path)?))))
+            .map(|path| {
+                let now = state_now(repo.workdir(), hash, path)?;
+                Ok((path.clone(), Some(recorded(&now))))
+            })
             .collect::<Result<Vec<_>>>()?;
         let check: Check = Box::new(move |repo: &Repo| compare(repo, &captured));
         Ok(check)
@@ -860,11 +937,24 @@ fn parents(repo: &Repo, rel: &str, create: bool) -> Result<()> {
     Ok(())
 }
 
+/// The first pass of the in-process work: nothing on the way to `rel` is a link or a
+/// file, and no folder is at `rel` itself.
+fn writable(repo: &Repo, rel: &str) -> Result<()> {
+    parents(repo, rel, false)?;
+    if std::fs::symlink_metadata(repo.workdir().join(rel)).is_ok_and(|meta| meta.is_dir()) {
+        return Err(CoreError::new(
+            ErrorKind::Io,
+            format!("A folder is at {rel:?}; memegit does not replace it."),
+        ));
+    }
+    Ok(())
+}
+
 /// The in-process work of [`write_content_back`]: every path is checked first, so a
 /// path in the way stops it before anything is written.
 fn write_back(repo: &Repo, present: &[(String, SavedKind, ObjectId)]) -> Result<String> {
     for (path, ..) in present {
-        parents(repo, path, false)?;
+        writable(repo, path)?;
     }
     let gix = repo.gix_for_read()?;
     for (path, kind, id) in present {
@@ -955,7 +1045,7 @@ pub(crate) fn remove_created(ctx: &PlanCtx<'_>) -> std::result::Result<Option<Ac
 /// The in-process work of [`remove_created`].
 fn remove_paths(repo: &Repo, paths: &[String], folders: &[String]) -> Result<String> {
     for path in paths {
-        parents(repo, path, false)?;
+        writable(repo, path)?;
     }
     for path in paths {
         let full = repo.workdir().join(path);
@@ -1172,18 +1262,7 @@ fn list_failed(message: &str, e: &dyn std::fmt::Display) -> CoreError {
 #[doc(hidden)]
 pub fn hard_reset_copy_set(repo: &Repo, target: ObjectId) -> Result<Vec<String>> {
     const FAILED: &str = "Could not list what a hard reset would overwrite.";
-    let status = status_now(repo)?;
-    let mut set = BTreeSet::new();
-    for change in status.staged.iter().chain(&status.unstaged) {
-        if change.kind == ChangeKind::Untracked {
-            continue;
-        }
-        set.insert(change.path.clone());
-        if let Some(old) = &change.old_path {
-            set.insert(old.clone());
-        }
-    }
-    set.extend(status.conflicted.iter().cloned());
+    let mut set = changes(repo)?.tracked;
 
     let gix = repo.gix_for_read()?;
     let index = gix.index_or_empty().map_err(|e| list_failed(FAILED, &e))?;
@@ -1238,55 +1317,173 @@ pub fn hard_reset_copy_set(repo: &Repo, target: ObjectId) -> Result<Vec<String>>
     Ok(set.into_iter().collect())
 }
 
-/// The status as the app reads it: in-process, or by `git status` when the repository
-/// configures a filter driver, whose program must not run inside memegit.
-fn status_now(repo: &Repo) -> Result<Status> {
-    match status_route(repo)? {
-        StatusRoute::InProcess => status_with_gix(repo),
-        StatusRoute::Git => status_with_git(repo, &platform::locate_git()?),
+/// What has changed in the working tree and the index, for a copy set.
+struct Changes {
+    /// Tracked paths with a staged or unstaged change or a conflict, with the old path of
+    /// a rename.
+    tracked: BTreeSet<String>,
+    /// Untracked files and folders (ending in `/`), as the status lists them.
+    untracked: Vec<String>,
+}
+
+/// The changes, read in-process and never through a Git process. A repository that
+/// configures a filter driver (whose program must not run inside memegit) is read by
+/// [`changes_by_times`] instead, which lists more than changed, never less.
+fn changes(repo: &Repo) -> Result<Changes> {
+    if status_route(repo)? == StatusRoute::Git {
+        return changes_by_times(repo);
     }
+    let status = status_with_gix(repo)?;
+    let mut changes = Changes {
+        tracked: status.conflicted.iter().cloned().collect(),
+        untracked: Vec::new(),
+    };
+    for change in status.staged.iter().chain(&status.unstaged) {
+        if change.kind == ChangeKind::Untracked {
+            changes.untracked.push(change.path.clone());
+            continue;
+        }
+        changes.tracked.insert(change.path.clone());
+        if let Some(old) = &change.old_path {
+            changes.tracked.insert(old.clone());
+        }
+    }
+    Ok(changes)
+}
+
+/// The tracked changes without comparing any content: an index entry differs from HEAD,
+/// is conflicted, or its file's kind, size, executable bit or modification time differs
+/// from what the index recorded (or is too recent to tell); a HEAD path the index lacks.
+/// Untracked files are not listed.
+fn changes_by_times(repo: &Repo) -> Result<Changes> {
+    const FAILED: &str = "Could not read what changed.";
+    let gix = repo.gix_for_read()?;
+    let index_path = gix.index_path();
+    let index = read_index(&index_path, gix.object_hash())?;
+    let index_secs = std::fs::metadata(&index_path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(u64::MAX, |since| since.as_secs());
+    let mut head: HashMap<String, (ObjectId, u32)> = HashMap::new();
+    if let Ok(id) = gix.head_id() {
+        let tree = id
+            .object()
+            .and_then(|object| object.peel_to_tree())
+            .map_err(|e| list_failed(FAILED, &e))?;
+        for entry in tree
+            .traverse()
+            .breadthfirst
+            .files()
+            .map_err(|e| list_failed(FAILED, &e))?
+        {
+            if let Ok(path) = entry.filepath.to_str() {
+                head.insert(path.to_owned(), (entry.oid, u32::from(entry.mode.value())));
+            }
+        }
+    }
+    let mut tracked = BTreeSet::new();
+    if let Some(index) = &index {
+        for entry in index.entries() {
+            let Ok(path) = entry.path(index).to_str() else {
+                continue;
+            };
+            if entry.stage() != gix::index::entry::Stage::Unconflicted {
+                tracked.insert(path.to_owned());
+                continue;
+            }
+            if head.remove(path) != Some((entry.id, entry.mode.bits())) {
+                tracked.insert(path.to_owned());
+            }
+            if entry.mode != gix::index::entry::Mode::COMMIT
+                && differs_by_times(repo.workdir(), path, entry, index_secs)
+            {
+                tracked.insert(path.to_owned());
+            }
+        }
+    }
+    // In HEAD, not in the index: a staged deletion.
+    tracked.extend(head.into_keys());
+    Ok(Changes {
+        tracked,
+        untracked: Vec::new(),
+    })
+}
+
+/// Whether the file at `path` may differ from `entry`, judged by what `lstat` gives.
+fn differs_by_times(
+    workdir: &Path,
+    path: &str,
+    entry: &gix::index::Entry,
+    index_secs: u64,
+) -> bool {
+    use gix::index::entry::Mode;
+    let Ok(meta) = std::fs::symlink_metadata(workdir.join(path)) else {
+        return true;
+    };
+    let link = entry.mode == Mode::SYMLINK;
+    if link != meta.file_type().is_symlink() || (!link && !meta.is_file()) {
+        return true;
+    }
+    if !link
+        && (entry.mode == Mode::FILE_EXECUTABLE) != platform::is_executable(&workdir.join(path))
+    {
+        return true;
+    }
+    if meta.len() as u32 != entry.stat.size {
+        return true;
+    }
+    let Some(mtime) = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+    else {
+        return true;
+    };
+    let nanos_differ =
+        entry.stat.mtime.nsecs != 0 && mtime.subsec_nanos() != entry.stat.mtime.nsecs;
+    mtime.as_secs() != u64::from(entry.stat.mtime.secs)
+        || nanos_differ
+        // Written in the same second as the index: Git cannot tell either.
+        || mtime.as_secs() >= index_secs
 }
 
 /// Whether a tracked file has a staged or unstaged change, or a conflict.
 fn uncommitted(repo: &Repo) -> Result<bool> {
-    let status = status_now(repo)?;
-    Ok(!status.staged.is_empty()
-        || !status.conflicted.is_empty()
-        || status
-            .unstaged
-            .iter()
-            .any(|change| change.kind != ChangeKind::Untracked))
+    Ok(!changes(repo)?.tracked.is_empty())
 }
 
-/// The paths an apply or pop of stash `oid` changed: the status after (staged, unstaged,
-/// untracked files), the stash's changes against its first parent, and its untracked
-/// files. Sorted.
+/// The paths an apply or pop of stash `oid` changed: the changes after (tracked, and
+/// untracked files), and [`stash_paths`]. Sorted.
 fn stash_changed_paths(repo: &Repo, gix: &gix::Repository, oid: &str) -> Result<Vec<String>> {
-    const FAILED: &str = "Could not read what the stash changed.";
-    let status = status_now(repo)?;
-    let mut set = BTreeSet::new();
-    for change in status.staged.iter().chain(&status.unstaged) {
-        match change.path.strip_suffix('/') {
-            Some(folder) if change.kind == ChangeKind::Untracked => {
+    let changes = changes(repo)?;
+    let mut set = changes.tracked;
+    for path in changes.untracked {
+        match path.strip_suffix('/') {
+            Some(folder) => {
                 let mut under = Vec::new();
                 files_under(repo.workdir(), folder, &mut under);
                 set.extend(under);
             }
-            _ => {
-                set.insert(change.path.clone());
+            None => {
+                set.insert(path);
             }
         }
-        if let Some(old) = &change.old_path {
-            set.insert(old.clone());
-        }
     }
-    set.extend(status.conflicted.iter().cloned());
+    set.extend(stash_paths(gix, oid)?);
+    Ok(set.into_iter().collect())
+}
 
+/// The paths stash `oid` holds a change for: its changes against its first parent, and
+/// its untracked files. Empty when `oid` is not a commit.
+fn stash_paths(gix: &gix::Repository, oid: &str) -> Result<BTreeSet<String>> {
+    const FAILED: &str = "Could not read what the stash changed.";
+    let mut set = BTreeSet::new();
     let Some(stash) = ObjectId::from_hex(oid.as_bytes())
         .ok()
         .and_then(|id| gix.find_commit(id).ok())
     else {
-        return Ok(set.into_iter().collect());
+        return Ok(set);
     };
     let files_of = |commit: ObjectId| -> Result<HashMap<String, (ObjectId, u16)>> {
         let tree = gix
@@ -1325,5 +1522,152 @@ fn stash_changed_paths(repo: &Repo, gix: &gix::Repository, oid: &str) -> Result<
     if let Some(untracked) = parents.get(2) {
         set.extend(files_of(*untracked)?.into_keys());
     }
-    Ok(set.into_iter().collect())
+    Ok(set)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::oplog::OpLog;
+    use crate::steps::engine::PlanCtx;
+    use crate::write::{EnvSource, GitRunner, RepoWriter, ResetMode};
+
+    /// `git args` in `dir` with no user or system config; returns trimmed stdout.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    fn write(dir: &Path, rel: &str, bytes: &[u8]) {
+        let file = dir.join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+
+    /// A repository in `root` on `main`, and a writer on it.
+    fn repo_and_writer(root: &tempfile::TempDir) -> (PathBuf, RepoWriter) {
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["config", "commit.gpgsign", "false"]);
+        let mut env: HashMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        let runner = GitRunner::new(
+            platform::locate_git().unwrap(),
+            EnvSource::fixed(env),
+            Arc::new(OpLog::new(|_| {})),
+            None,
+            None,
+        );
+        let writer = RepoWriter::new(Repo::open(&dir).unwrap(), Arc::new(runner), 1);
+        (dir, writer)
+    }
+
+    /// Runs `f` with the plan context of step `number`.
+    fn with_ctx<T>(writer: &RepoWriter, number: u32, f: impl FnOnce(&PlanCtx<'_>) -> T) -> T {
+        let timeline = writer.steps.timeline();
+        let step = timeline.get(number).expect("the step is kept");
+        let ctx = PlanCtx {
+            repo: writer.repo(),
+            number,
+            spec: &step.spec,
+            title: &step.title,
+            before: &step.before,
+            after: &step.after,
+        };
+        f(&ctx)
+    }
+
+    /// `target` holds `files`; the next commit no longer tracks them.
+    fn untracked_since(dir: &Path, files: &[(&str, &[u8])]) -> String {
+        write(dir, "base.txt", b"base\n");
+        for (rel, bytes) in files {
+            write(dir, rel, bytes);
+        }
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "target"]);
+        let target = git(dir, &["rev-parse", "HEAD"]);
+        let names: Vec<&str> = files.iter().map(|(rel, _)| *rel).collect();
+        let mut args = vec!["rm", "-q", "-r"];
+        args.extend(names);
+        git(dir, &args);
+        git(dir, &["commit", "-q", "-m", "untrack"]);
+        target
+    }
+
+    #[tokio::test]
+    async fn a_path_the_step_left_as_a_folder_passes_the_check() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = repo_and_writer(&root);
+        let target = untracked_since(&dir, &[("p/q", b"in the target\n")]);
+        write(&dir, "p", b"an untracked file\n");
+        writer.reset(&target, ResetMode::Hard).await.unwrap();
+        assert!(dir.join("p").is_dir());
+
+        let (check, guard) = with_ctx(&writer, 1, |ctx| paths_as_left(ctx, &["p".into()]));
+        assert!(check(writer.repo()).is_ok());
+        assert!(guard(writer.repo()).unwrap()(writer.repo()).is_ok());
+
+        // Not as the step left it: a file where the folder was.
+        std::fs::remove_dir_all(dir.join("p")).unwrap();
+        write(&dir, "p", b"written later\n");
+        assert!(matches!(
+            check(writer.repo()),
+            Err(Refusal::Moved(m)) if m == "These files changed after this step: p."
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_path_the_step_left_beneath_a_file_passes_the_check() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = repo_and_writer(&root);
+        let target = untracked_since(&dir, &[("d", b"a file in the target\n")]);
+        write(&dir, "d/x.txt", b"in an untracked folder\n");
+        writer.reset(&target, ResetMode::Hard).await.unwrap();
+        assert!(dir.join("d").is_file());
+
+        let (check, _) = with_ctx(&writer, 1, |ctx| paths_as_left(ctx, &["d/x.txt".into()]));
+        assert!(check(writer.repo()).is_ok());
+
+        // A link where the file was is always in the way.
+        std::fs::remove_file(dir.join("d")).unwrap();
+        platform::make_symlink(b"base.txt", &dir.join("d")).unwrap();
+        assert!(matches!(
+            check(writer.repo()),
+            Err(Refusal::Moved(m)) if m.starts_with("Files Git does not track are where")
+        ));
+    }
+
+    #[tokio::test]
+    async fn apply_records_which_stash_paths_were_absent_before() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, writer) = repo_and_writer(&root);
+        write(&dir, "a.txt", b"a\n");
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "base"]);
+        write(&dir, "a.txt", b"a, stashed\n");
+        write(&dir, "new.txt", b"new and tracked\n");
+        git(&dir, &["add", "new.txt"]);
+        write(&dir, "untracked.txt", b"untracked\n");
+        git(&dir, &["stash", "-q", "-u"]);
+        let stash = git(&dir, &["rev-parse", "stash@{0}"]);
+        write(&dir, "unrelated.txt", b"was here before\n");
+
+        writer.stash_apply(0, &stash).await.unwrap();
+        let created = with_ctx(&writer, 1, created_paths);
+        assert_eq!(created, ["new.txt", "untracked.txt"]);
+        assert!(with_ctx(&writer, 1, |ctx| present(ctx).is_empty()));
+    }
 }

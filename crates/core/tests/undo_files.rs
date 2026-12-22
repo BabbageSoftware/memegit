@@ -772,3 +772,61 @@ async fn stash_apply_over_uncommitted_changes_cannot_be_undone() {
         UndoState::Cannot(CannotUndo::UncommittedChanges)
     );
 }
+
+#[tokio::test]
+async fn discard_undo_refuses_when_a_parent_folder_became_a_file() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("dir/new.txt", b"untracked\n");
+    let (writer, _) = repo.writer();
+    writer.discard(&paths(&["dir/new.txt"])).await.unwrap();
+    std::fs::remove_dir_all(repo.path().join("dir")).unwrap();
+    repo.write("dir", b"a file where the folder was\n");
+    refuses(
+        &repo,
+        &writer,
+        "Files Git does not track are where the undo would write: dir. Move them away first.",
+    )
+    .await;
+    assert_eq!(repo.read("dir"), b"a file where the folder was\n");
+}
+
+#[tokio::test]
+async fn the_copy_set_in_a_repository_with_a_filter_driver_runs_no_git() {
+    let repo = TestRepo::new();
+    repo.write(".gitattributes", b"*.dat filter=x\n");
+    repo.write("f.dat", b"data\n");
+    repo.write("g.dat", b"untouched\n");
+    let head = repo.commit("base");
+    // A driver whose program does not exist: any Git that runs it fails.
+    repo.git(&["config", "filter.x.clean", "no-such-filter-program-memegit"]);
+    repo.git(&[
+        "config",
+        "filter.x.smudge",
+        "no-such-filter-program-memegit",
+    ]);
+    repo.git(&["config", "filter.x.required", "true"]);
+    let ok = std::process::Command::new("touch")
+        .args(["-t", "200001010000"])
+        .arg(repo.path().join("f.dat"))
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+
+    let id = gix::ObjectId::from_hex(head.as_bytes()).unwrap();
+    let set = memegit_core::steps::files::hard_reset_copy_set(&repo.repo(), id).unwrap();
+    assert!(set.contains(&"f.dat".to_string()), "{set:?}");
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer
+            .undo_cover(CoverRequest::ResetHard { oid: head })
+            .await
+            .unwrap(),
+        Cover {
+            undoable: true,
+            reason: None,
+        }
+    );
+}
