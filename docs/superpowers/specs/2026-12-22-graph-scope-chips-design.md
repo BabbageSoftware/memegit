@@ -102,8 +102,11 @@ Mine with no rows: "None of the newest N commits are yours. Git knows you as <us
 
 The search count names the scope when it is not All: "3 of 12 in this branch",
 "3 of 12 in your commits"; the existing "in the newest N commits" wording stays for a cut
-history in All. The palette's heading over its commit results follows the same rule: it
-names the scope when it is not All.
+history in All. When the history was cut, a narrow scope's count says so too, in the words
+of its end line: "3 of 12 in the newest N commits of this branch", "3 of 12 in your commits
+among the newest N". The palette's heading over its commit results follows the same rule:
+"Commits in this branch", "Your commits"; cut: "Commits in the newest N commits of this
+branch", "Your commits among the newest N".
 
 In every sentence above N is the commit limit the graph was built with, not the number of
 rows. (In Mine the two differ.)
@@ -250,3 +253,19 @@ branch tracking a local branch; what a walked-and-hidden commit means for row or
 sorted walk and the limit; that N in the words is the limit, not the row count; that the
 scope must be reported when a graph starts; where the selection and position go on a scope
 change; that the bench must name an author.
+
+## Settled by the review of the whole feature
+
+- **A cut history is always said, in every scope.** The first wording had a narrow scope's
+  search count name only the scope ("No matches in this branch"), which is false for a commit
+  older than the limit and breaks this design's own anti-goal. The count and the palette's
+  heading now carry the limit when the history was cut (see Words).
+- **Every available chip asks.** A click or arrow on the chip that is still shown as chosen
+  is sent to the core like any other; the core starts nothing for the scope last asked for.
+  Without this, All, Mine, All clicked quickly ended in Mine: the second All landed on the
+  chip still shown as chosen and was dropped. The palette's action for the scope shown stays
+  disabled ("Already shown.").
+- **Left as it is, known:** a `user.email` set in the global configuration is seen when the
+  tab's graph is next rebuilt (a commit, a fetch, a checkout, a scope change), not at once;
+  a branch whose `merge` value is a short name, or that has two `merge` values, may show an
+  upstream where Git reports none or another.
