@@ -305,9 +305,9 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
     life.signal.addEventListener("abort", stopFollowing, { once: true });
     pendingDiscards.current.add(pending);
     // Whether it can be undone is asked now, for exactly the path the discard is given.
-    const wording = discardWording(f, status);
+    const asked = status;
     askCover(repoId, { Discard: { paths: [f.path] } })
-      .then((undo) => confirm({ ...wording, undo, signal: withdraw.signal }))
+      .then((undo) => confirm({ ...discardWording(f, asked, undo.kind === "undoable"), undo, signal: withdraw.signal }))
       .then((yes) => {
         life.signal.removeEventListener("abort", stopFollowing);
         pendingDiscards.current.delete(pending);
@@ -500,8 +500,10 @@ function listed(s: Status, c: Chosen): boolean {
  * or folder is deleted; a file added with intent to add (`git add -N`) has an empty
  * entry in the index, so restoring it empties the file, which stays, still added.
  */
-function discardWording(file: FileChange, s: Status) {
+function discardWording(file: FileChange, s: Status, undoable: boolean) {
   const staged = isStaged(s, file.path);
+  // Under "You can undo this with ⌘Z." nothing is called lost.
+  const lost = undoable ? "removed" : "lost";
   // The path as shown in the sentences: it cannot add lines or reorder them.
   const f = { ...file, path: oneLine(file.path) };
   const base = { action: "Discard", danger: true as const };
@@ -521,7 +523,7 @@ function discardWording(file: FileChange, s: Status) {
       title: `Discard the contents of ${f.path}?`,
       body:
         `${f.path} was added with intent to add: it is listed as added, but none of its content is staged. ` +
-        `Discarding empties the file: all of its contents are lost, and the empty file stays, still listed as added.`,
+        `Discarding empties the file: all of its contents are ${lost}, and the empty file stays, still listed as added.`,
     };
   }
   if (f.kind === "Deleted") {
@@ -535,8 +537,8 @@ function discardWording(file: FileChange, s: Status) {
     ...base,
     title: `Discard changes to ${f.path}?`,
     body: staged
-      ? `${f.path} returns to its staged content. Its changes that are not staged are lost; what is staged stays staged.`
-      : `${f.path} returns to its content in the last commit. All of its changes are lost.`,
+      ? `${f.path} returns to its staged content. Its changes that are not staged are ${lost}; what is staged stays staged.`
+      : `${f.path} returns to its content in the last commit. All of its changes are ${lost}.`,
   };
 }
 

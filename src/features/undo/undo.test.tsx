@@ -496,6 +496,9 @@ test("confirmations say they can be undone, or why not", async () => {
   expect(commands.undoCover).toHaveBeenLastCalledWith(1, { ResetHard: { oid: oid("d") } });
   let { dialog, line, action } = dangerLine();
   expect(line.textContent).toBe("You can undo this with ⌘Z.");
+  // Under that line the body does not call the changes lost.
+  expect(dialog.textContent).toContain("All uncommitted changes in the working tree and the index are removed:");
+  expect(dialog.textContent).not.toContain("are lost");
   expect(line.className).toContain("text-fg-muted");
   expect(dialog.textContent).not.toContain("This cannot be undone");
   expect(dialog.textContent).not.toContain("⚠");
@@ -509,6 +512,7 @@ test("confirmations say they can be undone, or why not", async () => {
   await settle();
   ({ dialog, line } = dangerLine());
   expect(line.textContent).toBe("⚠This cannot be undone: the changes are too large to keep a copy (312 MB).");
+  expect(dialog.textContent).toContain("All uncommitted changes in the working tree and the index are lost:");
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await settle();
 
@@ -534,7 +538,8 @@ test("force delete and drop stash ask undoCover with References; abort's confirm
   expect(commands.undoCover).toHaveBeenLastCalledWith(1, "References");
   let { dialog, line } = dangerLine();
   expect(line.textContent).toBe("You can undo this with ⌘Z.");
-  expect(dialog.textContent).toContain("The changes saved in it are lost.");
+  expect(dialog.textContent).toContain("The changes saved in it are removed.");
+  expect(dialog.textContent).not.toContain("are lost");
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await settle();
 
@@ -585,6 +590,7 @@ test("a discard asks undoCover with the path it then discards, just before its c
   expect(commands.undoCover).toHaveBeenCalledWith(1, { Discard: { paths: ["b.txt"] } });
   const { dialog, line } = dangerLine();
   expect(line.textContent).toBe("⚠This cannot be undone: a rebase is in progress.");
+  expect(dialog.textContent).toContain("All of its changes are lost.");
   // The body no longer says it on its own.
   expect(dialog.textContent!.match(/cannot be undone/g)).toHaveLength(1);
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -596,6 +602,7 @@ test("a discard asks undoCover with the path it then discards, just before its c
   await settle();
   expect(commands.undoCover).toHaveBeenCalledTimes(2);
   expect(dangerLine().line.textContent).toBe("You can undo this with ⌘Z.");
+  expect(dangerLine().dialog.textContent).toContain("All of its changes are removed.");
   passArming();
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
   await settle();
