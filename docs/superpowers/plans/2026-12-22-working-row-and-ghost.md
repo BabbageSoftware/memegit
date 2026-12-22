@@ -297,7 +297,7 @@ export function ghostMarks(ghost: Ghost): GhostMarks | null;
   - a ghost label for a row in view: `setLineDash` is called with `[4, 3]` and the label text is drawn (`fillText`) before that row's own first label;
   - ghost parents in view: a path starting at x 13, y 0 and an `arc` around each parent's dot are drawn dashed;
   - ghost marks naming only commits out of view: `setLineDash` is not called with a dash;
-  - no ghost: `setLineDash` is never called with a non-empty array, and the frame's other calls equal those of the same frame before this task (compare call counts of `fillText` and `stroke`).
+  - no ghost: `setLineDash` is never called with a non-empty array, and the frame's `fillText` and `stroke` call counts equal those of the same frame drawn with marks that name only commits out of view.
 
 `working.test.tsx` (appended): with a ghost in the store the row shows its sentence in place of the summary, a polite live region holds the same sentence, and with an Adds ghost the row carries `data-ghost="adds"`; with the ghost cleared the summary is back.
 
