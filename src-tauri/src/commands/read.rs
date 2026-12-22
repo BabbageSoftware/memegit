@@ -444,7 +444,11 @@ mod tests {
         }
         let oids: Vec<String> = git(&["rev-list", "HEAD"]).lines().map(Into::into).collect();
         let repo = Repo::open(dir.path()).unwrap();
-        let store = memegit_core::graph::GraphStore::start(&repo, limit, |_| {});
+        let store = memegit_core::graph::GraphStore::start(
+            &repo,
+            memegit_core::graph::GraphOptions::all(limit),
+            |_| {},
+        );
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !store.len().complete {
             assert!(

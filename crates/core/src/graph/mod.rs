@@ -7,11 +7,45 @@ mod layout;
 mod search;
 mod store;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::read::refs::RefLabel;
 
 pub use store::GraphStore;
+
+/// Which commits a graph shows.
+#[derive(
+    Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Hash, Debug, Default,
+)]
+pub enum GraphScope {
+    /// HEAD and every branch, remote branch and tag.
+    #[default]
+    All,
+    /// HEAD and the upstream of the checked-out branch.
+    CurrentBranch,
+    /// What `All` walks; rows only for commits whose author e-mail is `GraphOptions::email`.
+    Mine,
+}
+
+/// What a walk is asked for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GraphOptions {
+    pub limit: u32,
+    pub scope: GraphScope,
+    /// The person's e-mail, as `Repo::user_email` gives it. Only `Mine` uses it.
+    pub email: Option<String>,
+}
+
+impl GraphOptions {
+    /// Scope `All`, no e-mail.
+    pub fn all(limit: u32) -> Self {
+        GraphOptions {
+            limit,
+            scope: GraphScope::All,
+            email: None,
+        }
+    }
+}
 
 /// A line between two rows: from a lane at this row's bottom to a lane at the next row's top.
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]

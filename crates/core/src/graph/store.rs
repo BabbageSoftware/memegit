@@ -38,7 +38,7 @@ use gix::objs::commit::MessageRef;
 use gix::prelude::Find;
 
 use super::layout::{Column, Lanes, Log, Packed, TooManyLanes};
-use super::{GraphLen, GraphRow, search};
+use super::{GraphLen, GraphOptions, GraphRow, search};
 use crate::read::read_error;
 use crate::read::refs::{RefKind, RefLabel};
 use crate::{CoreError, ErrorKind, Repo};
@@ -161,10 +161,10 @@ impl GraphStore {
     /// older than the cut).
     pub fn start(
         repo: &Repo,
-        limit: u32,
+        options: GraphOptions,
         on_progress: impl Fn(GraphLen) + Send + 'static,
     ) -> GraphStore {
-        Self::spawn(repo, Mode::Streaming, limit, on_progress)
+        Self::spawn(repo, Mode::Streaming, options, on_progress)
     }
 
     /// Like [`GraphStore::start`], with the same `limit` and the same commits, but takes
@@ -172,16 +172,16 @@ impl GraphStore {
     /// commit times. No rows are known until the walk is complete.
     pub fn start_exact(
         repo: &Repo,
-        limit: u32,
+        options: GraphOptions,
         on_progress: impl Fn(GraphLen) + Send + 'static,
     ) -> GraphStore {
-        Self::spawn(repo, Mode::Exact, limit, on_progress)
+        Self::spawn(repo, Mode::Exact, options, on_progress)
     }
 
     fn spawn(
         repo: &Repo,
         mode: Mode,
-        limit: u32,
+        options: GraphOptions,
         on_progress: impl Fn(GraphLen) + Send + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -192,7 +192,7 @@ impl GraphStore {
         let repo = repo.clone();
         let spawned = std::thread::Builder::new()
             .name("memegit-graph".into())
-            .spawn(move || run(&repo, &walk_shared, mode, limit, on_progress));
+            .spawn(move || run(&repo, &walk_shared, mode, &options, on_progress));
         let walker = match spawned {
             Ok(handle) => Some(handle.thread().clone()),
             Err(e) => {
@@ -334,8 +334,14 @@ enum Mode {
 }
 
 /// The walk thread: walks, then completes the store, then makes the last report.
-fn run(repo: &Repo, shared: &Shared, mode: Mode, limit: u32, on_progress: impl Fn(GraphLen)) {
-    run_with(repo, shared, mode, limit, on_progress, Lanes::default());
+fn run(
+    repo: &Repo,
+    shared: &Shared,
+    mode: Mode,
+    options: &GraphOptions,
+    on_progress: impl Fn(GraphLen),
+) {
+    run_with(repo, shared, mode, options, on_progress, Lanes::default());
 }
 
 /// [`run`], placing rows in `lanes`.
@@ -343,7 +349,7 @@ fn run_with(
     repo: &Repo,
     shared: &Shared,
     mode: Mode,
-    limit: u32,
+    options: &GraphOptions,
     on_progress: impl Fn(GraphLen),
     lanes: Lanes,
 ) {
@@ -359,7 +365,7 @@ fn run_with(
             Ok(gix) => gix,
             Err(e) => return (Err(e), false, false, Vec::new()),
         };
-        let mut walk = Walk::new(gix, shared, mode, limit as usize);
+        let mut walk = Walk::new(gix, shared, mode, options);
         walk.lanes = lanes;
         let result = walk.run(&mut reporter);
         walk.publish(&mut reporter, false);
@@ -516,7 +522,7 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(gix: gix::Repository, shared: &'a Shared, mode: Mode, limit: usize) -> Self {
+    fn new(gix: gix::Repository, shared: &'a Shared, mode: Mode, options: &GraphOptions) -> Self {
         let shallow = match gix.shallow_commits() {
             Ok(Some(commits)) => commits.iter().copied().collect(),
             _ => HashSet::new(),
@@ -525,7 +531,7 @@ impl<'a> Walk<'a> {
             gix,
             shared,
             mode,
-            limit,
+            limit: options.limit as usize,
             taken: 0,
             truncated: false,
             unloaded: Vec::new(),
@@ -1206,7 +1212,7 @@ mod tests {
             &Repo::open(path).unwrap(),
             &shared,
             Mode::Exact,
-            100,
+            &GraphOptions::all(100),
             |_| {},
             lanes,
         );

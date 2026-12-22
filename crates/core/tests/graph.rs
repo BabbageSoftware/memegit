@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::TestRepo;
 use memegit_core::Repo;
-use memegit_core::graph::{GraphLen, GraphRow, GraphStore};
+use memegit_core::graph::{GraphLen, GraphOptions, GraphRow, GraphStore};
 use memegit_core::read::refs::{RefKind, RefLabel};
 
 /// A limit above every history these tests walk.
@@ -29,7 +29,7 @@ fn wait(store: GraphStore) -> GraphStore {
 
 /// Starts a store on `repo` and waits until its walk is complete.
 fn complete(repo: &Repo) -> GraphStore {
-    let store = GraphStore::start(repo, ALL, |_| {});
+    let store = GraphStore::start(repo, GraphOptions::all(ALL), |_| {});
     let deadline = Instant::now() + Duration::from_secs(60);
     while !store.len().complete {
         assert!(Instant::now() < deadline, "graph walk did not complete");
@@ -245,7 +245,7 @@ fn rows_are_clamped_to_known_length() {
 fn empty_repository_yields_a_complete_empty_graph() {
     let t = TestRepo::new();
     let (tx, rx) = mpsc::channel();
-    let store = GraphStore::start(&t.repo(), ALL, move |len| {
+    let store = GraphStore::start(&t.repo(), GraphOptions::all(ALL), move |len| {
         let _ = tx.send(len);
     });
     let last = rx
@@ -370,7 +370,7 @@ fn assert_lines_reach_parents(store: &GraphStore, dir: &Path) {
 
 /// Starts an exact store on `repo` and waits until it is complete.
 fn complete_exact(repo: &Repo) -> GraphStore {
-    let store = GraphStore::start_exact(repo, ALL, |_| {});
+    let store = GraphStore::start_exact(repo, GraphOptions::all(ALL), |_| {});
     let deadline = Instant::now() + Duration::from_secs(60);
     while !store.len().complete {
         assert!(Instant::now() < deadline, "graph walk did not complete");
@@ -561,9 +561,13 @@ fn a_reference_to_a_missing_commit_is_skipped_and_reported() {
 #[test]
 fn dropping_the_store_stops_the_walk() {
     let (tx, rx) = mpsc::channel::<GraphLen>();
-    let store = GraphStore::start(&Repo::open(history()).unwrap(), ALL, move |len| {
-        let _ = tx.send(len);
-    });
+    let store = GraphStore::start(
+        &Repo::open(history()).unwrap(),
+        GraphOptions::all(ALL),
+        move |len| {
+            let _ = tx.send(len);
+        },
+    );
     drop(store);
     // The walk thread owns the callback; it is dropped when the thread ends.
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -578,9 +582,13 @@ fn dropping_the_store_stops_the_walk() {
 #[test]
 fn progress_is_throttled_and_ends_complete() {
     let (tx, rx) = mpsc::channel::<(Instant, GraphLen)>();
-    let store = GraphStore::start(&Repo::open(history()).unwrap(), ALL, move |len| {
-        let _ = tx.send((Instant::now(), len));
-    });
+    let store = GraphStore::start(
+        &Repo::open(history()).unwrap(),
+        GraphOptions::all(ALL),
+        move |len| {
+            let _ = tx.send((Instant::now(), len));
+        },
+    );
     let mut reports = Vec::new();
     while let Ok(report) = rx.recv_timeout(Duration::from_secs(30)) {
         let done = report.1.complete;
@@ -621,9 +629,9 @@ fn edges_and_rows_agree_on_colors() {
 /// Starts a store of at most `limit` commits, streaming or exact, and waits for it.
 fn limited(repo: &Repo, limit: u32, exact: bool) -> GraphStore {
     wait(if exact {
-        GraphStore::start_exact(repo, limit, |_| {})
+        GraphStore::start_exact(repo, GraphOptions::all(limit), |_| {})
     } else {
-        GraphStore::start(repo, limit, |_| {})
+        GraphStore::start(repo, GraphOptions::all(limit), |_| {})
     })
 }
 
