@@ -465,6 +465,116 @@ async fn discard_undo_of_a_folder_touches_only_what_the_discard_removed() {
     assert!(!notes.output.contains(".DS_Store"), "{}", notes.output);
 }
 
+/// Every file under `rel` on disk (a folder Git names as a whole), never entering `.git`.
+fn files_on_disk(root: &Path, rel: &str, out: &mut Vec<String>) {
+    for entry in std::fs::read_dir(root.join(rel)).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = format!("{rel}/{name}");
+        if entry.file_type().unwrap().is_dir() {
+            files_on_disk(root, &path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// A folder's copy set leaves ignored files out, so it must still hold every file Git's
+/// clean would remove: a file wrongly judged ignored would be deleted with no copy. Pinned
+/// against `git clean -n -d` itself, over each source of ignore rules.
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_copy_set_holds_everything_git_clean_removes() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.write("pkg/tracked.txt", b"tracked\n");
+    repo.commit("base");
+    let excludes_file = repo.path().parent().unwrap().join("excludes");
+    std::fs::write(&excludes_file, b"*.tmp\n").unwrap();
+    repo.git(&[
+        "config",
+        "core.excludesFile",
+        excludes_file.to_str().unwrap(),
+    ]);
+    std::fs::write(repo.path().join(".git/info/exclude"), b"*.o\n").unwrap();
+    // A nested .gitignore with a negation and directory-only patterns.
+    repo.write(
+        "pkg/.gitignore",
+        b"*.log\n!keep.log\nbuild/\nnode_modules/\n",
+    );
+    repo.write("pkg/src/main.rs", b"fn main() {}\n");
+    repo.write("pkg/src/scratch.tmp", b"excludesFile\n");
+    repo.write("pkg/logs/a.log", b"ignored\n");
+    repo.write("pkg/logs/keep.log", b"kept by the negation\n");
+    repo.write("pkg/build/out.bin", b"directory-only pattern\n");
+    repo.write("pkg/node_modules/x/index.js", b"directory-only pattern\n");
+    repo.write(
+        "pkg/sub/x.o",
+        b"info/exclude, alone in an untracked folder\n",
+    );
+    repo.write("pkg/docs/deep/d.md", b"a wholly untracked folder\n");
+    repo.write("pkg/tracked.txt", b"tracked, changed\n");
+
+    let mut removed = Vec::new();
+    for line in repo.git(&["clean", "-n", "-d", "--", "pkg/"]).lines() {
+        let path = line.strip_prefix("Would remove ").unwrap();
+        match path.strip_suffix('/') {
+            Some(folder) => files_on_disk(repo.path(), folder, &mut removed),
+            None => removed.push(path.to_owned()),
+        }
+    }
+    assert!(
+        removed.contains(&"pkg/docs/deep/d.md".to_string()),
+        "{removed:?}"
+    );
+    assert!(
+        removed.contains(&"pkg/logs/keep.log".to_string()),
+        "{removed:?}"
+    );
+
+    let set =
+        memegit_core::steps::files::discard_copy_set_of(&repo.repo(), &paths(&["pkg/"])).unwrap();
+    for path in &removed {
+        assert!(set.contains(path), "{path} is not in the copy set {set:?}");
+    }
+    for ignored in [
+        "pkg/src/scratch.tmp",
+        "pkg/logs/a.log",
+        "pkg/build/out.bin",
+        "pkg/node_modules/x/index.js",
+        "pkg/sub/x.o",
+    ] {
+        assert!(!set.contains(&ignored.to_string()), "{ignored} in {set:?}");
+    }
+}
+
+/// An ignored `node_modules/` inside a discarded folder is neither copied nor counted
+/// against the limit: the discard of the few files Git removes stays undoable.
+#[tokio::test(flavor = "current_thread")]
+async fn an_ignored_folder_inside_a_discarded_folder_does_not_count_against_the_limit() {
+    let repo = TestRepo::new();
+    repo.write(".gitignore", b"node_modules/\n");
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("web/index.ts", b"export {};\n");
+    repo.write("web/node_modules/big/lib.js", &vec![b'x'; 64 * 1024]);
+    let (writer, _) = repo.writer();
+    writer.set_copy_limit(1024);
+    let request = CoverRequest::Discard {
+        paths: paths(&["web/"]),
+    };
+    assert_eq!(
+        writer.undo_cover(request).await.unwrap(),
+        Cover {
+            undoable: true,
+            reason: None
+        }
+    );
+    writer.discard(&paths(&["web/"])).await.unwrap();
+    assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.read("web/index.ts"), b"export {};\n");
+}
+
 #[tokio::test]
 async fn discard_undo_of_paths_named_like_options_and_pathspec_magic() {
     let repo = TestRepo::new();

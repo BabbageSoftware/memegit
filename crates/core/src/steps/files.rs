@@ -1633,36 +1633,99 @@ fn files_under(workdir: &Path, rel: &str, out: &mut Vec<String>) {
     }
 }
 
+/// Every file and link under the folder `rel` that Git's clean can remove, and the tracked
+/// ones: a file Git ignores is left out and a folder Git ignores is not entered, judged
+/// in-process by `excludes` (Git's rules: every `.gitignore` on the way,
+/// `.git/info/exclude`, `core.excludesFile`). Never enters a link or a `.git`. A path
+/// whose rules cannot be read counts as not ignored, so more is copied, never less.
+fn files_git_clean_reaches(
+    workdir: &Path,
+    rel: &str,
+    excludes: &mut gix::AttributeStack<'_>,
+    tracked: &dyn Fn(&str) -> bool,
+    out: &mut Vec<String>,
+) {
+    let Ok(entries) = std::fs::read_dir(workdir.join(rel)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case(".git") {
+            continue;
+        }
+        let path = format!("{rel}/{name}");
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let mode = kind.is_dir().then_some(gix::index::entry::Mode::DIR);
+        let ignored = excludes
+            .at_path(&path, mode)
+            .is_ok_and(|platform| platform.is_excluded());
+        if kind.is_dir() {
+            if !ignored {
+                files_git_clean_reaches(workdir, &path, excludes, tracked, out);
+            }
+        } else if !ignored || tracked(&path) {
+            out.push(path);
+        }
+    }
+}
+
 /// What a discard of `paths` can destroy: each named path (a tracked path absent on disk
-/// too, saved as absent), and every file under a named folder, ignored ones included.
-/// Submodules are skipped.
+/// too, saved as absent), and every file under a named folder that Git's clean can remove
+/// (its ignored files and folders are not read: the clean keeps them), with the tracked
+/// files there. Submodules are skipped.
 fn discard_copy_set(repo: &Repo, gix: &gix::Repository, paths: &[String]) -> Result<Vec<String>> {
     let mut index: Option<Option<gix::index::File>> = None;
-    let mut entry_mode = |name: &str| -> Result<Option<gix::index::entry::Mode>> {
-        if index.is_none() {
-            index = Some(read_index(&gix.index_path(), gix.object_hash())?);
-        }
-        Ok(index
-            .as_ref()
-            .and_then(Option::as_ref)
-            .and_then(|i| i.entry_by_path(name.as_bytes().as_bstr()))
-            .map(|e| e.mode))
-    };
+    let mut excludes: Option<Option<gix::AttributeStack<'_>>> = None;
     let mut out = Vec::new();
     for path in paths {
         let name = path.strip_suffix('/').unwrap_or(path);
         if repo.check_relative(name).is_err() {
             continue;
         }
-        match tree_entry_at(repo.workdir(), name) {
+        let found = tree_entry_at(repo.workdir(), name);
+        if matches!(found, Ok(TreeEntry::Found(_) | TreeEntry::Missing)) && index.is_none() {
+            index = Some(read_index(&gix.index_path(), gix.object_hash())?);
+        }
+        let held = index.as_ref().and_then(Option::as_ref);
+        let entry_mode = |name: &str| {
+            held.and_then(|i| i.entry_by_path(name.as_bytes().as_bstr()))
+                .map(|e| e.mode)
+        };
+        match found {
             Ok(TreeEntry::Found(meta)) if meta.is_dir() => {
-                if entry_mode(name)? != Some(gix::index::entry::Mode::COMMIT) {
-                    files_under(repo.workdir(), name, &mut out);
+                if entry_mode(name) == Some(gix::index::entry::Mode::COMMIT) {
+                    continue;
+                }
+                let stack = excludes.get_or_insert_with(|| {
+                    let empty = gix::index::State::new(gix.object_hash());
+                    let state: &gix::index::State = match held {
+                        Some(file) => file,
+                        None => &empty,
+                    };
+                    gix.excludes(
+                        state,
+                        None,
+                        gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
+                    )
+                    .ok()
+                });
+                match stack {
+                    Some(stack) => {
+                        let tracked = |path: &str| entry_mode(path).is_some();
+                        files_git_clean_reaches(repo.workdir(), name, stack, &tracked, &mut out);
+                    }
+                    // No ignore rules to judge by: every file, as Git's clean -x would.
+                    None => files_under(repo.workdir(), name, &mut out),
                 }
             }
             Ok(TreeEntry::Found(_)) => out.push(name.to_owned()),
             Ok(TreeEntry::Missing) => {
-                if entry_mode(name)?.is_some() {
+                if entry_mode(name).is_some() {
                     out.push(name.to_owned());
                 }
             }
@@ -1672,6 +1735,13 @@ fn discard_copy_set(repo: &Repo, gix: &gix::Repository, paths: &[String]) -> Res
     let mut seen = HashSet::new();
     out.retain(|p| seen.insert(p.clone()));
     Ok(out)
+}
+
+/// Tests: the copy set of a discard of `paths`.
+#[doc(hidden)]
+pub fn discard_copy_set_of(repo: &Repo, paths: &[String]) -> Result<Vec<String>> {
+    let gix = repo.gix_for_read()?;
+    discard_copy_set(repo, &gix, paths)
 }
 
 /// The commit whose full id `oid` is, if it is one (a reset names its target by id).
