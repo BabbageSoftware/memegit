@@ -1,9 +1,10 @@
 /**
  * The app's actions: opening, creating and cloning a repository, Settings and closing
  * a tab (the tab bar's buttons), and the view's: the bottom panel's members, collapsing
- * or expanding it, commit search and going back to the working changes.
+ * or expanding it, commit search, the graph's scope and going back to the working changes.
  */
-import type { RepoId } from "../../ipc/bindings";
+import type { GraphScope, RepoId } from "../../ipc/bindings";
+import { NO_EMAIL, SCOPES } from "../graph/limitText";
 import { MEMBERS } from "../layout/BottomPanel";
 import { bottomPanelState, chooseMember, setCollapsed } from "../layout/panelState";
 import type { WorkspaceContext } from "./context";
@@ -56,6 +57,35 @@ export function backAction(back: () => void): Action {
   };
 }
 
+/** Each scope's action: its id and the palette's label. */
+const SCOPE_ACTIONS: Record<GraphScope, { id: string; label: string }> = {
+  All: { id: "view.scope.all", label: "Graph: show all commits" },
+  CurrentBranch: { id: "view.scope.branch", label: "Graph: show current branch" },
+  Mine: { id: "view.scope.mine", label: "Graph: show my commits" },
+};
+
+/**
+ * Showing the graph in each scope, in the chips' order: disabled for the scope shown, for
+ * Mine when Git has no `user.email`, and for all three before the graph has reported.
+ */
+function scopeActions(ws: WorkspaceContext): Action[] {
+  const info = ws.graphInfo?.() ?? null;
+  return SCOPES.map(({ scope }) => ({
+    kind: "run",
+    ...SCOPE_ACTIONS[scope],
+    disabled:
+      info === null
+        ? "The history is still loading."
+        : info.scope === scope
+          ? "Already shown."
+          : scope === "Mine" && info.email === null
+            ? NO_EMAIL
+            : null,
+    preview: null,
+    run: () => ws.graph()?.setScope(scope),
+  }));
+}
+
 /** The view's actions in workspace `ws`. */
 export function viewActions(ws: WorkspaceContext): Action[] {
   const tab = ws.bench.repoId;
@@ -67,6 +97,7 @@ export function viewActions(ws: WorkspaceContext): Action[] {
       ? view("view.expand", "Expand the bottom panel", () => setCollapsed(false))
       : view("view.collapse", "Collapse the bottom panel", () => setCollapsed(true)),
     view("view.search", "Search commits", ws.focusCommitSearch),
+    ...scopeActions(ws),
     ...(backOffered(ws.selectedOid ? ws.selectedOid() : (ws.selected()?.oid ?? null)) ? [backAction(ws.backToWorkingChanges)] : []),
   ];
 }

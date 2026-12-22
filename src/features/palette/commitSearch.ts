@@ -6,7 +6,7 @@
  * first matches' summaries are read as row pages of that same generation.
  */
 import { useEffect, useRef, useState } from "react";
-import { commands, type RepoId } from "../../ipc/bindings";
+import { commands, type GraphMatches, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onGraphProgress } from "../../ipc/events";
 import type { WorkspaceContext } from "../actions/context";
@@ -19,6 +19,16 @@ export type CommitSearch = { heading: string; rows: { oid: string; summary: stri
 /** Matches whose summaries are read; the section shows no more. */
 const SHOWN = 8;
 const MIN_QUERY = 3;
+
+/**
+ * The section's heading: the scope searched when it is not All, as the search count names
+ * it; in All, the newest commits searched when the history was cut.
+ */
+function commitsHeading(m: GraphMatches): string {
+  if (m.scope === "CurrentBranch") return "Commits in this branch";
+  if (m.scope === "Mine") return "Your commits";
+  return m.truncated ? `Commits in the newest ${commitCount(m.searched)} commits` : "Commits";
+}
 
 type Found = { repoId: RepoId; query: string; generation: number; result: CommitSearch };
 
@@ -56,7 +66,7 @@ export function useCommitSearch(ws: WorkspaceContext | null, query: string): Com
         Promise.all(pages).then((answers) => {
           if (stale() || m.generation < newest.current) return;
           const rows = answers.flatMap((p) => (p.generation === m.generation && p.rows[0] ? [{ oid: p.rows[0].oid, summary: p.rows[0].summary }] : []));
-          const heading = m.truncated ? `Commits in the newest ${commitCount(m.searched)} commits` : "Commits";
+          const heading = commitsHeading(m);
           setFound({ repoId, query, generation: m.generation, result: { heading, rows } });
         }, report);
       }, report);
