@@ -6,6 +6,11 @@ import type { RepoInfo_Serialize as RepoInfo, SessionState_Serialize as SessionS
 import type { TerminalIo } from "./XtermHost";
 
 const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   appVersion: vi.fn(),
   startupCheck: vi.fn(),
   sessionRestore: vi.fn(),
@@ -28,6 +33,7 @@ const commands = vi.hoisted(() => ({
 vi.mock("../../ipc/bindings", () => ({
   commands,
   events: {
+    stepsChanged: { listen: () => Promise.resolve(() => {}) },
     // The status bar listens for the receipt of the last Git command.
     opLogAdded: { listen: () => Promise.resolve(() => {}) },
     repoChanged: { listen: () => Promise.resolve(() => {}) },

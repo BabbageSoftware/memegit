@@ -4,6 +4,11 @@ import { resetViews } from "../layout/viewState";
 import type { GraphProgress, GraphRow } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   graphLen: vi.fn(),
   graphRows: vi.fn(),
   graphIndexOf: vi.fn(),
@@ -14,6 +19,7 @@ const progress = vi.hoisted(() => ({ listeners: [] as ((e: { payload: GraphProgr
 vi.mock("../../ipc/bindings", () => ({
   commands,
   events: {
+    stepsChanged: { listen: () => Promise.resolve(() => {}) },
     graphProgress: {
       listen: (cb: (e: { payload: GraphProgress }) => void) => {
         progress.listeners.push(cb);

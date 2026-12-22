@@ -101,6 +101,17 @@ export const commands = {
 	 * once at start.
 	 */
 	previewTemplates: (options?: InvokeOptions) => __TAURI_INVOKE<PreviewTemplate[]>("preview_templates", undefined, options),
+	/** Repository `id`'s steps, newest first, and what Cmd+Z means there. */
+	stepsList: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<StepList_Serialize>("steps_list", { id }, options),
+	/** What undoing the step Cmd+Z means would do, every check run; or why it cannot be done. */
+	undoPlan: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<UndoPlan_Serialize>("undo_plan", { id }, options),
+	/**
+	 * Undoes step `step` (or finishes its undo), which must still be what Cmd+Z means; the
+	 * checks run again first, and a refusal changes nothing.
+	 */
+	undoRun: (id: RepoId, step: number, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<UndoDone_Serialize>("undo_run", { id, step, opId }, options),
+	/** Whether the write a confirmation asks about (a discard, a hard reset) will be undoable. */
+	undoCover: (id: RepoId, request: CoverRequest, options?: InvokeOptions) => __TAURI_INVOKE<Cover_Serialize>("undo_cover", { id, request }, options),
 	/**
 	 * Creates branch `name` at `start` (branch, remote branch, tag or full commit id),
 	 * switching to it when `checkout`.
@@ -276,6 +287,7 @@ export const events = {
 	promptWithdrawn: makeEvent<PromptWithdrawn, PromptWithdrawn>("prompt-withdrawn"),
 	repoChanged: makeEvent<RepoChanged, RepoChanged>("repo-changed"),
 	repoGone: makeEvent<RepoGone, RepoGone>("repo-gone"),
+	stepsChanged: makeEvent<StepsChanged, StepsChanged>("steps-changed"),
 };
 
 /** Built-in Tauri events */
@@ -315,6 +327,9 @@ export const tauriEvents = {
 };
 
 /* Types */
+/**  What stops Cmd+Z. */
+export type Block = "Push" | { Operation: OpKind };
+
 /**  A local branch and where it stands against its upstream. */
 export type BranchInfo = BranchInfo_Serialize | BranchInfo_Deserialize;
 
@@ -361,6 +376,39 @@ export type BranchInfo_Serialize = {
 	behind: number,
 	is_head: boolean,
 };
+
+/**  Why a step cannot be undone. */
+export type CannotUndo = 
+/**  A push: it left this machine. */
+"LeftThisMachine" | 
+/**  A fetch, or a step that failed and changed nothing. */
+"NothingToUndo" | 
+/**  An undo cannot be undone. */
+"UndoOfUndo" | 
+/**  Made while the operation ran, which has finished since. */
+({ PartOfFinished: OpKind }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; TooLarge?: never } | 
+/**  The operation was aborted. */
+({ Aborted: OpKind }) & { EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never } | 
+/**  The operation the step started was ended by another step (or another program). */
+({ EndedBy: {
+	title: string,
+} }) & { Aborted?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never } | 
+/**  Made while an operation was in progress. */
+({ MadeDuringOperation: OpKind }) & { Aborted?: never; EndedBy?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never } | 
+/**  A continue, skip or abort of an operation that was not started in the app. */
+({ NotStartedHere: OpKind }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; PartOfFinished?: never; TooLarge?: never } | 
+/**  The content to copy was larger than [`MAX_COPY_BYTES`]. */
+({ TooLarge: {
+	megabytes: number,
+} }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never } | 
+/**  Apply or pop on top of uncommitted changes. */
+"UncommittedChanges" | 
+/**  Git removed an object the undo needs. */
+"DataGone" | 
+/**  Sparse checkout, split index, or a kind with no undo. */
+"NotSupported" | 
+/**  What undo needs could not be kept (an I/O failure in the git directory). */
+"NoCopy";
 
 /**  How a file changed. */
 export type ChangeKind = "Added" | "Modified" | "Deleted" | "Renamed" | 
@@ -459,6 +507,28 @@ export type CoreError_Serialize = {
 	 *  near 2^53.
 	 */
 	log_entry?: number,
+};
+
+/**  Whether the write asked about will be undoable, and if not, why. */
+export type Cover = Cover_Serialize | Cover_Deserialize;
+
+/**  A write a confirmation asks about before it runs. */
+export type CoverRequest = ({ Discard: {
+	paths: string[],
+} }) & { ResetHard?: never } | ({ ResetHard: {
+	oid: string,
+} }) & { Discard?: never } | "References";
+
+/**  Whether the write asked about will be undoable, and if not, why. */
+export type Cover_Deserialize = {
+	undoable: boolean,
+	reason?: CannotUndo | null,
+};
+
+/**  Whether the write asked about will be undoable, and if not, why. */
+export type Cover_Serialize = {
+	undoable: boolean,
+	reason: CannotUndo | null,
 };
 
 /**  What a file diff contains. */
@@ -1359,8 +1429,181 @@ export type Status_Serialize = {
 	in_progress: OpKind | null,
 };
 
+/**  One step, as the interface shows it. */
+export type StepInfo = StepInfo_Serialize | StepInfo_Deserialize;
+
+/**  One step, as the interface shows it. */
+export type StepInfo_Deserialize = {
+	number: number,
+	kind: StepKind,
+	title: string,
+	/**  Milliseconds since the Unix epoch. A plain TypeScript `number`: never near 2^53. */
+	started_ms: number,
+	/**  The sum of the wall time of every call in the step. */
+	duration_ms: number,
+	/**  The last call in the step succeeded. */
+	ok: boolean,
+	/**  The `seq` of the main command's log entry. */
+	main_entry?: number | null,
+	/**  The main command's text, as logged. */
+	main_command?: string | null,
+	main_exit_code?: number | null,
+	undo: UndoState,
+	waiting?: Wait | null,
+};
+
+/**  One step, as the interface shows it. */
+export type StepInfo_Serialize = {
+	number: number,
+	kind: StepKind,
+	title: string,
+	/**  Milliseconds since the Unix epoch. A plain TypeScript `number`: never near 2^53. */
+	started_ms: number,
+	/**  The sum of the wall time of every call in the step. */
+	duration_ms: number,
+	/**  The last call in the step succeeded. */
+	ok: boolean,
+	/**  The `seq` of the main command's log entry. */
+	main_entry: number | null,
+	/**  The main command's text, as logged. */
+	main_command: string | null,
+	main_exit_code: number | null,
+	undo: UndoState,
+	waiting: Wait | null,
+};
+
+/**  What kind of write a step is. */
+export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "Undo";
+
+/**  A repository's steps, newest first, and what Cmd+Z means. */
+export type StepList = StepList_Serialize | StepList_Deserialize;
+
+/**  A repository's steps, newest first, and what Cmd+Z means. */
+export type StepList_Deserialize = {
+	steps: StepInfo_Deserialize[],
+	target: UndoTarget_Deserialize,
+};
+
+/**  A repository's steps, newest first, and what Cmd+Z means. */
+export type StepList_Serialize = {
+	steps: StepInfo_Serialize[],
+	target: UndoTarget_Serialize,
+};
+
+/**  Repository `id`'s timeline changed: re-read it with `steps_list`. */
+export type StepsChanged = {
+	id: RepoId,
+};
+
 /**  The interface's colours: light, dark, or following the system. */
 export type Theme = "System" | "Light" | "Dark";
+
+/**  An undo that was done. */
+export type UndoDone = UndoDone_Serialize | UndoDone_Deserialize;
+
+/**  An undo that was done. */
+export type UndoDone_Deserialize = {
+	/**  The undone step's title. */
+	title: string,
+	/**  An undone commit's message, for the commit box. */
+	commit_message?: string | null,
+};
+
+/**  An undo that was done. */
+export type UndoDone_Serialize = {
+	/**  The undone step's title. */
+	title: string,
+	/**  An undone commit's message, for the commit box. */
+	commit_message: string | null,
+};
+
+/**  One line of what an undo puts back, with the paths it names. */
+export type UndoLine = {
+	text: string,
+	paths: string[],
+};
+
+/**  What undoing the step Cmd+Z means would do, or why it cannot be done. */
+export type UndoPlan = UndoPlan_Serialize | UndoPlan_Deserialize;
+
+/**  What undoing the step Cmd+Z means would do, or why it cannot be done. */
+export type UndoPlan_Deserialize = {
+	step?: number | null,
+	/**  `Undo: <title>` or `Finish undo: <title>`. */
+	title?: string | null,
+	lines: UndoLine[],
+	/**  The Git commands, filled in, and the in-process actions in words. */
+	commands: string[],
+	refusal?: string | null,
+};
+
+/**  What undoing the step Cmd+Z means would do, or why it cannot be done. */
+export type UndoPlan_Serialize = {
+	step: number | null,
+	/**  `Undo: <title>` or `Finish undo: <title>`. */
+	title: string | null,
+	lines: UndoLine[],
+	/**  The Git commands, filled in, and the in-process actions in words. */
+	commands: string[],
+	refusal: string | null,
+};
+
+/**  Where a step stands. */
+export type UndoState = "CanBeUndone" | "Undone" | 
+/**  An undo stopped half-way; it can be finished. */
+"PartlyUndone" | 
+/**  The open step of an operation that stopped and is not finished. */
+({ InProgress: OpKind }) & { Cannot?: never } | ({ Cannot: CannotUndo }) & { InProgress?: never };
+
+/**  What Cmd+Z means now. */
+export type UndoTarget = UndoTarget_Serialize | UndoTarget_Deserialize;
+
+/**  What Cmd+Z means now. */
+export type UndoTarget_Deserialize = ({ Step: {
+	number: number,
+	title: string,
+	/**  The step is partly undone: Cmd+Z finishes its undo. */
+	finish: boolean,
+	/**
+	 *  The first command (or in-process action, in words) the undo would run;
+	 *  `None` when the undo would be refused.
+	 */
+	first_command?: string | null,
+} }) & { Blocked?: never; Nothing?: never } | ({ Blocked: {
+	number: number,
+	block: Block,
+} }) & { Nothing?: never; Step?: never } | ({ Nothing: {
+	/**  Older steps were dropped by the limit. */
+	older: boolean,
+} }) & { Blocked?: never; Step?: never };
+
+/**  What Cmd+Z means now. */
+export type UndoTarget_Serialize = ({ Step: {
+	number: number,
+	title: string,
+	/**  The step is partly undone: Cmd+Z finishes its undo. */
+	finish: boolean,
+	/**
+	 *  The first command (or in-process action, in words) the undo would run;
+	 *  `None` when the undo would be refused.
+	 */
+	first_command: string | null,
+} }) & { Blocked?: never; Nothing?: never } | ({ Blocked: {
+	number: number,
+	block: Block,
+} }) & { Nothing?: never; Step?: never } | ({ Nothing: {
+	/**  Older steps were dropped by the limit. */
+	older: boolean,
+} }) & { Blocked?: never; Step?: never };
+
+/**  Why a step that can be undone is not what Cmd+Z means now. */
+export type Wait = 
+/**  A newer step comes first. */
+"StepAbove" | 
+/**  A push above it: everything before it is published. */
+"Push" | 
+/**  An operation in progress above it. */
+{ Operation: OpKind };
 
 /**  Which pair a working-tree diff compares. */
 export type WorktreeSide = 

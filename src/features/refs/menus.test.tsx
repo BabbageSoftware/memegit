@@ -3,6 +3,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Refs_Serialize } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   status: vi.fn(),
   branchSwitch: vi.fn(),
   branchDelete: vi.fn(),
@@ -19,6 +24,7 @@ const commands = vi.hoisted(() => ({
 vi.mock("../../ipc/bindings", () => ({
   commands,
   events: {
+    stepsChanged: { listen: () => Promise.resolve(() => {}) },
     repoChanged: { listen: () => Promise.resolve(() => {}) },
     repoGone: { listen: () => Promise.resolve(() => {}) },
   },

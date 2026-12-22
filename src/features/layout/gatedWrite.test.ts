@@ -5,8 +5,15 @@ vi.mock("../oplog/Notice", () => ({ notifyError: (e: { kind: string; message: st
 const refreshed = vi.hoisted(() => [] as number[]);
 vi.mock("../changes/statusStore", () => ({ refreshStatus: (id: number) => refreshed.push(id) }));
 
-const commands = vi.hoisted(() => ({ opCancel: vi.fn(() => Promise.resolve(null)) }));
-vi.mock("../../ipc/bindings", () => ({ commands }));
+const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+  opCancel: vi.fn(() => Promise.resolve(null)),
+}));
+vi.mock("../../ipc/bindings", () => ({ commands, events: { stepsChanged: { listen: () => Promise.resolve(() => {}) } } }));
 
 import { gatedWrite } from "./gatedWrite";
 import { cancelWrite, runningWrite, writeInFlight } from "./writeGate";

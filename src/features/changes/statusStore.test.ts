@@ -2,8 +2,15 @@ import { describe, expect, test, vi } from "vitest";
 import type { ChangeKind, FileChange, Status } from "../../ipc/bindings";
 
 vi.mock("../../ipc/bindings", () => ({
-  commands: { status: vi.fn() },
-  events: { repoChanged: { listen: () => Promise.resolve(() => {}) }, repoGone: { listen: () => Promise.resolve(() => {}) } },
+  commands: {
+    // The steps store: no steps, nothing to undo; every write can be undone.
+    stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+    undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+    undoRun: vi.fn(() => Promise.resolve(null)),
+    undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+    status: vi.fn(),
+  },
+  events: { stepsChanged: { listen: () => Promise.resolve(() => {}) }, repoChanged: { listen: () => Promise.resolve(() => {}) }, repoGone: { listen: () => Promise.resolve(() => {}) } },
 }));
 
 import { earlyStatus } from "./statusStore";

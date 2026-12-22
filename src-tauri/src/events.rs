@@ -39,6 +39,12 @@ pub struct RepoGone {
     pub id: RepoId,
 }
 
+/// Repository `id`'s timeline changed: re-read it with `steps_list`.
+#[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
+pub struct StepsChanged {
+    pub id: RepoId,
+}
+
 /// A command was added to the operation log.
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
 pub struct OpLogAdded(pub OpLogEntry);
@@ -85,7 +91,8 @@ pub fn all() -> tauri_specta::Events {
         PromptRequested,
         PromptWithdrawn,
         RepoChanged,
-        RepoGone
+        RepoGone,
+        StepsChanged
     ]
 }
 

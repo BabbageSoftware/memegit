@@ -3,6 +3,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "./features/layout/viewState";
 
 const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   promptCurrent: vi.fn(() => Promise.resolve([])),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),
@@ -28,6 +33,7 @@ const changed = vi.hoisted(() => ({ listeners: [] as ((e: { payload: unknown }) 
 vi.mock("./ipc/bindings", () => ({
   commands,
   events: {
+    stepsChanged: { listen: () => Promise.resolve(() => {}) },
     // The status bar listens for the receipt of the last Git command.
     opLogAdded: { listen: () => Promise.resolve(() => {}) },
     promptRequested: { listen: () => Promise.resolve(() => {}) },
