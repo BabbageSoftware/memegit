@@ -393,6 +393,8 @@ mod tests {
             main_keys(StepKind::Amend),
             &[PreviewKey::Commit, PreviewKey::CommitAmend]
         );
-        assert!(main_keys(StepKind::Undo).is_empty());
+        // An undo's main command is its first action (`MainRule::FirstAction`); its keys
+        // are the undo commands' templates.
+        assert!(main_keys(StepKind::Undo).contains(&PreviewKey::UndoMoveBranch));
     }
 }

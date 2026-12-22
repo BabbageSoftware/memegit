@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
-use common::TestRepo;
+use common::{TestRepo, undo_newest};
 use memegit_core::ErrorKind;
 use memegit_core::oplog::OpLog;
 use memegit_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
@@ -82,6 +82,16 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::TakeTheirs,
     PreviewKey::TakeDeletion,
     PreviewKey::MarkResolved,
+    // undo_operations_run_their_templates
+    PreviewKey::UndoMoveBranch,
+    PreviewKey::UndoMoveDetached,
+    PreviewKey::UndoDeleteFirstCommit,
+    PreviewKey::UndoResetKeep,
+    PreviewKey::UndoSwitch,
+    PreviewKey::UndoSwitchDetach,
+    PreviewKey::UndoConfigAdd,
+    PreviewKey::UndoStashPop,
+    PreviewKey::UndoStashStore,
 ];
 
 thread_local! {
@@ -530,6 +540,85 @@ async fn conflict_resolution_runs_its_templates() {
     repo.write("c.txt", b"by hand\n");
     writer.conflict_mark_resolved("c.txt").await.unwrap();
     assert_logged(&oplog, PreviewKey::MarkResolved);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_operations_run_their_templates() {
+    // The first commit, undone: the branch is unborn again.
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.git(&["add", "a.txt"]);
+    let (writer, oplog) = repo.writer();
+    writer.commit("first", false).await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoDeleteFirstCommit);
+
+    // A commit on a branch, and one on a detached HEAD.
+    writer.commit("first", false).await.unwrap();
+    repo.write("b.txt", b"b\n");
+    repo.git(&["add", "b.txt"]);
+    writer.commit("second", false).await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoMoveBranch);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["switch", "-q", "--detach", &head]);
+    repo.write("c.txt", b"c\n");
+    repo.git(&["add", "c.txt"]);
+    writer.commit("detached", false).await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoMoveDetached);
+
+    // A check out made while HEAD was already detached.
+    repo.git(&["commit", "-q", "-m", "third"]);
+    let first = repo.git(&["rev-parse", "HEAD~1"]);
+    writer.checkout_detached(&first).await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoSwitchDetach);
+
+    // A merge, and a switch.
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["switch", "-q", "-c", "other"]);
+    repo.write("o.txt", b"o\n");
+    repo.commit("other");
+    repo.git(&["switch", "-q", "main"]);
+    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Done);
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoResetKeep);
+    writer.branch_switch("other").await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoSwitch);
+
+    // A create, a rename, and a delete of a branch with a setting.
+    writer.branch_create("made", "main", false).await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::BranchDeleteForce);
+    writer.branch_rename("other", "renamed").await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::BranchRename);
+    repo.git(&["config", "branch.other.description", "kept"]);
+    writer.branch_delete("other", true).await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    // One undo runs both: the second key is looked for among every entry.
+    assert!(
+        oplog
+            .list()
+            .iter()
+            .any(|e| strictly_matches(PreviewKey::UndoConfigAdd.template(), &e.command)),
+        "UndoConfigAdd: no command matches {:?}",
+        PreviewKey::UndoConfigAdd.template()
+    );
+    assert_logged(&oplog, PreviewKey::BranchCreate);
+
+    // A stash save, and a drop.
+    repo.write("a.txt", b"changed\n");
+    writer.stash_save(None).await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoStashPop);
+    repo.git(&["stash", "push", "-q"]);
+    let entry = repo.git(&["rev-parse", "stash@{0}"]);
+    writer.stash_drop(0, &entry).await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoStashStore);
 }
 
 #[test]
