@@ -1,13 +1,17 @@
 //! What undo adds to writes on the 50,000-file fixture, on a private copy of
 //! `target/fixtures/tree` (made with `cp -cR`, else `cp -R`, as `scripts/measure-stage.sh`
-//! does, and removed at the end; the shared fixture is never written). Three
+//! does, and removed at the end; the shared fixture is never written). Five
 //! measurements, each a median of 15 runs after 2 warm-ups, every run printed:
 //!
 //! - `stage step record`: what a stage step's before and after records take
 //!   (`last_record_cost`), gate `STAGE_RECORD_GATE`;
 //! - `discard copy (one modified file)`: the same for a discard of one modified file,
 //!   gate `DISCARD_COPY_GATE`;
-//! - `undo of a stage step (core)`: `undo_run` of a stage step, gate `UNDO_STAGE_GATE`.
+//! - `undo of a stage step (core)`: `undo_run` of a stage step, gate `UNDO_STAGE_GATE`;
+//! - `record and discard of a folder (2,000 files of 2 KB)`: the whole `discard` of an
+//!   untracked folder of 2,000 new files of 2 KB, copy included, gate `FOLDER_DISCARD_GATE`;
+//! - `undo of that folder discard (core)`: `undo_run` of that step, which writes the 2,000
+//!   files back, gate `FOLDER_UNDO_GATE`.
 //!
 //! With `--gate` it exits 1 unless every median is under its gate.
 //!
@@ -27,6 +31,12 @@ use memegit_core::write::{EnvSource, GitRunner, RepoWriter};
 const STAGE_RECORD_GATE: Duration = Duration::from_millis(10);
 const DISCARD_COPY_GATE: Duration = Duration::from_millis(150);
 const UNDO_STAGE_GATE: Duration = Duration::from_millis(150);
+const FOLDER_DISCARD_GATE: Duration = Duration::from_millis(1_000);
+const FOLDER_UNDO_GATE: Duration = Duration::from_millis(1_500);
+/// The folder discarded and brought back, and how many files of how many bytes it holds.
+const FOLDER: &str = "bench-undo-folder";
+const FOLDER_FILES: usize = 2_000;
+const FILE_BYTES: usize = 2_048;
 const WARMUP: usize = 2;
 const RUNS: usize = 15;
 
@@ -95,6 +105,30 @@ fn main() {
         start.elapsed()
     });
 
+    let mut round = 0u32;
+    let (folder_discard, folder_undo) = measure_pair(
+        "record and discard of a folder (2,000 files of 2 KB)",
+        "undo of that folder discard (core)",
+        || {
+            round += 1;
+            fill_folder(&copy.0.join(FOLDER), round);
+            let folder = vec![format!("{FOLDER}/")];
+            let start = Instant::now();
+            rt.block_on(writer.discard(&folder))
+                .expect("discard the folder");
+            let discarded = start.elapsed();
+            let UndoTarget::Step { number, .. } = writer.steps().target else {
+                panic!("the folder discard is not the target");
+            };
+            let start = Instant::now();
+            rt.block_on(writer.undo_run(number))
+                .expect("undo the folder discard");
+            let undone = start.elapsed();
+            std::fs::remove_dir_all(copy.0.join(FOLDER)).expect("remove the folder");
+            (discarded, undone)
+        },
+    );
+
     let gates = [
         ("stage step record", stage, STAGE_RECORD_GATE),
         (
@@ -103,6 +137,16 @@ fn main() {
             DISCARD_COPY_GATE,
         ),
         ("undo of a stage step (core)", undo, UNDO_STAGE_GATE),
+        (
+            "record and discard of a folder (2,000 files of 2 KB)",
+            folder_discard,
+            FOLDER_DISCARD_GATE,
+        ),
+        (
+            "undo of that folder discard (core)",
+            folder_undo,
+            FOLDER_UNDO_GATE,
+        ),
     ];
     let mut passed = true;
     for (name, median, limit) in gates {
@@ -160,13 +204,42 @@ fn first_tracked_file(dir: &Path) -> String {
     String::from_utf8(first.to_vec()).expect("a UTF-8 path")
 }
 
+/// Writes `FOLDER_FILES` new files of `FILE_BYTES` under `folder`, in 100 subfolders, each
+/// file's bytes different from every other's and from those of earlier rounds.
+fn fill_folder(folder: &Path, round: u32) {
+    for i in 0..FOLDER_FILES {
+        let file = folder.join(format!("d{}/f{i}.txt", i % 100));
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("make the folder");
+        let mut bytes = format!("round {round} file {i}\n").into_bytes();
+        bytes.resize(FILE_BYTES, b'x');
+        std::fs::write(file, bytes).expect("write a file");
+    }
+}
+
+/// [`measure`] for calls that time two things each: returns both medians.
+fn measure_pair(
+    first: &str,
+    second: &str,
+    mut f: impl FnMut() -> (Duration, Duration),
+) -> (Duration, Duration) {
+    for _ in 0..WARMUP {
+        f();
+    }
+    let (a, b): (Vec<Duration>, Vec<Duration>) = (0..RUNS).map(|_| f()).unzip();
+    (report(first, a), report(second, b))
+}
+
 /// Times `RUNS` calls after `WARMUP` untimed ones (each call returns its own time),
 /// prints every run, returns the median.
 fn measure(name: &str, mut f: impl FnMut() -> Duration) -> Duration {
     for _ in 0..WARMUP {
         f();
     }
-    let mut times: Vec<Duration> = (0..RUNS).map(|_| f()).collect();
+    report(name, (0..RUNS).map(|_| f()).collect())
+}
+
+/// Prints every run of `times` and its median, min and max; returns the median.
+fn report(name: &str, mut times: Vec<Duration>) -> Duration {
     let runs: Vec<String> = times
         .iter()
         .map(|t| format!("{:.2}", t.as_secs_f64() * 1e3))

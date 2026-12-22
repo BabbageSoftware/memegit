@@ -1192,7 +1192,9 @@ fn write_one(repo: &Repo, rel: &str, kind: SavedKind, bytes: &[u8]) -> Result<()
                     .open(&full)
                     .map_err(failed)?;
             }
-            save_file(repo, rel, bytes, None)?;
+            // No sync per file: the saved content stays in the object store, so a crash
+            // loses nothing, and a sync per file made a folder's undo take seconds.
+            save_file(repo, rel, bytes, None, false)?;
             platform::set_executable(&full, kind == SavedKind::Executable).map_err(failed)
         }
     }
