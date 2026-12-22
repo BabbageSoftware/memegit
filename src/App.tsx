@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { commands, type CoreError, type HeadState, type RepoId, type RepoInfo, type SessionState } from "./ipc/bindings";
+import { commands, type CoreError, type RepoId, type RepoInfo, type SessionState } from "./ipc/bindings";
 import { toCoreError } from "./ipc/errors";
-import { onRepoChanged } from "./ipc/events";
 import { TabBar } from "./features/tabs/TabBar";
 import { Workspace } from "./features/layout/Workspace";
 import { ConfirmDialog } from "./features/confirm/ConfirmDialog";
@@ -19,6 +18,9 @@ import { cancelRepoOps, remoteOps } from "./features/remotes/ops";
 import { ProgressToast } from "./features/remotes/ProgressToast";
 import { PromptLayer } from "./features/remotes/PromptDialog";
 import { closeTerminal, terminalRunning } from "./features/terminal/sessions";
+import { StatusBar } from "./features/status/StatusBar";
+import { useActiveRefs } from "./features/status/activeRefs";
+import { describeHead } from "./features/status/head";
 
 const SettingsDialog = lazy(() => import("./features/settings/SettingsDialog"));
 
@@ -132,25 +134,7 @@ export default function App() {
     }, report);
   }
 
-  // The header shows the active tab's HEAD. When its references change, HEAD is read
-  // again with the read-only references list; only the newest answer is used, and only
-  // for the tab it was asked for.
-  const [headNow, setHeadNow] = useState<{ id: RepoId; head: HeadState } | null>(null);
-  const headRequest = useRef(0);
-  useEffect(() => {
-    headRequest.current++;
-    setHeadNow(null);
-    if (activeId === null) return;
-    const id = activeId;
-    return onRepoChanged(id, (scopes) => {
-      if (!scopes.includes("Refs")) return;
-      const asked = ++headRequest.current;
-      commands.refsList(id).then(
-        (refs) => asked === headRequest.current && setHeadNow({ id, head: refs.head }),
-        (e) => asked === headRequest.current && report(e),
-      );
-    });
-  }, [activeId]);
+  const activeRefs = useActiveRefs(activeId, report);
 
   if (startup.state === "failed") {
     const { kind, message, detail } = startup.error;
@@ -215,7 +199,7 @@ export default function App() {
             <h1 className="min-w-0 shrink truncate font-semibold" title={active.name}>
               {active.name}
             </h1>
-            <p className="min-w-0 flex-1 truncate text-fg-muted">{describeHead(headNow?.id === active.id ? headNow.head : active.head)}</p>
+            <p className="min-w-0 flex-1 truncate text-fg-muted">{describeHead(activeRefs?.id === active.id ? activeRefs.refs.head : active.head)}</p>
           </header>
           <Workspace key={active.id} repoId={active.id} name={active.name} onError={report} />
         </main>
@@ -240,6 +224,10 @@ export default function App() {
         </main>
       )}
       {!active && <BottomPanel />}
+      <StatusBar
+        head={active && (activeRefs?.id === active.id ? activeRefs.refs.head : active.head)}
+        refs={active && activeRefs?.id === active.id ? activeRefs.refs : null}
+      />
     </div>
   );
 }
@@ -273,13 +261,6 @@ function forgetTab(id: RepoId) {
   discardAll(id);
   forgetCommitDraft(id);
   forgetNotices(id);
-}
-
-function describeHead(head: HeadState | null | undefined): string {
-  if (!head) return "unavailable";
-  if ("Branch" in head && head.Branch !== undefined) return head.Branch;
-  if ("Unborn" in head && head.Unborn !== undefined) return `${head.Unborn} (no commits yet)`;
-  return `detached at ${head.Detached.slice(0, 7)}`;
 }
 
 type MessagesProps = {

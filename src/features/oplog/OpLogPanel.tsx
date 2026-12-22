@@ -21,7 +21,7 @@ import { commands, events, type OpLogEntry } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { entryMissing, takeLink, useBottomPanel } from "../layout/panelState";
 import { notifyError } from "./Notice";
-import { visibleText } from "./text";
+import { entryStatus, visibleText } from "./text";
 
 /** As many entries as the core keeps (`oplog::MAX_ENTRIES`). */
 export const MAX_ENTRIES = 500;
@@ -111,7 +111,7 @@ export function OpLogPanel() {
               <bdi data-command="" className="min-w-0 flex-1 truncate">
                 {visibleText(e.command)}
               </bdi>
-              <span className={`shrink-0 ${e.exit_code === 0 ? "text-fg-muted" : "text-danger"}`}>{status(e)}</span>
+              <span className={`shrink-0 ${e.exit_code === 0 ? "text-fg-muted" : "text-danger"}`}>{entryStatus(e)}</span>
             </button>
             {expanded && (
               <pre className="mx-3 mb-1 max-h-60 overflow-auto rounded bg-surface p-2 break-words whitespace-pre-wrap [unicode-bidi:isolate]">
@@ -123,9 +123,4 @@ export function OpLogPanel() {
       })}
     </ul>
   );
-}
-
-function status(e: OpLogEntry): string {
-  if (e.exit_code === null || e.exit_code === undefined) return "did not finish";
-  return e.exit_code === 0 ? `${e.duration_ms} ms` : `exit ${e.exit_code}`;
 }

@@ -119,3 +119,17 @@ test("a push held in one tab, a prompt answered in another, then refused: the pe
   expect((screen.getByRole("searchbox", { name: "Search commits" }) as HTMLInputElement).value).toBe("fix login");
   expect((screen.getByRole("button", { name: "Push" }) as HTMLButtonElement).disabled).toBe(false);
 });
+
+test("the status bar shows the active branch with its counts, follows the tab, and is the window's last line", async () => {
+  const { container } = render(<App />);
+  expect(await screen.findByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
+  await settle();
+  const root = container.firstElementChild!;
+  expect(root.lastElementChild!.textContent).toContain("main ↑1 ↓0");
+
+  fireEvent.click(screen.getByRole("tab", { name: "beta" }));
+  expect(await screen.findByRole("tab", { name: "beta", selected: true })).toBeTruthy();
+  await settle();
+  expect(root.lastElementChild!.textContent).toContain("trunk ↑1 ↓0");
+  expect(root.querySelector("header p")!.textContent).toBe("trunk");
+});

@@ -9,7 +9,7 @@
  * not take focus out of that dialog. So that a click meant for a dialog can never land on
  * it, while any layer is open it is docked in a band along the top edge of the window,
  * one line per row, 40 px high (`TOAST_BAND`); every layer keeps its box below that band
- * (`Modal`). With no layer it sits in the bottom-right corner.
+ * (`Modal`). With no layer it sits in the bottom-right corner, above the status bar.
  *
  * What it says aloud is held back: each entry's spoken progress changes at most once a
  * second, while its visible text follows every report.
@@ -34,7 +34,7 @@ export function ProgressToast() {
       className={
         band
           ? `fixed inset-x-0 top-0 z-[70] flex ${TOAST_BAND} items-stretch gap-2 overflow-x-auto overflow-y-hidden border-b border-border bg-surface px-2 py-1 text-xs text-fg shadow`
-          : "fixed right-3 bottom-3 z-[70] flex w-80 flex-col gap-2 text-sm text-fg"
+          : "fixed right-3 bottom-9 z-[70] flex w-80 flex-col gap-2 text-sm text-fg"
       }
     >
       {ops.map((op) =>

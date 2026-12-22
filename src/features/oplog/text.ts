@@ -1,3 +1,5 @@
+import type { OpLogEntry } from "../../ipc/bindings";
+
 /**
  * Text from Git, a remote or a hook, made safe to show as plain text: control
  * characters (except line breaks and tabs), every bidirectional mark, embedding,
@@ -37,4 +39,20 @@ export function visibleText(text: string): string {
  */
 export function oneLine(name: string): string {
   return name.replace(INVISIBLE, mark).replace(/[\n\r\t]/g, mark);
+}
+
+/** An operation log entry's status: its time, its exit code, or that it did not finish. */
+export function entryStatus(e: OpLogEntry): string {
+  if (e.exit_code === null || e.exit_code === undefined) return "did not finish";
+  return e.exit_code === 0 ? `${e.duration_ms} ms` : `exit ${e.exit_code}`;
+}
+
+// One word of a logged command: plain characters, a backslash escape, or a single-quoted
+// run (the core quotes an argument with anything else in it, `'\''` for a quote).
+const WORD = String.raw`(?:[^\s'\\]|\\.|'[^']*')+`;
+const LEADING_CONFIG = new RegExp(String.raw`^git(?: -c ${WORD})+(?= |$)`);
+
+/** A command for one line: every `-c <pair>` option directly after `git` becomes one `-c …`. */
+export function shortCommand(command: string): string {
+  return command.replace(LEADING_CONFIG, "git -c …");
 }

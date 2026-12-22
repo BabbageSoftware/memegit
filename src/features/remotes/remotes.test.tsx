@@ -42,6 +42,7 @@ vi.mock("../../ipc/bindings", () => ({
     promptWithdrawn: event("promptWithdrawn"),
     repoChanged: event("changed"),
     repoGone: event("gone"),
+    opLogAdded: event("opLogAdded"),
   },
 }));
 // The repository's panes have their own tests; the clone test is about tabs.

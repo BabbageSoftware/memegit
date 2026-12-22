@@ -28,6 +28,8 @@ const changed = vi.hoisted(() => ({ listeners: [] as ((e: { payload: unknown }) 
 vi.mock("./ipc/bindings", () => ({
   commands,
   events: {
+    // The status bar listens for the receipt of the last Git command.
+    opLogAdded: { listen: () => Promise.resolve(() => {}) },
     promptRequested: { listen: () => Promise.resolve(() => {}) },
     promptWithdrawn: { listen: () => Promise.resolve(() => {}) },
     graphProgress: { listen: () => Promise.resolve(() => {}) },
@@ -125,7 +127,7 @@ test("an opened repository appears as the active tab with its branch", async () 
   commands.sessionRestore.mockResolvedValue({ tabs: [proj], active: 0, recent: ["/work/proj"], dropped: [] });
   fireEvent.click(open);
   expect(await screen.findByRole("tab", { name: "proj", selected: true })).toBeTruthy();
-  expect(screen.getByText("main (no commits yet)")).toBeTruthy();
+  expect(screen.getByText("main (no commits yet)", { selector: "header p" })).toBeTruthy();
 });
 
 test("an open repository shows its references, graph and the working changes", async () => {
@@ -144,6 +146,8 @@ test("an open repository shows its references, graph and the working changes", a
 test("the header follows HEAD through the read-only references list, never by restoring the session", async () => {
   const proj = { id: 4, name: "proj", path: "/work/proj", head: { Branch: "main" } };
   commands.sessionRestore.mockResolvedValue({ tabs: [proj], active: 0, recent: [], dropped: [] });
+  // The read made when the tab becomes active agrees with the session.
+  commands.refsList.mockResolvedValue({ head: proj.head, locals: [], remotes: [], tags: [], stashes: [] });
   render(<App />);
   expect(await screen.findByText("main", { selector: "header p" })).toBeTruthy();
   const restores = commands.sessionRestore.mock.calls.length;
@@ -274,6 +278,7 @@ test("closing a tab with unsaved conflict edits, a live shell and a running writ
 test("the header's repository name and HEAD are cut to their room", async () => {
   const long = { id: 4, name: "n".repeat(500), path: "/work/long", head: { Branch: "b".repeat(500) } };
   commands.sessionRestore.mockResolvedValue({ tabs: [long], active: 0, recent: [], dropped: [] });
+  commands.refsList.mockResolvedValue({ head: long.head, locals: [], remotes: [], tags: [], stashes: [] });
   render(<App />);
   const heading = await screen.findByRole("heading", { name: "n".repeat(500) });
   expect(heading.className).toContain("truncate");

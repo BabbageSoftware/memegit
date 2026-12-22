@@ -22,10 +22,14 @@ const commands = vi.hoisted(() => ({
   promptCurrent: vi.fn(() => Promise.resolve([])),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),
+  // The active tab's references, read for the header and the status bar; not answered here.
+  refsList: vi.fn(() => new Promise(() => {})),
 }));
 vi.mock("../../ipc/bindings", () => ({
   commands,
   events: {
+    // The status bar listens for the receipt of the last Git command.
+    opLogAdded: { listen: () => Promise.resolve(() => {}) },
     repoChanged: { listen: () => Promise.resolve(() => {}) },
     promptRequested: { listen: () => Promise.resolve(() => {}) },
     promptWithdrawn: { listen: () => Promise.resolve(() => {}) },

@@ -16,11 +16,15 @@ const commands = vi.hoisted(() => ({
   repoInitDialog: vi.fn(),
   repoClose: vi.fn(),
   tabActivate: vi.fn(),
+  // The active tab's references, read for the header and the status bar; not answered here.
+  refsList: vi.fn(() => new Promise(() => {})),
 }));
 vi.mock("../../ipc/bindings", () => ({
   commands,
   // The app follows the active tab's reference changes, for its header.
   events: {
+    // The status bar listens for the receipt of the last Git command.
+    opLogAdded: { listen: () => Promise.resolve(() => {}) },
     repoChanged: { listen: () => Promise.resolve(() => {}) },
     // The credential prompt layer is always listening.
     promptRequested: { listen: () => Promise.resolve(() => {}) },
