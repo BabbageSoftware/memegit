@@ -187,7 +187,8 @@ test("a failed step's receipt says its exit in the danger colour; one with no co
   await settle();
   b = screen.getByRole("button");
   expect(b.className).not.toContain("text-danger");
-  expect(b.textContent).toBe("Rename a[U+202E]b to c\nd · 3 ms");
+  expect(b.textContent).toBe("Rename a[U+202E]b to c[U+000A]d · 3 ms");
+  expect(b.getAttribute("title")).toBe("Rename a[U+202E]b to c[U+000A]d · 3 ms");
   expect(b.getAttribute("aria-label")).toBe("Last step: Rename a[U+202E]b to c[U+000A]d, 3 ms. Show in the operation log.");
 
   rerender(<StatusBar repoId={3} head={{ Branch: "main" }} refs={null} />);
@@ -195,4 +196,18 @@ test("a failed step's receipt says its exit in the danger colour; one with no co
   b = screen.getByRole("button");
   expect(b.textContent).toBe("git fetch --all · did not finish");
   expect(b.className).toContain("text-danger");
+});
+
+test("a failed step whose main command succeeded says failed, not exit 0", async () => {
+  lists.set(1, { steps: [step(6, { title: "Pull main", ok: false, main_command: "git pull", main_exit_code: 0, duration_ms: 90 })], target: NOTHING });
+  render(<StatusBar repoId={1} head={{ Branch: "main" }} refs={null} />);
+  await settle();
+  const b = screen.getByRole("button");
+  expect(b.textContent).toBe("git pull · failed");
+  expect(b.getAttribute("aria-label")).toBe("Last step: Pull main, failed. Show in the operation log.");
+  expect(b.className).toContain("text-danger");
+  expect(stepReceipt(lists.get(1)!)?.status).toBe("failed");
+  // A non-zero exit and a command that did not finish are said as before.
+  expect(stepReceipt({ steps: [step(7, { ok: false, main_command: "git pull", main_exit_code: 128 })], target: NOTHING })?.status).toBe("exit 128");
+  expect(stepReceipt({ steps: [step(8, { ok: false, main_command: "git pull", main_exit_code: null })], target: NOTHING })?.status).toBe("did not finish");
 });

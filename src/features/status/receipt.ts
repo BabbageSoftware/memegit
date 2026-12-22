@@ -26,6 +26,13 @@ export type StepReceipt = { step: number; title: string; command: string | null;
 export function stepReceipt(list: StepList | null): StepReceipt | null {
   const s = list?.steps[0];
   if (!s) return null;
-  const status = s.ok ? `${s.duration_ms} ms` : s.main_exit_code === null ? "did not finish" : `exit ${s.main_exit_code}`;
+  // A failed step whose main command exited 0 failed later: "exit 0" would mislead.
+  const status = s.ok
+    ? `${s.duration_ms} ms`
+    : s.main_exit_code === null
+      ? "did not finish"
+      : s.main_exit_code === 0
+        ? "failed"
+        : `exit ${s.main_exit_code}`;
   return { step: s.number, title: s.title, command: s.main_command, status, failed: !s.ok };
 }

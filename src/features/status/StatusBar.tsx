@@ -15,6 +15,8 @@ export const STATUS_BAR_HEIGHT = "h-6";
 
 export function StatusBar({ repoId, head, refs }: { repoId: RepoId | null; head: HeadState | null | undefined; refs: Refs_Serialize | null }) {
   const r = stepReceipt(useSteps(repoId));
+  // The command as logged, or, for a step that ran none, its title as one line.
+  const shown = r === null ? "" : r.command === null ? oneLine(r.title) : visibleText(r.command);
   const spoken = branchSpoken(head, refs);
   return (
     <footer
@@ -35,11 +37,11 @@ export function StatusBar({ repoId, head, refs }: { repoId: RepoId | null; head:
         <button
           type="button"
           className={`ml-auto min-w-0 font-mono ${r.failed ? "text-danger" : "text-fg-muted"}`}
-          title={`${visibleText(r.command ?? r.title)} · ${r.status}`}
+          title={`${shown} · ${r.status}`}
           aria-label={`Last step: ${oneLine(r.title)}, ${r.status}. Show in the operation log.`}
           onClick={() => showStep(repoId, r.step)}
         >
-          <bdi>{visibleText(middleCut(shortCommand(r.command ?? r.title), RECEIPT_MAX_CHARS))}</bdi> · {r.status}
+          <bdi>{r.command === null ? middleCut(shown, RECEIPT_MAX_CHARS) : visibleText(middleCut(shortCommand(r.command), RECEIPT_MAX_CHARS))}</bdi> · {r.status}
         </button>
       )}
     </footer>

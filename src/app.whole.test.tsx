@@ -146,9 +146,15 @@ test("Cmd+K, type, Enter fetches the active repository", async () => {
   expect(screen.queryByRole("combobox")).toBeNull();
 });
 
-test("the receipt follows the active tab and a fetch in another tab does not replace it", async () => {
+test("the receipt follows the active tab and a fetch in another tab does not replace it", async ({ onTestFinished }) => {
   const { resetStepsForTests } = await import("./features/steps/store");
   resetStepsForTests();
+  // Undone whether or not an assertion fails, so nothing leaks to a test after this one.
+  onTestFinished(() => {
+    commands.stepsList.mockReset();
+    commands.stepsList.mockResolvedValue({ steps: [], target: { Nothing: { older: false } } });
+    resetStepsForTests();
+  });
   const step = (number: number, title: string, main_command: string) => ({
     number,
     kind: title === "Fetch" ? "Fetch" : "Stage",
@@ -188,5 +194,4 @@ test("the receipt follows the active tab and a fetch in another tab does not rep
   expect(await screen.findByRole("tab", { name: "beta", selected: true })).toBeTruthy();
   await settle();
   expect(bar().textContent).toContain("git -c … fetch --all --prune --progress · 31 ms");
-  resetStepsForTests();
 });
