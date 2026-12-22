@@ -8,6 +8,8 @@
 
 use crate::read::commits::parse_oid;
 use crate::read::read_error;
+use crate::steps::StepKind;
+use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop};
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{Repo, Result};
@@ -26,44 +28,77 @@ impl RepoWriter {
             args.push(format!("--message={message}"));
         }
         args.push("--".into());
-        let turn = self.turn().await?;
-        let before = stash_ids(turn.repo())?.len();
-        turn.run(GitCmd::new(args)).await?;
-        // Git reports "No local changes to save" and succeeds; the stash is unchanged.
-        if stash_ids(turn.repo())?.len() == before {
-            return Err(refused("There are no local changes to stash."));
-        }
-        Ok(())
+        let spec = StepSpec {
+            kind: StepKind::StashSave,
+            args: message.map_or(StepArgs::None, |m| StepArgs::Message(m.into())),
+        };
+        self.step(spec, async |turn| {
+            let before = stash_ids(turn.repo())?.len();
+            turn.run(GitCmd::new(args)).await?;
+            // Git reports "No local changes to save" and succeeds; the stash is unchanged.
+            if stash_ids(turn.repo())?.len() == before {
+                return Err(refused("There are no local changes to stash."));
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// `git stash apply stash@{index}`: restores the entry's changes and keeps it.
     /// `Conflicts` when the changes conflict with the working tree; the entry is kept.
     /// `oid` is the entry's commit id as listed; a different entry at `index` is refused.
     pub async fn stash_apply(&self, index: u32, oid: &str) -> Result<OpOutcome> {
-        let turn = self.turn().await?;
-        let entry = stash_entry(&turn, index, oid)?;
-        ensure_not_stopped(&turn).await?;
-        run_may_stop(&turn, GitCmd::new(["stash", "apply", entry.as_str()])).await
+        let spec = StepSpec {
+            kind: StepKind::StashApply,
+            args: StepArgs::Stash {
+                index,
+                oid: oid.into(),
+            },
+        };
+        self.step(spec, async |turn| {
+            let entry = stash_entry(turn, index, oid)?;
+            ensure_not_stopped(turn).await?;
+            run_may_stop(turn, GitCmd::new(["stash", "apply", entry.as_str()])).await
+        })
+        .await
     }
 
     /// `git stash pop stash@{index}`: restores the entry's changes and drops it.
     /// `Conflicts` when the changes conflict with the working tree; the entry is then
     /// kept, as Git keeps it. `oid` as for [`RepoWriter::stash_apply`].
     pub async fn stash_pop(&self, index: u32, oid: &str) -> Result<OpOutcome> {
-        let turn = self.turn().await?;
-        let entry = stash_entry(&turn, index, oid)?;
-        ensure_not_stopped(&turn).await?;
-        run_may_stop(&turn, GitCmd::new(["stash", "pop", entry.as_str()])).await
+        let spec = StepSpec {
+            kind: StepKind::StashPop,
+            args: StepArgs::Stash {
+                index,
+                oid: oid.into(),
+            },
+        };
+        self.step(spec, async |turn| {
+            let entry = stash_entry(turn, index, oid)?;
+            ensure_not_stopped(turn).await?;
+            run_may_stop(turn, GitCmd::new(["stash", "pop", entry.as_str()])).await
+        })
+        .await
     }
 
     /// `git stash drop stash@{index}`: deletes the entry without applying it. The
     /// interface confirms first. `oid` as for [`RepoWriter::stash_apply`].
     pub async fn stash_drop(&self, index: u32, oid: &str) -> Result<()> {
-        let turn = self.turn().await?;
-        let entry = stash_entry(&turn, index, oid)?;
-        turn.run(GitCmd::new(["stash", "drop", entry.as_str()]))
-            .await
-            .map(|_| ())
+        let spec = StepSpec {
+            kind: StepKind::StashDrop,
+            args: StepArgs::Stash {
+                index,
+                oid: oid.into(),
+            },
+        };
+        self.step(spec, async |turn| {
+            let entry = stash_entry(turn, index, oid)?;
+            turn.run(GitCmd::new(["stash", "drop", entry.as_str()]))
+                .await
+                .map(|_| ())
+        })
+        .await
     }
 }
 
@@ -81,7 +116,7 @@ fn stash_entry(turn: &WriteTurn<'_>, index: u32, oid: &str) -> Result<String> {
 }
 
 /// The stash entries' commits, newest (`stash@{0}`) first: the stash reflog.
-fn stash_ids(repo: &Repo) -> Result<Vec<gix::ObjectId>> {
+pub(crate) fn stash_ids(repo: &Repo) -> Result<Vec<gix::ObjectId>> {
     let gix = repo.gix_for_read()?;
     let Some(reference) = gix
         .try_find_reference("refs/stash")

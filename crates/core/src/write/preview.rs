@@ -416,6 +416,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
     ("stash_apply", &[PreviewKey::StashApply]),
     ("stash_pop", &[PreviewKey::StashPop]),
     ("stash_drop", &[PreviewKey::StashDrop]),
+    ("undo_run", &[]),
 ];
 
 /// Public async methods in `src/write/` that run no working Git command.

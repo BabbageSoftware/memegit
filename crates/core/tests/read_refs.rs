@@ -663,3 +663,28 @@ fn details_bounds_the_rename_search_on_many_files() {
             .contains(&change("new/7.txt", None, ChangeKind::Added))
     );
 }
+
+#[test]
+fn a_branch_whose_upstream_is_a_local_branch_counts_as_configured() {
+    let t = TestRepo::new();
+    t.commit("first");
+    t.git(&["branch", "feat"]);
+    t.git(&["branch", "--set-upstream-to=main", "feat"]);
+    t.git(&["branch", "x"]);
+    t.git(&["config", "branch.x.remote", "origin"]);
+
+    let r = refs::list(&t.repo()).unwrap();
+    let configured = |name: &str| {
+        r.locals
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap()
+            .upstream_configured
+    };
+    assert!(configured("feat"), "an upstream of `remote = .` counts");
+    assert!(
+        !configured("x"),
+        "a remote without a merge branch is no upstream"
+    );
+    assert!(!configured("main"));
+}

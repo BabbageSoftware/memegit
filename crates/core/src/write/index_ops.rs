@@ -5,6 +5,8 @@
 //! or `--force` is that one file. Where the command can read them, paths go through
 //! standard input, NUL-separated, so any number fit.
 
+use crate::steps::StepKind;
+use crate::steps::spec::{StepArgs, StepSpec};
 use std::path::Path;
 
 use gix::bstr::ByteSlice;
@@ -33,8 +35,15 @@ impl RepoWriter {
         if paths.is_empty() {
             return Ok(());
         }
-        self.run(from_stdin(&["add", "--all"], paths)).await?;
-        Ok(())
+        let spec = StepSpec {
+            kind: StepKind::Stage,
+            args: StepArgs::Paths(paths.to_vec()),
+        };
+        self.step(spec, async |turn| {
+            turn.run(from_stdin(&["add", "--all"], paths)).await?;
+            Ok(())
+        })
+        .await
     }
 
     /// Returns `paths` in the index to their state in HEAD; with no commits yet, removes
@@ -44,16 +53,22 @@ impl RepoWriter {
         if paths.is_empty() {
             return Ok(());
         }
-        // One turn: HEAD cannot change between the choice and the command.
-        let turn = self.turn().await?;
-        // `restore` needs HEAD; `reset` also works on an unborn branch, but refreshes the
-        // whole index afterwards, which costs tens of milliseconds in a large repository.
-        let args: &[&str] = match turn.repo().head()? {
-            HeadState::Unborn(_) => &["reset", "--quiet"],
-            _ => &["restore", "--staged"],
+        let spec = StepSpec {
+            kind: StepKind::Unstage,
+            args: StepArgs::Paths(paths.to_vec()),
         };
-        turn.run(from_stdin(args, paths)).await?;
-        Ok(())
+        // One turn: HEAD cannot change between the choice and the command.
+        self.step(spec, async |turn| {
+            // `restore` needs HEAD; `reset` also works on an unborn branch, but refreshes the
+            // whole index afterwards, which costs tens of milliseconds in a large repository.
+            let args: &[&str] = match turn.repo().head()? {
+                HeadState::Unborn(_) => &["reset", "--quiet"],
+                _ => &["restore", "--staged"],
+            };
+            turn.run(from_stdin(args, paths)).await?;
+            Ok(())
+        })
+        .await
     }
 
     /// Stages the chosen lines of `path`'s unstaged diff. `stamp` is the [`FileDiff::stamp`]
@@ -65,7 +80,14 @@ impl RepoWriter {
         stamp: &str,
         selection: &[LineSelection],
     ) -> Result<()> {
-        self.apply_lines(path, stamp, selection, false).await
+        let spec = StepSpec {
+            kind: StepKind::StageLines,
+            args: StepArgs::Path(path.into()),
+        };
+        self.step(spec, async |turn| {
+            apply_lines(turn, path, stamp, selection, false).await
+        })
+        .await
     }
 
     /// Unstages the chosen lines of `path`'s staged diff; `stamp` as for
@@ -76,7 +98,14 @@ impl RepoWriter {
         stamp: &str,
         selection: &[LineSelection],
     ) -> Result<()> {
-        self.apply_lines(path, stamp, selection, true).await
+        let spec = StepSpec {
+            kind: StepKind::UnstageLines,
+            args: StepArgs::Path(path.into()),
+        };
+        self.step(spec, async |turn| {
+            apply_lines(turn, path, stamp, selection, true).await
+        })
+        .await
     }
 
     /// Throws away working-tree changes. A tracked file returns to its content in the
@@ -90,23 +119,32 @@ impl RepoWriter {
     /// symbolic link or a file, neither tracked nor present, a tracked file that is now a
     /// folder, or a separate repository, nothing is discarded and the error names it.
     pub async fn discard(&self, paths: &[String]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let spec = StepSpec {
+            kind: StepKind::Discard,
+            args: StepArgs::Paths(paths.to_vec()),
+        };
         // One turn from the plan to the last command, so the plan stays true.
-        let turn = self.turn().await?;
-        let repo = turn.repo().clone();
-        let owned = paths.to_vec();
-        let plan = blocking(move || plan_discard(&repo, &owned)).await?;
-        if !plan.tracked.is_empty() {
-            turn.run(from_stdin(&["restore", "--worktree"], &plan.tracked))
-                .await?;
-        }
-        // A named file goes even when ignored (`-x`); a named folder keeps its ignored files.
-        for group in arg_groups(&plan.files) {
-            turn.run(literal(clean_args(&["-x"], group))).await?;
-        }
-        for group in arg_groups(&plan.folders) {
-            turn.run(literal(clean_args(&["-d"], group))).await?;
-        }
-        Ok(())
+        self.step(spec, async |turn| {
+            let repo = turn.repo().clone();
+            let owned = paths.to_vec();
+            let plan = blocking(move || plan_discard(&repo, &owned)).await?;
+            if !plan.tracked.is_empty() {
+                turn.run(from_stdin(&["restore", "--worktree"], &plan.tracked))
+                    .await?;
+            }
+            // A named file goes even when ignored (`-x`); a named folder keeps its ignored files.
+            for group in arg_groups(&plan.files) {
+                turn.run(literal(clean_args(&["-x"], group))).await?;
+            }
+            for group in arg_groups(&plan.folders) {
+                turn.run(literal(clean_args(&["-d"], group))).await?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Validates every path before any Git command runs.
@@ -116,37 +154,36 @@ impl RepoWriter {
         }
         Ok(())
     }
+}
 
-    /// Reads the diff, proves the patch and applies it within one write turn, then checks
-    /// the index holds exactly the expected bytes, putting the entry back if not.
-    async fn apply_lines(
-        &self,
-        path: &str,
-        stamp: &str,
-        selection: &[LineSelection],
-        reverse: bool,
-    ) -> Result<()> {
-        let turn = self.turn().await?;
-        let repo = turn.repo().clone();
-        let (path, stamp, selection) = (path.to_owned(), stamp.to_owned(), selection.to_vec());
-        let patch = blocking(move || line_patch(&repo, &path, &stamp, &selection, reverse)).await?;
+/// Reads the diff, proves the patch and applies it within `turn`, then checks the index
+/// holds exactly the expected bytes, putting the entry back if not.
+async fn apply_lines(
+    turn: &WriteTurn<'_>,
+    path: &str,
+    stamp: &str,
+    selection: &[LineSelection],
+    reverse: bool,
+) -> Result<()> {
+    let repo = turn.repo().clone();
+    let (path, stamp, selection) = (path.to_owned(), stamp.to_owned(), selection.to_vec());
+    let patch = blocking(move || line_patch(&repo, &path, &stamp, &selection, reverse)).await?;
 
-        let mut args = vec![
-            "apply",
-            "--cached",
-            "--whitespace=nowarn",
-            "--no-ignore-whitespace",
-        ];
-        if reverse {
-            args.push("--reverse");
-        }
-        let mut cmd = GitCmd::new(args.into_iter().chain(["-"]));
-        cmd.stdin = Some(patch.text.into_bytes());
-        // Git's own reason, if it refuses: the patch itself was proven exact.
-        turn.run(cmd).await?;
-
-        keep_or_put_back(&turn, &patch.path, patch.before, patch.expected).await
+    let mut args = vec![
+        "apply",
+        "--cached",
+        "--whitespace=nowarn",
+        "--no-ignore-whitespace",
+    ];
+    if reverse {
+        args.push("--reverse");
     }
+    let mut cmd = GitCmd::new(args.into_iter().chain(["-"]));
+    cmd.stdin = Some(patch.text.into_bytes());
+    // Git's own reason, if it refuses: the patch itself was proven exact.
+    turn.run(cmd).await?;
+
+    keep_or_put_back(turn, &patch.path, patch.before, patch.expected).await
 }
 
 /// Keeps the index entry for `path` if its blob is `expected`; otherwise puts `before` back

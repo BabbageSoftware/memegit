@@ -102,7 +102,7 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         };
         let name = short(reference.name());
         let tracking = tracking_name(&gix, reference.name());
-        let upstream_configured = tracking.is_some();
+        let upstream_configured = upstream_configured(&gix, reference.name());
         let (upstream, ahead, behind) = match tracking.and_then(|t| upstream_at(&gix, &t)) {
             Some((upstream_name, upstream_id)) => {
                 // A commit that cannot be read leaves this one branch uncounted.
@@ -174,6 +174,20 @@ fn short(name: &FullNameRef) -> String {
 fn tracking_name(gix: &gix::Repository, branch: &FullNameRef) -> Option<gix::refs::FullName> {
     gix.branch_remote_tracking_ref_name(branch, gix::remote::Direction::Fetch)?
         .ok()
+}
+
+/// Whether the configuration sets both `branch.<name>.remote` and `branch.<name>.merge`
+/// for `branch`: an upstream is configured, a local one (`remote = .`) included.
+fn upstream_configured(gix: &gix::Repository, branch: &FullNameRef) -> bool {
+    let config = gix.config_snapshot();
+    let name = branch.shorten();
+    let set = |key: &str| {
+        config
+            .plumbing()
+            .string_by("branch", Some(name), key)
+            .is_some()
+    };
+    set("remote") && set("merge")
 }
 
 /// The upstream `tracking`, if it exists: its short name and the commit it points at.

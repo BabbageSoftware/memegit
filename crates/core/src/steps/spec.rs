@@ -1,0 +1,398 @@
+//! What a step is a call of: its kind and arguments, the title made from them, and which
+//! public write method files which kinds.
+
+use crate::read::status::OpKind;
+use crate::steps::StepKind;
+use crate::steps::record::HeadRecord;
+use crate::write::history_ops::op_name;
+use crate::write::preview::{OPERATIONS, PreviewKey};
+
+/// One call of a write method: what kind of step it is and what it was asked to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StepSpec {
+    pub kind: StepKind,
+    pub args: StepArgs,
+}
+
+/// The arguments a step's title, records and undo need.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StepArgs {
+    None,
+    /// Stage, unstage, discard: the paths as given (a folder entry ends in `/`).
+    Paths(Vec<String>),
+    /// Stage or unstage lines, take a side, mark resolved: one path.
+    Path(String),
+    /// A commit's or amend's message, or a stash's.
+    Message(String),
+    Create {
+        name: String,
+        start: String,
+        checkout: bool,
+    },
+    Switch {
+        name: String,
+    },
+    /// A commit id: cherry-pick, revert, check out.
+    Commit(String),
+    Rename {
+        old: String,
+        new: String,
+    },
+    Delete {
+        name: String,
+        force: bool,
+    },
+    /// What a merge merges or a rebase rebases onto, as given.
+    Rev(String),
+    Reset {
+        oid: String,
+    },
+    Stash {
+        index: u32,
+        oid: String,
+    },
+    Undo {
+        step: u32,
+        finish: bool,
+    },
+}
+
+/// The step's title. `head`: where HEAD was when the step started; `op`: the operation in
+/// progress then; `undone`: for an undo, the title of the step it undoes.
+pub(crate) fn title(
+    spec: &StepSpec,
+    head: &HeadRecord,
+    op: Option<OpKind>,
+    undone: Option<&str>,
+) -> String {
+    use StepKind as K;
+    let b = head.branch_or_head();
+    let path = || match &spec.args {
+        StepArgs::Path(p) => p.as_str(),
+        _ => "",
+    };
+    let paths = || match &spec.args {
+        StepArgs::Paths(p) if p.len() == 1 => p[0].clone(),
+        StepArgs::Paths(p) => format!("{} files", p.len()),
+        _ => String::new(),
+    };
+    let text = |args: &StepArgs| match args {
+        StepArgs::Message(m) | StepArgs::Commit(m) | StepArgs::Rev(m) => m.clone(),
+        StepArgs::Reset { oid } => oid.clone(),
+        StepArgs::Create { name, .. }
+        | StepArgs::Switch { name }
+        | StepArgs::Delete { name, .. } => name.clone(),
+        _ => String::new(),
+    };
+    let op = op.map_or("operation", op_name);
+    let reset = |mode: &str| format!("Reset {b} to {} ({mode})", rev(&text(&spec.args)));
+    match spec.kind {
+        K::Stage => format!("Stage {}", paths()),
+        K::Unstage => format!("Unstage {}", paths()),
+        K::Discard => format!("Discard {}", paths()),
+        K::StageLines => format!("Stage lines in {}", path()),
+        K::UnstageLines => format!("Unstage lines in {}", path()),
+        K::Commit => format!("Commit: {}", summary(&text(&spec.args))),
+        K::Amend => format!("Amend: {}", summary(&text(&spec.args))),
+        K::BranchCreate => format!("Create branch {}", text(&spec.args)),
+        K::Switch => format!("Switch to {}", text(&spec.args)),
+        K::CheckoutDetached => format!("Check out {}", rev(&text(&spec.args))),
+        K::BranchRename => match &spec.args {
+            StepArgs::Rename { old, new } => format!("Rename {old} to {new}"),
+            _ => "Rename".into(),
+        },
+        K::BranchDelete => format!("Delete branch {}", text(&spec.args)),
+        K::Merge => format!("Merge {} into {b}", rev(&text(&spec.args))),
+        K::Pull => format!("Pull {b}"),
+        K::Rebase => format!("Rebase {b} onto {}", rev(&text(&spec.args))),
+        K::CherryPick => format!("Cherry-pick {}", rev(&text(&spec.args))),
+        K::Revert => format!("Revert {}", rev(&text(&spec.args))),
+        K::ResetSoft => reset("soft"),
+        K::ResetMixed => reset("mixed"),
+        K::ResetHard => reset("hard"),
+        K::StashSave => "Stash changes".into(),
+        K::StashApply => "Apply stash".into(),
+        K::StashPop => "Pop stash".into(),
+        K::StashDrop => "Drop stash".into(),
+        K::TakeOurs => format!("Take ours: {}", path()),
+        K::TakeTheirs => format!("Take theirs: {}", path()),
+        K::MarkResolved => format!("Mark resolved: {}", path()),
+        K::Continue => format!("Continue the {op}"),
+        K::Skip => format!("Skip this commit of the {op}"),
+        K::Abort => format!("Abort the {op}"),
+        K::Fetch => "Fetch".into(),
+        K::Push => format!("Push {b}"),
+        K::Undo => {
+            let finish = matches!(spec.args, StepArgs::Undo { finish: true, .. });
+            let undone = match (undone, &spec.args) {
+                (Some(title), _) => title.to_string(),
+                (None, StepArgs::Undo { step, .. }) => format!("step {step}"),
+                (None, _) => String::new(),
+            };
+            if finish {
+                format!("Finish undo: {undone}")
+            } else {
+                format!("Undo: {undone}")
+            }
+        }
+    }
+}
+
+/// A revision as a title shows it: a branch, remote branch or tag by its short name, a
+/// full commit id by its first 7 characters, anything else as given.
+pub(crate) fn rev(rev: &str) -> String {
+    if let Some(short) = ["refs/heads/", "refs/remotes/", "refs/tags/"]
+        .iter()
+        .find_map(|prefix| rev.strip_prefix(prefix))
+    {
+        return short.to_string();
+    }
+    if rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return rev[..7].to_string();
+    }
+    rev.to_string()
+}
+
+/// A commit message's summary: its first line that is not blank, without `\r`.
+fn summary(message: &str) -> String {
+    message
+        .split('\n')
+        .map(|line| line.replace('\r', ""))
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+}
+
+/// Each public write method that is a step, with the kinds it files.
+pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
+    ("branch_create", &[StepKind::BranchCreate]),
+    ("branch_switch", &[StepKind::Switch]),
+    ("checkout_detached", &[StepKind::CheckoutDetached]),
+    ("branch_rename", &[StepKind::BranchRename]),
+    ("branch_delete", &[StepKind::BranchDelete]),
+    ("commit", &[StepKind::Commit, StepKind::Amend]),
+    ("op_continue", &[StepKind::Continue]),
+    ("op_skip", &[StepKind::Skip]),
+    ("op_abort", &[StepKind::Abort]),
+    ("conflict_take", &[StepKind::TakeOurs, StepKind::TakeTheirs]),
+    ("conflict_mark_resolved", &[StepKind::MarkResolved]),
+    ("merge", &[StepKind::Merge]),
+    ("rebase", &[StepKind::Rebase]),
+    ("cherry_pick", &[StepKind::CherryPick]),
+    ("revert", &[StepKind::Revert]),
+    (
+        "reset",
+        &[
+            StepKind::ResetSoft,
+            StepKind::ResetMixed,
+            StepKind::ResetHard,
+        ],
+    ),
+    ("stage", &[StepKind::Stage]),
+    ("unstage", &[StepKind::Unstage]),
+    ("stage_lines", &[StepKind::StageLines]),
+    ("unstage_lines", &[StepKind::UnstageLines]),
+    ("discard", &[StepKind::Discard]),
+    ("fetch", &[StepKind::Fetch]),
+    ("pull", &[StepKind::Pull]),
+    ("push", &[StepKind::Push]),
+    ("stash_save", &[StepKind::StashSave]),
+    ("stash_apply", &[StepKind::StashApply]),
+    ("stash_pop", &[StepKind::StashPop]),
+    ("stash_drop", &[StepKind::StashDrop]),
+    ("undo_run", &[StepKind::Undo]),
+];
+
+/// Public write methods that are not steps: a read that takes a write turn, and the
+/// conflict editor's save (the editor has its own undo).
+pub(crate) const NOT_A_STEP: &[&str] = &["push_target", "file_write"];
+
+/// Public functions in `src/write/` with no repository: never steps.
+pub(crate) const FREE_FUNCTIONS: &[&str] = &["clone", "clone_with_start"];
+
+/// The names in [`STEPS`], [`NOT_A_STEP`] and [`FREE_FUNCTIONS`], for the test that
+/// every public write method is one of them.
+#[doc(hidden)]
+pub fn step_lists() -> (Vec<&'static str>, Vec<&'static str>, Vec<&'static str>) {
+    (
+        STEPS.iter().map(|(name, _)| *name).collect(),
+        NOT_A_STEP.to_vec(),
+        FREE_FUNCTIONS.to_vec(),
+    )
+}
+
+/// The preview keys of the method that files `kind`: its main command is the first
+/// command that matches one of their templates.
+pub(crate) fn main_keys(kind: StepKind) -> &'static [PreviewKey] {
+    let Some(method) = STEPS
+        .iter()
+        .find(|(_, kinds)| kinds.contains(&kind))
+        .map(|(name, _)| *name)
+    else {
+        return &[];
+    };
+    OPERATIONS
+        .iter()
+        .find(|(name, _)| *name == method)
+        .map_or(&[], |(_, keys)| *keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gix::ObjectId;
+
+    fn spec(kind: StepKind, args: StepArgs) -> StepSpec {
+        StepSpec { kind, args }
+    }
+
+    fn on_main() -> HeadRecord {
+        HeadRecord::Branch {
+            name: "main".into(),
+            id: ObjectId::null(gix::hash::Kind::Sha1),
+        }
+    }
+
+    fn t(kind: StepKind, args: StepArgs) -> String {
+        title(&spec(kind, args), &on_main(), None, None)
+    }
+
+    fn files(list: &[&str]) -> StepArgs {
+        StepArgs::Paths(list.iter().map(|p| p.to_string()).collect())
+    }
+
+    const ID: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+
+    #[test]
+    fn titles_follow_the_design_table() {
+        use StepKind as K;
+        let path = || StepArgs::Path("src/a.ts".into());
+        assert_eq!(t(K::Stage, files(&["src/a.ts"])), "Stage src/a.ts");
+        assert_eq!(t(K::Stage, files(&["a", "b", "c"])), "Stage 3 files");
+        assert_eq!(t(K::Unstage, files(&["a", "b", "c"])), "Unstage 3 files");
+        assert_eq!(t(K::Discard, files(&["dir/"])), "Discard dir/");
+        assert_eq!(t(K::Discard, files(&["a", "b", "c"])), "Discard 3 files");
+        assert_eq!(t(K::StageLines, path()), "Stage lines in src/a.ts");
+        assert_eq!(t(K::UnstageLines, path()), "Unstage lines in src/a.ts");
+        assert_eq!(
+            t(K::Commit, StepArgs::Message("\n\nfix typo\r\nbody".into())),
+            "Commit: fix typo"
+        );
+        assert_eq!(
+            t(K::Amend, StepArgs::Message("fix typo".into())),
+            "Amend: fix typo"
+        );
+        assert_eq!(
+            t(
+                K::BranchCreate,
+                StepArgs::Create {
+                    name: "feat".into(),
+                    start: "main".into(),
+                    checkout: false
+                }
+            ),
+            "Create branch feat"
+        );
+        assert_eq!(
+            t(
+                K::Switch,
+                StepArgs::Switch {
+                    name: "origin/x".into()
+                }
+            ),
+            "Switch to origin/x"
+        );
+        assert_eq!(
+            t(K::CheckoutDetached, StepArgs::Commit(ID.into())),
+            "Check out a1b2c3d"
+        );
+        assert_eq!(
+            t(
+                K::BranchRename,
+                StepArgs::Rename {
+                    old: "feat".into(),
+                    new: "feature".into()
+                }
+            ),
+            "Rename feat to feature"
+        );
+        assert_eq!(
+            t(
+                K::BranchDelete,
+                StepArgs::Delete {
+                    name: "feat".into(),
+                    force: true
+                }
+            ),
+            "Delete branch feat"
+        );
+        assert_eq!(
+            t(K::Merge, StepArgs::Rev("refs/heads/feat".into())),
+            "Merge feat into main"
+        );
+        let detached = HeadRecord::Detached(ObjectId::null(gix::hash::Kind::Sha1));
+        assert_eq!(
+            title(
+                &spec(K::Merge, StepArgs::Rev("refs/remotes/origin/x".into())),
+                &detached,
+                None,
+                None
+            ),
+            "Merge origin/x into HEAD"
+        );
+        assert_eq!(t(K::Pull, StepArgs::None), "Pull main");
+        assert_eq!(
+            t(K::Rebase, StepArgs::Rev("feat".into())),
+            "Rebase main onto feat"
+        );
+        assert_eq!(
+            t(K::CherryPick, StepArgs::Commit(ID.into())),
+            "Cherry-pick a1b2c3d"
+        );
+        assert_eq!(t(K::Revert, StepArgs::Commit(ID.into())), "Revert a1b2c3d");
+        let reset = || StepArgs::Reset { oid: ID.into() };
+        assert_eq!(t(K::ResetSoft, reset()), "Reset main to a1b2c3d (soft)");
+        assert_eq!(t(K::ResetMixed, reset()), "Reset main to a1b2c3d (mixed)");
+        assert_eq!(t(K::ResetHard, reset()), "Reset main to a1b2c3d (hard)");
+        assert_eq!(t(K::StashSave, StepArgs::None), "Stash changes");
+        let stash = || StepArgs::Stash {
+            index: 0,
+            oid: ID.into(),
+        };
+        assert_eq!(t(K::StashApply, stash()), "Apply stash");
+        assert_eq!(t(K::StashPop, stash()), "Pop stash");
+        assert_eq!(t(K::StashDrop, stash()), "Drop stash");
+        assert_eq!(t(K::TakeOurs, path()), "Take ours: src/a.ts");
+        assert_eq!(t(K::TakeTheirs, path()), "Take theirs: src/a.ts");
+        assert_eq!(t(K::MarkResolved, path()), "Mark resolved: src/a.ts");
+        let during = |kind, op| title(&spec(kind, StepArgs::None), &on_main(), Some(op), None);
+        assert_eq!(during(K::Continue, OpKind::Rebase), "Continue the rebase");
+        assert_eq!(
+            during(K::Skip, OpKind::CherryPick),
+            "Skip this commit of the cherry-pick"
+        );
+        assert_eq!(during(K::Abort, OpKind::Merge), "Abort the merge");
+        assert_eq!(t(K::Continue, StepArgs::None), "Continue the operation");
+        assert_eq!(t(K::Fetch, StepArgs::None), "Fetch");
+        assert_eq!(t(K::Push, StepArgs::None), "Push main");
+        let undo = |finish| {
+            title(
+                &spec(K::Undo, StepArgs::Undo { step: 4, finish }),
+                &on_main(),
+                None,
+                Some("Discard 3 files"),
+            )
+        };
+        assert_eq!(undo(false), "Undo: Discard 3 files");
+        assert_eq!(undo(true), "Finish undo: Discard 3 files");
+    }
+
+    #[test]
+    fn main_keys_come_from_the_methods_preview_list() {
+        assert_eq!(main_keys(StepKind::Stage), &[PreviewKey::Stage]);
+        assert_eq!(
+            main_keys(StepKind::Amend),
+            &[PreviewKey::Commit, PreviewKey::CommitAmend]
+        );
+        assert!(main_keys(StepKind::Undo).is_empty());
+    }
+}

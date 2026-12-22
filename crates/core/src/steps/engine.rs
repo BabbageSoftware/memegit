@@ -1,0 +1,715 @@
+//! The undo engine: finds the step Cmd+Z means, runs the generic checks and the kind's
+//! planner, runs every action's check, and runs the actions in order, inside the turn of
+//! an `Undo` step. Planners live in `refs.rs`, `files.rs` and `mixed.rs`; each returns
+//! guarded actions, and nothing here knows what a kind's undo does.
+
+use std::sync::Arc;
+
+use crate::read::status::{OpKind, in_progress};
+use crate::steps::record::{HeadRecord, Record, unsupported};
+use crate::steps::spec::{StepArgs, StepSpec};
+use crate::steps::{
+    Block, CannotUndo, Cover, CoverRequest, StepKind, StepList, UndoDone, UndoLine, UndoPlan,
+    UndoState, UndoTarget, files, mixed, refs, scope,
+};
+use crate::write::history_ops::op_name;
+use crate::write::preview::PreviewKey;
+use crate::write::runner::display_command;
+use crate::write::{GitCmd, RepoWriter, WriteTurn};
+use crate::{CoreError, ErrorKind, Repo, Result};
+
+/// A check run just before an action, on the repository as it is then: `Ok` when what
+/// the action would overwrite is still what the step left.
+pub(crate) type Check = Box<dyn Fn(&Repo) -> std::result::Result<(), Refusal> + Send + Sync>;
+
+/// Captures, from the repository as it is now, the check an action must pass later: used
+/// when an undo stops half-way, so finishing it checks against the state it left.
+pub(crate) type Guard = Arc<dyn Fn(&Repo) -> Result<Check> + Send + Sync>;
+
+/// In-process work of an action: its answer is the output of the line it is logged as.
+pub(crate) type Work = Arc<dyn Fn(&Repo) -> Result<String> + Send + Sync>;
+
+/// How an action runs.
+#[derive(Clone)]
+#[allow(dead_code)] // built by the planners of Tasks 3–5
+pub(crate) enum ActionRun {
+    /// A Git command, run and logged like every other; `literal` reads every pathspec as
+    /// a literal path (`GIT_LITERAL_PATHSPECS=1`).
+    Git {
+        key: PreviewKey,
+        args: Vec<String>,
+        stdin: Option<Vec<u8>>,
+        literal: bool,
+    },
+    /// Work done in-process, logged as one line of `words`; the work's answer is the
+    /// line's output.
+    InProcess { words: String, work: Work },
+}
+
+/// One thing an undo does, with the check it must pass first.
+pub(crate) struct Action {
+    pub run: ActionRun,
+    pub check: Check,
+    pub guard: Guard,
+}
+
+impl Action {
+    /// The action as the plan shows it: `git …` as logged, or the in-process words.
+    pub fn shown(&self) -> String {
+        match &self.run {
+            ActionRun::Git { args, .. } => display_command(args),
+            ActionRun::InProcess { words, .. } => words.clone(),
+        }
+    }
+}
+
+/// Why an undo cannot go ahead.
+#[allow(dead_code)] // `Moved` is built by the planners of Tasks 3–5
+pub(crate) enum Refusal {
+    /// Something moved since the step: the sentence says what.
+    Moved(String),
+    Cannot(CannotUndo),
+    Failed(CoreError),
+}
+
+/// What a planner answers: the lines the dialog shows, the actions in order, the saved
+/// data the undo uses (logged before the first action), and an undone commit's message.
+#[allow(dead_code)] // built by the planners of Tasks 3–5
+pub(crate) struct Planned {
+    pub lines: Vec<UndoLine>,
+    pub actions: Vec<Action>,
+    pub notes: Vec<String>,
+    pub commit_message: Option<String>,
+}
+
+/// What a planner gets: the step to undo, as recorded.
+#[allow(dead_code)] // read by the planners of Tasks 3–5
+pub(crate) struct PlanCtx<'a> {
+    pub repo: &'a Repo,
+    pub number: u32,
+    pub spec: &'a StepSpec,
+    pub title: &'a str,
+    pub before: &'a Record,
+    pub after: &'a Record,
+}
+
+pub(crate) type Planner = fn(&PlanCtx<'_>) -> std::result::Result<Planned, Refusal>;
+
+/// The planner of `kind`; `None` for the kinds with nothing to undo.
+pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
+    use StepKind as K;
+    match kind {
+        K::Commit
+        | K::Amend
+        | K::ResetSoft
+        | K::BranchCreate
+        | K::Switch
+        | K::CheckoutDetached
+        | K::BranchRename
+        | K::BranchDelete
+        | K::Merge
+        | K::Pull
+        | K::Rebase
+        | K::CherryPick
+        | K::Revert
+        | K::StashSave
+        | K::StashDrop => Some(refs::plan),
+        K::Stage
+        | K::Unstage
+        | K::StageLines
+        | K::UnstageLines
+        | K::Discard
+        | K::TakeOurs
+        | K::TakeTheirs
+        | K::MarkResolved => Some(files::plan),
+        K::ResetMixed | K::ResetHard | K::StashApply | K::StashPop => Some(mixed::plan),
+        K::Fetch | K::Push | K::Undo | K::Continue | K::Skip | K::Abort => None,
+    }
+}
+
+/// Every kind, in declaration order.
+const ALL_KINDS: [StepKind; 33] = {
+    use StepKind as K;
+    [
+        K::Stage,
+        K::Unstage,
+        K::StageLines,
+        K::UnstageLines,
+        K::Commit,
+        K::Amend,
+        K::BranchCreate,
+        K::Switch,
+        K::CheckoutDetached,
+        K::BranchRename,
+        K::BranchDelete,
+        K::Merge,
+        K::Pull,
+        K::Rebase,
+        K::CherryPick,
+        K::Revert,
+        K::ResetSoft,
+        K::ResetMixed,
+        K::ResetHard,
+        K::Discard,
+        K::StashSave,
+        K::StashApply,
+        K::StashPop,
+        K::StashDrop,
+        K::TakeOurs,
+        K::TakeTheirs,
+        K::MarkResolved,
+        K::Continue,
+        K::Skip,
+        K::Abort,
+        K::Fetch,
+        K::Push,
+        K::Undo,
+    ]
+};
+
+/// Every kind that has a planner, for the test that each kind has one or a reason not to.
+#[doc(hidden)]
+pub fn kinds_with_a_planner() -> Vec<StepKind> {
+    ALL_KINDS
+        .into_iter()
+        .filter(|kind| planner(*kind).is_some())
+        .collect()
+}
+
+/// `paths` joined with `, `; more than five: the first five, then `and 12 more`.
+#[allow(dead_code)] // used by the planners of Tasks 3–5
+pub(crate) fn cut_list(paths: &[String]) -> String {
+    const SHOWN: usize = 5;
+    if paths.len() <= SHOWN {
+        return paths.join(", ");
+    }
+    format!(
+        "{} and {} more",
+        paths[..SHOWN].join(", "),
+        paths.len() - SHOWN
+    )
+}
+
+const NOTHING: &str = "Nothing to undo in this repository.";
+const NOTHING_OLDER: &str =
+    "Nothing to undo in this repository: older steps are not kept (only the newest 30).";
+const PUBLISHED: &str = "Everything before the push is published; undo stops here.";
+const NOT_SUPPORTED: &str = "Cannot be undone: not supported here.";
+const DATA_GONE: &str = "Cannot be undone: the data is gone (Git removed it).";
+const TARGET_CHANGED: &str = "The newest step changed. Press ⌘Z again.";
+/// The line logged before an undo's first action, its output the saved data it uses.
+const NOTES: &str = "memegit notes the saved data this undo uses";
+
+/// `A rebase is in progress. …`
+fn operation_sentence(kind: OpKind) -> String {
+    format!(
+        "A {} is in progress. Abort it to go back to where it started, or finish it.",
+        op_name(kind)
+    )
+}
+
+/// The sentence for a step that cannot be undone, for a planner's or check's answer.
+fn cannot_sentence(reason: &CannotUndo) -> String {
+    match reason {
+        CannotUndo::DataGone => DATA_GONE.into(),
+        CannotUndo::NotSupported => NOT_SUPPORTED.into(),
+        CannotUndo::LeftThisMachine => "Cannot be undone: it left this machine.".into(),
+        CannotUndo::NothingToUndo => "Nothing to undo: this step changed nothing.".into(),
+        CannotUndo::UndoOfUndo => "An undo cannot be undone.".into(),
+        CannotUndo::PartOfFinished(k) => {
+            format!("Cannot be undone: part of the finished {}.", op_name(*k))
+        }
+        CannotUndo::Aborted(k) => format!("Cannot be undone: the {} was aborted.", op_name(*k)),
+        CannotUndo::EndedBy { title } => format!("Cannot be undone: ended by {title}."),
+        CannotUndo::MadeDuringOperation(k) => format!(
+            "Cannot be undone: made while a {} was in progress.",
+            op_name(*k)
+        ),
+        CannotUndo::NotStartedHere(k) => {
+            format!(
+                "Cannot be undone: the {} was not started here.",
+                op_name(*k)
+            )
+        }
+        CannotUndo::TooLarge { megabytes } => {
+            format!("Cannot be undone: the changes were too large to keep a copy ({megabytes} MB).")
+        }
+        CannotUndo::UncommittedChanges => {
+            "Cannot be undone: there were uncommitted changes.".into()
+        }
+        CannotUndo::NoCopy => "Cannot be undone: memegit could not keep what undo needs.".into(),
+    }
+}
+
+/// What a partly undone step still has to do.
+pub(crate) struct Remaining {
+    pub lines: Vec<UndoLine>,
+    pub actions: Arc<Vec<Action>>,
+    pub commit_message: Option<String>,
+}
+
+/// The step Cmd+Z means, as recorded, taken from the timeline.
+struct Targeted {
+    number: u32,
+    kind: StepKind,
+    title: String,
+    spec: StepSpec,
+    before: Arc<Record>,
+    after: Arc<Record>,
+    remaining: Option<Arc<Remaining>>,
+}
+
+impl Targeted {
+    fn undo_title(&self) -> String {
+        match self.remaining {
+            Some(_) => format!("Finish undo: {}", self.title),
+            None => format!("Undo: {}", self.title),
+        }
+    }
+
+    fn ctx<'a>(&'a self, repo: &'a Repo) -> PlanCtx<'a> {
+        PlanCtx {
+            repo,
+            number: self.number,
+            spec: &self.spec,
+            title: &self.title,
+            before: &self.before,
+            after: &self.after,
+        }
+    }
+}
+
+/// What the dialog would show, every check passed.
+struct Prepared {
+    lines: Vec<UndoLine>,
+    actions: Arc<Vec<Action>>,
+    notes: Vec<String>,
+    commit_message: Option<String>,
+}
+
+/// Why an undo stops before it starts.
+enum Stop {
+    Refuse(String),
+    DataGone,
+    Failed(CoreError),
+}
+
+impl Stop {
+    fn from_refusal(refusal: Refusal) -> Stop {
+        match refusal {
+            Refusal::Moved(sentence) => Stop::Refuse(sentence),
+            Refusal::Cannot(CannotUndo::DataGone) => Stop::DataGone,
+            Refusal::Cannot(reason) => Stop::Refuse(cannot_sentence(&reason)),
+            Refusal::Failed(e) => Stop::Failed(e),
+        }
+    }
+
+    fn sentence(&self) -> String {
+        match self {
+            Stop::Refuse(sentence) => sentence.clone(),
+            Stop::DataGone => DATA_GONE.into(),
+            Stop::Failed(e) => e.message.clone(),
+        }
+    }
+
+    fn into_error(self) -> CoreError {
+        match self {
+            Stop::Failed(e) => e,
+            other => refused(other.sentence()),
+        }
+    }
+}
+
+/// A refusal of an undo: nothing was changed.
+fn refused(message: impl Into<String>) -> CoreError {
+    CoreError::new(ErrorKind::GitFailed, message)
+}
+
+/// The kinds whose undo touches neither HEAD's branch nor the files: their undo does not
+/// need HEAD where the step left it.
+fn head_free(spec: &StepSpec) -> bool {
+    match spec.kind {
+        StepKind::BranchCreate => !matches!(spec.args, StepArgs::Create { checkout: true, .. }),
+        StepKind::BranchRename | StepKind::BranchDelete | StepKind::StashDrop => true,
+        _ => false,
+    }
+}
+
+/// The checks every undo passes before its planner's: HEAD where the step left it, no
+/// operation in progress (unless the step was made during that one), no sparse checkout
+/// or split index.
+fn generic_checks(repo: &Repo, t: &Targeted) -> std::result::Result<(), Stop> {
+    if !head_free(&t.spec) {
+        let now = HeadRecord::read(repo).map_err(Stop::Failed)?;
+        if !now.same_place(&t.after.head) {
+            return Err(Stop::Refuse(format!(
+                "You are {} now; this step was made {}.",
+                now.describe(),
+                t.after.head.describe()
+            )));
+        }
+    }
+    if let Some(kind) = in_progress(repo.git_dir())
+        && t.before.in_progress != Some(kind)
+    {
+        return Err(Stop::Refuse(operation_sentence(kind)));
+    }
+    if unsupported(repo).map_err(Stop::Failed)? {
+        return Err(Stop::Refuse(NOT_SUPPORTED.into()));
+    }
+    Ok(())
+}
+
+/// The generic checks, the planner (or the remaining actions of a partly undone step),
+/// and every action's check, in order. Blocking: reads the repository.
+fn prepare(repo: &Repo, t: &Targeted) -> std::result::Result<Prepared, Stop> {
+    generic_checks(repo, t)?;
+    let prepared = match &t.remaining {
+        Some(remaining) => Prepared {
+            lines: remaining.lines.clone(),
+            actions: remaining.actions.clone(),
+            notes: Vec::new(),
+            commit_message: remaining.commit_message.clone(),
+        },
+        None => {
+            let plan = planner(t.kind).ok_or_else(|| Stop::Refuse(NOT_SUPPORTED.into()))?;
+            let planned = plan(&t.ctx(repo)).map_err(Stop::from_refusal)?;
+            Prepared {
+                lines: planned.lines,
+                actions: Arc::new(planned.actions),
+                notes: planned.notes,
+                commit_message: planned.commit_message,
+            }
+        }
+    };
+    for action in prepared.actions.iter() {
+        (action.check)(repo).map_err(Stop::from_refusal)?;
+    }
+    Ok(prepared)
+}
+
+/// Runs `work` on the blocking pool.
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| CoreError {
+            kind: ErrorKind::Internal,
+            message: "A repository read stopped unexpectedly.".into(),
+            detail: Some(e.to_string()),
+            log_entry: None,
+        })
+}
+
+impl RepoWriter {
+    /// The repository's steps, newest first, and what Cmd+Z means. The target's first
+    /// command comes from its planner, without running any check.
+    pub fn steps(&self) -> StepList {
+        let (steps, mut target, probe) = {
+            let timeline = self.steps.timeline();
+            let target = timeline.target();
+            let probe = match &target {
+                UndoTarget::Step { number, .. } => self.targeted(&timeline, *number),
+                _ => None,
+            };
+            (timeline.infos(), target, probe)
+        };
+        if let (UndoTarget::Step { first_command, .. }, Some(t)) = (&mut target, probe) {
+            let first = match &t.remaining {
+                Some(remaining) => remaining.actions.first().map(Action::shown),
+                None => planner(t.kind)
+                    .and_then(|plan| plan(&t.ctx(self.repo())).ok())
+                    .and_then(|planned| planned.actions.first().map(Action::shown)),
+            };
+            *first_command = first.map(|text| self.redact(&text));
+        }
+        StepList { steps, target }
+    }
+
+    /// What undoing the step Cmd+Z means would do, with every check run; or why it cannot
+    /// be done. Takes no write turn and changes nothing in the repository. A step whose
+    /// saved data Git removed is marked as such.
+    pub async fn undo_plan(&self) -> Result<UndoPlan> {
+        let refusal = |sentence: String| UndoPlan {
+            step: None,
+            title: None,
+            lines: Vec::new(),
+            commands: Vec::new(),
+            refusal: Some(sentence),
+        };
+        let t = {
+            let timeline = self.steps.timeline();
+            match timeline.target() {
+                UndoTarget::Nothing { older: false } => return Ok(refusal(NOTHING.into())),
+                UndoTarget::Nothing { older: true } => return Ok(refusal(NOTHING_OLDER.into())),
+                UndoTarget::Blocked {
+                    block: Block::Push, ..
+                } => return Ok(refusal(PUBLISHED.into())),
+                UndoTarget::Blocked {
+                    block: Block::Operation(kind),
+                    ..
+                } => return Ok(refusal(operation_sentence(kind))),
+                UndoTarget::Step { number, .. } => self.targeted(&timeline, number),
+            }
+        };
+        let Some(t) = t else {
+            return Ok(refusal(NOTHING.into()));
+        };
+        let repo = self.repo().clone();
+        let (t, prepared) = blocking(move || {
+            let prepared = prepare(&repo, &t);
+            (t, prepared)
+        })
+        .await?;
+        let plan = |lines, commands, refusal| UndoPlan {
+            step: Some(t.number),
+            title: Some(t.undo_title()),
+            lines,
+            commands,
+            refusal,
+        };
+        Ok(match prepared {
+            Ok(prepared) => plan(
+                prepared.lines,
+                prepared
+                    .actions
+                    .iter()
+                    .map(|a| self.redact(&a.shown()))
+                    .collect(),
+                None,
+            ),
+            Err(stop) => {
+                if matches!(stop, Stop::DataGone) {
+                    self.data_gone(t.number);
+                }
+                plan(Vec::new(), Vec::new(), Some(stop.sentence()))
+            }
+        })
+    }
+
+    /// Whether the write a confirmation asks about will be undoable: no while an operation
+    /// is in progress or in a sparse checkout or split index; a discard's or hard reset's
+    /// copy set must fit the limit. A yes is remembered as the promise the confirmation
+    /// made, until the next step records.
+    pub async fn undo_cover(&self, request: CoverRequest) -> Result<Cover> {
+        let repo = self.repo().clone();
+        let limit = self.steps.store.limit();
+        let asked = request.clone();
+        let cover = blocking(move || -> Result<Cover> {
+            if let Some(kind) = in_progress(repo.git_dir()) {
+                return Ok(Cover {
+                    undoable: false,
+                    reason: Some(CannotUndo::MadeDuringOperation(kind)),
+                });
+            }
+            if unsupported(&repo)? {
+                return Ok(Cover {
+                    undoable: false,
+                    reason: Some(CannotUndo::NotSupported),
+                });
+            }
+            match &asked {
+                CoverRequest::References => Ok(Cover {
+                    undoable: true,
+                    reason: None,
+                }),
+                CoverRequest::Discard { .. } | CoverRequest::ResetHard { .. } => {
+                    files::cover(&asked, &repo, limit)
+                }
+            }
+        })
+        .await??;
+        self.steps.store.promise(cover.undoable.then_some(request));
+        Ok(cover)
+    }
+
+    /// Step `number` as recorded, if it is kept.
+    fn targeted(&self, timeline: &crate::steps::Timeline, number: u32) -> Option<Targeted> {
+        let step = timeline.get(number)?;
+        Some(Targeted {
+            number,
+            kind: step.kind,
+            title: step.title.clone(),
+            spec: step.spec.clone(),
+            before: step.before.clone(),
+            after: step.after.clone(),
+            remaining: step.remaining.clone(),
+        })
+    }
+
+    /// A check found that Git removed data step `number` needs.
+    fn data_gone(&self, number: u32) {
+        let changed = {
+            let mut timeline = self.steps.timeline();
+            match timeline.get_mut(number) {
+                Some(step) if step.undo == UndoState::CanBeUndone => {
+                    step.undo = UndoState::Cannot(CannotUndo::DataGone);
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            self.steps.notify();
+        }
+    }
+}
+
+/// Undoes step `step`, inside the turn of the `Undo` step that `writer` runs: the target
+/// must still be that step; every check runs again; then the actions run in order. An
+/// action that fails after an earlier one ran leaves the step partly undone.
+pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) -> Result<UndoDone> {
+    let t = {
+        let timeline = writer.steps.timeline();
+        match timeline.target() {
+            UndoTarget::Step { number, .. } if number == step => writer.targeted(&timeline, step),
+            _ => None,
+        }
+    };
+    let Some(t) = t else {
+        return Err(refused(TARGET_CHANGED));
+    };
+    let repo = turn.repo().clone();
+    let (t, prepared) = blocking(move || {
+        let prepared = prepare(&repo, &t);
+        (t, prepared)
+    })
+    .await?;
+    let prepared = match prepared {
+        Ok(prepared) => prepared,
+        Err(stop) => {
+            if matches!(stop, Stop::DataGone) {
+                writer.data_gone(t.number);
+            }
+            return Err(stop.into_error());
+        }
+    };
+    if !prepared.notes.is_empty() {
+        turn.log_line(NOTES, Some(0), &prepared.notes.join("\n"), false)
+            .await;
+    }
+    if let Some(scope) = scope::current() {
+        scope.start_actions();
+    }
+    for (at, action) in prepared.actions.iter().enumerate() {
+        let Err(failure) = run_action(turn, action).await else {
+            continue;
+        };
+        if at > 0 {
+            let rest = recapture(turn.repo(), &prepared.actions[at..]).await?;
+            let mut timeline = writer.steps.timeline();
+            if let Some(kept) = timeline.get_mut(t.number) {
+                kept.undo = UndoState::PartlyUndone;
+                kept.remaining = Some(Arc::new(Remaining {
+                    lines: prepared.lines.clone(),
+                    actions: Arc::new(rest),
+                    commit_message: prepared.commit_message.clone(),
+                }));
+            }
+        }
+        if at == 0 {
+            return Err(failure);
+        }
+        let detail = match &failure.detail {
+            Some(detail) => format!("{}\n{detail}", failure.message),
+            None => failure.message.clone(),
+        };
+        return Err(CoreError {
+            kind: failure.kind,
+            message: format!(
+                "The undo stopped half-way: {} failed. Press ⌘Z to finish it.",
+                writer.redact(&action.shown())
+            ),
+            detail: Some(detail),
+            log_entry: failure.log_entry,
+        });
+    }
+    {
+        let mut timeline = writer.steps.timeline();
+        if let Some(kept) = timeline.get_mut(t.number) {
+            kept.undo = UndoState::Undone;
+            kept.remaining = None;
+        }
+    }
+    Ok(UndoDone {
+        title: t.title,
+        commit_message: prepared.commit_message,
+    })
+}
+
+/// Runs one action within `turn`; an in-process action is logged as one line.
+async fn run_action(turn: &WriteTurn<'_>, action: &Action) -> Result<()> {
+    match &action.run {
+        ActionRun::Git {
+            args,
+            stdin,
+            literal,
+            ..
+        } => {
+            let mut cmd = GitCmd::new(args.iter().cloned());
+            cmd.stdin = stdin.clone();
+            if *literal {
+                cmd.extra_env
+                    .push(("GIT_LITERAL_PATHSPECS".into(), "1".into()));
+            }
+            turn.run(cmd).await.map(|_| ())
+        }
+        ActionRun::InProcess { words, work } => {
+            let (work, repo) = (work.clone(), turn.repo().clone());
+            match blocking(move || work(&repo)).await.and_then(|r| r) {
+                Ok(output) => {
+                    turn.log_line(words, Some(0), &output, true).await;
+                    Ok(())
+                }
+                Err(e) => {
+                    turn.log_line(words, None, &e.message, true).await;
+                    Err(e)
+                }
+            }
+        }
+    }
+}
+
+/// The actions still to run after one failed, each with the check its guard captures now.
+/// A guard that cannot capture leaves a check that refuses with its error, so finishing
+/// never runs an action unchecked.
+async fn recapture(repo: &Repo, rest: &[Action]) -> Result<Vec<Action>> {
+    let guards: Vec<(ActionRun, Guard)> = rest
+        .iter()
+        .map(|a| (a.run.clone(), a.guard.clone()))
+        .collect();
+    let repo = repo.clone();
+    blocking(move || {
+        guards
+            .into_iter()
+            .map(|(run, guard)| {
+                let check: Check = match guard(&repo) {
+                    Ok(check) => check,
+                    Err(e) => Box::new(move |_: &Repo| Err(Refusal::Failed(e.clone()))),
+                };
+                Action { run, check, guard }
+            })
+            .collect()
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cut_list_names_five_then_counts() {
+        let names = |n: usize| (0..n).map(|i| format!("f{i}")).collect::<Vec<_>>();
+        assert_eq!(cut_list(&names(2)), "f0, f1");
+        assert_eq!(cut_list(&names(5)), "f0, f1, f2, f3, f4");
+        assert_eq!(cut_list(&names(17)), "f0, f1, f2, f3, f4 and 12 more");
+    }
+
+    #[test]
+    fn every_kind_is_listed_once() {
+        let unique: std::collections::HashSet<_> = ALL_KINDS.iter().collect();
+        assert_eq!(unique.len(), ALL_KINDS.len());
+    }
+}

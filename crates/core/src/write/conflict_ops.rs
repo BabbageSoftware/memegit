@@ -7,6 +7,8 @@
 //! and reach Git only as exact paths after `--` (plumbing that takes no pathspecs) or,
 //! for `git rm`, under `--literal-pathspecs`, so `*.txt` or `--theirs` is that one file.
 
+use crate::steps::StepKind;
+use crate::steps::spec::{StepArgs, StepSpec};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -38,22 +40,28 @@ impl RepoWriter {
     /// path (a failing hook, an empty commit) is a `GitFailed` error and the operation
     /// stays in progress.
     pub async fn op_continue(&self) -> Result<OpOutcome> {
-        let turn = self.turn().await?;
-        let status = read_status(&turn).await?;
-        let kind = in_progress(&status, "continue")?;
-        if !status.conflicted.is_empty() {
-            let count = status.conflicted.len();
-            let files = if count == 1 {
-                "file still has"
-            } else {
-                "files still have"
-            };
-            return Err(refused(format!(
-                "{count} {files} conflicts. Resolve each one before continuing the {}.",
-                op_name(kind)
-            )));
-        }
-        run_may_stop(&turn, GitCmd::new([command(kind), "--continue"])).await
+        let spec = StepSpec {
+            kind: StepKind::Continue,
+            args: StepArgs::None,
+        };
+        self.step(spec, async |turn| {
+            let status = read_status(turn).await?;
+            let kind = in_progress(&status, "continue")?;
+            if !status.conflicted.is_empty() {
+                let count = status.conflicted.len();
+                let files = if count == 1 {
+                    "file still has"
+                } else {
+                    "files still have"
+                };
+                return Err(refused(format!(
+                    "{count} {files} conflicts. Resolve each one before continuing the {}.",
+                    op_name(kind)
+                )));
+            }
+            run_may_stop(turn, GitCmd::new([command(kind), "--continue"])).await
+        })
+        .await
     }
 
     /// Skips the commit a rebase, cherry-pick or revert stopped at (`git rebase|
@@ -62,15 +70,21 @@ impl RepoWriter {
     /// as is a repository with nothing in progress. The outcome as for
     /// [`RepoWriter::op_continue`].
     pub async fn op_skip(&self) -> Result<OpOutcome> {
-        let turn = self.turn().await?;
-        let status = read_status(&turn).await?;
-        let kind = in_progress(&status, "skip")?;
-        if kind == OpKind::Merge {
-            return Err(refused(
-                "A merge has no commit to skip. Continue it or abort it.",
-            ));
-        }
-        run_may_stop(&turn, GitCmd::new([command(kind), "--skip"])).await
+        let spec = StepSpec {
+            kind: StepKind::Skip,
+            args: StepArgs::None,
+        };
+        self.step(spec, async |turn| {
+            let status = read_status(turn).await?;
+            let kind = in_progress(&status, "skip")?;
+            if kind == OpKind::Merge {
+                return Err(refused(
+                    "A merge has no commit to skip. Continue it or abort it.",
+                ));
+            }
+            run_may_stop(turn, GitCmd::new([command(kind), "--skip"])).await
+        })
+        .await
     }
 
     /// Abandons the operation in progress with Git's own abort (`git merge|rebase|
@@ -84,12 +98,18 @@ impl RepoWriter {
     /// not rewound past a commit made by hand since its last pick (Git warns "You seem to
     /// have moved HEAD" and only ends the sequence). Refused when nothing is in progress.
     pub async fn op_abort(&self) -> Result<()> {
-        let turn = self.turn().await?;
-        let status = read_status(&turn).await?;
-        let kind = in_progress(&status, "abort")?;
-        turn.run(GitCmd::new([command(kind), "--abort"]))
-            .await
-            .map(|_| ())
+        let spec = StepSpec {
+            kind: StepKind::Abort,
+            args: StepArgs::None,
+        };
+        self.step(spec, async |turn| {
+            let status = read_status(turn).await?;
+            let kind = in_progress(&status, "abort")?;
+            turn.run(GitCmd::new([command(kind), "--abort"]))
+                .await
+                .map(|_| ())
+        })
+        .await
     }
 
     /// Resolves the conflicted `path` by taking `side` whole: afterwards the path is no
@@ -102,57 +122,67 @@ impl RepoWriter {
     /// a submodule (resolve those in a terminal), when the working tree holds a folder at
     /// `path`, or when a parent folder of `path` is a symbolic link.
     pub async fn conflict_take(&self, path: &str, side: ConflictSide) -> Result<()> {
-        let turn = self.turn().await?;
-        let repo = turn.repo();
-        let stages = conflict_stages(repo, path)?;
-        if stages.iter().flatten().any(|e| e.mode.is_submodule()) {
-            return Err(refused(format!(
-                "{path:?} is a submodule. memegit cannot take a side for a submodule; \
-                 resolve it in a terminal."
-            )));
-        }
-        match tree_entry(repo, path)? {
-            TreeEntry::Blocked => return Err(beyond_link(path)),
-            TreeEntry::Found(meta) if meta.is_dir() => {
+        let kind = match side {
+            ConflictSide::Ours => StepKind::TakeOurs,
+            ConflictSide::Theirs => StepKind::TakeTheirs,
+        };
+        let spec = StepSpec {
+            kind,
+            args: StepArgs::Path(path.into()),
+        };
+        self.step(spec, async |turn| {
+            let repo = turn.repo();
+            let stages = conflict_stages(repo, path)?;
+            if stages.iter().flatten().any(|e| e.mode.is_submodule()) {
                 return Err(refused(format!(
-                    "The working tree has a folder at {path:?}. Move it away first, so \
-                     taking a side cannot delete what is in it."
+                    "{path:?} is a submodule. memegit cannot take a side for a submodule; \
+                     resolve it in a terminal."
                 )));
             }
-            TreeEntry::Found(_) | TreeEntry::Missing => {}
-        }
-        let (stage, chosen) = match side {
-            ConflictSide::Ours => ("--stage=2", stages[1]),
-            ConflictSide::Theirs => ("--stage=3", stages[2]),
-        };
-        match chosen {
-            Some(entry) => {
-                // The working tree first: if that fails, the path stays conflicted.
-                turn.run(GitCmd::new([
-                    "checkout-index",
-                    "--force",
-                    stage,
-                    "--",
-                    path,
-                ]))
-                .await?;
-                let info = format!("{:o},{},{path}", entry.mode.bits(), entry.id);
-                turn.run(GitCmd::new(["update-index", "--cacheinfo", info.as_str()]))
+            match tree_entry(repo, path)? {
+                TreeEntry::Blocked => return Err(beyond_link(path)),
+                TreeEntry::Found(meta) if meta.is_dir() => {
+                    return Err(refused(format!(
+                        "The working tree has a folder at {path:?}. Move it away first, so \
+                         taking a side cannot delete what is in it."
+                    )));
+                }
+                TreeEntry::Found(_) | TreeEntry::Missing => {}
+            }
+            let (stage, chosen) = match side {
+                ConflictSide::Ours => ("--stage=2", stages[1]),
+                ConflictSide::Theirs => ("--stage=3", stages[2]),
+            };
+            match chosen {
+                Some(entry) => {
+                    // The working tree first: if that fails, the path stays conflicted.
+                    turn.run(GitCmd::new([
+                        "checkout-index",
+                        "--force",
+                        stage,
+                        "--",
+                        path,
+                    ]))
                     .await?;
+                    let info = format!("{:o},{},{path}", entry.mode.bits(), entry.id);
+                    turn.run(GitCmd::new(["update-index", "--cacheinfo", info.as_str()]))
+                        .await?;
+                }
+                None => {
+                    turn.run(GitCmd::new([
+                        "--literal-pathspecs",
+                        "rm",
+                        "--quiet",
+                        "--force",
+                        "--",
+                        path,
+                    ]))
+                    .await?;
+                }
             }
-            None => {
-                turn.run(GitCmd::new([
-                    "--literal-pathspecs",
-                    "rm",
-                    "--quiet",
-                    "--force",
-                    "--",
-                    path,
-                ]))
-                .await?;
-            }
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     /// Resolves the conflicted `path` with what the working tree holds now (`git
@@ -161,21 +191,27 @@ impl RepoWriter {
     /// as Git allows; the interface warns about them. Refused, with nothing changed,
     /// when `path` is not conflicted.
     pub async fn conflict_mark_resolved(&self, path: &str) -> Result<()> {
-        let turn = self.turn().await?;
-        let repo = turn.repo();
-        conflict_stages(repo, path)?;
-        if matches!(tree_entry(repo, path)?, TreeEntry::Blocked) {
-            return Err(beyond_link(path));
-        }
-        turn.run(GitCmd::new([
-            "update-index",
-            "--add",
-            "--remove",
-            "--",
-            path,
-        ]))
+        let spec = StepSpec {
+            kind: StepKind::MarkResolved,
+            args: StepArgs::Path(path.into()),
+        };
+        self.step(spec, async |turn| {
+            let repo = turn.repo();
+            conflict_stages(repo, path)?;
+            if matches!(tree_entry(repo, path)?, TreeEntry::Blocked) {
+                return Err(beyond_link(path));
+            }
+            turn.run(GitCmd::new([
+                "update-index",
+                "--add",
+                "--remove",
+                "--",
+                path,
+            ]))
+            .await
+            .map(|_| ())
+        })
         .await
-        .map(|_| ())
     }
 
     /// Saves `contents` as the existing regular file at the repo-relative `path`, for
@@ -316,7 +352,12 @@ async fn blocking<T: Send + 'static>(
 
 /// Checks `path` and replaces the file there with `bytes`, if it still holds `expected`
 /// when that is given.
-fn save_file(repo: &Repo, path: &str, bytes: &[u8], expected: Option<&[u8]>) -> Result<()> {
+pub(crate) fn save_file(
+    repo: &Repo,
+    path: &str,
+    bytes: &[u8],
+    expected: Option<&[u8]>,
+) -> Result<()> {
     repo.check_relative(path)?;
     let full = repo.resolve_inside(path)?;
     let refuse =

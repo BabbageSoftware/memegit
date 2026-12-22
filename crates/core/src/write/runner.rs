@@ -13,9 +13,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::Notify;
 
-use crate::oplog::OpLog;
+use crate::oplog::{EntryTag, OpLog};
 use crate::platform::{self, GitLocation};
-use crate::prompt::{PromptContext, PromptHub};
+use crate::prompt::{PromptAsker, PromptContext, PromptHub};
+use crate::steps::scope;
 use crate::write::env::EnvSource;
 use crate::{CoreError, ErrorKind, Result};
 
@@ -76,6 +77,10 @@ pub struct GitCmd {
     pub on_stderr_line: Option<LineCallback>,
     /// Set last, over the required variables.
     pub extra_env: Vec<(String, String)>,
+    /// Turns Git's automatic gc and maintenance off for this command, through the
+    /// environment (`GIT_CONFIG_COUNT`), so the command as logged does not change. Set by
+    /// the write queue while a step that can be undone depends on unreachable objects.
+    pub hold_gc: bool,
 }
 
 impl GitCmd {
@@ -91,6 +96,7 @@ impl GitCmd {
             ok_codes: vec![0],
             on_stderr_line: None,
             extra_env: Vec::new(),
+            hold_gc: false,
         }
     }
 }
@@ -219,14 +225,25 @@ impl GitRunner {
             ok_codes,
             on_stderr_line,
             extra_env,
+            hold_gc,
         } = cmd;
         let display = display_command(&args);
         let started_ms = epoch_ms();
         let clock = Instant::now();
+        let repo = match &context.asker {
+            PromptAsker::Repository { id, .. } => Some(*id),
+            PromptAsker::Clone { .. } => None,
+        };
         let log = |exit_code: Option<i32>, output: &str| -> u64 {
             let duration = u32::try_from(clock.elapsed().as_millis()).unwrap_or(u32::MAX);
-            self.oplog
-                .record(&display, started_ms, duration, exit_code, output)
+            let tag = scope::tag_command(repo, &display);
+            let seq = self
+                .oplog
+                .record(&display, started_ms, duration, exit_code, output, tag);
+            if tag.main {
+                scope::note_main(seq, self.oplog.redact(&display), exit_code);
+            }
+            seq
         };
 
         // Valid while this command runs; dropped on every return below, which
@@ -247,7 +264,13 @@ impl GitRunner {
             .args(&args)
             .current_dir(cwd)
             .env_clear()
-            .envs(child_env(&env, &self.askpass, prompt_env, extra_env))
+            .envs(child_env(
+                &env,
+                &self.askpass,
+                prompt_env,
+                extra_env,
+                hold_gc,
+            ))
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -359,6 +382,27 @@ impl GitRunner {
         }
     }
 
+    /// Records `words`, a line about work memegit did in-process, in the log as an entry of
+    /// repository `repo` and of the current step (see [`scope`]); `action` when the line
+    /// is one of an undo's actions, which may be the step's main entry. Returns its `seq`.
+    pub(crate) fn log_line(
+        &self,
+        repo: Option<u32>,
+        words: &str,
+        exit_code: Option<i32>,
+        output: &str,
+        action: bool,
+    ) -> u64 {
+        let tag = scope::tag_line(repo, action);
+        let seq = self
+            .oplog
+            .record(words, epoch_ms(), 0, exit_code, output, tag);
+        if tag.main {
+            scope::note_main(seq, self.oplog.redact(words), exit_code);
+        }
+        seq
+    }
+
     /// Says once in the log that the login shell's environment is not in use.
     fn log_env_fallback(&self) {
         let Some(reason) = self.env.fallback_reason() else {
@@ -377,18 +421,21 @@ impl GitRunner {
                  Git commands run with the inherited environment instead, so hooks \
                  and tools installed for the shell may not be found."
             ),
+            EntryTag::default(),
         );
     }
 }
 
 /// The child's environment: the source minus redirecting variables and any
-/// inherited prompt variables, then the required variables, then `prompt` (the
-/// socket and token), then `extra`.
+/// inherited prompt variables, then the required variables, then (with `hold_gc`)
+/// `gc.auto=0` and `maintenance.auto=false` appended to the source's
+/// `GIT_CONFIG_COUNT` settings, then `prompt` (the socket and token), then `extra`.
 fn child_env(
     base: &HashMap<String, String>,
     askpass: &Path,
     prompt: Vec<(String, String)>,
     extra: Vec<(String, String)>,
+    hold_gc: bool,
 ) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = base
         .iter()
@@ -418,6 +465,23 @@ fn child_env(
         ("LC_MESSAGES", "C"),
     ] {
         env.push((k.into(), v.into()));
+    }
+    if hold_gc {
+        // Settings the source already passes this way keep their numbers.
+        let n: u32 = base
+            .get("GIT_CONFIG_COUNT")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        env.retain(|(k, _)| k != "GIT_CONFIG_COUNT");
+        for (i, (key, value)) in [("gc.auto", "0"), ("maintenance.auto", "false")]
+            .into_iter()
+            .enumerate()
+        {
+            let at = n + i as u32;
+            env.push((format!("GIT_CONFIG_KEY_{at}"), key.into()));
+            env.push((format!("GIT_CONFIG_VALUE_{at}"), value.into()));
+        }
+        env.push(("GIT_CONFIG_COUNT".into(), (n + 2).to_string()));
     }
     env.extend(prompt);
     env.extend(extra);
@@ -722,7 +786,7 @@ fn subcommand(args: &[String]) -> &str {
 }
 
 /// The command as a person would type it into a shell, for the log only.
-fn display_command(args: &[String]) -> String {
+pub(crate) fn display_command(args: &[String]) -> String {
     let mut out = String::from("git");
     for arg in args {
         out.push(' ');
@@ -781,7 +845,7 @@ pub fn split_display(command: &str) -> Option<Vec<String>> {
     Some(args)
 }
 
-fn epoch_ms() -> i64 {
+pub(crate) fn epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
@@ -845,7 +909,7 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-        let env: HashMap<_, _> = child_env(&base, Path::new("/ask"), vec![], vec![])
+        let env: HashMap<_, _> = child_env(&base, Path::new("/ask"), vec![], vec![], false)
             .into_iter()
             .collect();
         assert!(!env.contains_key("GIT_DIR"));
@@ -860,6 +924,60 @@ mod tests {
         assert_eq!(env["LC_MESSAGES"], "C");
         assert_eq!(env["HOME"], "/home/me");
         assert!(!env.contains_key(ASKPASS_SOCK) && !env.contains_key(ASKPASS_TOKEN));
+    }
+
+    #[tokio::test]
+    async fn held_gc_reaches_git_through_the_environment() {
+        let base: HashMap<String, String> = [
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "user.name"),
+            ("GIT_CONFIG_VALUE_0", "x"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let env: HashMap<_, _> = child_env(&base, Path::new("/ask"), vec![], vec![], true)
+            .into_iter()
+            .collect();
+        assert_eq!(env["GIT_CONFIG_KEY_0"], "user.name");
+        assert_eq!(env["GIT_CONFIG_VALUE_0"], "x");
+        assert_eq!(env["GIT_CONFIG_KEY_1"], "gc.auto");
+        assert_eq!(env["GIT_CONFIG_VALUE_1"], "0");
+        assert_eq!(env["GIT_CONFIG_KEY_2"], "maintenance.auto");
+        assert_eq!(env["GIT_CONFIG_VALUE_2"], "false");
+        assert_eq!(env["GIT_CONFIG_COUNT"], "3");
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut vars: HashMap<String, String> = std::env::vars().collect();
+        vars.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        vars.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        vars.remove("GIT_CONFIG_COUNT");
+        let oplog = Arc::new(OpLog::new(|_| {}));
+        let runner = GitRunner::new(
+            platform::locate_git().unwrap(),
+            EnvSource::fixed(vars),
+            oplog.clone(),
+            None,
+            None,
+        );
+        let mut cmd = GitCmd::new(["config", "--get", "gc.auto"]);
+        cmd.hold_gc = true;
+        let context = PromptContext {
+            op_id: None,
+            operation: crate::prompt::PromptOperation::OtherGitCommand,
+            asker: PromptAsker::Repository {
+                id: 1,
+                name: "x".into(),
+            },
+        };
+        let out = runner
+            .run(dir.path(), cmd, context, &CancelToken::new())
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "0");
+        let entry = oplog.list().pop().unwrap();
+        assert_eq!(entry.command, "git config --get gc.auto");
+        assert_eq!(entry.repo, Some(1));
     }
 
     #[test]

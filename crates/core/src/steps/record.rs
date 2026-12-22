@@ -1,0 +1,360 @@
+//! What a step records before and after its write: always HEAD and the operation in
+//! progress; per kind, references ([`refs`]) and an index copy and raw file content
+//! ([`files`]). And the folder where undo keeps its index copies.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use gix::ObjectId;
+
+use crate::read::status::{OpKind, in_progress};
+use crate::steps::spec::StepSpec;
+use crate::steps::{CannotUndo, CoverRequest, MAX_COPY_BYTES, StepKind, UNDO_DIR, files, refs};
+use crate::{CoreError, ErrorKind, Repo, Result};
+
+/// Where HEAD was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HeadRecord {
+    /// On branch `name` (its short name), at commit `id`.
+    Branch { name: String, id: ObjectId },
+    /// On branch `name`, which has no commits yet.
+    Unborn(String),
+    /// Not on a branch, at commit `id`.
+    Detached(ObjectId),
+}
+
+impl HeadRecord {
+    /// Where HEAD is now.
+    pub(crate) fn read(repo: &Repo) -> Result<HeadRecord> {
+        head_of(&repo.gix_for_read()?)
+    }
+
+    /// The branch HEAD is on (with commits or not); `HEAD` when detached.
+    pub(crate) fn branch_or_head(&self) -> &str {
+        match self {
+            HeadRecord::Branch { name, .. } | HeadRecord::Unborn(name) => name,
+            HeadRecord::Detached(_) => "HEAD",
+        }
+    }
+
+    /// Whether `other` is the same place: the same branch (wherever it points), or the
+    /// same detached commit.
+    pub(crate) fn same_place(&self, other: &HeadRecord) -> bool {
+        match (self, other) {
+            (HeadRecord::Detached(a), HeadRecord::Detached(b)) => a == b,
+            (HeadRecord::Detached(_), _) | (_, HeadRecord::Detached(_)) => false,
+            (a, b) => a.branch_or_head() == b.branch_or_head(),
+        }
+    }
+
+    /// `on main`, or `at a1b2c3d (detached)`.
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            HeadRecord::Branch { name, .. } | HeadRecord::Unborn(name) => format!("on {name}"),
+            HeadRecord::Detached(id) => format!("at {} (detached)", id.to_hex_with_len(7)),
+        }
+    }
+}
+
+fn head_of(gix: &gix::Repository) -> Result<HeadRecord> {
+    let failed = |e: String| CoreError {
+        kind: ErrorKind::Io,
+        message: "Could not read HEAD.".into(),
+        detail: Some(e),
+        log_entry: None,
+    };
+    let head = gix.head().map_err(|e| failed(e.to_string()))?;
+    let name = head.referent_name().map(|name| name.shorten().to_string());
+    Ok(match (name, head.id()) {
+        (Some(name), _) if head.is_unborn() => HeadRecord::Unborn(name),
+        (Some(name), Some(id)) => HeadRecord::Branch {
+            name,
+            id: id.detach(),
+        },
+        (None, Some(id)) => HeadRecord::Detached(id.detach()),
+        _ => return Err(failed("HEAD points at nothing.".into())),
+    })
+}
+
+/// What a step recorded at one moment.
+#[derive(Debug)]
+pub(crate) struct Record {
+    pub head: HeadRecord,
+    pub in_progress: Option<OpKind>,
+    pub refs: refs::RefsRecord,
+    pub files: files::FilesRecord,
+}
+
+impl Record {
+    /// A record with nothing but HEAD and the operation in progress.
+    pub(crate) fn generic(head: HeadRecord, in_progress: Option<OpKind>) -> Record {
+        Record {
+            head,
+            in_progress,
+            refs: refs::RefsRecord::default(),
+            files: files::FilesRecord::default(),
+        }
+    }
+}
+
+/// A recorder's answer: what it recorded; `cannot` when the step will not be undoable
+/// (too large, uncommitted changes); `holds_gc` when the step depends on objects that
+/// an automatic gc could remove.
+pub(crate) struct Recorded<R> {
+    pub record: R,
+    pub cannot: Option<CannotUndo>,
+    pub holds_gc: bool,
+}
+
+/// The folder where undo keeps its index copies, `<git dir>/memegit/undo/`, and the most
+/// content one step may copy.
+pub(crate) struct UndoStore {
+    dir: PathBuf,
+    limit: AtomicU64,
+    /// The write a confirmation asked [`RepoWriter::undo_cover`] about and was told it
+    /// can undo; cleared once any step has recorded.
+    ///
+    /// [`RepoWriter::undo_cover`]: crate::write::RepoWriter::undo_cover
+    promised: Mutex<Option<CoverRequest>>,
+}
+
+impl UndoStore {
+    pub(crate) fn new(git_dir: &Path) -> UndoStore {
+        UndoStore {
+            dir: git_dir.join(UNDO_DIR),
+            limit: AtomicU64::new(MAX_COPY_BYTES),
+            promised: Mutex::new(None),
+        }
+    }
+
+    #[allow(dead_code)] // used by Tasks 3–5
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The most content one step copies, in bytes.
+    pub(crate) fn limit(&self) -> u64 {
+        self.limit.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_limit(&self, bytes: u64) {
+        self.limit.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Where step `step` keeps its index copy of `phase` (`before`, `after`):
+    /// `<dir>/<step>-<phase>.index`.
+    #[allow(dead_code)] // used by Tasks 3–5
+    pub(crate) fn copy_path(&self, step: u32, phase: &str) -> PathBuf {
+        self.dir.join(format!("{step}-{phase}.index"))
+    }
+
+    /// Creates the folder if it does not exist.
+    pub(crate) fn ensure(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.dir).map_err(|e| CoreError {
+            kind: ErrorKind::Io,
+            message: format!("Could not create {}.", self.dir.display()),
+            detail: Some(e.to_string()),
+            log_entry: None,
+        })
+    }
+
+    /// Removes everything in the folder; errors are ignored.
+    pub(crate) fn empty(&self) {
+        self.remove_where(|_| true);
+    }
+
+    /// Removes the copies of step `step`; errors are ignored.
+    pub(crate) fn remove_step(&self, step: u32) {
+        let prefix = format!("{step}-");
+        self.remove_where(|name| name.starts_with(&prefix));
+    }
+
+    fn remove_where(&self, wanted: impl Fn(&str) -> bool) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if !wanted(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
+            let path = entry.path();
+            let _ = match entry.file_type() {
+                Ok(t) if t.is_dir() => std::fs::remove_dir_all(&path),
+                _ => std::fs::remove_file(&path),
+            };
+        }
+    }
+
+    /// Remembers what a confirmation was promised (`None` forgets it).
+    pub(crate) fn promise(&self, request: Option<CoverRequest>) {
+        *self.promised.lock().unwrap_or_else(|e| e.into_inner()) = request;
+    }
+
+    /// The write a confirmation was told it can undo, if no step has recorded since.
+    #[allow(dead_code)] // used by Tasks 3–5
+    pub(crate) fn promised(&self) -> Option<CoverRequest> {
+        self.promised
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
+/// Whether a kind records references and files (not those with nothing to undo, nor a
+/// continue, skip or abort, which join the open step).
+pub(crate) fn records_run(kind: StepKind) -> bool {
+    !matches!(
+        kind,
+        StepKind::Fetch
+            | StepKind::Push
+            | StepKind::Undo
+            | StepKind::Continue
+            | StepKind::Skip
+            | StepKind::Abort
+    )
+}
+
+/// The kinds whose write is refused when what undo needs cannot be kept: their
+/// confirmation may have promised undo.
+pub(crate) fn refuses_without_record(kind: StepKind) -> bool {
+    matches!(
+        kind,
+        StepKind::Discard | StepKind::ResetHard | StepKind::BranchDelete | StepKind::StashDrop
+    )
+}
+
+/// Whether the repository uses a sparse checkout or a split index, where no step can be
+/// undone.
+pub(crate) fn unsupported(repo: &Repo) -> Result<bool> {
+    let gix = repo.gix_for_read()?;
+    Ok(unsupported_in(&gix))
+}
+
+fn unsupported_in(gix: &gix::Repository) -> bool {
+    let config = gix.config_snapshot();
+    if config.boolean("core.sparseCheckout") == Some(true)
+        || config.boolean("core.splitIndex") == Some(true)
+    {
+        return true;
+    }
+    let shared_index = |dir: &Path| {
+        std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with("sharedindex."))
+        })
+    };
+    shared_index(gix.git_dir())
+        || (gix.common_dir() != gix.git_dir() && shared_index(gix.common_dir()))
+}
+
+/// What a step recorded before its write.
+pub(crate) struct Before {
+    pub record: Record,
+    /// The kind's recorders said the step will not be undoable.
+    pub cannot: Option<CannotUndo>,
+    pub holds_gc: bool,
+    /// Sparse checkout or split index.
+    pub unsupported: bool,
+    /// Why recording failed, if it did.
+    pub failed: Option<CoreError>,
+}
+
+/// Records HEAD, the operation in progress and, for kinds that record, what the kind's
+/// recorders keep. Never fails: a failure is in [`Before::failed`].
+pub(crate) fn before(spec: &StepSpec, number: u32, repo: &Repo, store: &UndoStore) -> Before {
+    let in_progress = in_progress(repo.git_dir());
+    let read = repo
+        .gix_for_read()
+        .and_then(|gix| Ok((head_of(&gix)?, unsupported_in(&gix))));
+    let (head, unsupported) = match read {
+        Ok(found) => found,
+        Err(e) => {
+            return Before {
+                record: Record::generic(unknown_head(), in_progress),
+                cannot: None,
+                holds_gc: false,
+                unsupported: false,
+                failed: Some(e),
+            };
+        }
+    };
+    if !records_run(spec.kind) || unsupported {
+        return Before {
+            record: Record::generic(head, in_progress),
+            cannot: None,
+            holds_gc: false,
+            unsupported,
+            failed: None,
+        };
+    }
+    let kept = refs::record(spec, &head, repo).and_then(|refs| {
+        store.ensure()?;
+        let files = files::record_before(spec, number, repo, store)?;
+        Ok((refs, files))
+    });
+    match kept {
+        Ok((refs, files)) => Before {
+            cannot: refs.cannot.or(files.cannot),
+            holds_gc: refs.holds_gc || files.holds_gc,
+            record: Record {
+                head,
+                in_progress,
+                refs: refs.record,
+                files: files.record,
+            },
+            unsupported,
+            failed: None,
+        },
+        Err(e) => Before {
+            record: Record::generic(head, in_progress),
+            cannot: None,
+            holds_gc: false,
+            unsupported,
+            failed: Some(e),
+        },
+    }
+}
+
+/// Records HEAD and the operation in progress after a write and, when `records` (the
+/// before-record ran and succeeded), what the recorders keep for `spec`, step `number`;
+/// `before` is what they kept before. The second value is true when recording failed.
+pub(crate) fn after(
+    spec: &StepSpec,
+    number: u32,
+    records: bool,
+    before: &Record,
+    repo: &Repo,
+    store: &UndoStore,
+) -> (Record, bool) {
+    let in_progress = in_progress(repo.git_dir());
+    let head = match HeadRecord::read(repo) {
+        Ok(head) => head,
+        Err(_) => return (Record::generic(before.head.clone(), in_progress), true),
+    };
+    if !records {
+        return (Record::generic(head, in_progress), false);
+    }
+    let kept = refs::record(spec, &head, repo).and_then(|refs| {
+        let files = files::record_after(spec, number, &before.files, repo, store)?;
+        Ok((refs.record, files))
+    });
+    match kept {
+        Ok((refs, files)) => (
+            Record {
+                head,
+                in_progress,
+                refs,
+                files,
+            },
+            false,
+        ),
+        Err(_) => (Record::generic(head, in_progress), true),
+    }
+}
+
+/// Stands for a HEAD that could not be read; the step then cannot be undone.
+fn unknown_head() -> HeadRecord {
+    HeadRecord::Detached(ObjectId::null(gix::hash::Kind::Sha1))
+}

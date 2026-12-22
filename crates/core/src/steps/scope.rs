@@ -1,0 +1,129 @@
+//! The step a call runs in, carried as a task-local value, so every log entry the call
+//! makes (Git commands and in-process lines alike) is tagged with its step, and the
+//! step's main command is the first entry its rule accepts.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::oplog::EntryTag;
+use crate::write::preview::{self, PreviewKey};
+
+tokio::task_local! {
+    static SCOPE: Arc<StepScope>;
+}
+
+/// Which entry of a step is its main command.
+pub(crate) enum MainRule {
+    /// The first Git command that matches one of these templates: the method's
+    /// `preview::OPERATIONS` list.
+    Keys(&'static [PreviewKey]),
+    /// The first entry an undo action records, Git or in-process.
+    FirstAction,
+}
+
+/// The main command's log entry, as logged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MainEntry {
+    pub seq: u64,
+    pub command: String,
+    pub exit_code: Option<i32>,
+}
+
+/// One call of a step.
+pub(crate) struct StepScope {
+    pub step: u32,
+    rule: MainRule,
+    /// Set once an entry has become the main command.
+    claimed: AtomicBool,
+    /// Set when an undo starts its actions.
+    acting: AtomicBool,
+    main: Mutex<Option<MainEntry>>,
+}
+
+impl StepScope {
+    pub(crate) fn new(step: u32, rule: MainRule) -> StepScope {
+        StepScope {
+            step,
+            rule,
+            claimed: AtomicBool::new(false),
+            acting: AtomicBool::new(false),
+            main: Mutex::new(None),
+        }
+    }
+
+    /// A call that joins step `step`, whose main command was chosen already.
+    pub(crate) fn joined(step: u32) -> StepScope {
+        let scope = StepScope::new(step, MainRule::FirstAction);
+        scope.claimed.store(true, Ordering::SeqCst);
+        scope
+    }
+
+    /// The undo's actions start: under [`MainRule::FirstAction`], the next entry an
+    /// action records is the main command.
+    pub(crate) fn start_actions(&self) {
+        self.acting.store(true, Ordering::SeqCst);
+    }
+
+    /// The main command, once there is one.
+    pub(crate) fn main(&self) -> Option<MainEntry> {
+        self.main.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Claims the main command for the entry being recorded when `eligible`.
+    fn claim(&self, eligible: bool) -> bool {
+        eligible && !self.claimed.swap(true, Ordering::SeqCst)
+    }
+}
+
+/// Runs `call` as one call of the step `scope` describes.
+pub(crate) async fn with<F: Future>(scope: Arc<StepScope>, call: F) -> F::Output {
+    SCOPE.scope(scope, call).await
+}
+
+/// The scope of the running call, if it is in one.
+pub(crate) fn current() -> Option<Arc<StepScope>> {
+    SCOPE.try_with(Arc::clone).ok()
+}
+
+/// The tag of a Git command logged as `display` in repository `repo`.
+pub(crate) fn tag_command(repo: Option<u32>, display: &str) -> EntryTag {
+    tag(repo, |scope| match scope.rule {
+        MainRule::Keys(keys) => keys
+            .iter()
+            .any(|key| preview::matches(key.template(), display)),
+        MainRule::FirstAction => scope.acting.load(Ordering::SeqCst),
+    })
+}
+
+/// The tag of an in-process line in repository `repo`; `action`: one of an undo's
+/// actions.
+pub(crate) fn tag_line(repo: Option<u32>, action: bool) -> EntryTag {
+    tag(repo, |scope| {
+        action && matches!(scope.rule, MainRule::FirstAction) && scope.acting.load(Ordering::SeqCst)
+    })
+}
+
+fn tag(repo: Option<u32>, eligible: impl FnOnce(&StepScope) -> bool) -> EntryTag {
+    SCOPE
+        .try_with(|scope| EntryTag {
+            repo,
+            step: Some(scope.step),
+            main: scope.claim(eligible(scope)),
+        })
+        .unwrap_or(EntryTag {
+            repo,
+            step: None,
+            main: false,
+        })
+}
+
+/// Notes the entry just recorded as the main command of the running call's step.
+pub(crate) fn note_main(seq: u64, command: String, exit_code: Option<i32>) {
+    let _ = SCOPE.try_with(|scope| {
+        *scope.main.lock().unwrap_or_else(|e| e.into_inner()) = Some(MainEntry {
+            seq,
+            command,
+            exit_code,
+        });
+    });
+}

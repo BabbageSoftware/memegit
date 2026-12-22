@@ -594,7 +594,7 @@ fn file(path: &BStr, old: Option<&BStr>, kind: ChangeKind) -> FileChange {
 }
 
 /// Which operation, if any, has left its marker in the git directory.
-fn in_progress(git_dir: &Path) -> Option<OpKind> {
+pub(crate) fn in_progress(git_dir: &Path) -> Option<OpKind> {
     let has = |name: &str| git_dir.join(name).exists();
     // `rebase-apply` without `applying` is a rebase; with it, `git am`, which is none of these.
     if has("rebase-merge") || has("rebase-apply") && !has("rebase-apply/applying") {
