@@ -1,0 +1,622 @@
+/**
+ * Cmd+Z, the undo dialog, the palette's Undo action, the confirmations that say whether
+ * their write can be undone, and the commit message that comes back to the commit box.
+ */
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useEffect, useRef, type ReactNode } from "react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
+
+import type { RepoId, Status } from "../../ipc/bindings";
+import { commands, resetBindings } from "../../test/bindings";
+import { passArming } from "../../test/clock";
+import { useProvideApp, useProvideWorkspace, type AppContext, type WorkspaceContext } from "../actions/context";
+import { undoAction } from "../actions/undoAction";
+import { ChangesPanel } from "../changes/ChangesPanel";
+import { CommitBox, forgetCommitDraft } from "../changes/CommitBox";
+import { resetConfirmsForTests } from "../confirm/confirm";
+import { ConfirmDialog } from "../confirm/ConfirmDialog";
+import { abort, attachFinish } from "../conflicts/finish";
+import { Modal } from "../layout/Modal";
+import { resetViews } from "../layout/viewState";
+import { clearNotices, Notices } from "../oplog/Notice";
+import { Palette } from "../palette/Palette";
+import { closePalette, openPalette } from "../palette/store";
+import { deleteBranch, reset, stashDrop, type Workbench } from "../refs/actions";
+import { resetStepsForTests, useSteps, type StepList } from "../steps/store";
+import { installUndoShortcut, isUndoShortcut } from "./shortcut";
+import { UndoDialog } from "./UndoDialog";
+
+const oid = (c: string) => c.repeat(40);
+
+const PLAN = {
+  step: 7,
+  title: "Undo: Discard 3 files",
+  lines: [
+    { text: "Puts back the content of 8 files:", paths: ["a", "b", "c", "d", "e", "f", "g", "h"] },
+    { text: "Puts the staging area back as it was.", paths: [] },
+  ],
+  commands: ["memegit writes the saved content of 8 files back", "memegit puts the saved staging area in place"],
+  refusal: null,
+};
+
+const settle = async () => {
+  for (let i = 0; i < 4; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
+};
+
+/** A promise settled by the test, to hold an answer back. */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)));
+  return { promise, resolve, reject };
+}
+
+/** What the app mounts for undo: the shortcut on the window and the dialog. */
+function Harness({ activeId, children }: { activeId: RepoId | null; children?: ReactNode }) {
+  const active = useRef(activeId);
+  active.current = activeId;
+  useEffect(() => installUndoShortcut(() => active.current), []);
+  return (
+    <>
+      <Notices />
+      {children}
+      <UndoDialog activeId={activeId} />
+      <ConfirmDialog />
+    </>
+  );
+}
+
+const cmdZ = (el: Element = document.body, extra: Record<string, unknown> = {}) => fireEvent.keyDown(el, { key: "z", metaKey: true, ...extra });
+
+beforeEach(() => {
+  resetBindings();
+  resetStepsForTests();
+  resetConfirmsForTests();
+  clearNotices();
+  forgetCommitDraft(1);
+  commands.undoPlan.mockResolvedValue(PLAN);
+  commands.undoRun.mockResolvedValue({ title: "Discard 3 files", commit_message: null });
+});
+
+afterEach(async () => {
+  closePalette();
+  cleanup();
+  await settle();
+  resetViews();
+  vi.useRealTimers();
+});
+
+test("isUndoShortcut is Cmd+Z alone", () => {
+  expect(isUndoShortcut({ key: "z", metaKey: true })).toBe(true);
+  expect(isUndoShortcut({ key: "Z", metaKey: true })).toBe(true);
+  expect(isUndoShortcut({ key: "z", metaKey: true, shiftKey: true })).toBe(false);
+  expect(isUndoShortcut({ key: "z", metaKey: true, ctrlKey: true })).toBe(false);
+  expect(isUndoShortcut({ key: "z", metaKey: true, altKey: true })).toBe(false);
+  expect(isUndoShortcut({ key: "z" })).toBe(false);
+  expect(isUndoShortcut({ key: "y", metaKey: true })).toBe(false);
+});
+
+test("Cmd+Z opens the dialog for the active repository with focus on Undo; Enter undoes", async () => {
+  render(<Harness activeId={1} />);
+  expect(cmdZ()).toBe(false);
+  await settle();
+  expect(commands.undoPlan).toHaveBeenCalledWith(1);
+  const dialog = screen.getByRole("dialog", { name: "Undo: Discard 3 files" });
+  expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Undo" }));
+  expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeTruthy();
+  expect(dialog.textContent).toContain("Puts back the content of 8 files:");
+  expect(dialog.textContent).toContain("a, b, c, d, e and 3 more");
+  expect(dialog.textContent).toContain("Puts the staging area back as it was.");
+  const list = within(dialog).getByRole("list", { name: "Commands" });
+  const items = within(list).getAllByRole("listitem");
+  expect(items.map((i) => i.textContent)).toEqual(PLAN.commands);
+  expect(items.every((i) => i.className.includes("font-mono"))).toBe(true);
+  expect(commands.undoRun).not.toHaveBeenCalled();
+
+  fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+  await settle();
+  expect(commands.undoRun).toHaveBeenCalledTimes(1);
+  expect(commands.undoRun).toHaveBeenCalledWith(1, 7, expect.any(String));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("Undone: Discard 3 files")).toBeTruthy();
+});
+
+test("enter_runs_the_undo_once", async () => {
+  const run = deferred<unknown>();
+  commands.undoRun.mockReturnValue(run.promise);
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  const dialog = screen.getByRole("dialog");
+  const undo = within(dialog).getByRole("button", { name: "Undo" });
+  // Enter is taken by the dialog, so the focused button's own click cannot run it again.
+  expect(fireEvent.keyDown(undo, { key: "Enter" })).toBe(false);
+  await settle();
+  fireEvent.click(undo);
+  fireEvent.keyDown(undo, { key: "Enter" });
+  await settle();
+  expect(commands.undoRun).toHaveBeenCalledTimes(1);
+  await act(async () => run.resolve({ title: "Discard 3 files", commit_message: null }));
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(commands.undoRun).toHaveBeenCalledTimes(1);
+});
+
+test("Enter on Cancel cancels; a repeated or composing Enter runs nothing", async () => {
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  const dialog = screen.getByRole("dialog");
+  const undo = within(dialog).getByRole("button", { name: "Undo" });
+  fireEvent.keyDown(undo, { key: "Enter", repeat: true });
+  fireEvent.keyDown(undo, { key: "Enter", keyCode: 229 });
+  await settle();
+  expect(commands.undoRun).not.toHaveBeenCalled();
+  const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+  cancel.focus();
+  fireEvent.keyDown(cancel, { key: "Enter" });
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(commands.undoRun).not.toHaveBeenCalled();
+});
+
+test("a failed undo is shown as the core's error and the dialog closes", async () => {
+  commands.undoRun.mockRejectedValue({
+    kind: "Git",
+    message: "The undo stopped half-way: memegit puts the saved staging area in place failed. Press ⌘Z to finish it.",
+    detail: "index.lock exists",
+  });
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Undo" }));
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("The undo stopped half-way: memegit puts the saved staging area in place failed. Press ⌘Z to finish it.");
+  expect(screen.queryByText(/^Undone:/)).toBeNull();
+});
+
+test("a refusal shows its reason and only Close", async () => {
+  const refusal = "main has moved since this step (it was a1b2c3d, it is now d4e5f6a).";
+  commands.undoPlan.mockResolvedValue({ ...PLAN, refusal });
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  const dialog = screen.getByRole("dialog", { name: "Undo: Discard 3 files" });
+  expect(dialog.textContent).toContain(refusal);
+  expect(within(dialog).queryByRole("button", { name: "Undo" })).toBeNull();
+  expect(within(dialog).queryByRole("button", { name: "Cancel" })).toBeNull();
+  const close = within(dialog).getByRole("button", { name: "Close" });
+  expect(document.activeElement).toBe(close);
+  fireEvent.keyDown(close, { key: "Enter" });
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(commands.undoRun).not.toHaveBeenCalled();
+});
+
+test("with no step: Nothing to undo in this repository.", async () => {
+  commands.undoPlan.mockResolvedValue({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." });
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  const dialog = screen.getByRole("dialog", { name: "Undo" });
+  expect(dialog.textContent).toContain("Nothing to undo in this repository.");
+  expect(within(dialog).queryByRole("list", { name: "Commands" })).toBeNull();
+  expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Close" }));
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("a failed plan read is reported and opens nothing", async () => {
+  commands.undoPlan.mockRejectedValue({ kind: "Internal", message: "The repository is gone.", detail: null });
+  render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("The repository is gone.");
+  // The next Cmd+Z asks again.
+  commands.undoPlan.mockResolvedValue(PLAN);
+  cmdZ();
+  await settle();
+  expect(screen.getByRole("dialog")).toBeTruthy();
+});
+
+test("Cmd+Z is ignored in a text field, the editor, the terminal, a menu, under a layer, during composition, on repeat, and with Shift", async () => {
+  const { rerender } = render(
+    <Harness activeId={1}>
+      <input aria-label="Search" />
+      <textarea aria-label="Commit message" />
+      <div className="cm-editor">
+        <div tabIndex={0} data-testid="editor" />
+      </div>
+      <div className="xterm">
+        <div tabIndex={0} data-testid="terminal" />
+      </div>
+      <div role="menu">
+        <button role="menuitem">Delete feat</button>
+      </div>
+      <div tabIndex={0} aria-label="Commit graph" />
+    </Harness>,
+  );
+  const ignoredAt = [
+    screen.getByRole("textbox", { name: "Search" }),
+    screen.getByRole("textbox", { name: "Commit message" }),
+    screen.getByTestId("editor"),
+    screen.getByTestId("terminal"),
+    screen.getByRole("menuitem"),
+  ];
+  for (const el of ignoredAt) {
+    el.focus();
+    expect(document.activeElement).toBe(el);
+    expect(cmdZ(el)).toBe(true);
+  }
+  const graph = screen.getByLabelText("Commit graph");
+  graph.focus();
+  expect(cmdZ(graph, { keyCode: 229 })).toBe(true);
+  expect(cmdZ(graph, { repeat: true })).toBe(true);
+  expect(cmdZ(graph, { shiftKey: true })).toBe(true);
+  await settle();
+  expect(commands.undoPlan).not.toHaveBeenCalled();
+
+  // No repository open.
+  rerender(<Harness activeId={null} />);
+  expect(cmdZ()).toBe(true);
+  await settle();
+  expect(commands.undoPlan).not.toHaveBeenCalled();
+
+  // Under a layer: the layer stack swallows the key before the window sees it.
+  rerender(
+    <Harness activeId={1}>
+      <Modal rank="dialog" initialFocus={() => null}>
+        {() => <div role="dialog" aria-label="Settings" />}
+      </Modal>
+    </Harness>,
+  );
+  cmdZ();
+  await settle();
+  expect(commands.undoPlan).not.toHaveBeenCalled();
+
+  // With focus on the graph it acts.
+  rerender(
+    <Harness activeId={1}>
+      <div tabIndex={0} aria-label="Commit graph" />
+    </Harness>,
+  );
+  screen.getByLabelText("Commit graph").focus();
+  expect(cmdZ(screen.getByLabelText("Commit graph"))).toBe(false);
+  await settle();
+  expect(commands.undoPlan).toHaveBeenCalledTimes(1);
+});
+
+test("a second Cmd+Z while the dialog is open does nothing", async () => {
+  const plan = deferred<unknown>();
+  commands.undoPlan.mockReturnValue(plan.promise);
+  render(<Harness activeId={1} />);
+  cmdZ();
+  cmdZ();
+  await act(async () => plan.resolve(PLAN));
+  await settle();
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  cmdZ();
+  cmdZ(screen.getByRole("dialog"));
+  await settle();
+  expect(commands.undoPlan).toHaveBeenCalledTimes(1);
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  expect(commands.undoRun).not.toHaveBeenCalled();
+});
+
+test("the undo dialog closes when the active repository changes", async () => {
+  const { rerender } = render(<Harness activeId={1} />);
+  cmdZ();
+  await settle();
+  const undo = within(screen.getByRole("dialog")).getByRole("button", { name: "Undo" });
+  rerender(<Harness activeId={2} />);
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.keyDown(undo, { key: "Enter" });
+  fireEvent.click(undo);
+  await settle();
+  expect(commands.undoRun).not.toHaveBeenCalled();
+
+  // A plan that answers after the tab changed is not shown.
+  const plan = deferred<unknown>();
+  commands.undoPlan.mockReturnValue(plan.promise);
+  cmdZ();
+  rerender(<Harness activeId={1} />);
+  await act(async () => plan.resolve(PLAN));
+  await settle();
+  expect(commands.undoPlan).toHaveBeenLastCalledWith(2);
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  // A request for a repository that is not the active one opens nothing.
+  commands.undoPlan.mockResolvedValue(PLAN);
+  const { requestUndo } = await import("../steps/store");
+  act(() => requestUndo(2));
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("undoing a commit puts its message in an empty commit box and leaves a written one", async () => {
+  commands.undoPlan.mockResolvedValue({
+    step: 3,
+    title: "Undo: Commit: fix typo",
+    lines: [{ text: "Moves main back to a1b2c3d; the changes stay staged.", paths: [] }],
+    commands: ["git update-ref -m 'memegit: undo Commit: fix typo' refs/heads/main aaaaaaa bbbbbbb"],
+    refusal: null,
+  });
+  commands.undoRun.mockResolvedValue({ title: "Commit: fix typo", commit_message: "fix typo\n\nIn the README." });
+  render(
+    <Harness activeId={1}>
+      <CommitBox repoId={1} hasStaged busy={false} write={() => Promise.resolve(true)} />
+    </Harness>,
+  );
+  const box = screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
+  cmdZ();
+  await settle();
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Undo" }));
+  await settle();
+  expect(box.value).toBe("fix typo\n\nIn the README.");
+  expect(screen.getByText("Undone: Commit: fix typo")).toBeTruthy();
+
+  fireEvent.change(box, { target: { value: "my own words" } });
+  cmdZ();
+  await settle();
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Undo" }));
+  await settle();
+  expect(box.value).toBe("my own words");
+});
+
+// --- The palette ---
+
+const bench: Workbench = {
+  repoId: 1,
+  refs: () => ({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [] }),
+  watch: () => ({ signal: new AbortController().signal, stop: () => {} }),
+  openDialog: vi.fn(),
+};
+
+const workspace: WorkspaceContext = {
+  bench,
+  name: "alpha",
+  status: () => null,
+  selected: () => null,
+  graph: () => null,
+  showFileDiff: vi.fn(),
+  focusCommitBox: vi.fn(),
+  toggleAmend: vi.fn(),
+  focusCommitSearch: vi.fn(),
+  backToWorkingChanges: vi.fn(),
+  cancelRunning: vi.fn(),
+};
+
+const app: AppContext = {
+  tabs: [{ id: 1, name: "alpha", path: "/r/alpha", head: { Branch: "main" } }],
+  activeId: 1,
+  recent: [],
+  openRepo: vi.fn(),
+  initRepo: vi.fn(),
+  cloneRepo: vi.fn(),
+  openSettings: vi.fn(),
+  activateTab: vi.fn(),
+  closeTab: vi.fn(),
+  openRecent: vi.fn(),
+};
+
+/** Holds repository 1's steps, as the operation log panel does. */
+function StepsReader() {
+  useSteps(1);
+  return null;
+}
+
+function PaletteHarness() {
+  useProvideApp(app);
+  useProvideWorkspace(workspace);
+  return (
+    <Harness activeId={1}>
+      <StepsReader />
+      <Palette />
+    </Harness>
+  );
+}
+
+const COMMIT_UNDO = "git update-ref -m 'memegit: undo Commit: fix' refs/heads/main aaaaaaa bbbbbbb";
+
+test("the palette lists Undo with the plan's first command, or disabled with the reason", async () => {
+  const step: StepList = {
+    steps: [],
+    target: { Step: { number: 4, title: "Commit: fix", finish: false, first_command: COMMIT_UNDO } },
+  };
+  commands.stepsList.mockResolvedValue(step);
+  render(<PaletteHarness />);
+  await settle();
+  commands.stepsList.mockClear();
+  act(() => openPalette());
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "undo" } });
+  // Opening the palette asks the core for nothing about steps.
+  expect(commands.stepsList).not.toHaveBeenCalled();
+  expect(commands.undoPlan).not.toHaveBeenCalled();
+  const row = screen.getAllByRole("option").find((o) => o.firstElementChild!.textContent === "Undo: Commit: fix…")!;
+  expect(row).toBeTruthy();
+  expect(row.getAttribute("aria-disabled")).toBe("false");
+  const command = row.querySelector(".font-mono")!;
+  expect(command.getAttribute("title")).toBe(COMMIT_UNDO);
+  // Enter on it closes the palette and opens the undo dialog.
+  fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+  await settle();
+  expect(commands.undoPlan).toHaveBeenCalledWith(1);
+  expect(screen.getByRole("dialog", { name: "Undo: Discard 3 files" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await settle();
+});
+
+test("the palette's Undo follows the steps while open; with nothing to undo it is disabled with the reason", async () => {
+  render(<PaletteHarness />);
+  await settle();
+  act(() => openPalette());
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "undo" } });
+  const row = screen.getAllByRole("option").find((o) => o.firstElementChild!.textContent === "Undo…")!;
+  expect(row.getAttribute("aria-disabled")).toBe("true");
+  expect(row.getAttribute("title")).toBe("Nothing to undo in this repository.");
+
+  expect(undoAction(1, null, null)).toMatchObject({ id: "undo.newest", label: "Undo…", disabled: null, preview: null, command: null });
+  const pushed: StepList = { steps: [], target: { Blocked: { number: 2, block: "Push" } } };
+  expect(undoAction(1, pushed, null).disabled).toBe("Everything before the push is published; undo stops here.");
+  const finish: StepList = { steps: [], target: { Step: { number: 2, title: "Discard a", finish: true, first_command: null } } };
+  expect(undoAction(1, finish, null).label).toBe("Finish undo: Discard a…");
+  expect(undoAction(1, finish, "Wait for “Pushing” to finish").disabled).toBe("Wait for “Pushing” to finish");
+});
+
+// --- Confirmations ---
+
+function confirms() {
+  render(
+    <>
+      <Notices />
+      <ConfirmDialog />
+    </>,
+  );
+}
+
+const dangerLine = () => {
+  const dialog = screen.getByRole("alertdialog");
+  const action = within(dialog).getAllByRole("button")[1];
+  return { dialog, line: document.getElementById(action.getAttribute("aria-describedby") ?? "")!, action };
+};
+
+test("confirmations say they can be undone, or why not", async () => {
+  confirms();
+  const commit = { oid: oid("d"), summary: "Fix it", isMerge: false };
+
+  // Undoable.
+  void reset(bench, commit, "Hard");
+  await settle();
+  expect(commands.undoCover).toHaveBeenLastCalledWith(1, { ResetHard: { oid: oid("d") } });
+  let { dialog, line, action } = dangerLine();
+  expect(line.textContent).toBe("You can undo this with ⌘Z.");
+  expect(line.className).toContain("text-fg-muted");
+  expect(dialog.textContent).not.toContain("This cannot be undone");
+  expect(dialog.textContent).not.toContain("⚠");
+  expect(action.className).toContain("bg-danger");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await settle();
+
+  // Too large.
+  commands.undoCover.mockResolvedValue({ undoable: false, reason: { TooLarge: { megabytes: 312 } } });
+  void reset(bench, commit, "Hard");
+  await settle();
+  ({ dialog, line } = dangerLine());
+  expect(line.textContent).toBe("⚠This cannot be undone: the changes are too large to keep a copy (312 MB).");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await settle();
+
+  // The request fails: it is reported, and the confirmation says it cannot be undone.
+  commands.undoCover.mockRejectedValue({ kind: "Internal", message: "Asking about undo failed.", detail: null });
+  void reset(bench, commit, "Hard");
+  await settle();
+  ({ dialog, line } = dangerLine());
+  expect(line.textContent).toBe("⚠This cannot be undone.");
+  expect(screen.getByRole("alert").textContent).toContain("Asking about undo failed.");
+  // Confirmed: the reset is sent with the commit the cover was asked about.
+  commands.reset.mockResolvedValue(null);
+  passArming();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Reset hard" }));
+  await settle();
+  expect(commands.reset).toHaveBeenCalledWith(1, oid("d"), "Hard", expect.any(String));
+});
+
+test("force delete and drop stash ask undoCover with References; abort's confirmation still says This cannot be undone.", async () => {
+  confirms();
+  void stashDrop(bench, 0, oid("c"), "WIP on main: tidy");
+  await settle();
+  expect(commands.undoCover).toHaveBeenLastCalledWith(1, "References");
+  let { dialog, line } = dangerLine();
+  expect(line.textContent).toBe("You can undo this with ⌘Z.");
+  expect(dialog.textContent).toContain("The changes saved in it are lost.");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await settle();
+
+  commands.undoCover.mockClear();
+  commands.branchDelete.mockRejectedValueOnce({ kind: "NotMerged", message: "The branch \"feat\" is not fully merged.", detail: null });
+  void deleteBranch(bench, "feat", oid("b"));
+  await settle();
+  expect(commands.undoCover).toHaveBeenCalledTimes(1);
+  expect(commands.undoCover).toHaveBeenLastCalledWith(1, "References");
+  ({ dialog, line } = dangerLine());
+  expect(line.textContent).toBe("You can undo this with ⌘Z.");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await settle();
+
+  commands.undoCover.mockClear();
+  const detach = attachFinish(1);
+  abort(1, "Rebase");
+  await settle();
+  ({ dialog, line } = dangerLine());
+  expect(line.textContent).toBe("⚠This cannot be undone.");
+  expect(commands.undoCover).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await settle();
+  detach();
+});
+
+const STATUS: Status = {
+  staged: [],
+  unstaged: [{ path: "b.txt", old_path: null, kind: "Modified" }],
+  conflicted: [],
+  in_progress: null,
+};
+
+test("a discard asks undoCover with the path it then discards, just before its confirmation", async () => {
+  commands.status.mockResolvedValue(STATUS);
+  commands.undoCover.mockResolvedValue({ undoable: false, reason: { MadeDuringOperation: "Rebase" } });
+  render(
+    <>
+      <Notices />
+      <ChangesPanel repoId={1} />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Discard b.txt" }));
+  await settle();
+  expect(commands.undoCover).toHaveBeenCalledTimes(1);
+  expect(commands.undoCover).toHaveBeenCalledWith(1, { Discard: { paths: ["b.txt"] } });
+  const { dialog, line } = dangerLine();
+  expect(line.textContent).toBe("⚠This cannot be undone: a rebase is in progress.");
+  // The body no longer says it on its own.
+  expect(dialog.textContent!.match(/cannot be undone/g)).toHaveLength(1);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await settle();
+
+  // Asked again for a second confirmation, never answered from the first.
+  commands.undoCover.mockResolvedValue({ undoable: true, reason: null });
+  fireEvent.click(screen.getByRole("button", { name: "Discard b.txt" }));
+  await settle();
+  expect(commands.undoCover).toHaveBeenCalledTimes(2);
+  expect(dangerLine().line.textContent).toBe("You can undo this with ⌘Z.");
+  passArming();
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
+  await settle();
+  expect(commands.discard).toHaveBeenCalledWith(1, ["b.txt"], expect.any(String));
+});
+
+test("the core's refusal to discard without its copy is shown as a write error", async () => {
+  commands.status.mockResolvedValue(STATUS);
+  commands.discard.mockRejectedValue({ kind: "Internal", message: "memegit could not keep what undo needs, so nothing was changed.", detail: null });
+  render(
+    <>
+      <Notices />
+      <ChangesPanel repoId={1} />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Discard b.txt" }));
+  await settle();
+  passArming();
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
+  await settle();
+  expect(screen.getByRole("alert").textContent).toContain("memegit could not keep what undo needs, so nothing was changed.");
+});

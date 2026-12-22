@@ -25,6 +25,8 @@ import { useProvideApp } from "./features/actions/context";
 import { Palette } from "./features/palette/Palette";
 import { installPaletteShortcut } from "./features/palette/shortcut";
 import { openPalette } from "./features/palette/store";
+import { installUndoShortcut } from "./features/undo/shortcut";
+import { UndoDialog } from "./features/undo/UndoDialog";
 
 const SettingsDialog = lazy(() => import("./features/settings/SettingsDialog"));
 
@@ -61,6 +63,9 @@ export default function App() {
   }, []);
 
   useEffect(() => installPaletteShortcut(), []);
+  const activeRef = useRef(activeId);
+  activeRef.current = activeId;
+  useEffect(() => installUndoShortcut(() => activeRef.current), []);
 
   // The `seq` of the session answer shown. Answers can arrive out of order (the core
   // answers session reads concurrently); one older than this is dropped, so a late read
@@ -215,6 +220,7 @@ export default function App() {
       <PromptLayer />
       <ProgressToast />
       <Palette />
+      <UndoDialog activeId={activeId} />
       {cloning && (
         <CloneDialog
           // A retry opens a fresh dialog with what the failed clone was asked for.

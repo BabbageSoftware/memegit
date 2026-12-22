@@ -1,6 +1,7 @@
 /**
  * Requests to the working changes from outside them (the palette, through the
- * workspace): show a file's diff, focus the commit message, turn Amend on. The panel
+ * workspace): show a file's diff, focus the commit message, turn Amend on, put an undone
+ * commit's message back in the commit box. The panel
  * and the commit box may not be mounted yet when asked (a commit was selected, or the
  * status is still being read), so a request is held until a subscriber of its kind
  * takes it, and is delivered once. At most one request of each kind is held per
@@ -12,7 +13,8 @@ import type { RepoId } from "../../ipc/bindings";
 export type ChangesRequest =
   | { kind: "showFile"; side: "Unstaged" | "Staged"; path: string }
   | { kind: "focusMessage" }
-  | { kind: "amend" };
+  | { kind: "amend" }
+  | { kind: "undoneMessage"; message: string };
 
 type Subscriber = { kinds: ChangesRequest["kind"][]; handle: (r: ChangesRequest) => void };
 

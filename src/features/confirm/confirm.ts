@@ -13,6 +13,12 @@
  * by a press already on its way.
  */
 
+/**
+ * Whether the write a confirmation asks about can be undone with Cmd+Z, as the core
+ * answered just before it was shown (`askCover`); `reason` says why not, when known.
+ */
+export type UndoNote = { kind: "undoable" } | { kind: "final"; reason: string | null };
+
 export type ConfirmOptions = {
   /** What is about to happen, short: "Discard changes to a.txt?" */
   title: string;
@@ -20,8 +26,10 @@ export type ConfirmOptions = {
   body: string;
   /** The action button's label: "Discard". */
   action: string;
-  /** Every confirmation is for something that cannot be undone. */
+  /** Every confirmation is for something destructive, undoable or not. */
   danger: true;
+  /** Whether it can be undone; absent: it cannot (`{ kind: "final", reason: null }`). */
+  undo?: UndoNote;
   /** Aborting it withdraws the confirmation, which then settles `false`. */
   signal?: AbortSignal;
 };

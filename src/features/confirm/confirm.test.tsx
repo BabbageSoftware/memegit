@@ -175,3 +175,28 @@ test("a confirmation's title is neutralised and bounded, and its body shows hidd
   fireEvent.keyDown(dialog, { key: "Escape" });
   await settle();
 });
+
+test("the line above the title says whether the action can be undone", async () => {
+  invoker();
+  const line = () => {
+    const action = screen.getByRole("button", { name: "Delete" });
+    return document.getElementById(action.getAttribute("aria-describedby") ?? "")!;
+  };
+  act(() => void confirm({ title: "Undoable", body: "b", action: "Delete", danger: true, undo: { kind: "undoable" } }));
+  await settle();
+  expect(line().textContent).toBe("You can undo this with ⌘Z.");
+  expect(line().className).toContain("text-fg-muted");
+  expect(screen.getByRole("button", { name: "Delete" }).className).toContain("bg-danger");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await settle();
+  act(() => void confirm({ title: "Final", body: "b", action: "Delete", danger: true, undo: { kind: "final", reason: "a merge is in progress" } }));
+  await settle();
+  expect(line().textContent).toBe("⚠This cannot be undone: a merge is in progress.");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await settle();
+  act(() => void confirm({ title: "Plain", body: "b", action: "Delete", danger: true, undo: { kind: "final", reason: null } }));
+  await settle();
+  expect(line().textContent).toBe("⚠This cannot be undone.");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await settle();
+});

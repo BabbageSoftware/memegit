@@ -26,6 +26,8 @@ export type Action = {
   danger?: boolean;
   /** The core's write variant, as known when drawn; null when it runs no Git command. */
   preview: PreviewKey | null;
+  /** The command it runs, filled in, where known in full (the palette shows it in place of the preview's template). */
+  command?: string | null;
   /** The same function the menu runs, confirmations and offers included. */
   run: () => void;
 };
