@@ -52,7 +52,8 @@ pub const WALK_LIMIT: usize = 10_000;
 /// An error when `rev` names nothing or something other than a commit. `Unknown` when the
 /// current branch has no commit, when a merge, rebase, cherry-pick or revert is stopped
 /// half way, and when the walk gave up (past [`WALK_LIMIT`] commits, or at the edge of a
-/// shallow clone).
+/// shallow clone). A merge of two histories that share no commit is `Unknown` too: Git
+/// refuses it.
 pub fn forecast(repo: &Repo, kind: ForecastKind, rev: &str) -> Result<Forecast> {
     let gix = repo.gix_for_read()?;
     let target = target_commit(&gix, rev)?;
@@ -111,7 +112,8 @@ pub fn forecast(repo: &Repo, kind: ForecastKind, rev: &str) -> Result<Forecast> 
                 .unwrap_or(Some(true))
                 .unwrap_or(false);
             let ff = fast_forward(config);
-            if merge_options || verify || ff == FastForward::Invalid {
+            // Git refuses to merge histories that share no commit.
+            if merge_options || verify || ff == FastForward::Invalid || !walk.shared {
                 Forecast::Unknown
             } else if behind == 0 {
                 Forecast::Nothing

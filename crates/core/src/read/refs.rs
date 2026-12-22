@@ -238,6 +238,9 @@ pub(crate) struct Walk {
     pub behind: u32,
     /// Whether a commit counted in `ahead` is a merge.
     pub ahead_merge: bool,
+    /// Whether the two commits share a commit at all (both are one commit, or the walk
+    /// reached a commit from both).
+    pub shared: bool,
     /// The walk stopped at one of its [`WalkLimits`]: the other fields mean nothing.
     pub gave_up: bool,
 }
@@ -266,6 +269,8 @@ struct Counts {
     one_sided: usize,
     /// A commit to be read was not in the repository.
     missing: bool,
+    /// A commit was reached from both sides.
+    shared: bool,
 }
 
 /// Counts commits reachable from `local` but not `upstream` (ahead), and the reverse
@@ -283,7 +288,10 @@ pub(crate) fn walk(
     limits: WalkLimits,
 ) -> Result<Walk> {
     if local == upstream {
-        return Ok(Walk::default());
+        return Ok(Walk {
+            shared: true,
+            ..Walk::default()
+        });
     }
     graph.clear_commit_data(|flags| *flags = 0);
     let mut queue = BinaryHeap::new();
@@ -293,6 +301,7 @@ pub(crate) fn walk(
         ahead_merges: 0,
         one_sided: 0,
         missing: false,
+        shared: false,
     };
     let gave_up = Walk {
         gave_up: true,
@@ -350,6 +359,7 @@ pub(crate) fn walk(
         ahead: counts.ahead,
         behind: counts.behind,
         ahead_merge: counts.ahead_merges > 0,
+        shared: counts.shared,
         gave_up: false,
     })
 }
@@ -379,6 +389,9 @@ fn mark(
         return Ok(());
     }
     commit.data = after;
+    if after & BOTH == BOTH {
+        counts.shared = true;
+    }
     let time = commit.commit_time;
     if before & QUEUED != 0 {
         if after & BOTH == BOTH && before & BOTH != 0 {

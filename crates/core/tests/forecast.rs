@@ -593,3 +593,48 @@ fn truth_revert_moot() {
     commits(&t, "main", 1);
     truth(&t, ForecastKind::Revert, &c, |f| *f == Forecast::Moot);
 }
+
+// ---- Unrelated histories ----
+
+/// `main` with 3 commits and `orphan`, a branch sharing no commit with it, with 2.
+/// Returns `main`'s commit and `orphan`'s.
+fn unrelated_case(t: &TestRepo) -> (String, String) {
+    let main = commits(t, "base", 3).remove(2);
+    t.git(&["checkout", "-q", "--orphan", "orphan"]);
+    t.git(&["rm", "-q", "-r", "--cached", "."]);
+    for f in ["base0.txt", "base1.txt", "base2.txt"] {
+        std::fs::remove_file(t.path().join(f)).unwrap();
+    }
+    let orphan = commits(t, "orphan", 2).remove(1);
+    t.git(&["checkout", "-q", "main"]);
+    (main, orphan)
+}
+
+#[test]
+fn histories_that_share_no_commit_answer_merge_unknown_and_the_rest_by_their_rules() {
+    let t = TestRepo::new();
+    let (_, orphan) = unrelated_case(&t);
+    assert_eq!(
+        ask(&t, ForecastKind::Merge, "refs/heads/orphan"),
+        Forecast::Unknown
+    );
+    assert_eq!(
+        ask(&t, ForecastKind::Rebase, "refs/heads/orphan"),
+        copies(&orphan, 3)
+    );
+    assert_eq!(ask(&t, ForecastKind::Reset, &orphan), moves(&orphan, 3, 2));
+}
+
+#[test]
+fn truth_merge_of_an_unrelated_history_changes_nothing() {
+    let t = TestRepo::new();
+    unrelated_case(&t);
+    let before = head(&t);
+    t.try_git(&[
+        "merge",
+        "--no-edit",
+        "--end-of-options",
+        "refs/heads/orphan",
+    ]);
+    assert_eq!(head(&t), before, "Git refuses unrelated histories");
+}
