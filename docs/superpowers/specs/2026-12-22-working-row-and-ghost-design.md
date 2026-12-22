@@ -245,7 +245,8 @@ past such an edge would be wrong.
 Rules, with `head` = HEAD's commit and `target` = the commit `rev` names:
 
 - No commit on the current branch, or a merge, rebase, cherry-pick or revert is stopped half
-  way (Git refuses all five actions then): `Unknown` for every kind.
+  way (the app refuses a merge, rebase, cherry-pick and revert then; a reset would end the
+  stopped operation, which is more than a moved branch): `Unknown` for every kind.
 - The walk gave up: `Unknown` for every kind. Two histories that share no commit end here
   in any repository of size, because only reading both to the end shows it.
 - The walk finished and the two commits share no commit: `Unknown` for Merge (Git refuses to
@@ -259,6 +260,9 @@ Rules, with `head` = HEAD's commit and `target` = the commit `rev` names:
 - **Merge:**
   - `branch.<current>.mergeoptions` is set, or `merge.verifySignatures` is true → `Unknown`.
   - `behind == 0` → `Nothing`.
+  - `ahead == 0`, and `rev` is an annotated tag that is not stored under its own name
+    (`refs/tags/<the name written in the tag>` is not that tag) → `Unknown`: Git makes a
+    merge commit of such a tag unless told otherwise.
   - `ahead == 0` and `merge.ff` is not false → `Moves { to: target, leaves: 0, joins: behind }`.
   - `merge.ff` is `only` (and `ahead > 0`) → `Unknown` (Git would refuse).
   - otherwise → `Adds { parents: [head, target], joins: behind }`.
@@ -284,6 +288,9 @@ Known limits of the forecast, accepted:
   `XDG_CONFIG_HOME` set in the shell profile) is seen by the `git` the app runs and not by
   the forecast.
 - With `rebase.updateRefs`, other branches move with a rebase; the sentence names only `B`.
+- The forecast reads ancestry, not content. A cherry-pick of a change the branch already has
+  under another commit, or a revert of something already reverted, is forecast as a new
+  commit and ends with nothing to commit.
 
 A Tauri command `forecast(id, kind, rev) -> Forecast` runs it on a blocking thread, as
 `refs_list` does. Types go through the generated bindings.
@@ -433,3 +440,23 @@ What changed:
 - **Cherry-pick or revert of a merge commit** still answers "a new commit", though Git needs
   to be told which parent. Left as it is: the interface disables both actions for a merge
   commit, and a disabled action shows no ghost.
+
+## Settled by the review of the whole feature
+
+- **A renamed annotated tag** (`git tag new old; git tag -d old`) merged as a fast-forward in
+  the forecast and as a merge commit in Git. The forecast now says Unknown for it.
+- **Holding a drag above the graph** could, in the browser engine the app runs in, make the
+  graph scroll by itself (its text-selection scrolling). A press that may become a drag now
+  cancels the press's default, and takes the focus itself. Unseen in a window; a smoke step
+  checks it.
+- **Clicking the working row gives it the focus**, so Down after a click goes to the graph.
+- **A menu with no item that can be chosen** (a drop while a fetch runs) takes the focus
+  itself, so Escape closes it.
+- **A pointer that moves with no button down ends a drag** whose release was lost.
+- **The smoke list** gained the steps that only a window can show, and three steps that
+  assumed a click focuses a button were reworded.
+- Left as they are, and known: a press that closes a menu in the same instant can pick the
+  neighbouring pill on the one row that carried a ghost pill; after `git switch` run outside
+  the app with a menu open, the sentence can name the old branch until the focus moves; a
+  right-click during a drag opens a menu and the drag goes on; a branch deleted during a
+  drag still gets its drop menu until the next references read.
