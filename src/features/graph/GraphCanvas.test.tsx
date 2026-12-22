@@ -962,3 +962,164 @@ test("a reveal whose next graph is complete and still leaves the commit out ends
   expect(onSelect).not.toHaveBeenCalled();
   expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
 });
+
+/**
+ * From now on the core's answers to `graph_index_of` wait until `release` is called; they
+ * are then answered from `core` as it is at that time.
+ */
+function holdIndexOf() {
+  const held: (() => void)[] = [];
+  commands.graphIndexOf.mockImplementation(
+    (_id: number, oid: string) =>
+      new Promise((resolve) =>
+        held.push(() => resolve({ generation: core.generation, index: core.indexOf(oid), past_limit: false, outside_scope: false })),
+      ),
+  );
+  return {
+    release: async () => {
+      await act(async () => held.splice(0).forEach((r) => r()));
+      await frame();
+    },
+  };
+}
+
+const NONE_MINE = `No commits here are yours. Git knows you as ${ANA}.`;
+
+test("a late answer never un-completes a graph with no rows: the Mine sentence stays, the old rows go", async () => {
+  commands.graphLen.mockResolvedValue(len({ email: ANA }));
+  let answer!: (l: GraphLength_Serialize) => void;
+  commands.graphSetScope.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={() => {}} />);
+  for (let i = 0; i < 3; i++) await frame();
+  expect(shown("summary 3")).toBe(true);
+  serveNew(0);
+  await act(async () => handle.current!.setScope("Mine"));
+  // The walk ends before the command's answer, computed earlier, arrives.
+  await replaceGraph(1, 0, true, false, { scope: "Mine", limit: 1000, email: ANA });
+  await act(async () => answer(len({ generation: 1, known: 0, complete: false, scope: "Mine", limit: 1000, email: ANA })));
+  for (let i = 0; i < 3; i++) await frame();
+  expect(endText()!.textContent).toBe(NONE_MINE);
+  expect(shown("summary")).toBe(false);
+});
+
+test("a late graph_len answer never un-completes a graph: the end line stays", async () => {
+  serveTruncated();
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  expect(screen.getByText(endLine)).toBeTruthy();
+  commands.graphLen.mockResolvedValue(len({ known: LIMIT, complete: false, truncated: false, limit: LIMIT }));
+  await act(async () => handle.current!.refresh());
+  await frame();
+  expect(screen.getByText(endLine)).toBeTruthy();
+  expect(spacerHeight()).toBe(`${(LIMIT + 1) * ROW_HEIGHT}px`);
+});
+
+test("the Mine sentences of a graph with no rows are announced when they appear", async () => {
+  commands.graphLen.mockResolvedValue(len({ known: 0, truncated: true, scope: "Mine", limit: 1000, email: ANA }));
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  expect(liveText()).toBe(`None of the newest ${(1000).toLocaleString()} commits are yours. Git knows you as ${ANA}.`);
+  await replaceGraph(1, 0, true, false, { scope: "Mine", limit: 1000, email: ANA });
+  expect(liveText()).toBe(NONE_MINE);
+  await replaceGraph(2, 0, true, false, { scope: "Mine", limit: 1000, email: null });
+  expect(liveText()).toBe("Set user.email in Git to see your commits.");
+  // All, then Mine again: said again.
+  await replaceGraph(3, 100_000, true, false, { scope: "All", limit: 1000, email: ANA });
+  expect(liveText()).toBe("");
+  await replaceGraph(4, 0, false, false, { scope: "Mine", limit: 1000, email: ANA });
+  expect(liveText()).toBe("");
+  await replaceGraph(4, 0, true, false, { scope: "Mine", limit: 1000, email: ANA });
+  expect(liveText()).toBe(NONE_MINE);
+});
+
+test("a widened reveal whose row is in view at the old position stays there, not at the top", async () => {
+  serveCurrentBranch({ reached: () => true, at: 30 });
+  const onSelect = vi.fn();
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={onSelect} />);
+  await frame();
+  const scroller = screen.getByLabelText("Commit graph");
+  scroller.scrollTop = 25 * ROW_HEIGHT;
+  fireEvent.scroll(scroller);
+  await frame();
+  await frame();
+  await act(async () => handle.current!.reveal(OTHER));
+  await replaceGraph(1, 1000, true, true, { scope: "All", limit: 1000, email: ANA });
+  for (let i = 0; i < 3; i++) await frame();
+  expect(onSelect).toHaveBeenCalledWith(OTHER);
+  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.");
+  expect(30 * ROW_HEIGHT).toBeGreaterThanOrEqual(scroller.scrollTop);
+  expect(31 * ROW_HEIGHT).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
+});
+
+test("two scope changes before any rows arrive land where the second one says", async () => {
+  const onSelect = vi.fn();
+  const scroller = await selectedFar(onSelect);
+  const before = scroller.scrollTop;
+  const rows = holdRows();
+  // First: the selected commit is at row 3000 of the new graph; its rows are on their way.
+  core = { generation: 1, rowAt: (i) => (i === 3000 ? row(400) : row(i, "m")), indexOf: (oid) => (oid === row(400).oid ? 3000 : null) };
+  await replaceGraph(1, 5000, true, false, { scope: "Mine", email: ANA });
+  await frame();
+  await frame();
+  // Second, before any row arrived: the commit is at row 10, and its locate waits.
+  const located = holdIndexOf();
+  core = { generation: 2, rowAt: (i) => (i === 10 ? row(400) : row(i, "c")), indexOf: (oid) => (oid === row(400).oid ? 10 : null) };
+  await replaceGraph(2, 5000, true, false, { scope: "CurrentBranch", email: ANA });
+  await rows.release();
+  await rows.release();
+  // Not where the first change was going.
+  expect(scroller.scrollTop).toBe(before);
+  await located.release();
+  await rows.release();
+  await rows.release();
+  expect(10 * ROW_HEIGHT).toBeGreaterThanOrEqual(scroller.scrollTop);
+  expect(11 * ROW_HEIGHT).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+test("a kept selection keeps the old rows in place while a shorter graph locates it", async () => {
+  const onSelect = vi.fn();
+  const scroller = await selectedFar(onSelect);
+  const blank = Number(scroller.dataset.blankRowsTotal);
+  const before = scroller.scrollTop;
+  const located = holdIndexOf();
+  core = { generation: 1, rowAt: (i) => (i === 3 ? row(400) : row(i, "m")), indexOf: (oid) => (oid === row(400).oid ? 3 : null) };
+  commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+    Promise.resolve({ generation: 1, rows: Array.from({ length: Math.max(0, Math.min(end, 100) - start) }, (_, i) => core.rowAt(start + i)) }),
+  );
+  // The new graph is complete and ends far above the position before the locate answers.
+  await replaceGraph(1, 100, true, false, { scope: "Mine", email: ANA });
+  for (let i = 0; i < 3; i++) await frame();
+  expect(scroller.scrollTop).toBe(before);
+  drawnWithoutBlank(scroller, blank, "summary 400");
+  expect(shown("summary m")).toBe(false);
+  await located.release();
+  await frame();
+  await frame();
+  expect(3 * ROW_HEIGHT).toBeGreaterThanOrEqual(scroller.scrollTop);
+  expect(4 * ROW_HEIGHT).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
+  drawnWithoutBlank(scroller, blank, "summary m4");
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+test("a failed locate after a scope change stops the wait: a shorter new graph is drawn at its end", async () => {
+  const onSelect = vi.fn();
+  const onError = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={row(400).oid} onSelect={onSelect} onError={onError} />);
+  await frame();
+  const scroller = screen.getByLabelText("Commit graph");
+  scroller.scrollTop = 400 * ROW_HEIGHT - VIEWPORT / 2;
+  fireEvent.scroll(scroller);
+  await frame();
+  await frame();
+  commands.graphIndexOf.mockRejectedValue({ kind: "Internal", message: "no" });
+  serveNew(100);
+  await replaceGraph(1, 100, true, false, { scope: "Mine", email: ANA });
+  for (let i = 0; i < 3; i++) await frame();
+  expect(onError).toHaveBeenCalledWith({ kind: "Internal", message: "no" });
+  expect(scroller.scrollTop).toBe(100 * ROW_HEIGHT - VIEWPORT);
+  expect(shown("summary n99")).toBe(true);
+});
