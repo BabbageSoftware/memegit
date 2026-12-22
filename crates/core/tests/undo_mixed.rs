@@ -726,6 +726,42 @@ async fn a_hard_reset_is_refused_when_a_folder_with_files_stands_where_a_tracked
 }
 
 #[tokio::test]
+async fn a_hard_reset_is_refused_for_an_assume_unchanged_file_replaced_by_a_folder() {
+    // The status read skips an entry flagged assume-valid; Git's reset does not. Variants:
+    // `d` the same in the target and at the tip, or different.
+    for differs in [false, true] {
+        let case = format!("d differs: {differs}");
+        let repo = TestRepo::new();
+        repo.write("base.txt", b"base\n");
+        repo.write("d", b"a tracked file\n");
+        let target = repo.commit("target");
+        if differs {
+            repo.write("d", b"a tracked file, at the tip\n");
+        } else {
+            repo.write("base.txt", b"base, at the tip\n");
+        }
+        repo.commit("tip");
+        repo.git(&["update-index", "--assume-unchanged", "d"]);
+        std::fs::remove_file(repo.path().join("d")).unwrap();
+        repo.write("d/e/x.txt", b"the person's\n");
+        let (writer, oplog) = repo.writer();
+        let before = repo.state();
+
+        let err = writer.reset(&target, ResetMode::Hard).await.unwrap_err();
+        assert_eq!(err.message, FOLDER_REFUSAL, "{case}");
+        assert!(
+            oplog
+                .list()
+                .iter()
+                .all(|e| !e.command.starts_with("git reset")),
+            "{case}"
+        );
+        assert_eq!(repo.read("d/e/x.txt"), b"the person's\n", "{case}");
+        assert_eq!(repo.state(), before, "{case}");
+    }
+}
+
+#[tokio::test]
 async fn a_hard_reset_with_an_empty_folder_where_a_tracked_file_was_goes_ahead_and_can_be_undone() {
     let repo = based();
     repo.write("d", b"a tracked file\n");
@@ -743,10 +779,6 @@ async fn a_hard_reset_with_an_empty_folder_where_a_tracked_file_was_goes_ahead_a
     undo_newest(&writer).await.unwrap();
     // Empty folders are not part of the state; `d` is absent again.
     assert!(!repo.path().join("d").is_file());
-    eprintln!(
-        "empty folder after undo: d exists = {}",
-        repo.path().join("d").exists()
-    );
     assert_eq!(repo.state(), before);
     assert_undone(&writer, step);
 }

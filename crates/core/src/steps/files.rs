@@ -1340,14 +1340,23 @@ fn same_kind(kind: SavedKind, mode: gix::object::tree::EntryKind) -> bool {
 /// now, on disk, a real folder holding at least one file, link or other entry at any
 /// depth: Git's hard reset deletes those to write the file back. Only the paths the
 /// status lists as changed are looked at (a file replaced by a folder is listed as
-/// deleted, a staged deletion too); a submodule is skipped. Reads the status the way the
-/// copy set does, so no filter program runs in-process; needs no undo record.
+/// deleted, a staged deletion too), and every index entry flagged assume-valid
+/// (`--assume-unchanged`, `core.ignoreStat`), which the status skips and Git's reset does
+/// not; a submodule is skipped. Reads the status the way the copy set does, so no filter
+/// program runs in-process; needs no undo record.
 pub(crate) fn folder_where_a_tracked_file_was(repo: &Repo) -> Result<Option<String>> {
-    let tracked = changes(repo)?.tracked;
+    let mut tracked = changes(repo)?.tracked;
     let gix = repo.gix_for_read()?;
     let index = gix
         .index_or_empty()
         .map_err(|e| list_failed("Could not read the index.", &e))?;
+    tracked.extend(
+        index
+            .entries()
+            .iter()
+            .filter(|entry| entry.flags.contains(gix::index::entry::Flags::ASSUME_VALID))
+            .filter_map(|entry| entry.path(&index).to_str().ok().map(str::to_owned)),
+    );
     for path in tracked {
         let full = repo.workdir().join(&path);
         if !std::fs::symlink_metadata(&full).is_ok_and(|meta| meta.is_dir()) {
