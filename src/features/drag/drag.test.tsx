@@ -209,8 +209,8 @@ describe("dragging onto the working row", () => {
   /** Presses the `feature` line and moves the pointer to `to`. */
   async function dragFeature(to: { clientX: number; clientY: number }) {
     fireEvent.pointerDown(line(), { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
-    fireEvent.pointerMove(line(), { clientX: 30, clientY: 30, pointerId: 1 });
-    fireEvent.pointerMove(nav(), { ...to, pointerId: 1 });
+    fireEvent.pointerMove(line(), { clientX: 30, clientY: 30, pointerId: 1, buttons: 1 });
+    fireEvent.pointerMove(nav(), { ...to, pointerId: 1, buttons: 1 });
     await settle();
   }
 
@@ -230,7 +230,7 @@ describe("dragging onto the working row", () => {
     expect(commands.forecast).toHaveBeenCalledWith(1, "Merge", "refs/heads/feature");
     expect(workingRow().textContent).toContain("Merge: a new merge commit would join feature into main, bringing in 2 commits.");
     expect(workingRow().textContent).not.toContain("Drop");
-    fireEvent.pointerMove(nav(), { ...OFF_ROW, pointerId: 1 });
+    fireEvent.pointerMove(nav(), { ...OFF_ROW, pointerId: 1, buttons: 1 });
     await settle();
     expect(workingRow().textContent).not.toContain("Merge:");
     expect(workingRow().textContent).toContain("Drop feature here to choose what to do with main");
@@ -241,7 +241,7 @@ describe("dragging onto the working row", () => {
     const chip = document.querySelector<HTMLElement>("[data-drag-chip]")!;
     expect(chip.textContent).toBe("feature");
     const at = chip.style.transform;
-    fireEvent.pointerMove(nav(), { clientX: 60, clientY: 420, pointerId: 1 });
+    fireEvent.pointerMove(nav(), { clientX: 60, clientY: 420, pointerId: 1, buttons: 1 });
     expect(chip.style.transform).not.toBe(at);
     fireEvent.pointerUp(nav(), { clientX: 60, clientY: 420, pointerId: 1 });
     await settle();
@@ -250,7 +250,7 @@ describe("dragging onto the working row", () => {
 
   test("a drag that ends off the row opens nothing and clears the ghost", async () => {
     await dragFeature(ON_ROW);
-    fireEvent.pointerMove(nav(), { ...OFF_ROW, pointerId: 1 });
+    fireEvent.pointerMove(nav(), { ...OFF_ROW, pointerId: 1, buttons: 1 });
     fireEvent.pointerUp(nav(), { ...OFF_ROW, pointerId: 1 });
     await settle();
     expect(screen.queryByRole("menu")).toBeNull();
@@ -276,6 +276,35 @@ describe("dragging onto the working row", () => {
     fireEvent.pointerUp(nav(), { ...ON_ROW, pointerId: 1 });
     await settle();
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  test("a move with no button down ends a drag whose pointer-up never came, with no effect", async () => {
+    await dragFeature(ON_ROW);
+    expect(workingRow().textContent).toContain("Merge:");
+    expect(document.body.style.userSelect).toBe("none");
+    fireEvent.pointerMove(nav(), { ...ON_ROW, pointerId: 1, buttons: 0 });
+    await settle();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.querySelector("[data-drag-chip]")).toBeNull();
+    expect(workingRow().textContent).not.toContain("Merge:");
+    expect(workingRow().getAttribute("data-drop")).toBeNull();
+    expect(document.body.style.userSelect).toBe("");
+    // Its listeners are gone: a later move with the button down and a release on the row do nothing.
+    fireEvent.pointerMove(nav(), { clientX: 60, clientY: ROW_TOP + 5, pointerId: 1, buttons: 1 });
+    fireEvent.pointerUp(nav(), { ...ON_ROW, pointerId: 1 });
+    await settle();
+    expect(document.querySelector("[data-drag-chip]")).toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  test("a move with no button down ends a press that was not yet a drag", async () => {
+    fireEvent.pointerDown(line(), { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(line(), { clientX: 11, clientY: 10, pointerId: 1, buttons: 0 });
+    // The pointer-up never came; a later move past the threshold starts nothing.
+    fireEvent.pointerMove(nav(), { ...ON_ROW, pointerId: 1, buttons: 1 });
+    await settle();
+    expect(document.querySelector("[data-drag-chip]")).toBeNull();
+    expect(workingRow().getAttribute("data-drop")).toBeNull();
   });
 
   /** Drags `feature` off the row, ends the drag by `how` with the button held, and waits 1,000 ms. */
@@ -369,19 +398,19 @@ describe("dragging onto the working row", () => {
   test("a secondary button, a modifier key or 3 px of movement start no drag; the 3 px press still jumps", async () => {
     const chip = () => document.querySelector("[data-drag-chip]");
     fireEvent.pointerDown(line(), { button: 2, clientX: 10, clientY: 10, pointerId: 1 });
-    fireEvent.pointerMove(nav(), { ...OFF_ROW, pointerId: 1 });
+    fireEvent.pointerMove(nav(), { ...OFF_ROW, pointerId: 1, buttons: 1 });
     await settle();
     expect(chip()).toBeNull();
     fireEvent.pointerUp(nav(), { ...OFF_ROW, pointerId: 1 });
 
     fireEvent.pointerDown(line(), { button: 0, metaKey: true, clientX: 10, clientY: 10, pointerId: 1 });
-    fireEvent.pointerMove(nav(), { ...OFF_ROW, pointerId: 1 });
+    fireEvent.pointerMove(nav(), { ...OFF_ROW, pointerId: 1, buttons: 1 });
     await settle();
     expect(chip()).toBeNull();
     fireEvent.pointerUp(nav(), { ...OFF_ROW, pointerId: 1 });
 
     fireEvent.pointerDown(line(), { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
-    fireEvent.pointerMove(line(), { clientX: 13, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(line(), { clientX: 13, clientY: 10, pointerId: 1, buttons: 1 });
     await settle();
     expect(chip()).toBeNull();
     expect(workingRow().textContent).not.toContain("Drop");
@@ -398,7 +427,7 @@ describe("dragging onto the working row", () => {
     });
     await act(async () => handle.current!.refresh());
     await settle();
-    fireEvent.pointerMove(nav(), { ...ON_ROW, pointerId: 1 });
+    fireEvent.pointerMove(nav(), { ...ON_ROW, pointerId: 1, buttons: 1 });
     fireEvent.pointerUp(nav(), { ...ON_ROW, pointerId: 1 });
     await settle();
     expect(screen.getByRole("menu", { name: "feature and main" })).toBeTruthy();

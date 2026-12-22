@@ -22,6 +22,7 @@ const commands = vi.hoisted(() => ({
   diffWorktreeFile: vi.fn(),
   commit: vi.fn(),
   opCancel: vi.fn(),
+  forecast: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -398,4 +399,34 @@ test("the running band offers Cancel for a local write; a cancelled commit frees
   expect(writeInFlight(5)).toBeNull();
   expect(screen.queryByText(/Committing…/)).toBeNull();
   expect(screen.queryByRole("button", { name: "Cancel Committing" })).toBeNull();
+});
+
+test("a branch dragged from the list onto the working row opens the drop menu, runs nothing, and goes with the branch", async () => {
+  vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+  vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+  vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+  commands.forecast.mockResolvedValue({ Adds: { parents: [oidOf(1), oidOf(300)], joins: 2 } });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  const line = await screen.findByRole("button", { name: "feat/x" });
+  await frame();
+  const workingRow = screen.getByRole("button", { name: /^Working changes/ });
+  workingRow.getBoundingClientRect = () => new DOMRect(200, 50, 600, ROW_HEIGHT);
+  const onRow = { clientX: 300, clientY: 60 };
+  fireEvent.pointerDown(line, { button: 0, clientX: 10, clientY: 200, pointerId: 1 });
+  fireEvent.pointerMove(line, { clientX: 30, clientY: 200, pointerId: 1, buttons: 1 });
+  fireEvent.pointerMove(line, { ...onRow, pointerId: 1, buttons: 1 });
+  fireEvent.pointerUp(line, { ...onRow, pointerId: 1 });
+  await act(async () => {});
+  expect(screen.getByRole("menu", { name: "feat/x and main" })).toBeTruthy();
+  expect(workingRow.textContent).toContain("Merge:");
+  expect(commands.merge).not.toHaveBeenCalled();
+
+  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [] });
+  await emit("changed", { id: 5, scopes: ["Refs"] });
+  await act(async () => {});
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(workingRow.textContent).not.toContain("Merge:");
+  expect(commands.merge).not.toHaveBeenCalled();
+  // Ends the click swallowing after the drop.
+  fireEvent.pointerDown(document.body);
 });

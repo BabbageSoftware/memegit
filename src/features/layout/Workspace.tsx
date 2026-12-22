@@ -1,11 +1,12 @@
 /**
  * One open repository's window (§7.8): references on the left, the commit graph in the
  * centre, on the right the selected commit's details or, when no commit is selected,
- * the working changes (also chosen with the working row pinned above the graph), and along the bottom the collapsible panel (`BottomPanel`) with the
- * chosen file's diff or the operation log. The side panes are resizable; the graph has
- * its scope chips and search box above it. Above them: the toolbar, the banner of a
- * stopped merge, rebase, cherry-pick or revert, and, while a write of this repository
- * runs, a line saying what is running, with Cancel (every write can be cancelled).
+ * the working changes (also chosen with the working row pinned above the graph), and
+ * along the bottom the collapsible panel (`BottomPanel`) with the chosen file's diff or
+ * the operation log. The side panes are resizable; the graph has its scope chips and
+ * search box above it. Above them: the toolbar, the banner of a stopped merge, rebase,
+ * cherry-pick or revert, and, while a write of this repository runs, a line saying what
+ * is running, with Cancel (every write can be cancelled).
  *
  * What it shows (the selected commit, the graph's scroll position, the pane widths, the
  * search and the open diff) is kept per tab in `viewState.ts`, so switching tabs and

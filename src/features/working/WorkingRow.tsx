@@ -4,7 +4,8 @@
  * 0's dots are drawn, then `Working changes`, then the summary in the muted colour.
  *
  * It is a button, pressed while no commit is selected; choosing it shows the working
- * changes. Down moves the focus to the graph; no other key does anything here.
+ * changes. A click gives it the focus (WebKit gives a clicked button none), so Down after
+ * a click works. Down moves the focus to the graph; no other key does anything here.
  *
  * While a ghost is current (an action about to be chosen), its sentence stands in place of
  * the summary, in the accent colour, and is said again in a polite live region; the row
@@ -21,14 +22,14 @@
  * It is 24 px tall whatever it holds, before the first status too: the graph's scroller
  * below it redraws whenever its height changes.
  */
-import type { KeyboardEvent, Ref } from "react";
+import type { KeyboardEvent, MouseEvent, Ref } from "react";
 import type { RepoId } from "../../ipc/bindings";
 import { useStatus } from "../changes/statusStore";
 import { useDrag } from "../drag/drag";
 import { useGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostSentence } from "../ghost/ghostText";
 import { LANE_0_X, ROW_HEIGHT } from "../graph/draw";
-import { workingName, workingSummary } from "./workingText";
+import { nameOf, summaryOf, workingParts } from "./workingText";
 
 const RING = 7;
 
@@ -59,6 +60,8 @@ type Props = {
 
 export function WorkingRow({ repoId, selected, onChoose, onDown, ref }: Props) {
   const status = useStatus(repoId);
+  // Worked out once a render, for the name and the summary.
+  const parts = workingParts(status);
   const ghost = useGhost(repoId);
   const sentence = ghost === null ? null : ghostSentence(ghost);
   const kind = ghost === null ? undefined : outcome(ghost);
@@ -69,13 +72,16 @@ export function WorkingRow({ repoId, selected, onChoose, onDown, ref }: Props) {
       <button
         ref={ref}
         type="button"
-        aria-label={workingName(status)}
+        aria-label={nameOf(parts)}
         aria-pressed={selected}
         data-ghost={kind}
         data-drop={drop}
         style={{ height: `${ROW_HEIGHT}px` }}
         className={`${ROW} ${selected ? "bg-(--mg-selection)" : "hover:bg-surface"} ${drop === "over" ? DROP_OVER : ""}`}
-        onClick={onChoose}
+        onClick={(e: MouseEvent<HTMLButtonElement>) => {
+          e.currentTarget.focus();
+          onChoose();
+        }}
         onKeyDown={(e: KeyboardEvent) => {
           if (e.key !== "ArrowDown") return;
           e.preventDefault();
@@ -91,7 +97,7 @@ export function WorkingRow({ repoId, selected, onChoose, onDown, ref }: Props) {
         {drop === "ready" ? (
           <span className="min-w-0 truncate text-fg-muted">{`Drop ${drag!.name} here to choose what to do with ${drag!.branch}`}</span>
         ) : sentence === null ? (
-          <span className="min-w-0 truncate text-fg-muted">{workingSummary(status)}</span>
+          <span className="min-w-0 truncate text-fg-muted">{summaryOf(parts)}</span>
         ) : (
           <span className="min-w-0 truncate text-accent">{sentence}</span>
         )}

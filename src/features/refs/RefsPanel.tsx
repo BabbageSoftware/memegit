@@ -9,7 +9,8 @@
  * A branch that is not the current one, a remote branch and a tag that names a commit can
  * be dragged (`drag/drag.ts`): a press on its line is watched, and the list's own element,
  * which outlives the lines (they leave the document as the list scrolls), holds the
- * pointer while dragging. What is dragged is the reference as it was when pressed.
+ * pointer while dragging. What is dragged is the reference as it was when pressed. Such a
+ * press cancels its `mousedown`'s default, so no text selection scrolls the list.
  */
 import {
   useEffect,
