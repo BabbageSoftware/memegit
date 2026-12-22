@@ -228,9 +228,8 @@ pub enum Forecast {
     Unknown,
 }
 
-impl Repo {
-    pub fn forecast(&self, kind: ForecastKind, rev: &str) -> Result<Forecast>;
-}
+/// In the core's `read` module, beside the references read.
+pub fn forecast(repo: &Repo, kind: ForecastKind, rev: &str) -> Result<Forecast>;
 ```
 
 `rev` is a full reference name or a full commit id, as the writes take it. Ids are full
