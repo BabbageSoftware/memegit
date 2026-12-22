@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::TestRepo;
 use memegit_core::Repo;
-use memegit_core::graph::{GraphLen, GraphOptions, GraphRow, GraphStore};
+use memegit_core::graph::{GraphLen, GraphOptions, GraphRow, GraphScope, GraphStore};
 use memegit_core::read::refs::{RefKind, RefLabel};
 
 /// A limit above every history these tests walk.
@@ -851,5 +851,227 @@ fn a_commit_reached_and_not_loaded_is_known_to_be_past_the_limit() {
         // A graph that holds its whole history has nothing past its limit.
         let whole = limited(&t.repo(), 100, exact);
         assert!(!whole.past_limit(&ids[1]) && !whole.past_limit(&loose));
+    }
+}
+
+/// Starts a store of at most `limit` commits in `scope`, streaming or exact, and waits for it.
+fn scoped(repo: &Repo, scope: GraphScope, limit: u32, exact: bool) -> GraphStore {
+    let options = GraphOptions {
+        limit,
+        scope,
+        email: None,
+    };
+    wait(if exact {
+        GraphStore::start_exact(repo, options, |_| {})
+    } else {
+        GraphStore::start(repo, options, |_| {})
+    })
+}
+
+fn summaries(store: &GraphStore) -> Vec<String> {
+    all_rows(store).into_iter().map(|r| r.summary).collect()
+}
+
+/// The commits of [`branch_history`].
+struct Branches {
+    m1: String,
+    m2: String,
+    s1: String,
+    u1: String,
+}
+
+/// `main`: m1 ← m2, checked out; `side`: m1 ← s1; `refs/remotes/origin/main`: m1 ← u1;
+/// `main`'s upstream is `origin/main`. Commit times rise in the order m1, s1, u1, m2.
+fn branch_history(t: &TestRepo) -> Branches {
+    let m1 = t.commit_at("m1", T + 1);
+    t.git(&["checkout", "-q", "-b", "side"]);
+    let s1 = t.commit_at("s1", T + 2);
+    // A commit only the remote branch reaches, as a fetch leaves it.
+    t.git(&["checkout", "-q", "--detach", &m1]);
+    let u1 = t.commit_at("u1", T + 3);
+    t.git(&["update-ref", "refs/remotes/origin/main", &u1]);
+    t.git(&["checkout", "-q", "main"]);
+    let m2 = t.commit_at("m2", T + 4);
+    t.git(&[
+        "config",
+        "remote.origin.url",
+        "https://example.invalid/repo.git",
+    ]);
+    t.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    t.git(&["config", "branch.main.remote", "origin"]);
+    t.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    Branches { m1, m2, s1, u1 }
+}
+
+#[test]
+fn current_branch_shows_head_and_its_upstream_only() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let b = branch_history(&t);
+        let store = scoped(&t.repo(), GraphScope::CurrentBranch, ALL, exact);
+        assert_eq!(summaries(&store), ["m2", "u1", "m1"], "exact: {exact}");
+        assert_eq!(store.index_of(&b.s1), None, "exact: {exact}");
+        // The order All gives the same commits.
+        let all = scoped(&t.repo(), GraphScope::All, ALL, exact);
+        let in_all: Vec<String> = summaries(&all).into_iter().filter(|s| s != "s1").collect();
+        assert_eq!(summaries(&store), in_all, "exact: {exact}");
+        assert!(store.error().is_none(), "exact: {exact}");
+    }
+}
+
+#[test]
+fn current_branch_keeps_labels_on_rows_it_shows() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let b = branch_history(&t);
+        t.git(&["tag", "v1", &b.m1]);
+        t.git(&["branch", "other", &b.m1]);
+        let store = scoped(&t.repo(), GraphScope::CurrentBranch, ALL, exact);
+        let rows = all_rows(&store);
+        let m1 = rows.iter().find(|r| r.oid == b.m1).expect("m1 has a row");
+        let label = |name: &str, kind| RefLabel {
+            name: name.into(),
+            kind,
+        };
+        assert_eq!(
+            m1.refs,
+            [label("other", RefKind::Local), label("v1", RefKind::Tag)],
+            "exact: {exact}"
+        );
+        assert_eq!(
+            rows[0].refs,
+            [label("HEAD", RefKind::Head), label("main", RefKind::Local)],
+            "exact: {exact}"
+        );
+    }
+}
+
+#[test]
+fn current_branch_follows_an_upstream_that_is_a_local_branch() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        branch_history(&t);
+        t.git(&["config", "branch.main.remote", "."]);
+        t.git(&["config", "branch.main.merge", "refs/heads/side"]);
+        let store = scoped(&t.repo(), GraphScope::CurrentBranch, ALL, exact);
+        assert_eq!(summaries(&store), ["m2", "s1", "m1"], "exact: {exact}");
+    }
+}
+
+/// A change made to [`branch_history`] before a test walks it.
+type Change = fn(&TestRepo, &Branches);
+
+#[test]
+fn current_branch_is_head_alone_without_a_usable_upstream() {
+    let cases: [(&str, Change); 4] = [
+        ("no upstream configured", |t, _| {
+            t.git(&["config", "--unset", "branch.main.remote"]);
+            t.git(&["config", "--unset", "branch.main.merge"]);
+        }),
+        ("upstream deleted", |t, _| {
+            t.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        }),
+        ("no such remote", |t, _| {
+            t.git(&["config", "branch.main.remote", "nowhere"]);
+        }),
+        ("detached HEAD", |t, b| {
+            t.git(&["checkout", "-q", "--detach", &b.m2]);
+        }),
+    ];
+    for (case, change) in cases {
+        for exact in [false, true] {
+            let t = TestRepo::new();
+            let b = branch_history(&t);
+            change(&t, &b);
+            let store = scoped(&t.repo(), GraphScope::CurrentBranch, ALL, exact);
+            assert_eq!(summaries(&store), ["m2", "m1"], "{case}, exact: {exact}");
+            assert!(store.error().is_none(), "{case}, exact: {exact}");
+        }
+    }
+}
+
+#[test]
+fn current_branch_of_a_branch_with_no_commit_shows_its_upstream() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        branch_history(&t);
+        t.git(&["checkout", "-q", "--orphan", "fresh"]);
+        let without = scoped(&t.repo(), GraphScope::CurrentBranch, ALL, exact);
+        assert_eq!(
+            without.len(),
+            GraphLen {
+                known: 0,
+                complete: true,
+                truncated: false,
+            },
+            "exact: {exact}"
+        );
+        assert!(without.error().is_none(), "exact: {exact}");
+        t.git(&["config", "branch.fresh.remote", "origin"]);
+        t.git(&["config", "branch.fresh.merge", "refs/heads/main"]);
+        let store = scoped(&t.repo(), GraphScope::CurrentBranch, ALL, exact);
+        assert_eq!(summaries(&store), ["u1", "m1"], "exact: {exact}");
+        assert!(store.error().is_none(), "exact: {exact}");
+    }
+}
+
+#[test]
+fn current_branch_obeys_the_limit() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let ids: Vec<String> = (0..10)
+            .map(|i| t.commit_at(&format!("c{i}"), T + i))
+            .collect();
+        let store = scoped(&t.repo(), GraphScope::CurrentBranch, 4, exact);
+        assert_eq!(
+            store.len(),
+            GraphLen {
+                known: 4,
+                complete: true,
+                truncated: true,
+            },
+            "exact: {exact}"
+        );
+        assert!(store.past_limit(&ids[5]), "exact: {exact}");
+    }
+}
+
+#[test]
+fn a_branch_left_out_by_the_scope_is_outside_it() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let b = branch_history(&t);
+        let tree = t.git(&["rev-parse", "HEAD^{tree}"]);
+        let loose = t.git(&["commit-tree", &tree, "-p", &b.m2, "-m", "loose"]);
+        let store = scoped(&t.repo(), GraphScope::CurrentBranch, ALL, exact);
+        assert!(store.outside_scope(&b.s1), "exact: {exact}");
+        assert!(!store.outside_scope(&b.m1), "has a row, exact: {exact}");
+        assert!(!store.outside_scope(&loose), "no reference, exact: {exact}");
+        assert!(!store.outside_scope("not an id"), "exact: {exact}");
+        let all = scoped(&t.repo(), GraphScope::All, ALL, exact);
+        assert!(!all.outside_scope(&b.s1), "exact: {exact}");
+        assert!(!all.outside_scope(&b.u1), "exact: {exact}");
+
+        // Past the limit: c0 ← … ← c9 on main, a tag on c1, limit 4.
+        let t = TestRepo::new();
+        let ids: Vec<String> = (0..10)
+            .map(|i| t.commit_at(&format!("c{i}"), T + i))
+            .collect();
+        t.git(&["tag", "old", &ids[1]]);
+        let all = scoped(&t.repo(), GraphScope::All, 4, exact);
+        assert!(!all.outside_scope(&ids[1]), "exact: {exact}");
+        assert!(all.past_limit(&ids[1]), "exact: {exact}");
+        let current = scoped(&t.repo(), GraphScope::CurrentBranch, 4, exact);
+        assert!(!current.outside_scope(&ids[5]), "exact: {exact}");
+        assert!(current.past_limit(&ids[5]), "exact: {exact}");
+        assert!(
+            current.outside_scope(&ids[1]),
+            "never reached, exact: {exact}"
+        );
+        assert!(!current.past_limit(&ids[1]), "exact: {exact}");
     }
 }

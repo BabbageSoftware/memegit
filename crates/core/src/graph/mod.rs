@@ -2,6 +2,11 @@
 //! most a limit given when it starts), newest first with children above their parents,
 //! each on a lane with the lines that join it to its parents. [`GraphStore`] walks the history on its own thread and answers row,
 //! position and search queries while the walk is still going.
+//!
+//! A [`GraphScope`], given with the limit in [`GraphOptions`], narrows what the graph
+//! shows. `CurrentBranch` changes only where the walk starts: HEAD and the upstream of the
+//! checked-out branch instead of every reference. Labels are still read from every
+//! reference, and order, lanes and the limit work as in `All`.
 
 mod layout;
 mod search;

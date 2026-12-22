@@ -38,7 +38,7 @@ use gix::objs::commit::MessageRef;
 use gix::prelude::Find;
 
 use super::layout::{Column, Lanes, Log, Packed, TooManyLanes};
-use super::{GraphLen, GraphOptions, GraphRow, search};
+use super::{GraphLen, GraphOptions, GraphRow, GraphScope, search};
 use crate::read::read_error;
 use crate::read::refs::{RefKind, RefLabel};
 use crate::{CoreError, ErrorKind, Repo};
@@ -56,6 +56,8 @@ const PUBLISH_EVERY: Duration = Duration::from_millis(20);
 pub struct GraphStore {
     shared: Arc<Shared>,
     walker: Option<Thread>,
+    /// The scope the store was started in.
+    scope: GraphScope,
 }
 
 struct Shared {
@@ -159,6 +161,11 @@ impl GraphStore {
     /// run off the bottom of the last row. With commit times far out of order, a loaded
     /// commit can lack its line up to a child that is not loaded (the child's time was
     /// older than the cut).
+    ///
+    /// `options.scope` chooses the commits the walk starts from: in `All` (and, for now,
+    /// `Mine`) HEAD and every branch, remote branch and tag; in `CurrentBranch` HEAD and
+    /// the upstream of the checked-out branch, when it has one that exists. Every scope
+    /// labels rows with all the references pointing at them.
     pub fn start(
         repo: &Repo,
         options: GraphOptions,
@@ -184,6 +191,7 @@ impl GraphStore {
         options: GraphOptions,
         on_progress: impl Fn(GraphLen) + Send + 'static,
     ) -> Self {
+        let scope = options.scope;
         let shared = Arc::new(Shared {
             data: RwLock::new(Data::default()),
             stop: AtomicBool::new(false),
@@ -202,7 +210,11 @@ impl GraphStore {
                 None
             }
         };
-        GraphStore { shared, walker }
+        GraphStore {
+            shared,
+            walker,
+            scope,
+        }
     }
 
     /// Rows known so far, and whether the walk has ended.
@@ -240,22 +252,8 @@ impl GraphStore {
 
     /// The row of commit `oid` (a full 40-character id), if it is known yet.
     pub fn index_of(&self, oid: &str) -> Option<u32> {
-        let valid = oid.len() == 40 && oid.bytes().all(|b| b.is_ascii_hexdigit());
-        let id = ObjectId::from_hex(oid.to_ascii_lowercase().as_bytes())
-            .ok()
-            .filter(|_| valid)?;
-        let data = read(&self.shared);
-        let known = data.len.known as usize;
-        let row = if data.by_oid.is_empty() {
-            (0..known).find(|&row| data.oid(row) == id)?
-        } else {
-            let at = data
-                .by_oid
-                .binary_search_by(|&r| data.oid(r as usize).cmp(&id))
-                .ok()?;
-            data.by_oid[at] as usize
-        };
-        (row < known).then_some(row as u32)
+        let id = parse_id(oid)?;
+        row_of(&read(&self.shared), id).map(|row| row as u32)
     }
 
     /// Whether commit `oid` (a full 40-character id) was reached by the walk and not
@@ -264,14 +262,30 @@ impl GraphStore {
     /// reference reaches, such as a stash, or one older than those reached). Meaningful
     /// once complete.
     pub fn past_limit(&self, oid: &str) -> bool {
-        let valid = oid.len() == 40 && oid.bytes().all(|b| b.is_ascii_hexdigit());
-        let Some(id) = ObjectId::from_hex(oid.to_ascii_lowercase().as_bytes())
-            .ok()
-            .filter(|_| valid)
-        else {
+        let Some(id) = parse_id(oid) else {
             return false;
         };
         read(&self.shared).unloaded.binary_search(&id).is_ok()
+    }
+
+    /// Whether commit `oid` (a full 40-character id) has no row because of the scope.
+    /// Meaningful once complete. Always `false` in scope `All`, for a commit that has a
+    /// row, and for one `past_limit` is true for.
+    ///
+    /// In `CurrentBranch`: a commit a reference points at that the walk never reached
+    /// (another branch, or a tag off this branch's history). A commit no reference points
+    /// at, such as an ancestor of another branch, is not known to be outside: `false`.
+    pub fn outside_scope(&self, oid: &str) -> bool {
+        if self.scope == GraphScope::All {
+            return false;
+        }
+        let Some(id) = parse_id(oid) else {
+            return false;
+        };
+        let data = read(&self.shared);
+        data.labels.contains_key(&id)
+            && row_of(&data, id).is_none()
+            && data.unloaded.binary_search(&id).is_err()
     }
 
     /// Rows, ascending, whose full message or author name or email contains `query`
@@ -306,6 +320,29 @@ impl Drop for GraphStore {
             walker.unpark();
         }
     }
+}
+
+/// The id `oid` names when it is a full 40-character hexadecimal id.
+fn parse_id(oid: &str) -> Option<ObjectId> {
+    let valid = oid.len() == 40 && oid.bytes().all(|b| b.is_ascii_hexdigit());
+    ObjectId::from_hex(oid.to_ascii_lowercase().as_bytes())
+        .ok()
+        .filter(|_| valid)
+}
+
+/// The row of commit `id` among the rows known.
+fn row_of(data: &Data, id: ObjectId) -> Option<usize> {
+    let known = data.len.known as usize;
+    let row = if data.by_oid.is_empty() {
+        (0..known).find(|&row| data.oid(row) == id)?
+    } else {
+        let at = data
+            .by_oid
+            .binary_search_by(|&r| data.oid(r as usize).cmp(&id))
+            .ok()?;
+        data.by_oid[at] as usize
+    };
+    (row < known).then_some(row)
 }
 
 fn read(shared: &Shared) -> RwLockReadGuard<'_, Data> {
@@ -490,6 +527,8 @@ struct Walk<'a> {
     mode: Mode,
     /// Commits the store may hold.
     limit: usize,
+    /// Which commits the walk starts from.
+    scope: GraphScope,
     /// Commits taken from the queue.
     taken: usize,
     /// The walk stopped at `limit` with commits reached and not taken.
@@ -532,6 +571,7 @@ impl<'a> Walk<'a> {
             shared,
             mode,
             limit: options.limit as usize,
+            scope: options.scope,
             taken: 0,
             truncated: false,
             unloaded: Vec::new(),
@@ -771,19 +811,29 @@ impl<'a> Walk<'a> {
         len
     }
     /// Reads HEAD and every branch, remote branch and tag, records their labels for the
-    /// rows, and returns the commits they point at: HEAD first, then by reference name.
+    /// rows (in every scope), and returns the commits the walk starts from. In `All` and
+    /// `Mine`: the commits they all point at, HEAD first, then by reference name. In
+    /// `CurrentBranch`: HEAD's commit, then the commit of the checked-out branch's
+    /// upstream (see [`upstream_of`]) when it has one.
     fn tips(&mut self) -> Vec<ObjectId> {
         let mut tips = Vec::new();
         let mut labels: HashMap<ObjectId, Vec<RefLabel>> = HashMap::new();
-        if let Ok(head) = self.gix.head()
-            && let Some(id) = head.id()
-        {
-            let id = id.detach();
-            tips.push(id);
-            labels.entry(id).or_default().push(RefLabel {
-                name: "HEAD".into(),
-                kind: RefKind::Head,
-            });
+        let every_ref = self.scope != GraphScope::CurrentBranch;
+        if let Ok(head) = self.gix.head() {
+            if let Some(id) = head.id() {
+                let id = id.detach();
+                tips.push(id);
+                labels.entry(id).or_default().push(RefLabel {
+                    name: "HEAD".into(),
+                    kind: RefKind::Head,
+                });
+            }
+            if !every_ref
+                && let Some(branch) = head.referent_name()
+                && let Some(upstream) = upstream_of(&self.gix, branch)
+            {
+                tips.push(upstream);
+            }
         }
         let mut refs = Vec::new();
         if let Ok(platform) = self.gix.references() {
@@ -817,7 +867,9 @@ impl<'a> Walk<'a> {
         }
         refs.sort_by(|a, b| a.0.cmp(&b.0));
         for (_, kind, name, id) in refs {
-            tips.push(id);
+            if every_ref {
+                tips.push(id);
+            }
             labels.entry(id).or_default().push(RefLabel { name, kind });
         }
         let rank = |kind: &RefKind| match kind {
@@ -1028,6 +1080,27 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// The commit the upstream of local branch `branch` points at: the reference
+/// `branch.<name>.merge` names when `branch.<name>.remote` is `.` (a local branch),
+/// otherwise its remote-tracking reference. `None` when no upstream is configured, the
+/// remote or the reference does not exist, or anything on the way fails.
+fn upstream_of(gix: &gix::Repository, branch: &gix::refs::FullNameRef) -> Option<ObjectId> {
+    use gix::remote::Direction;
+    let local = gix
+        .config_snapshot()
+        .plumbing()
+        .string_by("branch", Some(branch.shorten()), "remote")
+        .is_some_and(|remote| remote.as_slice() == b".");
+    let name = if local {
+        gix.branch_remote_ref_name(branch, Direction::Fetch)?.ok()?
+    } else {
+        gix.branch_remote_tracking_ref_name(branch, Direction::Fetch)?
+            .ok()?
+    };
+    let mut reference = gix.try_find_reference(name.as_ref()).ok()??;
+    Some(reference.peel_to_id().ok()?.detach())
+}
+
 /// Why a commit could not be reached.
 enum Reach {
     Missing,
@@ -1219,6 +1292,7 @@ mod tests {
         let store = GraphStore {
             shared,
             walker: None,
+            scope: GraphScope::All,
         };
         assert_eq!(
             store.len(),
