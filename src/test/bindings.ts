@@ -72,6 +72,8 @@ export function resetBindings(): void {
   commands.graphIndexOf.mockResolvedValue({ generation: 0, index: null });
   commands.graphSearch.mockResolvedValue({ generation: 0, rows: [], complete: true });
   commands.repoGone.mockResolvedValue(false);
+  // Asked for whenever the palette opens with none held.
+  commands.previewTemplates.mockResolvedValue([]);
   commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: [], in_progress: null });
   commands.promptCurrent.mockResolvedValue([]);
   commands.oplogList.mockResolvedValue([]);
