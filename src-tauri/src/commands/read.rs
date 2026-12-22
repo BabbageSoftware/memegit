@@ -7,6 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use memegit_core::graph::{GraphRow, GraphScope};
 use memegit_core::read::commits::{self, CommitDetails};
 use memegit_core::read::diff::{self, FileDiff, WorktreeSide};
+use memegit_core::read::forecast::{Forecast, ForecastKind};
 use memegit_core::read::refs::{self, Refs};
 use memegit_core::read::status::{self, Status};
 use memegit_core::{CoreError, ErrorKind, Repo};
@@ -84,6 +85,32 @@ pub struct GraphMatches {
 pub async fn refs_list(state: State<'_, AppState>, id: RepoId) -> Result<Refs, CoreError> {
     let repo = state.repo(id)?;
     blocking(repo, |repo| refs::list(&repo)).await
+}
+
+/// What a merge, rebase, cherry-pick, revert or reset of `rev` would do to the current
+/// branch, worked out without running Git. `rev` is a full reference name or a full
+/// commit id.
+#[tauri::command]
+pub async fn forecast(
+    state: State<'_, AppState>,
+    id: RepoId,
+    kind: ForecastKind,
+    rev: String,
+) -> Result<Forecast, CoreError> {
+    forecast_in(&state, id, kind, rev).await
+}
+
+async fn forecast_in(
+    state: &AppState,
+    id: RepoId,
+    kind: ForecastKind,
+    rev: String,
+) -> Result<Forecast, CoreError> {
+    let repo = state.repo(id)?;
+    blocking(repo, move |repo| {
+        memegit_core::read::forecast::forecast(&repo, kind, &rev)
+    })
+    .await
 }
 
 /// One commit's message, people, parents and changed files. `oid` is a full 40-character id.
@@ -551,6 +578,26 @@ mod tests {
         let state = AppState::without_settings(memegit_core::platform::locate_git());
         let id = state.open(&path).unwrap().id;
         (dir, state, id, side)
+    }
+
+    #[test]
+    fn forecast_answers_moves_for_a_fast_forward() {
+        let (_dir, state, id, side) = open_branched();
+        let got = tauri::async_runtime::block_on(forecast_in(
+            &state,
+            id,
+            ForecastKind::Merge,
+            "refs/heads/side".into(),
+        ))
+        .unwrap();
+        assert_eq!(
+            got,
+            Forecast::Moves {
+                to: side,
+                leaves: 0,
+                joins: 1
+            }
+        );
     }
 
     /// An app state with one open repository, `a`, whose folder is reported gone.

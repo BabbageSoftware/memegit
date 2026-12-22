@@ -33,6 +33,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::repo::session_restore,
             commands::repo::tab_activate,
             commands::read::refs_list,
+            commands::read::forecast,
             commands::read::commit_details,
             commands::read::graph_rows,
             commands::read::graph_len,

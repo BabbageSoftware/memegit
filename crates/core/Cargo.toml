@@ -42,3 +42,7 @@ harness = false
 [[bench]]
 name = "undo"
 harness = false
+
+[[bench]]
+name = "forecast"
+harness = false

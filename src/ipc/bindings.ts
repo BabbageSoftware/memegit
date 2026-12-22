@@ -34,6 +34,12 @@ export const commands = {
 	tabActivate: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<null>("tab_activate", { id }, options),
 	/** HEAD, branches with their upstream counts, remote branches, tags and stashes. */
 	refsList: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<Refs_Serialize>("refs_list", { id }, options),
+	/**
+	 * What a merge, rebase, cherry-pick, revert or reset of `rev` would do to the current
+	 * branch, worked out without running Git. `rev` is a full reference name or a full
+	 * commit id.
+	 */
+	forecast: (id: RepoId, kind: ForecastKind, rev: string, options?: InvokeOptions) => __TAURI_INVOKE<Forecast>("forecast", { id, kind, rev }, options),
 	/** One commit's message, people, parents and changed files. `oid` is a full 40-character id. */
 	commitDetails: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<CommitDetails_Serialize>("commit_details", { id, oid }, options),
 	/** Graph rows `start..end`, clamped to the rows known, with the generation they belong to. */
@@ -711,6 +717,34 @@ export type FileDiff_Serialize = {
 	 */
 	stamp: string,
 };
+
+/**  What the action would do to the current branch. Ids are full 40-character ids. */
+export type Forecast = 
+/**  It would change nothing. */
+"Nothing" | 
+/**  The branch would point at existing commit `to`: `leaves` commits stop being part of it, `joins` become part of it. */
+({ Moves: {
+	to: string,
+	leaves: number,
+	joins: number,
+} }) & { Adds?: never; Copies?: never } | 
+/**  One new commit on top of HEAD with these parents (HEAD's commit first), bringing in `joins` commits. */
+({ Adds: {
+	parents: string[],
+	joins: number,
+} }) & { Copies?: never; Moves?: never } | 
+/**  Up to `commits` commits of the branch would be copied on top of `onto`. */
+({ Copies: {
+	onto: string,
+	commits: number,
+} }) & { Adds?: never; Moves?: never } | 
+/**  Git would most likely find nothing to do and stop. */
+"Moot" | 
+/**  Not worked out. */
+"Unknown";
+
+/**  The action a forecast is asked about. */
+export type ForecastKind = "Merge" | "Rebase" | "CherryPick" | "Revert" | "Reset";
 
 /**  Where a commit is in one generation of a repository's commit graph. */
 export type GraphIndex = GraphIndex_Serialize | GraphIndex_Deserialize;

@@ -210,11 +210,41 @@ const QUEUED: u8 = 4;
 /// Already taken from the queue and counted.
 const SEEN: u8 = 8;
 
+/// How far [`walk`] may go.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WalkLimits {
+    /// Gives up once it has taken this many commits from the queue; `None`: never.
+    pub commits: Option<usize>,
+    /// Gives up when a commit it must read is not in the repository (the edge of a
+    /// shallow clone), where counts would be wrong. Otherwise the walk ends quietly on
+    /// that path.
+    pub stop_at_missing: bool,
+}
+
+impl WalkLimits {
+    /// No limit, and a missing commit ends only its own path: the branch list's counts.
+    pub const NONE: Self = Self {
+        commits: None,
+        stop_at_missing: false,
+    };
+}
+
+/// What [`walk`] found between two commits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Walk {
+    /// Commits reachable from the first commit but not the second.
+    pub ahead: u32,
+    /// Commits reachable from the second commit but not the first.
+    pub behind: u32,
+    /// Whether a commit counted in `ahead` is a merge.
+    pub ahead_merge: bool,
+    /// The walk stopped at one of its [`WalkLimits`]: the other fields mean nothing.
+    pub gave_up: bool,
+}
+
 /// Counts commits reachable from `local` but not `upstream` (ahead), and the reverse
-/// (behind). Walks newest first from both tips and stops once every queued commit is
-/// reachable from both and older than every commit counted, so only the commits since the
-/// two sides diverged are read. Commits with equal times (common in scripted history) are
-/// walked until a shared ancestor could no longer be miscounted.
+/// (behind), for the branch list: no limit, and a commit missing in a shallow clone ends
+/// only its own path.
 ///
 /// `graph` caches decoded commits between branches; its flags are reset here.
 fn ahead_behind(
@@ -222,71 +252,116 @@ fn ahead_behind(
     local: ObjectId,
     upstream: ObjectId,
 ) -> Result<(u32, u32)> {
+    let walk = walk(graph, local, upstream, WalkLimits::NONE)?;
+    Ok((walk.ahead, walk.behind))
+}
+
+/// The counts and flags of one [`walk`] while it runs.
+struct Counts {
+    ahead: u32,
+    behind: u32,
+    /// Merge commits among those counted in `ahead`.
+    ahead_merges: u32,
+    /// Queued commits reachable from one side only.
+    one_sided: usize,
+    /// A commit to be read was not in the repository.
+    missing: bool,
+}
+
+/// Counts commits reachable from `local` but not `upstream` (ahead), and the reverse
+/// (behind), and whether a commit counted ahead is a merge. Walks newest first from both
+/// tips and stops once every queued commit is reachable from both and older than every
+/// commit counted, so only the commits since the two sides diverged are read. Commits
+/// with equal times (common in scripted history) are walked until a shared ancestor could
+/// no longer be miscounted. It gives up as `limits` say.
+///
+/// `graph` caches decoded commits between calls; its flags are reset here.
+pub(crate) fn walk(
+    graph: &mut gix::revwalk::Graph<'_, '_, Commit<u8>>,
+    local: ObjectId,
+    upstream: ObjectId,
+    limits: WalkLimits,
+) -> Result<Walk> {
     if local == upstream {
-        return Ok((0, 0));
+        return Ok(Walk::default());
     }
     graph.clear_commit_data(|flags| *flags = 0);
     let mut queue = BinaryHeap::new();
-    // Queued commits reachable from one side only.
-    let mut one_sided = 0usize;
+    let mut counts = Counts {
+        ahead: 0,
+        behind: 0,
+        ahead_merges: 0,
+        one_sided: 0,
+        missing: false,
+    };
+    let gave_up = Walk {
+        gave_up: true,
+        ..Walk::default()
+    };
     // The oldest commit time counted as ahead or behind.
     let mut oldest_counted = i64::MAX;
-    let (mut ahead, mut behind) = (0u32, 0u32);
+    let mut taken = 0usize;
 
     for (id, side) in [(local, LOCAL), (upstream, UPSTREAM)] {
-        mark(
-            graph,
-            &mut queue,
-            &mut one_sided,
-            (&mut ahead, &mut behind),
-            id,
-            side,
-        )?;
+        mark(graph, &mut queue, &mut counts, id, side)?;
     }
     while let Some(&(time, _)) = queue.peek() {
+        if counts.missing && limits.stop_at_missing {
+            return Ok(gave_up);
+        }
         // Every queued commit is shared and older than all counted ones: none of their
         // ancestors can be a counted commit (barring clock skew), so the counts are final.
-        if one_sided == 0 && time < oldest_counted {
+        if counts.one_sided == 0 && time < oldest_counted {
             break;
         }
+        if limits.commits.is_some_and(|limit| taken >= limit) {
+            return Ok(gave_up);
+        }
         let Some((_, id)) = queue.pop() else { break };
+        taken += 1;
         let Some(commit) = graph.get_mut(&id) else {
             continue;
         };
         let side = commit.data & BOTH;
         commit.data = (commit.data & !QUEUED) | SEEN;
         match side {
-            LOCAL => ahead += 1,
-            UPSTREAM => behind += 1,
+            LOCAL => {
+                counts.ahead += 1;
+                if commit.parents.len() > 1 {
+                    counts.ahead_merges += 1;
+                }
+            }
+            UPSTREAM => counts.behind += 1,
             _ => {}
         }
         if side != BOTH {
-            one_sided -= 1;
+            counts.one_sided -= 1;
             oldest_counted = oldest_counted.min(time);
         }
         let parents = commit.parents.clone();
         for parent in parents {
-            mark(
-                graph,
-                &mut queue,
-                &mut one_sided,
-                (&mut ahead, &mut behind),
-                parent,
-                side,
-            )?;
+            mark(graph, &mut queue, &mut counts, parent, side)?;
         }
     }
-    Ok((ahead, behind))
+    if counts.missing && limits.stop_at_missing {
+        return Ok(gave_up);
+    }
+    Ok(Walk {
+        ahead: counts.ahead,
+        behind: counts.behind,
+        ahead_merge: counts.ahead_merges > 0,
+        gave_up: false,
+    })
 }
 
 /// Adds the `side` flags to commit `id` and queues it if that changed anything. A commit
 /// already counted as one-sided that turns out to be reachable from both (clock skew made the
-/// walk reach it early) is uncounted and walked again so its ancestors learn it too.
+/// walk reach it early) is uncounted, a merge among them too, and walked again so its
+/// ancestors learn it too.
 fn mark(
     graph: &mut gix::revwalk::Graph<'_, '_, Commit<u8>>,
     queue: &mut BinaryHeap<(i64, ObjectId)>,
-    one_sided: &mut usize,
-    (ahead, behind): (&mut u32, &mut u32),
+    counts: &mut Counts,
     id: ObjectId,
     side: u8,
 ) -> Result<()> {
@@ -295,6 +370,7 @@ fn mark(
         .map_err(|e| read_error("Could not read a commit.", e))?;
     let Some(commit) = commit else {
         // Missing in a shallow clone: the walk ends here on this path.
+        counts.missing = true;
         return Ok(());
     };
     let before = commit.data;
@@ -306,20 +382,25 @@ fn mark(
     let time = commit.commit_time;
     if before & QUEUED != 0 {
         if after & BOTH == BOTH && before & BOTH != 0 {
-            *one_sided -= 1;
+            counts.one_sided -= 1;
         }
         return Ok(());
     }
     if before & SEEN != 0 {
         match before & BOTH {
-            LOCAL => *ahead -= 1,
-            UPSTREAM => *behind -= 1,
+            LOCAL => {
+                counts.ahead -= 1;
+                if commit.parents.len() > 1 {
+                    counts.ahead_merges -= 1;
+                }
+            }
+            UPSTREAM => counts.behind -= 1,
             _ => {}
         }
     }
     commit.data |= QUEUED;
     if after & BOTH != BOTH {
-        *one_sided += 1;
+        counts.one_sided += 1;
     }
     queue.push((time, id));
     Ok(())
