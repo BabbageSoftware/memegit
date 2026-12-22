@@ -144,6 +144,7 @@ test("state words for every state", () => {
     "ended by Reset main to a1b2c3d (hard): cannot be undone",
   );
   expect(says({ undo: { Cannot: { TooLarge: { megabytes: 312 } } } })).toBe("cannot be undone: too large to keep a copy (312 MB)");
+  expect(says({ undo: { Cannot: { TooManyFiles: { files: 6200 } } } })).toBe("cannot be undone: too many files to keep a copy (6200 files)");
   expect(says({ undo: { Cannot: "LeftThisMachine" } })).toBe("cannot be undone: left this machine");
   expect(says({ undo: "CanBeUndone", waiting: "Push" })).toBe("everything before the push is published; undo stops here");
   expect(says({ undo: "CanBeUndone", waiting: "StepAbove" })).toBe("undo the step above first");
@@ -162,6 +163,7 @@ test("state words for every state", () => {
   expect(cannotText({ MadeDuringOperation: "Revert" })).toBe("made while a revert was in progress");
   expect(cannotText({ NotStartedHere: "Rebase" })).toBe("the rebase was not started here");
   expect(cannotText({ TooLarge: { megabytes: 312 } })).toBe("too large to keep a copy (312 MB)");
+  expect(cannotText({ TooManyFiles: { files: 6200 } })).toBe("too many files to keep a copy (6200 files)");
   expect(cannotText("UncommittedChanges")).toBe("there were uncommitted changes");
   expect(cannotText("DataGone")).toBe("the data is gone (Git removed it)");
   expect(cannotText("NotSupported")).toBe("not supported here");
@@ -175,6 +177,7 @@ test("state words for every state", () => {
 test("cover words", () => {
   expect(coverText({ MadeDuringOperation: "Rebase" })).toBe("a rebase is in progress");
   expect(coverText({ TooLarge: { megabytes: 312 } })).toBe("the changes are too large to keep a copy (312 MB)");
+  expect(coverText({ TooManyFiles: { files: 6200 } })).toBe("the changes are too many files to keep a copy (6200 files)");
   expect(coverText("NotSupported")).toBe("undo is not supported in a repository with a sparse checkout or a split index");
   expect(coverText("NoCopy")).toBe("memegit could not keep a copy");
 });

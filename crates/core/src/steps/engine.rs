@@ -9,8 +9,8 @@ use crate::read::status::{OpKind, in_progress};
 use crate::steps::record::{HeadRecord, Record, unsupported};
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::steps::{
-    Block, CannotUndo, Cover, CoverRequest, StepKind, StepList, UndoDone, UndoLine, UndoPlan,
-    UndoState, UndoTarget, files, mixed, refs, scope,
+    Block, CannotUndo, Cover, CoverRequest, MAX_COPY_FILES, StepKind, StepList, UndoDone, UndoLine,
+    UndoPlan, UndoState, UndoTarget, files, mixed, refs, scope,
 };
 use crate::write::history_ops::op_name;
 use crate::write::preview::PreviewKey;
@@ -264,6 +264,10 @@ fn cannot_sentence(reason: &CannotUndo) -> String {
         CannotUndo::TooLarge { megabytes } => {
             format!("Cannot be undone: the changes were too large to keep a copy ({megabytes} MB).")
         }
+        CannotUndo::TooManyFiles { files } => format!(
+            "Cannot be undone: the changes were too many files to keep a copy ({files} files; \
+             memegit keeps at most {MAX_COPY_FILES})."
+        ),
         CannotUndo::UncommittedChanges => {
             "Cannot be undone: there were uncommitted changes.".into()
         }
@@ -539,7 +543,7 @@ impl RepoWriter {
     /// made, until the next step records.
     pub async fn undo_cover(&self, request: CoverRequest) -> Result<Cover> {
         let repo = self.repo().clone();
-        let limit = self.steps.store.limit();
+        let (limit, file_limit) = (self.steps.store.limit(), self.steps.store.file_limit());
         let asked = request.clone();
         let cover = blocking(move || -> Result<Cover> {
             if let Some(kind) = in_progress(repo.git_dir()) {
@@ -560,7 +564,7 @@ impl RepoWriter {
                     reason: None,
                 }),
                 CoverRequest::Discard { .. } | CoverRequest::ResetHard { .. } => {
-                    files::cover(&asked, &repo, limit)
+                    files::cover(&asked, &repo, limit, file_limit)
                 }
             }
         })
@@ -878,6 +882,15 @@ mod tests {
             generic_checks(&repo, &t),
             Err(Stop::Refuse(m)) if m == "You are on main now; this step was made on feat."
         ));
+    }
+
+    #[test]
+    fn the_too_many_files_sentence_names_the_count_and_the_limit() {
+        assert_eq!(
+            cannot_sentence(&CannotUndo::TooManyFiles { files: 6200 }),
+            "Cannot be undone: the changes were too many files to keep a copy (6200 files; \
+             memegit keeps at most 5000)."
+        );
     }
 
     #[test]

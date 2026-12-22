@@ -4,13 +4,15 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use gix::ObjectId;
 
 use crate::read::status::{OpKind, in_progress};
 use crate::steps::spec::StepSpec;
-use crate::steps::{CannotUndo, CoverRequest, MAX_COPY_BYTES, StepKind, UNDO_DIR, files, refs};
+use crate::steps::{
+    CannotUndo, CoverRequest, MAX_COPY_BYTES, MAX_COPY_FILES, StepKind, UNDO_DIR, files, refs,
+};
 use crate::{CoreError, ErrorKind, Repo, Result};
 
 /// Where HEAD was.
@@ -108,7 +110,7 @@ pub(crate) struct Recorded<R> {
 }
 
 /// The folder where this writer keeps its index copies, `<git dir>/memegit/undo/<pid>-<random>/`,
-/// and the most content one step may copy. Every writer has a folder of its own, so two
+/// and the most content (bytes and files) one step may copy. Every writer has a folder of its own, so two
 /// writers on one repository (two instances of the app, or a tab reopened while a command
 /// of the old one still runs) never read or remove each other's copies.
 pub(crate) struct UndoStore {
@@ -117,6 +119,7 @@ pub(crate) struct UndoStore {
     /// This writer's own folder in `root`.
     dir: PathBuf,
     limit: AtomicU64,
+    file_limit: AtomicU32,
     /// The write a confirmation asked [`RepoWriter::undo_cover`] about and was told it
     /// can undo; cleared once any step has recorded.
     ///
@@ -152,6 +155,7 @@ impl UndoStore {
             dir: root.join(own_folder_name()),
             root,
             limit: AtomicU64::new(MAX_COPY_BYTES),
+            file_limit: AtomicU32::new(MAX_COPY_FILES),
             promised: Mutex::new(None),
         }
     }
@@ -168,6 +172,15 @@ impl UndoStore {
 
     pub(crate) fn set_limit(&self, bytes: u64) {
         self.limit.store(bytes, Ordering::Relaxed);
+    }
+
+    /// The most files one step copies.
+    pub(crate) fn file_limit(&self) -> u32 {
+        self.file_limit.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_file_limit(&self, files: u32) {
+        self.file_limit.store(files, Ordering::Relaxed);
     }
 
     /// Where step `step` keeps its index copy of `phase` (`before`, `after`):

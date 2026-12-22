@@ -76,6 +76,14 @@ impl RepoWriter {
         self.steps.store.set_limit(bytes);
     }
 
+    /// Tests: the most files one step copies, in place of [`MAX_COPY_FILES`].
+    ///
+    /// [`MAX_COPY_FILES`]: crate::steps::MAX_COPY_FILES
+    #[doc(hidden)]
+    pub fn set_copy_file_limit(&self, files: u32) {
+        self.steps.store.set_file_limit(files);
+    }
+
     /// Tests: the folder where this writer keeps its index copies.
     #[doc(hidden)]
     pub fn undo_folder(&self) -> std::path::PathBuf {

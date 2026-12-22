@@ -185,23 +185,29 @@ pub(crate) fn record_before(
         _ => None,
     };
     if let Some(paths) = set {
-        match save_content(repo, &gix, &paths, store.limit())? {
+        let limits = (store.limit(), store.file_limit());
+        match save_content(repo, &gix, &paths, limits)? {
             Content::Saved(saved) => {
                 record.new_folders = new_folders(repo.workdir(), &saved);
                 record.content = saved;
             }
+            Content::TooLarge(_) | Content::TooManyFiles(_)
+                if promise_covers(store.promised(), spec) =>
+            {
+                return Err(CoreError {
+                    kind: ErrorKind::Io,
+                    message: "What undo needs is larger than it keeps.".into(),
+                    detail: Some(OUTGREW.into()),
+                    log_entry: None,
+                });
+            }
             Content::TooLarge(bytes) => {
-                if promise_covers(store.promised(), spec) {
-                    return Err(CoreError {
-                        kind: ErrorKind::Io,
-                        message: "What undo needs is larger than it keeps.".into(),
-                        detail: Some(OUTGREW.into()),
-                        log_entry: None,
-                    });
-                }
                 cannot = Some(CannotUndo::TooLarge {
                     megabytes: megabytes(bytes),
                 });
+            }
+            Content::TooManyFiles(files) => {
+                cannot = Some(CannotUndo::TooManyFiles { files });
             }
         }
     }
@@ -291,9 +297,14 @@ fn checksum(path: &Path) -> Option<[u8; 20]> {
     Some(out)
 }
 
-/// Whether a discard or hard reset asked about will be undoable (`limit`: the most
-/// content one step copies).
-pub(crate) fn cover(request: &CoverRequest, repo: &Repo, limit: u64) -> Result<Cover> {
+/// Whether a discard or hard reset asked about will be undoable (`limit`, `file_limit`:
+/// the most content and the most files one step copies).
+pub(crate) fn cover(
+    request: &CoverRequest,
+    repo: &Repo,
+    limit: u64,
+    file_limit: u32,
+) -> Result<Cover> {
     let gix = repo.gix_for_read()?;
     let paths = match request {
         CoverRequest::Discard { paths } => discard_copy_set(repo, &gix, paths)?,
@@ -303,8 +314,14 @@ pub(crate) fn cover(request: &CoverRequest, repo: &Repo, limit: u64) -> Result<C
         },
         CoverRequest::References => Vec::new(),
     };
-    let bytes = sizes(repo.workdir(), &paths).0;
-    Ok(if bytes > limit {
+    let (bytes, found) = sizes(repo.workdir(), &paths);
+    let files = file_count(&found);
+    Ok(if files > file_limit {
+        Cover {
+            undoable: false,
+            reason: Some(CannotUndo::TooManyFiles { files }),
+        }
+    } else if bytes > limit {
         Cover {
             undoable: false,
             reason: Some(CannotUndo::TooLarge {
@@ -1523,6 +1540,14 @@ enum Content {
     Saved(Vec<Saved>),
     /// Over the limit: the bytes counted.
     TooLarge(u64),
+    /// More files than the file limit: the files counted.
+    TooManyFiles(u32),
+}
+
+/// How many of `found` are files or links to copy.
+fn file_count(found: &[Found]) -> u32 {
+    let files = found.iter().filter(|(_, meta)| meta.is_some()).count();
+    u32::try_from(files).unwrap_or(u32::MAX)
 }
 
 /// A path of a copy set as found on disk: a file or link (its metadata), or absent.
@@ -1554,14 +1579,19 @@ fn sizes(workdir: &Path, paths: &[String]) -> (u64, Vec<Found>) {
     (total, found)
 }
 
-/// Saves the raw bytes of `paths` as blobs, unless they come to more than `limit`.
+/// Saves the raw bytes of `paths` as blobs, unless they are more files than `file_limit`
+/// or come to more bytes than `limit`.
 fn save_content(
     repo: &Repo,
     gix: &gix::Repository,
     paths: &[String],
-    limit: u64,
+    (limit, file_limit): (u64, u32),
 ) -> Result<Content> {
     let (total, found) = sizes(repo.workdir(), paths);
+    let files = file_count(&found);
+    if files > file_limit {
+        return Ok(Content::TooManyFiles(files));
+    }
     if total > limit {
         return Ok(Content::TooLarge(total));
     }

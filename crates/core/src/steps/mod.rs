@@ -41,6 +41,8 @@ use spec::StepSpec;
 pub const MAX_STEPS: usize = 30;
 /// The most file content one step copies, in bytes; above it the step cannot be undone.
 pub const MAX_COPY_BYTES: u64 = 256 * 1024 * 1024;
+/// The most files one step copies; above it the step cannot be undone.
+pub const MAX_COPY_FILES: u32 = 5_000;
 /// Where undo keeps its index copies, relative to the worktree's git directory.
 pub const UNDO_DIR: &str = "memegit/undo";
 /// Who ended an open operation the app did not see end.
@@ -105,6 +107,8 @@ pub enum CannotUndo {
     NotStartedHere(OpKind),
     /// The content to copy was larger than [`MAX_COPY_BYTES`].
     TooLarge { megabytes: u32 },
+    /// The content to copy was more files than [`MAX_COPY_FILES`].
+    TooManyFiles { files: u32 },
     /// Apply or pop on top of uncommitted changes.
     UncommittedChanges,
     /// Git removed an object the undo needs.

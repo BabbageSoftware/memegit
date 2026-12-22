@@ -746,6 +746,59 @@ async fn a_discard_that_outgrew_its_promise_is_refused_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn the_default_file_limit_is_5000() {
+    assert_eq!(memegit_core::steps::MAX_COPY_FILES, 5_000);
+}
+
+#[tokio::test]
+async fn a_discard_of_more_files_than_the_limit_proceeds_and_cannot_be_undone() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    for i in 0..4 {
+        repo.write(&format!("out/f{i}.txt"), b"small\n");
+    }
+    let (writer, _) = repo.writer();
+    writer.set_copy_file_limit(3);
+    let request = CoverRequest::Discard {
+        paths: paths(&["out/"]),
+    };
+    assert_eq!(
+        writer.undo_cover(request).await.unwrap(),
+        Cover {
+            undoable: false,
+            reason: Some(CannotUndo::TooManyFiles { files: 4 }),
+        }
+    );
+    writer.discard(&paths(&["out/"])).await.unwrap();
+    assert!(!repo.path().join("out").exists());
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::TooManyFiles { files: 4 })
+    );
+}
+
+#[tokio::test]
+async fn a_discard_that_outgrew_its_promise_in_files_is_refused_and_changes_nothing() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    for i in 0..4 {
+        repo.write(&format!("out/f{i}.txt"), b"small\n");
+    }
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::Discard {
+        paths: paths(&["out/"]),
+    };
+    assert!(writer.undo_cover(request).await.unwrap().undoable);
+    writer.set_copy_file_limit(3);
+    let before = repo.state();
+    let err = writer.discard(&paths(&["out/"])).await.unwrap_err();
+    assert_eq!(err.message, NO_RECORD);
+    assert_eq!(repo.state(), before);
+}
+
+#[tokio::test]
 async fn hard_reset_copy_set_holds_untracked_ignored_and_folder_files() {
     let repo = TestRepo::new();
     repo.write(".gitignore", b"*.log\n");
