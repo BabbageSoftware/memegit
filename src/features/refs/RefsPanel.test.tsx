@@ -177,6 +177,39 @@ describe("dragging from the list", () => {
     expect(drag(screen.getByRole("button", { name: "v1.0" }))).toEqual({ kind: "Ref", target: { kind: "Tag", name: "v1.0", oid: oid("f") } });
   });
 
+  /** A press on `el` with its `mousedown`; true when that mousedown's default was cancelled. */
+  function pressDefaultCancelled(el: Element, over: Partial<PointerEventInit> = {}) {
+    fireEvent.pointerDown(el, { button: 0, clientX: 10, clientY: 10, pointerId: 1, ...over });
+    const kept = fireEvent.mouseDown(el, { button: 0, clientX: 10, clientY: 10, ...over });
+    fireEvent.pointerUp(el, { clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.mouseUp(el, { button: over.button ?? 0, clientX: 10, clientY: 10 });
+    return !kept;
+  }
+
+  test("a press on a line that may be dragged cancels its mousedown's default; other presses keep it", async () => {
+    render(<RefsPanel repoId={2} onJump={() => {}} />);
+    const local = await screen.findByRole("group", { name: /Local/ });
+    const feat = screen.getByRole("button", { name: /^feat\/x/ });
+    expect(pressDefaultCancelled(feat)).toBe(true);
+    expect(pressDefaultCancelled(feat, { button: 2 })).toBe(false);
+    for (const key of ["metaKey", "ctrlKey", "shiftKey", "altKey"]) expect(pressDefaultCancelled(feat, { [key]: true })).toBe(false);
+    expect(pressDefaultCancelled(within(local).getByRole("button", { name: /^main/ }))).toBe(false);
+    expect(pressDefaultCancelled(within(screen.getByRole("group", { name: /Stashes/ })).getByText(/WIP on main: tidy/))).toBe(false);
+  });
+
+  test("a press on a line that may be dragged, released within 4 px, still jumps to the branch", async () => {
+    const onJump = vi.fn();
+    render(<RefsPanel repoId={2} onJump={onJump} />);
+    const feat = await screen.findByRole("button", { name: /^feat\/x/ });
+    fireEvent.pointerDown(feat, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.mouseDown(feat, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(feat, { clientX: 13, clientY: 10, pointerId: 1, buttons: 1 });
+    fireEvent.pointerUp(feat, { clientX: 13, clientY: 10, pointerId: 1 });
+    fireEvent.mouseUp(feat, { button: 0, clientX: 13, clientY: 10 });
+    fireEvent.click(feat);
+    expect(onJump).toHaveBeenCalledWith(oid("b"));
+  });
+
   test("the current branch, a stash and a tag without a commit start no drag", async () => {
     render(<RefsPanel repoId={2} onJump={() => {}} />);
     const local = await screen.findByRole("group", { name: /Local/ });

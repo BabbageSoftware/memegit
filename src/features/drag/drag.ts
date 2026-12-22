@@ -2,11 +2,14 @@
  * Dragging a branch, a tag or a commit onto the working row, with pointer events and
  * pointer capture (not HTML drag and drop, so the window's own file drop stays as it is).
  *
- * A press is watched from its `pointerdown` (the primary button, no modifier key) and
- * becomes a drag at 4 px of movement: then the pointer is captured by the element the
- * press watcher names (the graph's scroller, the branch list's own element: something that
- * outlives the drag), text selection is off on the body, and the chip appears. Nothing
- * listens for pointer movement before a press nor after it ends.
+ * A press is watched from its `pointerdown` (the primary button, no modifier key). Its
+ * `mousedown`'s default is cancelled, so WebKit starts no text selection, whose scrolling
+ * would move a scrollable box under a drag held outside it; the graph gives its scroller
+ * the focus itself, as that default no longer does. The press becomes a drag at 4 px of
+ * movement: then the pointer is captured by the element the press watcher names (the
+ * graph's scroller, the branch list's own element: something that outlives the drag), text
+ * selection is off on the body, and the chip appears. Nothing listens for pointer movement
+ * before a press nor after it ends.
  *
  * "Over the working row" is the pointer's position inside the row's rectangle, tested on
  * each move (a captured pointer sends the row no enter or leave events). Over it, the ghost
@@ -153,12 +156,13 @@ let press: Press | null = null;
 /**
  * Watches a press that may become a drag of what `source` names (asked once, after the
  * button and keys are checked; null: nothing here is dragged). `capture` takes the pointer
- * once it is a drag.
+ * once it is a drag. True when the press is watched: its `mousedown`'s default is then
+ * cancelled, focus included.
  */
-export function watchPress(repoId: RepoId, e: PointerEvent, capture: Element, source: () => DragSource | null): void {
-  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+export function watchPress(repoId: RepoId, e: PointerEvent, capture: Element, source: () => DragSource | null): boolean {
+  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return false;
   const what = source();
-  if (what === null) return;
+  if (what === null) return false;
   // A press whose pointer-up never came ends here; this press's own click is not stopped.
   end("cancel");
   unswallow?.();
@@ -183,12 +187,20 @@ export function watchPress(repoId: RepoId, e: PointerEvent, capture: Element, so
     end("held");
   };
   const blur = () => end("held");
+  // The press's own mousedown, which follows its pointerdown.
+  const mouse = (ev: MouseEvent) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    window.removeEventListener("mousedown", mouse, true);
+  };
+  window.addEventListener("mousedown", mouse, true);
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
   window.addEventListener("pointercancel", cancel);
   window.addEventListener("keydown", key, true);
   window.addEventListener("blur", blur);
   p.stop = () => {
+    window.removeEventListener("mousedown", mouse, true);
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
     window.removeEventListener("pointercancel", cancel);
@@ -196,6 +208,7 @@ export function watchPress(repoId: RepoId, e: PointerEvent, capture: Element, so
     window.removeEventListener("blur", blur);
   };
   press = p;
+  return true;
 }
 
 function moved(p: Press, e: PointerEvent) {

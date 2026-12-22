@@ -28,7 +28,9 @@
  * reference whose pill is under the press when it is another branch than the current one,
  * a remote branch or a tag. Nothing starts from the rightmost 16 px (the scrollbar), from
  * a row whose data is not loaded, or below the last row. The scroller holds the pointer
- * while dragging. What is dragged is held by name and commit id, never by row.
+ * while dragging. What is dragged is held by name and commit id, never by row. Such a
+ * press cancels its `mousedown`'s default (no text selection to scroll the graph by
+ * itself), so it gives the scroller the focus itself.
  */
 import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
 import { commands, type GraphLength, type GraphRow, type GraphScope, type RefLabel, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
@@ -613,9 +615,9 @@ class GraphView {
     if (row) this.choose(index, row);
   }
 
-  /** A press on the scroller: watched, in case it becomes a drag. */
+  /** A press on the scroller: watched, in case it becomes a drag; a watched press focuses the scroller itself. */
   press(e: globalThis.PointerEvent) {
-    watchPress(this.id, e, this.scroller, () => this.dragAt(e.clientX, e.clientY));
+    if (watchPress(this.id, e, this.scroller, () => this.dragAt(e.clientX, e.clientY))) this.scroller.focus();
   }
 
   /** What a press at a point drags: a reference by its pill, else the row's commit; null for nothing. */

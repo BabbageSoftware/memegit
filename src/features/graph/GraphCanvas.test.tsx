@@ -1449,6 +1449,44 @@ describe("dragging from the graph", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  /** A press at (x, y) with its `mousedown`; true when that mousedown's default was cancelled. */
+  function pressDefaultCancelled(x: number, y: number, over: Partial<PointerEventInit> = {}) {
+    fireEvent.pointerDown(scroller(), { button: 0, clientX: x, clientY: y, pointerId: 1, ...over });
+    const kept = fireEvent.mouseDown(scroller(), { button: over.button ?? 0, clientX: x, clientY: y, ...over });
+    fireEvent.pointerUp(scroller(), { clientX: x, clientY: y, pointerId: 1 });
+    fireEvent.mouseUp(scroller(), { button: over.button ?? 0, clientX: x, clientY: y });
+    return !kept;
+  }
+
+  test("a press that may become a drag cancels its mousedown's default and gives the graph the focus", async () => {
+    await showGraph();
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(pressDefaultCancelled(400, at(3))).toBe(true);
+    expect(document.activeElement).toBe(scroller());
+  });
+
+  test("a press that cannot become a drag keeps its mousedown's default", async () => {
+    await showGraph();
+    // The scrollbar's 16 px, a secondary button, a modifier key.
+    expect(pressDefaultCancelled(800 - 16, at(3))).toBe(false);
+    expect(pressDefaultCancelled(400, at(3), { button: 2 })).toBe(false);
+    for (const key of ["metaKey", "ctrlKey", "shiftKey", "altKey"]) expect(pressDefaultCancelled(400, at(3), { [key]: true })).toBe(false);
+    // A row whose data is not loaded.
+    scroller().scrollTop = 50_000 * ROW_HEIGHT;
+    expect(pressDefaultCancelled(400, at(10))).toBe(false);
+  });
+
+  test("a press that may become a drag, released within 4 px, still selects its row", async () => {
+    await showGraph();
+    fireEvent.pointerDown(scroller(), { button: 0, clientX: 400, clientY: at(2), pointerId: 1 });
+    fireEvent.mouseDown(scroller(), { button: 0, clientX: 400, clientY: at(2) });
+    fireEvent.pointerMove(scroller(), { clientX: 403, clientY: at(2), pointerId: 1, buttons: 1 });
+    fireEvent.pointerUp(scroller(), { clientX: 403, clientY: at(2), pointerId: 1 });
+    fireEvent.mouseUp(scroller(), { button: 0, clientX: 403, clientY: at(2) });
+    fireEvent.click(scroller(), { clientX: 403, clientY: at(2) });
+    expect(onSelect).toHaveBeenCalledWith(row(2).oid);
+  });
+
   test("a graph replaced during a drag: the drop still names the commit pressed", async () => {
     await showGraph();
     press(400, at(3), 10);
