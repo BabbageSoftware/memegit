@@ -22,6 +22,9 @@ import { StatusBar } from "./features/status/StatusBar";
 import { useActiveRefs } from "./features/status/activeRefs";
 import { describeHead } from "./features/status/head";
 import { useProvideApp } from "./features/actions/context";
+import { Palette } from "./features/palette/Palette";
+import { installPaletteShortcut } from "./features/palette/shortcut";
+import { openPalette } from "./features/palette/store";
 
 const SettingsDialog = lazy(() => import("./features/settings/SettingsDialog"));
 
@@ -56,6 +59,8 @@ export default function App() {
     commands.appVersion().then(setVersion, report);
     checkStartup();
   }, []);
+
+  useEffect(() => installPaletteShortcut(), []);
 
   // The `seq` of the session answer shown. Answers can arrive out of order (the core
   // answers session reads concurrently); one older than this is dropped, so a late read
@@ -202,12 +207,14 @@ export default function App() {
         onInit={initRepo}
         onClone={startClone}
         onSettings={() => setSettings(true)}
+        onPalette={openPalette}
       />
       <Messages notices={notices} onDismissNotice={(i) => setNotices((l) => l.filter((_, j) => j !== i))} />
       <Notices />
       <ConfirmDialog />
       <PromptLayer />
       <ProgressToast />
+      <Palette />
       {cloning && (
         <CloneDialog
           // A retry opens a fresh dialog with what the failed clone was asked for.

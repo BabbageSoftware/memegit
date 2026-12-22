@@ -17,6 +17,11 @@ export type WorkspaceContext = {
   status: () => Status | null;
   /** The selected commit as the graph last found it; null when none or not yet known. */
   selected: () => CommitTarget | null;
+  /**
+   * The selected commit's id, found by the graph or not; null when none. Optional in the
+   * type only so stand-in contexts in tests need not have it; the workspace's always does.
+   */
+  selectedOid?: () => string | null;
   graph: () => GraphHandle | null;
   showFileDiff: (side: "Unstaged" | "Staged", path: string) => void;
   focusCommitBox: () => void;

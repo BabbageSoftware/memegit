@@ -12,13 +12,15 @@
  *
  * Keyboard: while the terminal has focus every key goes to the shell (Ctrl-C, Escape,
  * Tab, arrows included) and none reaches the app, except ⌘ combinations, which the
- * shell never receives. ⌘ Esc leaves the terminal, focusing its panel.
+ * shell never receives. ⌘ Esc leaves the terminal, focusing its panel; ⌘K opens the
+ * command palette.
  */
 import { useEffect, useRef } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { RepoId } from "../../ipc/bindings";
+import { isPaletteShortcut } from "../palette/shortcut";
 import type { Sink } from "./sessions";
 
 /** Lines kept above the screen, per tab: about 12 bytes a cell, so ~3 MB at 120 columns. */
@@ -103,6 +105,8 @@ function create(repoId: RepoId, io: TerminalIo): Live {
       if (e.type === "keydown") entry.io.leave();
       return false;
     }
+    // Cmd+K is the palette's, from the window: the shell never receives it.
+    if (isPaletteShortcut(e)) return false;
     return true;
   });
   // Keys typed in the terminal are the shell's: they never reach the app's shortcuts.

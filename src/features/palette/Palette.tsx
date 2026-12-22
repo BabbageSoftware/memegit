@@ -1,0 +1,320 @@
+/**
+ * The command palette (Cmd+K, or the tab bar's ⌘K): every action, reference, changed
+ * file, repository and loaded commit, from what the interface holds, ranked as the
+ * person types. Mounted by the app, so it works with no repository open; it acts on the
+ * workspace shown when it opened and closes when that changes (`store.ts`).
+ *
+ * Keys: Up/Down move, Home/End jump, Enter runs the row's default, Tab on a reference
+ * opens its menu's items (step two), as Enter on a picker opens the references it
+ * accepts. Backspace in an empty input or Esc in step two goes back; Esc in step one
+ * closes. Running a row closes the palette first, so a confirmation it asks for opens
+ * with focus already back where it was before the palette, and returns it there.
+ *
+ * The input is a combobox over a listbox of labelled groups; the active row is its
+ * `aria-activedescendant`. The count of results is said politely after a pause, and
+ * step two's title at once.
+ */
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
+import { useActionContext, type WorkspaceContext } from "../actions/context";
+import { paletteActions } from "../actions/paletteActions";
+import type { PreviewKey } from "../actions/previewKey";
+import type { RefPicker } from "../actions/types";
+import { busyText } from "../actions/types";
+import { Modal } from "../layout/Modal";
+import { useRunningWrite } from "../layout/writeGate";
+import { shortCommand } from "../oplog/text";
+import type { RefTarget } from "../refs/RefMenu";
+import { useCommitSearch } from "./commitSearch";
+import type { Ranges } from "./match";
+import { previewText } from "./previews";
+import { buildSections, menuRows, pickerRows, refDefault, type Row, type Section } from "./sections";
+import { closePalette, usePaletteOpen } from "./store";
+
+/** How long the results must stay unchanged before their count is said. */
+const COUNT_PAUSE_MS = 400;
+/** A repository id no repository has: the write gate followed while none is shown. */
+const NO_REPO = -1;
+
+export function Palette() {
+  return usePaletteOpen() ? <PaletteDialog /> : null;
+}
+
+type Step = { kind: "pick"; id: string; title: string } | { kind: "menu"; target: RefTarget; title: string };
+
+const countText = (n: number) => (n === 0 ? "No results" : n === 1 ? "1 result" : `${n} results`);
+
+function PaletteDialog() {
+  const { app, workspace: ws } = useActionContext();
+  // Re-rendered as writes start and end, so rows follow the write gate live.
+  const write = useRunningWrite(ws?.bench.repoId ?? NO_REPO);
+  const busy = ws ? busyText(write?.label ?? null) : null;
+  const [query, setQuery] = useState("");
+  const [step, setStep] = useState<(Step & { back: string }) | null>(null);
+  const [active, setActive] = useState(0);
+  const [live, setLive] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const titleSaid = useRef(false);
+  const listId = useId();
+
+  const commits = useCommitSearch(step ? null : ws, step ? "" : query);
+  const sections: Section[] = step && ws ? [{ id: "refs", heading: step.title, rows: stepRows(step, ws) }] : buildSections(query, app, ws, busy, commits);
+  const rows = sections.flatMap((s) => s.rows);
+  const at = Math.max(0, Math.min(active, rows.length - 1));
+  const rowId = (i: number) => `${listId}-${i}`;
+  const resultsKey = rows.map((r) => r.key).join("\n");
+
+  useEffect(() => {
+    if (titleSaid.current) {
+      titleSaid.current = false;
+      return;
+    }
+    const timer = setTimeout(() => setLive(countText(rows.length)), COUNT_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [resultsKey]);
+
+  useEffect(() => {
+    document.getElementById(rowId(at))?.scrollIntoView?.({ block: "nearest" });
+  }, [at, resultsKey]);
+
+  /** Step two's rows, from the definitions as they are now (the write gate included). */
+  function stepRows(s: Step, w: WorkspaceContext): Row[] {
+    if (s.kind === "menu") return menuRows(query, w, s.target, busy);
+    const picker = paletteActions(app, w).find((e): e is RefPicker => e.kind === "pick" && e.id === s.id);
+    return picker ? pickerRows(query, w, picker) : [];
+  }
+
+  function change(text: string) {
+    setQuery(text);
+    setActive(0);
+  }
+
+  function enter(next: Step) {
+    setStep({ ...next, back: query });
+    setQuery("");
+    setActive(0);
+    titleSaid.current = true;
+    setLive(next.title);
+  }
+
+  function back() {
+    if (!step) return;
+    setQuery(step.back);
+    setStep(null);
+    setActive(0);
+  }
+
+  /** Closes the palette, then runs `fn`: focus is back where it was before it opened. */
+  function leave(fn: () => void) {
+    flushSync(() => closePalette());
+    fn();
+  }
+
+  function disabledOf(row: Row): string | null {
+    if (row.type === "action") return row.entry.disabled;
+    if (row.type === "run") return row.action.disabled;
+    if (row.type === "ref") return row.disabled;
+    return null;
+  }
+
+  function run(row: Row | undefined) {
+    if (!row || disabledOf(row) !== null) return;
+    switch (row.type) {
+      case "action": {
+        const entry = row.entry;
+        if (entry.kind === "pick") return enter({ kind: "pick", id: entry.id, title: entry.stepTitle });
+        return leave(entry.run);
+      }
+      case "run":
+        return leave(row.action.run);
+      case "ref": {
+        if (!ws) return;
+        const d = refDefault(ws, row.target, busy);
+        if (d.kind === "menu") return openMenu(row);
+        if (d.kind === "run") return leave(d.action.run);
+        const graph = ws.graph();
+        return leave(() => graph?.reveal(d.oid));
+      }
+      case "file": {
+        const { side, path } = row;
+        return leave(() => ws?.showFileDiff(side, path));
+      }
+      case "tab": {
+        const id = row.id;
+        return leave(() => app?.activateTab(id));
+      }
+      case "recent": {
+        const index = row.index;
+        return leave(() => app?.openRecent(index));
+      }
+      case "commit": {
+        const graph = ws?.graph() ?? null;
+        const oid = row.oid;
+        return leave(() => graph?.reveal(oid));
+      }
+    }
+  }
+
+  function openMenu(row: Row & { type: "ref" }) {
+    enter({ kind: "menu", target: row.target, title: `${row.text}: choose an action` });
+  }
+
+  /** Tab, before the layer's focus trap: on a reference row, its menu's items. */
+  function onLayerKey(e: KeyboardEvent): boolean {
+    if (e.key !== "Tab" || e.shiftKey || step) return false;
+    const row = rows[at];
+    if (row?.type !== "ref") return false;
+    e.preventDefault();
+    openMenu(row);
+    return true;
+  }
+
+  function onKeyDown(e: ReactKeyboardEvent<HTMLInputElement>) {
+    const last = rows.length - 1;
+    const move = (to: number) => {
+      e.preventDefault();
+      setActive(Math.max(0, Math.min(last, to)));
+    };
+    switch (e.key) {
+      case "ArrowDown":
+        return move(at + 1);
+      case "ArrowUp":
+        return move(at - 1);
+      case "Home":
+        return move(0);
+      case "End":
+        return move(last);
+      case "Enter":
+        e.preventDefault();
+        return run(rows[at]);
+      case "Backspace":
+        if (step && query === "") {
+          e.preventDefault();
+          back();
+        }
+        return;
+    }
+  }
+
+  // Each section's first row number, for the rows' ids.
+  const starts = sections.map((_, k) => sections.slice(0, k).reduce((n, s) => n + s.rows.length, 0));
+  return (
+    <Modal rank="dialog" initialFocus={() => input.current} onEscape={() => (step ? back() : closePalette())} onKey={onLayerKey}>
+      {() => (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Command palette"
+          className="mt-[12vh] flex max-h-[70vh] w-[40rem] max-w-full flex-col self-start overflow-hidden rounded-md border border-border bg-bg text-sm text-fg shadow-lg"
+        >
+          {step && <p className="truncate border-b border-border px-3 py-1 text-xs text-fg-muted">{step.title}</p>}
+          <input
+            ref={input}
+            role="combobox"
+            aria-expanded="true"
+            aria-controls={listId}
+            aria-activedescendant={rows.length > 0 ? rowId(at) : undefined}
+            aria-autocomplete="list"
+            aria-label={step ? step.title : "Command palette"}
+            placeholder={step ? "Type to filter" : "Type an action, branch, file, repository or commit"}
+            value={query}
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+            autoComplete="off"
+            onChange={(e) => change(e.target.value)}
+            onKeyDown={onKeyDown}
+            className="w-full shrink-0 border-b border-border bg-bg px-3 py-2 outline-none"
+          />
+          <div role="listbox" id={listId} aria-label="Results" className="min-h-0 overflow-y-auto py-1">
+            {sections.map((s, k) => (
+              <div key={`${s.id}:${s.heading}`} role="group" aria-labelledby={`${listId}-${s.id}`}>
+                <div id={`${listId}-${s.id}`} className="px-3 pt-2 pb-0.5 text-xs text-fg-muted">
+                  {s.heading}
+                </div>
+                {s.rows.map((row, j) => {
+                  const i = starts[k] + j;
+                  return (
+                    <Option
+                      key={row.key}
+                      row={row}
+                      id={rowId(i)}
+                      active={i === at}
+                      disabled={disabledOf(row)}
+                      onRun={() => run(row)}
+                      onHover={() => setActive(i)}
+                    />
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+          {rows.length === 0 && <p className="px-3 py-2 text-fg-muted">No results</p>}
+          <div aria-live="polite" className="sr-only">
+            {live}
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+type OptionProps = { row: Row; id: string; active: boolean; disabled: string | null; onRun: () => void; onHover: () => void };
+
+function Option({ row, id, active, disabled, onRun, onHover }: OptionProps) {
+  const action = row.type === "action" ? row.entry : row.type === "run" ? row.action : null;
+  const danger = !disabled && action?.danger;
+  const title = disabled ?? (action && "title" in action ? action.title : undefined);
+  return (
+    <div
+      role="option"
+      id={id}
+      aria-selected={active}
+      aria-disabled={disabled !== null ? "true" : "false"}
+      title={title ?? undefined}
+      className={`flex cursor-default items-baseline gap-3 px-3 py-1 ${active ? "bg-surface" : ""} ${disabled ? "text-fg-muted" : danger ? "text-danger" : ""}`}
+      onMouseDown={(e) => e.preventDefault()}
+      onMouseMove={() => !active && onHover()}
+      onClick={onRun}
+    >
+      <span className="min-w-0 shrink-0 truncate">{marked(row.text, row.ranges)}</span>
+      <Detail row={row} preview={action?.preview ?? null} />
+    </div>
+  );
+}
+
+/** The row's right side: the Git command an action runs, a file's side, a commit's id. */
+function Detail({ row, preview }: { row: Row; preview: PreviewKey | null }) {
+  const right = "ml-auto min-w-0 truncate text-fg-muted";
+  if (row.type === "action" || row.type === "run") {
+    const template = previewText(preview);
+    if (!template) return null;
+    return (
+      <span className={`${right} font-mono text-xs`} title={template}>
+        {shortCommand(template)}
+      </span>
+    );
+  }
+  if (row.type === "file") return <span className={`${right} text-xs`}>{row.side === "Staged" ? "staged" : "unstaged"}</span>;
+  if (row.type === "commit") return <span className={`${right} font-mono text-xs`}>{row.oid.slice(0, 7)}</span>;
+  return null;
+}
+
+/** `text` with the characters in `ranges` marked. */
+function marked(text: string, ranges: Ranges): ReactNode {
+  if (ranges.length === 0) return text;
+  const parts: ReactNode[] = [];
+  let from = 0;
+  for (const [start, end] of ranges) {
+    if (start > from) parts.push(text.slice(from, start));
+    parts.push(
+      <mark key={start} className="bg-transparent font-semibold text-accent">
+        {text.slice(start, end)}
+      </mark>,
+    );
+    from = end;
+  }
+  if (from < text.length) parts.push(text.slice(from));
+  return parts;
+}
+

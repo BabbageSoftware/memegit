@@ -1,0 +1,816 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { StrictMode, useEffect } from "react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
+
+import type { Refs_Serialize, Status } from "../../ipc/bindings";
+import { commands, emit, resetBindings } from "../../test/bindings";
+import { passArming } from "../../test/clock";
+import { appContext, useProvideApp, useProvideWorkspace, workspaceContext, type AppContext, type WorkspaceContext } from "../actions/context";
+import { paletteActions } from "../actions/paletteActions";
+import { onChangesRequest } from "../changes/requests";
+import { confirm, resetConfirmsForTests } from "../confirm/confirm";
+import { ConfirmDialog } from "../confirm/ConfirmDialog";
+import type { GraphHandle } from "../graph/GraphCanvas";
+import { resetViews, saveView } from "../layout/viewState";
+import { runWrite } from "../layout/writeGate";
+import { Workspace } from "../layout/Workspace";
+import { clearNotices } from "../oplog/Notice";
+import type { Workbench } from "../refs/actions";
+import { RefMenu } from "../refs/RefMenu";
+import { TabBar } from "../tabs/TabBar";
+import { Palette } from "./Palette";
+import { loadPreviews, previewText, resetPreviewsForTests } from "./previews";
+import { installPaletteShortcut, isPaletteShortcut } from "./shortcut";
+import { closePalette, openPalette } from "./store";
+
+const FETCH = "git -c protocol.ext.allow=never -c protocol.fd.allow=never fetch --all --prune --progress";
+const oid = (c: string) => c.repeat(40);
+
+const settle = async () => {
+  for (let i = 0; i < 4; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
+};
+
+let refsNow: Refs_Serialize;
+const REFS: Refs_Serialize = {
+  head: { Branch: "main" },
+  locals: [
+    { name: "feat", oid: oid("b"), upstream: null, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: "origin/main", ahead: 0, behind: 0, is_head: true },
+  ],
+  remotes: [{ name: "origin/main", oid: oid("a") }],
+  tags: [{ name: "v1", oid: oid("f") }],
+  stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
+};
+const STATUS: Status = {
+  staged: [{ path: "src/s.ts", old_path: null, kind: "Modified" }],
+  unstaged: [{ path: "src/a.ts", old_path: null, kind: "Modified" }],
+  conflicted: [],
+  in_progress: null,
+};
+
+const bench: Workbench = {
+  repoId: 1,
+  refs: () => refsNow,
+  watch: () => ({ signal: new AbortController().signal, stop: () => {} }),
+  openDialog: vi.fn(),
+};
+
+let graphHandle: GraphHandle;
+
+function workspace(over: Partial<WorkspaceContext> = {}): WorkspaceContext {
+  return {
+    bench,
+    name: "alpha",
+    status: () => STATUS,
+    selected: () => null,
+    graph: () => graphHandle,
+    showFileDiff: vi.fn(),
+    focusCommitBox: vi.fn(),
+    toggleAmend: vi.fn(),
+    focusCommitSearch: vi.fn(),
+    backToWorkingChanges: vi.fn(),
+    cancelRunning: vi.fn(),
+    ...over,
+  };
+}
+
+function makeApp(over: Partial<AppContext> = {}): AppContext {
+  return {
+    tabs: [
+      { id: 1, name: "alpha", path: "/r/alpha", head: { Branch: "main" } },
+      { id: 2, name: "beta", path: "/r/beta", head: { Branch: "main" } },
+    ],
+    activeId: 1,
+    recent: ["/r/gamma"],
+    openRepo: vi.fn(),
+    initRepo: vi.fn(),
+    cloneRepo: vi.fn(),
+    openSettings: vi.fn(),
+    activateTab: vi.fn(),
+    closeTab: vi.fn(),
+    openRecent: vi.fn(),
+    ...over,
+  };
+}
+
+/** What the app mounts around the palette, with stand-in contexts. */
+function Harness({ app, ws }: { app: AppContext; ws: WorkspaceContext | null }) {
+  useProvideApp(app);
+  useProvideWorkspace(ws);
+  useEffect(() => installPaletteShortcut(), []);
+  return (
+    <>
+      <TabBar
+        tabs={app.tabs}
+        activeId={app.activeId}
+        onActivate={app.activateTab}
+        onClose={app.closeTab}
+        onOpen={app.openRepo}
+        onInit={app.initRepo}
+        onClone={app.cloneRepo}
+        onSettings={app.openSettings}
+        onPalette={openPalette}
+      />
+      <div tabIndex={0} aria-label="Commit graph" />
+      <textarea aria-label="Commit message" />
+      <ConfirmDialog />
+      <Palette />
+    </>
+  );
+}
+
+const combobox = () => screen.getByRole("combobox");
+const options = () => screen.queryAllByRole("option");
+const labelOf = (o: HTMLElement) => o.firstElementChild!.textContent;
+const labels = () => options().map(labelOf);
+const optionNamed = (label: string) => options().find((o) => labelOf(o) === label);
+const pressK = (el: Element = document.body) => fireEvent.keyDown(el, { key: "k", metaKey: true });
+const type = (text: string) => fireEvent.change(combobox(), { target: { value: text } });
+const key = (k: string) => fireEvent.keyDown(combobox(), { key: k });
+const live = () => document.querySelector("[aria-live=polite]")!.textContent;
+/** Moves the active row down to `row`; fails rather than looping when it is not reached. */
+function moveTo(row: HTMLElement) {
+  for (let i = 0; i < 60 && combobox().getAttribute("aria-activedescendant") !== row.id; i++) key("ArrowDown");
+  expect(combobox().getAttribute("aria-activedescendant")).toBe(row.id);
+}
+
+let release: (() => void) | null = null;
+
+beforeEach(() => {
+  resetBindings();
+  resetConfirmsForTests();
+  clearNotices();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  commands.previewTemplates.mockResolvedValue([
+    { key: "Merge", template: "git merge --no-edit --end-of-options <branch>" },
+    { key: "Fetch", template: FETCH },
+  ]);
+  loadPreviews(() => {});
+  refsNow = REFS;
+  graphHandle = { refresh: vi.fn(), reveal: vi.fn(), showRow: vi.fn(), focus: vi.fn() };
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  closePalette();
+  cleanup();
+  release?.();
+  release = null;
+  await settle();
+  resetViews();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+test("Cmd+K opens the palette with focus in its input; the tab-bar button opens it too", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  expect(document.activeElement).toBe(combobox());
+  expect(screen.getByRole("dialog", { name: "Command palette" })).toBeTruthy();
+  fireEvent.keyDown(combobox(), { key: "Escape" });
+  expect(screen.queryByRole("combobox")).toBeNull();
+
+  const button = screen.getByRole("button", { name: "Command palette" });
+  expect(button.textContent).toBe("⌘K");
+  expect(button.getAttribute("aria-keyshortcuts")).toBe("Meta+K");
+  expect(button.getAttribute("title")).toBe("Command palette (⌘K)");
+  fireEvent.click(button);
+  expect(document.activeElement).toBe(combobox());
+});
+
+test("Cmd+K does nothing while a dialog or confirmation is open", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  let answer: boolean | null = null;
+  act(() => {
+    confirm({ title: "Drop it?", body: "Gone for good.", action: "Drop", danger: true }).then((yes) => (answer = yes));
+  });
+  expect(screen.getByRole("alertdialog")).toBeTruthy();
+  pressK();
+  pressK(screen.getByRole("alertdialog"));
+  expect(screen.queryByRole("combobox")).toBeNull();
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(answer).toBe(false);
+});
+
+test("Cmd+K opens from a text field and is not passed to the terminal", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  const message = screen.getByRole("textbox", { name: "Commit message" });
+  message.focus();
+  const event = pressK(message);
+  expect(event).toBe(false); // default prevented: no character, no browser action
+  expect(document.activeElement).toBe(combobox());
+  expect(isPaletteShortcut({ key: "K", metaKey: true })).toBe(true);
+  expect(isPaletteShortcut({ key: "k", ctrlKey: true })).toBe(false);
+  expect(isPaletteShortcut({ key: "k", metaKey: true, altKey: true })).toBe(false);
+  expect(isPaletteShortcut({ key: "k", metaKey: true, ctrlKey: true })).toBe(false);
+});
+
+test("opening and typing make no request to the core", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  const counts = () => Object.fromEntries(Object.entries(commands).map(([n, m]) => [n, m.mock.calls.length]));
+  const before = counts();
+  pressK();
+  type("f");
+  type("fe");
+  await settle();
+  expect(counts()).toEqual(before);
+});
+
+test("sections come in order, headed, at most 8 rows each and 50 in all", async () => {
+  refsNow = {
+    ...REFS,
+    locals: Array.from({ length: 30 }, (_, i) => ({ name: `b${i}`, oid: oid("b"), upstream: null, ahead: 0, behind: 0, is_head: i === 0 })),
+  };
+  const files: Status = {
+    ...STATUS,
+    staged: [],
+    unstaged: Array.from({ length: 30 }, (_, i) => ({ path: `f${i}.txt`, old_path: null, kind: "Modified" as const })),
+  };
+  const tabs = Array.from({ length: 20 }, (_, i) => ({ id: i + 1, name: `t${i}`, path: `/r/t${i}`, head: { Branch: "main" } }));
+  render(<Harness app={makeApp({ tabs })} ws={workspace({ status: () => files })} />);
+  await settle();
+  pressK();
+  const groups = screen.getAllByRole("group");
+  expect(groups.map((g) => g.getAttribute("aria-labelledby") && document.getElementById(g.getAttribute("aria-labelledby")!)!.textContent)).toEqual([
+    "Actions",
+    "Branches and tags",
+    "Changed files",
+    "Repositories",
+  ]);
+  for (const g of groups) expect(within(g).getAllByRole("option").length).toBeLessThanOrEqual(8);
+  expect(options().length).toBeLessThanOrEqual(50);
+  expect(within(groups[1]).getAllByRole("option").map(labelOf)[0]).toBe("b0");
+});
+
+test("empty query starts with the fixed actions", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  expect(labels().slice(0, 6)).toEqual(["Fetch", "Pull", "Push", "Commit…", "New branch…", "Stash changes…"]);
+});
+
+test("typing filters and marks the matched characters", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("reb");
+  const actions = within(screen.getAllByRole("group")[0]).getAllByRole("option");
+  expect(labelOf(actions[0])).toBe("Rebase main onto…");
+  const marks = [...actions[0].querySelectorAll("mark")];
+  expect(marks.map((m) => m.textContent).join("")).toBe("Reb");
+  expect(marks[0].className).toBe("bg-transparent font-semibold text-accent");
+});
+
+test("action rows show the core's template", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  const fetch = optionNamed("Fetch")!;
+  const mono = fetch.querySelector(".font-mono")!;
+  expect(mono.textContent).toBe("git -c … fetch --all --prune --progress");
+  expect(mono.getAttribute("title")).toBe(FETCH);
+  type("settings");
+  expect(optionNamed("Settings")!.querySelector(".font-mono")).toBeNull();
+});
+
+test("action rows follow the write gate while open", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  expect(optionNamed("Fetch")!.getAttribute("aria-disabled")).toBe("false");
+  act(() => {
+    runWrite(1, "Pushing alpha", () => new Promise<void>((r) => (release = r)));
+  });
+  const fetch = optionNamed("Fetch")!;
+  expect(fetch.getAttribute("aria-disabled")).toBe("true");
+  expect(fetch.getAttribute("title")).toBe("Wait for “Pushing alpha” to finish");
+  expect(fetch.className).toContain("text-fg-muted");
+  expect(combobox().getAttribute("aria-activedescendant")).toBe(fetch.id);
+  key("Enter");
+  await settle();
+  expect(commands.fetch).not.toHaveBeenCalled();
+  expect(screen.getByRole("combobox")).toBeTruthy();
+  await act(async () => {
+    release!();
+    release = null;
+  });
+  await settle();
+  expect(optionNamed("Fetch")!.getAttribute("aria-disabled")).toBe("false");
+});
+
+test("a picker opens step two and runs the menu's item", async () => {
+  commands.merge.mockResolvedValue("Done");
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("merge into");
+  expect(labels()[0]).toBe("Merge into main…");
+  key("Enter");
+  expect(live()).toBe("Merge into main: choose a branch");
+  expect((combobox() as HTMLInputElement).value).toBe("");
+  expect(labels()).toEqual(["feat", "origin/main", "v1"]);
+  expect(optionNamed("feat")!.querySelector(".font-mono")!.textContent).toBe("git merge --no-edit --end-of-options <branch>");
+  key("Backspace");
+  expect(labels()[0]).toBe("Merge into main…");
+  key("Enter");
+  expect(labels()).toEqual(["feat", "origin/main", "v1"]);
+  // Step two follows the write gate too.
+  act(() => {
+    runWrite(1, "Pushing alpha", () => new Promise<void>((r) => (release = r)));
+  });
+  expect(optionNamed("feat")!.getAttribute("aria-disabled")).toBe("true");
+  key("Enter");
+  expect(commands.merge).not.toHaveBeenCalled();
+  await act(async () => {
+    release!();
+    release = null;
+  });
+  await settle();
+  expect(optionNamed("feat")!.getAttribute("aria-disabled")).toBe("false");
+  key("Enter");
+  await settle();
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(commands.merge).toHaveBeenCalledWith(1, "refs/heads/feat", expect.any(String));
+});
+
+test("Esc in step two goes back to step one; Esc in step one closes", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("merge into");
+  key("Enter");
+  expect(labels()).toEqual(["feat", "origin/main", "v1"]);
+  key("Escape");
+  expect(labels()[0]).toBe("Merge into main…");
+  key("Escape");
+  expect(screen.queryByRole("combobox")).toBeNull();
+});
+
+test("Tab on a reference row lists the same items as its context menu", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  const fromMenu = (target: Parameters<typeof RefMenu>[0]["target"]) => {
+    const menu = render(<RefMenu bench={bench} target={target} x={0} y={0} onClose={() => {}} />);
+    const shown = screen.getAllByRole("menuitem").map((m) => m.textContent);
+    menu.unmount();
+    return shown;
+  };
+  const cases: [string, string, Parameters<typeof RefMenu>[0]["target"]][] = [
+    ["feat", "feat", { kind: "Local", name: "feat", oid: oid("b"), isHead: false }],
+    ["origin/main", "origin/main", { kind: "Remote", name: "origin/main", oid: oid("a") }],
+    ["v1", "v1", { kind: "Tag", name: "v1", oid: oid("f") }],
+    ["tidy", "Stash 0: WIP on main: tidy", { kind: "Stash", index: 0, oid: oid("c"), message: "WIP on main: tidy" }],
+  ];
+  for (const [query, row, target] of cases) {
+    const expected = fromMenu(target);
+    pressK();
+    type(query);
+    const refRow = within(screen.getAllByRole("group").find((g) => g.textContent!.startsWith("Branches and tags"))!).getAllByRole("option")[0];
+    expect(labelOf(refRow)).toBe(row);
+    // Move to that row, then Tab.
+    moveTo(refRow);
+    const tab = fireEvent.keyDown(combobox(), { key: "Tab" });
+    expect(tab).toBe(false);
+    expect(live()).toBe(`${row}: choose an action`);
+    expect(labels()).toEqual(expected);
+    key("Escape");
+    key("Escape");
+  }
+});
+
+test("Enter on a reference row: switch, reveal, or its actions", async () => {
+  commands.branchSwitch.mockResolvedValue(null);
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  const enterOn = (query: string, label: string) => {
+    pressK();
+    type(query);
+    const row = optionNamed(label)!;
+    moveTo(row);
+    key("Enter");
+  };
+  enterOn("feat", "feat");
+  await settle();
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(commands.branchSwitch).toHaveBeenCalledWith(1, "feat", expect.any(String));
+
+  enterOn("v1", "v1");
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(graphHandle.reveal).toHaveBeenCalledWith(oid("f"));
+
+  enterOn("main", "main");
+  expect(live()).toBe("main: choose an action");
+  expect(labels()).toEqual(["New branch from main…", "Rename main…"]);
+  key("Escape");
+  key("Escape");
+
+  enterOn("tidy", "Stash 0: WIP on main: tidy");
+  expect(labels()).toEqual(["Apply stash 0", "Pop stash 0", "Drop stash 0…"]);
+});
+
+test("commit actions need a selected commit", async () => {
+  const { rerender } = render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("cherry");
+  expect(labels().some((l) => l!.startsWith("Cherry-pick"))).toBe(false);
+  closePalette();
+  const selected = () => ({ oid: oid("a"), summary: "Start", isMerge: false });
+  rerender(<Harness app={makeApp()} ws={workspace({ selected })} />);
+  await settle();
+  pressK();
+  type("cherry");
+  expect(labels()).toContain("Cherry-pick aaaaaaa");
+});
+
+test("file, repository and commit rows do what clicking them does", async () => {
+  const ws = workspace();
+  const app = makeApp();
+  commands.graphSearch.mockResolvedValue({ generation: 0, complete: true, truncated: false, searched: 10, rows: [3] });
+  commands.graphRows.mockResolvedValue({
+    generation: 0,
+    rows: [{ oid: oid("d"), lane: 0, color: 0, edges: [], is_merge: false, summary: "Fix the alpha bug", author: "a", time: 0, refs: [] }],
+  });
+  render(<Harness app={app} ws={ws} />);
+  await settle();
+
+  pressK();
+  type("src/a");
+  fireEvent.click(optionNamed("src/a.ts")!);
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(ws.showFileDiff).toHaveBeenCalledWith("Unstaged", "src/a.ts");
+
+  pressK();
+  type("beta");
+  fireEvent.click(optionNamed("beta")!);
+  expect(app.activateTab).toHaveBeenCalledWith(2);
+
+  pressK();
+  type("gamma");
+  fireEvent.click(optionNamed("/r/gamma")!);
+  expect(app.openRecent).toHaveBeenCalledWith(0);
+
+  pressK();
+  type("alpha bug");
+  await act(async () => new Promise((r) => setTimeout(r, 200)));
+  await settle();
+  expect(commands.graphSearch).toHaveBeenCalledWith(1, "alpha bug");
+  expect(commands.graphRows).toHaveBeenCalledWith(1, 3, 4);
+  fireEvent.click(optionNamed("Fix the alpha bug")!);
+  expect(graphHandle.reveal).toHaveBeenCalledWith(oid("d"));
+});
+
+test("commit search waits for the pause, needs three characters, and drops stale answers", async () => {
+  vi.useFakeTimers();
+  const answers: { query: string; resolve: (m: unknown) => void }[] = [];
+  commands.graphSearch.mockImplementation((_id: number, query: string) => new Promise((resolve) => answers.push({ query, resolve })));
+  commands.graphRows.mockImplementation((_id: number, start: number) =>
+    Promise.resolve({
+      generation: 4,
+      rows: [{ oid: oid("e"), lane: 0, color: 0, edges: [], is_merge: false, summary: `commit ${start}`, author: "a", time: 0, refs: [] }],
+    }),
+  );
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  pressK();
+  type("ab");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(200);
+  });
+  expect(commands.graphSearch).not.toHaveBeenCalled();
+  type("abc");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(149);
+  });
+  expect(commands.graphSearch).not.toHaveBeenCalled();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(commands.graphSearch).toHaveBeenCalledTimes(1);
+  type("abcd");
+  await act(async () => {
+    answers[0].resolve({ generation: 4, complete: true, truncated: false, searched: 50, rows: [1] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(screen.queryByText("commit 1")).toBeNull();
+  expect(screen.queryByText("Commits")).toBeNull();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(commands.graphSearch).toHaveBeenCalledTimes(2);
+  expect(answers[1].query).toBe("abcd");
+  // An answer from a graph older than one already seen is dropped.
+  await act(async () => {
+    await emit("graphProgress", { id: 1, generation: 5, known: 10, complete: true, truncated: false });
+  });
+  await act(async () => {
+    answers[1].resolve({ generation: 4, complete: true, truncated: false, searched: 50, rows: [2] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(screen.queryByText("commit 2")).toBeNull();
+  // A truncated answer says so in the heading; summaries of another generation are dropped.
+  type("abcde");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  commands.graphRows.mockImplementation((_id: number, start: number) =>
+    Promise.resolve({
+      generation: start === 7 ? 6 : 5,
+      rows: [{ oid: oid(String(start)), lane: 0, color: 0, edges: [], is_merge: false, summary: `commit ${start}`, author: "a", time: 0, refs: [] }],
+    }),
+  );
+  await act(async () => {
+    answers[2].resolve({ generation: 5, complete: true, truncated: true, searched: 1000, rows: [3, 7] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  const commits = screen.getAllByRole("group").at(-1)!;
+  expect(document.getElementById(commits.getAttribute("aria-labelledby")!)!.textContent).toBe("Commits in the newest 1,000 commits");
+  expect(within(commits).getAllByRole("option").map(labelOf)).toEqual(["commit 3"]);
+});
+
+test("a confirmed action closes the palette first; cancelling returns focus to where it was", async () => {
+  const selected = () => ({ oid: oid("d"), summary: "Fix it", isMerge: false });
+  render(<Harness app={makeApp()} ws={workspace({ selected })} />);
+  await settle();
+  const graph = screen.getByLabelText("Commit graph");
+  graph.focus();
+  pressK(graph);
+  type("hard");
+  expect(labels()[0]).toBe("Reset main here: hard…");
+  key("Enter");
+  await settle();
+  expect(screen.queryByRole("combobox")).toBeNull();
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog.textContent).toContain("ddddddd");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(document.activeElement).toBe(graph);
+  expect(commands.reset).not.toHaveBeenCalled();
+});
+
+test("Esc returns focus to where it was before the palette", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  const message = screen.getByRole("textbox", { name: "Commit message" });
+  message.focus();
+  pressK(message);
+  key("Escape");
+  expect(document.activeElement).toBe(message);
+});
+
+test("Skip and Abort from the palette with no conflict banner ask nothing and run nothing", async () => {
+  const stopped: Status = { ...STATUS, in_progress: "Rebase" };
+  render(<Harness app={makeApp()} ws={workspace({ status: () => stopped })} />);
+  await settle();
+  for (const label of ["Abort the rebase…", "Skip this commit of the rebase…"]) {
+    pressK();
+    type(label.slice(0, 10));
+    const row = optionNamed(label)!;
+    moveTo(row);
+    key("Enter");
+    await settle();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  }
+  passArming();
+  await settle();
+  expect(commands.opAbort).not.toHaveBeenCalled();
+  expect(commands.opSkip).not.toHaveBeenCalled();
+});
+
+test("combobox semantics and a polite count", async () => {
+  refsNow = { ...REFS, stashes: [] };
+  render(<Harness app={makeApp({ tabs: [], activeId: null, recent: [] })} ws={workspace({ status: () => null })} />);
+  await settle();
+  pressK();
+  const input = combobox();
+  expect(input.getAttribute("aria-expanded")).toBe("true");
+  expect(input.getAttribute("aria-autocomplete")).toBe("list");
+  const list = screen.getByRole("listbox");
+  expect(input.getAttribute("aria-controls")).toBe(list.id);
+  const all = options();
+  expect(all.length).toBe(12);
+  expect(input.getAttribute("aria-activedescendant")).toBe(all[0].id);
+  expect(all[0].getAttribute("aria-selected")).toBe("true");
+  key("ArrowDown");
+  expect(input.getAttribute("aria-activedescendant")).toBe(all[1].id);
+  expect(options()[1].getAttribute("aria-selected")).toBe("true");
+  expect(options()[0].getAttribute("aria-selected")).toBe("false");
+  key("End");
+  expect(input.getAttribute("aria-activedescendant")).toBe(all[11].id);
+  key("ArrowDown");
+  expect(input.getAttribute("aria-activedescendant")).toBe(all[11].id);
+  key("Home");
+  expect(input.getAttribute("aria-activedescendant")).toBe(all[0].id);
+  key("ArrowUp");
+  expect(input.getAttribute("aria-activedescendant")).toBe(all[0].id);
+  for (const g of screen.getAllByRole("group")) expect(document.getElementById(g.getAttribute("aria-labelledby")!)).toBeTruthy();
+  await act(async () => new Promise((r) => setTimeout(r, 450)));
+  expect(live()).toBe("12 results");
+  type("zzzzqqq");
+  await act(async () => new Promise((r) => setTimeout(r, 450)));
+  expect(live()).toBe("No results");
+  type("v1");
+  await act(async () => new Promise((r) => setTimeout(r, 450)));
+  expect(live()).toBe("1 result");
+});
+
+test("with no repository open: open, new, clone, recent repositories and settings", async () => {
+  render(<Harness app={makeApp({ tabs: [], activeId: null, recent: ["/r/one", "/r/two"] })} ws={null} />);
+  await settle();
+  pressK();
+  const groups = screen.getAllByRole("group");
+  expect(within(groups[0]).getAllByRole("option").map(labelOf)).toEqual([
+    "Open a repository…",
+    "New repository…",
+    "Clone a repository…",
+    "Settings",
+  ]);
+  expect(groups[1].textContent!.startsWith("Repositories")).toBe(true);
+  expect(within(groups[1]).getAllByRole("option").map(labelOf)).toEqual(["/r/one", "/r/two"]);
+  expect(groups.length).toBe(2);
+});
+
+test("the palette closes when the active workspace changes", async () => {
+  const app = makeApp();
+  const { rerender } = render(<Harness app={app} ws={workspace()} />);
+  await settle();
+  pressK();
+  expect(combobox()).toBeTruthy();
+  // The app re-rendering (a new app context) leaves it open.
+  rerender(<Harness app={{ ...app }} ws={workspaceContext()} />);
+  await settle();
+  expect(screen.getByRole("combobox")).toBeTruthy();
+  rerender(<Harness app={app} ws={workspace({ name: "beta" })} />);
+  await settle();
+  expect(screen.queryByRole("combobox")).toBeNull();
+});
+
+test("repository text in rows is shown with its marks", async () => {
+  refsNow = { ...REFS, locals: [...REFS.locals, { name: "evil\u202Eabc", oid: oid("9"), upstream: null, ahead: 0, behind: 0, is_head: false }] };
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("evil");
+  const row = options().find((o) => o.textContent!.startsWith("evil"))!;
+  expect(row.textContent).toContain("[U+202E]");
+  expect(row.textContent).not.toContain("\u202E");
+});
+
+test("StrictMode: one palette, one shortcut, and the shortcut goes with the app", async () => {
+  const { unmount } = render(
+    <StrictMode>
+      <Harness app={makeApp()} ws={workspace()} />
+    </StrictMode>,
+  );
+  await settle();
+  pressK();
+  expect(screen.getAllByRole("combobox").length).toBe(1);
+  expect(document.activeElement).toBe(combobox());
+  type("fetch");
+  key("Enter");
+  await settle();
+  expect(commands.fetch).toHaveBeenCalledTimes(1);
+  pressK();
+  expect(screen.getAllByRole("combobox").length).toBe(1);
+  key("Escape");
+  unmount();
+  pressK();
+  expect(screen.queryByRole("combobox")).toBeNull();
+});
+
+test("previews are asked for once, however often they are loaded (StrictMode runs the startup effect twice)", async () => {
+  resetPreviewsForTests();
+  commands.previewTemplates.mockClear();
+  expect(previewText("Fetch")).toBeNull();
+  loadPreviews(() => {});
+  loadPreviews(() => {});
+  await settle();
+  loadPreviews(() => {});
+  expect(commands.previewTemplates).toHaveBeenCalledTimes(1);
+  expect(previewText("Fetch")).toBe(FETCH);
+  expect(previewText(null)).toBeNull();
+});
+
+test("a failed previews read is reported and asked again on the next load", async () => {
+  resetPreviewsForTests();
+  commands.previewTemplates.mockRejectedValueOnce({ kind: "Internal", message: "no", detail: null });
+  const report = vi.fn();
+  loadPreviews(report);
+  await settle();
+  expect(report).toHaveBeenCalledWith({ kind: "Internal", message: "no", detail: null });
+  loadPreviews(report);
+  await settle();
+  expect(previewText("Fetch")).toBe(FETCH);
+});
+
+// Workspace wiring the palette reaches (review findings of the action list).
+
+const CHANGES: Status = { staged: [], unstaged: [{ path: "w.txt", old_path: null, kind: "Modified" }], conflicted: [], in_progress: null };
+
+/** A repository with one commit on main, so Amend stays on once ticked. */
+function withHistory() {
+  commands.refsList.mockResolvedValue({
+    head: { Branch: "main" },
+    locals: [{ name: "main", oid: oid("a"), upstream: null, ahead: 0, behind: 0, is_head: true }],
+    remotes: [],
+    tags: [],
+    stashes: [],
+  });
+  commands.commitDetails.mockImplementation((_id: number, id: string) =>
+    Promise.resolve({ oid: id, message: "last", author: { name: "a", email: "a@x" }, committer: { name: "a", email: "a@x" }, time: 0, parents: [], files: [] }),
+  );
+}
+
+function WithWorkspace({ show = true }: { show?: boolean }) {
+  useEffect(() => installPaletteShortcut(), []);
+  return (
+    <>
+      {show && <Workspace repoId={1} name="alpha" onError={() => {}} />}
+      <Palette />
+    </>
+  );
+}
+
+test("Back to working changes is offered whenever a commit is selected, as the pane's button shows it", async () => {
+  commands.commitDetails.mockImplementation((_id: number, id: string) =>
+    Promise.resolve({ oid: id, message: "old", author: { name: "a", email: "a@x" }, committer: { name: "a", email: "a@x" }, time: 0, parents: [], files: [] }),
+  );
+  // Selected, and in the graph at row 5,000, but outside the rows loaded: the graph has
+  // not found its row.
+  commands.graphLen.mockResolvedValue({ generation: 0, known: 10_000, complete: true, truncated: false });
+  commands.graphIndexOf.mockResolvedValue({ generation: 0, index: 5_000, past_limit: false });
+  saveView(1, { selectedOid: oid("9") });
+  render(<WithWorkspace />);
+  await settle();
+  expect(screen.getByRole("button", { name: "← Working changes" })).toBeTruthy();
+  expect(workspaceContext()!.selected()).toBeNull();
+  expect(paletteActions(appContext(), workspaceContext()).map((a) => a.label)).toContain("Back to working changes");
+  pressK();
+  type("back to");
+  expect(labels()[0]).toBe("Back to working changes");
+  key("Enter");
+  await settle();
+  expect(screen.queryByRole("button", { name: "← Working changes" })).toBeNull();
+  expect(screen.getByRole("complementary", { name: "Working changes" })).toBeTruthy();
+  pressK();
+  type("back to");
+  expect(labels()).not.toContain("Back to working changes");
+});
+
+test("two quick Amend requests held for the commit box are one, not two that cancel out", async () => {
+  withHistory();
+  commands.status.mockRejectedValue({ kind: "Io", message: "cannot read", detail: null });
+  render(<WithWorkspace />);
+  await settle();
+  expect(screen.getByText("Could not read the working changes.")).toBeTruthy();
+  for (let i = 0; i < 2; i++) {
+    pressK();
+    type("amend");
+    expect(labels()[0]).toBe("Amend last commit…");
+    key("Enter");
+  }
+  commands.status.mockResolvedValue(CHANGES);
+  await emit("repoChanged", { id: 1, scopes: ["Worktree"] });
+  await settle();
+  expect((screen.getByRole("checkbox", { name: "Amend last commit" }) as HTMLInputElement).checked).toBe(true);
+});
+
+test("a held request is dropped when its workspace goes", async () => {
+  withHistory();
+  commands.status.mockRejectedValue({ kind: "Io", message: "cannot read", detail: null });
+  const { rerender } = render(<WithWorkspace />);
+  await settle();
+  workspaceContext()!.toggleAmend();
+  // The tab is switched away: the workspace withdraws its context.
+  rerender(<WithWorkspace show={false} />);
+  await settle();
+  expect(workspaceContext()).toBeNull();
+  commands.status.mockResolvedValue(CHANGES);
+  rerender(<WithWorkspace />);
+  await settle();
+  expect((screen.getByRole("checkbox", { name: "Amend last commit" }) as HTMLInputElement).checked).toBe(false);
+});
+
+test("a held request is dropped when its repository is gone", async () => {
+  commands.status.mockRejectedValue({ kind: "Io", message: "cannot read", detail: null });
+  render(<WithWorkspace />);
+  await settle();
+  workspaceContext()!.toggleAmend();
+  await emit("repoGone", { id: 1 });
+  await settle();
+  expect(workspaceContext()).toBeNull();
+  const taken = vi.fn();
+  onChangesRequest(1, ["showFile", "amend", "focusMessage"], taken)();
+  expect(taken).not.toHaveBeenCalled();
+});

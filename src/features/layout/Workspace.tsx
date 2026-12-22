@@ -20,10 +20,10 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { commands, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { onScrollMeasured, runDiffScript } from "../../measure/measure";
-import { backAction } from "../actions/appActions";
+import { backAction, backOffered } from "../actions/appActions";
 import { useProvideWorkspace, type WorkspaceContext } from "../actions/context";
 import { cancelAction } from "../actions/repoActions";
-import { askChanges } from "../changes/requests";
+import { askChanges, dropChanges } from "../changes/requests";
 import { currentStatus } from "../changes/statusStore";
 import { ChangesPanel } from "../changes/ChangesPanel";
 import { CommitDetails } from "../commit/CommitDetails";
@@ -117,6 +117,8 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
   cancelNow.current = cancelRunning;
   const nameNow = useRef(name);
   nameNow.current = name;
+  const selectedNow = useRef(selectedOid);
+  selectedNow.current = selectedOid;
   const searchInput = useRef<HTMLInputElement>(null);
   const refsNow = useRef<Refs_Serialize | null>(null);
   // Subjects of open confirmations, menus and dialogs, asked on every references read.
@@ -155,6 +157,7 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
       },
       status: () => currentStatus(repoId),
       selected: () => graph.current?.selectedCommit?.() ?? null,
+      selectedOid: () => selectedNow.current,
       graph: () => graph.current,
       showFileDiff: (side, path) => {
         selectNone();
@@ -175,6 +178,12 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
   }, [repoId]);
   // Provided only while the repository's own view is shown, not while checking or gone.
   useProvideWorkspace(gone === false ? context : null);
+  // Requests held for the working changes go with the context: a later mount of the
+  // panel, after a tab switch or with the repository gone, never receives them.
+  useEffect(() => {
+    if (gone !== false) return;
+    return () => dropChanges(repoId);
+  }, [gone, repoId]);
 
   useEffect(() => {
     const life = new AbortController();
@@ -334,7 +343,7 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
           style={{ width: right }}
           className="flex shrink-0 flex-col bg-surface"
         >
-          {selectedOid ? (
+          {backOffered(selectedOid) ? (
             <>
               <button
                 className="shrink-0 border-b border-border px-3 py-1 text-left text-xs text-fg-muted hover:bg-bg hover:text-fg"

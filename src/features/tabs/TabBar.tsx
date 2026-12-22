@@ -11,17 +11,20 @@ type Props = {
   onInit: () => void;
   onClone: () => void;
   onSettings?: () => void;
+  /** Opens the command palette (also Cmd+K). */
+  onPalette?: () => void;
 };
 
 /**
- * One tab per open repository, plus the Open, New and Clone buttons, and Settings.
+ * One tab per open repository, plus the Open, New and Clone buttons, the command
+ * palette's ⌘K, and Settings.
  *
  * The tab list holds only tabs. One tab is in the Tab order (the active one); the arrow
  * keys, Home and End move between tabs and show the tab reached, and Delete closes the
  * focused tab. Each tab's × is for the pointer: it is left out of the Tab order and of
  * what assistive technology reads, which offers Delete instead.
  */
-export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, onClone, onSettings }: Props) {
+export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, onClone, onSettings, onPalette }: Props) {
   const [open, init, clone, settings] = tabBarActions({ openRepo: onOpen, initRepo: onInit, cloneRepo: onClone, openSettings: onSettings });
   const focusable = tabs.some((t) => t.id === activeId) ? activeId : (tabs[0]?.id ?? null);
 
@@ -86,8 +89,24 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, on
           {a.short ?? a.label}
         </button>
       ))}
+      {onPalette && (
+        <button
+          aria-label="Command palette"
+          aria-keyshortcuts="Meta+K"
+          title="Command palette (⌘K)"
+          className="ml-auto px-3 text-fg-muted hover:text-fg"
+          onClick={onPalette}
+        >
+          ⌘K
+        </button>
+      )}
       {settings && (
-        <button aria-label={settings.label} title={settings.title} className="ml-auto px-3 text-fg-muted hover:text-fg" onClick={() => settings.run()}>
+        <button
+          aria-label={settings.label}
+          title={settings.title}
+          className={`${onPalette ? "" : "ml-auto "}px-3 text-fg-muted hover:text-fg`}
+          onClick={() => settings.run()}
+        >
           {settings.short ?? settings.label}
         </button>
       )}

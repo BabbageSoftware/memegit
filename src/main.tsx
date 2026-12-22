@@ -6,10 +6,14 @@ import "./styles/theme.css";
 import { toCoreError } from "./ipc/errors";
 import { notifyError } from "./features/oplog/Notice";
 import { startTheme } from "./features/settings/theme";
+import { loadPreviews } from "./features/palette/previews";
 
 // The saved theme, following the system when it is System; the graph, the diff editor
 // and the terminal re-theme when `data-theme` changes.
 startTheme((e) => notifyError(toCoreError(e)));
+
+// The core's command templates, for the palette's action rows: asked for once, here.
+loadPreviews(notifyError);
 
 /** Reports the first frame once the first render has committed and been presented. */
 function Root() {

@@ -3,7 +3,10 @@
  * workspace): show a file's diff, focus the commit message, turn Amend over. The panel
  * and the commit box may not be mounted yet when asked (a commit was selected, or the
  * status is still being read), so a request is held until a subscriber of its kind
- * takes it, and is delivered once.
+ * takes it, and is delivered once. At most one request of each kind is held per
+ * repository: a newer one replaces it, so two quick asks never queue up (two Amend
+ * toggles would undo each other). Held requests go when their workspace does
+ * (`dropChanges`): a request is never delivered to a later mount of the panel.
  */
 import type { RepoId } from "../../ipc/bindings";
 
@@ -14,13 +17,19 @@ export type ChangesRequest =
 
 type Subscriber = { kinds: ChangesRequest["kind"][]; handle: (r: ChangesRequest) => void };
 
+/** Per repository, the latest request of each kind no subscriber has taken. */
 const held = new Map<RepoId, ChangesRequest[]>();
 const subscribers = new Map<RepoId, Set<Subscriber>>();
 
 export function askChanges(repoId: RepoId, request: ChangesRequest): void {
   const taker = [...(subscribers.get(repoId) ?? [])].find((s) => s.kinds.includes(request.kind));
   if (taker) return taker.handle(request);
-  held.set(repoId, [...(held.get(repoId) ?? []), request]);
+  held.set(repoId, [...(held.get(repoId) ?? []).filter((r) => r.kind !== request.kind), request]);
+}
+
+/** Drops `repoId`'s held requests: its workspace was withdrawn, or the repository is gone. */
+export function dropChanges(repoId: RepoId): void {
+  held.delete(repoId);
 }
 
 /** Takes `repoId`'s requests of `kinds`, those held first; returns the function that stops. */

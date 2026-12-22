@@ -35,6 +35,14 @@ export function closeTabAction(id: RepoId, name: string, closeTab: (id: RepoId) 
   return { kind: "run", id: "repo.close", label: `Close ${name}`, disabled: null, preview: null, run: () => closeTab(id) };
 }
 
+/**
+ * Whether "Back to working changes" is offered: whenever a commit is selected, whether
+ * or not the graph has found its row. The workspace's button and the palette both ask.
+ */
+export function backOffered(selectedOid: string | null): selectedOid is string {
+  return selectedOid !== null;
+}
+
 /** Back to the working changes from a selected commit. */
 export function backAction(back: () => void): Action {
   return {
@@ -59,6 +67,6 @@ export function viewActions(ws: WorkspaceContext): Action[] {
       ? view("view.expand", "Expand the bottom panel", () => setCollapsed(false))
       : view("view.collapse", "Collapse the bottom panel", () => setCollapsed(true)),
     view("view.search", "Search commits", ws.focusCommitSearch),
-    ...(ws.selected() !== null ? [backAction(ws.backToWorkingChanges)] : []),
+    ...(backOffered(ws.selectedOid ? ws.selectedOid() : (ws.selected()?.oid ?? null)) ? [backAction(ws.backToWorkingChanges)] : []),
   ];
 }

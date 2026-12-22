@@ -133,3 +133,15 @@ test("the status bar shows the active branch with its counts, follows the tab, a
   expect(root.lastElementChild!.textContent).toContain("trunk ↑1 ↓0");
   expect(root.querySelector("header p")!.textContent).toBe("trunk");
 });
+
+test("Cmd+K, type, Enter fetches the active repository", async () => {
+  render(<App />);
+  expect(await screen.findByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
+  await settle();
+  fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "fetch" } });
+  fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+  await settle();
+  expect(commands.fetch).toHaveBeenCalledWith(alpha.id, expect.any(String));
+  expect(screen.queryByRole("combobox")).toBeNull();
+});

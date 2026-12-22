@@ -67,6 +67,10 @@ briefly). Build the app first with `npm run tauri build`.
 
 The smoke checklists are in `docs/smoke/` (one per milestone).
 
+## Keyboard
+
+Cmd+K opens the command palette: every action, branch, tag, stash, changed file, repository and loaded commit. Action rows show the Git command they run. The status bar at the bottom shows the current branch and the last Git command with its time; click it to see that command in the operation log.
+
 ## Security note
 
 The interface has a terminal, so any script that runs in the web view can do what a
