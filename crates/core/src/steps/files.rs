@@ -422,12 +422,46 @@ pub(crate) fn notes(ctx: &PlanCtx<'_>) -> Vec<String> {
     out
 }
 
-/// The saved paths that were files or links.
+/// The saved paths that were files or links. For a discard, only those the discard changed:
+/// a path whose state after the step is its state before (an ignored file Git's clean
+/// kept, a tracked file under a named folder) is never checked, listed or written back.
+/// Other kinds keep every saved path: in a hard-reset undo, `reset --keep` rewrites files
+/// the reset left as they were, and the write-back puts them back.
 fn present(ctx: &PlanCtx<'_>) -> Vec<(String, SavedKind, ObjectId)> {
+    let unchanged: HashSet<&str> = match ctx.spec.kind {
+        StepKind::Discard => {
+            let shaped: HashSet<&str> = ctx
+                .after
+                .files
+                .left_as
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect();
+            let after: HashMap<&str, PathState> = ctx
+                .after
+                .files
+                .paths
+                .iter()
+                .map(|(path, state)| (path.as_str(), *state))
+                .collect();
+            ctx.before
+                .files
+                .content
+                .iter()
+                .filter(|saved| {
+                    !shaped.contains(saved.path.as_str())
+                        && after.get(saved.path.as_str()) == Some(&saved.was)
+                })
+                .map(|saved| saved.path.as_str())
+                .collect()
+        }
+        _ => HashSet::new(),
+    };
     ctx.before
         .files
         .content
         .iter()
+        .filter(|saved| !unchanged.contains(saved.path.as_str()))
         .filter_map(|saved| match saved.was {
             PathState::Present { kind, id } => Some((saved.path.clone(), kind, id)),
             PathState::Absent => None,

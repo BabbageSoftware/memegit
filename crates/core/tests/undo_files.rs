@@ -421,6 +421,50 @@ async fn l7_discard_undo_of_a_folder_keeps_tracked_files_and_removes_only_what_i
     );
 }
 
+/// An untracked folder holding ignored files: Git's clean keeps the ignored ones, so the
+/// undo names, checks and writes back only the file the discard removed, and an ignored
+/// file that changes afterwards (Finder rewrites `.DS_Store`) is no reason to refuse.
+#[tokio::test(flavor = "current_thread")]
+async fn discard_undo_of_a_folder_touches_only_what_the_discard_removed() {
+    let repo = TestRepo::new();
+    repo.write(".gitignore", b".DS_Store\nbuild/\n");
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("assets/logo.svg", b"<svg/>\n");
+    repo.write("assets/.DS_Store", b"finder one\n");
+    repo.write("assets/build/out.bin", b"built\n");
+    let (writer, oplog) = repo.writer();
+    writer.discard(&paths(&["assets/"])).await.unwrap();
+    assert!(!repo.path().join("assets/logo.svg").exists());
+    assert_eq!(repo.read("assets/.DS_Store"), b"finder one\n");
+    assert_eq!(repo.read("assets/build/out.bin"), b"built\n");
+
+    repo.write("assets/.DS_Store", b"finder two\n");
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None);
+    assert_eq!(plan.lines[0].text, "Puts back the content of 1 file:");
+    assert_eq!(plan.lines[0].paths, ["assets/logo.svg"]);
+    assert_eq!(
+        plan.commands[0],
+        "memegit writes the saved content of 1 file back"
+    );
+
+    let out_bin = std::fs::metadata(repo.path().join("assets/build/out.bin")).unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.read("assets/logo.svg"), b"<svg/>\n");
+    assert_eq!(repo.read("assets/.DS_Store"), b"finder two\n");
+    // An ignored file the discard left is not written again.
+    let again = std::fs::metadata(repo.path().join("assets/build/out.bin")).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(again.ino(), out_bin.ino());
+    let notes = oplog
+        .list()
+        .into_iter()
+        .find(|e| e.command == "memegit notes the saved data this undo uses")
+        .expect("the notes line");
+    assert!(!notes.output.contains(".DS_Store"), "{}", notes.output);
+}
+
 #[tokio::test]
 async fn discard_undo_of_paths_named_like_options_and_pathspec_magic() {
     let repo = TestRepo::new();
