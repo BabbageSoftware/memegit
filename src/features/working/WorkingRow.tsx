@@ -6,19 +6,31 @@
  * It is a button, pressed while no commit is selected; choosing it shows the working
  * changes. Down moves the focus to the graph; no other key does anything here.
  *
- * It reads the status itself, so a status change renders this row and nothing around it.
+ * While a ghost is current (an action about to be chosen), its sentence stands in place of
+ * the summary, in the accent colour, and is said again in a polite live region; the row
+ * carries `data-ghost` with the outcome's name, and with `adds` the ring is dashed in the
+ * accent colour.
+ *
+ * It reads the status and the ghost itself, so a change of either renders this row and
+ * nothing around it.
  * It is 24 px tall whatever it holds, before the first status too: the graph's scroller
  * below it redraws whenever its height changes.
  */
 import type { KeyboardEvent, Ref } from "react";
 import type { RepoId } from "../../ipc/bindings";
 import { useStatus } from "../changes/statusStore";
-import { ROW_HEIGHT } from "../graph/draw";
+import { useGhost, type Ghost } from "../ghost/ghostStore";
+import { ghostSentence } from "../ghost/ghostText";
+import { LANE_0_X, ROW_HEIGHT } from "../graph/draw";
 import { workingName, workingSummary } from "./workingText";
 
-/** The x of lane 0's dots in the graph (`PAD + LANE_WIDTH / 2` in `draw.ts`). */
-const LANE_0_X = 13;
 const RING = 7;
+
+/** The outcome's name in lower case: "nothing", "moves", "adds", "copies", "moot", "unknown". */
+function outcome(ghost: Ghost): string {
+  const f = ghost.forecast;
+  return (typeof f === "object" ? Object.keys(f)[0] : f).toLowerCase();
+}
 
 // No `outline-none`: in Tailwind 4 it sets `--tw-outline-style: none`, which `outline-2`
 // then reads, and the focus ring would never show. `outline-solid` sets the style itself.
@@ -38,28 +50,42 @@ type Props = {
 
 export function WorkingRow({ repoId, selected, onChoose, onDown, ref }: Props) {
   const status = useStatus(repoId);
+  const ghost = useGhost(repoId);
+  const sentence = ghost === null ? null : ghostSentence(ghost);
+  const kind = ghost === null ? undefined : outcome(ghost);
   return (
-    <button
-      ref={ref}
-      type="button"
-      aria-label={workingName(status)}
-      aria-pressed={selected}
-      style={{ height: `${ROW_HEIGHT}px` }}
-      className={`${ROW} ${selected ? "bg-(--mg-selection)" : "hover:bg-surface"}`}
-      onClick={onChoose}
-      onKeyDown={(e: KeyboardEvent) => {
-        if (e.key !== "ArrowDown") return;
-        e.preventDefault();
-        onDown();
-      }}
-    >
-      <span
-        aria-hidden="true"
-        style={{ left: `${LANE_0_X - RING / 2}px`, width: `${RING}px`, height: `${RING}px` }}
-        className="absolute top-1/2 -translate-y-1/2 rounded-full border border-fg-muted"
-      />
-      <span className="shrink-0 text-fg">Working changes</span>
-      <span className="min-w-0 truncate text-fg-muted">{workingSummary(status)}</span>
-    </button>
+    <>
+      <button
+        ref={ref}
+        type="button"
+        aria-label={workingName(status)}
+        aria-pressed={selected}
+        data-ghost={kind}
+        style={{ height: `${ROW_HEIGHT}px` }}
+        className={`${ROW} ${selected ? "bg-(--mg-selection)" : "hover:bg-surface"}`}
+        onClick={onChoose}
+        onKeyDown={(e: KeyboardEvent) => {
+          if (e.key !== "ArrowDown") return;
+          e.preventDefault();
+          onDown();
+        }}
+      >
+        <span
+          aria-hidden="true"
+          style={{ left: `${LANE_0_X - RING / 2}px`, width: `${RING}px`, height: `${RING}px` }}
+          className={`absolute top-1/2 -translate-y-1/2 rounded-full border ${kind === "adds" ? "border-dashed border-accent" : "border-fg-muted"}`}
+        />
+        <span className="shrink-0 text-fg">Working changes</span>
+        {sentence === null ? (
+          <span className="min-w-0 truncate text-fg-muted">{workingSummary(status)}</span>
+        ) : (
+          <span className="min-w-0 truncate text-accent">{sentence}</span>
+        )}
+      </button>
+      {/* Outside the button, whose content assistive technology reads as its name only. */}
+      <span aria-live="polite" className="sr-only">
+        {sentence ?? ""}
+      </span>
+    </>
   );
 }

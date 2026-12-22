@@ -10,6 +10,8 @@ const commands = vi.hoisted(() => ({
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   status: vi.fn(),
   merge: vi.fn(),
+  // A menu asks for the forecast of the item with the focus.
+  forecast: vi.fn(() => Promise.resolve("Unknown")),
 }));
 vi.mock("../../ipc/bindings", () => {
   const quiet = { listen: () => Promise.resolve(() => {}) };

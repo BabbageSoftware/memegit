@@ -3,8 +3,14 @@
  * reference labels, summary, author and date. Every colour comes from the theme's CSS
  * variables; every piece of repository text is drawn with `fillText` and cut to fit
  * by measuring, never by markup.
+ *
+ * A ghost (what an action about to be chosen would do) adds dashed marks in the accent
+ * colour on rows in view: a pill before one row's own labels, and a ring around each
+ * parent's dot with a line to it from the top of lane 0. With no ghost a frame does one
+ * null check more than without the feature.
  */
 import type { GraphRow, RefKind } from "../../ipc/bindings";
+import type { GhostMarks } from "../ghost/ghostText";
 
 /** Height of one row, in CSS pixels. */
 export const ROW_HEIGHT = 24;
@@ -17,6 +23,11 @@ const AUTHOR_WIDTH = 140;
 const DATE_WIDTH = 84;
 const LABEL_MAX_WIDTH = 140;
 const PAD = 8;
+/** The x of lane 0's dots; the working row's ring stands there too. */
+export const LANE_0_X = PAD + LANE_WIDTH / 2;
+/** A ghost's marks: dashed, 4 on and 3 off. */
+const GHOST_DASH = [4, 3];
+const NO_DASH: number[] = [];
 /** Text longer than this is cut before it is measured; nothing longer fits a row. */
 const TEXT_CAP = 400;
 
@@ -68,6 +79,8 @@ export type DrawInput = {
   /** Seconds since the epoch, for relative dates. */
   now: number;
   text: TextFitter;
+  /** What a ghost marks; null when there is none. */
+  ghost: GhostMarks | null;
 };
 
 export type DrawResult = {
@@ -87,7 +100,7 @@ export function visibleRange(scrollTop: number, height: number, rowCount: number
 }
 
 export function drawGraph(input: DrawInput): DrawResult {
-  const { ctx, width, height, dpr, scrollTop, rowCount, row, selectedOid, theme, now, text } = input;
+  const { ctx, width, height, dpr, scrollTop, rowCount, row, selectedOid, theme, now, text, ghost } = input;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
   ctx.font = theme.font;
@@ -162,6 +175,9 @@ export function drawGraph(input: DrawInput): DrawResult {
       ctx.fill();
     }
   }
+  // The ghost's rows: its pill's row, and its parents' rings and lines inside the clip.
+  let ghostRow = -1;
+  if (ghost !== null) ghostRow = drawGhostParents(ctx, ghost, theme, row, first, last, y, laneX);
   ctx.restore();
 
   // Text.
@@ -178,6 +194,7 @@ export function drawGraph(input: DrawInput): DrawResult {
     lanesUsed = Math.max(lanesUsed, r.lane + 1);
     const cy = y(i) + ROW_HEIGHT / 2;
     let x = graphWidth + PAD;
+    if (i === ghostRow) x = drawGhostLabel(ctx, text, theme, ghost!.label!.text, x, cy, authorX - 40 - x) + 4;
     for (const ref of r.refs) {
       if (x > authorX - 40) break;
       x = drawLabel(ctx, text, theme, ref.name, ref.kind, colour(r.color), x, cy, authorX - 40 - x) + 4;
@@ -189,6 +206,67 @@ export function drawGraph(input: DrawInput): DrawResult {
     ctx.fillText(relativeTime(r.time, now), dateX, cy);
   }
   return { drawn, blank, lanesUsed };
+}
+
+/**
+ * Draws the rings and lines of `ghost`'s parents that are in view (the lane clip is in
+ * force), and returns the row of its pill in view, or -1.
+ */
+function drawGhostParents(
+  ctx: CanvasRenderingContext2D,
+  ghost: GhostMarks,
+  theme: Theme,
+  row: (index: number) => GraphRow | undefined,
+  first: number,
+  last: number,
+  y: (index: number) => number,
+  laneX: (lane: number) => number,
+): number {
+  let labelRow = -1;
+  let marked = false;
+  for (let i = first; i < last; i++) {
+    const r = row(i);
+    if (!r) continue;
+    if (ghost.label !== null && r.oid === ghost.label.oid) labelRow = i;
+    if (!ghost.parents.includes(r.oid)) continue;
+    if (!marked) {
+      marked = true;
+      ctx.setLineDash(GHOST_DASH);
+      ctx.strokeStyle = theme.accent;
+      ctx.lineWidth = 1.5;
+    }
+    const cx = laneX(r.lane);
+    const cy = y(i) + ROW_HEIGHT / 2;
+    const ring = DOT_RADIUS + 3;
+    // From the top of lane 0, under the working row's ring, leaving and arriving upright.
+    const x0 = LANE_0_X;
+    const end = cy - ring;
+    ctx.beginPath();
+    ctx.moveTo(x0, 0);
+    ctx.bezierCurveTo(x0, end / 2, cx, end / 2, cx, end);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy, ring, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  if (marked) ctx.setLineDash(NO_DASH);
+  return labelRow;
+}
+
+/** A ghost's pill: dashed, stroked only, its text in the accent colour; returns the x just past it. */
+function drawGhostLabel(ctx: CanvasRenderingContext2D, text: TextFitter, theme: Theme, name: string, x: number, cy: number, room: number): number {
+  const shown = text.fit(name, Math.min(LABEL_MAX_WIDTH, room - 8));
+  const w = text.width(shown) + 8;
+  ctx.beginPath();
+  ctx.roundRect(x, cy - 8, w, 16, 8);
+  ctx.setLineDash(GHOST_DASH);
+  ctx.strokeStyle = theme.accent;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.setLineDash(NO_DASH);
+  ctx.fillStyle = theme.accent;
+  ctx.fillText(shown, x + 4, cy);
+  return x + w;
 }
 
 /** A reference label; returns the x just past it. */

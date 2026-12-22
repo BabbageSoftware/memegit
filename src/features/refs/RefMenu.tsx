@@ -6,10 +6,14 @@
  * reference names (`refs/heads/…`, `refs/remotes/…`, `refs/tags/…`), so a branch and a
  * tag of the same name are never confused; commands that take a branch name (switch,
  * rename, delete) get the branch's name as the list gives it.
+ *
+ * The item with the focus shows its ghost (merge, rebase); closing the menu clears it.
  */
+import { useEffect } from "react";
 import type { RepoId } from "../../ipc/bindings";
 import { refMenuEntries } from "../actions/refActions";
-import { busyText, toMenuItem } from "../actions/types";
+import { busyText, toMenuItem, type Entry } from "../actions/types";
+import { showGhost } from "../ghost/ghostStore";
 import { useWriteInFlight } from "../layout/writeGate";
 import { Menu } from "../menu/Menu";
 import type { Workbench } from "./actions";
@@ -45,8 +49,23 @@ export function fullName(target: RefTarget): string | null {
 export function RefMenu({ bench, target, x, y, onClose }: Props) {
   const busy = useBusyTitle(bench.repoId);
   const label = target.kind === "Stash" ? `Stash ${target.index}` : target.name;
-  const items = refMenuEntries(bench, target, busy).map((e) => (e === "separator" ? e : toMenuItem(e)));
-  return <Menu label={label} x={x} y={y} items={items} onClose={onClose} />;
+  const entries = refMenuEntries(bench, target, busy);
+  const items = entries.map((e) => (e === "separator" ? e : toMenuItem(e)));
+  const onItemFocus = useGhostOfFocus(bench.repoId, entries);
+  return <Menu label={label} x={x} y={y} items={items} onClose={onClose} onItemFocus={onItemFocus} />;
+}
+
+/**
+ * For a menu built from `entries`: the `onItemFocus` that shows the focused entry's ghost
+ * (none for an entry without one, or a disabled one), and the ghost cleared on unmount.
+ */
+export function useGhostOfFocus(repoId: RepoId, entries: Entry[]): (index: number) => void {
+  useEffect(() => () => showGhost(repoId, null), [repoId]);
+  return (index) => {
+    const entry = entries[index];
+    if (entry === undefined || entry === "separator" || entry.disabled) return;
+    showGhost(repoId, entry.ghost ?? null);
+  };
 }
 
 /** The reason writes are disabled now, or null. */

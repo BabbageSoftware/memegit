@@ -13,6 +13,7 @@ const commands = vi.hoisted(() => ({
   graphRows: vi.fn(),
   graphIndexOf: vi.fn(),
   graphSetScope: vi.fn(),
+  forecast: vi.fn(),
 }));
 const measure = vi.hoisted(() => ({ markFirstGraphRows: vi.fn(), scrollIfMeasuring: vi.fn() }));
 vi.mock("../../measure/measure", () => measure);
@@ -23,6 +24,7 @@ vi.mock("../../ipc/bindings", () => ({
   commands,
   events: {
     stepsChanged: { listen: () => Promise.resolve(() => {}) },
+    repoChanged: { listen: () => Promise.resolve(() => {}) },
     graphProgress: {
       listen: (cb: (e: { payload: GraphProgress }) => void) => {
         progress.listeners.push(cb);
@@ -33,6 +35,8 @@ vi.mock("../../ipc/bindings", () => ({
 }));
 
 import { createRef } from "react";
+import type { Forecast } from "../../ipc/bindings";
+import { showGhost } from "../ghost/ghostStore";
 import { GraphCanvas, type GraphHandle } from "./GraphCanvas";
 import { ROW_HEIGHT } from "./draw";
 import { PAGE_SIZE } from "./rowCache";
@@ -1166,4 +1170,105 @@ test("without onLeaveTop, Up with no commit selected selects the first row in vi
   await frame();
   fireEvent.keyDown(screen.getByLabelText("Commit graph"), { key: "ArrowUp" });
   expect(onSelect).toHaveBeenCalledWith(row(0).oid);
+});
+
+/** Every call on the 2D context in the last frame, with the line dash in force at the time. */
+type Call = { name: string; args: unknown[]; dash: number[] };
+let calls: Call[] = [];
+function recordCalls() {
+  let dash: number[] = [];
+  const ctx = new Proxy(
+    {},
+    {
+      get: (_t, name) => {
+        if (name === "measureText") return (s: string) => ({ width: s.length * 7 });
+        return (...args: unknown[]) => {
+          if (name === "clearRect") {
+            calls = [];
+            texts = [];
+          }
+          if (name === "fillText") texts.push(args[0] as string);
+          if (name === "setLineDash") dash = args[0] as number[];
+          calls.push({ name: String(name), args, dash });
+        };
+      },
+      set: () => true,
+    },
+  );
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+}
+const dashed = (c: Call) => c.dash.length === 2 && c.dash[0] === 4 && c.dash[1] === 3;
+const count = (name: string) => calls.filter((c) => c.name === name).length;
+
+/** Shows a ghost of repository 3 whose forecast is `forecast`, and draws the frames that follow. */
+async function ghost(forecast: Forecast) {
+  commands.forecast.mockResolvedValue(forecast);
+  showGhost(3, { kind: "Reset", rev: "x".repeat(40), name: "xxxxxxx", branch: "main" });
+  await frame();
+  await frame();
+}
+
+test("a ghost label on a row in view is drawn dashed, before that row's own labels", async () => {
+  recordCalls();
+  core.rowAt = (i) => (i === 2 ? { ...row(2), refs: [{ name: "feat", kind: "Local" }] } : row(i));
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await frame();
+  await ghost({ Moves: { to: row(2).oid, leaves: 1, joins: 0 } });
+  expect(calls.some((c) => c.name === "setLineDash" && dashed(c))).toBe(true);
+  const ghostText = texts.indexOf("main");
+  expect(ghostText).toBeGreaterThanOrEqual(0);
+  expect(ghostText).toBeLessThan(texts.indexOf("feat"));
+  // The pill is stroked dashed; the dash is put back afterwards.
+  expect(calls.some((c) => c.name === "stroke" && dashed(c))).toBe(true);
+  expect(calls.at(-1)?.dash).toEqual([]);
+  showGhost(3, null);
+});
+
+test("ghost parents in view get a dashed ring and a dashed line from the top of lane 0", async () => {
+  recordCalls();
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await frame();
+  await ghost({ Adds: { parents: [row(1).oid, row(3).oid], joins: 1 } });
+  expect(calls.some((c) => c.name === "moveTo" && c.args[0] === 13 && c.args[1] === 0 && dashed(c))).toBe(true);
+  for (const i of [1, 3]) {
+    const cy = i * ROW_HEIGHT + ROW_HEIGHT / 2;
+    expect(calls.some((c) => c.name === "arc" && c.args[0] === 13 && c.args[1] === cy && c.args[2] === 6.5 && dashed(c))).toBe(true);
+  }
+  expect(calls.some((c) => c.name === "stroke" && dashed(c))).toBe(true);
+  expect(calls.at(-1)?.dash).toEqual([]);
+  showGhost(3, null);
+});
+
+test("ghost marks naming only commits out of view draw nothing dashed", async () => {
+  recordCalls();
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await frame();
+  await ghost({ Adds: { parents: [row(50_000).oid], joins: 1 } });
+  expect(calls.some((c) => c.name === "setLineDash" && (c.args[0] as number[]).length > 0)).toBe(false);
+  await ghost({ Moves: { to: row(50_000).oid, leaves: 0, joins: 2 } });
+  expect(calls.some((c) => c.name === "setLineDash" && (c.args[0] as number[]).length > 0)).toBe(false);
+  showGhost(3, null);
+});
+
+test("with no ghost nothing is dashed, and a frame draws as much as one whose marks are all out of view", async () => {
+  recordCalls();
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await frame();
+  await frame();
+  expect(calls.some((c) => c.name === "setLineDash" && (c.args[0] as number[]).length > 0)).toBe(false);
+  const plain = { fillText: count("fillText"), stroke: count("stroke") };
+  expect(plain.fillText).toBeGreaterThan(0);
+  await ghost({ Moves: { to: row(50_000).oid, leaves: 0, joins: 2 } });
+  expect({ fillText: count("fillText"), stroke: count("stroke") }).toEqual(plain);
+  await ghost({ Adds: { parents: [row(50_000).oid], joins: 1 } });
+  expect({ fillText: count("fillText"), stroke: count("stroke") }).toEqual(plain);
+  // Cleared, the frame is the plain one again.
+  showGhost(3, null);
+  await frame();
+  expect({ fillText: count("fillText"), stroke: count("stroke") }).toEqual(plain);
+  expect(calls.some((c) => c.name === "setLineDash")).toBe(false);
 });
