@@ -460,7 +460,10 @@ fn created_paths(ctx: &PlanCtx<'_>) -> Vec<String> {
 // ---------------------------------------------------------------------------------------
 // The staging area
 
-/// Copies the index of `gix`'s worktree to `<undo dir>/<number>-<phase>.index`.
+/// Copies the index of `gix`'s worktree to `<undo dir>/<number>-<phase>.index`, with the
+/// index's modification time: [`put_index`] gives it back, because Git re-reads a file
+/// only when its entry is not older than the index, and a newer index would make Git
+/// trust entries it must re-read.
 fn copy_index(
     gix: &gix::Repository,
     store: &UndoStore,
@@ -469,8 +472,15 @@ fn copy_index(
 ) -> Result<IndexCopy> {
     let index = gix.index_path();
     let copy = store.copy_path(number, phase);
-    match std::fs::copy(&index, &copy) {
-        Ok(_) => Ok(IndexCopy::File(copy)),
+    let copied = std::fs::copy(&index, &copy).and_then(|_| {
+        let written = std::fs::metadata(&index)?.modified()?;
+        std::fs::File::options()
+            .write(true)
+            .open(&copy)?
+            .set_modified(written)
+    });
+    match copied {
+        Ok(()) => Ok(IndexCopy::File(copy)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !index.exists() => {
             Ok(IndexCopy::Absent)
         }
@@ -627,7 +637,8 @@ fn saved_data_exists(
 }
 
 /// Puts the index copy at `before` in place (no copy: removes the index), holding
-/// `index.lock` as Git does.
+/// `index.lock` as Git does. The index gets the copy's modification time, the time Git
+/// gave it; when that cannot be set, nothing is put in place.
 fn put_index(repo: &Repo, before: Option<&Path>) -> Result<String> {
     let gix = repo.gix_for_read()?;
     let index = gix.index_path();
@@ -650,7 +661,8 @@ fn put_index(repo: &Repo, before: Option<&Path>) -> Result<String> {
     let done = match before {
         Some(copy) => std::fs::File::open(copy)
             .and_then(|mut saved| std::io::copy(&mut saved, &mut held))
-            .and_then(|_| held.sync_all())
+            .and_then(|_| held.set_modified(std::fs::metadata(copy)?.modified()?))
+            .and_then(|()| held.sync_all())
             .and_then(|()| {
                 drop(held);
                 std::fs::rename(&lock, &index)

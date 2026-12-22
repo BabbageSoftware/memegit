@@ -871,3 +871,83 @@ async fn the_filter_driver_copy_set_holds_a_file_rewritten_with_its_time_and_siz
     let set = memegit_core::steps::files::hard_reset_copy_set(&repo.repo(), id).unwrap();
     assert!(set.contains(&"f.dat".to_string()), "{set:?}");
 }
+
+/// Waits until the current second has just begun, so what follows shares it.
+fn early_in_a_second() {
+    loop {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        if now.subsec_millis() < 50 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[tokio::test]
+async fn undo_of_stage_keeps_a_change_made_in_the_second_git_wrote_the_index() {
+    let repo = TestRepo::new();
+    early_in_a_second();
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    // The same size, in the second Git wrote the index: Git must read it to see it.
+    repo.write("a.txt", b"ONE\n");
+    repo.write("new.txt", b"new\n");
+    let (writer, _) = repo.writer();
+    writer.stage(&paths(&["new.txt"])).await.unwrap();
+    // The undo puts the index back in a later second.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    undo_newest(&writer).await.expect("undo");
+    let status = repo.git(&["status", "--porcelain"]);
+    assert!(status.contains(" M a.txt"), "{status:?}");
+}
+
+#[tokio::test]
+async fn an_undo_gives_the_index_back_its_time() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    let index = repo.path().join(".git/index");
+    let written = std::fs::metadata(&index).unwrap().modified().unwrap();
+    let (writer, _) = repo.writer();
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+    assert_ne!(
+        std::fs::metadata(&index).unwrap().modified().unwrap(),
+        written
+    );
+    undo_newest(&writer).await.expect("undo");
+    assert_eq!(
+        std::fs::metadata(&index).unwrap().modified().unwrap(),
+        written
+    );
+}
+
+#[tokio::test]
+async fn the_apps_own_status_sees_the_index_an_undo_put_back() {
+    use memegit_core::read::status::status_with_gix;
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    let (writer, _) = repo.writer();
+    let app = writer.repo();
+    let listed = |list: &[memegit_core::read::commits::FileChange]| {
+        list.iter().any(|change| change.path == "a.txt")
+    };
+
+    let status = status_with_gix(app).unwrap();
+    assert!(listed(&status.unstaged) && !listed(&status.staged));
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+    // Any index snapshot held now is the staged index, newer than the one the undo
+    // puts back.
+    let status = status_with_gix(app).unwrap();
+    assert!(listed(&status.staged) && !listed(&status.unstaged));
+    undo_newest(&writer).await.expect("undo");
+    let status = status_with_gix(app).unwrap();
+    assert!(
+        listed(&status.unstaged) && !listed(&status.staged),
+        "{status:?}"
+    );
+}
