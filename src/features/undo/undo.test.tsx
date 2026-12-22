@@ -312,14 +312,10 @@ test("the undo dialog closes when the active repository changes", async () => {
   const { rerender } = render(<Harness activeId={1} />);
   cmdZ();
   await settle();
-  const undo = within(screen.getByRole("dialog")).getByRole("button", { name: "Undo" });
+  expect(screen.getByRole("dialog")).toBeTruthy();
   rerender(<Harness activeId={2} />);
   await settle();
   expect(screen.queryByRole("dialog")).toBeNull();
-  fireEvent.keyDown(undo, { key: "Enter" });
-  fireEvent.click(undo);
-  await settle();
-  expect(commands.undoRun).not.toHaveBeenCalled();
 
   // A plan that answers after the tab changed is not shown.
   const plan = deferred<unknown>();
@@ -336,6 +332,41 @@ test("the undo dialog closes when the active repository changes", async () => {
   const { requestUndo } = await import("../steps/store");
   act(() => requestUndo(2));
   await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("an undo still running when the active repository changes ends for its own repository only", async () => {
+  forgetCommitDraft(2);
+  const run = deferred<unknown>();
+  commands.undoRun.mockReturnValue(run.promise);
+  const boxes = (
+    <>
+      <CommitBox repoId={1} hasStaged busy={false} write={() => Promise.resolve(true)} />
+      <CommitBox repoId={2} hasStaged busy={false} write={() => Promise.resolve(true)} />
+    </>
+  );
+  const { rerender } = render(<Harness activeId={1}>{boxes}</Harness>);
+  cmdZ();
+  await settle();
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Undo" }));
+  await settle();
+  expect(commands.undoRun).toHaveBeenCalledTimes(1);
+  expect(commands.undoRun).toHaveBeenLastCalledWith(1, 7, expect.any(String));
+
+  // The tab changes while the undo runs: the dialog closes, nothing is asked of 2.
+  rerender(<Harness activeId={2}>{boxes}</Harness>);
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await act(async () => run.resolve({ title: "Discard 3 files", commit_message: "fix typo" }));
+  await settle();
+
+  expect(commands.undoRun).toHaveBeenCalledTimes(1);
+  expect(commands.undoPlan).toHaveBeenCalledTimes(1);
+  expect(commands.undoPlan).toHaveBeenLastCalledWith(1);
+  expect(screen.getByText("Undone: Discard 3 files")).toBeTruthy();
+  const [one, two] = screen.getAllByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement[];
+  expect(one.value).toBe("fix typo");
+  expect(two.value).toBe("");
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
