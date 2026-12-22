@@ -723,9 +723,7 @@ async fn l8_discard_undo_whose_index_put_fails_is_partly_undone_then_finished() 
         .position(|e| e.command == "memegit writes the saved content of 2 files back")
         .expect("the content line");
     assert!(notes < first_action);
-    let copy = writer
-        .undo_folder()
-        .join(format!("{discard}-before.index"));
+    let copy = writer.undo_folder().join(format!("{discard}-before.index"));
     let output = &log[notes].output;
     assert!(
         output.contains(&format!("index copy: {}", copy.display())),
@@ -779,12 +777,7 @@ async fn a_partly_undone_step_can_still_be_finished_after_a_push() {
     let (discard, before) = discard_stopped_half_way(&repo, &writer).await;
 
     writer
-        .push(
-            None,
-            None,
-            |_| {},
-            &memegit_core::write::CancelToken::new(),
-        )
+        .push(None, None, |_| {}, &memegit_core::write::CancelToken::new())
         .await
         .unwrap();
     let target = writer.steps().target;
@@ -826,6 +819,70 @@ async fn a_partly_undone_step_is_finished_before_a_newer_stage_is_undone() {
         matches!(target, UndoTarget::Step { number, finish: false, .. } if number == stage),
         "{target:?}"
     );
+}
+
+/// The content write-back fails after it wrote the first of two files: the step is partly
+/// undone, the message names the file, and once the folder is writable again the finish
+/// puts everything back.
+#[tokio::test(flavor = "current_thread")]
+async fn a_content_write_back_that_fails_part_way_leaves_the_step_partly_undone() {
+    let repo = TestRepo::new();
+    repo.write("one/a.txt", b"a\n");
+    repo.write("two/b.txt", b"b\n");
+    repo.commit("base");
+    repo.write("one/a.txt", b"a, my work\n");
+    repo.write("two/b.txt", b"b, my work\n");
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer
+        .discard(&paths(&["one/a.txt", "two/b.txt"]))
+        .await
+        .unwrap();
+    let discard = newest(&writer).number;
+
+    let two = repo.path().join("two");
+    chmod(&two, "a-w");
+    let err = undo_newest(&writer).await.unwrap_err();
+    chmod(&two, "u+w");
+    assert!(
+        err.message.starts_with("The undo stopped half-way"),
+        "{err:?}"
+    );
+    assert!(err.message.contains("two/b.txt"), "{err:?}");
+    assert_eq!(repo.read("one/a.txt"), b"a, my work\n");
+    assert_eq!(repo.read("two/b.txt"), b"b\n");
+    assert_eq!(state_of(&writer, discard), UndoState::PartlyUndone);
+    let target = writer.steps().target;
+    assert!(is_finish_of(&target, discard), "{target:?}");
+    assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_eq!(state_of(&writer, discard), UndoState::Undone);
+}
+
+/// The first action fails before it changes anything (`index.lock` held): nothing was
+/// done, so the step can still be undone from the start.
+#[tokio::test(flavor = "current_thread")]
+async fn a_first_action_that_changed_nothing_leaves_the_step_undoable() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    let (writer, _) = repo.writer();
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+    let stage = newest(&writer).number;
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, b"").unwrap();
+    let err = undo_newest(&writer).await.unwrap_err();
+    std::fs::remove_file(&lock).unwrap();
+    assert!(
+        !err.message.starts_with("The undo stopped half-way"),
+        "{err:?}"
+    );
+    assert_eq!(state_of(&writer, stage), UndoState::CanBeUndone);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
 }
 
 #[tokio::test]

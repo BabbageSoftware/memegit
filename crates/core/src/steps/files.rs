@@ -22,7 +22,9 @@ use gix::bstr::{BStr, ByteSlice};
 use crate::read::commits::ChangeKind;
 use crate::read::diff::{TreeEntry, blob_id, tree_entry_at};
 use crate::read::status::{StatusRoute, status_route, status_with_gix};
-use crate::steps::engine::{Action, ActionRun, Check, Guard, PlanCtx, Planned, Refusal, cut_list};
+use crate::steps::engine::{
+    Action, ActionRun, Check, Guard, PlanCtx, Planned, Refusal, WorkFailed, cut_list,
+};
 use crate::steps::record::{HeadRecord, Recorded, UndoStore};
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::steps::{CannotUndo, Cover, CoverRequest, StepKind, UndoLine};
@@ -638,9 +640,10 @@ fn saved_data_exists(
 
 /// Puts the index copy at `before` in place (no copy: removes the index), holding
 /// `index.lock` as Git does. The index gets the copy's modification time, the time Git
-/// gave it; when that cannot be set, nothing is put in place.
-fn put_index(repo: &Repo, before: Option<&Path>) -> Result<String> {
-    let gix = repo.gix_for_read()?;
+/// gave it; when that cannot be set, nothing is put in place. When `index.lock` cannot be
+/// taken, nothing was changed.
+fn put_index(repo: &Repo, before: Option<&Path>) -> std::result::Result<String, WorkFailed> {
+    let gix = repo.gix_for_read().map_err(WorkFailed::unchanged)?;
     let index = gix.index_path();
     let mut name = index.clone().into_os_string();
     name.push(".lock");
@@ -650,13 +653,13 @@ fn put_index(repo: &Repo, before: Option<&Path>) -> Result<String> {
         .create_new(true)
         .open(&lock)
         .map_err(|e| {
-            io_error(
+            WorkFailed::unchanged(io_error(
                 format!(
                     "Could not put the staging area back: {} exists (another Git may be running).",
                     lock.display()
                 ),
                 e,
-            )
+            ))
         })?;
     let done = match before {
         Some(copy) => std::fs::File::open(copy)
@@ -677,7 +680,7 @@ fn put_index(repo: &Repo, before: Option<&Path>) -> Result<String> {
     };
     if let Err(e) = done {
         let _ = std::fs::remove_file(&lock);
-        return Err(io_error("Could not put the staging area back.".into(), e));
+        return Err(io_error("Could not put the staging area back.".into(), e).into());
     }
     Ok(String::new())
 }
@@ -1091,12 +1094,16 @@ fn is_empty_folder(full: &Path) -> bool {
 }
 
 /// The in-process work of [`write_content_back`]: every path is checked first, so a
-/// path in the way stops it before anything is written.
-fn write_back(repo: &Repo, present: &[(String, SavedKind, ObjectId)]) -> Result<String> {
+/// path in the way stops it before anything is written. Safe to run again after it
+/// stopped part-way: a file that already holds its saved bytes is written once more.
+fn write_back(
+    repo: &Repo,
+    present: &[(String, SavedKind, ObjectId)],
+) -> std::result::Result<String, WorkFailed> {
     for (path, ..) in present {
-        writable(repo, path, true)?;
+        writable(repo, path, true).map_err(WorkFailed::unchanged)?;
     }
-    let gix = repo.gix_for_read()?;
+    let gix = repo.gix_for_read().map_err(WorkFailed::unchanged)?;
     for (path, kind, id) in present {
         parents(repo, path, true)?;
         let full = repo.workdir().join(path);
@@ -1218,12 +1225,13 @@ pub(crate) fn remove_left_by_git(
         files(deleted.len())
     );
     let work = Arc::new(move |repo: &Repo| {
-        let remove =
-            git_wrote_or_nothing(repo, &deleted, &commits).map_err(|refusal| match refusal {
+        let remove = git_wrote_or_nothing(repo, &deleted, &commits).map_err(|refusal| {
+            WorkFailed::unchanged(match refusal {
                 Refusal::Moved(sentence) => CoreError::new(ErrorKind::Io, sentence),
                 Refusal::Failed(e) => e,
                 Refusal::Cannot(_) => CoreError::new(ErrorKind::Io, "The saved data is gone."),
-            })?;
+            })
+        })?;
         for path in &remove {
             std::fs::remove_file(repo.workdir().join(path))
                 .map_err(|e| io_error(format!("Could not remove {path:?}."), e))?;
@@ -1436,10 +1444,15 @@ pub(crate) fn remove_created(ctx: &PlanCtx<'_>) -> std::result::Result<Option<Ac
     }))
 }
 
-/// The in-process work of [`remove_created`].
-fn remove_paths(repo: &Repo, paths: &[String], folders: &[String]) -> Result<String> {
+/// The in-process work of [`remove_created`]: every path is checked first, so a path in
+/// the way stops it before anything is removed.
+fn remove_paths(
+    repo: &Repo,
+    paths: &[String],
+    folders: &[String],
+) -> std::result::Result<String, WorkFailed> {
     for path in paths {
-        writable(repo, path, false)?;
+        writable(repo, path, false).map_err(WorkFailed::unchanged)?;
     }
     for path in paths {
         let full = repo.workdir().join(path);
@@ -1448,7 +1461,8 @@ fn remove_paths(repo: &Repo, paths: &[String], folders: &[String]) -> Result<Str
                 return Err(CoreError::new(
                     ErrorKind::Io,
                     format!("{path:?} is a folder now; memegit does not remove it."),
-                ));
+                )
+                .into());
             }
             Ok(_) => std::fs::remove_file(&full)
                 .map_err(|e| io_error(format!("Could not remove {path:?}."), e))?,

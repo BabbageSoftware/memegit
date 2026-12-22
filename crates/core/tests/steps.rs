@@ -636,7 +636,10 @@ async fn a_writer_keeps_its_copies_in_its_own_folder_and_removes_only_its_own() 
     let own = writer.undo_folder();
     assert_eq!(own.parent().unwrap(), folder);
     let name = own.file_name().unwrap().to_string_lossy().into_owned();
-    assert!(name.starts_with(&format!("{}-", std::process::id())), "{name}");
+    assert!(
+        name.starts_with(&format!("{}-", std::process::id())),
+        "{name}"
+    );
     assert_eq!(
         names_in(&own),
         BTreeSet::from(["1-after.index".to_string(), "1-before.index".to_string()])
