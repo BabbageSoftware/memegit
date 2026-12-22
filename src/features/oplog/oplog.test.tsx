@@ -4,7 +4,7 @@ import type { OpLogEntry } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  stepsList: vi.fn((_id: number): Promise<unknown> => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
   undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
   undoRun: vi.fn(() => Promise.resolve(null)),
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
@@ -28,10 +28,12 @@ vi.mock("../../ipc/bindings", () => ({
 }));
 
 import { BottomPanel } from "../layout/BottomPanel";
-import { resetBottomPanel } from "../layout/panelState";
+import { resetBottomPanel, showStep } from "../layout/panelState";
+import { onUndoRequest, resetStepsForTests, type StepInfo, type StepList } from "../steps/store";
 import { clearNotices, Notices, notifyError, notifyInfo } from "./Notice";
 import { OpLogPanel } from "./OpLogPanel";
 import { oneLine, visibleText } from "./text";
+import { timelineRows } from "./timeline";
 
 function entry(seq: number, over: Partial<OpLogEntry> = {}): OpLogEntry {
   return {
@@ -50,11 +52,32 @@ function entry(seq: number, over: Partial<OpLogEntry> = {}): OpLogEntry {
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 
+function step(number: number, over: Partial<StepInfo> = {}): StepInfo {
+  return {
+    number,
+    kind: "Stage",
+    title: `Stage file-${number}`,
+    started_ms: 1_700_000_000_000 + number * 1000,
+    duration_ms: 31,
+    ok: true,
+    main_entry: null,
+    main_command: null,
+    main_exit_code: null,
+    undo: "CanBeUndone",
+    waiting: null,
+    ...over,
+  };
+}
+
+const NOTHING: StepList["target"] = { Nothing: { older: false } };
+
 beforeEach(() => {
   vi.clearAllMocks();
   added.listeners = [];
   clearNotices();
   resetBottomPanel();
+  resetStepsForTests();
+  commands.stepsList.mockResolvedValue({ steps: [], target: NOTHING });
   commands.oplogList.mockResolvedValue([entry(1), entry(2), entry(3)]);
   commands.shellEnvFallback.mockResolvedValue(null);
 });
@@ -67,7 +90,7 @@ const listed = () =>
     .map((li) => li.querySelector("[data-command]")!.textContent);
 
 test("OpLogPanel lists entries newest first and appends on OpLogAdded", async () => {
-  render(<OpLogPanel />);
+  render(<OpLogPanel repoId={null} />);
   await settle();
   expect(listed()).toEqual(["git command-3", "git command-2", "git command-1"]);
 
@@ -82,7 +105,7 @@ test("OpLogPanel lists entries newest first and appends on OpLogAdded", async ()
 test("an entry added while the list is still on its way is kept, once", async () => {
   let answer: (e: OpLogEntry[]) => void = () => {};
   commands.oplogList.mockReturnValue(new Promise((r) => (answer = r)));
-  render(<OpLogPanel />);
+  render(<OpLogPanel repoId={null} />);
   await settle();
   await act(async () => added.listeners.forEach((l) => l({ payload: entry(4) })));
   await act(async () => answer([entry(3), entry(4)]));
@@ -162,7 +185,7 @@ test("a notice's message shows invisible characters as code points, and is bound
 test("log output renders as text", async () => {
   const hostile = '<img src=x onerror="alert(1)"><b>bold</b>\u202Eexe.txt\u0007';
   commands.oplogList.mockResolvedValue([entry(1, { command: "git <i>push</i>", output: hostile, exit_code: 128 })]);
-  render(<OpLogPanel />);
+  render(<OpLogPanel repoId={null} />);
   await settle();
   const item = screen.getByRole("listitem");
   expect(item.querySelector("[data-command]")!.textContent).toBe("git <i>push</i>");
@@ -250,4 +273,173 @@ test("an informational notice is shown and announced politely, outside the error
   act(() => notifyInfo("again"));
   act(() => clearNotices());
   expect(screen.queryByRole("status")).toBeNull();
+});
+
+// The timeline of steps.
+
+/** Entries of two repositories and of none: a clone, a helper read, one step's two commands, another repository's, and a step no longer listed. */
+const mixed = (): OpLogEntry[] => [
+  entry(1, { command: "git clone", started_ms: 1000 }),
+  entry(2, { command: "git rev-parse", started_ms: 2000, repo: 1 }),
+  entry(3, { command: "git add a", started_ms: 3000, repo: 1, step: 1, main: true }),
+  entry(4, { command: "git add b", started_ms: 3100, repo: 1, step: 1 }),
+  entry(5, { command: "git fetch", started_ms: 4000, repo: 2, step: 1 }),
+  entry(6, { command: "git old", started_ms: 500, repo: 1, step: 7 }),
+];
+
+test("timelineRows groups a repository's entries under its steps and keeps the rest as plain rows", () => {
+  const list: StepList = { steps: [step(1, { started_ms: 3000 })], target: NOTHING };
+  const rows = timelineRows(mixed(), list, 1);
+  expect(rows.map((r) => (r.kind === "step" ? `step ${r.step.number}` : r.entry.command))).toEqual([
+    "step 1",
+    "git rev-parse",
+    "git clone",
+    // Its step fell off the timeline: kept as a plain row.
+    "git old",
+  ]);
+  const first = rows[0];
+  expect(first.kind === "step" && first.entries.map((e) => e.seq)).toEqual([3, 4]);
+  // Same start: the larger seq first, a step by its newest entry's.
+  const tied = timelineRows([entry(8, { started_ms: 3000 }), entry(9, { started_ms: 3000, repo: 1, step: 1 })], list, 1);
+  expect(tied.map((r) => (r.kind === "step" ? "step" : r.entry.seq))).toEqual(["step", 8]);
+  // A step with no entry kept is still a row; nothing of another repository is.
+  expect(timelineRows([entry(10, { repo: 2 })], list, 1).map((r) => r.kind)).toEqual(["step"]);
+});
+
+test("with no repository only entries of no step are listed", async () => {
+  const list: StepList = { steps: [step(1)], target: NOTHING };
+  expect(timelineRows(mixed(), list, null).map((r) => (r.kind === "entry" ? r.entry.command : "step"))).toEqual(["git rev-parse", "git clone"]);
+  commands.oplogList.mockResolvedValue(mixed());
+  render(<OpLogPanel repoId={null} />);
+  await settle();
+  expect(listed()).toEqual(["git rev-parse", "git clone"]);
+  expect(commands.stepsList).not.toHaveBeenCalled();
+});
+
+/** The row of step `title`. */
+const stepRow = (title: string) => screen.getByText(title).closest("li")!;
+
+test("rows show title, time, duration and state as text; the target has an Undo button that asks for the dialog", async () => {
+  commands.oplogList.mockResolvedValue([]);
+  commands.stepsList.mockResolvedValue({
+    steps: [
+      step(3, { kind: "Discard", title: "Discard 3 files", duration_ms: 48 }),
+      step(2, { waiting: "StepAbove" }),
+      step(1, { undo: { Cannot: "NoCopy" } }),
+    ],
+    target: { Step: { number: 3, title: "Discard 3 files", finish: false, first_command: null } },
+  });
+  const asked: number[] = [];
+  const stop = onUndoRequest((id) => asked.push(id));
+  render(<OpLogPanel repoId={1} />);
+  await settle();
+  expect(commands.stepsList).toHaveBeenCalledWith(1);
+
+  const newest = stepRow("Discard 3 files");
+  expect(newest.textContent).toContain(new Date(step(3).started_ms).toLocaleTimeString());
+  expect(newest.textContent).toContain("48 ms");
+  const undo = within(newest).getByRole("button", { name: "Undo: Discard 3 files" });
+  expect(undo.textContent).toBe("Undo");
+  fireEvent.click(undo);
+  expect(asked).toEqual([1]);
+
+  const waiting = stepRow("Stage file-2");
+  expect(waiting.textContent).toContain("undo the step above first");
+  expect(within(waiting).queryByRole("button", { name: /Undo/ })).toBeNull();
+  expect(within(waiting).getByText("undo the step above first").className).toContain("text-fg-muted");
+
+  const cannot = within(stepRow("Stage file-1")).getByText("cannot be undone: memegit could not keep a copy");
+  expect(cannot.className).toContain("text-danger");
+  // The rows are newest first.
+  const titles = [...screen.getByRole("list", { name: "Operation log" }).querySelectorAll("[data-title]")].map((t) => t.textContent);
+  expect(titles).toEqual(["Discard 3 files", "Stage file-2", "Stage file-1"]);
+  stop();
+});
+
+test("a partly undone step's button finishes the undo", async () => {
+  commands.oplogList.mockResolvedValue([]);
+  commands.stepsList.mockResolvedValue({
+    steps: [step(2, { title: "Discard a.txt", undo: "PartlyUndone" })],
+    target: { Step: { number: 2, title: "Discard a.txt", finish: true, first_command: null } },
+  });
+  render(<OpLogPanel repoId={1} />);
+  await settle();
+  const button = within(stepRow("Discard a.txt")).getByRole("button", { name: "Finish undo: Discard a.txt" });
+  expect(button.textContent).toBe("Finish undo");
+  expect(stepRow("Discard a.txt").textContent).toContain("partly undone");
+});
+
+test("an undone step is struck through and says undone", async () => {
+  commands.oplogList.mockResolvedValue([]);
+  commands.stepsList.mockResolvedValue({ steps: [step(2, { title: "Undo: Stage a", kind: "Undo", undo: { Cannot: "UndoOfUndo" } }), step(1, { title: "Stage a", undo: "Undone" })], target: NOTHING });
+  render(<OpLogPanel repoId={1} />);
+  await settle();
+  const title = within(stepRow("Stage a")).getByText("Stage a");
+  expect(title.tagName).toBe("BDI");
+  expect(title.className).toContain("line-through");
+  expect(within(stepRow("Stage a")).getByText("undone")).toBeTruthy();
+  expect(within(stepRow("Undo: Stage a")).getByText("Undo: Stage a").className).not.toContain("line-through");
+  expect(screen.queryByRole("button", { name: /^Undo/ })).toBeNull();
+});
+
+test("a step row opens to show its commands as before", async () => {
+  commands.oplogList.mockResolvedValue(mixed());
+  commands.stepsList.mockResolvedValue({ steps: [step(1, { started_ms: 3000, title: "Stage 2 files" })], target: NOTHING });
+  render(<OpLogPanel repoId={1} />);
+  await settle();
+  const row = stepRow("Stage 2 files");
+  const toggle = within(row).getByRole("button", { expanded: false });
+  expect(row.querySelector("[data-command]")).toBeNull();
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  const commandsOf = [...row.querySelectorAll("[data-command]")].map((c) => c.textContent);
+  expect(commandsOf).toEqual(["git add a", "git add b"]);
+  const inner = row.querySelector("[data-command]")!.closest("li")!;
+  expect(inner.textContent).toContain("12 ms");
+  fireEvent.click(within(inner).getByRole("button", { expanded: false }));
+  expect(within(inner).getByText("output of 3")).toBeTruthy();
+  // A command added to the step appears under it.
+  commands.stepsList.mockResolvedValue({ steps: [step(1, { started_ms: 3000, title: "Stage 2 files" })], target: NOTHING });
+  await act(async () => added.listeners.forEach((l) => l({ payload: entry(11, { command: "git add c", started_ms: 3200, repo: 1, step: 1 }) })));
+  expect([...stepRow("Stage 2 files").querySelectorAll("[data-command]")].map((c) => c.textContent)).toEqual(["git add a", "git add b", "git add c"]);
+  fireEvent.click(toggle);
+  expect(row.querySelector("[data-command]")).toBeNull();
+});
+
+test("a notice's link opens the step holding the entry", async () => {
+  const scrolled = vi.fn();
+  Element.prototype.scrollIntoView = scrolled;
+  commands.oplogList.mockResolvedValue(mixed());
+  commands.stepsList.mockResolvedValue({ steps: [step(1, { started_ms: 3000, title: "Stage 2 files" })], target: NOTHING });
+  render(
+    <>
+      <Notices />
+      <BottomPanel repoId={1} />
+    </>,
+  );
+  act(() => notifyError({ kind: "GitFailed", message: "git add b failed", detail: null, log_entry: 4 }));
+  fireEvent.click(screen.getByRole("button", { name: "Show in operation log" }));
+  await settle();
+  await settle();
+  const marked = screen.getByRole("listitem", { current: true });
+  expect(marked.querySelector("[data-command]")!.textContent).toBe("git add b");
+  expect(within(marked).getByText("output of 4")).toBeTruthy();
+  expect(screen.getAllByRole("listitem", { current: true })).toHaveLength(1);
+  const holder = stepRow("Stage 2 files");
+  expect(holder.contains(marked)).toBe(true);
+  expect(within(holder).getAllByRole("button", { expanded: true })[0].textContent).toContain("Stage 2 files");
+  expect(document.activeElement).toBe(within(marked).getByRole("button"));
+  expect(scrolled).toHaveBeenCalled();
+
+  // The receipt's link marks the step row itself, opened and focused.
+  fireEvent.click(within(holder).getAllByRole("button", { expanded: true })[0]);
+  act(() => showStep(1, 1));
+  await settle();
+  await settle();
+  const current = screen.getByRole("listitem", { current: true });
+  expect(current).toBe(stepRow("Stage 2 files"));
+  const toggle = within(current).getAllByRole("button")[0];
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(toggle);
+  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
 });

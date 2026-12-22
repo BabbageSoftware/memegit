@@ -1,27 +1,35 @@
 /**
- * The operation log (§7.6): every Git command memegit ran, newest first, with its exit
- * status; choosing one shows its output. Mounted only while the bottom panel shows it,
- * so a hidden log holds no entries.
+ * The operation log (§7.6), as the timeline of the active repository: its steps newest
+ * first, each with its title, time, duration and state, opening to show its commands;
+ * the commands of no step (helper reads, a clone, the login-shell lookup) as plain rows
+ * among them (see `timeline.ts`). With no repository open, only those plain rows. The
+ * step Cmd+Z means carries an Undo button that asks for the undo dialog. Mounted only
+ * while the bottom panel shows it, so a hidden log holds no entries.
  *
  * On mount it listens for `OpLogAdded` first, then reads the kept entries; an entry heard
  * both ways is listed once (by `seq`). The core keeps at most 500 entries, each output
  * capped at 64 KiB and already redacted; the panel keeps no more than the core does
- * ({@link MAX_ENTRIES}, the newest), renders one line per entry, and the output of the
- * entries opened only, in a bounded region that scrolls.
+ * ({@link MAX_ENTRIES}, the newest), renders one line per entry and per step, and the
+ * output of the entries opened only, in a bounded region that scrolls. The steps come
+ * from the steps store, which re-reads them on `StepsChanged`.
  *
  * Everything shown is text: commands and output may hold anything a remote or a hook
  * printed, so control and bidirectional characters are shown as code points.
  *
- * The entry a notice's link asks for (`target` in the panel state) is opened, marked,
- * scrolled to and focused, once per link followed; if the log no longer keeps it, the link
- * is told so and nothing is marked.
+ * A notice's link (an entry) opens the row holding that entry, a step row or a plain
+ * row, and marks the entry; the receipt's link (`showStep`) marks the step row. Either is
+ * opened, scrolled to and focused, once per link followed; an entry the log no longer
+ * keeps is told so and nothing is marked.
  */
-import { useEffect, useRef, useState } from "react";
-import { commands, events, type OpLogEntry } from "../../ipc/bindings";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { commands, events, type OpLogEntry, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { entryMissing, takeLink, useBottomPanel } from "../layout/panelState";
+import { useSteps } from "../steps/store";
+import { targetLabel } from "../steps/words";
 import { notifyError } from "./Notice";
-import { entryStatus, visibleText } from "./text";
+import { EntryRow, StepRow } from "./StepRow";
+import { timelineRows } from "./timeline";
 
 /** As many entries as the core keeps (`oplog::MAX_ENTRIES`). */
 export const MAX_ENTRIES = 500;
@@ -33,12 +41,30 @@ function merge(list: OpLogEntry[], added: OpLogEntry[]): OpLogEntry[] {
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq).slice(-MAX_ENTRIES);
 }
 
-export function OpLogPanel() {
+/** Flips `key` in a set held in state. */
+function flip<T>(set: ReadonlySet<T>, key: T): ReadonlySet<T> {
+  const next = new Set(set);
+  if (!next.delete(key)) next.add(key);
+  return next;
+}
+
+/** Adds `key` to a set held in state, keeping the set when it is there. */
+function add<T>(set: ReadonlySet<T>, key: T): ReadonlySet<T> {
+  return set.has(key) ? set : new Set([...set, key]);
+}
+
+export function OpLogPanel({ repoId }: { repoId: RepoId | null }) {
   // `null` until the kept entries are read.
   const [entries, setEntries] = useState<OpLogEntry[] | null>(null);
+  // The entries (`seq`) and the steps (number) opened.
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
-  const { target, asked } = useBottomPanel();
+  const [openSteps, setOpenSteps] = useState<ReadonlySet<number>>(new Set());
+  const list = useSteps(repoId);
+  const { target, step: stepLink, asked } = useBottomPanel();
   const marked = useRef<HTMLLIElement>(null);
+  // A link was acted on: scroll to and focus the marked row once it is drawn (a step's
+  // entry is drawn only after its step opens).
+  const reveal = useRef(false);
 
   useEffect(() => {
     let live = true;
@@ -67,60 +93,75 @@ export function OpLogPanel() {
     };
   }, []);
 
-  // The entry a link asked for, once per link followed (not again as entries arrive, so
-  // an entry the person closed stays closed): opened, scrolled to and focused, or, if
-  // the log no longer keeps it, reported missing.
+  // The link followed, once (not again as entries arrive, so a row the person closed
+  // stays closed): its row opened, then scrolled to and focused; an entry the log no
+  // longer keeps is reported missing. A step's link waits for the timeline.
   useEffect(() => {
-    if (entries === null) return;
-    const seq = takeLink();
-    if (seq === null) return;
-    if (!entries.some((e) => e.seq === seq)) return entryMissing(seq);
-    setOpen((o) => (o.has(seq) ? o : new Set([...o, seq])));
-    marked.current?.scrollIntoView?.({ block: "nearest" });
-    marked.current?.querySelector("button")?.focus();
-  }, [target, asked, entries]);
+    if (entries === null || (stepLink !== null && repoId !== null && list === null)) return;
+    const link = takeLink();
+    if (link === null) return;
+    if ("seq" in link) {
+      const e = entries.find((x) => x.seq === link.seq);
+      if (!e) return entryMissing(link.seq);
+      const repo = e.repo ?? null;
+      const step = e.step ?? null;
+      // Kept, but another repository's: this tab's timeline does not show it.
+      if (repoId === null ? step !== null : repo !== repoId && repo !== null) return;
+      setOpen((o) => add(o, link.seq));
+      if (repoId !== null && step !== null) setOpenSteps((o) => add(o, step));
+    } else {
+      if (link.repo !== repoId) return;
+      setOpenSteps((o) => add(o, link.step));
+    }
+    reveal.current = true;
+  }, [target, stepLink, asked, entries, list]);
+
+  useEffect(() => {
+    if (!reveal.current || !marked.current) return;
+    reveal.current = false;
+    marked.current.scrollIntoView?.({ block: "nearest" });
+    marked.current.querySelector("button")?.focus();
+  });
+
+  const rows = useMemo(() => (entries === null ? [] : timelineRows(entries, list, repoId)), [entries, list, repoId]);
+  const toggle = useCallback((seq: number) => setOpen((o) => flip(o, seq)), []);
+  const toggleStep = useCallback((n: number) => setOpenSteps((o) => flip(o, n)), []);
 
   if (entries === null) return <p className="p-3 text-xs text-fg-muted">Reading the operation log…</p>;
-  if (entries.length === 0) return <p className="p-3 text-xs text-fg-muted">No Git command has run yet.</p>;
+  if (rows.length === 0) return <p className="p-3 text-xs text-fg-muted">No Git command has run yet.</p>;
 
-  const toggle = (seq: number) =>
-    setOpen((o) => {
-      const next = new Set(o);
-      if (!next.delete(seq)) next.add(seq);
-      return next;
-    });
-
+  const undoTarget = list && "Step" in list.target && list.target.Step ? list.target.Step : null;
+  const markedStep = stepLink !== null && stepLink.repo === repoId ? stepLink.step : null;
   return (
     <ul aria-label="Operation log" className="h-full overflow-y-auto font-mono text-xs">
-      {[...entries].reverse().map((e) => {
-        const isTarget = e.seq === target;
-        const expanded = open.has(e.seq);
-        return (
-          <li
-            key={e.seq}
-            ref={isTarget ? marked : undefined}
-            aria-current={isTarget || undefined}
-            className={`mg-log-row border-b border-border ${isTarget ? "bg-surface outline-2 -outline-offset-2 outline-accent" : ""}`}
-          >
-            <button
-              aria-expanded={expanded}
-              className="flex w-full items-baseline gap-3 px-3 py-0.5 text-left hover:bg-surface"
-              onClick={() => toggle(e.seq)}
-            >
-              <span className="shrink-0 text-fg-muted">{new Date(e.started_ms).toLocaleTimeString()}</span>
-              <bdi data-command="" className="min-w-0 flex-1 truncate">
-                {visibleText(e.command)}
-              </bdi>
-              <span className={`shrink-0 ${e.exit_code === 0 ? "text-fg-muted" : "text-danger"}`}>{entryStatus(e)}</span>
-            </button>
-            {expanded && (
-              <pre className="mx-3 mb-1 max-h-60 overflow-auto rounded bg-surface p-2 break-words whitespace-pre-wrap [unicode-bidi:isolate]">
-                {e.output === "" ? "(no output)" : visibleText(e.output)}
-              </pre>
-            )}
-          </li>
-        );
-      })}
+      {rows.map((row) =>
+        row.kind === "entry" ? (
+          <EntryRow
+            key={`e${row.entry.seq}`}
+            entry={row.entry}
+            expanded={open.has(row.entry.seq)}
+            marked={row.entry.seq === target}
+            markRef={marked}
+            onToggle={toggle}
+          />
+        ) : (
+          <StepRow
+            key={`s${row.step.number}`}
+            repoId={repoId!}
+            step={row.step}
+            entries={row.entries}
+            undoLabel={undoTarget?.number === row.step.number ? targetLabel(list!.target) : null}
+            finish={undoTarget?.number === row.step.number && undoTarget.finish}
+            expanded={openSteps.has(row.step.number)}
+            marked={row.step.number === markedStep}
+            markedSeq={target}
+            open={open}
+            markRef={marked}
+            onToggle={toggleStep}
+            onToggleEntry={toggle}
+          />
+        ),
+      )}
     </ul>
   );
 }

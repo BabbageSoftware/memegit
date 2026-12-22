@@ -4,11 +4,10 @@
  */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { OpLogEntry } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
-  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  stepsList: vi.fn((_id: number): Promise<unknown> => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
   undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
   undoRun: vi.fn(() => Promise.resolve(null)),
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
@@ -36,30 +35,48 @@ vi.mock("../../ipc/bindings", () => {
 });
 vi.mock("../layout/panelState", async (original) => ({
   ...(await original<typeof import("../layout/panelState")>()),
-  showLogEntry: vi.fn(),
+  showStep: vi.fn(),
 }));
 
-import { showLogEntry } from "../layout/panelState";
+import { showStep } from "../layout/panelState";
 import { shortCommand } from "../oplog/text";
 import { ProgressToast } from "../remotes/ProgressToast";
 import { cloneRepo, resetOpsForTests } from "../remotes/ops";
 import { branchText } from "./head";
-import { middleCut, useLastReceipt } from "./receipt";
+import { resetStepsForTests, type StepInfo, type StepList } from "../steps/store";
+import { middleCut, stepReceipt } from "./receipt";
 import { StatusBar } from "./StatusBar";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 
-/** Sends `entry` to every `opLogAdded` listener, as the core would. */
-async function fire(entry: OpLogEntry) {
-  await settle();
-  await act(async () => {
-    for (const l of listeners.map.get("opLogAdded") ?? []) l({ payload: entry });
-  });
+function step(number: number, over: Partial<StepInfo> = {}): StepInfo {
+  return {
+    number,
+    kind: "Stage",
+    title: `Stage file-${number}`,
+    started_ms: 0,
+    duration_ms: 31,
+    ok: true,
+    main_entry: null,
+    main_command: null,
+    main_exit_code: null,
+    undo: "CanBeUndone",
+    waiting: null,
+    ...over,
+  };
 }
+
+const NOTHING: StepList["target"] = { Nothing: { older: false } };
+
+/** Repository `id`'s timeline as the core answers it. */
+let lists = new Map<number, StepList>();
 
 beforeEach(() => {
   vi.clearAllMocks();
   listeners.map = new Map();
+  resetStepsForTests();
+  lists = new Map();
+  commands.stepsList.mockImplementation((id: number) => Promise.resolve(lists.get(id) ?? { steps: [], target: NOTHING }));
 });
 afterEach(() => {
   cleanup();
@@ -87,35 +104,8 @@ test("middleCut keeps the start and the end", () => {
   expect(middleCut("short", 7)).toBe("short");
 });
 
-test("no receipt before the first command; then the newest git command with its time", async () => {
-  render(<StatusBar head={{ Branch: "main" }} refs={null} />);
-  expect(screen.queryByRole("button")).toBeNull();
-  await fire({ seq: 4, command: "git add --all --pathspec-from-file=- --pathspec-file-nul --", started_ms: 0, duration_ms: 24, exit_code: 0, output: "", repo: null, step: null, main: false });
-  const b = screen.getByRole("button", { name: "Last command: git add --all --pathspec-from-file=- --pathspec-file-nul --, 24 ms. Show in the operation log." });
-  expect(b.textContent).toContain(" · 24 ms");
-  fireEvent.click(b);
-  expect(showLogEntry).toHaveBeenCalledWith(4);
-});
-
-test("receipts of odd entries", async () => {
-  // Review Focus 4
-  render(<StatusBar head={{ Branch: "evil\u202Eabc" }} refs={null} />);
-  expect(screen.getByText(/evil\[U\+202E\]abc/)).toBeTruthy();
-  await fire({ seq: 1, command: "(read login shell environment)", started_ms: 0, duration_ms: 0, exit_code: null, output: "", repo: null, step: null, main: false });
-  expect(screen.queryByRole("button")).toBeNull();
-  await fire({ seq: 2, command: "git fetch --all", started_ms: 0, duration_ms: 9, exit_code: null, output: "", repo: null, step: null, main: false });
-  expect(screen.getByRole("button").textContent).toContain("did not finish");
-  expect(screen.getByRole("button").outerHTML).toContain("text-danger");
-  const long = "git push -- origin " + "x".repeat(300);
-  await fire({ seq: 3, command: long, started_ms: 0, duration_ms: 812, exit_code: 1, output: "", repo: null, step: null, main: false });
-  const b = screen.getByRole("button");
-  expect(b.getAttribute("title")).toBe(`${long} · exit 1`);
-  expect(b.textContent).toMatch(/^git push -- origin x+…x+ · exit 1$/);
-  expect([...b.textContent!.split(" · ")[0]].length).toBe(72);
-});
-
 test("the bar is one line of fixed height and announces nothing", () => {
-  const { container } = render(<StatusBar head={null} refs={null} />);
+  const { container } = render(<StatusBar repoId={null} head={null} refs={null} />);
   const bar = container.firstElementChild!;
   expect(bar.className).toContain("h-6");
   expect(bar.querySelector("[aria-live],[role=status],[role=alert]")).toBeNull();
@@ -132,30 +122,77 @@ test("the progress toast's corner placement sits above the status bar", async ()
   expect(list.className).not.toContain("bottom-3");
 });
 
-// Final fix wave.
-
-test("the receipt keeps the entry's seq, command, time and exit code, not its output", async () => {
-  let held: unknown = null;
-  function Probe() {
-    held = useLastReceipt();
-    return null;
-  }
-  render(<Probe />);
-  await fire({ seq: 7, command: "git fetch --all", started_ms: 5, duration_ms: 12, exit_code: 0, output: "x".repeat(65_536), repo: null, step: null, main: false });
-  expect(held).toEqual({ seq: 7, command: "git fetch --all", duration_ms: 12, exit_code: 0 });
-});
-
 test("the counts are said in words to a screen reader; the visible text is unchanged", () => {
   const refs = { head: { Branch: "main" }, locals: [{ name: "main", oid: "a".repeat(40), upstream: "origin/main", upstream_configured: true, ahead: 2, behind: 0, is_head: true }], remotes: [], tags: [], stashes: [] };
-  const { container } = render(<StatusBar head={{ Branch: "main" }} refs={refs} />);
+  const { container } = render(<StatusBar repoId={null} head={{ Branch: "main" }} refs={refs} />);
   const visible = container.querySelector("[aria-hidden=true]")!;
   expect(visible.textContent).toBe("main ↑2 ↓0");
   const spoken = container.querySelector(".sr-only")!;
   expect(spoken.textContent).toBe("main, 2 ahead, 0 behind");
   cleanup();
   // Without an upstream there are no counts and nothing hidden.
-  const plain = render(<StatusBar head={{ Branch: "main" }} refs={null} />);
+  const plain = render(<StatusBar repoId={null} head={{ Branch: "main" }} refs={null} />);
   expect(plain.container.querySelector("[aria-hidden=true]")).toBeNull();
   expect(plain.container.querySelector(".sr-only")).toBeNull();
   expect(plain.container.textContent).toBe("main");
+});
+
+test("the receipt shows the newest step's main command and the step's duration, per repository", async () => {
+  lists.set(1, {
+    steps: [
+      step(4, { title: "Stage src/a.ts", main_entry: 17, main_command: "git add --all --pathspec-from-file=- --pathspec-file-nul --", main_exit_code: 0, duration_ms: 31 }),
+      step(3, { title: "Commit: older", main_command: "git commit", duration_ms: 400 }),
+    ],
+    target: NOTHING,
+  });
+  const { rerender } = render(<StatusBar repoId={1} head={{ Branch: "main" }} refs={null} />);
+  await settle();
+  const b = screen.getByRole("button", { name: "Last step: Stage src/a.ts, 31 ms. Show in the operation log." });
+  expect(b.textContent).toBe("git add --all --pathspec-from-file=- --pathspec-file-nul -- · 31 ms");
+  expect(b.getAttribute("title")).toBe("git add --all --pathspec-from-file=- --pathspec-file-nul -- · 31 ms");
+  expect(b.className).not.toContain("text-danger");
+  fireEvent.click(b);
+  expect(showStep).toHaveBeenCalledWith(1, 4);
+
+  // Another repository, with no step yet: no receipt.
+  rerender(<StatusBar repoId={2} head={{ Branch: "main" }} refs={null} />);
+  await settle();
+  expect(commands.stepsList).toHaveBeenCalledWith(2);
+  expect(screen.queryByRole("button")).toBeNull();
+  // No repository: no receipt either.
+  rerender(<StatusBar repoId={null} head={null} refs={null} />);
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(stepReceipt(null)).toBeNull();
+  expect(stepReceipt({ steps: [], target: NOTHING })).toBeNull();
+});
+
+test("a failed step's receipt says its exit in the danger colour; one with no command shows its title", async () => {
+  // Review Focus 4 of the receipts: names from the repository are shown as code points.
+  const long = "git -c protocol.ext.allow=never push -- origin " + "x".repeat(300);
+  lists.set(1, { steps: [step(5, { title: "Push main", ok: false, main_command: long, main_exit_code: 1, duration_ms: 812 })], target: NOTHING });
+  lists.set(2, { steps: [step(9, { title: "Rename a\u202Eb to c\nd", main_command: null, duration_ms: 3 })], target: NOTHING });
+  lists.set(3, { steps: [step(2, { title: "Fetch", ok: false, main_command: "git fetch --all", main_exit_code: null })], target: NOTHING });
+  const { rerender } = render(<StatusBar repoId={1} head={{ Branch: "evil\u202Eabc" }} refs={null} />);
+  await settle();
+  expect(screen.getByText(/evil\[U\+202E\]abc/)).toBeTruthy();
+  let b = screen.getByRole("button");
+  expect(b.className).toContain("text-danger");
+  expect(b.getAttribute("title")).toBe(`${long} · exit 1`);
+  expect(b.getAttribute("aria-label")).toBe("Last step: Push main, exit 1. Show in the operation log.");
+  expect(b.textContent).toMatch(/^git -c … push -- origin x+…x+ · exit 1$/);
+  expect([...b.textContent!.split(" · ")[0]].length).toBe(72);
+  expect(stepReceipt(lists.get(1)!)).toEqual({ step: 5, title: "Push main", command: long, status: "exit 1", failed: true });
+
+  rerender(<StatusBar repoId={2} head={{ Branch: "main" }} refs={null} />);
+  await settle();
+  b = screen.getByRole("button");
+  expect(b.className).not.toContain("text-danger");
+  expect(b.textContent).toBe("Rename a[U+202E]b to c\nd · 3 ms");
+  expect(b.getAttribute("aria-label")).toBe("Last step: Rename a[U+202E]b to c[U+000A]d, 3 ms. Show in the operation log.");
+
+  rerender(<StatusBar repoId={3} head={{ Branch: "main" }} refs={null} />);
+  await settle();
+  b = screen.getByRole("button");
+  expect(b.textContent).toBe("git fetch --all · did not finish");
+  expect(b.className).toContain("text-danger");
 });

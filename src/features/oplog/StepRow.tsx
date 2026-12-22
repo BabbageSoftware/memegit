@@ -1,0 +1,114 @@
+/**
+ * The rows of the operation log: one log entry (a command, its status, its output when
+ * opened), and one step (its title, time, duration and state, with the Undo button when
+ * Cmd+Z means it) that opens to show its entries.
+ *
+ * An entry row is memoized on its own props: an entry never changes once logged, so a
+ * new entry, a toggle elsewhere or a new timeline renders no other entry again, and an
+ * opened entry's output (up to 64 KiB) is turned into visible text only when it is drawn
+ * for the first time.
+ */
+import { memo, type RefObject } from "react";
+import type { OpLogEntry, RepoId } from "../../ipc/bindings";
+import { requestUndo, type StepInfo } from "../steps/store";
+import { stateText } from "../steps/words";
+import { entryStatus, oneLine, visibleText } from "./text";
+
+type EntryProps = {
+  entry: OpLogEntry;
+  expanded: boolean;
+  marked: boolean;
+  /** Receives the marked row's element. */
+  markRef: RefObject<HTMLLIElement | null>;
+  onToggle: (seq: number) => void;
+};
+
+export const EntryRow = memo(function EntryRow({ entry: e, expanded, marked, markRef, onToggle }: EntryProps) {
+  return (
+    <li
+      ref={marked ? markRef : undefined}
+      aria-current={marked || undefined}
+      className={`mg-log-row border-b border-border ${marked ? "bg-surface outline-2 -outline-offset-2 outline-accent" : ""}`}
+    >
+      <button
+        aria-expanded={expanded}
+        className="flex w-full items-baseline gap-3 px-3 py-0.5 text-left hover:bg-surface"
+        onClick={() => onToggle(e.seq)}
+      >
+        <span className="shrink-0 text-fg-muted">{new Date(e.started_ms).toLocaleTimeString()}</span>
+        <bdi data-command="" className="min-w-0 flex-1 truncate">
+          {visibleText(e.command)}
+        </bdi>
+        <span className={`shrink-0 ${e.exit_code === 0 ? "text-fg-muted" : "text-danger"}`}>{entryStatus(e)}</span>
+      </button>
+      {expanded && (
+        <pre className="mx-3 mb-1 max-h-60 overflow-auto rounded bg-surface p-2 break-words whitespace-pre-wrap [unicode-bidi:isolate]">
+          {e.output === "" ? "(no output)" : visibleText(e.output)}
+        </pre>
+      )}
+    </li>
+  );
+});
+
+type StepProps = {
+  repoId: RepoId;
+  step: StepInfo;
+  /** The step's log entries, oldest first. */
+  entries: OpLogEntry[];
+  /** `targetLabel` of the timeline's target when it is this step; null otherwise. */
+  undoLabel: string | null;
+  /** Cmd+Z finishes this step's undo. */
+  finish: boolean;
+  expanded: boolean;
+  marked: boolean;
+  /** The entry `seq` marked, if any. */
+  markedSeq: number | null;
+  /** The entries opened. */
+  open: ReadonlySet<number>;
+  markRef: RefObject<HTMLLIElement | null>;
+  onToggle: (step: number) => void;
+  onToggleEntry: (seq: number) => void;
+};
+
+export function StepRow({ repoId, step, entries, undoLabel, finish, expanded, marked, markedSeq, open, markRef, onToggle, onToggleEntry }: StepProps) {
+  const state = stateText(step);
+  const cannot = typeof step.undo === "object" && "Cannot" in step.undo;
+  return (
+    <li
+      ref={marked ? markRef : undefined}
+      aria-current={marked || undefined}
+      className={`border-b border-border ${marked ? "bg-surface outline-2 -outline-offset-2 outline-accent" : ""}`}
+    >
+      <div className="flex items-baseline">
+        <button
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-baseline gap-3 px-3 py-0.5 text-left hover:bg-surface"
+          onClick={() => onToggle(step.number)}
+        >
+          <span className="shrink-0 text-fg-muted">{new Date(step.started_ms).toLocaleTimeString()}</span>
+          <bdi data-title="" className={`min-w-0 flex-1 truncate font-sans ${step.undo === "Undone" ? "line-through" : ""}`}>
+            {oneLine(step.title)}
+          </bdi>
+          <span className="shrink-0 text-fg-muted">{`${step.duration_ms} ms`}</span>
+          {state !== "" && <span className={`shrink-0 font-sans ${cannot ? "text-danger" : "text-fg-muted"}`}>{state}</span>}
+        </button>
+        {undoLabel !== null && (
+          <button
+            aria-label={undoLabel}
+            className="mx-2 shrink-0 rounded border border-border px-2 font-sans hover:bg-surface"
+            onClick={() => requestUndo(repoId)}
+          >
+            {finish ? "Finish undo" : "Undo"}
+          </button>
+        )}
+      </div>
+      {expanded && (
+        <ul aria-label={`Commands of ${oneLine(step.title)}`} className="pl-4">
+          {entries.map((e) => (
+            <EntryRow key={e.seq} entry={e} expanded={open.has(e.seq)} marked={e.seq === markedSeq} markRef={markRef} onToggle={onToggleEntry} />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}

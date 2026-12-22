@@ -15,7 +15,8 @@
  *   hidden; a hidden screen is never fitted, so it is never resized to nothing. While any
  *   layer is open above the window (`layers.ts`), the terminal is inert with the rest
  *   of the page: its input takes no key.
- * - The operation log: mounted only while shown, so a hidden log holds nothing.
+ * - The operation log: the timeline of this tab's repository (with none, the commands
+ *   of no step); mounted only while shown, so a hidden log holds nothing.
  *
  * Without `repoId` (no repository open) only the log is a member, and the panel shows
  * only its strip until it is chosen.
@@ -90,7 +91,7 @@ export function BottomPanel({ repoId, onDiffHost }: Props) {
       {shown === "oplog" && (
         <div className="h-[38vh] min-h-32">
           <Suspense fallback={null}>
-            <OpLogPanel />
+            <OpLogPanel repoId={repoId ?? null} />
           </Suspense>
         </div>
       )}
