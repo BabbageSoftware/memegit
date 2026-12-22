@@ -16,9 +16,11 @@
  * Escape or the window losing focus, the drag does nothing and the ghost is cleared.
  *
  * The click a browser may send after a drag (to the capture target, to the element under
- * the pointer, or none at all) is stopped wherever it lands; the stopping ends with that
- * click, the next press of a button or key, or after 300 ms, whichever comes first, so it
- * never eats a click the person meant.
+ * the pointer, or none at all) is stopped wherever it lands. The stopping starts when the
+ * button is released: a drag ended by Escape or by the window losing focus, with the
+ * button still down, waits for that pointer's release (the next press ends the wait, so
+ * it never waits for ever). It ends with that click, the next press of a button or key, or
+ * after 300 ms, whichever comes first, so it never eats a click the person meant.
  *
  * What is dragged is held by name and commit id, never by row or line, so the graph or
  * the list changing under a drag changes nothing. The drag's state changes only when it
@@ -157,25 +159,26 @@ export function watchPress(repoId: RepoId, e: PointerEvent, capture: Element, so
   const what = source();
   if (what === null) return;
   // A press whose pointer-up never came ends here; this press's own click is not stopped.
-  end(false);
+  end("cancel");
   unswallow?.();
+  unwait?.();
   const p: Press = { repoId, pointerId: e.pointerId, x: e.clientX, y: e.clientY, capture, source: what, started: null, stop: () => {} };
   const move = (ev: PointerEvent) => {
     if (ev.pointerId === p.pointerId) moved(p, ev);
   };
   const up = (ev: PointerEvent) => {
-    if (ev.pointerId === p.pointerId) end(true, ev.clientX, ev.clientY);
+    if (ev.pointerId === p.pointerId) end("up", ev.clientX, ev.clientY);
   };
   const cancel = (ev: PointerEvent) => {
-    if (ev.pointerId === p.pointerId) end(false);
+    if (ev.pointerId === p.pointerId) end("cancel");
   };
   const key = (ev: KeyboardEvent) => {
     if (ev.key !== "Escape" || p.started === null) return;
     ev.preventDefault();
     ev.stopPropagation();
-    end(false);
+    end("held");
   };
-  const blur = () => end(false);
+  const blur = () => end("held");
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
   window.addEventListener("pointercancel", cancel);
@@ -240,8 +243,11 @@ function onRow(repoId: RepoId, x: number, y: number): boolean {
   return box !== undefined && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
 }
 
-/** Ends the press being watched; `dropped`: by a pointer-up at (x, y). */
-function end(dropped: boolean, x = 0, y = 0) {
+/**
+ * Ends the press being watched: by its pointer-up at (x, y), by `pointercancel` (or a new
+ * press), or with the button still down (Escape, the window losing focus).
+ */
+function end(how: "up" | "cancel" | "held", x = 0, y = 0) {
   const p = press;
   if (p === null) return;
   press = null;
@@ -257,14 +263,36 @@ function end(dropped: boolean, x = 0, y = 0) {
   body.setProperty("-webkit-user-select", p.started.webkitUserSelect);
   const d = drag;
   setDrag(null);
-  swallowNextClick();
+  if (how === "held") swallowAfterRelease(p.pointerId);
+  else swallowNextClick();
   const target = targets.get(p.repoId);
   // A drop on the row: the drop menu takes the ghost over (its first item has the focus).
-  if (dropped && d !== null && d.offered && target && onRow(p.repoId, x, y)) target.drop(p.source, x, y);
+  if (how === "up" && d !== null && d.offered && target && onRow(p.repoId, x, y)) target.drop(p.source, x, y);
   else showGhost(p.repoId, null);
 }
 
 let unswallow: (() => void) | null = null;
+let unwait: (() => void) | null = null;
+
+/** Starts stopping the next click once `pointerId` is released; the next press ends the wait. */
+function swallowAfterRelease(pointerId: number) {
+  unwait?.();
+  const released = (e: PointerEvent) => {
+    if (e.pointerId !== pointerId) return;
+    off();
+    swallowNextClick();
+  };
+  const off = () => {
+    window.removeEventListener("pointerup", released, true);
+    window.removeEventListener("pointercancel", released, true);
+    window.removeEventListener("pointerdown", off, true);
+    if (unwait === off) unwait = null;
+  };
+  window.addEventListener("pointerup", released, true);
+  window.addEventListener("pointercancel", released, true);
+  window.addEventListener("pointerdown", off, true);
+  unwait = off;
+}
 
 /** Stops the next click, until a press of a button or key, or 300 ms. */
 function swallowNextClick() {

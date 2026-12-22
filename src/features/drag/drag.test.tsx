@@ -167,7 +167,9 @@ describe("dragging onto the working row", () => {
     vi.stubGlobal("cancelAnimationFrame", () => {});
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(VIEWPORT);
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    // A context that draws nothing, so the graph loads the rows in view and a click selects.
+    const ctx = new Proxy({}, { get: (_t, name) => (name === "measureText" ? (t: string) => ({ width: t.length * 7 }) : () => {}), set: () => true });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
     vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
     vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
     vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
@@ -274,6 +276,61 @@ describe("dragging onto the working row", () => {
     fireEvent.pointerUp(nav(), { ...ON_ROW, pointerId: 1 });
     await settle();
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  /** Drags `feature` off the row, ends the drag by `how` with the button held, and waits 1,000 ms. */
+  async function endHeld(how: "Escape" | "blur") {
+    await dragFeature(OFF_ROW);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    if (how === "Escape") fireEvent.keyDown(window, { key: "Escape" });
+    else fireEvent.blur(window);
+    vi.advanceTimersByTime(1000);
+    expect(document.querySelector("[data-drag-chip]")).toBeNull();
+  }
+
+  test("a drag ended by Escape with the button held: the click of the late release over the graph selects nothing", async () => {
+    await endHeld("Escape");
+    fireEvent.pointerUp(scroller(), { clientX: 40, clientY: 2 * ROW_HEIGHT + 5, pointerId: 1 });
+    fireEvent.click(scroller(), { clientY: 2 * ROW_HEIGHT + 5 });
+    expect(spies.onSelect).not.toHaveBeenCalled();
+    // That click ended the swallowing: the next one selects.
+    fireEvent.click(scroller(), { clientY: 2 * ROW_HEIGHT + 5 });
+    expect(spies.onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  test("a drag ended by Escape with the button held: the click of the late release on a line jumps nowhere", async () => {
+    await endHeld("Escape");
+    fireEvent.pointerUp(line(), { clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.click(line());
+    expect(spies.onJump).not.toHaveBeenCalled();
+    fireEvent.click(line());
+    expect(spies.onJump).toHaveBeenCalledTimes(1);
+  });
+
+  test("a late release with no click: 300 ms after it a click works", async () => {
+    await endHeld("Escape");
+    fireEvent.pointerUp(line(), { clientX: 10, clientY: 10, pointerId: 1 });
+    vi.advanceTimersByTime(300);
+    fireEvent.click(line());
+    expect(spies.onJump).toHaveBeenCalledTimes(1);
+  });
+
+  test("a drag ended by the window losing focus with the button held: the click of the late release is swallowed", async () => {
+    await endHeld("blur");
+    fireEvent.pointerUp(workingRow(), { ...ON_ROW, pointerId: 1 });
+    fireEvent.click(workingRow());
+    expect(spies.onChoose).not.toHaveBeenCalled();
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(workingRow());
+    expect(spies.onChoose).toHaveBeenCalledTimes(1);
+  });
+
+  test("a drag ended with the button held whose release never comes: the next press clears the wait", async () => {
+    await endHeld("blur");
+    fireEvent.pointerDown(line(), { button: 0, clientX: 10, clientY: 10, pointerId: 2 });
+    fireEvent.pointerUp(line(), { clientX: 10, clientY: 10, pointerId: 2 });
+    fireEvent.click(line());
+    expect(spies.onJump).toHaveBeenCalledTimes(1);
   });
 
   test("the click after a drag reaches nothing, wherever it lands", async () => {
