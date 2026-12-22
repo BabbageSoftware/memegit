@@ -856,10 +856,21 @@ fn a_commit_reached_and_not_loaded_is_known_to_be_past_the_limit() {
 
 /// Starts a store of at most `limit` commits in `scope`, streaming or exact, and waits for it.
 fn scoped(repo: &Repo, scope: GraphScope, limit: u32, exact: bool) -> GraphStore {
+    scoped_as(repo, scope, None, limit, exact)
+}
+
+/// [`scoped`], with the person's e-mail `email`.
+fn scoped_as(
+    repo: &Repo,
+    scope: GraphScope,
+    email: Option<&str>,
+    limit: u32,
+    exact: bool,
+) -> GraphStore {
     let options = GraphOptions {
         limit,
         scope,
-        email: None,
+        email: email.map(String::from),
     };
     wait(if exact {
         GraphStore::start_exact(repo, options, |_| {})
@@ -1073,5 +1084,446 @@ fn a_branch_left_out_by_the_scope_is_outside_it() {
             "never reached, exact: {exact}"
         );
         assert!(!current.past_limit(&ids[1]), "exact: {exact}");
+    }
+}
+
+/// The person in the tests of scope `Mine`, and someone else.
+const ADA: (&str, &str) = ("Ada", "ada@example.com");
+const BOB: (&str, &str) = ("Bob", "bob@example.com");
+
+/// Commits nothing new with `msg` at `seconds`, authored and committed by `who`.
+fn commit_by(t: &TestRepo, who: (&str, &str), msg: &str, seconds: i64) -> String {
+    t.git(&["config", "user.name", who.0]);
+    t.git(&["config", "user.email", who.1]);
+    t.commit_at(msg, seconds)
+}
+
+/// A store in scope `Mine` for Ada.
+fn mine(repo: &Repo, limit: u32, exact: bool) -> GraphStore {
+    scoped_as(repo, GraphScope::Mine, Some(ADA.1), limit, exact)
+}
+
+fn oids(store: &GraphStore) -> Vec<String> {
+    all_rows(store).into_iter().map(|r| r.oid).collect()
+}
+
+/// The ids of `store`'s rows whose author is named `name`, in row order.
+fn oids_by(store: &GraphStore, name: &str) -> Vec<String> {
+    all_rows(store)
+        .into_iter()
+        .filter(|r| r.author == name)
+        .map(|r| r.oid)
+        .collect()
+}
+
+/// Every commit `git log --all` lists: its author e-mail (lowercase) and its parents.
+fn authors_and_parents(dir: &Path) -> HashMap<String, (String, Vec<String>)> {
+    let out = Command::new("git")
+        .args(["log", "--all", "--format=%H %ae %P"])
+        .current_dir(dir)
+        .output()
+        .expect("run git log");
+    assert!(out.status.success());
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut f = line.split(' ').filter(|s| !s.is_empty());
+            let id = f.next().unwrap().to_string();
+            let email = f.next().unwrap().to_lowercase();
+            (id, (email, f.map(String::from).collect()))
+        })
+        .collect()
+}
+
+/// The rows of a store in scope `Mine` for `email`: every line leaving a row ends at a
+/// row whose commit is a parent of it, or runs off the bottom; each parent with a row is
+/// reached; a line runs off the bottom only when a parent by the person has no row.
+fn assert_lines_join_only_parents(store: &GraphStore, dir: &Path, email: &str) {
+    let rows = all_rows(store);
+    let commits = authors_and_parents(dir);
+    let row_of: HashMap<&str, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.oid.as_str(), i))
+        .collect();
+    for (child, row) in rows.iter().enumerate() {
+        let (author, parents) = &commits[&row.oid];
+        assert_eq!(author, email, "{} is not the person's", row.oid);
+        let mut shown = Vec::new();
+        let mut own_unshown = 0;
+        for parent in parents {
+            match row_of.get(parent.as_str()) {
+                Some(&p) => {
+                    assert!(p > child, "{} is not above its parent", row.oid);
+                    shown.push(p);
+                }
+                None if commits[parent].0 == email => own_unshown += 1,
+                None => {}
+            }
+        }
+        let mut reached = Vec::new();
+        let mut ran_off = 0;
+        for e in row.edges.iter().filter(|e| e.from == row.lane) {
+            match follow_to_end(&rows, child, e.to) {
+                Some(r) => reached.push(r),
+                None => ran_off += 1,
+            }
+        }
+        shown.sort();
+        reached.sort();
+        reached.dedup();
+        assert_eq!(reached, shown, "the lines of {}", row.oid);
+        if own_unshown == 0 {
+            assert_eq!(ran_off, 0, "a line of {} runs off the bottom", row.oid);
+        } else {
+            assert!(ran_off >= 1, "a line of {} runs to its own parent", row.oid);
+        }
+    }
+}
+
+#[test]
+fn mine_is_all_with_the_others_removed() {
+    let dir = history();
+    for exact in [false, true] {
+        for limit in [1000, ALL] {
+            let repo = Repo::open(dir).unwrap();
+            let all = scoped(&repo, GraphScope::All, limit, exact);
+            let mine = scoped_as(
+                &repo,
+                GraphScope::Mine,
+                Some("finley@example.com"),
+                limit,
+                exact,
+            );
+            let expected = oids_by(&all, "Finley Rook");
+            assert!(!expected.is_empty());
+            assert_eq!(oids(&mine), expected, "limit {limit}, exact: {exact}");
+            assert_eq!(mine.len().truncated, all.len().truncated);
+            assert!(mine.error().is_none() && !mine.needs_exact());
+            assert_lines_join_only_parents(&mine, dir, "finley@example.com");
+        }
+    }
+}
+
+#[test]
+fn mine_matches_the_email_whatever_its_case_or_spacing() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let first = commit_by(&t, ("Ada", "Ada@Example.com"), "first", T + 1);
+        commit_by(&t, BOB, "other", T + 2);
+        let second = commit_by(&t, ("Ada", "Ada@Example.com"), "second", T + 3);
+        let store = scoped_as(
+            &t.repo(),
+            GraphScope::Mine,
+            Some(" ada@example.COM "),
+            ALL,
+            exact,
+        );
+        assert_eq!(oids(&store), [second, first], "exact: {exact}");
+    }
+}
+
+#[test]
+fn mine_without_an_email_shows_nothing() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        commit_by(&t, ADA, "a1", T + 1);
+        commit_by(&t, BOB, "b1", T + 2);
+        let store = scoped_as(&t.repo(), GraphScope::Mine, None, ALL, exact);
+        assert_eq!(
+            store.len(),
+            GraphLen {
+                known: 0,
+                complete: true,
+                truncated: false,
+            },
+            "exact: {exact}"
+        );
+        assert!(store.error().is_none(), "exact: {exact}");
+    }
+}
+
+#[test]
+fn a_line_joins_only_a_row_and_its_parent() {
+    // a1 ← b1 ← a2 ← a3: b1 is someone else's.
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        commit_by(&t, ADA, "a1", T + 1);
+        commit_by(&t, BOB, "b1", T + 2);
+        commit_by(&t, ADA, "a2", T + 3);
+        commit_by(&t, ADA, "a3", T + 4);
+        let store = mine(&t.repo(), ALL, exact);
+        let rows = all_rows(&store);
+        assert_eq!(summaries(&store), ["a3", "a2", "a1"], "exact: {exact}");
+        let own = |row: &GraphRow| -> Vec<u16> {
+            row.edges
+                .iter()
+                .filter(|e| e.from == row.lane)
+                .map(|e| e.to)
+                .collect()
+        };
+        assert_eq!(own(&rows[0]), [rows[1].lane], "exact: {exact}");
+        assert!(own(&rows[1]).is_empty(), "exact: {exact}");
+        for row in &rows {
+            assert!(
+                row.edges.iter().all(|e| e.from == row.lane),
+                "no line passes by, exact: {exact}"
+            );
+        }
+        assert_lines_join_only_parents(&store, t.path(), ADA.1);
+    }
+}
+
+#[test]
+fn a_merge_keeps_only_the_lines_to_the_persons_own_parents() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        commit_by(&t, ADA, "base", T + 1);
+        t.git(&["checkout", "-q", "-b", "side"]);
+        commit_by(&t, BOB, "foreign", T + 2);
+        t.git(&["checkout", "-q", "main"]);
+        commit_by(&t, ADA, "own", T + 3);
+        t.git(&["merge", "-q", "--no-ff", "--no-commit", "side"]);
+        commit_by(&t, ADA, "merge", T + 4);
+        let store = mine(&t.repo(), ALL, exact);
+        assert_eq!(
+            summaries(&store),
+            ["merge", "own", "base"],
+            "exact: {exact}"
+        );
+        let rows = all_rows(&store);
+        assert!(rows[0].is_merge);
+        let own: Vec<_> = rows[0]
+            .edges
+            .iter()
+            .filter(|e| e.from == rows[0].lane)
+            .collect();
+        assert_eq!(own.len(), 1, "exact: {exact}");
+        assert_eq!(follow_to_end(&rows, 0, own[0].to), Some(1));
+        assert_lines_join_only_parents(&store, t.path(), ADA.1);
+    }
+}
+
+/// c0 ← c1 ← … ← c9, the odd ones (c9 the newest) by Ada, the even ones by Bob.
+fn alternating(t: &TestRepo) -> Vec<String> {
+    (0..10)
+        .map(|i| {
+            let who = if i % 2 == 1 { ADA } else { BOB };
+            commit_by(t, who, &format!("c{i}"), T + i)
+        })
+        .collect()
+}
+
+#[test]
+fn mine_counts_walked_commits_toward_the_limit() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let ids = alternating(&t);
+        let store = mine(&t.repo(), 4, exact);
+        assert_eq!(summaries(&store), ["c9", "c7"], "exact: {exact}");
+        assert!(store.len().truncated, "exact: {exact}");
+        assert!(store.past_limit(&ids[5]), "exact: {exact}");
+        assert_lines_join_only_parents(&store, t.path(), ADA.1);
+    }
+}
+
+#[test]
+fn a_row_at_the_cut_keeps_its_line_to_an_own_parent_not_loaded() {
+    // c0 ← c1 ← c2 ← c3, limit 2: c3 (Bob's) and c2 (Ada's) are walked; c1 is not loaded.
+    for (parent, lines) in [(ADA, 1), (BOB, 0)] {
+        for exact in [false, true] {
+            let t = TestRepo::new();
+            commit_by(&t, ADA, "c0", T);
+            commit_by(&t, parent, "c1", T + 1);
+            commit_by(&t, ADA, "c2", T + 2);
+            commit_by(&t, BOB, "c3", T + 3);
+            let store = mine(&t.repo(), 2, exact);
+            assert_eq!(summaries(&store), ["c2"], "exact: {exact}");
+            let row = &store.rows(0, 1)[0];
+            let own: Vec<_> = row.edges.iter().filter(|e| e.from == row.lane).collect();
+            assert_eq!(own.len(), lines, "{}, exact: {exact}", parent.0);
+            let rows = all_rows(&store);
+            for e in own {
+                assert_eq!(
+                    follow_to_end(&rows, 0, e.to),
+                    None,
+                    "it runs off the bottom"
+                );
+            }
+            assert_lines_join_only_parents(&store, t.path(), ADA.1);
+        }
+    }
+}
+
+/// The history of `a_side_branch_with_a_slow_clock_needs_the_exact_order`, its commits
+/// spread over Ada and Bob; with `slow`, B's clock is behind (B older than its parent P).
+fn slow_clock(t: &TestRepo, slow: bool) {
+    commit_by(t, ADA, "R", T + 10);
+    commit_by(t, BOB, "P", T + 90);
+    t.git(&["checkout", "-q", "-b", "side"]);
+    commit_by(t, ADA, "B", if slow { T + 50 } else { T + 95 });
+    t.git(&["checkout", "-q", "main"]);
+    commit_by(t, BOB, "A", T + 99);
+    t.git(&["merge", "-q", "--no-ff", "--no-commit", "side"]);
+    commit_by(t, ADA, "M", T + 100);
+}
+
+#[test]
+fn mine_needs_the_sorted_walk_exactly_when_all_does() {
+    for slow in [true, false] {
+        let t = TestRepo::new();
+        slow_clock(&t, slow);
+        let all = scoped(&t.repo(), GraphScope::All, ALL, false);
+        let mine = mine(&t.repo(), ALL, false);
+        assert_eq!(all.needs_exact(), slow);
+        assert_eq!(mine.needs_exact(), all.needs_exact(), "slow: {slow}");
+    }
+}
+
+#[test]
+fn the_sorted_walk_orders_mine_as_all() {
+    let t = TestRepo::new();
+    slow_clock(&t, true);
+    let all = scoped(&t.repo(), GraphScope::All, ALL, true);
+    let mine = mine(&t.repo(), ALL, true);
+    assert_eq!(oids(&mine), oids_by(&all, ADA.0));
+    assert_eq!(summaries(&mine), ["M", "B", "R"]);
+    assert!(!mine.needs_exact() && mine.error().is_none());
+    assert_lines_join_only_parents(&mine, t.path(), ADA.1);
+}
+
+#[test]
+fn a_commit_walked_and_not_shown_is_outside_the_scope() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let ids = alternating(&t);
+        let tree = t.git(&["rev-parse", "HEAD^{tree}"]);
+        let loose = t.git(&["commit-tree", &tree, "-p", &ids[9], "-m", "stash-like"]);
+        let store = mine(&t.repo(), 4, exact);
+        assert!(store.outside_scope(&ids[8]), "Bob's, exact: {exact}");
+        assert!(store.outside_scope(&ids[6]), "Bob's, exact: {exact}");
+        assert!(!store.outside_scope(&ids[9]), "has a row, exact: {exact}");
+        assert!(
+            !store.outside_scope(&ids[5]),
+            "past the limit, exact: {exact}"
+        );
+        assert!(store.past_limit(&ids[5]), "exact: {exact}");
+        assert!(!store.outside_scope(&loose), "no reference, exact: {exact}");
+        assert!(!store.outside_scope("not an id"));
+        let all = scoped(&t.repo(), GraphScope::All, 4, exact);
+        assert!(!all.outside_scope(&ids[8]), "exact: {exact}");
+    }
+}
+
+#[test]
+fn mine_is_searched_and_found_by_row() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let ids: Vec<String> = (0..10)
+            .map(|i| {
+                let (who, word) = if i % 2 == 1 {
+                    (ADA, "needle")
+                } else {
+                    (BOB, "other")
+                };
+                commit_by(&t, who, &format!("{word} c{i}"), T + i)
+            })
+            .collect();
+        let store = mine(&t.repo(), ALL, exact);
+        // Rows: c9, c7, c5, c3, c1.
+        assert_eq!(store.search("needle"), [0, 1, 2, 3, 4], "exact: {exact}");
+        assert!(store.search("other").is_empty(), "exact: {exact}");
+        assert_eq!(store.search(&ids[3][..8]), [3], "exact: {exact}");
+        assert!(store.search(&ids[4][..8]).is_empty(), "exact: {exact}");
+        assert_eq!(store.index_of(&ids[7]), Some(1), "exact: {exact}");
+        assert_eq!(store.index_of(&ids[8]), None, "exact: {exact}");
+    }
+}
+
+#[test]
+fn a_mine_walk_with_no_rows_reports_once_complete() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        for i in 0..5 {
+            commit_by(&t, BOB, &format!("b{i}"), T + i);
+        }
+        let options = GraphOptions {
+            limit: ALL,
+            scope: GraphScope::Mine,
+            email: Some(ADA.1.into()),
+        };
+        let (tx, rx) = mpsc::channel();
+        let report = move |len| {
+            let _ = tx.send(len);
+        };
+        let _store = if exact {
+            GraphStore::start_exact(&t.repo(), options, report)
+        } else {
+            GraphStore::start(&t.repo(), options, report)
+        };
+        let mut reports = Vec::new();
+        while let Ok(len) = rx.recv_timeout(Duration::from_secs(10)) {
+            reports.push(len);
+            if len.complete {
+                break;
+            }
+        }
+        assert_eq!(
+            reports.last(),
+            Some(&GraphLen {
+                known: 0,
+                complete: true,
+                truncated: false,
+            }),
+            "exact: {exact}"
+        );
+    }
+}
+
+#[test]
+fn nothing_is_outside_the_scope_when_the_walk_needs_the_sorted_walk() {
+    // The streaming walk ends at B: A (Bob's) was walked without a row, and `other` was
+    // never reached from HEAD; neither is known to be outside the scope.
+    let t = TestRepo::new();
+    slow_clock(&t, true);
+    let a = t.git(&["rev-parse", "main^1"]);
+    let tree = t.git(&["rev-parse", "HEAD^{tree}"]);
+    let root = t.git(&["rev-list", "--max-parents=0", "HEAD"]);
+    let off = t.git(&["commit-tree", &tree, "-p", &root, "-m", "off"]);
+    t.git(&["update-ref", "refs/heads/other", &off]);
+    let mine_streaming = mine(&t.repo(), ALL, false);
+    assert!(mine_streaming.needs_exact());
+    assert!(!mine_streaming.outside_scope(&a));
+    let current = scoped(&t.repo(), GraphScope::CurrentBranch, ALL, false);
+    assert!(current.needs_exact());
+    assert!(!current.outside_scope(&off));
+    // The sorted walks finish and know.
+    assert!(mine(&t.repo(), ALL, true).outside_scope(&a));
+    assert!(scoped(&t.repo(), GraphScope::CurrentBranch, ALL, true).outside_scope(&off));
+}
+
+#[test]
+fn nothing_is_outside_the_scope_when_the_walk_ends_on_an_error() {
+    // first ← second ← third, first's object gone; `other` branches off third.
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let first = commit_by(&t, ADA, "first", T + 1);
+        let second = commit_by(&t, BOB, "second", T + 2);
+        let third = commit_by(&t, ADA, "third", T + 3);
+        let tree = t.git(&["rev-parse", "HEAD^{tree}"]);
+        let off = t.git(&["commit-tree", &tree, "-p", &third, "-m", "off"]);
+        let mine_before = mine(&t.repo(), ALL, exact);
+        assert!(mine_before.outside_scope(&second), "exact: {exact}");
+        t.git(&["update-ref", "refs/heads/other", &off]);
+        let current_before = scoped(&t.repo(), GraphScope::CurrentBranch, ALL, exact);
+        assert!(current_before.outside_scope(&off), "exact: {exact}");
+        make_unreadable(&t, &first);
+        let store = mine(&t.repo(), ALL, exact);
+        assert!(store.error().is_some(), "exact: {exact}");
+        assert!(!store.outside_scope(&second), "exact: {exact}");
+        let current = scoped(&t.repo(), GraphScope::CurrentBranch, ALL, exact);
+        assert!(current.error().is_some(), "exact: {exact}");
+        assert!(!current.outside_scope(&off), "exact: {exact}");
     }
 }

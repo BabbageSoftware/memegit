@@ -15,6 +15,12 @@
 //! Every store is started with the fixture's size as its commit limit, so it holds the
 //! whole fixture, as before the limit existed.
 //!
+//! The narrower scopes are held to the same gates, each in fresh-process samples at the
+//! same limit: `Mine` for one of the fixture's six authors ([`MINE_EMAIL`]), streaming
+//! (first rows, complete, memory) and sorted (complete, memory), and `CurrentBranch`,
+//! streaming (first rows, complete, memory). A `Mine` sample must end with at least
+//! 2,000 rows: one with none would measure nothing.
+//!
 //! It also prints every sample, each sample's resident memory before `start` and after
 //! completion, the store's own memory, the number of lanes used, and how long
 //! `start_exact` takes to complete (3 fresh-process samples, not gated).
@@ -24,7 +30,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use memegit_core::Repo;
-use memegit_core::graph::{GraphLen, GraphOptions, GraphStore};
+use memegit_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore};
 
 /// Commits in the fixture: every store's limit.
 const FIXTURE_COMMITS: u32 = 100_000;
@@ -37,6 +43,8 @@ const PAGE_MS: f64 = 2.0;
 const SEARCH_MS: f64 = 300.0;
 /// Resident memory a completed store may add, in bytes (1 MB = 1,000,000 bytes).
 const RESIDENT_LIMIT: usize = 25_000_000;
+/// The fixture's author whose commits the `Mine` samples show (about a sixth of them).
+const MINE_EMAIL: &str = "finley@example.com";
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/history")
@@ -56,7 +64,14 @@ fn open() -> Repo {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--sample") {
-        sample(args.iter().any(|a| a == "--exact"));
+        let scope = if args.iter().any(|a| a == "--mine") {
+            GraphScope::Mine
+        } else if args.iter().any(|a| a == "--current-branch") {
+            GraphScope::CurrentBranch
+        } else {
+            GraphScope::All
+        };
+        sample(args.iter().any(|a| a == "--exact"), scope);
         return;
     }
     let gate = args.iter().any(|a| a == "--gate");
@@ -72,7 +87,7 @@ fn main() {
     let mut resident = 0;
     let mut exact_resident = 0;
     for i in 0..SAMPLES {
-        let s = run_sample(false);
+        let s = run_sample(false, GraphScope::All);
         assert!(!s.needs_exact, "the fixture needs no exact order");
         assert_eq!(s.known, 100_000);
         println!(
@@ -91,7 +106,7 @@ fn main() {
         resident = resident.max(s.rss_after.saturating_sub(s.rss_before));
     }
     for i in 0..EXACT_SAMPLES {
-        let s = run_sample(true);
+        let s = run_sample(true, GraphScope::All);
         assert!(!s.needs_exact);
         assert_eq!(s.known, 100_000);
         let added = s.rss_after.saturating_sub(s.rss_before);
@@ -107,6 +122,10 @@ fn main() {
             s.needs_exact
         );
     }
+
+    let mine = scope_samples("Mine", GraphScope::Mine, false, SAMPLES);
+    let mine_exact = scope_samples("Mine start_exact", GraphScope::Mine, true, EXACT_SAMPLES);
+    let current = scope_samples("Current branch", GraphScope::CurrentBranch, false, SAMPLES);
 
     // Reads on one complete store.
     let store = GraphStore::start(&open(), GraphOptions::all(FIXTURE_COMMITS), |_| {});
@@ -158,10 +177,41 @@ fn main() {
         ),
         ("rows(50000, 50200) (slowest call)", page, PAGE_MS),
         ("search(\"needle\") (slowest call)", search, SEARCH_MS),
+        (
+            "Mine streaming: first 2,000 rows (median of samples)",
+            mine.first_ms,
+            FIRST_ROWS_MS,
+        ),
+        (
+            "Mine streaming: complete layout (median of samples)",
+            mine.complete_ms,
+            COMPLETE_MS,
+        ),
+        (
+            "Mine exact: complete layout (median of samples)",
+            mine_exact.complete_ms,
+            COMPLETE_MS,
+        ),
+        (
+            "Current branch streaming: first 2,000 rows (median of samples)",
+            current.first_ms,
+            FIRST_ROWS_MS,
+        ),
+        (
+            "Current branch streaming: complete layout (median of samples)",
+            current.complete_ms,
+            COMPLETE_MS,
+        ),
     ];
     let memory = [
         ("streaming: resident (largest sample)", resident),
         ("exact: resident (largest sample)", exact_resident),
+        ("Mine streaming: resident (largest sample)", mine.resident),
+        ("Mine exact: resident (largest sample)", mine_exact.resident),
+        (
+            "Current branch streaming: resident (largest sample)",
+            current.resident,
+        ),
     ];
     let mut failed = false;
     for (name, added) in memory {
@@ -187,6 +237,56 @@ fn main() {
     }
 }
 
+/// What the fresh-process samples of one scope measured.
+struct ScopeResult {
+    /// Median time to the first 2,000 rows.
+    first_ms: f64,
+    /// Median time to completion.
+    complete_ms: f64,
+    /// Largest resident memory added.
+    resident: usize,
+}
+
+/// Runs `count` fresh-process samples of a store in `scope` at the fixture's size,
+/// printing each. Every sample must hold at least 2,000 rows and, streaming, need no
+/// exact order.
+fn scope_samples(name: &str, scope: GraphScope, exact: bool, count: usize) -> ScopeResult {
+    let mut first = Vec::new();
+    let mut complete = Vec::new();
+    let mut resident = 0;
+    for i in 0..count {
+        let s = run_sample(exact, scope);
+        assert!(!s.needs_exact, "{name}: the fixture needs no exact order");
+        assert!(
+            s.known >= FIRST_ROWS,
+            "{name}: {} rows, fewer than {FIRST_ROWS}: the sample measures too little",
+            s.known
+        );
+        let added = s.rss_after.saturating_sub(s.rss_before);
+        resident = resident.max(added);
+        first.push(s.first_ms);
+        complete.push(s.complete_ms);
+        println!(
+            "{name} sample {} (fresh process): {} rows, first {FIRST_ROWS} rows {:.1} ms, \
+             complete {:.1} ms, resident {:.1} MB before start, {:.1} MB after completion \
+             (+{:.1} MB), needs_exact {}",
+            i + 1,
+            s.known,
+            s.first_ms,
+            s.complete_ms,
+            mb(s.rss_before),
+            mb(s.rss_after),
+            mb(added),
+            s.needs_exact
+        );
+    }
+    ScopeResult {
+        first_ms: median(&first),
+        complete_ms: median(&complete),
+        resident,
+    }
+}
+
 /// What one fresh-process sample measured.
 struct Sample {
     first_ms: f64,
@@ -197,12 +297,22 @@ struct Sample {
     known: u32,
 }
 
-/// Runs this benchmark again as a child that measures one store and prints one line.
-fn run_sample(exact: bool) -> Sample {
+/// Runs this benchmark again as a child that measures one store in `scope` and prints
+/// one line.
+fn run_sample(exact: bool, scope: GraphScope) -> Sample {
     let mut command = Command::new(std::env::current_exe().expect("own path"));
     command.arg("--sample");
     if exact {
         command.arg("--exact");
+    }
+    match scope {
+        GraphScope::All => {}
+        GraphScope::Mine => {
+            command.arg("--mine");
+        }
+        GraphScope::CurrentBranch => {
+            command.arg("--current-branch");
+        }
     }
     let out = command.output().expect("run a sample");
     assert!(
@@ -227,15 +337,20 @@ fn run_sample(exact: bool) -> Sample {
     }
 }
 
-/// The child's side: the first store in this process, timed from `start`.
-fn sample(exact: bool) {
+/// The child's side: the first store in this process, in `scope`, timed from `start`.
+fn sample(exact: bool, scope: GraphScope) {
     let repo = open();
+    let options = GraphOptions {
+        limit: FIXTURE_COMMITS,
+        scope,
+        email: (scope == GraphScope::Mine).then(|| MINE_EMAIL.to_string()),
+    };
     let rss_before = resident_bytes();
     let start = Instant::now();
     let store = if exact {
-        GraphStore::start_exact(&repo, GraphOptions::all(FIXTURE_COMMITS), |_| {})
+        GraphStore::start_exact(&repo, options, |_| {})
     } else {
-        GraphStore::start(&repo, GraphOptions::all(FIXTURE_COMMITS), |_| {})
+        GraphStore::start(&repo, options, |_| {})
     };
     wait(&store, |len| len.known >= FIRST_ROWS || len.complete);
     let first = ms(start.elapsed());

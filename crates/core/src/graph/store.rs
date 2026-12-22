@@ -15,6 +15,12 @@
 //! store keeps (in the order taken), then places them in topological order like
 //! `git log --date-order`, working only on node numbers, and publishes when it is done.
 //!
+//! In scope `Mine` both walks take the same commits in the same order as in `All`, but
+//! only the person's commits get rows; a row's lines go only to the parents that are the
+//! person's too. The others count toward the limit and, in the streaming walk, as placed
+//! for the test that notices clock skew, so `Mine` needs the exact walk exactly when `All`
+//! does.
+//!
 //! Both walks stop after `limit` commits: the store never holds more, and no commit is
 //! read unless it gets a row or is a parent of one (its line needs it), or a reference
 //! points at it.
@@ -94,6 +100,8 @@ pub(super) struct Data {
     needs_exact: bool,
     /// Commits reached and not loaded when the walk stopped at its limit, sorted.
     unloaded: Vec<ObjectId>,
+    /// In `Mine`: the commits taken and given no row (not the person's), sorted.
+    hidden: Vec<ObjectId>,
 }
 
 impl Data {
@@ -140,6 +148,7 @@ impl Data {
             + self.messages.heap_bytes()
             + self.by_oid.capacity() * 4
             + self.unloaded.capacity() * size_of::<ObjectId>()
+            + self.hidden.capacity() * size_of::<ObjectId>()
             + self.rows_to_nodes.capacity() * 4
             + self
                 .labels
@@ -162,10 +171,13 @@ impl GraphStore {
     /// commit can lack its line up to a child that is not loaded (the child's time was
     /// older than the cut).
     ///
-    /// `options.scope` chooses the commits the walk starts from: in `All` (and, for now,
-    /// `Mine`) HEAD and every branch, remote branch and tag; in `CurrentBranch` HEAD and
-    /// the upstream of the checked-out branch, when it has one that exists. Every scope
-    /// labels rows with all the references pointing at them.
+    /// `options.scope` chooses the commits the walk starts from: in `All` and `Mine` HEAD
+    /// and every branch, remote branch and tag; in `CurrentBranch` HEAD and the upstream
+    /// of the checked-out branch, when it has one that exists. Every scope labels rows
+    /// with all the references pointing at them. In `Mine` only the commits whose author
+    /// e-mail is `options.email` (both trimmed, case ignored) get rows, in the order `All`
+    /// gives them, with lines only to parents that are the person's too; the others still
+    /// count toward `limit`. With no e-mail nobody's commits are shown.
     pub fn start(
         repo: &Repo,
         options: GraphOptions,
@@ -269,12 +281,16 @@ impl GraphStore {
     }
 
     /// Whether commit `oid` (a full 40-character id) has no row because of the scope.
-    /// Meaningful once complete. Always `false` in scope `All`, for a commit that has a
-    /// row, and for one `past_limit` is true for.
+    /// Always `false` in scope `All`, for a commit that has a row, for one `past_limit` is
+    /// true for, and whenever the walk did not finish: before it is complete, when it
+    /// ended on an error, or when it stopped because it [needs the exact
+    /// order](GraphStore::needs_exact).
     ///
     /// In `CurrentBranch`: a commit a reference points at that the walk never reached
     /// (another branch, or a tag off this branch's history). A commit no reference points
     /// at, such as an ancestor of another branch, is not known to be outside: `false`.
+    ///
+    /// In `Mine`: a commit the walk took and gave no row, as it is not the person's.
     pub fn outside_scope(&self, oid: &str) -> bool {
         if self.scope == GraphScope::All {
             return false;
@@ -283,9 +299,18 @@ impl GraphStore {
             return false;
         };
         let data = read(&self.shared);
-        data.labels.contains_key(&id)
-            && row_of(&data, id).is_none()
-            && data.unloaded.binary_search(&id).is_err()
+        if !data.len.complete || data.error.is_some() || data.needs_exact {
+            return false;
+        }
+        match self.scope {
+            GraphScope::All => false,
+            GraphScope::Mine => data.hidden.binary_search(&id).is_ok(),
+            GraphScope::CurrentBranch => {
+                data.labels.contains_key(&id)
+                    && row_of(&data, id).is_none()
+                    && data.unloaded.binary_search(&id).is_err()
+            }
+        }
     }
 
     /// Rows, ascending, whose full message or author name or email contains `query`
@@ -400,7 +425,7 @@ fn run_with(
         // unmapped (and leave resident memory) when it ends.
         let gix = match repo.gix_for_read() {
             Ok(gix) => gix,
-            Err(e) => return (Err(e), false, false, Vec::new()),
+            Err(e) => return (Err(e), false, false, Vec::new(), Vec::new()),
         };
         let mut walk = Walk::new(gix, shared, mode, options);
         walk.lanes = lanes;
@@ -411,11 +436,15 @@ fn run_with(
             _ => result,
         };
         let unloaded = std::mem::take(&mut walk.unloaded);
-        (result, walk.inexact, walk.truncated, unloaded)
+        let mut hidden = std::mem::take(&mut walk.hidden);
+        hidden.sort_unstable();
+        hidden.shrink_to_fit();
+        (result, walk.inexact, walk.truncated, unloaded, hidden)
     }));
-    let (error, needs_exact, truncated, unloaded) = match outcome {
-        Ok((Ok(()), inexact, truncated, unloaded)) => (None, inexact, truncated, unloaded),
-        Ok((Err(e), inexact, truncated, unloaded)) => (Some(e), inexact, truncated, unloaded),
+    let (error, needs_exact, truncated, unloaded, hidden) = match outcome {
+        Ok((result, inexact, truncated, unloaded, hidden)) => {
+            (result.err(), inexact, truncated, unloaded, hidden)
+        }
         Err(_) => (
             Some(CoreError::new(
                 ErrorKind::Internal,
@@ -423,6 +452,7 @@ fn run_with(
             )),
             false,
             false,
+            Vec::new(),
             Vec::new(),
         ),
     };
@@ -449,6 +479,7 @@ fn run_with(
         data.error = error;
         data.needs_exact = needs_exact;
         data.unloaded = unloaded;
+        data.hidden = hidden;
         data.len
     };
     reporter.finish(len);
@@ -527,8 +558,14 @@ struct Walk<'a> {
     mode: Mode,
     /// Commits the store may hold.
     limit: usize,
-    /// Which commits the walk starts from.
+    /// Which commits the walk starts from, and which get rows.
     scope: GraphScope,
+    /// In `Mine`: the person's e-mail, trimmed and lowercased; `None` when empty.
+    email: Option<String>,
+    /// Per person (by number): whether their commits get rows.
+    shown: Vec<bool>,
+    /// Commits taken and given no row, in the order taken.
+    hidden: Vec<ObjectId>,
     /// Commits taken from the queue.
     taken: usize,
     /// The walk stopped at `limit` with commits reached and not taken.
@@ -572,6 +609,13 @@ impl<'a> Walk<'a> {
             mode,
             limit: options.limit as usize,
             scope: options.scope,
+            email: options
+                .email
+                .as_deref()
+                .map(|e| e.trim().to_lowercase())
+                .filter(|e| !e.is_empty()),
+            shown: Vec::new(),
+            hidden: Vec::new(),
             taken: 0,
             truncated: false,
             unloaded: Vec::new(),
@@ -710,8 +754,19 @@ impl<'a> Walk<'a> {
             }
         }
         // Walk node numbers become row numbers in `reached`; a parent not taken gets a
-        // number from `count` up, which no row has.
+        // number from `count` up, which no row has. In `Mine` such a parent keeps its line
+        // only when it is the person's (it is still pending); a taken parent stays linked
+        // for the order, and `lay_out_exact` drops the lines to the others.
         let count = taken.len() as u32;
+        let mine = self.scope == GraphScope::Mine;
+        let pending = &self.pending;
+        let shown = &self.shown;
+        let open = |p: u32| {
+            !mine
+                || pending
+                    .get(&p)
+                    .is_some_and(|parent| shown[parent.author as usize])
+        };
         let mut index = vec![None; self.times.len()];
         for (i, &node) in taken.iter().enumerate() {
             index[node as usize] = Some(i as u32);
@@ -724,9 +779,24 @@ impl<'a> Walk<'a> {
                 parents
                     .get(row)
                     .iter()
-                    .map(|&p| index[p as usize].unwrap_or(count + p)),
+                    .filter_map(|&p| match index[p as usize] {
+                        Some(i) => Some(i),
+                        None => open(p).then_some(count + p),
+                    }),
             );
             linked.push(&list);
+        }
+        // Per row, in `Mine`: whether it is the person's.
+        let rows_shown: Option<Vec<bool>> = mine.then(|| {
+            (0..taken.len())
+                .map(|row| self.shown[reached.authors[row] as usize])
+                .collect()
+        });
+        if let Some(rows_shown) = &rows_shown {
+            self.hidden = (0..taken.len())
+                .filter(|&row| !rows_shown[row])
+                .map(|row| reached.oids[row])
+                .collect();
         }
         // Only row numbers from here on.
         drop(parents);
@@ -740,6 +810,7 @@ impl<'a> Walk<'a> {
             &linked,
             &reached.committed,
             &reached.merges,
+            rows_shown.as_deref(),
             &mut self.lanes,
             stop,
         ) else {
@@ -941,10 +1012,19 @@ impl<'a> Walk<'a> {
             &mut self.person_key,
             &mut self.chunk.people,
         );
-        let (author, time) = match commit.author() {
-            Ok(a) => (intern(people, a.name, a.email), a.seconds()),
-            Err(_) => (intern(people, "".into(), "".into()), committed),
+        let (author, time, email) = match commit.author() {
+            Ok(a) => (intern(people, a.name, a.email), a.seconds(), a.email),
+            Err(_) => (intern(people, "".into(), "".into()), committed, "".into()),
         };
+        // Decided once per person, when they are first met.
+        if author as usize == self.shown.len() {
+            let shown = self.scope != GraphScope::Mine
+                || self
+                    .email
+                    .as_deref()
+                    .is_some_and(|e| email.to_str_lossy().trim().to_lowercase() == e);
+            self.shown.push(shown);
+        }
         if !self.shallow.contains(&id) {
             parents.extend(commit.parents());
         }
@@ -1051,15 +1131,31 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// Gives `node` the next row.
+    /// Gives `node` the next row, with lines to its parents not placed yet. In `Mine` a
+    /// commit that is not the person's gets no row: it only counts as placed, so a child
+    /// taken after it finds the order wrong as in `All`. A row's lines then go only to
+    /// parents that are the person's.
     fn place(&mut self, node: u32) -> crate::Result<()> {
         let Some(commit) = self.pending.remove(&node) else {
             return Ok(());
         };
+        if !self.shown[commit.author as usize] {
+            self.status[node as usize] = Status::Placed;
+            self.hidden.push(commit.oid);
+            return Ok(());
+        }
+        let mine = self.scope == GraphScope::Mine;
         let parents: Vec<u32> = commit
             .parent_nodes
             .into_iter()
-            .filter(|&p| self.status[p as usize] != Status::Placed)
+            .filter(|&p| {
+                self.status[p as usize] != Status::Placed
+                    && (!mine
+                        || self
+                            .pending
+                            .get(&p)
+                            .is_some_and(|parent| self.shown[parent.author as usize]))
+            })
             .collect();
         debug_assert!(
             !self.inexact,
@@ -1133,13 +1229,15 @@ struct Reached {
 /// The exact order: a commit once all its children are placed, the newest committer
 /// time first, then the lowest node. A parent numbered past the last node is not loaded:
 /// it is never placed, and its line stays open below the last row. Places each in
-/// `lanes`, writing `Log` rows, and returns them with the node of each row. Stops at the
-/// first commit it cannot place; the rows before it are returned. `None` if `stop` asked
-/// it to stop.
+/// `lanes`, writing `Log` rows, and returns them with the node of each row. With `shown`,
+/// every node is ordered but only those it marks get rows, with lines only to loaded
+/// parents it marks (and to every parent not loaded). Stops at the first commit it cannot
+/// place; the rows before it are returned. `None` if `stop` asked it to stop.
 fn lay_out_exact(
     parents: &Packed<u32>,
     committed: &Column<i64>,
     merges: &Column<bool>,
+    shown: Option<&[bool]>,
     lanes: &mut Lanes,
     stop: impl Fn() -> bool,
 ) -> Option<(Log, Vec<u32>, Result<(), TooManyLanes>)> {
@@ -1156,17 +1254,34 @@ fn lay_out_exact(
         .filter(|&n| children[n] == 0)
         .map(|n| (committed[n], Reverse(n as u32)))
         .collect();
-    let mut order = Vec::with_capacity(count);
+    let rows = shown.map_or(count, |s| s.iter().filter(|&&own| own).count());
+    let mut order = Vec::with_capacity(rows);
     let mut log = Log::default();
+    let mut own_parents = Vec::new();
     while let Some((_, Reverse(node))) = ready.pop() {
         if stop() {
             return None;
         }
         let n = node as usize;
-        if let Err(e) = lanes.place(node, parents.get(n), merges[n], &mut log) {
-            return Some((log, order, Err(e)));
+        let placed = match shown {
+            None => Some(lanes.place(node, parents.get(n), merges[n], &mut log)),
+            Some(shown) if shown[n] => {
+                own_parents.clear();
+                own_parents.extend(
+                    parents
+                        .get(n)
+                        .iter()
+                        .filter(|&&p| shown.get(p as usize).is_none_or(|&own| own)),
+                );
+                Some(lanes.place(node, &own_parents, merges[n], &mut log))
+            }
+            Some(_) => None,
+        };
+        match placed {
+            Some(Err(e)) => return Some((log, order, Err(e))),
+            Some(Ok(())) => order.push(node),
+            None => {}
         }
-        order.push(node);
         for &parent in parents.get(n) {
             let Some(c) = children.get_mut(parent as usize) else {
                 continue;
@@ -1327,7 +1442,7 @@ mod tests {
         }
         let mut lanes = Lanes::default();
         let (log, order, placed) =
-            lay_out_exact(&parents, &committed, &merges, &mut lanes, || false).unwrap();
+            lay_out_exact(&parents, &committed, &merges, None, &mut lanes, || false).unwrap();
         assert!(placed.is_err());
         assert_eq!(order, [0]);
         assert_eq!(log.len(), 1);
