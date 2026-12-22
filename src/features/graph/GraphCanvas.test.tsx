@@ -1131,3 +1131,39 @@ test("the graph shows a focus ring on keyboard focus: outline-none's style is se
   expect(classes).toContain("focus-visible:outline-2");
   expect(classes).toContain("focus-visible:outline-solid");
 });
+
+test("Up on the first row leaves the graph for the row above it, selecting nothing", async () => {
+  const onSelect = vi.fn();
+  const onLeaveTop = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={row(0).oid} onSelect={onSelect} onLeaveTop={onLeaveTop} />);
+  await frame();
+  await frame();
+  await frame();
+  fireEvent.keyDown(screen.getByLabelText("Commit graph"), { key: "ArrowUp" });
+  expect(onLeaveTop).toHaveBeenCalledTimes(1);
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+test("with no commit selected, Up leaves the graph and Down still selects the first row in view", async () => {
+  const onSelect = vi.fn();
+  const onLeaveTop = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onLeaveTop={onLeaveTop} />);
+  await frame();
+  await frame();
+  const graph = screen.getByLabelText("Commit graph");
+  fireEvent.keyDown(graph, { key: "ArrowUp" });
+  expect(onLeaveTop).toHaveBeenCalledTimes(1);
+  expect(onSelect).not.toHaveBeenCalled();
+  fireEvent.keyDown(graph, { key: "ArrowDown" });
+  expect(onSelect).toHaveBeenCalledWith(row(0).oid);
+  expect(onLeaveTop).toHaveBeenCalledTimes(1);
+});
+
+test("without onLeaveTop, Up with no commit selected selects the first row in view, as before", async () => {
+  const onSelect = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} />);
+  await frame();
+  await frame();
+  fireEvent.keyDown(screen.getByLabelText("Commit graph"), { key: "ArrowUp" });
+  expect(onSelect).toHaveBeenCalledWith(row(0).oid);
+});

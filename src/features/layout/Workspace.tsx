@@ -1,7 +1,7 @@
 /**
  * One open repository's window (§7.8): references on the left, the commit graph in the
  * centre, on the right the selected commit's details or, when no commit is selected,
- * the working changes, and along the bottom the collapsible panel (`BottomPanel`) with the
+ * the working changes (also chosen with the working row pinned above the graph), and along the bottom the collapsible panel (`BottomPanel`) with the
  * chosen file's diff or the operation log. The side panes are resizable; the graph has
  * its scope chips and search box above it. Above them: the toolbar, the banner of a
  * stopped merge, rebase, cherry-pick or revert, and, while a write of this repository
@@ -33,6 +33,7 @@ import { CommitMenu } from "../graph/CommitMenu";
 import { GraphCanvas, type GraphHandle, type GraphInfo } from "../graph/GraphCanvas";
 import { ScopeChips } from "../graph/ScopeChips";
 import { SearchBox } from "../graph/SearchBox";
+import { WorkingRow } from "../working/WorkingRow";
 import type { CommitTarget, DialogRequest, Watch, Workbench } from "../refs/actions";
 import { BranchDialog } from "../refs/BranchDialog";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
@@ -125,6 +126,7 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
   const selectedNow = useRef(selectedOid);
   selectedNow.current = selectedOid;
   const searchInput = useRef<HTMLInputElement>(null);
+  const workingRow = useRef<HTMLButtonElement>(null);
   const refsNow = useRef<Refs_Serialize | null>(null);
   // Subjects of open confirmations, menus and dialogs, asked on every references read.
   const watches = useRef(new Set<{ still: (r: Refs_Serialize) => boolean; ctrl: AbortController }>());
@@ -337,6 +339,13 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
             inputRef={searchInput}
             before={<ScopeChips info={graphInfo} onChoose={(scope) => graph.current?.setScope(scope)} />}
           />
+          <WorkingRow
+            ref={workingRow}
+            repoId={repoId}
+            selected={selectedOid === null}
+            onChoose={() => setSelectedOid(null)}
+            onDown={() => graph.current?.focus()}
+          />
           <GraphCanvas
             ref={graph}
             repoId={repoId}
@@ -347,6 +356,10 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
             onInfo={setGraphInfo}
             onError={onError}
             onMenu={(commit, x, y) => setMenu({ kind: "Commit", commit, x, y })}
+            onLeaveTop={() => {
+              setSelectedOid(null);
+              workingRow.current?.focus();
+            }}
           />
         </section>
         <Resizer label="Resize details" value={right} onChange={setRight} invert />

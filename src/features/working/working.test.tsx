@@ -1,0 +1,133 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { ChangeKind, FileChange, Status } from "../../ipc/bindings";
+
+const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+  status: vi.fn(),
+}));
+vi.mock("../../ipc/bindings", () => ({
+  commands,
+  events: {
+    stepsChanged: { listen: () => Promise.resolve(() => {}) },
+    repoChanged: { listen: () => Promise.resolve(() => {}) },
+    repoGone: { listen: () => Promise.resolve(() => {}) },
+  },
+}));
+
+import { refreshStatus } from "../changes/statusStore";
+import { WorkingRow } from "./WorkingRow";
+import { workingName, workingParts, workingSummary } from "./workingText";
+
+const f = (path: string, kind: ChangeKind): FileChange => ({ path, old_path: null, kind });
+const st = (over: Partial<Status> = {}): Status => ({ staged: [], unstaged: [], conflicted: [], in_progress: null, ...over });
+const files = (n: number, kind: ChangeKind, prefix: string = kind) => Array.from({ length: n }, (_, i) => f(`${prefix}${i}`, kind));
+
+/** 3 staged, 5 tracked changes and 2 untracked entries (one of them a folder). */
+const busy = st({
+  staged: files(3, "Modified", "s"),
+  unstaged: [...files(5, "Modified"), f("new.txt", "Untracked"), f("new-folder/", "Untracked")],
+});
+
+describe("workingParts", () => {
+  test("null before the first status", () => {
+    expect(workingParts(null)).toBeNull();
+  });
+  test("nothing to name for a clean tree", () => {
+    expect(workingParts(st())).toEqual([]);
+  });
+  test("staged, changed and untracked, in that order; untracked entries are not changes", () => {
+    expect(workingParts(busy)).toEqual(["3 staged", "5 changed", "2 untracked"]);
+  });
+  test("the operation in progress comes first, then the conflicts", () => {
+    expect(workingParts(st({ conflicted: ["a", "b"], in_progress: "Rebase" }))).toEqual(["Rebase in progress", "2 conflicted"]);
+  });
+  test("each operation is named in words", () => {
+    expect(workingParts(st({ in_progress: "Merge" }))).toEqual(["Merge in progress"]);
+    expect(workingParts(st({ in_progress: "CherryPick" }))?.[0]).toBe("Cherry-pick in progress");
+    expect(workingParts(st({ in_progress: "Revert" }))).toEqual(["Revert in progress"]);
+  });
+  test("one stays one", () => {
+    expect(workingParts(st({ staged: [f("a", "Added")] }))).toEqual(["1 staged"]);
+  });
+});
+
+test("workingSummary joins the parts with a middle dot", () => {
+  expect(workingSummary(busy)).toBe("3 staged · 5 changed · 2 untracked");
+  expect(workingSummary(st())).toBe("No changes");
+  expect(workingSummary(null)).toBe("");
+});
+
+test("workingName joins the parts with commas", () => {
+  expect(workingName(busy)).toBe("Working changes: 3 staged, 5 changed, 2 untracked");
+  expect(workingName(st())).toBe("Working changes: no changes");
+  expect(workingName(null)).toBe("Working changes");
+});
+
+describe("WorkingRow", () => {
+  let answer: (s: Status) => void;
+  beforeEach(() => {
+    commands.status.mockReset();
+    commands.status.mockImplementation(() => new Promise<Status>((resolve) => (answer = resolve)));
+  });
+  afterEach(cleanup);
+
+  const props = () => ({ repoId: 4, selected: true, onChoose: vi.fn(), onDown: vi.fn() });
+
+  test("is a button named by its status, pressed exactly while no commit is selected", async () => {
+    const p = props();
+    const { rerender } = render(<WorkingRow {...p} />);
+    await act(async () => answer(busy));
+    const row = screen.getByRole("button", { name: "Working changes: 3 staged, 5 changed, 2 untracked" });
+    expect(row.getAttribute("aria-pressed")).toBe("true");
+    expect(row.textContent).toContain("3 staged · 5 changed · 2 untracked");
+    rerender(<WorkingRow {...p} selected={false} />);
+    expect(row.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  test("a click chooses it; Down goes down and no other key does anything", async () => {
+    const p = props();
+    render(<WorkingRow {...p} selected={false} />);
+    const row = screen.getByRole("button", { name: "Working changes" });
+    fireEvent.click(row);
+    expect(p.onChoose).toHaveBeenCalledTimes(1);
+    for (const key of ["ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End", "PageDown", "a"]) fireEvent.keyDown(row, { key });
+    expect(p.onDown).not.toHaveBeenCalled();
+    expect(p.onChoose).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(row, { key: "ArrowDown" });
+    expect(p.onDown).toHaveBeenCalledTimes(1);
+    expect(p.onChoose).toHaveBeenCalledTimes(1);
+  });
+
+  test("is 24 px tall before the first status and after it", async () => {
+    render(<WorkingRow {...props()} />);
+    const row = screen.getByRole("button", { name: "Working changes" });
+    expect(row.style.height).toBe("24px");
+    expect(row.textContent).not.toContain("No changes");
+    await act(async () => answer(st()));
+    expect(row.style.height).toBe("24px");
+    expect(row.getAttribute("aria-label")).toBe("Working changes: no changes");
+    expect(row.textContent).toContain("No changes");
+  });
+
+  test("follows a status change delivered through the store", async () => {
+    render(<WorkingRow {...props()} />);
+    await act(async () => answer(st()));
+    const row = screen.getByRole("button", { name: "Working changes: no changes" });
+    refreshStatus(4);
+    await act(async () => answer(st({ staged: [f("a", "Added")], in_progress: "Merge", conflicted: ["b"] })));
+    expect(row.getAttribute("aria-label")).toBe("Working changes: Merge in progress, 1 conflicted, 1 staged");
+    expect(row.textContent).toContain("Merge in progress · 1 conflicted · 1 staged");
+  });
+
+  test("draws a keyboard focus ring as the scope chips do", () => {
+    render(<WorkingRow {...props()} />);
+    const classes = screen.getByRole("button", { name: "Working changes" }).className.split(/\s+/);
+    expect(classes).toContain("focus-visible:outline-solid");
+    expect(classes).not.toContain("outline-none");
+  });
+});

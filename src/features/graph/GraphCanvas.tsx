@@ -83,10 +83,12 @@ type Props = {
   onScrolled?: (top: number) => void;
   /** The scope, limit or e-mail of the graph in place changed (first: when it is known). */
   onInfo?: (info: GraphInfo) => void;
+  /** Up was pressed with the first row selected or with no commit selected. Without it, Up behaves as before. */
+  onLeaveTop?: () => void;
   ref?: Ref<GraphHandle>;
 };
 
-type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo"> & {
+type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo" | "onLeaveTop"> & {
   onLive: (text: string) => void;
   /**
    * The line below the last row, and its row; `null` when the graph is not cut and is
@@ -95,15 +97,15 @@ type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onI
   onEnd: (end: { row: number; text: string } | null) => void;
 };
 
-export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, scrollTop = 0, onScrolled, onInfo, ref }: Props) {
+export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, scrollTop = 0, onScrolled, onInfo, onLeaveTop, ref }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const spacerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<GraphView | null>(null);
   const [live, setLive] = useState("");
   const [end, setEnd] = useState<{ row: number; text: string } | null>(null);
-  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLive: setLive, onEnd: setEnd });
-  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLive: setLive, onEnd: setEnd };
+  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, onLive: setLive, onEnd: setEnd });
+  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, onLive: setLive, onEnd: setEnd };
   const selected = useRef(selectedOid);
   selected.current = selectedOid;
   const restoreTop = useRef(scrollTop);
@@ -609,6 +611,12 @@ class GraphView {
       case "ArrowDown":
       case "ArrowUp": {
         const step = key === "ArrowDown" ? 1 : -1;
+        // Up from the top row, or with nothing selected: to the row above the graph.
+        const leave = this.hooks.current.onLeaveTop;
+        if (step < 0 && leave && (this.selectedOid === null || this.selectedIndex === 0)) {
+          leave();
+          return true;
+        }
         const [first] = visibleRange(s.scrollTop, s.clientHeight, this.known);
         const index = this.selectedIndex >= 0 ? this.selectedIndex + step : first;
         if (this.truncated && this.selectedIndex >= 0 && index === this.known) {
