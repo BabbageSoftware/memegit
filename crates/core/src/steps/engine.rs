@@ -18,8 +18,10 @@ use crate::write::runner::display_command;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Repo, Result};
 
-/// A check run just before an action, on the repository as it is then: `Ok` when what
-/// the action would overwrite is still what the step left.
+/// An action's check, on the repository as it is when it runs: `Ok` when what the action
+/// would overwrite is still what the step left. Every check of an undo runs up front, in
+/// `prepare`, before the first action; none runs between actions, so in an undo of
+/// several actions a later action's check is as old as the actions before it.
 pub(crate) type Check = Box<dyn Fn(&Repo) -> std::result::Result<(), Refusal> + Send + Sync>;
 
 /// Captures, from the repository as it is now, the check an action must pass later: used

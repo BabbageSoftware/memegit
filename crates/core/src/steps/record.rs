@@ -254,7 +254,6 @@ impl UndoStore {
     }
 
     /// The write a confirmation was told it can undo, if no step has recorded since.
-    #[allow(dead_code)] // used by Tasks 3–5
     pub(crate) fn promised(&self) -> Option<CoverRequest> {
         self.promised
             .lock()

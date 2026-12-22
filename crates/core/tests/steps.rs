@@ -844,9 +844,10 @@ async fn a_failed_before_record_refuses_a_discard_and_changes_nothing() {
     let before = repo.state();
     let err = writer.discard(&paths(&["a.txt"])).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::Io);
-    assert_eq!(
-        err.message,
-        "memegit could not keep what undo needs, so nothing was changed."
+    assert!(
+        err.message
+            .starts_with("memegit could not keep what undo needs, so nothing was changed."),
+        "{err:?}"
     );
     assert!(err.detail.is_some());
     assert_eq!(repo.state(), before);

@@ -298,7 +298,8 @@ fn checksum(path: &Path) -> Option<[u8; 20]> {
 }
 
 /// Whether a discard or hard reset asked about will be undoable (`limit`, `file_limit`:
-/// the most content and the most files one step copies).
+/// the most content and the most files one step copies). Every file it sizes is opened,
+/// so one the copy could not read is answered "cannot be undone" before it is promised.
 pub(crate) fn cover(
     request: &CoverRequest,
     repo: &Repo,
@@ -316,6 +317,15 @@ pub(crate) fn cover(
     };
     let (bytes, found) = sizes(repo.workdir(), &paths);
     let files = file_count(&found);
+    let readable = || {
+        found.iter().all(|(path, meta)| match meta {
+            None => true,
+            Some(meta) if meta.file_type().is_symlink() => {
+                std::fs::read_link(repo.workdir().join(path)).is_ok()
+            }
+            Some(_) => std::fs::File::open(repo.workdir().join(path)).is_ok(),
+        })
+    };
     Ok(if files > file_limit {
         Cover {
             undoable: false,
@@ -327,6 +337,12 @@ pub(crate) fn cover(
             reason: Some(CannotUndo::TooLarge {
                 megabytes: megabytes(bytes),
             }),
+        }
+    } else if !readable() {
+        // A file the copy cannot open: what undo needs could not be kept.
+        Cover {
+            undoable: false,
+            reason: Some(CannotUndo::NoCopy),
         }
     } else {
         Cover {

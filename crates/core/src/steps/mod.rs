@@ -332,7 +332,11 @@ impl Timeline {
     }
 
     /// Whether the app's Git commands must keep automatic gc off: a kept step that
-    /// depends on unreachable objects can still be undone.
+    /// depends on unreachable objects can still be undone. Not held for a step still in
+    /// progress (its operation open), nor during the commands of the step that makes those
+    /// objects: in normal configurations the reflogs keep them and Git's two-week prune
+    /// age covers fresh ones, and should a gc remove one anyway, the undo's check refuses
+    /// as "the data is gone" rather than undo part of the step.
     pub(crate) fn holds_gc(&self) -> bool {
         self.steps.iter().any(|s| s.holds_gc && s.undoable())
     }

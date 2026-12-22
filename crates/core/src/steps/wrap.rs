@@ -171,9 +171,10 @@ impl RepoWriter {
                 Some(detail) => format!("{}\n{detail}", cause.message),
                 None => cause.message.clone(),
             };
+            // The cause, as a second sentence, names the file the copy could not read.
             return Err(CoreError {
                 kind: ErrorKind::Io,
-                message: NO_RECORD.into(),
+                message: format!("{NO_RECORD} {}", cause.message),
                 detail: Some(detail),
                 log_entry: None,
             });

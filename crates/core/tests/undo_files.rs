@@ -727,7 +727,7 @@ async fn a_discard_that_outgrew_its_promise_is_refused_and_changes_nothing() {
     writer.set_copy_limit(1024);
     let before = repo.state();
     let err = writer.discard(&paths(&["two.bin"])).await.unwrap_err();
-    assert_eq!(err.message, NO_RECORD);
+    assert!(err.message.starts_with(NO_RECORD), "{err:?}");
     assert_eq!(repo.state(), before);
 
     assert_eq!(
@@ -743,6 +743,37 @@ async fn a_discard_that_outgrew_its_promise_is_refused_and_changes_nothing() {
         newest(&writer).undo,
         UndoState::Cannot(CannotUndo::TooLarge { megabytes: 1 })
     );
+}
+
+/// A file that cannot be read: the confirmation is told beforehand that the discard cannot
+/// be undone, and the refusal names the file.
+#[tokio::test(flavor = "current_thread")]
+async fn a_file_that_cannot_be_read_is_not_promised_and_the_refusal_names_it() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("secret.bin", b"cannot be read\n");
+    chmod(&repo.path().join("secret.bin"), "000");
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::Discard {
+        paths: paths(&["secret.bin"]),
+    };
+    let cover = writer.undo_cover(request).await.unwrap();
+    let before = repo.git(&["status", "--porcelain"]);
+    let err = writer.discard(&paths(&["secret.bin"])).await.unwrap_err();
+    let after = repo.git(&["status", "--porcelain"]);
+    chmod(&repo.path().join("secret.bin"), "644");
+    assert_eq!(
+        cover,
+        Cover {
+            undoable: false,
+            reason: Some(CannotUndo::NoCopy),
+        }
+    );
+    assert!(err.message.starts_with(NO_RECORD), "{err:?}");
+    assert!(err.message.contains("secret.bin"), "{err:?}");
+    assert_eq!(after, before);
+    assert!(repo.path().join("secret.bin").exists());
 }
 
 #[tokio::test]
@@ -794,7 +825,7 @@ async fn a_discard_that_outgrew_its_promise_in_files_is_refused_and_changes_noth
     writer.set_copy_file_limit(3);
     let before = repo.state();
     let err = writer.discard(&paths(&["out/"])).await.unwrap_err();
-    assert_eq!(err.message, NO_RECORD);
+    assert!(err.message.starts_with(NO_RECORD), "{err:?}");
     assert_eq!(repo.state(), before);
 }
 
