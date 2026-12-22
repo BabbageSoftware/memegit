@@ -145,6 +145,8 @@ test("hard reset, stash drop and force delete each ask for confirmation", async 
   );
   fireEvent.click(screen.getByRole("menuitem", { name: "Reset main here: hard…" }));
   await settle();
+  // Whether it can be undone is asked first, for the commit the reset is then given.
+  expect(commands.undoCover).toHaveBeenCalledWith(1, { ResetHard: { oid: oid("d") } });
   let dialog = screen.getByRole("alertdialog");
   expect(dialog.textContent).toContain("ddddddd");
   expect(dialog.textContent).toContain("Fix it");
@@ -164,6 +166,7 @@ test("hard reset, stash drop and force delete each ask for confirmation", async 
   fireEvent.click(screen.getByRole("menuitem", { name: "Drop stash 0…" }));
   await settle();
   dialog = screen.getByRole("alertdialog");
+  expect(commands.undoCover).toHaveBeenLastCalledWith(1, "References");
   expect(dialog.textContent).toContain("WIP on main: tidy");
   expect(commands.stashDrop).not.toHaveBeenCalled();
   passArming();
@@ -194,6 +197,7 @@ test("deleting an unmerged branch shows the NotMerged explanation and offers a c
   await settle();
   expect(commands.branchDelete).toHaveBeenCalledWith(1, "feat", false, expect.any(String));
   const dialog = screen.getByRole("alertdialog");
+  expect(commands.undoCover).toHaveBeenCalledWith(1, "References");
   expect(dialog.textContent).toContain("is not fully merged");
   expect(commands.branchDelete).toHaveBeenCalledTimes(1);
   passArming();

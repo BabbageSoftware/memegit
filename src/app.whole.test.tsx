@@ -195,3 +195,31 @@ test("the receipt follows the active tab and a fetch in another tab does not rep
   await settle();
   expect(bar().textContent).toContain("git -c … fetch --all --prune --progress · 31 ms");
 });
+
+test("Cmd+Z, Enter undoes the newest step of the active repository", async () => {
+  commands.stepsList.mockImplementation((id: number) =>
+    Promise.resolve(
+      id === alpha.id
+        ? { steps: [], target: { Step: { number: 5, title: "Stage a.txt", finish: false, first_command: "memegit puts the saved staging area in place" } } }
+        : { steps: [], target: { Nothing: { older: false } } },
+    ),
+  );
+  commands.undoPlan.mockResolvedValue({
+    step: 5,
+    title: "Undo: Stage a.txt",
+    lines: [{ text: "Puts the staging area back as it was.", paths: [] }],
+    commands: ["memegit puts the saved staging area in place"],
+    refusal: null,
+  });
+  commands.undoRun.mockResolvedValue({ title: "Stage a.txt", commit_message: null });
+  render(<App />);
+  expect(await screen.findByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
+  await settle();
+  fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+  await settle();
+  expect(commands.undoPlan).toHaveBeenCalledWith(alpha.id);
+  fireEvent.keyDown(screen.getByRole("button", { name: "Undo" }), { key: "Enter" });
+  await settle();
+  expect(commands.undoRun).toHaveBeenCalledWith(alpha.id, 5, expect.any(String));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});

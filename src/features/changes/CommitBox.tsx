@@ -5,7 +5,8 @@
  * message. A failed commit keeps the message and shows Git's output as a notice.
  *
  * The draft message is kept per repository while its tab is open, so it survives
- * choosing a commit in the graph or switching tabs.
+ * choosing a commit in the graph or switching tabs. When a commit is undone, its message
+ * comes back here if the box is empty; a message already written stays.
  */
 import { useEffect, useRef, useState } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
@@ -48,6 +49,14 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
       onChangesRequest(repoId, ["focusMessage", "amend"], (r) => {
         if (r.kind === "amend" && !amendNow.current) toggleAmend(true);
         box.current?.focus();
+      }),
+    [repoId],
+  );
+
+  useEffect(
+    () =>
+      onChangesRequest(repoId, ["undoneMessage"], (r) => {
+        if (r.kind === "undoneMessage" && messageNow.current.trim() === "") setMessage(r.message);
       }),
     [repoId],
   );

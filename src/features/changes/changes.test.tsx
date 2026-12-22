@@ -283,7 +283,9 @@ test("Discard asks for confirmation and does nothing on cancel", async () => {
   await settle();
   const dialog = screen.getByRole("alertdialog");
   expect(dialog.textContent).toMatch(/b\.txt/);
-  expect(dialog.textContent).toMatch(/cannot be undone/i);
+  expect(commands.undoCover).toHaveBeenCalledWith(1, { Discard: { paths: ["b.txt"] } });
+  expect(dialog.textContent).toContain("You can undo this with ⌘Z.");
+  expect(dialog.textContent).not.toMatch(/cannot be undone/i);
   expect(document.activeElement?.textContent).toBe("Cancel");
   fireEvent.keyDown(dialog, { key: "Escape" });
   await settle();

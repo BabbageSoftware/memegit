@@ -71,6 +71,8 @@ The smoke checklists are in `docs/smoke/` (one per milestone).
 
 Cmd+K opens the command palette: every action, branch, tag, stash, changed file, repository and loaded commit; Cmd+K again (or Esc) closes it. Action rows show the Git command they run. The status bar at the bottom shows the current branch and the last Git command with its time; click it to see that command in the operation log.
 
+Cmd+Z undoes the newest step in the active repository, outside text fields: a dialog shows what it puts back and the Git commands it runs; Enter does it. Discard, reset, commit, staging, branch changes, merge, rebase, pull, cherry-pick, revert, the stash actions and conflict resolutions can be undone; push cannot. The operation log shows the active repository's steps; the status bar shows the newest one.
+
 ## Security note
 
 The interface has a terminal, so any script that runs in the web view can do what a

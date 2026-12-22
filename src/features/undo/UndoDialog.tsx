@@ -1,0 +1,186 @@
+/**
+ * The undo dialog: what undoing the newest step of the active repository puts back, and
+ * the commands it runs, as the core plans it (`undo_plan`). Cmd+Z, the operation log's
+ * Undo button and the palette open it through `requestUndo`; a request for a repository
+ * that is not the active one opens nothing, and a second one while a plan is being read
+ * or the dialog is open does nothing.
+ *
+ * Focus starts on Undo, so Cmd+Z then Enter undoes. Enter anywhere in the dialog is taken
+ * by the dialog (the focused button's own activation is prevented), so one Enter is one
+ * undo; Enter on Cancel cancels. While the undo runs, another Enter or press does
+ * nothing. When the core refuses, the dialog shows its sentence as given and only Close.
+ * Afterwards the dialog closes either way: success is announced as a notice ("Undone:
+ * …"), a failure is the write's own notice, and an undone commit's message goes back to
+ * an empty commit box.
+ *
+ * The dialog belongs to the repository it showed: when the active repository changes it
+ * closes, and a plan that answers after the change is not shown.
+ */
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { commands, type RepoId } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { askChanges } from "../changes/requests";
+import { gatedWrite } from "../layout/gatedWrite";
+import { Modal } from "../layout/Modal";
+import { notifyError, notifyInfo } from "../oplog/Notice";
+import { oneLine } from "../oplog/text";
+import { isComposing } from "../palette/shortcut";
+import { onUndoRequest, type UndoPlan } from "../steps/store";
+
+/** How many paths a line names before "and n more". */
+const PATHS_SHOWN = 5;
+
+type Shown = { id: RepoId; plan: UndoPlan };
+
+export function UndoDialog({ activeId }: { activeId: RepoId | null }) {
+  const [shown, setShown] = useState<Shown | null>(null);
+  const active = useRef(activeId);
+  active.current = activeId;
+  const open = useRef(shown);
+  open.current = shown;
+  // The number of the plan read whose answer may still open the dialog; null when none.
+  const asking = useRef<number | null>(null);
+  const reads = useRef(0);
+
+  useEffect(
+    () =>
+      onUndoRequest((id) => {
+        if (id !== active.current || asking.current !== null || open.current !== null) return;
+        const n = ++reads.current;
+        asking.current = n;
+        commands.undoPlan(id).then(
+          (plan) => {
+            if (asking.current !== n) return;
+            asking.current = null;
+            if (active.current !== id) return;
+            const next = { id, plan };
+            open.current = next;
+            setShown(next);
+          },
+          (e) => {
+            if (asking.current === n) asking.current = null;
+            notifyError(toCoreError(e));
+          },
+        );
+      }),
+    [],
+  );
+
+  // Another repository is active: what was shown or asked for is not its.
+  useEffect(() => {
+    asking.current = null;
+    open.current = null;
+    setShown(null);
+  }, [activeId]);
+
+  if (!shown) return null;
+  const close = () =>
+    setShown((now) => {
+      if (now !== shown) return now;
+      open.current = null;
+      return null;
+    });
+  return <Dialog key={reads.current} id={shown.id} plan={shown.plan} onClose={close} />;
+}
+
+/** The step's own title from the plan's (`Undo: <title>` or `Finish undo: <title>`). */
+function stepTitle(planTitle: string | null): string {
+  const title = planTitle ?? "";
+  for (const prefix of ["Undo: ", "Finish undo: "]) if (title.startsWith(prefix)) return title.slice(prefix.length);
+  return title;
+}
+
+/** A line's paths, cut after five: "a, b, c, d, e and 3 more". */
+function pathsText(paths: string[]): string {
+  const named = paths.slice(0, PATHS_SHOWN).map(oneLine).join(", ");
+  return paths.length > PATHS_SHOWN ? `${named} and ${paths.length - PATHS_SHOWN} more` : named;
+}
+
+function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: () => void }) {
+  const first = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const running = useRef(false);
+  const titleId = useId();
+  const step = plan.refusal === null ? plan.step : null;
+
+  function undo() {
+    if (step === null || running.current) return;
+    running.current = true;
+    gatedWrite(id, `Undoing ${stepTitle(plan.title)}`, (opId) => commands.undoRun(id, step, opId)).then((r) => {
+      const done = r?.ok ? r.value : null;
+      if (done) {
+        notifyInfo(`Undone: ${oneLine(done.title)}`);
+        if (done.commit_message) askChanges(id, { kind: "undoneMessage", message: done.commit_message });
+      }
+      onClose();
+    });
+  }
+
+  function onKeyDown(e: ReactKeyboardEvent) {
+    if (e.key !== "Enter" || isComposing(e.nativeEvent)) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    if (step === null || e.target === cancel.current) onClose();
+    else undo();
+  }
+
+  const button = "rounded border px-3 py-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+  return (
+    <Modal rank="dialog" initialFocus={() => first.current} onEscape={onClose}>
+      {({ top }) => (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          onKeyDown={onKeyDown}
+          className="flex max-h-full w-full max-w-lg flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
+        >
+          <h2 id={titleId} className="max-h-24 shrink-0 overflow-y-auto font-semibold break-words">
+            {oneLine(plan.title ?? "Undo")}
+          </h2>
+          {plan.lines.length > 0 && (
+            <div className="flex min-h-0 flex-col gap-1 overflow-y-auto">
+              {plan.lines.map((line, i) => (
+                <div key={i}>
+                  <p className="break-words">{oneLine(line.text)}</p>
+                  {line.paths.length > 0 && <p className="pl-4 break-words text-fg-muted">{pathsText(line.paths)}</p>}
+                </div>
+              ))}
+            </div>
+          )}
+          {plan.commands.length > 0 && (
+            <ul aria-label="Commands" className="flex max-h-40 min-h-0 flex-col gap-0.5 overflow-auto text-xs text-fg-muted">
+              {plan.commands.map((command, i) => (
+                <li key={i} className="font-mono whitespace-pre">
+                  {oneLine(command)}
+                </li>
+              ))}
+            </ul>
+          )}
+          {plan.refusal !== null && <p className="break-words">{oneLine(plan.refusal)}</p>}
+          <div className="flex justify-end gap-2">
+            {step === null ? (
+              <button ref={first} type="button" className={`${button} border-border hover:bg-surface`} onClick={() => top && onClose()}>
+                Close
+              </button>
+            ) : (
+              <>
+                <button ref={cancel} type="button" className={`${button} border-border hover:bg-surface`} onClick={() => top && onClose()}>
+                  Cancel
+                </button>
+                <button
+                  ref={first}
+                  type="button"
+                  className={`${button} border-accent bg-accent font-semibold text-bg hover:opacity-90`}
+                  onClick={() => top && undo()}
+                >
+                  Undo
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}

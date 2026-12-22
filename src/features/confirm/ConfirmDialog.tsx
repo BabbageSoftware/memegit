@@ -10,8 +10,10 @@
  * repository is shown as a code point) and scrolls within bounds; the body shows hidden
  * characters the same way and keeps its own line breaks.
  *
- * The action is drawn as destructive (filled in the theme's danger colour), and the
- * dialog and its action button are described as "cannot be undone" for screen readers.
+ * The action is drawn as destructive (filled in the theme's danger colour). The line above
+ * the title says whether the action can be undone ("You can undo this with ⌘Z.", or
+ * "⚠ This cannot be undone." with the reason when known); the dialog and its action
+ * button are described by that line for screen readers.
  * The action does nothing until the dialog has been on top for `ARMING_MS`, by pointer
  * or keyboard, so a double click or a key meant for something else never confirms it.
  *
@@ -45,6 +47,7 @@ function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number
   const bodyId = useId();
   const dangerId = useId();
   const { options } = request;
+  const undo = options.undo ?? { kind: "final", reason: null };
 
   return (
     <Modal
@@ -62,10 +65,16 @@ function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number
           data-confirm-dialog=""
           className="flex max-h-full w-full max-w-md flex-col gap-3 rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
         >
-          <p id={dangerId} className="flex items-center gap-1.5 text-xs font-semibold text-danger">
-            <span aria-hidden="true">⚠</span>
-            This cannot be undone.
-          </p>
+          {undo.kind === "undoable" ? (
+            <p id={dangerId} className="text-xs text-fg-muted">
+              You can undo this with ⌘Z.
+            </p>
+          ) : (
+            <p id={dangerId} className="flex items-center gap-1.5 text-xs font-semibold text-danger">
+              <span aria-hidden="true">⚠</span>
+              {undo.reason === null ? "This cannot be undone." : `This cannot be undone: ${undo.reason}.`}
+            </p>
+          )}
           <h2 id={titleId} className="max-h-24 min-h-0 shrink-0 overflow-y-auto font-semibold break-words">
             {oneLine(options.title)}
           </h2>

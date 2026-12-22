@@ -13,6 +13,8 @@
  */
 import { commands, type CoreError, type HeadState, type OpOutcome, type Refs_Serialize, type RepoId, type ResetMode } from "../../ipc/bindings";
 import { confirm } from "../confirm/confirm";
+import { askCover } from "../confirm/cover";
+import type { CoverRequest } from "../steps/store";
 import { gatedWrite } from "../layout/gatedWrite";
 import { oneLine } from "../oplog/text";
 import type { WriteResult } from "../layout/writeGate";
@@ -73,13 +75,24 @@ export function write<T>(
   return gatedWrite(bench.repoId, label, call, { handled });
 }
 
-/** Asks `options` while `still` holds; true only when confirmed for the same subject. */
-function confirmWhile(bench: Workbench, still: (refs: Refs_Serialize) => boolean, options: { title: string; body: string; action: string }) {
+/**
+ * Asks `options` while `still` holds; true only when confirmed for the same subject.
+ * Whether the write can be undone is asked of the core first, with `cover`: what the
+ * write will be given.
+ */
+function confirmWhile(
+  bench: Workbench,
+  still: (refs: Refs_Serialize) => boolean,
+  cover: CoverRequest,
+  options: { title: string; body: string; action: string },
+) {
   const watch = bench.watch(still);
-  return confirm({ ...options, danger: true, signal: watch.signal }).then((yes) => {
-    watch.stop();
-    return yes && !watch.signal.aborted;
-  });
+  return askCover(bench.repoId, cover)
+    .then((undo) => confirm({ ...options, danger: true, undo, signal: watch.signal }))
+    .then((yes) => {
+      watch.stop();
+      return yes && !watch.signal.aborted;
+    });
 }
 
 const op = (bench: Workbench, label: string, call: (opId: string) => Promise<OpOutcome>) => write(bench, label, call);
@@ -122,7 +135,7 @@ export function deleteBranch(bench: Workbench, name: string, oid: string) {
   ).then((r) => {
     const refusal: CoreError | null = unmerged;
     if (!r || r.ok || !refusal) return;
-    return confirmWhile(bench, (refs) => refs.locals.some((b) => b.name === name && b.oid === oid), {
+    return confirmWhile(bench, (refs) => refs.locals.some((b) => b.name === name && b.oid === oid), "References", {
       title: `Force delete ${oneLine(name)}?`,
       body:
         `${refusal.message}\n\n` +
@@ -142,7 +155,7 @@ export function reset(bench: Workbench, c: CommitTarget, mode: ResetMode) {
   if (mode !== "Hard") return run();
   const head = JSON.stringify(refs?.head ?? null);
   const at = headOid(refs);
-  return confirmWhile(bench, (now) => JSON.stringify(now.head) === head && headOid(now) === at, {
+  return confirmWhile(bench, (now) => JSON.stringify(now.head) === head && headOid(now) === at, { ResetHard: { oid: c.oid } }, {
     title: `Reset ${branch} to ${short(c.oid)} and discard all uncommitted changes?`,
     body:
       `${branch} moves to commit ${short(c.oid)} “${oneLine(c.summary)}”.\n\n` +
@@ -164,7 +177,7 @@ export const stashPop = (bench: Workbench, index: number, oid: string) =>
 
 /** Drops stash entry `index`, confirmed, while the entry there is still `oid`. */
 export function stashDrop(bench: Workbench, index: number, oid: string, message: string) {
-  return confirmWhile(bench, (refs) => refs.stashes[index]?.oid === oid, {
+  return confirmWhile(bench, (refs) => refs.stashes[index]?.oid === oid, "References", {
     title: `Drop stash ${index}?`,
     body: `The stash “${oneLine(message)}” is deleted without being applied. The changes saved in it are lost.`,
     action: "Drop",

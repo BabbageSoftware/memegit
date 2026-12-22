@@ -43,6 +43,7 @@ import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { stageIfMeasuring, stagedListPainted } from "../../measure/measure";
 import { KIND_LETTER } from "../commit/CommitDetails";
 import { confirm } from "../confirm/confirm";
+import { askCover } from "../confirm/cover";
 import { ConflictEditor } from "../conflicts/ConflictEditor";
 import { dropDraft, getDraft, storedDraftPaths, useStopNumber } from "../conflicts/drafts";
 import { DiffView } from "../diff/DiffView";
@@ -303,14 +304,18 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
     const stopFollowing = () => withdraw.abort();
     life.signal.addEventListener("abort", stopFollowing, { once: true });
     pendingDiscards.current.add(pending);
-    confirm({ ...discardWording(f, status), signal: withdraw.signal }).then((yes) => {
-      life.signal.removeEventListener("abort", stopFollowing);
-      pendingDiscards.current.delete(pending);
-      // Answered for this file as it was asked about, in this live panel only.
-      if (yes && alive.current && !life.signal.aborted && !withdraw.signal.aborted) {
-        write(`Discarding ${f.path}`, (opId) => commands.discard(repoId, [f.path], opId));
-      }
-    });
+    // Whether it can be undone is asked now, for exactly the path the discard is given.
+    const wording = discardWording(f, status);
+    askCover(repoId, { Discard: { paths: [f.path] } })
+      .then((undo) => confirm({ ...wording, undo, signal: withdraw.signal }))
+      .then((yes) => {
+        life.signal.removeEventListener("abort", stopFollowing);
+        pendingDiscards.current.delete(pending);
+        // Answered for this file as it was asked about, in this live panel only.
+        if (yes && alive.current && !life.signal.aborted && !withdraw.signal.aborted) {
+          write(`Discarding ${f.path}`, (opId) => commands.discard(repoId, [f.path], opId));
+        }
+      });
   }
 
   if (!status) {
@@ -500,16 +505,15 @@ function discardWording(file: FileChange, s: Status) {
   // The path as shown in the sentences: it cannot add lines or reorder them.
   const f = { ...file, path: oneLine(file.path) };
   const base = { action: "Discard", danger: true as const };
-  const never = "This cannot be undone.";
   if (f.kind === "Untracked" && isFolder(f.path)) {
     return {
       ...base,
       title: `Delete the folder ${f.path}?`,
-      body: `${f.path} is not tracked by Git. Discarding deletes it from disk with every file inside it that Git does not ignore. ${never}`,
+      body: `${f.path} is not tracked by Git. Discarding deletes it from disk with every file inside it that Git does not ignore.`,
     };
   }
   if (f.kind === "Untracked") {
-    return { ...base, title: `Delete ${f.path}?`, body: `${f.path} is not tracked by Git. Discarding deletes it from disk. ${never}` };
+    return { ...base, title: `Delete ${f.path}?`, body: `${f.path} is not tracked by Git. Discarding deletes it from disk.` };
   }
   if (f.kind === "Added") {
     return {
@@ -517,7 +521,7 @@ function discardWording(file: FileChange, s: Status) {
       title: `Discard the contents of ${f.path}?`,
       body:
         `${f.path} was added with intent to add: it is listed as added, but none of its content is staged. ` +
-        `Discarding empties the file: all of its contents are lost, and the empty file stays, still listed as added. ${never}`,
+        `Discarding empties the file: all of its contents are lost, and the empty file stays, still listed as added.`,
     };
   }
   if (f.kind === "Deleted") {
@@ -531,8 +535,8 @@ function discardWording(file: FileChange, s: Status) {
     ...base,
     title: `Discard changes to ${f.path}?`,
     body: staged
-      ? `${f.path} returns to its staged content. Its changes that are not staged are lost; what is staged stays staged. ${never}`
-      : `${f.path} returns to its content in the last commit. All of its changes are lost. ${never}`,
+      ? `${f.path} returns to its staged content. Its changes that are not staged are lost; what is staged stays staged.`
+      : `${f.path} returns to its content in the last commit. All of its changes are lost.`,
   };
 }
 

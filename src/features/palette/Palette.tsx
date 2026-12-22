@@ -16,17 +16,17 @@
  * step two's title at once. Why the active row is disabled is shown at its right and
  * said when Enter is pressed on it.
  */
-import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { useActionContext, type WorkspaceContext } from "../actions/context";
 import { paletteActions } from "../actions/paletteActions";
-import type { PreviewKey } from "../actions/previewKey";
 import type { RefPicker } from "../actions/types";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
 import { useRunningWrite } from "../layout/writeGate";
 import { oneLine, shortCommand } from "../oplog/text";
 import type { RefTarget } from "../refs/RefMenu";
+import { stepsOf, subscribeSteps } from "../steps/store";
 import { useCommitSearch } from "./commitSearch";
 import type { Ranges } from "./match";
 import { previewText, usePreviews } from "./previews";
@@ -54,6 +54,8 @@ function PaletteDialog() {
   const busy = ws ? busyText(write?.label ?? null) : null;
   // Re-rendered when the core's templates arrive, so rows show them without a key.
   usePreviews();
+  // Re-rendered when the held steps change, so Undo names what Cmd+Z would undo now.
+  useSyncExternalStore(subscribeSteps, () => (ws ? stepsOf(ws.bench.repoId) : null));
   const [query, setQuery] = useState("");
   const [step, setStep] = useState<(Step & { back: string }) | null>(null);
   const [active, setActive] = useState(0);
@@ -305,17 +307,17 @@ function Option({ row, id, active, disabled, onRun, onHover }: OptionProps) {
       <span className="min-w-0 truncate" title={row.text}>
         {marked(row.text, row.ranges)}
       </span>
-      <Detail row={row} preview={action?.preview ?? null} why={active ? disabled : null} />
+      <Detail row={row} command={action ? (("command" in action ? action.command : null) ?? previewText(action.preview)) : null} why={active ? disabled : null} />
     </div>
   );
 }
 
 /**
  * The row's right side: why it is disabled while it is the active row (`why`), else the
- * Git command an action runs, a file's side, a commit's id. At most a little over half
- * the row; the label gives way first.
+ * Git command an action runs (in full where known, else its template), a file's side,
+ * a commit's id. At most a little over half the row; the label gives way first.
  */
-function Detail({ row, preview, why }: { row: Row; preview: PreviewKey | null; why: string | null }) {
+function Detail({ row, command, why }: { row: Row; command: string | null; why: string | null }) {
   const right = "ml-auto min-w-0 max-w-[55%] shrink-0 truncate text-fg-muted";
   if (why !== null) {
     return (
@@ -325,11 +327,12 @@ function Detail({ row, preview, why }: { row: Row; preview: PreviewKey | null; w
     );
   }
   if (row.type === "action" || row.type === "run") {
-    const template = previewText(preview);
-    if (!template) return null;
+    if (!command) return null;
+    // A command filled in may hold repository text (a path, a branch name).
+    const shown = oneLine(command);
     return (
-      <span className={`${right} font-mono text-xs`} title={template}>
-        {shortCommand(template)}
+      <span className={`${right} font-mono text-xs`} title={shown}>
+        {shortCommand(shown)}
       </span>
     );
   }
