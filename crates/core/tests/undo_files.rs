@@ -1,0 +1,774 @@
+//! Undo of the index and content steps: stage, unstage, staging lines, mark resolved,
+//! take ours / theirs and discard, on real repositories made with `git`.
+//!
+//! Every "undo_of" test: `let before = repo.state();` do the step; undo the newest step;
+//! the state is `before` again and the step is `Undone`. Every refusal test: the plan's
+//! refusal is the exact sentence, `undo_run` fails with it, and nothing changed.
+
+mod common;
+
+use std::path::Path;
+
+use common::{TestRepo, newest, symlink, undo_newest, write_executable};
+use memegit_core::Repo;
+use memegit_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
+use memegit_core::steps::{CannotUndo, Cover, CoverRequest, UndoState, UndoTarget};
+use memegit_core::write::patch::LineSelection;
+use memegit_core::write::{ConflictSide, RepoWriter};
+
+const STAGING_CHANGED: &str = "The staging area changed after this step.";
+const DATA_GONE: &str = "Cannot be undone: the data is gone (Git removed it).";
+const NO_RECORD: &str = "memegit could not keep what undo needs, so nothing was changed.";
+
+fn paths(list: &[&str]) -> Vec<String> {
+    list.iter().map(|p| p.to_string()).collect()
+}
+
+/// The state of step `number`.
+fn state_of(writer: &RepoWriter, number: u32) -> UndoState {
+    writer
+        .steps()
+        .steps
+        .into_iter()
+        .find(|s| s.number == number)
+        .expect("the step is kept")
+        .undo
+}
+
+/// Undoes the newest step and checks the repository is `before` again and the step is
+/// `Undone`.
+async fn undo_and_compare(repo: &TestRepo, writer: &RepoWriter, before: &common::RepoState) {
+    let step = newest(writer).number;
+    undo_newest(writer).await.expect("undo");
+    assert_eq!(&repo.state(), before);
+    assert_eq!(state_of(writer, step), UndoState::Undone);
+}
+
+/// The plan refuses with `sentence`, the run fails with it, and nothing changed.
+async fn refuses(repo: &TestRepo, writer: &RepoWriter, sentence: &str) {
+    let moved = repo.state();
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal.as_deref(), Some(sentence));
+    let err = undo_newest(writer).await.unwrap_err();
+    assert_eq!(err.message, sentence);
+    assert_eq!(repo.state(), moved);
+}
+
+fn unstaged(repo: &TestRepo, path: &str) -> FileDiff {
+    diff::worktree_file(&repo.repo(), path, WorktreeSide::Unstaged).unwrap()
+}
+
+fn staged(repo: &TestRepo, path: &str) -> FileDiff {
+    diff::worktree_file(&repo.repo(), path, WorktreeSide::Staged).unwrap()
+}
+
+/// Indexes of the lines in `hunk` whose text is one of `texts` and that are not context.
+fn pick(diff: &FileDiff, hunk: usize, texts: &[&str]) -> LineSelection {
+    let DiffBody::Text(hunks) = &diff.body else {
+        panic!("not text");
+    };
+    let lines = hunks[hunk]
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.kind != LineKind::Context && texts.contains(&l.text.as_str()))
+        .map(|(i, _)| i as u32)
+        .collect::<Vec<_>>();
+    assert_eq!(lines.len(), texts.len(), "picked {texts:?} in {hunks:?}");
+    LineSelection {
+        hunk: hunk as u32,
+        lines,
+    }
+}
+
+/// `main` with `a.txt` at "base", `other` and `main` each changed it: merging conflicts.
+fn diverged() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.write("b.txt", b"b\n");
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "other"]);
+    repo.write("a.txt", b"other\n");
+    repo.commit("other change");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("a.txt", b"main\n");
+    repo.commit("main change");
+    repo
+}
+
+fn chmod(path: &Path, mode: &str) {
+    let ok = std::process::Command::new("chmod")
+        .arg(mode)
+        .arg(path)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+}
+
+fn undo_dir(git_dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(git_dir.join("memegit/undo"))
+        .map(|entries| {
+            entries
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn undo_of_stage_unstage_and_lines_puts_the_staging_area_back() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\ntwo\nthree\n");
+    repo.write("b.txt", b"b\n");
+    repo.commit("base");
+    repo.write("a.txt", b"ONE\ntwo\nTHREE\n");
+    repo.write("new.txt", b"new\n");
+    let (writer, _) = repo.writer();
+
+    // Stage.
+    let before = repo.state();
+    writer.stage(&paths(&["a.txt", "new.txt"])).await.unwrap();
+    assert_ne!(repo.state(), before);
+    undo_and_compare(&repo, &writer, &before).await;
+
+    // Unstage.
+    repo.git(&["add", "a.txt"]);
+    let before = repo.state();
+    writer.unstage(&paths(&["a.txt"])).await.unwrap();
+    assert_ne!(repo.state(), before);
+    undo_and_compare(&repo, &writer, &before).await;
+
+    // Unstage lines.
+    let before = repo.state();
+    let s = staged(&repo, "a.txt");
+    writer
+        .unstage_lines("a.txt", &s.stamp, &[pick(&s, 0, &["ONE"])])
+        .await
+        .unwrap();
+    assert_ne!(repo.state(), before);
+    undo_and_compare(&repo, &writer, &before).await;
+
+    // Stage lines.
+    repo.git(&["reset", "-q", "--", "a.txt"]);
+    let before = repo.state();
+    let d = unstaged(&repo, "a.txt");
+    writer
+        .stage_lines("a.txt", &d.stamp, &[pick(&d, 0, &["THREE"])])
+        .await
+        .unwrap();
+    assert_ne!(repo.state(), before);
+    undo_and_compare(&repo, &writer, &before).await;
+
+    // Mark resolved, during a merge started in the terminal.
+    let repo = diverged();
+    assert!(!repo.try_git(&["merge", "other"]));
+    repo.write("a.txt", b"resolved\n");
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer.conflict_mark_resolved("a.txt").await.unwrap();
+    assert_ne!(repo.state(), before);
+    undo_and_compare(&repo, &writer, &before).await;
+    assert_eq!(repo.git(&["ls-files", "-u"]).lines().count(), 3);
+}
+
+#[tokio::test]
+async fn stage_undo_ignores_an_index_refresh_by_git_status() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+
+    // The file's time changes, and `git status` writes the index again with it.
+    let index = repo.path().join(".git/index");
+    let written = std::fs::read(&index).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let ok = std::process::Command::new("touch")
+        .arg(repo.path().join("a.txt"))
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    repo.git(&["status", "--porcelain"]);
+    assert_ne!(
+        std::fs::read(&index).unwrap(),
+        written,
+        "git status refreshed the index"
+    );
+
+    undo_and_compare(&repo, &writer, &before).await;
+}
+
+#[tokio::test]
+async fn stage_undo_refuses_when_the_staging_area_changed() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    repo.write("other.txt", b"other\n");
+    let (writer, _) = repo.writer();
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+    repo.git(&["add", "other.txt"]);
+    refuses(&repo, &writer, STAGING_CHANGED).await;
+}
+
+#[tokio::test]
+async fn stage_undo_refuses_when_a_blob_of_the_saved_staging_area_is_gone() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    let (writer, _) = repo.writer();
+    repo.write("a.txt", b"first staged content\n");
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+    let first = repo.git(&["rev-parse", ":a.txt"]);
+    repo.write("a.txt", b"second staged content\n");
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+
+    // Git removed the first content (as a prune would).
+    let loose = repo
+        .path()
+        .join(".git/objects")
+        .join(&first[..2])
+        .join(&first[2..]);
+    std::fs::remove_file(&loose).unwrap();
+    let moved = repo.state();
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.step, Some(2));
+    assert_eq!(plan.refusal.as_deref(), Some(DATA_GONE));
+    assert_eq!(repo.state(), moved);
+    // The step says so from now on, and Cmd+Z passes over it.
+    assert_eq!(
+        state_of(&writer, 2),
+        UndoState::Cannot(CannotUndo::DataGone)
+    );
+}
+
+#[tokio::test]
+async fn undo_of_take_puts_back_the_conflict_and_the_file() {
+    for side in [ConflictSide::Ours, ConflictSide::Theirs] {
+        let repo = diverged();
+        assert!(!repo.try_git(&["merge", "other"]));
+        let conflicted = repo.read("a.txt");
+        assert!(String::from_utf8_lossy(&conflicted).contains("<<<<<<<"));
+        let (writer, _) = repo.writer();
+        let before = repo.state();
+        writer.conflict_take("a.txt", side).await.unwrap();
+        assert_eq!(repo.git(&["ls-files", "-u"]), "");
+        undo_and_compare(&repo, &writer, &before).await;
+        assert_eq!(repo.git(&["ls-files", "-u"]).lines().count(), 3);
+        assert_eq!(repo.read("a.txt"), conflicted);
+    }
+}
+
+#[tokio::test]
+async fn discard_undo_round_trips_every_kind_of_path() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "core.autocrlf", "true"]);
+    repo.write(".gitignore", b"*.log\n");
+    repo.write("tracked.txt", b"tracked\n");
+    repo.write("del.txt", b"to be deleted\n");
+    repo.write("crlf.txt", b"one\r\ntwo\r\n");
+    repo.write("dir with space/\u{e9}t\u{e9}.txt", b"accent\n");
+    write_executable(&repo.path().join("exec.sh"), "#!/bin/sh\necho hi\n");
+    symlink("tracked.txt", &repo.path().join("link"));
+    repo.commit("base");
+
+    repo.write("tracked.txt", b"tracked, edited\n");
+    std::fs::remove_file(repo.path().join("del.txt")).unwrap();
+    repo.write("crlf.txt", b"three\r\nfour\n");
+    repo.write("dir with space/\u{e9}t\u{e9}.txt", b"accent, edited\n");
+    chmod(&repo.path().join("exec.sh"), "-x");
+    std::fs::remove_file(repo.path().join("link")).unwrap();
+    symlink("elsewhere", &repo.path().join("link"));
+    repo.write("build.log", b"ignored output\n");
+    repo.write("new.txt", b"untracked\n");
+    repo.write("fresh/a.txt", b"fresh a\n");
+    repo.write("fresh/sub/b.txt", b"fresh b\n");
+
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer
+        .discard(&paths(&[
+            "tracked.txt",
+            "del.txt",
+            "crlf.txt",
+            "dir with space/\u{e9}t\u{e9}.txt",
+            "exec.sh",
+            "link",
+            "build.log",
+            "new.txt",
+            "fresh/",
+        ]))
+        .await
+        .unwrap();
+    assert_ne!(repo.state(), before);
+    assert!(!repo.path().join("fresh").exists());
+    undo_and_compare(&repo, &writer, &before).await;
+}
+
+#[tokio::test]
+async fn l4_discard_undo_gives_back_lf_bytes_under_autocrlf() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "core.autocrlf", "true"]);
+    repo.write("lf.txt", b"committed\n");
+    repo.write("mixed.txt", b"committed\n");
+    repo.commit("base");
+    repo.write("lf.txt", b"only\nline\nfeeds\n");
+    repo.write("mixed.txt", b"crlf\r\nlf\nend\r\n");
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer
+        .discard(&paths(&["lf.txt", "mixed.txt"]))
+        .await
+        .unwrap();
+    assert_ne!(repo.read("lf.txt"), b"only\nline\nfeeds\n");
+    undo_and_compare(&repo, &writer, &before).await;
+    assert_eq!(repo.read("lf.txt"), b"only\nline\nfeeds\n");
+    assert_eq!(repo.read("mixed.txt"), b"crlf\r\nlf\nend\r\n");
+}
+
+#[tokio::test]
+async fn l4_discard_undo_gives_back_what_a_clean_filter_strips() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "filter.strip.clean", "sed '/^OUTPUT/d'"]);
+    repo.write(".gitattributes", b"*.nb filter=strip\n");
+    repo.write("book.nb", b"code\n");
+    repo.commit("base");
+    repo.write("book.nb", b"code\nOUTPUT 42\nmore code\n");
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer.discard(&paths(&["book.nb"])).await.unwrap();
+    assert_eq!(repo.read("book.nb"), b"code\n");
+    undo_and_compare(&repo, &writer, &before).await;
+    assert_eq!(repo.read("book.nb"), b"code\nOUTPUT 42\nmore code\n");
+}
+
+#[tokio::test]
+async fn l4_discard_undo_gives_back_a_symbolic_link() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.write("b.txt", b"b\n");
+    symlink("a.txt", &repo.path().join("link"));
+    repo.commit("base");
+    std::fs::remove_file(repo.path().join("link")).unwrap();
+    symlink("b.txt", &repo.path().join("link"));
+    symlink("a.txt", &repo.path().join("new-link"));
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer.discard(&paths(&["link", "new-link"])).await.unwrap();
+    undo_and_compare(&repo, &writer, &before).await;
+    for (link, target) in [("link", "b.txt"), ("new-link", "a.txt")] {
+        let at = repo.path().join(link);
+        assert!(at.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_link(&at).unwrap(), Path::new(target));
+    }
+}
+
+#[tokio::test]
+async fn l6_discard_undo_of_a_star_file_touches_only_that_file() {
+    let repo = TestRepo::new();
+    repo.write("a", b"a\n");
+    repo.write("ab", b"ab\n");
+    repo.write("a*", b"star\n");
+    repo.commit("base");
+    repo.write("a*", b"star, edited\n");
+    repo.write("ab", b"ab, edited and kept\n");
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer.discard(&paths(&["a*"])).await.unwrap();
+    assert_eq!(repo.read("a*"), b"star\n");
+    assert_eq!(repo.read("ab"), b"ab, edited and kept\n");
+    undo_and_compare(&repo, &writer, &before).await;
+    assert_eq!(repo.read("a*"), b"star, edited\n");
+    assert_eq!(repo.read("ab"), b"ab, edited and kept\n");
+    assert_eq!(repo.read("a"), b"a\n");
+}
+
+#[tokio::test]
+async fn l7_discard_undo_of_a_folder_keeps_tracked_files_and_removes_only_what_it_created() {
+    let repo = TestRepo::new();
+    repo.write("dir/keep", b"keep\n");
+    repo.write("gone/deep/file.txt", b"deleted later\n");
+    repo.commit("base");
+    repo.write("dir/keep", b"keep, edited\n");
+    repo.write("dir/new.txt", b"untracked in dir\n");
+    std::fs::remove_dir_all(repo.path().join("gone")).unwrap();
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer
+        .discard(&paths(&["dir/", "gone/deep/file.txt"]))
+        .await
+        .unwrap();
+    // Git's clean kept the tracked file; the restore brought the deleted one back.
+    assert_eq!(repo.read("dir/keep"), b"keep, edited\n");
+    assert!(!repo.path().join("dir/new.txt").exists());
+    assert_eq!(repo.read("gone/deep/file.txt"), b"deleted later\n");
+    undo_and_compare(&repo, &writer, &before).await;
+    assert_eq!(repo.read("dir/keep"), b"keep, edited\n");
+    assert!(
+        !repo.path().join("gone").exists(),
+        "the folders the discard created are removed too"
+    );
+}
+
+#[tokio::test]
+async fn discard_undo_of_paths_named_like_options_and_pathspec_magic() {
+    let repo = TestRepo::new();
+    let names = ["-x", ":(top)a", "a\nb"];
+    repo.write("a", b"plain a\n");
+    for name in names {
+        repo.write(name, format!("{name:?} committed\n").as_bytes());
+    }
+    repo.commit("base");
+    repo.write("a", b"plain a, edited and kept\n");
+    for name in names {
+        repo.write(name, format!("{name:?} edited\n").as_bytes());
+    }
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer.discard(&paths(&names)).await.unwrap();
+    assert_eq!(repo.read("a"), b"plain a, edited and kept\n");
+    undo_and_compare(&repo, &writer, &before).await;
+}
+
+#[tokio::test]
+async fn discard_undo_refuses_when_a_file_changed_after() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.write("b.txt", b"b\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    repo.write("b.txt", b"b, edited\n");
+    let (writer, _) = repo.writer();
+    writer.discard(&paths(&["a.txt", "b.txt"])).await.unwrap();
+    repo.write("a.txt", b"written after the discard\n");
+    refuses(
+        &repo,
+        &writer,
+        "These files changed after this step: a.txt.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn undo_never_writes_through_a_folder_that_became_a_link() {
+    let repo = TestRepo::new();
+    repo.write("dir/a.txt", b"one\n");
+    repo.commit("base");
+    repo.write("dir/a.txt", b"two\n");
+    let (writer, _) = repo.writer();
+    writer.discard(&paths(&["dir/a.txt"])).await.unwrap();
+
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("a.txt"), b"outside\n").unwrap();
+    std::fs::remove_dir_all(repo.path().join("dir")).unwrap();
+    symlink(outside.path().to_str().unwrap(), &repo.path().join("dir"));
+
+    refuses(
+        &repo,
+        &writer,
+        "Files Git does not track are where the undo would write: dir. Move them away first.",
+    )
+    .await;
+    let names: Vec<_> = std::fs::read_dir(outside.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["a.txt"]);
+    assert_eq!(
+        std::fs::read(outside.path().join("a.txt")).unwrap(),
+        b"outside\n"
+    );
+}
+
+#[tokio::test]
+async fn a_symlink_to_a_large_file_counts_as_its_link_text_and_modes_come_back() {
+    let repo = TestRepo::new();
+    write_executable(&repo.path().join("tool.sh"), "#!/bin/sh\n");
+    repo.write("big.bin", &[7u8; 4096]);
+    repo.commit("base");
+    chmod(&repo.path().join("tool.sh"), "-x");
+    symlink("big.bin", &repo.path().join("big.link"));
+    let (writer, _) = repo.writer();
+    writer.set_copy_limit(1024);
+
+    let before = repo.state();
+    writer
+        .discard(&paths(&["big.link", "tool.sh"]))
+        .await
+        .unwrap();
+    assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
+    undo_and_compare(&repo, &writer, &before).await;
+    assert!(!common::is_executable(&repo.path().join("tool.sh")));
+    assert!(
+        repo.path()
+            .join("big.link")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+
+    repo.write("two.bin", &[1u8; 2048]);
+    writer.discard(&paths(&["two.bin"])).await.unwrap();
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::TooLarge { megabytes: 1 })
+    );
+}
+
+#[tokio::test]
+async fn a_discard_over_the_copy_limit_proceeds_and_cannot_be_undone() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("two.bin", &[1u8; 2048]);
+    let (writer, _) = repo.writer();
+    writer.set_copy_limit(1024);
+    let request = CoverRequest::Discard {
+        paths: paths(&["two.bin"]),
+    };
+    assert_eq!(
+        writer.undo_cover(request).await.unwrap(),
+        Cover {
+            undoable: false,
+            reason: Some(CannotUndo::TooLarge { megabytes: 1 }),
+        }
+    );
+    writer.discard(&paths(&["two.bin"])).await.unwrap();
+    assert!(!repo.path().join("two.bin").exists());
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::TooLarge { megabytes: 1 })
+    );
+}
+
+#[tokio::test]
+async fn a_discard_that_outgrew_its_promise_is_refused_and_changes_nothing() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("two.bin", &[1u8; 2048]);
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::Discard {
+        paths: paths(&["two.bin"]),
+    };
+    assert_eq!(
+        writer.undo_cover(request.clone()).await.unwrap(),
+        Cover {
+            undoable: true,
+            reason: None,
+        }
+    );
+    writer.set_copy_limit(1024);
+    let before = repo.state();
+    let err = writer.discard(&paths(&["two.bin"])).await.unwrap_err();
+    assert_eq!(err.message, NO_RECORD);
+    assert_eq!(repo.state(), before);
+
+    assert_eq!(
+        writer.undo_cover(request).await.unwrap(),
+        Cover {
+            undoable: false,
+            reason: Some(CannotUndo::TooLarge { megabytes: 1 }),
+        }
+    );
+    writer.discard(&paths(&["two.bin"])).await.unwrap();
+    assert!(!repo.path().join("two.bin").exists());
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::TooLarge { megabytes: 1 })
+    );
+}
+
+#[tokio::test]
+async fn hard_reset_copy_set_holds_untracked_ignored_and_folder_files() {
+    let repo = TestRepo::new();
+    repo.write(".gitignore", b"*.log\n");
+    repo.write("base.txt", b"base\n");
+    repo.write("m.txt", b"m\n");
+    repo.write("u.txt", b"tracked in the target\n");
+    repo.write("build.log", b"tracked in the target\n");
+    repo.write("d", b"a file in the target\n");
+    repo.write("p/q", b"under p in the target\n");
+    repo.git(&["add", "-f", "build.log"]);
+    let target = repo.commit("target");
+    repo.git(&["rm", "-q", "--cached", "u.txt", "build.log", "d", "p/q"]);
+    repo.git(&["commit", "-q", "-m", "untrack"]);
+    for gone in ["u.txt", "build.log", "d"] {
+        std::fs::remove_file(repo.path().join(gone)).unwrap();
+    }
+    std::fs::remove_dir_all(repo.path().join("p")).unwrap();
+
+    repo.write("u.txt", b"untracked\n");
+    repo.write("build.log", b"ignored\n");
+    repo.write("d/x.txt", b"in an untracked folder\n");
+    repo.write("p", b"an untracked file\n");
+    repo.write("m.txt", b"m, modified\n");
+    repo.write("s.txt", b"staged new\n");
+    repo.git(&["add", "s.txt"]);
+
+    let id = gix::ObjectId::from_hex(target.as_bytes()).unwrap();
+    let set = memegit_core::steps::files::hard_reset_copy_set(&repo.repo(), id).unwrap();
+    assert_eq!(
+        set,
+        paths(&["build.log", "d/x.txt", "m.txt", "p", "s.txt", "u.txt"])
+    );
+
+    let bytes: u64 = set
+        .iter()
+        .map(|p| std::fs::metadata(repo.path().join(p)).unwrap().len())
+        .sum();
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::ResetHard { oid: target };
+    writer.set_copy_limit(bytes);
+    assert_eq!(
+        writer.undo_cover(request.clone()).await.unwrap(),
+        Cover {
+            undoable: true,
+            reason: None,
+        }
+    );
+    writer.set_copy_limit(bytes - 1);
+    assert_eq!(
+        writer.undo_cover(request).await.unwrap(),
+        Cover {
+            undoable: false,
+            reason: Some(CannotUndo::TooLarge { megabytes: 1 }),
+        }
+    );
+}
+
+#[tokio::test]
+async fn stage_undo_in_a_linked_worktree_uses_its_own_index_and_folder() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    let wt = repo.path().parent().unwrap().join("wt");
+    repo.git(&["worktree", "add", "-q", wt.to_str().unwrap()]);
+    let main_index = std::fs::read(repo.path().join(".git/index")).unwrap();
+
+    std::fs::write(wt.join("a.txt"), b"two\n").unwrap();
+    let (runner, _) = repo.runner();
+    let writer = RepoWriter::new(Repo::open(&wt).unwrap(), runner, 2);
+    let ls = |dir: &Path| {
+        let out = std::process::Command::new("git")
+            .args(["ls-files", "-s"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let wt_before = ls(&wt);
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+    assert_ne!(ls(&wt), wt_before);
+    let wt_git_dir = repo.path().join(".git/worktrees/wt");
+    assert_eq!(undo_dir(&wt_git_dir), ["1-after.index", "1-before.index"]);
+    assert!(undo_dir(&repo.path().join(".git")).is_empty());
+
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(ls(&wt), wt_before);
+    assert_eq!(
+        std::fs::read(repo.path().join(".git/index")).unwrap(),
+        main_index
+    );
+}
+
+#[tokio::test]
+async fn l8_discard_undo_whose_index_put_fails_is_partly_undone_then_finished() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    repo.write("new.txt", b"new\n");
+    let ids: Vec<String> = ["a.txt", "new.txt"]
+        .iter()
+        .map(|p| repo.git(&["hash-object", "--no-filters", p]))
+        .collect();
+    let (writer, oplog) = repo.writer();
+    let before = repo.state();
+    writer.discard(&paths(&["a.txt", "new.txt"])).await.unwrap();
+    let discard = newest(&writer).number;
+
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, b"").unwrap();
+    let err = undo_newest(&writer).await.unwrap_err();
+    assert!(
+        err.message.starts_with("The undo stopped half-way"),
+        "{err:?}"
+    );
+    assert_eq!(state_of(&writer, discard), UndoState::PartlyUndone);
+    assert!(matches!(
+        writer.steps().target,
+        UndoTarget::Step { number, finish: true, .. } if number == discard
+    ));
+
+    let log = oplog.list();
+    let notes = log
+        .iter()
+        .position(|e| e.command == "memegit notes the saved data this undo uses")
+        .expect("the notes line");
+    let first_action = log
+        .iter()
+        .position(|e| e.command == "memegit writes the saved content of 2 files back")
+        .expect("the content line");
+    assert!(notes < first_action);
+    let copy = repo
+        .path()
+        .join(format!(".git/memegit/undo/{discard}-before.index"));
+    let output = &log[notes].output;
+    assert!(
+        output.contains(&format!("index copy: {}", copy.display())),
+        "{output}"
+    );
+    for id in &ids {
+        assert!(output.contains(id.as_str()), "{output}");
+    }
+
+    std::fs::remove_file(&lock).unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_eq!(state_of(&writer, discard), UndoState::Undone);
+}
+
+#[tokio::test]
+async fn copies_are_deleted_when_their_step_falls_off() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"0\n");
+    repo.commit("base");
+    let (writer, _) = repo.writer();
+    let git_dir = repo.path().join(".git");
+    for n in 1..=31 {
+        repo.write("a.txt", format!("{n}\n").as_bytes());
+        writer.stage(&paths(&["a.txt"])).await.unwrap();
+        let copies = undo_dir(&git_dir).len();
+        assert!(copies <= 60, "{copies} copies after {n} steps");
+        assert_eq!(copies, (2 * n).min(60) as usize);
+    }
+    let names = undo_dir(&git_dir);
+    assert!(!names.contains(&"1-before.index".to_string()));
+    assert!(names.contains(&"31-after.index".to_string()));
+}
+
+#[tokio::test]
+async fn stash_apply_over_uncommitted_changes_cannot_be_undone() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.write("b.txt", b"b\n");
+    repo.commit("base");
+    repo.write("a.txt", b"stashed\n");
+    repo.git(&["stash", "-q"]);
+    let stash = repo.git(&["rev-parse", "stash@{0}"]);
+    repo.write("b.txt", b"b, uncommitted\n");
+    let (writer, _) = repo.writer();
+    writer.stash_apply(0, &stash).await.unwrap();
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::UncommittedChanges)
+    );
+}

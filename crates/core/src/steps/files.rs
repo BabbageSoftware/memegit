@@ -1,59 +1,1329 @@
 //! The index and file content: index copies, raw content copies, the checks on them, the
 //! planners of the index and content kinds, and what `undo_cover` sizes.
 //!
-//! A stub until Task 4: records nothing, and no index or content step can be undone yet.
+//! An index copy is the index file copied into the undo folder (a clone on APFS). Content
+//! is saved as the bytes on disk, read without following a symbolic link (a link as its
+//! target text), written into the object store as unreachable blobs: no Git command, no
+//! filter. Undo writes those bytes back itself and puts an index copy in place through
+//! `index.lock`.
+//!
+//! What undo compares with the step's after-record lives only in each action's check and
+//! guard: the in-process work never compares, because in a hard-reset undo `reset --keep`
+//! changes the index and the files before it runs.
 
-use crate::steps::engine::{PlanCtx, Planned, Refusal};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gix::ObjectId;
+use gix::bstr::{BStr, ByteSlice};
+
+use crate::read::commits::ChangeKind;
+use crate::read::diff::{TreeEntry, blob_id, tree_entry_at};
+use crate::read::status::{Status, StatusRoute, status_route, status_with_git, status_with_gix};
+use crate::steps::engine::{Action, ActionRun, Check, Guard, PlanCtx, Planned, Refusal, cut_list};
 use crate::steps::record::{Recorded, UndoStore};
-use crate::steps::spec::StepSpec;
-use crate::steps::{CannotUndo, Cover, CoverRequest};
-use crate::{Repo, Result};
+use crate::steps::spec::{StepArgs, StepSpec};
+use crate::steps::{CannotUndo, Cover, CoverRequest, StepKind, UndoLine};
+use crate::write::conflict_ops::save_file;
+use crate::{CoreError, ErrorKind, Repo, Result, platform};
+
+/// The in-process line of an index put.
+const PUT_INDEX: &str = "memegit puts the saved staging area in place";
+const STAGING_LINE: &str = "Puts the staging area back as it was.";
+const STAGING_CHANGED: &str = "The staging area changed after this step.";
+/// Why a write whose confirmation promised undo is refused when its copy is over the limit.
+const OUTGREW: &str = "the changes grew past what undo keeps after the confirmation promised undo";
 
 /// What an index or content kind recorded.
 #[derive(Default, Debug)]
-pub(crate) struct FilesRecord {}
+pub(crate) struct FilesRecord {
+    /// The kinds that put the staging area back.
+    pub index: Option<IndexCopy>,
+    /// Before: the copy set; empty after.
+    pub content: Vec<Saved>,
+    /// After: every path the step wrote, deleted or created, as it is now.
+    pub paths: Vec<(String, PathState)>,
+    /// Apply/pop: the changed paths that the before index holds.
+    #[allow(dead_code)] // read by Task 5; allow, never expect
+    pub tracked_before: Vec<String>,
+    /// Before: the folders that did not exist above a path saved as absent, so undo removes
+    /// the folders the step created along with its files.
+    pub new_folders: Vec<String>,
+}
+
+/// An index copy in the undo folder; dropping the record deletes the file.
+#[derive(Debug)]
+pub(crate) enum IndexCopy {
+    File(PathBuf),
+    /// There was no index file.
+    Absent,
+}
+
+impl Drop for IndexCopy {
+    fn drop(&mut self) {
+        if let IndexCopy::File(path) = self {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// One path of a copy set, as it was before the write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Saved {
+    pub path: String,
+    pub was: PathState,
+}
+
+/// What was at a path: nothing, or a file or link whose raw bytes are blob `id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathState {
+    Absent,
+    Present { kind: SavedKind, id: ObjectId },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SavedKind {
+    File,
+    Executable,
+    Link,
+}
+
+impl SavedKind {
+    fn word(self) -> &'static str {
+        match self {
+            SavedKind::File => "file",
+            SavedKind::Executable => "executable",
+            SavedKind::Link => "link",
+        }
+    }
+}
+
+/// The kinds whose undo puts the staging area back.
+fn copies_index(kind: StepKind) -> bool {
+    use StepKind as K;
+    matches!(
+        kind,
+        K::Stage
+            | K::Unstage
+            | K::StageLines
+            | K::UnstageLines
+            | K::MarkResolved
+            | K::TakeOurs
+            | K::TakeTheirs
+            | K::Discard
+            | K::ResetMixed
+            | K::ResetHard
+            | K::StashApply
+            | K::StashPop
+    )
+}
+
+fn io_error(message: String, e: impl std::fmt::Display) -> CoreError {
+    CoreError {
+        kind: ErrorKind::Io,
+        message,
+        detail: Some(e.to_string()),
+        log_entry: None,
+    }
+}
 
 /// Records, before the write of step `number`, what `spec`'s kind can change in the index
 /// and the working tree.
 pub(crate) fn record_before(
-    _spec: &StepSpec,
-    _number: u32,
-    _repo: &Repo,
-    _store: &UndoStore,
+    spec: &StepSpec,
+    number: u32,
+    repo: &Repo,
+    store: &UndoStore,
 ) -> Result<Recorded<FilesRecord>> {
+    let mut record = FilesRecord::default();
+    let mut cannot = None;
+    if !copies_index(spec.kind) {
+        return Ok(Recorded {
+            record,
+            cannot,
+            holds_gc: false,
+        });
+    }
+    let gix = repo.gix_for_read()?;
+    if matches!(spec.kind, StepKind::StashApply | StepKind::StashPop) && uncommitted(repo)? {
+        cannot = Some(CannotUndo::UncommittedChanges);
+    }
+    record.index = Some(copy_index(&gix, store, number, "before")?);
+    let set = match (spec.kind, &spec.args) {
+        (StepKind::TakeOurs | StepKind::TakeTheirs, StepArgs::Path(path)) => {
+            Some(vec![path.clone()])
+        }
+        (StepKind::Discard, StepArgs::Paths(paths)) => Some(discard_copy_set(repo, &gix, paths)?),
+        (StepKind::ResetHard, StepArgs::Reset { oid }) => Some(match target_commit(&gix, oid) {
+            Some(target) => hard_reset_copy_set(repo, target)?,
+            // Not a commit: the reset itself refuses.
+            None => Vec::new(),
+        }),
+        _ => None,
+    };
+    if let Some(paths) = set {
+        match save_content(repo, &gix, &paths, store.limit())? {
+            Content::Saved(saved) => {
+                record.new_folders = new_folders(repo.workdir(), &saved);
+                record.content = saved;
+            }
+            Content::TooLarge(bytes) => {
+                if promise_covers(store.promised(), spec) {
+                    return Err(CoreError {
+                        kind: ErrorKind::Io,
+                        message: "What undo needs is larger than it keeps.".into(),
+                        detail: Some(OUTGREW.into()),
+                        log_entry: None,
+                    });
+                }
+                cannot = Some(CannotUndo::TooLarge {
+                    megabytes: megabytes(bytes),
+                });
+            }
+        }
+    }
     Ok(Recorded {
-        record: FilesRecord::default(),
-        cannot: None,
+        record,
+        cannot,
         holds_gc: false,
     })
 }
 
 /// Records, after the write of step `number`, what the check at undo compares with.
 pub(crate) fn record_after(
-    _spec: &StepSpec,
-    _number: u32,
-    _before: &FilesRecord,
-    _repo: &Repo,
-    _store: &UndoStore,
+    spec: &StepSpec,
+    number: u32,
+    before: &FilesRecord,
+    repo: &Repo,
+    store: &UndoStore,
 ) -> Result<FilesRecord> {
-    Ok(FilesRecord::default())
+    let mut record = FilesRecord::default();
+    if before.index.is_none() {
+        return Ok(record);
+    }
+    let gix = repo.gix_for_read()?;
+    let hash = gix.object_hash();
+    record.index = Some(copy_index(&gix, store, number, "after")?);
+    let state = |path: &str| -> Result<PathState> {
+        Ok(match state_now(repo.workdir(), hash, path)? {
+            Now::State(state) => state,
+            // Nothing a file could be read from is there.
+            Now::Linked(_) | Now::Other => PathState::Absent,
+        })
+    };
+    match (spec.kind, &spec.args) {
+        (StepKind::StashApply | StepKind::StashPop, StepArgs::Stash { oid, .. }) => {
+            let changed = stash_changed_paths(repo, &gix, oid)?;
+            let before_index = match &before.index {
+                Some(IndexCopy::File(copy)) => read_index(copy, hash)?,
+                _ => None,
+            };
+            for path in &changed {
+                record.paths.push((path.clone(), state(path)?));
+                let tracked = before_index
+                    .as_ref()
+                    .is_some_and(|index| index.entry_by_path(path.as_bytes().as_bstr()).is_some());
+                if tracked {
+                    record.tracked_before.push(path.clone());
+                }
+            }
+        }
+        _ => {
+            for saved in &before.content {
+                record.paths.push((saved.path.clone(), state(&saved.path)?));
+            }
+        }
+    }
+    Ok(record)
 }
 
-/// Whether the index or files recorded differ.
-pub(crate) fn changed(_before: &FilesRecord, _after: &FilesRecord) -> bool {
-    false
+/// Whether the index or files recorded differ. Cheap: two index copies are compared by
+/// the checksum Git ends each with, and a differing or missing checksum counts as a
+/// change.
+pub(crate) fn changed(before: &FilesRecord, after: &FilesRecord) -> bool {
+    let index_differs = match (&before.index, &after.index) {
+        (None, None) | (Some(IndexCopy::Absent), Some(IndexCopy::Absent)) => false,
+        (Some(IndexCopy::File(a)), Some(IndexCopy::File(b))) => match (checksum(a), checksum(b)) {
+            (Some(a), Some(b)) => a != b || a.iter().all(|byte| *byte == 0),
+            _ => true,
+        },
+        _ => true,
+    };
+    index_differs
+        || before
+            .content
+            .iter()
+            .zip(after.paths.iter())
+            .any(|(saved, (path, now))| saved.path != *path || saved.was != *now)
+}
+
+/// The last 20 bytes of an index file: the checksum of what precedes it.
+fn checksum(path: &Path) -> Option<[u8; 20]> {
+    let mut file = std::fs::File::open(path).ok()?;
+    file.seek(SeekFrom::End(-20)).ok()?;
+    let mut out = [0u8; 20];
+    file.read_exact(&mut out).ok()?;
+    Some(out)
 }
 
 /// Whether a discard or hard reset asked about will be undoable (`limit`: the most
 /// content one step copies).
-pub(crate) fn cover(_request: &CoverRequest, _repo: &Repo, _limit: u64) -> Result<Cover> {
-    Ok(Cover {
-        undoable: true,
-        reason: None,
+pub(crate) fn cover(request: &CoverRequest, repo: &Repo, limit: u64) -> Result<Cover> {
+    let gix = repo.gix_for_read()?;
+    let paths = match request {
+        CoverRequest::Discard { paths } => discard_copy_set(repo, &gix, paths)?,
+        CoverRequest::ResetHard { oid } => match target_commit(&gix, oid) {
+            Some(target) => hard_reset_copy_set(repo, target)?,
+            None => Vec::new(),
+        },
+        CoverRequest::References => Vec::new(),
+    };
+    let bytes = sizes(repo.workdir(), &paths).0;
+    Ok(if bytes > limit {
+        Cover {
+            undoable: false,
+            reason: Some(CannotUndo::TooLarge {
+                megabytes: megabytes(bytes),
+            }),
+        }
+    } else {
+        Cover {
+            undoable: true,
+            reason: None,
+        }
     })
 }
 
 /// The undo of an index or content step.
-pub(crate) fn plan(_ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
-    Err(Refusal::Cannot(CannotUndo::NotSupported))
+pub(crate) fn plan(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    use StepKind as K;
+    match ctx.spec.kind {
+        K::Stage | K::Unstage | K::StageLines | K::UnstageLines | K::MarkResolved => Ok(Planned {
+            lines: vec![staging_line()],
+            actions: vec![put_index_back(ctx)?],
+            notes: notes(ctx),
+            commit_message: None,
+        }),
+        K::TakeOurs | K::TakeTheirs => {
+            let StepArgs::Path(path) = &ctx.spec.args else {
+                return Err(Refusal::Cannot(CannotUndo::NotSupported));
+            };
+            let mut actions = Vec::new();
+            actions.extend(write_content_back(ctx)?);
+            actions.extend(remove_created(ctx)?);
+            actions.push(put_index_back(ctx)?);
+            Ok(Planned {
+                lines: vec![
+                    UndoLine {
+                        text: format!("Puts back {path} as it was, with its conflict."),
+                        paths: Vec::new(),
+                    },
+                    staging_line(),
+                ],
+                actions,
+                notes: notes(ctx),
+                commit_message: None,
+            })
+        }
+        K::Discard => {
+            let mut actions = Vec::new();
+            actions.extend(write_content_back(ctx)?);
+            actions.extend(remove_created(ctx)?);
+            actions.push(put_index_back(ctx)?);
+            let mut lines = Vec::new();
+            lines.extend(content_line(ctx));
+            let created = created_paths(ctx);
+            if !created.is_empty() {
+                lines.push(UndoLine {
+                    text: format!(
+                        "Deletes again the {} the discard brought back:",
+                        files(created.len())
+                    ),
+                    paths: created,
+                });
+            }
+            lines.push(staging_line());
+            Ok(Planned {
+                lines,
+                actions,
+                notes: notes(ctx),
+                commit_message: None,
+            })
+        }
+        _ => Err(Refusal::Cannot(CannotUndo::NotSupported)),
+    }
+}
+
+/// `1 file`, `3 files`.
+fn files(n: usize) -> String {
+    match n {
+        1 => "1 file".into(),
+        n => format!("{n} files"),
+    }
+}
+
+/// `ceil(bytes / 1 MiB)`.
+fn megabytes(bytes: u64) -> u32 {
+    u32::try_from(bytes.div_ceil(1_048_576)).unwrap_or(u32::MAX)
+}
+
+/// "Puts the staging area back as it was."
+pub(crate) fn staging_line() -> UndoLine {
+    UndoLine {
+        text: STAGING_LINE.into(),
+        paths: Vec::new(),
+    }
+}
+
+/// "Puts back the content of 3 files:" with the paths written back; `None` when none.
+pub(crate) fn content_line(ctx: &PlanCtx<'_>) -> Option<UndoLine> {
+    let paths: Vec<String> = present(ctx).into_iter().map(|(path, ..)| path).collect();
+    (!paths.is_empty()).then(|| UndoLine {
+        text: format!("Puts back the content of {}:", files(paths.len())),
+        paths,
+    })
+}
+
+/// The saved data an undo uses, one line each: `index copy: <path>`, `content: <path>
+/// <file|executable|link> <id>`.
+pub(crate) fn notes(ctx: &PlanCtx<'_>) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(IndexCopy::File(copy)) = &ctx.before.files.index {
+        out.push(format!("index copy: {}", copy.display()));
+    }
+    for (path, kind, id) in present(ctx) {
+        out.push(format!("content: {path} {} {id}", kind.word()));
+    }
+    out
+}
+
+/// The saved paths that were files or links.
+fn present(ctx: &PlanCtx<'_>) -> Vec<(String, SavedKind, ObjectId)> {
+    ctx.before
+        .files
+        .content
+        .iter()
+        .filter_map(|saved| match saved.was {
+            PathState::Present { kind, id } => Some((saved.path.clone(), kind, id)),
+            PathState::Absent => None,
+        })
+        .collect()
+}
+
+/// The paths absent before the step and present after it.
+fn created_paths(ctx: &PlanCtx<'_>) -> Vec<String> {
+    let after: HashMap<&str, &PathState> = ctx
+        .after
+        .files
+        .paths
+        .iter()
+        .map(|(path, state)| (path.as_str(), state))
+        .collect();
+    ctx.before
+        .files
+        .content
+        .iter()
+        .filter(|saved| saved.was == PathState::Absent)
+        .filter(|saved| {
+            matches!(
+                after.get(saved.path.as_str()),
+                Some(PathState::Present { .. })
+            )
+        })
+        .map(|saved| saved.path.clone())
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------
+// The staging area
+
+/// Copies the index of `gix`'s worktree to `<undo dir>/<number>-<phase>.index`.
+fn copy_index(
+    gix: &gix::Repository,
+    store: &UndoStore,
+    number: u32,
+    phase: &str,
+) -> Result<IndexCopy> {
+    let index = gix.index_path();
+    let copy = store.copy_path(number, phase);
+    match std::fs::copy(&index, &copy) {
+        Ok(_) => Ok(IndexCopy::File(copy)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !index.exists() => {
+            Ok(IndexCopy::Absent)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&copy);
+            Err(io_error(
+                format!("Could not copy the index to {}.", copy.display()),
+                e,
+            ))
+        }
+    }
+}
+
+/// The index file at `path`, read without checking its checksum; `None` when there is no
+/// file.
+fn read_index(path: &Path, hash: gix::hash::Kind) -> Result<Option<gix::index::File>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    gix::index::File::at(path, hash, true, Default::default())
+        .map(Some)
+        .map_err(|e| io_error(format!("Could not read the index {}.", path.display()), e))
+}
+
+/// The index now.
+fn index_now(repo: &Repo) -> Result<Option<gix::index::File>> {
+    let gix = repo.gix_for_read()?;
+    read_index(&gix.index_path(), gix.object_hash())
+}
+
+/// Whether two indexes hold the same entries: path, stage, mode and object id, in order.
+/// File times and extensions do not count.
+fn same_entries(a: Option<&gix::index::State>, b: Option<&gix::index::State>) -> bool {
+    let (ea, eb) = (entries(a), entries(b));
+    ea.len() == eb.len()
+        && ea.iter().zip(eb).all(|(x, y)| {
+            x.id == y.id
+                && x.mode == y.mode
+                && x.stage() == y.stage()
+                && a.is_some_and(|a| b.is_some_and(|b| x.path(a) == y.path(b)))
+        })
+}
+
+fn entries(state: Option<&gix::index::State>) -> &[gix::index::Entry] {
+    state.map(|s| s.entries()).unwrap_or(&[])
+}
+
+/// Every object an entry of `before` names that `against` does not hold the same way
+/// still exists; else the data is gone.
+fn data_exists(
+    repo: &Repo,
+    before: &gix::index::State,
+    against: Option<&gix::index::State>,
+) -> std::result::Result<(), Refusal> {
+    let gix = repo.gix_for_read().map_err(Refusal::Failed)?;
+    let theirs = entries(against);
+    let mut j = 0;
+    for entry in before.entries() {
+        let key = (entry.path(before), entry.stage());
+        let mut same = false;
+        if let Some(against) = against {
+            while j < theirs.len() && (theirs[j].path(against), theirs[j].stage()) < key {
+                j += 1;
+            }
+            if let Some(other) = theirs.get(j) {
+                same = (other.path(against), other.stage()) == key
+                    && other.id == entry.id
+                    && other.mode == entry.mode;
+            }
+        }
+        if !same && entry.mode != gix::index::entry::Mode::COMMIT && !gix.has_object(entry.id) {
+            return Err(Refusal::Cannot(CannotUndo::DataGone));
+        }
+    }
+    Ok(())
+}
+
+/// The copy recorded: `Ok(None)` when there was no index; the data is gone when the copy
+/// file is.
+fn copy_of(copy: &Option<IndexCopy>) -> std::result::Result<Option<PathBuf>, Refusal> {
+    match copy {
+        None => Err(Refusal::Cannot(CannotUndo::NoCopy)),
+        Some(IndexCopy::Absent) => Ok(None),
+        Some(IndexCopy::File(path)) if path.exists() => Ok(Some(path.clone())),
+        Some(IndexCopy::File(_)) => Err(Refusal::Cannot(CannotUndo::DataGone)),
+    }
+}
+
+/// Reads an index copy for a check: gone is data gone.
+fn read_copy(
+    repo: &Repo,
+    copy: Option<&Path>,
+) -> std::result::Result<Option<gix::index::File>, Refusal> {
+    let Some(copy) = copy else {
+        return Ok(None);
+    };
+    if !copy.exists() {
+        return Err(Refusal::Cannot(CannotUndo::DataGone));
+    }
+    let hash = repo.gix_for_read().map_err(Refusal::Failed)?.object_hash();
+    read_index(copy, hash).map_err(Refusal::Failed)
+}
+
+/// Checks the index entries (path, stage, mode, id) equal `after`'s copy, then puts
+/// `before`'s copy in place through `index.lock` and a rename; words `memegit puts the
+/// saved staging area in place`.
+pub(crate) fn put_index_back(ctx: &PlanCtx<'_>) -> std::result::Result<Action, Refusal> {
+    let before = copy_of(&ctx.before.files.index)?;
+    let after = copy_of(&ctx.after.files.index)?;
+
+    let (b, a) = (before.clone(), after);
+    let check: Check = Box::new(move |repo: &Repo| {
+        let left = read_copy(repo, a.as_deref())?;
+        let now = index_now(repo).map_err(Refusal::Failed)?;
+        if !same_entries(now.as_deref(), left.as_deref()) {
+            return Err(Refusal::Moved(STAGING_CHANGED.into()));
+        }
+        saved_data_exists(repo, b.as_deref(), left.as_deref())
+    });
+    let b = before.clone();
+    let guard: Guard = Arc::new(move |repo: &Repo| {
+        let captured = Arc::new(index_now(repo)?);
+        let b = b.clone();
+        let check: Check = Box::new(move |repo: &Repo| {
+            let now = index_now(repo).map_err(Refusal::Failed)?;
+            if !same_entries(now.as_deref(), captured.as_deref()) {
+                return Err(Refusal::Moved(STAGING_CHANGED.into()));
+            }
+            saved_data_exists(repo, b.as_deref(), captured.as_deref())
+        });
+        Ok(check)
+    });
+    let work = Arc::new(move |repo: &Repo| put_index(repo, before.as_deref()));
+    Ok(Action {
+        run: ActionRun::InProcess {
+            words: PUT_INDEX.into(),
+            work,
+        },
+        check,
+        guard,
+    })
+}
+
+/// The objects the saved index (at `before`) names beyond `against` still exist.
+fn saved_data_exists(
+    repo: &Repo,
+    before: Option<&Path>,
+    against: Option<&gix::index::State>,
+) -> std::result::Result<(), Refusal> {
+    match read_copy(repo, before)? {
+        Some(saved) => data_exists(repo, &saved, against),
+        None => Ok(()),
+    }
+}
+
+/// Puts the index copy at `before` in place (no copy: removes the index), holding
+/// `index.lock` as Git does.
+fn put_index(repo: &Repo, before: Option<&Path>) -> Result<String> {
+    let gix = repo.gix_for_read()?;
+    let index = gix.index_path();
+    let mut name = index.clone().into_os_string();
+    name.push(".lock");
+    let lock = PathBuf::from(name);
+    let mut held = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)
+        .map_err(|e| {
+            io_error(
+                format!(
+                    "Could not put the staging area back: {} exists (another Git may be running).",
+                    lock.display()
+                ),
+                e,
+            )
+        })?;
+    let done = match before {
+        Some(copy) => std::fs::File::open(copy)
+            .and_then(|mut saved| std::io::copy(&mut saved, &mut held))
+            .and_then(|_| held.sync_all())
+            .and_then(|()| {
+                drop(held);
+                std::fs::rename(&lock, &index)
+            }),
+        None => {
+            drop(held);
+            match std::fs::remove_file(&index) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => std::fs::remove_file(&lock),
+            }
+        }
+    };
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&lock);
+        return Err(io_error("Could not put the staging area back.".into(), e));
+    }
+    Ok(String::new())
+}
+
+// ---------------------------------------------------------------------------------------
+// File content
+
+/// What is at a path now, found without following a symbolic link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Now {
+    /// Nothing (also when a folder on the way is a file), or a file or link.
+    State(PathState),
+    /// A folder or something else that is neither a file nor a link.
+    Other,
+    /// A folder on the way is a symbolic link (named): undo never goes through it.
+    Linked(String),
+}
+
+/// What is at `rel` in `workdir` now.
+fn state_now(workdir: &Path, hash: gix::hash::Kind, rel: &str) -> Result<Now> {
+    let failed = |e: std::io::Error| io_error(format!("Could not look at {rel:?}."), e);
+    let mut full = workdir.to_path_buf();
+    let mut walked = String::new();
+    let mut names = rel.split('/').peekable();
+    while let Some(name) = names.next() {
+        full.push(name);
+        if !walked.is_empty() {
+            walked.push('/');
+        }
+        walked.push_str(name);
+        let meta = match std::fs::symlink_metadata(&full) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Now::State(PathState::Absent));
+            }
+            Err(e) => return Err(failed(e)),
+        };
+        if names.peek().is_some() {
+            if meta.file_type().is_symlink() {
+                return Ok(Now::Linked(walked));
+            }
+            if !meta.is_dir() {
+                return Ok(Now::State(PathState::Absent));
+            }
+            continue;
+        }
+        if !(meta.is_file() || meta.file_type().is_symlink()) {
+            return Ok(Now::Other);
+        }
+        let (bytes, kind) = read_raw(&full, &meta).map_err(failed)?;
+        let id = blob_id(hash, &bytes)?;
+        return Ok(Now::State(PathState::Present { kind, id }));
+    }
+    Ok(Now::State(PathState::Absent))
+}
+
+/// The raw bytes at `full` (a link: its target text) and their kind.
+fn read_raw(full: &Path, meta: &std::fs::Metadata) -> std::io::Result<(Vec<u8>, SavedKind)> {
+    if meta.file_type().is_symlink() {
+        let target = std::fs::read_link(full)?;
+        let bytes = gix::path::into_bstr(target)
+            .map_err(std::io::Error::other)?
+            .into_owned()
+            .into();
+        return Ok((bytes, SavedKind::Link));
+    }
+    let bytes = std::fs::read(full)?;
+    let kind = match platform::is_executable(full) {
+        true => SavedKind::Executable,
+        false => SavedKind::File,
+    };
+    Ok((bytes, kind))
+}
+
+/// Compares each path with what is expected there; the refusal names what moved.
+fn compare(repo: &Repo, expected: &[(String, Option<Now>)]) -> std::result::Result<(), Refusal> {
+    let hash = repo.gix_for_read().map_err(Refusal::Failed)?.object_hash();
+    let (mut in_way, mut changed) = (Vec::new(), Vec::new());
+    for (path, want) in expected {
+        match state_now(repo.workdir(), hash, path).map_err(Refusal::Failed)? {
+            Now::Linked(link) => {
+                if !in_way.contains(&link) {
+                    in_way.push(link);
+                }
+            }
+            now if Some(&now) == want.as_ref() => {}
+            _ => changed.push(path.clone()),
+        }
+    }
+    if !in_way.is_empty() {
+        return Err(Refusal::Moved(format!(
+            "Files Git does not track are where the undo would write: {}. Move them away first.",
+            cut_list(&in_way)
+        )));
+    }
+    if !changed.is_empty() {
+        return Err(Refusal::Moved(format!(
+            "These files changed after this step: {}.",
+            cut_list(&changed)
+        )));
+    }
+    Ok(())
+}
+
+/// Each path is as `after.paths` says; used by [`write_content_back`] and by Task 5's
+/// restore. The guard captures each path as it is when it runs.
+pub(crate) fn paths_as_left(ctx: &PlanCtx<'_>, paths: &[String]) -> (Check, Guard) {
+    let after: HashMap<&str, PathState> = ctx
+        .after
+        .files
+        .paths
+        .iter()
+        .map(|(path, state)| (path.as_str(), *state))
+        .collect();
+    // A path the after-record does not hold cannot be shown unchanged.
+    let expected: Vec<(String, Option<Now>)> = paths
+        .iter()
+        .map(|path| {
+            (
+                path.clone(),
+                after.get(path.as_str()).map(|s| Now::State(*s)),
+            )
+        })
+        .collect();
+    let check: Check = Box::new(move |repo: &Repo| compare(repo, &expected));
+    let paths = paths.to_vec();
+    let guard: Guard = Arc::new(move |repo: &Repo| {
+        let hash = repo.gix_for_read()?.object_hash();
+        let captured = paths
+            .iter()
+            .map(|path| Ok((path.clone(), Some(state_now(repo.workdir(), hash, path)?))))
+            .collect::<Result<Vec<_>>>()?;
+        let check: Check = Box::new(move |repo: &Repo| compare(repo, &captured));
+        Ok(check)
+    });
+    (check, guard)
+}
+
+/// Every blob in `ids` exists.
+fn blobs_exist(repo: &Repo, ids: &[ObjectId]) -> std::result::Result<(), Refusal> {
+    let gix = repo.gix_for_read().map_err(Refusal::Failed)?;
+    match ids.iter().all(|id| gix.has_object(id)) {
+        true => Ok(()),
+        false => Err(Refusal::Cannot(CannotUndo::DataGone)),
+    }
+}
+
+/// Writes the saved bytes of every `Present` path back, raw, kind and executable bit
+/// restored; checks each path is as `after.paths` says. `None` when nothing was saved.
+pub(crate) fn write_content_back(
+    ctx: &PlanCtx<'_>,
+) -> std::result::Result<Option<Action>, Refusal> {
+    let present = present(ctx);
+    if present.is_empty() {
+        return Ok(None);
+    }
+    let paths: Vec<String> = present.iter().map(|(path, ..)| path.clone()).collect();
+    let ids: Vec<ObjectId> = present.iter().map(|(_, _, id)| *id).collect();
+    let (as_left, as_left_guard) = paths_as_left(ctx, &paths);
+    let kept = ids.clone();
+    let check: Check = Box::new(move |repo: &Repo| {
+        blobs_exist(repo, &kept)?;
+        as_left(repo)
+    });
+    let guard: Guard = Arc::new(move |repo: &Repo| {
+        let inner = as_left_guard(repo)?;
+        let ids = ids.clone();
+        let check: Check = Box::new(move |repo: &Repo| {
+            blobs_exist(repo, &ids)?;
+            inner(repo)
+        });
+        Ok(check)
+    });
+    let words = format!(
+        "memegit writes the saved content of {} back",
+        files(present.len())
+    );
+    let work = Arc::new(move |repo: &Repo| write_back(repo, &present));
+    Ok(Some(Action {
+        run: ActionRun::InProcess { words, work },
+        check,
+        guard,
+    }))
+}
+
+/// Checks every folder on the way to `rel` is a real folder or missing (`create`: makes
+/// the missing ones). A symbolic link or a file on the way is in the way.
+fn parents(repo: &Repo, rel: &str, create: bool) -> Result<()> {
+    repo.check_relative(rel)?;
+    let names: Vec<&str> = rel.split('/').collect();
+    let mut full = repo.workdir().to_path_buf();
+    for name in &names[..names.len() - 1] {
+        full.push(name);
+        match std::fs::symlink_metadata(&full) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(CoreError::new(
+                    ErrorKind::Io,
+                    format!(
+                        "{} is in the way of {rel:?}: it is not a folder.",
+                        full.strip_prefix(repo.workdir()).unwrap_or(&full).display()
+                    ),
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => {
+                std::fs::create_dir(&full)
+                    .map_err(|e| io_error(format!("Could not create a folder for {rel:?}."), e))?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error(format!("Could not look at {rel:?}."), e)),
+        }
+    }
+    Ok(())
+}
+
+/// The in-process work of [`write_content_back`]: every path is checked first, so a
+/// path in the way stops it before anything is written.
+fn write_back(repo: &Repo, present: &[(String, SavedKind, ObjectId)]) -> Result<String> {
+    for (path, ..) in present {
+        parents(repo, path, false)?;
+    }
+    let gix = repo.gix_for_read()?;
+    for (path, kind, id) in present {
+        parents(repo, path, true)?;
+        let blob = gix
+            .find_blob(*id)
+            .map_err(|e| io_error(format!("The saved content of {path:?} is gone."), e))?;
+        write_one(repo, path, *kind, &blob.data)?;
+    }
+    Ok(present
+        .iter()
+        .map(|(path, ..)| path.as_str())
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// Writes `bytes` at `rel` as `kind`, replacing a file or link there.
+fn write_one(repo: &Repo, rel: &str, kind: SavedKind, bytes: &[u8]) -> Result<()> {
+    let full = repo.workdir().join(rel);
+    let failed = |e: std::io::Error| io_error(format!("Could not write {rel:?} back."), e);
+    let there = match std::fs::symlink_metadata(&full) {
+        Ok(meta) if meta.is_dir() => {
+            return Err(CoreError::new(
+                ErrorKind::Io,
+                format!("A folder is where {rel:?} goes back."),
+            ));
+        }
+        Ok(meta) => Some(meta),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(failed(e)),
+    };
+    match kind {
+        SavedKind::Link => {
+            if there.is_some() {
+                std::fs::remove_file(&full).map_err(failed)?;
+            }
+            platform::make_symlink(bytes, &full).map_err(failed)
+        }
+        SavedKind::File | SavedKind::Executable => {
+            let regular = there.as_ref().is_some_and(|meta| meta.is_file());
+            if !regular {
+                if there.is_some() {
+                    std::fs::remove_file(&full).map_err(failed)?;
+                }
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&full)
+                    .map_err(failed)?;
+            }
+            save_file(repo, rel, bytes, None)?;
+            platform::set_executable(&full, kind == SavedKind::Executable).map_err(failed)
+        }
+    }
+}
+
+/// Removes the paths absent before and present after (and folders the step created that
+/// are now empty); same check.
+pub(crate) fn remove_created(ctx: &PlanCtx<'_>) -> std::result::Result<Option<Action>, Refusal> {
+    let created = created_paths(ctx);
+    if created.is_empty() {
+        return Ok(None);
+    }
+    let (check, guard) = paths_as_left(ctx, &created);
+    // The new folders above what is removed, deepest first.
+    let mut folders: Vec<String> = ctx
+        .before
+        .files
+        .new_folders
+        .iter()
+        .filter(|folder| {
+            created
+                .iter()
+                .any(|path| path.starts_with(&format!("{folder}/")))
+        })
+        .cloned()
+        .collect();
+    folders.sort_by_key(|folder| std::cmp::Reverse(folder.matches('/').count()));
+    let words = format!("memegit removes {} the step created", files(created.len()));
+    let work = Arc::new(move |repo: &Repo| remove_paths(repo, &created, &folders));
+    Ok(Some(Action {
+        run: ActionRun::InProcess { words, work },
+        check,
+        guard,
+    }))
+}
+
+/// The in-process work of [`remove_created`].
+fn remove_paths(repo: &Repo, paths: &[String], folders: &[String]) -> Result<String> {
+    for path in paths {
+        parents(repo, path, false)?;
+    }
+    for path in paths {
+        let full = repo.workdir().join(path);
+        match std::fs::symlink_metadata(&full) {
+            Ok(meta) if meta.is_dir() => {
+                return Err(CoreError::new(
+                    ErrorKind::Io,
+                    format!("{path:?} is a folder now; memegit does not remove it."),
+                ));
+            }
+            Ok(_) => std::fs::remove_file(&full)
+                .map_err(|e| io_error(format!("Could not remove {path:?}."), e))?,
+            Err(_) => {}
+        }
+    }
+    for folder in folders {
+        let full = repo.workdir().join(folder);
+        // Only a real folder, and only when empty.
+        if std::fs::symlink_metadata(&full).is_ok_and(|meta| meta.is_dir()) {
+            let _ = std::fs::remove_dir(&full);
+        }
+    }
+    Ok(paths.join("\n"))
+}
+
+// ---------------------------------------------------------------------------------------
+// Copy sets
+
+/// What saving a copy set gave.
+enum Content {
+    Saved(Vec<Saved>),
+    /// Over the limit: the bytes counted.
+    TooLarge(u64),
+}
+
+/// A path of a copy set as found on disk: a file or link (its metadata), or absent.
+type Found = (String, Option<std::fs::Metadata>);
+
+/// The bytes the files and links among `paths` hold (a link: its text), and each path
+/// found; folders and paths beyond a link or file are left out.
+fn sizes(workdir: &Path, paths: &[String]) -> (u64, Vec<Found>) {
+    let mut total = 0u64;
+    let mut found = Vec::new();
+    for path in paths {
+        match tree_entry_at(workdir, path) {
+            Ok(TreeEntry::Found(meta)) if meta.is_file() || meta.file_type().is_symlink() => {
+                total += meta.len();
+                found.push((path.clone(), Some(meta)));
+            }
+            Ok(TreeEntry::Missing) => found.push((path.clone(), None)),
+            // Folders (submodules) are not copied; a path beyond a link or a file is
+            // refused by the write itself.
+            _ => {}
+        }
+    }
+    (total, found)
+}
+
+/// Saves the raw bytes of `paths` as blobs, unless they come to more than `limit`.
+fn save_content(
+    repo: &Repo,
+    gix: &gix::Repository,
+    paths: &[String],
+    limit: u64,
+) -> Result<Content> {
+    let (total, found) = sizes(repo.workdir(), paths);
+    if total > limit {
+        return Ok(Content::TooLarge(total));
+    }
+    let mut read = 0u64;
+    let mut saved = Vec::with_capacity(found.len());
+    for (path, meta) in found {
+        let Some(meta) = meta else {
+            saved.push(Saved {
+                path,
+                was: PathState::Absent,
+            });
+            continue;
+        };
+        let full = repo.workdir().join(&path);
+        let keep_failed = |e: &dyn std::fmt::Display| {
+            io_error(format!("Could not keep a copy of {path:?} for undo."), e)
+        };
+        let (bytes, kind) = read_raw(&full, &meta).map_err(|e| keep_failed(&e))?;
+        read += bytes.len() as u64;
+        if read > limit {
+            return Ok(Content::TooLarge(read));
+        }
+        let id = gix
+            .write_blob(&bytes)
+            .map_err(|e| keep_failed(&e))?
+            .detach();
+        saved.push(Saved {
+            path,
+            was: PathState::Present { kind, id },
+        });
+    }
+    Ok(Content::Saved(saved))
+}
+
+/// The folders missing above each path saved as absent, shallowest first.
+fn new_folders(workdir: &Path, saved: &[Saved]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in saved.iter().filter(|s| s.was == PathState::Absent) {
+        let names: Vec<&str> = s.path.split('/').collect();
+        let mut missing = false;
+        for end in 1..names.len() {
+            let folder = names[..end].join("/");
+            missing = missing || std::fs::symlink_metadata(workdir.join(&folder)).is_err();
+            if missing && !out.contains(&folder) {
+                out.push(folder);
+            }
+        }
+    }
+    out
+}
+
+/// Every file and link under the folder `rel`, never entering a link or a `.git`.
+fn files_under(workdir: &Path, rel: &str, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(workdir.join(rel)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case(".git") {
+            continue;
+        }
+        let path = format!("{rel}/{name}");
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => files_under(workdir, &path, out),
+            Ok(_) => out.push(path),
+            Err(_) => {}
+        }
+    }
+}
+
+/// What a discard of `paths` can destroy: each named path (a tracked path absent on disk
+/// too, saved as absent), and every file under a named folder, ignored ones included.
+/// Submodules are skipped.
+fn discard_copy_set(repo: &Repo, gix: &gix::Repository, paths: &[String]) -> Result<Vec<String>> {
+    let mut index: Option<Option<gix::index::File>> = None;
+    let mut entry_mode = |name: &str| -> Result<Option<gix::index::entry::Mode>> {
+        if index.is_none() {
+            index = Some(read_index(&gix.index_path(), gix.object_hash())?);
+        }
+        Ok(index
+            .as_ref()
+            .and_then(Option::as_ref)
+            .and_then(|i| i.entry_by_path(name.as_bytes().as_bstr()))
+            .map(|e| e.mode))
+    };
+    let mut out = Vec::new();
+    for path in paths {
+        let name = path.strip_suffix('/').unwrap_or(path);
+        if repo.check_relative(name).is_err() {
+            continue;
+        }
+        match tree_entry_at(repo.workdir(), name) {
+            Ok(TreeEntry::Found(meta)) if meta.is_dir() => {
+                if entry_mode(name)? != Some(gix::index::entry::Mode::COMMIT) {
+                    files_under(repo.workdir(), name, &mut out);
+                }
+            }
+            Ok(TreeEntry::Found(_)) => out.push(name.to_owned()),
+            Ok(TreeEntry::Missing) => {
+                if entry_mode(name)?.is_some() {
+                    out.push(name.to_owned());
+                }
+            }
+            Ok(TreeEntry::Blocked) | Err(_) => {}
+        }
+    }
+    let mut seen = HashSet::new();
+    out.retain(|p| seen.insert(p.clone()));
+    Ok(out)
+}
+
+/// The commit whose full id `oid` is, if it is one (a reset names its target by id).
+fn target_commit(gix: &gix::Repository, oid: &str) -> Option<ObjectId> {
+    let id = ObjectId::from_hex(oid.as_bytes()).ok()?;
+    gix.find_commit(id).ok().map(|commit| commit.id)
+}
+
+/// Whether the write a confirmation was promised undo for is this one: a discard of a
+/// subset of the paths asked about, or a hard reset to the commit asked about.
+fn promise_covers(promised: Option<CoverRequest>, spec: &StepSpec) -> bool {
+    match (promised, spec.kind, &spec.args) {
+        (
+            Some(CoverRequest::Discard { paths: asked }),
+            StepKind::Discard,
+            StepArgs::Paths(paths),
+        ) => paths.iter().all(|path| asked.contains(path)),
+        (
+            Some(CoverRequest::ResetHard { oid: asked }),
+            StepKind::ResetHard,
+            StepArgs::Reset { oid },
+        ) => asked == *oid,
+        _ => false,
+    }
+}
+
+fn list_failed(message: &str, e: &dyn std::fmt::Display) -> CoreError {
+    io_error(message.into(), e)
+}
+
+/// The hard-reset copy set: every path the status lists as staged or unstaged
+/// (tracked changes, staged new files, deletions), plus, for each blob path `P` of the
+/// target commit's tree that is not in the current index, `P` itself if a file or
+/// symbolic link is there (if a folder is there, every file under it), and each proper
+/// prefix of any `P` that is a file or symbolic link not in the index. Sorted.
+#[doc(hidden)]
+pub fn hard_reset_copy_set(repo: &Repo, target: ObjectId) -> Result<Vec<String>> {
+    const FAILED: &str = "Could not list what a hard reset would overwrite.";
+    let status = status_now(repo)?;
+    let mut set = BTreeSet::new();
+    for change in status.staged.iter().chain(&status.unstaged) {
+        if change.kind == ChangeKind::Untracked {
+            continue;
+        }
+        set.insert(change.path.clone());
+        if let Some(old) = &change.old_path {
+            set.insert(old.clone());
+        }
+    }
+    set.extend(status.conflicted.iter().cloned());
+
+    let gix = repo.gix_for_read()?;
+    let index = gix.index_or_empty().map_err(|e| list_failed(FAILED, &e))?;
+    let tracked = |path: &str| index.entry_by_path(BStr::new(path)).is_some();
+    let tree = gix
+        .find_commit(target)
+        .map_err(|e| list_failed(FAILED, &e))?
+        .tree()
+        .map_err(|e| list_failed(FAILED, &e))?;
+    let entries = tree
+        .traverse()
+        .breadthfirst
+        .files()
+        .map_err(|e| list_failed(FAILED, &e))?;
+    let workdir = repo.workdir();
+    let mut prefixes = HashSet::new();
+    for entry in entries {
+        if !entry.mode.is_blob_or_symlink() {
+            continue;
+        }
+        let Ok(path) = entry.filepath.to_str() else {
+            continue;
+        };
+        let mut at = 0;
+        while let Some(slash) = path[at..].find('/') {
+            let prefix = &path[..at + slash];
+            at += slash + 1;
+            if !prefixes.insert(prefix.to_owned()) {
+                continue;
+            }
+            let is_file =
+                std::fs::symlink_metadata(workdir.join(prefix)).is_ok_and(|meta| !meta.is_dir());
+            if is_file && !tracked(prefix) {
+                set.insert(prefix.to_owned());
+            }
+        }
+        if tracked(path) {
+            continue;
+        }
+        match tree_entry_at(workdir, path) {
+            Ok(TreeEntry::Found(meta)) if meta.is_dir() => {
+                let mut under = Vec::new();
+                files_under(workdir, path, &mut under);
+                set.extend(under);
+            }
+            Ok(TreeEntry::Found(_)) => {
+                set.insert(path.to_owned());
+            }
+            _ => {}
+        }
+    }
+    Ok(set.into_iter().collect())
+}
+
+/// The status as the app reads it: in-process, or by `git status` when the repository
+/// configures a filter driver, whose program must not run inside memegit.
+fn status_now(repo: &Repo) -> Result<Status> {
+    match status_route(repo)? {
+        StatusRoute::InProcess => status_with_gix(repo),
+        StatusRoute::Git => status_with_git(repo, &platform::locate_git()?),
+    }
+}
+
+/// Whether a tracked file has a staged or unstaged change, or a conflict.
+fn uncommitted(repo: &Repo) -> Result<bool> {
+    let status = status_now(repo)?;
+    Ok(!status.staged.is_empty()
+        || !status.conflicted.is_empty()
+        || status
+            .unstaged
+            .iter()
+            .any(|change| change.kind != ChangeKind::Untracked))
+}
+
+/// The paths an apply or pop of stash `oid` changed: the status after (staged, unstaged,
+/// untracked files), the stash's changes against its first parent, and its untracked
+/// files. Sorted.
+fn stash_changed_paths(repo: &Repo, gix: &gix::Repository, oid: &str) -> Result<Vec<String>> {
+    const FAILED: &str = "Could not read what the stash changed.";
+    let status = status_now(repo)?;
+    let mut set = BTreeSet::new();
+    for change in status.staged.iter().chain(&status.unstaged) {
+        match change.path.strip_suffix('/') {
+            Some(folder) if change.kind == ChangeKind::Untracked => {
+                let mut under = Vec::new();
+                files_under(repo.workdir(), folder, &mut under);
+                set.extend(under);
+            }
+            _ => {
+                set.insert(change.path.clone());
+            }
+        }
+        if let Some(old) = &change.old_path {
+            set.insert(old.clone());
+        }
+    }
+    set.extend(status.conflicted.iter().cloned());
+
+    let Some(stash) = ObjectId::from_hex(oid.as_bytes())
+        .ok()
+        .and_then(|id| gix.find_commit(id).ok())
+    else {
+        return Ok(set.into_iter().collect());
+    };
+    let files_of = |commit: ObjectId| -> Result<HashMap<String, (ObjectId, u16)>> {
+        let tree = gix
+            .find_commit(commit)
+            .map_err(|e| list_failed(FAILED, &e))?
+            .tree()
+            .map_err(|e| list_failed(FAILED, &e))?;
+        Ok(tree
+            .traverse()
+            .breadthfirst
+            .files()
+            .map_err(|e| list_failed(FAILED, &e))?
+            .into_iter()
+            .filter(|e| e.mode.is_blob_or_symlink())
+            .filter_map(|e| {
+                let path = e.filepath.to_str().ok()?.to_owned();
+                Some((path, (e.oid, e.mode.value())))
+            })
+            .collect())
+    };
+    let parents: Vec<ObjectId> = stash.parent_ids().map(|id| id.detach()).collect();
+    let stashed = files_of(stash.id)?;
+    if let Some(first) = parents.first() {
+        let base = files_of(*first)?;
+        for (path, entry) in &stashed {
+            if base.get(path) != Some(entry) {
+                set.insert(path.clone());
+            }
+        }
+        set.extend(
+            base.keys()
+                .filter(|path| !stashed.contains_key(*path))
+                .cloned(),
+        );
+    }
+    if let Some(untracked) = parents.get(2) {
+        set.extend(files_of(*untracked)?.into_keys());
+    }
+    Ok(set.into_iter().collect())
 }

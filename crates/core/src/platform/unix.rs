@@ -42,6 +42,26 @@ pub(super) fn is_executable(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Execute bits on where the file can be read (as Git checks an executable out), or off.
+pub(super) fn set_executable(path: &Path, on: bool) -> io::Result<()> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mode = meta.permissions().mode() & 0o7777;
+    let mode = match on {
+        true => mode | ((mode & 0o444) >> 2),
+        false => mode & !0o111,
+    };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+/// A symbolic link at `at` to `target`, its bytes as given.
+pub(super) fn make_symlink(target: &[u8], at: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), at)
+}
+
 /// Device and inode of the folder at `path`, not following a symbolic link.
 pub(super) fn dir_identity(path: &Path) -> super::DirIdentity {
     use std::os::unix::fs::MetadataExt;
