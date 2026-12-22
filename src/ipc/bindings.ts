@@ -97,6 +97,11 @@ export const commands = {
 	 */
 	promptHelperMissing: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("prompt_helper_missing", undefined, options),
 	/**
+	 * The Git command template of every write variant, for the interface's previews; read
+	 * once at start.
+	 */
+	previewTemplates: (options?: InvokeOptions) => __TAURI_INVOKE<PreviewTemplate[]>("preview_templates", undefined, options),
+	/**
 	 * Creates branch `name` at `start` (branch, remote branch, tag or full commit id),
 	 * switching to it when `checkout`.
 	 */
@@ -904,6 +909,18 @@ export type OpProgress_Serialize = {
 export type Person = {
 	name: string,
 	email: string,
+};
+
+/**
+ *  One variant of a write operation: where the core chooses between commands, each
+ *  choice is its own key.
+ */
+export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved";
+
+/**  A key and its template, as the interface reads them. */
+export type PreviewTemplate = {
+	key: PreviewKey,
+	template: string,
 };
 
 /**  Where the asking Git run works. */

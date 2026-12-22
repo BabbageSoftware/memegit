@@ -50,6 +50,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::misc::settings_set_graph_commit_limit,
             commands::misc::shell_env_fallback,
             commands::misc::prompt_helper_missing,
+            commands::misc::preview_templates,
             commands::history::branch_create,
             commands::history::branch_switch,
             commands::history::checkout_detached,

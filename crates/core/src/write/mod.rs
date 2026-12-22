@@ -9,6 +9,7 @@ pub mod env;
 pub mod history_ops;
 mod index_ops;
 pub mod patch;
+pub mod preview;
 pub mod progress;
 pub mod queue;
 pub mod remote_ops;

@@ -1,0 +1,474 @@
+//! The Git command each write variant runs, as a template for the interface's previews:
+//! the logged command with its variable arguments as placeholders in angle brackets
+//! (`<branch>`, `<commit>`, `<paths>`). Every literal word the core passes is kept,
+//! safety flags included, so a preview, the receipt and the operation log show the same
+//! text. `tests/preview.rs` runs each variant and checks its logged command against its
+//! template with [`matches`].
+
+use serde::{Deserialize, Serialize};
+
+use crate::write::runner::split_display;
+
+/// `git` with the options remote operations place before their subcommand (remote_ops'
+/// `NO_PROGRAM_TRANSPORTS`), then `$rest`.
+macro_rules! remote {
+    ($rest:literal) => {
+        concat!(
+            "git -c protocol.ext.allow=never -c protocol.fd.allow=never ",
+            $rest
+        )
+    };
+}
+
+/// One variant of a write operation: where the core chooses between commands, each
+/// choice is its own key.
+#[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PreviewKey {
+    Fetch,
+    Pull,
+    Push,
+    PushSetUpstream,
+    PushForce,
+    PushForceSetUpstream,
+    Clone,
+    BranchCreate,
+    BranchCreateSwitch,
+    SwitchLocal,
+    SwitchTrack,
+    CheckoutDetached,
+    BranchRename,
+    BranchDelete,
+    BranchDeleteForce,
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+    ResetSoft,
+    ResetMixed,
+    ResetHard,
+    StashSave,
+    StashSaveMessage,
+    StashApply,
+    StashPop,
+    StashDrop,
+    Commit,
+    CommitAmend,
+    Stage,
+    Unstage,
+    UnstageUnborn,
+    StageLines,
+    UnstageLines,
+    DiscardTracked,
+    DiscardFiles,
+    DiscardFolders,
+    MergeContinue,
+    RebaseContinue,
+    CherryPickContinue,
+    RevertContinue,
+    RebaseSkip,
+    CherryPickSkip,
+    RevertSkip,
+    MergeAbort,
+    RebaseAbort,
+    CherryPickAbort,
+    RevertAbort,
+    TakeOurs,
+    TakeTheirs,
+    TakeDeletion,
+    MarkResolved,
+}
+
+impl PreviewKey {
+    /// Every key, in declaration order.
+    pub const ALL: [PreviewKey; 52] = [
+        PreviewKey::Fetch,
+        PreviewKey::Pull,
+        PreviewKey::Push,
+        PreviewKey::PushSetUpstream,
+        PreviewKey::PushForce,
+        PreviewKey::PushForceSetUpstream,
+        PreviewKey::Clone,
+        PreviewKey::BranchCreate,
+        PreviewKey::BranchCreateSwitch,
+        PreviewKey::SwitchLocal,
+        PreviewKey::SwitchTrack,
+        PreviewKey::CheckoutDetached,
+        PreviewKey::BranchRename,
+        PreviewKey::BranchDelete,
+        PreviewKey::BranchDeleteForce,
+        PreviewKey::Merge,
+        PreviewKey::Rebase,
+        PreviewKey::CherryPick,
+        PreviewKey::Revert,
+        PreviewKey::ResetSoft,
+        PreviewKey::ResetMixed,
+        PreviewKey::ResetHard,
+        PreviewKey::StashSave,
+        PreviewKey::StashSaveMessage,
+        PreviewKey::StashApply,
+        PreviewKey::StashPop,
+        PreviewKey::StashDrop,
+        PreviewKey::Commit,
+        PreviewKey::CommitAmend,
+        PreviewKey::Stage,
+        PreviewKey::Unstage,
+        PreviewKey::UnstageUnborn,
+        PreviewKey::StageLines,
+        PreviewKey::UnstageLines,
+        PreviewKey::DiscardTracked,
+        PreviewKey::DiscardFiles,
+        PreviewKey::DiscardFolders,
+        PreviewKey::MergeContinue,
+        PreviewKey::RebaseContinue,
+        PreviewKey::CherryPickContinue,
+        PreviewKey::RevertContinue,
+        PreviewKey::RebaseSkip,
+        PreviewKey::CherryPickSkip,
+        PreviewKey::RevertSkip,
+        PreviewKey::MergeAbort,
+        PreviewKey::RebaseAbort,
+        PreviewKey::CherryPickAbort,
+        PreviewKey::RevertAbort,
+        PreviewKey::TakeOurs,
+        PreviewKey::TakeTheirs,
+        PreviewKey::TakeDeletion,
+        PreviewKey::MarkResolved,
+    ];
+
+    /// The logged command with its variable arguments as placeholders (S1).
+    pub fn template(self) -> &'static str {
+        match self {
+            // remote_ops
+            PreviewKey::Fetch => remote!("fetch --all --prune --progress"),
+            PreviewKey::Pull => remote!("pull --progress"),
+            PreviewKey::Push => {
+                remote!("push --progress --porcelain --no-follow-tags -- <remote> <refspec>")
+            }
+            PreviewKey::PushSetUpstream => remote!(
+                "push --progress --porcelain --no-follow-tags --set-upstream -- <remote> <refspec>"
+            ),
+            PreviewKey::PushForce => remote!(
+                "push --progress --porcelain --no-follow-tags --force-with-lease=<lease> -- <remote> <refspec>"
+            ),
+            PreviewKey::PushForceSetUpstream => remote!(
+                "push --progress --porcelain --no-follow-tags --set-upstream --force-with-lease=<lease> -- <remote> <refspec>"
+            ),
+            PreviewKey::Clone => remote!("clone --progress -- <url> <folder>"),
+            // branch_ops
+            PreviewKey::BranchCreate => "git branch --end-of-options <name> <start>",
+            PreviewKey::BranchCreateSwitch => "git switch --create <name> --end-of-options <start>",
+            PreviewKey::SwitchLocal => "git switch --no-guess --end-of-options <branch>",
+            PreviewKey::SwitchTrack => {
+                "git switch --create <branch> --track --end-of-options <remote-branch>"
+            }
+            PreviewKey::CheckoutDetached => "git switch --detach --end-of-options <commit>",
+            PreviewKey::BranchRename => "git branch --move --end-of-options <branch> <new-name>",
+            PreviewKey::BranchDelete => "git branch -d --end-of-options <branch>",
+            PreviewKey::BranchDeleteForce => "git branch -D --end-of-options <branch>",
+            // history_ops
+            PreviewKey::Merge => "git merge --no-edit --end-of-options <branch>",
+            PreviewKey::Rebase => "git rebase --end-of-options <branch>",
+            PreviewKey::CherryPick => "git cherry-pick --end-of-options <commit>",
+            PreviewKey::Revert => "git revert --no-edit --end-of-options <commit>",
+            PreviewKey::ResetSoft => "git reset --quiet --soft --end-of-options <commit> --",
+            PreviewKey::ResetMixed => "git reset --quiet --mixed --end-of-options <commit> --",
+            PreviewKey::ResetHard => "git reset --quiet --hard --end-of-options <commit> --",
+            // stash_ops
+            PreviewKey::StashSave => "git stash push --include-untracked --",
+            PreviewKey::StashSaveMessage => {
+                "git stash push --include-untracked --message=<message> --"
+            }
+            PreviewKey::StashApply => "git stash apply <stash>",
+            PreviewKey::StashPop => "git stash pop <stash>",
+            PreviewKey::StashDrop => "git stash drop <stash>",
+            // commit_ops
+            PreviewKey::Commit => "git commit -F -",
+            PreviewKey::CommitAmend => "git commit -F - --amend --allow-empty",
+            // index_ops
+            PreviewKey::Stage => "git add --all --pathspec-from-file=- --pathspec-file-nul --",
+            PreviewKey::Unstage => {
+                "git restore --staged --pathspec-from-file=- --pathspec-file-nul --"
+            }
+            PreviewKey::UnstageUnborn => {
+                "git reset --quiet --pathspec-from-file=- --pathspec-file-nul --"
+            }
+            PreviewKey::StageLines => {
+                "git apply --cached --whitespace=nowarn --no-ignore-whitespace -"
+            }
+            PreviewKey::UnstageLines => {
+                "git apply --cached --whitespace=nowarn --no-ignore-whitespace --reverse -"
+            }
+            PreviewKey::DiscardTracked => {
+                "git restore --worktree --pathspec-from-file=- --pathspec-file-nul --"
+            }
+            PreviewKey::DiscardFiles => "git clean -f -q -x -- <paths>",
+            PreviewKey::DiscardFolders => "git clean -f -q -d -- <paths>",
+            // conflict_ops
+            PreviewKey::MergeContinue => "git merge --continue",
+            PreviewKey::RebaseContinue => "git rebase --continue",
+            PreviewKey::CherryPickContinue => "git cherry-pick --continue",
+            PreviewKey::RevertContinue => "git revert --continue",
+            PreviewKey::RebaseSkip => "git rebase --skip",
+            PreviewKey::CherryPickSkip => "git cherry-pick --skip",
+            PreviewKey::RevertSkip => "git revert --skip",
+            PreviewKey::MergeAbort => "git merge --abort",
+            PreviewKey::RebaseAbort => "git rebase --abort",
+            PreviewKey::CherryPickAbort => "git cherry-pick --abort",
+            PreviewKey::RevertAbort => "git revert --abort",
+            PreviewKey::TakeOurs => "git checkout-index --force --stage=2 -- <path>",
+            PreviewKey::TakeTheirs => "git checkout-index --force --stage=3 -- <path>",
+            PreviewKey::TakeDeletion => "git --literal-pathspecs rm --quiet --force -- <path>",
+            PreviewKey::MarkResolved => "git update-index --add --remove -- <path>",
+        }
+    }
+}
+
+/// A key and its template, as the interface reads them.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
+pub struct PreviewTemplate {
+    pub key: PreviewKey,
+    pub template: String,
+}
+
+/// Every key's template, in [`PreviewKey::ALL`] order.
+pub fn templates() -> Vec<PreviewTemplate> {
+    PreviewKey::ALL
+        .into_iter()
+        .map(|key| PreviewTemplate {
+            key,
+            template: key.template().to_string(),
+        })
+        .collect()
+}
+
+/// Whether `command`, as the operation log records it, is an instance of `template`.
+///
+/// Both are compared word by word, `command` split with [`split_display`]. A template
+/// word that is wholly a placeholder (`<paths>`) matches one or more consecutive
+/// arguments; a word that mixes literal text and placeholders (`--message=<message>`)
+/// matches one argument holding the literal parts in order, each placeholder standing for
+/// at least one character; any other word must equal its argument.
+pub fn matches(template: &str, command: &str) -> bool {
+    let Some(args) = split_display(command) else {
+        return false;
+    };
+    let words: Vec<&str> = std::iter::once("git")
+        .chain(args.iter().map(String::as_str))
+        .collect();
+    let pattern: Vec<&str> = template.split(' ').collect();
+    match_words(&pattern, &words)
+}
+
+fn match_words(pattern: &[&str], words: &[&str]) -> bool {
+    let Some((first, pattern)) = pattern.split_first() else {
+        return words.is_empty();
+    };
+    if is_placeholder(first) {
+        return (1..=words.len()).any(|taken| match_words(pattern, &words[taken..]));
+    }
+    words
+        .split_first()
+        .is_some_and(|(word, words)| match_word(first, word) && match_words(pattern, words))
+}
+
+/// `<name>`: a placeholder and nothing else.
+fn is_placeholder(word: &str) -> bool {
+    word.len() > 2
+        && word.starts_with('<')
+        && word.ends_with('>')
+        && !word[1..word.len() - 1].contains(['<', '>'])
+}
+
+/// One template word against one argument.
+fn match_word(pattern: &str, arg: &str) -> bool {
+    if !pattern.contains('<') {
+        return pattern == arg;
+    }
+    match_parts(&parts(pattern), arg)
+}
+
+/// A template word cut into literal text (`Some`) and placeholders (`None`).
+fn parts(word: &str) -> Vec<Option<&str>> {
+    let mut parts = Vec::new();
+    let mut rest = word;
+    while let Some(open) = rest.find('<') {
+        let Some(close) = rest[open..].find('>') else {
+            break;
+        };
+        if open > 0 {
+            parts.push(Some(&rest[..open]));
+        }
+        parts.push(None);
+        rest = &rest[open + close + 1..];
+    }
+    if !rest.is_empty() {
+        parts.push(Some(rest));
+    }
+    parts
+}
+
+fn match_parts(parts: &[Option<&str>], arg: &str) -> bool {
+    match parts.split_first() {
+        None => arg.is_empty(),
+        Some((Some(literal), parts)) => arg
+            .strip_prefix(literal)
+            .is_some_and(|rest| match_parts(parts, rest)),
+        Some((None, parts)) => arg
+            .char_indices()
+            .map(|(at, c)| at + c.len_utf8())
+            .any(|end| match_parts(parts, &arg[end..])),
+    }
+}
+
+/// Each public async method in `src/write/` that runs Git, with the keys it may run.
+pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
+    (
+        "branch_create",
+        &[PreviewKey::BranchCreate, PreviewKey::BranchCreateSwitch],
+    ),
+    (
+        "branch_switch",
+        &[PreviewKey::SwitchLocal, PreviewKey::SwitchTrack],
+    ),
+    ("checkout_detached", &[PreviewKey::CheckoutDetached]),
+    ("branch_rename", &[PreviewKey::BranchRename]),
+    (
+        "branch_delete",
+        &[PreviewKey::BranchDelete, PreviewKey::BranchDeleteForce],
+    ),
+    ("commit", &[PreviewKey::Commit, PreviewKey::CommitAmend]),
+    (
+        "op_continue",
+        &[
+            PreviewKey::MergeContinue,
+            PreviewKey::RebaseContinue,
+            PreviewKey::CherryPickContinue,
+            PreviewKey::RevertContinue,
+        ],
+    ),
+    (
+        "op_skip",
+        &[
+            PreviewKey::RebaseSkip,
+            PreviewKey::CherryPickSkip,
+            PreviewKey::RevertSkip,
+        ],
+    ),
+    (
+        "op_abort",
+        &[
+            PreviewKey::MergeAbort,
+            PreviewKey::RebaseAbort,
+            PreviewKey::CherryPickAbort,
+            PreviewKey::RevertAbort,
+        ],
+    ),
+    (
+        "conflict_take",
+        &[
+            PreviewKey::TakeOurs,
+            PreviewKey::TakeTheirs,
+            PreviewKey::TakeDeletion,
+        ],
+    ),
+    ("conflict_mark_resolved", &[PreviewKey::MarkResolved]),
+    ("merge", &[PreviewKey::Merge]),
+    ("rebase", &[PreviewKey::Rebase]),
+    ("cherry_pick", &[PreviewKey::CherryPick]),
+    ("revert", &[PreviewKey::Revert]),
+    (
+        "reset",
+        &[
+            PreviewKey::ResetSoft,
+            PreviewKey::ResetMixed,
+            PreviewKey::ResetHard,
+        ],
+    ),
+    ("stage", &[PreviewKey::Stage]),
+    ("unstage", &[PreviewKey::Unstage, PreviewKey::UnstageUnborn]),
+    ("stage_lines", &[PreviewKey::StageLines]),
+    ("unstage_lines", &[PreviewKey::UnstageLines]),
+    (
+        "discard",
+        &[
+            PreviewKey::DiscardTracked,
+            PreviewKey::DiscardFiles,
+            PreviewKey::DiscardFolders,
+        ],
+    ),
+    ("clone", &[PreviewKey::Clone]),
+    ("clone_with_start", &[PreviewKey::Clone]),
+    ("fetch", &[PreviewKey::Fetch]),
+    ("pull", &[PreviewKey::Pull]),
+    (
+        "push",
+        &[
+            PreviewKey::Push,
+            PreviewKey::PushSetUpstream,
+            PreviewKey::PushForce,
+            PreviewKey::PushForceSetUpstream,
+        ],
+    ),
+    (
+        "stash_save",
+        &[PreviewKey::StashSave, PreviewKey::StashSaveMessage],
+    ),
+    ("stash_apply", &[PreviewKey::StashApply]),
+    ("stash_pop", &[PreviewKey::StashPop]),
+    ("stash_drop", &[PreviewKey::StashDrop]),
+];
+
+/// Public async methods in `src/write/` that run no working Git command.
+pub const NO_PREVIEW: &[&str] = &["push_target", "file_write"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_literal_words_and_placeholders() {
+        assert!(matches(
+            "git stash apply <stash>",
+            "git stash apply 'stash@{0}'"
+        ));
+        assert!(matches(
+            "git clean -f -q -x -- <paths>",
+            "git clean -f -q -x -- a.txt 'b c.txt'"
+        ));
+        // A placeholder stands for one or more arguments.
+        assert!(!matches(
+            "git clean -f -q -x -- <paths>",
+            "git clean -f -q -x --"
+        ));
+        assert!(!matches(
+            "git merge --no-edit --end-of-options <branch>",
+            "git merge --end-of-options x"
+        ));
+        assert!(matches(
+            "git stash push --include-untracked --message=<message> --",
+            "git stash push --include-untracked '--message=two words' --"
+        ));
+        assert!(!matches(
+            "git stash push --include-untracked --message=<message> --",
+            "git stash push --include-untracked --message= --"
+        ));
+        assert!(matches(
+            "git -c a=b clone --progress -- <url> <folder>",
+            "git -c a=b clone --progress -- https://h/r.git /tmp/r"
+        ));
+    }
+
+    #[test]
+    fn templates_hold_every_key_once() {
+        let t = templates();
+        assert_eq!(t.len(), 52);
+        assert_eq!(
+            t.iter()
+                .map(|p| p.key)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            52
+        );
+        assert!(t.iter().all(|p| p.template.starts_with("git ")));
+    }
+}
