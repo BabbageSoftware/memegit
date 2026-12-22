@@ -13,6 +13,13 @@
  * scrolls with the rows, and Down from the last row reads it out. A commit asked for
  * (a reference to show, or the selection) that the walk reached and did not load gets an
  * informational notice saying it is older than the commits loaded.
+ *
+ * Every graph is built in a scope (All, Current branch, Mine) the core reports with it;
+ * the owner hears the scope, the limit and the e-mail through `onInfo`, and `setScope`
+ * asks the core for another. A complete Mine graph with no rows says why, in the place of
+ * the end line. A commit to show that the scope left out changes the scope to All, once,
+ * and a notice says so when its row is found. After a scope change the view goes to the
+ * selected commit, or to the top when the selection is dropped or there is none.
  */
 import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
 import { commands, type GraphLength, type GraphRow, type GraphScope, type RepoId } from "../../ipc/bindings";
@@ -21,7 +28,7 @@ import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
 import { notifyInfo } from "../oplog/Notice";
 import type { CommitTarget } from "../refs/actions";
 import { drawGraph, readTheme, ROW_HEIGHT, TextFitter, type Theme, visibleRange } from "./draw";
-import { endLine, olderThanLoaded } from "./limitText";
+import { endLine, NO_EMAIL, noneMine, olderThanLoaded, SHOWING_ALL } from "./limitText";
 import { createRowCache, type RowCache } from "./rowCache";
 
 /**
@@ -38,7 +45,9 @@ export type GraphHandle = {
    * Selects commit `oid` and scrolls to it, now or when the walk reaches it. Does
    * nothing if the walk completes without it, except when the walk reached it and stopped
    * at its limit before loading it: then a notice says the commit is older than the
-   * commits loaded. Scrolling by hand, choosing a row or another selection cancels it.
+   * commits loaded. A commit the graph's scope left out changes the scope to All (once)
+   * and is shown there, with a notice saying so. Scrolling by hand, choosing a row or
+   * another selection cancels it.
    */
   reveal(oid: string): void;
   /**
@@ -48,6 +57,11 @@ export type GraphHandle = {
   showRow(index: number, generation: number): void;
   /** Moves focus to the graph. */
   focus(): void;
+  /**
+   * Asks the core to rebuild the graph in `scope` and follows the graph it answers with,
+   * whatever its scope: the owner learns the scope through `onInfo`, never from here.
+   */
+  setScope(scope: GraphScope): void;
   /**
    * The selected row as the view last found it; null while unknown. Optional in the type
    * only so stand-in handles in tests need not have it; `GraphCanvas`'s always does.
@@ -67,24 +81,29 @@ type Props = {
   scrollTop?: number;
   /** The scroll position, as it changes (kept for when the tab is shown again). */
   onScrolled?: (top: number) => void;
+  /** The scope, limit or e-mail of the graph in place changed (first: when it is known). */
+  onInfo?: (info: GraphInfo) => void;
   ref?: Ref<GraphHandle>;
 };
 
-type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled"> & {
+type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo"> & {
   onLive: (text: string) => void;
-  /** The line below the last row, and its row; `null` when the graph is not cut. */
+  /**
+   * The line below the last row, and its row; `null` when the graph is not cut and is
+   * not a complete Mine graph with no rows.
+   */
   onEnd: (end: { row: number; text: string } | null) => void;
 };
 
-export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, scrollTop = 0, onScrolled, ref }: Props) {
+export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, scrollTop = 0, onScrolled, onInfo, ref }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const spacerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<GraphView | null>(null);
   const [live, setLive] = useState("");
   const [end, setEnd] = useState<{ row: number; text: string } | null>(null);
-  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onLive: setLive, onEnd: setEnd });
-  hooks.current = { onSelect, onError, onMenu, onScrolled, onLive: setLive, onEnd: setEnd };
+  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLive: setLive, onEnd: setEnd });
+  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLive: setLive, onEnd: setEnd };
   const selected = useRef(selectedOid);
   selected.current = selectedOid;
   const restoreTop = useRef(scrollTop);
@@ -112,6 +131,7 @@ export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, sc
       reveal: (oid: string) => viewRef.current?.reveal(oid),
       showRow: (index: number, generation: number) => viewRef.current?.showRow(index, generation),
       focus: () => scrollerRef.current?.focus(),
+      setScope: (scope: GraphScope) => viewRef.current?.setScope(scope),
       selectedCommit: () => viewRef.current?.selectedCommit() ?? null,
     }),
     [],
@@ -188,6 +208,20 @@ class GraphView {
   private revealOid: string | null = null;
   /** A `graph_index_of` is on its way. */
   private locating = false;
+  /** What the current generation was built with; null scope before the first report. */
+  private scope: GraphScope | null = null;
+  private limit = 0;
+  private email: string | null = null;
+  /**
+   * The commit to reveal for which the scope was changed to All because the scope left it
+   * out: asked once per reveal, and its row found gets the notice.
+   */
+  private widenedFor: string | null = null;
+  /**
+   * The scope just changed with a commit selected: the view goes to it once its row is
+   * found, or to the top when the selection is dropped.
+   */
+  private scopeMoved = false;
   private frame = 0;
   private disposed = false;
   private theme: Theme;
@@ -245,17 +279,33 @@ class GraphView {
     );
   }
 
+  setScope(scope: GraphScope) {
+    // The answer is the graph now in place: a new one in `scope`, or, when something
+    // replaced the graph in the same moment, the one before. Either is applied as is.
+    commands.graphSetScope(this.id, scope).then(
+      (len) => this.apply(len),
+      (e) => this.report(e),
+    );
+  }
+
   /** Takes in news of the graph's length, from `graph_len` or a progress event. */
   private apply(len: GraphLength) {
     if (this.disposed || len.generation < this.generation) return;
     const replaced = this.generation >= 0 && len.generation > this.generation;
     if (!replaced && len.generation === this.generation && len.known < this.known) return;
     if (replaced) this.held = Math.max(this.held, this.shownRows);
+    const email = len.email ?? null;
+    if (replaced && this.scope !== null && len.scope !== this.scope) this.scopeChanged();
+    const told = len.scope !== this.scope || len.limit !== this.limit || email !== this.email;
+    this.scope = len.scope;
+    this.limit = len.limit;
+    this.email = email;
+    if (told) this.hooks.current.onInfo?.({ scope: len.scope, limit: len.limit, email });
     this.generation = len.generation;
     this.known = len.known;
     this.complete = len.complete;
     this.truncated = len.complete && len.truncated === true;
-    this.hooks.current.onEnd(this.truncated ? { row: len.known, text: endLine("All", len.known) } : null);
+    this.hooks.current.onEnd(this.endText());
     this.cache.setKnown(len.known);
     this.cache.setGeneration(len.generation);
     if (replaced) this.selectedIndex = -1;
@@ -266,6 +316,24 @@ class GraphView {
     this.schedule();
   }
 
+  /** The line below the rows of the current graph, if it has one. */
+  private endText(): { row: number; text: string } | null {
+    if (this.complete && this.known === 0 && this.scope === "Mine") {
+      return { row: 0, text: this.email === null ? NO_EMAIL : noneMine(this.limit, this.truncated, this.email) };
+    }
+    return this.truncated ? { row: this.known, text: endLine(this.scope ?? "All", this.limit) } : null;
+  }
+
+  /**
+   * A graph in another scope replaced the one shown: its rows are other commits, so the
+   * position means nothing. The view goes to the selection once found, else to the top.
+   */
+  private scopeChanged() {
+    this.pendingTop = null;
+    this.scopeMoved = this.selectedOid !== null;
+    if (!this.scopeMoved) this.scroller.scrollTop = 0;
+  }
+
   /**
    * Sets the scroll height. Done here, not through React, so the height, the scroll
    * position and the rows drawn change in the same frame: a graph that ends above the
@@ -273,8 +341,8 @@ class GraphView {
    */
   private setShownRows() {
     const rows = Math.max(this.known, this.held);
-    // The end line of a cut graph takes one more row's height below the rows.
-    const height = (rows + (this.truncated && !this.held ? 1 : 0)) * ROW_HEIGHT;
+    // The end line takes one more row's height below the rows.
+    const height = (rows + (this.endText() && !this.held ? 1 : 0)) * ROW_HEIGHT;
     if (rows === this.shownRows && this.spacer.style.height === `${height}px`) return;
     this.shownRows = rows;
     this.spacer.style.height = `${height}px`;
@@ -290,6 +358,7 @@ class GraphView {
   select(oid: string | null) {
     if (oid === this.selectedOid) return;
     if (this.revealOid !== oid) this.revealOid = null;
+    this.scopeMoved = false;
     this.selectedOid = oid;
     this.selectedIndex = -1;
     this.selectedRow = null;
@@ -299,6 +368,8 @@ class GraphView {
   }
 
   reveal(oid: string) {
+    // A new reveal may change the scope again; the same one still on its way may not.
+    if (oid !== this.revealOid) this.widenedFor = null;
     this.revealOid = oid;
     this.locate();
   }
@@ -306,6 +377,7 @@ class GraphView {
   cancelReveal() {
     this.revealOid = null;
     this.pendingTop = null;
+    this.scopeMoved = false;
   }
 
   showRow(index: number, generation: number) {
@@ -335,7 +407,7 @@ class GraphView {
     if (!oid) return;
     this.locating = true;
     commands.graphIndexOf(this.id, oid).then(
-      ({ generation, index, past_limit }) => {
+      ({ generation, index, past_limit, outside_scope }) => {
         this.locating = false;
         if (this.disposed) return;
         if (generation > this.generation) return this.refresh();
@@ -349,17 +421,40 @@ class GraphView {
               this.hooks.current.onSelect(oid);
             }
             this.revealRow(index);
+            if (this.widenedFor === oid) {
+              this.widenedFor = null;
+              notifyInfo(SHOWING_ALL);
+            }
           }
           if (oid === this.selectedOid) this.foundAt(index);
+        } else if (oid === this.revealOid && outside_scope) {
+          // The commit to show has no row because of the scope: the scope changes to All,
+          // once for this reveal, and the reveal waits for the All graph. Until then (the
+          // core may answer with the graph before, still in this scope) nothing more is
+          // asked; a selection the scope leaves out is only dropped, below.
+          if (this.widenedFor !== oid) {
+            this.widenedFor = oid;
+            this.setScope("All");
+          }
         } else if (this.complete) {
           // The walk is over and the commit is not in this graph. A reference to show
           // changes nothing; the selection, if it was this commit, is gone. A commit the
           // walk reached and did not load because it stopped at its limit is older than
           // the rows loaded: that is said. Any other (a stash, a commit no longer in the
           // history) is not in the history the graph walks, so nothing is said.
-          if (past_limit) notifyInfo(olderThanLoaded(this.known));
-          if (oid === this.revealOid) this.revealOid = null;
-          else if (oid === this.selectedOid) this.hooks.current.onSelect(null);
+          // A commit the scope left out (`outside_scope`) is only so for the commit to
+          // reveal, above. N is the limit the graph was built with, not its rows.
+          if (past_limit) notifyInfo(olderThanLoaded(this.limit));
+          if (oid === this.revealOid) {
+            this.revealOid = null;
+            this.widenedFor = null;
+          } else if (oid === this.selectedOid) {
+            if (this.scopeMoved) {
+              this.scopeMoved = false;
+              this.scroller.scrollTop = 0;
+            }
+            this.hooks.current.onSelect(null);
+          }
         }
         // The other commit may still need finding.
         if (oid !== (this.revealOid ?? (this.selectedIndex < 0 ? this.selectedOid : null))) this.locate();
@@ -373,6 +468,7 @@ class GraphView {
 
   /** The selected commit is at `index` in the current generation. */
   private foundAt(index: number) {
+    this.landAfterScopeChange(index);
     const row = this.cache.get(index);
     if (row) return this.found(index, row);
     this.selectedIndex = index;
@@ -387,10 +483,18 @@ class GraphView {
   }
 
   private found(index: number, row: GraphRow) {
+    this.landAfterScopeChange(index);
     this.selectedIndex = index;
     this.selectedRow = row;
     this.hooks.current.onLive(row.summary);
     this.schedule();
+  }
+
+  /** After a scope change, the view goes to the selected commit's row, once found. */
+  private landAfterScopeChange(index: number) {
+    if (!this.scopeMoved) return;
+    this.scopeMoved = false;
+    this.revealRow(index);
   }
 
   /** The selected commit as last found; null while unknown. */
@@ -403,6 +507,7 @@ class GraphView {
   /** Selects row `index` because the person chose it. */
   private choose(index: number, row: GraphRow) {
     this.revealOid = null;
+    this.scopeMoved = false;
     this.selectedOid = row.oid;
     this.found(index, row);
     this.scrollIntoView(index);
@@ -451,7 +556,7 @@ class GraphView {
         if (this.truncated && this.selectedIndex >= 0 && index === this.known) {
           // Past the last row of a cut graph: its end line, read out and scrolled to.
           this.scrollIntoView(index);
-          this.hooks.current.onLive(endLine("All", this.known));
+          this.hooks.current.onLive(endLine(this.scope ?? "All", this.limit));
           return true;
         }
         const row = index >= 0 && index < this.known ? this.cache.get(index) : undefined;

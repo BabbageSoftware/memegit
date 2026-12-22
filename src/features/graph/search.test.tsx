@@ -101,6 +101,7 @@ function renderBox() {
     reveal: () => {},
     showRow: (index, gen) => void shown.push([index, gen]),
     focus: vi.fn(),
+    setScope: vi.fn(),
   };
   (graph as { current: GraphHandle | null }).current = handle;
   render(<SearchBox repoId={3} graph={graph} />);

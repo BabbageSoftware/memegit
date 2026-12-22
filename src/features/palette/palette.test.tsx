@@ -155,7 +155,7 @@ beforeEach(() => {
   ]);
   loadPreviews(() => {});
   refsNow = REFS;
-  graphHandle = { refresh: vi.fn(), reveal: vi.fn(), showRow: vi.fn(), focus: vi.fn() };
+  graphHandle = { refresh: vi.fn(), reveal: vi.fn(), showRow: vi.fn(), focus: vi.fn(), setScope: vi.fn() };
 });
 
 afterEach(async () => {
