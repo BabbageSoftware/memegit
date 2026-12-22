@@ -22,7 +22,9 @@ use gix::bstr::{BStr, ByteSlice};
 use crate::read::commits::ChangeKind;
 use crate::read::diff::{TreeEntry, blob_id, tree_entry_at};
 use crate::read::status::{StatusRoute, status_route, status_with_gix};
-use crate::steps::engine::{Action, ActionRun, Check, Guard, PlanCtx, Planned, Refusal, cut_list};
+use crate::steps::engine::{
+    Action, ActionRun, Check, Guard, PlanCtx, Planned, Refusal, WorkFailed, cut_list,
+};
 use crate::steps::record::{HeadRecord, Recorded, UndoStore};
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::steps::{CannotUndo, Cover, CoverRequest, StepKind, UndoLine};
@@ -183,23 +185,36 @@ pub(crate) fn record_before(
         _ => None,
     };
     if let Some(paths) = set {
-        match save_content(repo, &gix, &paths, store.limit())? {
+        let limits = (store.limit(), store.file_limit());
+        match save_content(repo, &gix, &paths, limits)? {
             Content::Saved(saved) => {
                 record.new_folders = new_folders(repo.workdir(), &saved);
                 record.content = saved;
             }
+            outgrew @ (Content::TooLarge(_) | Content::TooManyFiles(_))
+                if promise_covers(store.promised(), spec) =>
+            {
+                let message = match outgrew {
+                    Content::TooManyFiles(files) => format!(
+                        "What undo needs is {files} files, more than the {} it keeps a copy of.",
+                        store.file_limit()
+                    ),
+                    _ => "What undo needs is larger than it keeps.".into(),
+                };
+                return Err(CoreError {
+                    kind: ErrorKind::Io,
+                    message,
+                    detail: Some(OUTGREW.into()),
+                    log_entry: None,
+                });
+            }
             Content::TooLarge(bytes) => {
-                if promise_covers(store.promised(), spec) {
-                    return Err(CoreError {
-                        kind: ErrorKind::Io,
-                        message: "What undo needs is larger than it keeps.".into(),
-                        detail: Some(OUTGREW.into()),
-                        log_entry: None,
-                    });
-                }
                 cannot = Some(CannotUndo::TooLarge {
                     megabytes: megabytes(bytes),
                 });
+            }
+            Content::TooManyFiles(files) => {
+                cannot = Some(CannotUndo::TooManyFiles { files });
             }
         }
     }
@@ -289,9 +304,15 @@ fn checksum(path: &Path) -> Option<[u8; 20]> {
     Some(out)
 }
 
-/// Whether a discard or hard reset asked about will be undoable (`limit`: the most
-/// content one step copies).
-pub(crate) fn cover(request: &CoverRequest, repo: &Repo, limit: u64) -> Result<Cover> {
+/// Whether a discard or hard reset asked about will be undoable (`limit`, `file_limit`:
+/// the most content and the most files one step copies). Every file it sizes is opened,
+/// so one the copy could not read is answered "cannot be undone" before it is promised.
+pub(crate) fn cover(
+    request: &CoverRequest,
+    repo: &Repo,
+    limit: u64,
+    file_limit: u32,
+) -> Result<Cover> {
     let gix = repo.gix_for_read()?;
     let paths = match request {
         CoverRequest::Discard { paths } => discard_copy_set(repo, &gix, paths)?,
@@ -301,13 +322,34 @@ pub(crate) fn cover(request: &CoverRequest, repo: &Repo, limit: u64) -> Result<C
         },
         CoverRequest::References => Vec::new(),
     };
-    let bytes = sizes(repo.workdir(), &paths).0;
-    Ok(if bytes > limit {
+    let (bytes, found) = sizes(repo.workdir(), &paths);
+    let files = file_count(&found);
+    let readable = || {
+        found.iter().all(|(path, meta)| match meta {
+            None => true,
+            Some(meta) if meta.file_type().is_symlink() => {
+                std::fs::read_link(repo.workdir().join(path)).is_ok()
+            }
+            Some(_) => std::fs::File::open(repo.workdir().join(path)).is_ok(),
+        })
+    };
+    Ok(if files > file_limit {
+        Cover {
+            undoable: false,
+            reason: Some(CannotUndo::TooManyFiles { files }),
+        }
+    } else if bytes > limit {
         Cover {
             undoable: false,
             reason: Some(CannotUndo::TooLarge {
                 megabytes: megabytes(bytes),
             }),
+        }
+    } else if !readable() {
+        // A file the copy cannot open: what undo needs could not be kept.
+        Cover {
+            undoable: false,
+            reason: Some(CannotUndo::NoCopy),
         }
     } else {
         Cover {
@@ -420,12 +462,46 @@ pub(crate) fn notes(ctx: &PlanCtx<'_>) -> Vec<String> {
     out
 }
 
-/// The saved paths that were files or links.
+/// The saved paths that were files or links. For a discard, only those the discard changed:
+/// a path whose state after the step is its state before (an ignored file Git's clean
+/// kept, a tracked file under a named folder) is never checked, listed or written back.
+/// Other kinds keep every saved path: in a hard-reset undo, `reset --keep` rewrites files
+/// the reset left as they were, and the write-back puts them back.
 fn present(ctx: &PlanCtx<'_>) -> Vec<(String, SavedKind, ObjectId)> {
+    let unchanged: HashSet<&str> = match ctx.spec.kind {
+        StepKind::Discard => {
+            let shaped: HashSet<&str> = ctx
+                .after
+                .files
+                .left_as
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect();
+            let after: HashMap<&str, PathState> = ctx
+                .after
+                .files
+                .paths
+                .iter()
+                .map(|(path, state)| (path.as_str(), *state))
+                .collect();
+            ctx.before
+                .files
+                .content
+                .iter()
+                .filter(|saved| {
+                    !shaped.contains(saved.path.as_str())
+                        && after.get(saved.path.as_str()) == Some(&saved.was)
+                })
+                .map(|saved| saved.path.as_str())
+                .collect()
+        }
+        _ => HashSet::new(),
+    };
     ctx.before
         .files
         .content
         .iter()
+        .filter(|saved| !unchanged.contains(saved.path.as_str()))
         .filter_map(|saved| match saved.was {
             PathState::Present { kind, id } => Some((saved.path.clone(), kind, id)),
             PathState::Absent => None,
@@ -638,9 +714,10 @@ fn saved_data_exists(
 
 /// Puts the index copy at `before` in place (no copy: removes the index), holding
 /// `index.lock` as Git does. The index gets the copy's modification time, the time Git
-/// gave it; when that cannot be set, nothing is put in place.
-fn put_index(repo: &Repo, before: Option<&Path>) -> Result<String> {
-    let gix = repo.gix_for_read()?;
+/// gave it; when that cannot be set, nothing is put in place. When `index.lock` cannot be
+/// taken, nothing was changed.
+fn put_index(repo: &Repo, before: Option<&Path>) -> std::result::Result<String, WorkFailed> {
+    let gix = repo.gix_for_read().map_err(WorkFailed::unchanged)?;
     let index = gix.index_path();
     let mut name = index.clone().into_os_string();
     name.push(".lock");
@@ -650,13 +727,13 @@ fn put_index(repo: &Repo, before: Option<&Path>) -> Result<String> {
         .create_new(true)
         .open(&lock)
         .map_err(|e| {
-            io_error(
+            WorkFailed::unchanged(io_error(
                 format!(
                     "Could not put the staging area back: {} exists (another Git may be running).",
                     lock.display()
                 ),
                 e,
-            )
+            ))
         })?;
     let done = match before {
         Some(copy) => std::fs::File::open(copy)
@@ -677,7 +754,7 @@ fn put_index(repo: &Repo, before: Option<&Path>) -> Result<String> {
     };
     if let Err(e) = done {
         let _ = std::fs::remove_file(&lock);
-        return Err(io_error("Could not put the staging area back.".into(), e));
+        return Err(io_error("Could not put the staging area back.".into(), e).into());
     }
     Ok(String::new())
 }
@@ -1091,12 +1168,16 @@ fn is_empty_folder(full: &Path) -> bool {
 }
 
 /// The in-process work of [`write_content_back`]: every path is checked first, so a
-/// path in the way stops it before anything is written.
-fn write_back(repo: &Repo, present: &[(String, SavedKind, ObjectId)]) -> Result<String> {
+/// path in the way stops it before anything is written. Safe to run again after it
+/// stopped part-way: a file that already holds its saved bytes is written once more.
+fn write_back(
+    repo: &Repo,
+    present: &[(String, SavedKind, ObjectId)],
+) -> std::result::Result<String, WorkFailed> {
     for (path, ..) in present {
-        writable(repo, path, true)?;
+        writable(repo, path, true).map_err(WorkFailed::unchanged)?;
     }
-    let gix = repo.gix_for_read()?;
+    let gix = repo.gix_for_read().map_err(WorkFailed::unchanged)?;
     for (path, kind, id) in present {
         parents(repo, path, true)?;
         let full = repo.workdir().join(path);
@@ -1151,7 +1232,9 @@ fn write_one(repo: &Repo, rel: &str, kind: SavedKind, bytes: &[u8]) -> Result<()
                     .open(&full)
                     .map_err(failed)?;
             }
-            save_file(repo, rel, bytes, None)?;
+            // No sync per file: the saved content stays in the object store, so a crash
+            // loses nothing, and a sync per file made a folder's undo take seconds.
+            save_file(repo, rel, bytes, None, false)?;
             platform::set_executable(&full, kind == SavedKind::Executable).map_err(failed)
         }
     }
@@ -1218,12 +1301,13 @@ pub(crate) fn remove_left_by_git(
         files(deleted.len())
     );
     let work = Arc::new(move |repo: &Repo| {
-        let remove =
-            git_wrote_or_nothing(repo, &deleted, &commits).map_err(|refusal| match refusal {
+        let remove = git_wrote_or_nothing(repo, &deleted, &commits).map_err(|refusal| {
+            WorkFailed::unchanged(match refusal {
                 Refusal::Moved(sentence) => CoreError::new(ErrorKind::Io, sentence),
                 Refusal::Failed(e) => e,
                 Refusal::Cannot(_) => CoreError::new(ErrorKind::Io, "The saved data is gone."),
-            })?;
+            })
+        })?;
         for path in &remove {
             std::fs::remove_file(repo.workdir().join(path))
                 .map_err(|e| io_error(format!("Could not remove {path:?}."), e))?;
@@ -1436,10 +1520,15 @@ pub(crate) fn remove_created(ctx: &PlanCtx<'_>) -> std::result::Result<Option<Ac
     }))
 }
 
-/// The in-process work of [`remove_created`].
-fn remove_paths(repo: &Repo, paths: &[String], folders: &[String]) -> Result<String> {
+/// The in-process work of [`remove_created`]: every path is checked first, so a path in
+/// the way stops it before anything is removed.
+fn remove_paths(
+    repo: &Repo,
+    paths: &[String],
+    folders: &[String],
+) -> std::result::Result<String, WorkFailed> {
     for path in paths {
-        writable(repo, path, false)?;
+        writable(repo, path, false).map_err(WorkFailed::unchanged)?;
     }
     for path in paths {
         let full = repo.workdir().join(path);
@@ -1448,7 +1537,8 @@ fn remove_paths(repo: &Repo, paths: &[String], folders: &[String]) -> Result<Str
                 return Err(CoreError::new(
                     ErrorKind::Io,
                     format!("{path:?} is a folder now; memegit does not remove it."),
-                ));
+                )
+                .into());
             }
             Ok(_) => std::fs::remove_file(&full)
                 .map_err(|e| io_error(format!("Could not remove {path:?}."), e))?,
@@ -1473,6 +1563,14 @@ enum Content {
     Saved(Vec<Saved>),
     /// Over the limit: the bytes counted.
     TooLarge(u64),
+    /// More files than the file limit: the files counted.
+    TooManyFiles(u32),
+}
+
+/// How many of `found` are files or links to copy.
+fn file_count(found: &[Found]) -> u32 {
+    let files = found.iter().filter(|(_, meta)| meta.is_some()).count();
+    u32::try_from(files).unwrap_or(u32::MAX)
 }
 
 /// A path of a copy set as found on disk: a file or link (its metadata), or absent.
@@ -1504,14 +1602,19 @@ fn sizes(workdir: &Path, paths: &[String]) -> (u64, Vec<Found>) {
     (total, found)
 }
 
-/// Saves the raw bytes of `paths` as blobs, unless they come to more than `limit`.
+/// Saves the raw bytes of `paths` as blobs, unless they are more files than `file_limit`
+/// or come to more bytes than `limit`.
 fn save_content(
     repo: &Repo,
     gix: &gix::Repository,
     paths: &[String],
-    limit: u64,
+    (limit, file_limit): (u64, u32),
 ) -> Result<Content> {
     let (total, found) = sizes(repo.workdir(), paths);
+    let files = file_count(&found);
+    if files > file_limit {
+        return Ok(Content::TooManyFiles(files));
+    }
     if total > limit {
         return Ok(Content::TooLarge(total));
     }
@@ -1585,36 +1688,99 @@ fn files_under(workdir: &Path, rel: &str, out: &mut Vec<String>) {
     }
 }
 
+/// Every file and link under the folder `rel` that Git's clean can remove, and the tracked
+/// ones: a file Git ignores is left out and a folder Git ignores is not entered, judged
+/// in-process by `excludes` (Git's rules: every `.gitignore` on the way,
+/// `.git/info/exclude`, `core.excludesFile`). Never enters a link or a `.git`. A path
+/// whose rules cannot be read counts as not ignored, so more is copied, never less.
+fn files_git_clean_reaches(
+    workdir: &Path,
+    rel: &str,
+    excludes: &mut gix::AttributeStack<'_>,
+    tracked: &dyn Fn(&str) -> bool,
+    out: &mut Vec<String>,
+) {
+    let Ok(entries) = std::fs::read_dir(workdir.join(rel)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case(".git") {
+            continue;
+        }
+        let path = format!("{rel}/{name}");
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let mode = kind.is_dir().then_some(gix::index::entry::Mode::DIR);
+        let ignored = excludes
+            .at_path(&path, mode)
+            .is_ok_and(|platform| platform.is_excluded());
+        if kind.is_dir() {
+            if !ignored {
+                files_git_clean_reaches(workdir, &path, excludes, tracked, out);
+            }
+        } else if !ignored || tracked(&path) {
+            out.push(path);
+        }
+    }
+}
+
 /// What a discard of `paths` can destroy: each named path (a tracked path absent on disk
-/// too, saved as absent), and every file under a named folder, ignored ones included.
-/// Submodules are skipped.
+/// too, saved as absent), and every file under a named folder that Git's clean can remove
+/// (its ignored files and folders are not read: the clean keeps them), with the tracked
+/// files there. Submodules are skipped.
 fn discard_copy_set(repo: &Repo, gix: &gix::Repository, paths: &[String]) -> Result<Vec<String>> {
     let mut index: Option<Option<gix::index::File>> = None;
-    let mut entry_mode = |name: &str| -> Result<Option<gix::index::entry::Mode>> {
-        if index.is_none() {
-            index = Some(read_index(&gix.index_path(), gix.object_hash())?);
-        }
-        Ok(index
-            .as_ref()
-            .and_then(Option::as_ref)
-            .and_then(|i| i.entry_by_path(name.as_bytes().as_bstr()))
-            .map(|e| e.mode))
-    };
+    let mut excludes: Option<Option<gix::AttributeStack<'_>>> = None;
     let mut out = Vec::new();
     for path in paths {
         let name = path.strip_suffix('/').unwrap_or(path);
         if repo.check_relative(name).is_err() {
             continue;
         }
-        match tree_entry_at(repo.workdir(), name) {
+        let found = tree_entry_at(repo.workdir(), name);
+        if matches!(found, Ok(TreeEntry::Found(_) | TreeEntry::Missing)) && index.is_none() {
+            index = Some(read_index(&gix.index_path(), gix.object_hash())?);
+        }
+        let held = index.as_ref().and_then(Option::as_ref);
+        let entry_mode = |name: &str| {
+            held.and_then(|i| i.entry_by_path(name.as_bytes().as_bstr()))
+                .map(|e| e.mode)
+        };
+        match found {
             Ok(TreeEntry::Found(meta)) if meta.is_dir() => {
-                if entry_mode(name)? != Some(gix::index::entry::Mode::COMMIT) {
-                    files_under(repo.workdir(), name, &mut out);
+                if entry_mode(name) == Some(gix::index::entry::Mode::COMMIT) {
+                    continue;
+                }
+                let stack = excludes.get_or_insert_with(|| {
+                    let empty = gix::index::State::new(gix.object_hash());
+                    let state: &gix::index::State = match held {
+                        Some(file) => file,
+                        None => &empty,
+                    };
+                    gix.excludes(
+                        state,
+                        None,
+                        gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
+                    )
+                    .ok()
+                });
+                match stack {
+                    Some(stack) => {
+                        let tracked = |path: &str| entry_mode(path).is_some();
+                        files_git_clean_reaches(repo.workdir(), name, stack, &tracked, &mut out);
+                    }
+                    // No ignore rules to judge by: every file, as Git's clean -x would.
+                    None => files_under(repo.workdir(), name, &mut out),
                 }
             }
             Ok(TreeEntry::Found(_)) => out.push(name.to_owned()),
             Ok(TreeEntry::Missing) => {
-                if entry_mode(name)?.is_some() {
+                if entry_mode(name).is_some() {
                     out.push(name.to_owned());
                 }
             }
@@ -1624,6 +1790,13 @@ fn discard_copy_set(repo: &Repo, gix: &gix::Repository, paths: &[String]) -> Res
     let mut seen = HashSet::new();
     out.retain(|p| seen.insert(p.clone()));
     Ok(out)
+}
+
+/// Tests: the copy set of a discard of `paths`.
+#[doc(hidden)]
+pub fn discard_copy_set_of(repo: &Repo, paths: &[String]) -> Result<Vec<String>> {
+    let gix = repo.gix_for_read()?;
+    discard_copy_set(repo, &gix, paths)
 }
 
 /// The commit whose full id `oid` is, if it is one (a reset names its target by id).

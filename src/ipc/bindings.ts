@@ -386,21 +386,25 @@ export type CannotUndo =
 /**  An undo cannot be undone. */
 "UndoOfUndo" | 
 /**  Made while the operation ran, which has finished since. */
-({ PartOfFinished: OpKind }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; TooLarge?: never } | 
+({ PartOfFinished: OpKind }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; TooLarge?: never; TooManyFiles?: never } | 
 /**  The operation was aborted. */
-({ Aborted: OpKind }) & { EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never } | 
+({ Aborted: OpKind }) & { EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never; TooManyFiles?: never } | 
 /**  The operation the step started was ended by another step (or another program). */
 ({ EndedBy: {
 	title: string,
-} }) & { Aborted?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never } | 
+} }) & { Aborted?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never; TooManyFiles?: never } | 
 /**  Made while an operation was in progress. */
-({ MadeDuringOperation: OpKind }) & { Aborted?: never; EndedBy?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never } | 
+({ MadeDuringOperation: OpKind }) & { Aborted?: never; EndedBy?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never; TooManyFiles?: never } | 
 /**  A continue, skip or abort of an operation that was not started in the app. */
-({ NotStartedHere: OpKind }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; PartOfFinished?: never; TooLarge?: never } | 
+({ NotStartedHere: OpKind }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; PartOfFinished?: never; TooLarge?: never; TooManyFiles?: never } | 
 /**  The content to copy was larger than [`MAX_COPY_BYTES`]. */
 ({ TooLarge: {
 	megabytes: number,
-} }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never } | 
+} }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooManyFiles?: never } | 
+/**  The content to copy was more files than [`MAX_COPY_FILES`]. */
+({ TooManyFiles: {
+	files: number,
+} }) & { Aborted?: never; EndedBy?: never; MadeDuringOperation?: never; NotStartedHere?: never; PartOfFinished?: never; TooLarge?: never } | 
 /**  Apply or pop on top of uncommitted changes. */
 "UncommittedChanges" | 
 /**  Git removed an object the undo needs. */

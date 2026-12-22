@@ -12,7 +12,7 @@ use std::path::Path;
 use common::{TestRepo, newest, symlink, undo_newest, write_executable};
 use memegit_core::Repo;
 use memegit_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
-use memegit_core::steps::{CannotUndo, Cover, CoverRequest, UndoState, UndoTarget};
+use memegit_core::steps::{CannotUndo, Cover, CoverRequest, UndoState, UndoTarget, Wait};
 use memegit_core::write::patch::LineSelection;
 use memegit_core::write::{ConflictSide, RepoWriter};
 
@@ -106,14 +106,19 @@ fn chmod(path: &Path, mode: &str) {
     assert!(ok);
 }
 
+/// The copies in every writer's folder under `<git_dir>/memegit/undo/`.
 fn undo_dir(git_dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(git_dir.join("memegit/undo"))
-        .map(|entries| {
-            entries
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
+    let list = |dir: &Path| -> Vec<std::fs::DirEntry> {
+        std::fs::read_dir(dir)
+            .map(|entries| entries.map(|e| e.unwrap()).collect())
+            .unwrap_or_default()
+    };
+    let mut names: Vec<String> = list(&git_dir.join("memegit/undo"))
+        .into_iter()
+        .filter(|e| e.file_type().unwrap().is_dir())
+        .flat_map(|folder| list(&folder.path()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
     names.sort();
     names
 }
@@ -416,6 +421,160 @@ async fn l7_discard_undo_of_a_folder_keeps_tracked_files_and_removes_only_what_i
     );
 }
 
+/// An untracked folder holding ignored files: Git's clean keeps the ignored ones, so the
+/// undo names, checks and writes back only the file the discard removed, and an ignored
+/// file that changes afterwards (Finder rewrites `.DS_Store`) is no reason to refuse.
+#[tokio::test(flavor = "current_thread")]
+async fn discard_undo_of_a_folder_touches_only_what_the_discard_removed() {
+    let repo = TestRepo::new();
+    repo.write(".gitignore", b".DS_Store\nbuild/\n");
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("assets/logo.svg", b"<svg/>\n");
+    repo.write("assets/.DS_Store", b"finder one\n");
+    repo.write("assets/build/out.bin", b"built\n");
+    let (writer, oplog) = repo.writer();
+    writer.discard(&paths(&["assets/"])).await.unwrap();
+    assert!(!repo.path().join("assets/logo.svg").exists());
+    assert_eq!(repo.read("assets/.DS_Store"), b"finder one\n");
+    assert_eq!(repo.read("assets/build/out.bin"), b"built\n");
+
+    repo.write("assets/.DS_Store", b"finder two\n");
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None);
+    assert_eq!(plan.lines[0].text, "Puts back the content of 1 file:");
+    assert_eq!(plan.lines[0].paths, ["assets/logo.svg"]);
+    assert_eq!(
+        plan.commands[0],
+        "memegit writes the saved content of 1 file back"
+    );
+
+    let out_bin = std::fs::metadata(repo.path().join("assets/build/out.bin")).unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.read("assets/logo.svg"), b"<svg/>\n");
+    assert_eq!(repo.read("assets/.DS_Store"), b"finder two\n");
+    // An ignored file the discard left is not written again.
+    let again = std::fs::metadata(repo.path().join("assets/build/out.bin")).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(again.ino(), out_bin.ino());
+    let notes = oplog
+        .list()
+        .into_iter()
+        .find(|e| e.command == "memegit notes the saved data this undo uses")
+        .expect("the notes line");
+    assert!(!notes.output.contains(".DS_Store"), "{}", notes.output);
+}
+
+/// Every file under `rel` on disk (a folder Git names as a whole), never entering `.git`.
+fn files_on_disk(root: &Path, rel: &str, out: &mut Vec<String>) {
+    for entry in std::fs::read_dir(root.join(rel)).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = format!("{rel}/{name}");
+        if entry.file_type().unwrap().is_dir() {
+            files_on_disk(root, &path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// A folder's copy set leaves ignored files out, so it must still hold every file Git's
+/// clean would remove: a file wrongly judged ignored would be deleted with no copy. Pinned
+/// against `git clean -n -d` itself, over each source of ignore rules.
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_copy_set_holds_everything_git_clean_removes() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.write("pkg/tracked.txt", b"tracked\n");
+    repo.commit("base");
+    let excludes_file = repo.path().parent().unwrap().join("excludes");
+    std::fs::write(&excludes_file, b"*.tmp\n").unwrap();
+    repo.git(&[
+        "config",
+        "core.excludesFile",
+        excludes_file.to_str().unwrap(),
+    ]);
+    std::fs::write(repo.path().join(".git/info/exclude"), b"*.o\n").unwrap();
+    // A nested .gitignore with a negation and directory-only patterns.
+    repo.write(
+        "pkg/.gitignore",
+        b"*.log\n!keep.log\nbuild/\nnode_modules/\n",
+    );
+    repo.write("pkg/src/main.rs", b"fn main() {}\n");
+    repo.write("pkg/src/scratch.tmp", b"excludesFile\n");
+    repo.write("pkg/logs/a.log", b"ignored\n");
+    repo.write("pkg/logs/keep.log", b"kept by the negation\n");
+    repo.write("pkg/build/out.bin", b"directory-only pattern\n");
+    repo.write("pkg/node_modules/x/index.js", b"directory-only pattern\n");
+    repo.write(
+        "pkg/sub/x.o",
+        b"info/exclude, alone in an untracked folder\n",
+    );
+    repo.write("pkg/docs/deep/d.md", b"a wholly untracked folder\n");
+    repo.write("pkg/tracked.txt", b"tracked, changed\n");
+
+    let mut removed = Vec::new();
+    for line in repo.git(&["clean", "-n", "-d", "--", "pkg/"]).lines() {
+        let path = line.strip_prefix("Would remove ").unwrap();
+        match path.strip_suffix('/') {
+            Some(folder) => files_on_disk(repo.path(), folder, &mut removed),
+            None => removed.push(path.to_owned()),
+        }
+    }
+    assert!(
+        removed.contains(&"pkg/docs/deep/d.md".to_string()),
+        "{removed:?}"
+    );
+    assert!(
+        removed.contains(&"pkg/logs/keep.log".to_string()),
+        "{removed:?}"
+    );
+
+    let set =
+        memegit_core::steps::files::discard_copy_set_of(&repo.repo(), &paths(&["pkg/"])).unwrap();
+    for path in &removed {
+        assert!(set.contains(path), "{path} is not in the copy set {set:?}");
+    }
+    for ignored in [
+        "pkg/src/scratch.tmp",
+        "pkg/logs/a.log",
+        "pkg/build/out.bin",
+        "pkg/node_modules/x/index.js",
+        "pkg/sub/x.o",
+    ] {
+        assert!(!set.contains(&ignored.to_string()), "{ignored} in {set:?}");
+    }
+}
+
+/// An ignored `node_modules/` inside a discarded folder is neither copied nor counted
+/// against the limit: the discard of the few files Git removes stays undoable.
+#[tokio::test(flavor = "current_thread")]
+async fn an_ignored_folder_inside_a_discarded_folder_does_not_count_against_the_limit() {
+    let repo = TestRepo::new();
+    repo.write(".gitignore", b"node_modules/\n");
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("web/index.ts", b"export {};\n");
+    repo.write("web/node_modules/big/lib.js", &vec![b'x'; 64 * 1024]);
+    let (writer, _) = repo.writer();
+    writer.set_copy_limit(1024);
+    let request = CoverRequest::Discard {
+        paths: paths(&["web/"]),
+    };
+    assert_eq!(
+        writer.undo_cover(request).await.unwrap(),
+        Cover {
+            undoable: true,
+            reason: None
+        }
+    );
+    writer.discard(&paths(&["web/"])).await.unwrap();
+    assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.read("web/index.ts"), b"export {};\n");
+}
+
 #[tokio::test]
 async fn discard_undo_of_paths_named_like_options_and_pathspec_magic() {
     let repo = TestRepo::new();
@@ -568,7 +727,7 @@ async fn a_discard_that_outgrew_its_promise_is_refused_and_changes_nothing() {
     writer.set_copy_limit(1024);
     let before = repo.state();
     let err = writer.discard(&paths(&["two.bin"])).await.unwrap_err();
-    assert_eq!(err.message, NO_RECORD);
+    assert!(err.message.starts_with(NO_RECORD), "{err:?}");
     assert_eq!(repo.state(), before);
 
     assert_eq!(
@@ -584,6 +743,95 @@ async fn a_discard_that_outgrew_its_promise_is_refused_and_changes_nothing() {
         newest(&writer).undo,
         UndoState::Cannot(CannotUndo::TooLarge { megabytes: 1 })
     );
+}
+
+/// A file that cannot be read: the confirmation is told beforehand that the discard cannot
+/// be undone, and the refusal names the file.
+#[tokio::test(flavor = "current_thread")]
+async fn a_file_that_cannot_be_read_is_not_promised_and_the_refusal_names_it() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("secret.bin", b"cannot be read\n");
+    chmod(&repo.path().join("secret.bin"), "000");
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::Discard {
+        paths: paths(&["secret.bin"]),
+    };
+    let cover = writer.undo_cover(request).await.unwrap();
+    let before = repo.git(&["status", "--porcelain"]);
+    let err = writer.discard(&paths(&["secret.bin"])).await.unwrap_err();
+    let after = repo.git(&["status", "--porcelain"]);
+    chmod(&repo.path().join("secret.bin"), "644");
+    assert_eq!(
+        cover,
+        Cover {
+            undoable: false,
+            reason: Some(CannotUndo::NoCopy),
+        }
+    );
+    assert!(err.message.starts_with(NO_RECORD), "{err:?}");
+    assert!(err.message.contains("secret.bin"), "{err:?}");
+    assert_eq!(after, before);
+    assert!(repo.path().join("secret.bin").exists());
+}
+
+#[tokio::test]
+async fn the_default_file_limit_is_5000() {
+    assert_eq!(memegit_core::steps::MAX_COPY_FILES, 5_000);
+}
+
+#[tokio::test]
+async fn a_discard_of_more_files_than_the_limit_proceeds_and_cannot_be_undone() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    for i in 0..4 {
+        repo.write(&format!("out/f{i}.txt"), b"small\n");
+    }
+    let (writer, _) = repo.writer();
+    writer.set_copy_file_limit(3);
+    let request = CoverRequest::Discard {
+        paths: paths(&["out/"]),
+    };
+    assert_eq!(
+        writer.undo_cover(request).await.unwrap(),
+        Cover {
+            undoable: false,
+            reason: Some(CannotUndo::TooManyFiles { files: 4 }),
+        }
+    );
+    writer.discard(&paths(&["out/"])).await.unwrap();
+    assert!(!repo.path().join("out").exists());
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::TooManyFiles { files: 4 })
+    );
+}
+
+#[tokio::test]
+async fn a_discard_that_outgrew_its_promise_in_files_is_refused_and_changes_nothing() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    for i in 0..4 {
+        repo.write(&format!("out/f{i}.txt"), b"small\n");
+    }
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::Discard {
+        paths: paths(&["out/"]),
+    };
+    assert!(writer.undo_cover(request).await.unwrap().undoable);
+    writer.set_copy_file_limit(3);
+    let before = repo.state();
+    let err = writer.discard(&paths(&["out/"])).await.unwrap_err();
+    assert!(err.message.starts_with(NO_RECORD), "{err:?}");
+    assert!(
+        err.message
+            .ends_with("What undo needs is 4 files, more than the 3 it keeps a copy of."),
+        "{err:?}"
+    );
+    assert_eq!(repo.state(), before);
 }
 
 #[tokio::test]
@@ -718,9 +966,7 @@ async fn l8_discard_undo_whose_index_put_fails_is_partly_undone_then_finished() 
         .position(|e| e.command == "memegit writes the saved content of 2 files back")
         .expect("the content line");
     assert!(notes < first_action);
-    let copy = repo
-        .path()
-        .join(format!(".git/memegit/undo/{discard}-before.index"));
+    let copy = writer.undo_folder().join(format!("{discard}-before.index"));
     let output = &log[notes].output;
     assert!(
         output.contains(&format!("index copy: {}", copy.display())),
@@ -734,6 +980,223 @@ async fn l8_discard_undo_whose_index_put_fails_is_partly_undone_then_finished() 
     undo_newest(&writer).await.unwrap();
     assert_eq!(repo.state(), before);
     assert_eq!(state_of(&writer, discard), UndoState::Undone);
+}
+
+/// A discard of `a.txt` (changed) and `new.txt` (untracked) whose undo wrote the content
+/// back and then stopped at the staging area (`index.lock` held). Returns the step's
+/// number and the files and index before the discard.
+async fn discard_stopped_half_way(
+    repo: &TestRepo,
+    writer: &RepoWriter,
+) -> (u32, common::RepoState) {
+    let before = repo.state();
+    writer.discard(&paths(&["a.txt", "new.txt"])).await.unwrap();
+    let discard = newest(writer).number;
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, b"").unwrap();
+    let err = undo_newest(writer).await.unwrap_err();
+    std::fs::remove_file(&lock).unwrap();
+    assert!(
+        err.message.starts_with("The undo stopped half-way"),
+        "{err:?}"
+    );
+    assert_eq!(state_of(writer, discard), UndoState::PartlyUndone);
+    (discard, before)
+}
+
+fn is_finish_of(target: &UndoTarget, step: u32) -> bool {
+    matches!(target, UndoTarget::Step { number, finish: true, .. } if *number == step)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_partly_undone_step_can_still_be_finished_after_a_push() {
+    let remote = TestRepo::new_bare();
+    let repo = TestRepo::clone_from(&remote);
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    repo.write("new.txt", b"new\n");
+    let (writer, _) = repo.writer();
+    let (discard, before) = discard_stopped_half_way(&repo, &writer).await;
+
+    writer
+        .push(None, None, |_| {}, &memegit_core::write::CancelToken::new())
+        .await
+        .unwrap();
+    let target = writer.steps().target;
+    assert!(is_finish_of(&target, discard), "{target:?}");
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None);
+    assert_eq!(plan.title, Some("Finish undo: Discard 2 files".into()));
+
+    undo_newest(&writer).await.unwrap();
+    let after = repo.state();
+    assert_eq!(after.files, before.files);
+    assert_eq!(after.index, before.index);
+    assert_eq!(state_of(&writer, discard), UndoState::Undone);
+}
+
+/// What the rows of `stage` and `discard` say they wait for.
+fn rows_of(writer: &RepoWriter, stage: u32, discard: u32) -> (Option<Wait>, Option<Wait>) {
+    let list = writer.steps();
+    let wait = |n: u32| {
+        list.steps
+            .iter()
+            .find(|s| s.number == n)
+            .unwrap()
+            .waiting
+            .clone()
+    };
+    (wait(stage), wait(discard))
+}
+
+/// Work done after an undo stopped half-way is undone first, newest first; then the
+/// finish is offered, and its guards, captured before that work, pass again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_step_made_after_a_half_way_stop_is_undone_first_and_then_the_finish() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.write("b.txt", b"b\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    repo.write("new.txt", b"new\n");
+    let (writer, _) = repo.writer();
+    let (discard, before) = discard_stopped_half_way(&repo, &writer).await;
+
+    // A stage of a file with changes: the staging area differs from the stop's.
+    repo.write("b.txt", b"b changed\n");
+    writer.stage(&paths(&["b.txt"])).await.unwrap();
+    let stage = newest(&writer).number;
+    let target = writer.steps().target;
+    assert!(
+        matches!(target, UndoTarget::Step { number, finish: false, .. } if number == stage),
+        "{target:?}"
+    );
+    // The stage is the target; the partly undone step below it waits for it.
+    assert_eq!(
+        rows_of(&writer, stage, discard),
+        (None, Some(Wait::StepAbove))
+    );
+    assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+
+    undo_newest(&writer).await.unwrap();
+    let target = writer.steps().target;
+    assert!(is_finish_of(&target, discard), "{target:?}");
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None);
+    assert_eq!(plan.title, Some("Finish undo: Discard 2 files".into()));
+
+    undo_newest(&writer).await.unwrap();
+    let after = repo.state();
+    assert_eq!(after.index, before.index);
+    assert_eq!(repo.read("a.txt"), b"two\n");
+    assert_eq!(repo.read("new.txt"), b"new\n");
+    assert_eq!(repo.read("b.txt"), b"b changed\n");
+    assert_eq!(state_of(&writer, discard), UndoState::Undone);
+}
+
+/// Half-way stop, a push, then a stage of a changed file: the stage above the push is
+/// undone first; then the push does not hide the finish below it.
+#[tokio::test(flavor = "current_thread")]
+async fn after_a_half_way_stop_and_a_push_a_newer_stage_is_undone_first_and_then_the_finish() {
+    let remote = TestRepo::new_bare();
+    let repo = TestRepo::clone_from(&remote);
+    repo.write("a.txt", b"one\n");
+    repo.write("b.txt", b"b\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    repo.write("new.txt", b"new\n");
+    let (writer, _) = repo.writer();
+    let (discard, before) = discard_stopped_half_way(&repo, &writer).await;
+    writer
+        .push(None, None, |_| {}, &memegit_core::write::CancelToken::new())
+        .await
+        .unwrap();
+
+    repo.write("b.txt", b"b changed\n");
+    writer.stage(&paths(&["b.txt"])).await.unwrap();
+    let stage = newest(&writer).number;
+    let target = writer.steps().target;
+    assert!(
+        matches!(target, UndoTarget::Step { number, finish: false, .. } if number == stage),
+        "{target:?}"
+    );
+    // Below the push, the partly undone step waits for the push, not for "the step above".
+    assert_eq!(rows_of(&writer, stage, discard), (None, Some(Wait::Push)));
+
+    undo_newest(&writer).await.unwrap();
+    let target = writer.steps().target;
+    assert!(is_finish_of(&target, discard), "{target:?}");
+    assert_eq!(rows_of(&writer, stage, discard).1, None);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state().index, before.index);
+    assert_eq!(repo.read("a.txt"), b"two\n");
+    assert_eq!(repo.read("new.txt"), b"new\n");
+    assert_eq!(state_of(&writer, discard), UndoState::Undone);
+}
+
+/// The content write-back fails after it wrote the first of two files: the step is partly
+/// undone, the message names the file, and once the folder is writable again the finish
+/// puts everything back.
+#[tokio::test(flavor = "current_thread")]
+async fn a_content_write_back_that_fails_part_way_leaves_the_step_partly_undone() {
+    let repo = TestRepo::new();
+    repo.write("one/a.txt", b"a\n");
+    repo.write("two/b.txt", b"b\n");
+    repo.commit("base");
+    repo.write("one/a.txt", b"a, my work\n");
+    repo.write("two/b.txt", b"b, my work\n");
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer
+        .discard(&paths(&["one/a.txt", "two/b.txt"]))
+        .await
+        .unwrap();
+    let discard = newest(&writer).number;
+
+    let two = repo.path().join("two");
+    chmod(&two, "a-w");
+    let err = undo_newest(&writer).await.unwrap_err();
+    chmod(&two, "u+w");
+    assert!(
+        err.message.starts_with("The undo stopped half-way"),
+        "{err:?}"
+    );
+    assert!(err.message.contains("two/b.txt"), "{err:?}");
+    assert_eq!(repo.read("one/a.txt"), b"a, my work\n");
+    assert_eq!(repo.read("two/b.txt"), b"b\n");
+    assert_eq!(state_of(&writer, discard), UndoState::PartlyUndone);
+    let target = writer.steps().target;
+    assert!(is_finish_of(&target, discard), "{target:?}");
+    assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_eq!(state_of(&writer, discard), UndoState::Undone);
+}
+
+/// The first action fails before it changes anything (`index.lock` held): nothing was
+/// done, so the step can still be undone from the start.
+#[tokio::test(flavor = "current_thread")]
+async fn a_first_action_that_changed_nothing_leaves_the_step_undoable() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"one\n");
+    repo.commit("base");
+    repo.write("a.txt", b"two\n");
+    let (writer, _) = repo.writer();
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+    let stage = newest(&writer).number;
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, b"").unwrap();
+    let err = undo_newest(&writer).await.unwrap_err();
+    std::fs::remove_file(&lock).unwrap();
+    assert!(
+        !err.message.starts_with("The undo stopped half-way"),
+        "{err:?}"
+    );
+    assert_eq!(state_of(&writer, stage), UndoState::CanBeUndone);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
 }
 
 #[tokio::test]

@@ -4,13 +4,15 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use gix::ObjectId;
 
 use crate::read::status::{OpKind, in_progress};
 use crate::steps::spec::StepSpec;
-use crate::steps::{CannotUndo, CoverRequest, MAX_COPY_BYTES, StepKind, UNDO_DIR, files, refs};
+use crate::steps::{
+    CannotUndo, CoverRequest, MAX_COPY_BYTES, MAX_COPY_FILES, StepKind, UNDO_DIR, files, refs,
+};
 use crate::{CoreError, ErrorKind, Repo, Result};
 
 /// Where HEAD was.
@@ -107,11 +109,17 @@ pub(crate) struct Recorded<R> {
     pub holds_gc: bool,
 }
 
-/// The folder where undo keeps its index copies, `<git dir>/memegit/undo/`, and the most
-/// content one step may copy.
+/// The folder where this writer keeps its index copies, `<git dir>/memegit/undo/<pid>-<random>/`,
+/// and the most content (bytes and files) one step may copy. Every writer has a folder of its own, so two
+/// writers on one repository (two instances of the app, or a tab reopened while a command
+/// of the old one still runs) never read or remove each other's copies.
 pub(crate) struct UndoStore {
+    /// `<git dir>/memegit/undo/`, shared by every writer of the repository.
+    root: PathBuf,
+    /// This writer's own folder in `root`.
     dir: PathBuf,
     limit: AtomicU64,
+    file_limit: AtomicU32,
     /// The write a confirmation asked [`RepoWriter::undo_cover`] about and was told it
     /// can undo; cleared once any step has recorded.
     ///
@@ -119,16 +127,40 @@ pub(crate) struct UndoStore {
     promised: Mutex<Option<CoverRequest>>,
 }
 
+/// A name for a writer's own folder: this process's id, then 12 random hex digits.
+fn own_folder_name() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut bytes = [0u8; 6];
+    let random = match crate::platform::random_bytes(&mut bytes) {
+        Ok(()) => bytes.iter().map(|b| format!("{b:02x}")).collect(),
+        // No random source: the time and a counter still differ between writers.
+        Err(_) => {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            format!(
+                "{:x}{:x}",
+                nanos & 0xffff_ffff_ffff,
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            )
+        }
+    };
+    format!("{}-{random}", std::process::id())
+}
+
 impl UndoStore {
     pub(crate) fn new(git_dir: &Path) -> UndoStore {
+        let root = git_dir.join(UNDO_DIR);
         UndoStore {
-            dir: git_dir.join(UNDO_DIR),
+            dir: root.join(own_folder_name()),
+            root,
             limit: AtomicU64::new(MAX_COPY_BYTES),
+            file_limit: AtomicU32::new(MAX_COPY_FILES),
             promised: Mutex::new(None),
         }
     }
 
-    #[allow(dead_code)] // used by Tasks 3–5
+    /// This writer's own folder.
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
     }
@@ -142,14 +174,22 @@ impl UndoStore {
         self.limit.store(bytes, Ordering::Relaxed);
     }
 
+    /// The most files one step copies.
+    pub(crate) fn file_limit(&self) -> u32 {
+        self.file_limit.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_file_limit(&self, files: u32) {
+        self.file_limit.store(files, Ordering::Relaxed);
+    }
+
     /// Where step `step` keeps its index copy of `phase` (`before`, `after`):
     /// `<dir>/<step>-<phase>.index`.
-    #[allow(dead_code)] // used by Tasks 3–5
     pub(crate) fn copy_path(&self, step: u32, phase: &str) -> PathBuf {
         self.dir.join(format!("{step}-{phase}.index"))
     }
 
-    /// Creates the folder if it does not exist.
+    /// Creates this writer's folder if it does not exist.
     pub(crate) fn ensure(&self) -> Result<()> {
         std::fs::create_dir_all(&self.dir).map_err(|e| CoreError {
             kind: ErrorKind::Io,
@@ -159,30 +199,52 @@ impl UndoStore {
         })
     }
 
-    /// Removes everything in the folder; errors are ignored.
-    pub(crate) fn empty(&self) {
-        self.remove_where(|_| true);
+    /// Removes what writers that have ended left behind: each folder named for a process
+    /// that no longer exists, and the files earlier builds kept directly in the shared
+    /// folder. Never a folder of a live process (this one's included), nor one whose name
+    /// is not `<pid>-…`. Errors are ignored.
+    pub(crate) fn sweep(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let _ = match entry.file_type() {
+                Ok(t) if t.is_dir() => {
+                    let name = entry.file_name();
+                    let pid = name
+                        .to_str()
+                        .and_then(|name| name.split_once('-'))
+                        .and_then(|(pid, _)| pid.parse::<u32>().ok());
+                    match pid {
+                        Some(pid) if !crate::platform::process_alive(pid) => {
+                            std::fs::remove_dir_all(&path)
+                        }
+                        _ => Ok(()),
+                    }
+                }
+                // A file or a link: never followed, only the entry itself is removed.
+                Ok(_) => std::fs::remove_file(&path),
+                Err(_) => Ok(()),
+            };
+        }
+    }
+
+    /// Removes this writer's folder and every copy in it; errors are ignored.
+    pub(crate) fn remove_own(&self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 
     /// Removes the copies of step `step`; errors are ignored.
     pub(crate) fn remove_step(&self, step: u32) {
         let prefix = format!("{step}-");
-        self.remove_where(|name| name.starts_with(&prefix));
-    }
-
-    fn remove_where(&self, wanted: impl Fn(&str) -> bool) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
         for entry in entries.flatten() {
-            if !wanted(&entry.file_name().to_string_lossy()) {
-                continue;
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(entry.path());
             }
-            let path = entry.path();
-            let _ = match entry.file_type() {
-                Ok(t) if t.is_dir() => std::fs::remove_dir_all(&path),
-                _ => std::fs::remove_file(&path),
-            };
         }
     }
 
@@ -192,7 +254,6 @@ impl UndoStore {
     }
 
     /// The write a confirmation was told it can undo, if no step has recorded since.
-    #[allow(dead_code)] // used by Tasks 3–5
     pub(crate) fn promised(&self) -> Option<CoverRequest> {
         self.promised
             .lock()

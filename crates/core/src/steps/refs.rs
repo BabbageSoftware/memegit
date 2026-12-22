@@ -363,6 +363,22 @@ fn all(checks: Vec<Shared>) -> Shared {
     Arc::new(move |repo: &Repo| checks.iter().try_for_each(|check| check(repo)))
 }
 
+/// The repository's own config file holds no `branch.<name>.*` setting: the undo of a
+/// delete adds the saved ones, and would add them a second time.
+fn no_branch_settings(name: String) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        if branch_config(&gix, &name).map_err(failed)?.is_empty() {
+            return Ok(());
+        }
+        Err(Refusal::Moved(format!(
+            "Settings for the branch {name} exist again in this repository's configuration; \
+             memegit does not add the saved ones a second time. Remove the section \
+             branch.{name} first."
+        )))
+    })
+}
+
 fn nothing_to_check() -> Shared {
     Arc::new(|_: &Repo| Ok(()))
 }
@@ -1192,7 +1208,11 @@ fn undo_delete(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         PreviewKey::BranchCreate,
         &["branch", "--end-of-options", name, &id.to_string()],
     );
-    let mut actions = vec![action(run, all(vec![ref_at(full, None), data(vec![id])]))];
+    let mut checks = vec![ref_at(full, None), data(vec![id])];
+    if !ctx.before.refs.branch_config.is_empty() {
+        checks.push(no_branch_settings(name.clone()));
+    }
+    let mut actions = vec![action(run, all(checks))];
     for (key, value) in &ctx.before.refs.branch_config {
         // A setting written without a value means `true`.
         let value = value.as_deref().unwrap_or("true");

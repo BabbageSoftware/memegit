@@ -9,8 +9,8 @@ use crate::read::status::{OpKind, in_progress};
 use crate::steps::record::{HeadRecord, Record, unsupported};
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::steps::{
-    Block, CannotUndo, Cover, CoverRequest, StepKind, StepList, UndoDone, UndoLine, UndoPlan,
-    UndoState, UndoTarget, files, mixed, refs, scope,
+    Block, CannotUndo, Cover, CoverRequest, MAX_COPY_FILES, StepKind, StepList, UndoDone, UndoLine,
+    UndoPlan, UndoState, UndoTarget, files, mixed, refs, scope,
 };
 use crate::write::history_ops::op_name;
 use crate::write::preview::PreviewKey;
@@ -18,8 +18,10 @@ use crate::write::runner::display_command;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Repo, Result};
 
-/// A check run just before an action, on the repository as it is then: `Ok` when what
-/// the action would overwrite is still what the step left.
+/// An action's check, on the repository as it is when it runs: `Ok` when what the action
+/// would overwrite is still what the step left. Every check of an undo runs up front, in
+/// `prepare`, before the first action; none runs between actions, so in an undo of
+/// several actions a later action's check is as old as the actions before it.
 pub(crate) type Check = Box<dyn Fn(&Repo) -> std::result::Result<(), Refusal> + Send + Sync>;
 
 /// Captures, from the repository as it is now, the check an action must pass later: used
@@ -27,7 +29,34 @@ pub(crate) type Check = Box<dyn Fn(&Repo) -> std::result::Result<(), Refusal> + 
 pub(crate) type Guard = Arc<dyn Fn(&Repo) -> Result<Check> + Send + Sync>;
 
 /// In-process work of an action: its answer is the output of the line it is logged as.
-pub(crate) type Work = Arc<dyn Fn(&Repo) -> Result<String> + Send + Sync>;
+pub(crate) type Work = Arc<dyn Fn(&Repo) -> std::result::Result<String, WorkFailed> + Send + Sync>;
+
+/// Why in-process work failed, and whether it may have changed anything. Work over many
+/// files is not atomic, so a failure counts as a change unless the work shows it stopped
+/// before its first change ([`WorkFailed::unchanged`]).
+pub(crate) struct WorkFailed {
+    pub error: CoreError,
+    pub changed: bool,
+}
+
+impl WorkFailed {
+    /// The work stopped before it changed anything.
+    pub(crate) fn unchanged(error: CoreError) -> WorkFailed {
+        WorkFailed {
+            error,
+            changed: false,
+        }
+    }
+}
+
+impl From<CoreError> for WorkFailed {
+    fn from(error: CoreError) -> WorkFailed {
+        WorkFailed {
+            error,
+            changed: true,
+        }
+    }
+}
 
 /// How an action runs.
 #[derive(Clone)]
@@ -197,6 +226,9 @@ const PUBLISHED: &str = "Everything before the push is published; undo stops her
 const NOT_SUPPORTED: &str = "Cannot be undone: not supported here.";
 const DATA_GONE: &str = "Cannot be undone: the data is gone (Git removed it).";
 const TARGET_CHANGED: &str = "The newest step changed. Press ⌘Z again.";
+/// Why finishing a partly undone step is refused when its checks could not be captured.
+const CAPTURE_FAILED: &str =
+    "memegit could not look at the files where the undo stopped, so it does not finish it.";
 /// The line logged before an undo's first action, its output the saved data it uses.
 const NOTES: &str = "memegit notes the saved data this undo uses";
 
@@ -234,6 +266,10 @@ fn cannot_sentence(reason: &CannotUndo) -> String {
         CannotUndo::TooLarge { megabytes } => {
             format!("Cannot be undone: the changes were too large to keep a copy ({megabytes} MB).")
         }
+        CannotUndo::TooManyFiles { files } => format!(
+            "Cannot be undone: the changes were too many files to keep a copy ({files} files; \
+             memegit keeps at most {MAX_COPY_FILES})."
+        ),
         CannotUndo::UncommittedChanges => {
             "Cannot be undone: there were uncommitted changes.".into()
         }
@@ -415,8 +451,10 @@ pub(crate) async fn blocking<T: Send + 'static>(
 
 impl RepoWriter {
     /// The repository's steps, newest first, and what Cmd+Z means. The target's first
-    /// command comes from its planner, without running any check.
+    /// command comes from its planner, without running any check. An operation finished
+    /// or aborted outside the app since the last write is noticed first.
     pub fn steps(&self) -> StepList {
+        self.notice_ended_outside();
         let (steps, mut target, probe) = {
             let timeline = self.steps.timeline();
             let target = timeline.target();
@@ -440,8 +478,10 @@ impl RepoWriter {
 
     /// What undoing the step Cmd+Z means would do, with every check run; or why it cannot
     /// be done. Takes no write turn and changes nothing in the repository. A step whose
-    /// saved data Git removed is marked as such.
+    /// saved data Git removed is marked as such; an operation that ended outside the app
+    /// is noticed first.
     pub async fn undo_plan(&self) -> Result<UndoPlan> {
+        self.notice_ended_outside();
         let refusal = |sentence: String| UndoPlan {
             step: None,
             title: None,
@@ -505,7 +545,7 @@ impl RepoWriter {
     /// made, until the next step records.
     pub async fn undo_cover(&self, request: CoverRequest) -> Result<Cover> {
         let repo = self.repo().clone();
-        let limit = self.steps.store.limit();
+        let (limit, file_limit) = (self.steps.store.limit(), self.steps.store.file_limit());
         let asked = request.clone();
         let cover = blocking(move || -> Result<Cover> {
             if let Some(kind) = in_progress(repo.git_dir()) {
@@ -526,13 +566,29 @@ impl RepoWriter {
                     reason: None,
                 }),
                 CoverRequest::Discard { .. } | CoverRequest::ResetHard { .. } => {
-                    files::cover(&asked, &repo, limit)
+                    files::cover(&asked, &repo, limit, file_limit)
                 }
             }
         })
         .await??;
         self.steps.store.promise(cover.undoable.then_some(request));
         Ok(cover)
+    }
+
+    /// Closes the steps of an operation that ended outside the app since the last write
+    /// (a few `stat` calls, no Git process), as the next write would, and tells the
+    /// listener once. Skipped while a write holds the turn: its own command may be what
+    /// ends the operation, and the write closes it itself.
+    fn notice_ended_outside(&self) {
+        let Some(idle) = self.try_idle_turn() else {
+            return;
+        };
+        let now = in_progress(self.repo().git_dir());
+        let changed = self.steps.timeline().close_ended_outside(now);
+        drop(idle);
+        if changed {
+            self.steps.notify();
+        }
     }
 
     /// Step `number` as recorded, if it is kept.
@@ -569,7 +625,8 @@ impl RepoWriter {
 
 /// Undoes step `step`, inside the turn of the `Undo` step that `writer` runs: the target
 /// must still be that step; every check runs again; then the actions run in order. An
-/// action that fails after an earlier one ran leaves the step partly undone.
+/// action that fails after an earlier one ran, or in-process work that fails after it may
+/// have changed something (even as the first action), leaves the step partly undone.
 pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) -> Result<UndoDone> {
     let t = {
         let timeline = writer.steps.timeline();
@@ -604,11 +661,18 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
         scope.start_actions();
     }
     for (at, action) in prepared.actions.iter().enumerate() {
-        let Err(failure) = run_action(turn, action).await else {
+        let Err(WorkFailed {
+            error: failure,
+            changed,
+        }) = run_action(turn, action).await
+        else {
             continue;
         };
-        if at > 0 {
-            let rest = recapture(turn.repo(), &prepared.actions[at..]).await?;
+        if at == 0 && !changed {
+            return Err(failure);
+        }
+        let rest = recapture(turn.repo(), &prepared.actions[at..]).await;
+        {
             let mut timeline = writer.steps.timeline();
             if let Some(kept) = timeline.get_mut(t.number) {
                 kept.undo = UndoState::PartlyUndone;
@@ -619,19 +683,17 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
                 }));
             }
         }
-        if at == 0 {
-            return Err(failure);
-        }
         let detail = match &failure.detail {
             Some(detail) => format!("{}\n{detail}", failure.message),
             None => failure.message.clone(),
         };
+        let cause = failure.message.trim_end_matches('.');
         return Err(CoreError {
             kind: failure.kind,
-            message: format!(
-                "The undo stopped half-way: {} failed. Press ⌘Z to finish it.",
-                writer.redact(&action.shown())
-            ),
+            message: writer.redact(&format!(
+                "The undo stopped half-way: {} failed: {cause}. Press ⌘Z to finish it.",
+                action.shown()
+            )),
             detail: Some(detail),
             log_entry: failure.log_entry,
         });
@@ -649,8 +711,15 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
     })
 }
 
-/// Runs one action within `turn`; an in-process action is logged as one line.
-async fn run_action(turn: &WriteTurn<'_>, action: &Action) -> Result<()> {
+/// Runs one action within `turn`; an in-process action is logged as one line. A Git
+/// command that fails is taken as having changed nothing, so when it was the first
+/// action the step stays undoable from the start. That assumes Git refused before it
+/// wrote, which holds for the refusals these commands meet (a held lock, a path
+/// `--keep` will not touch, a ref that moved) but not for an I/O error part-way through
+/// a checkout; what such a failure wrote is then seen by the next attempt's up-front
+/// checks, which refuse and name it. In-process work says itself whether it changed
+/// anything, and one that panicked counts as a change.
+async fn run_action(turn: &WriteTurn<'_>, action: &Action) -> std::result::Result<(), WorkFailed> {
     match &action.run {
         ActionRun::Git {
             args,
@@ -664,18 +733,26 @@ async fn run_action(turn: &WriteTurn<'_>, action: &Action) -> Result<()> {
                 cmd.extra_env
                     .push(("GIT_LITERAL_PATHSPECS".into(), "1".into()));
             }
-            turn.run(cmd).await.map(|_| ())
+            turn.run(cmd)
+                .await
+                .map(|_| ())
+                .map_err(WorkFailed::unchanged)
         }
         ActionRun::InProcess { words, work } => {
             let (work, repo) = (work.clone(), turn.repo().clone());
-            match blocking(move || work(&repo)).await.and_then(|r| r) {
+            let done = match blocking(move || work(&repo)).await {
+                Ok(done) => done,
+                Err(e) => Err(WorkFailed::from(e)),
+            };
+            match done {
                 Ok(output) => {
                     turn.log_line(words, Some(0), &output, true).await;
                     Ok(())
                 }
-                Err(e) => {
-                    turn.log_line(words, None, &e.message, true).await;
-                    Err(e)
+                Err(failed) => {
+                    turn.log_line(words, None, &failed.error.message, true)
+                        .await;
+                    Err(failed)
                 }
             }
         }
@@ -683,27 +760,44 @@ async fn run_action(turn: &WriteTurn<'_>, action: &Action) -> Result<()> {
 }
 
 /// The actions still to run after one failed, each with the check its guard captures now.
-/// A guard that cannot capture leaves a check that refuses with its error, so finishing
-/// never runs an action unchecked.
-async fn recapture(repo: &Repo, rest: &[Action]) -> Result<Vec<Action>> {
+/// Never fails: a guard that cannot capture (an error, or a panic) leaves a check that
+/// refuses with its error, so finishing never runs an action unchecked and the step is
+/// always left partly undone.
+async fn recapture(repo: &Repo, rest: &[Action]) -> Vec<Action> {
+    fn refusing(e: CoreError) -> Check {
+        Box::new(move |_: &Repo| Err(Refusal::Failed(e.clone())))
+    }
     let guards: Vec<(ActionRun, Guard)> = rest
         .iter()
         .map(|a| (a.run.clone(), a.guard.clone()))
         .collect();
+    let kept = guards.clone();
     let repo = repo.clone();
-    blocking(move || {
+    let captured = blocking(move || {
         guards
             .into_iter()
             .map(|(run, guard)| {
-                let check: Check = match guard(&repo) {
-                    Ok(check) => check,
-                    Err(e) => Box::new(move |_: &Repo| Err(Refusal::Failed(e.clone()))),
+                let captured =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| guard(&repo)));
+                let check = match captured {
+                    Ok(Ok(check)) => check,
+                    Ok(Err(e)) => refusing(e),
+                    Err(_) => refusing(CoreError::new(ErrorKind::Internal, CAPTURE_FAILED)),
                 };
                 Action { run, check, guard }
             })
             .collect()
     })
-    .await
+    .await;
+    captured.unwrap_or_else(|e| {
+        kept.into_iter()
+            .map(|(run, guard)| Action {
+                run,
+                check: refusing(e.clone()),
+                guard,
+            })
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -795,6 +889,15 @@ mod tests {
             generic_checks(&repo, &t),
             Err(Stop::Refuse(m)) if m == "You are on main now; this step was made on feat."
         ));
+    }
+
+    #[test]
+    fn the_too_many_files_sentence_names_the_count_and_the_limit() {
+        assert_eq!(
+            cannot_sentence(&CannotUndo::TooManyFiles { files: 6200 }),
+            "Cannot be undone: the changes were too many files to keep a copy (6200 files; \
+             memegit keeps at most 5000)."
+        );
     }
 
     #[test]

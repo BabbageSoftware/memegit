@@ -3,7 +3,7 @@
 This checks what only the real window shows of undo: where Cmd+Z goes (the page, a
 text field, the editor, the terminal, the system's Edit menu), focus in the undo dialog,
 what comes back on disk, the timeline in the operation log, the confirmations, and
-VoiceOver. It takes about forty minutes. Tick each box when you see what it describes.
+VoiceOver. It takes about fifty minutes. Tick each box when you see what it describes.
 If something looks different, write down what you saw next to the step.
 
 You need:
@@ -53,11 +53,14 @@ You need:
 
 1. [ ] Discard, then undo. Make three changes: edit a tracked file, add an untracked
    file `new.txt`, and add an untracked folder `notes/` with two files in it. Discard
-   each in the working changes (three confirmations). Then, with focus on the graph,
-   press **Cmd+Z**: the dialog names what it puts back and lists the commands it runs
-   in a mono font. Press **Enter**: the folder is back with both files (check in
-   Finder). Press **Cmd+Z**, **Enter** twice more: `new.txt` and the edit are back,
-   byte for byte. A notice says "Undone: Discard …" each time.
+   them in the working changes in this order (three confirmations): first the edited
+   file, then `new.txt`, then `notes/`. Each confirmation says "You can undo this with
+   ⌘Z." and its text says the changes are "removed", not "lost". Then, with focus on
+   the graph, press **Cmd+Z**: the dialog names what it puts back (the newest discard,
+   `notes/`) and lists the commands it runs in a mono font. Press **Enter**: the folder
+   is back with both files (check in Finder). Press **Cmd+Z**, **Enter** twice more:
+   `new.txt`, then the edit, are back, byte for byte. A notice says "Undone: Discard …"
+   each time.
 2. [ ] Commit, then undo. Stage a change, write the message `smoke: undo me`, commit.
    Leave the message box empty, press **Cmd+Z** with focus on the graph: the dialog
    says "Moves main back to …; the changes stay staged." and that the message goes back
@@ -74,6 +77,39 @@ You need:
 6. [ ] Open a second repository in a new tab and stage a file there. Press **Cmd+Z**:
    the dialog names that tab's step. Press **Esc**, switch back to the first tab, press
    **Cmd+Z**: the dialog names the first tab's newest step, not the other tab's.
+
+7. [ ] An undo that stops half-way, then is finished. Add an untracked folder `notes/`
+   holding `one/a.txt` and `two/b.txt`, and discard `notes/`. In memegit's terminal
+   panel run `mkdir -p notes/two && chmod a-w notes/two`. Press **Cmd+Z**, **Enter**: an
+   error says "The undo stopped half-way: … Could not write "notes/two/b.txt" back.
+   Press ⌘Z to finish it." `notes/one/a.txt` is back; `notes/two/b.txt` is not. The
+   operation log shows the step as "partly undone" with a **Finish undo** button. Run
+   `chmod u+w notes/two` in the terminal panel. Change a tracked file and stage it (a
+   newer step); the discard's row still says "partly undone" and has no button. Press
+   **Cmd+Z**: the dialog is headed "Undo: Stage <the file>", the newer step. Press
+   **Enter**: the file is unstaged. Press **Cmd+Z** again: the dialog is headed "Finish
+   undo: Discard notes/". Press **Enter**: both files are back, byte for byte, and the
+   row says "undone".
+8. [ ] A hard reset over a folder where a tracked file was. In the terminal panel,
+   replace a tracked file `x.txt` with a folder: `rm x.txt && mkdir x.txt && echo keep >
+   x.txt/inside.txt`. Right-click an older commit, **Reset main here: hard…**, confirm:
+   an error says ""x.txt" is tracked as a file but is now a folder; a hard reset would
+   delete the files inside it. Move them away first. Nothing was changed." The folder
+   and `inside.txt` are still there. The operation log shows the reset's row with the
+   word "Failed". Remove the folder and restore the file: `rm -r x.txt && git checkout
+   x.txt`.
+9. [ ] An operation finished in the terminal panel. Start a merge of `feat` that
+   conflicts. In the terminal panel resolve it there: edit the file, `git add` it, run
+   `git commit --no-edit`. Without doing anything else in memegit, open the operation
+   log: the merge step no longer says "in progress"; it says "ended by another
+   program: cannot be undone". Press **Cmd+Z** with focus on the graph: "Nothing to
+   undo in this repository." (or the step before the merge, if one can be undone).
+10. [ ] Closing a tab with a write running. In a second tab start something that takes
+    a while (a push or fetch to a slow remote, or a discard of a large folder), and
+    close that tab while it runs: the confirmation names it ("… is cancelled" or "…
+    has not finished; its result will not be shown"). Choose **Close tab**. No error
+    notice about the closed repository appears afterwards. In the first tab press
+    **Cmd+Z**: its newest step can still be undone as before.
 
 ## 3. The palette
 
@@ -111,6 +147,16 @@ You need:
    ⌘Z." Cancel.
 4. [ ] Start a merge that conflicts and press **Abort** in the banner: the
    confirmation still says "⚠ This cannot be undone." Cancel, then abort it for real.
+5. [ ] Too large. Add an untracked file bigger than 256 MB (in the terminal panel:
+   `mkfile 300m big.bin`) and press its discard button: the confirmation's top line
+   says "⚠ This cannot be undone: the changes are too large to keep a copy (… MB)." and
+   the text says its changes are "lost". Cancel, and delete `big.bin`.
+6. [ ] Too many files. Add an untracked folder of more than 5,000 small files (in the
+   terminal panel: `mkdir many && for i in $(seq 1 5001); do echo $i > many/$i.txt;
+   done`) and discard `many/`: the confirmation says "⚠ This cannot be undone: the
+   changes are too many files to keep a copy (5001 files)." Confirm: the folder is
+   gone, and the operation log's row for it says "cannot be undone: too many files to
+   keep a copy (5001 files)".
 
 ## 7. VoiceOver
 

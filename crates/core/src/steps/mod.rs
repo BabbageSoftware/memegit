@@ -41,8 +41,12 @@ use spec::StepSpec;
 pub const MAX_STEPS: usize = 30;
 /// The most file content one step copies, in bytes; above it the step cannot be undone.
 pub const MAX_COPY_BYTES: u64 = 256 * 1024 * 1024;
+/// The most files one step copies; above it the step cannot be undone.
+pub const MAX_COPY_FILES: u32 = 5_000;
 /// Where undo keeps its index copies, relative to the worktree's git directory.
 pub const UNDO_DIR: &str = "memegit/undo";
+/// Who ended an open operation the app did not see end.
+pub(crate) const ANOTHER_PROGRAM: &str = "another program";
 
 /// What kind of write a step is.
 #[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -103,6 +107,8 @@ pub enum CannotUndo {
     NotStartedHere(OpKind),
     /// The content to copy was larger than [`MAX_COPY_BYTES`].
     TooLarge { megabytes: u32 },
+    /// The content to copy was more files than [`MAX_COPY_FILES`].
+    TooManyFiles { files: u32 },
     /// Apply or pop on top of uncommitted changes.
     UncommittedChanges,
     /// Git removed an object the undo needs.
@@ -326,27 +332,47 @@ impl Timeline {
     }
 
     /// Whether the app's Git commands must keep automatic gc off: a kept step that
-    /// depends on unreachable objects can still be undone.
+    /// depends on unreachable objects can still be undone. Not held for a step still in
+    /// progress (its operation open), nor during the commands of the step that makes those
+    /// objects: in normal configurations the reflogs keep them and Git's two-week prune
+    /// age covers fresh ones, and should a gc remove one anyway, the undo's check refuses
+    /// as "the data is gone" rather than undo part of the step.
     pub(crate) fn holds_gc(&self) -> bool {
         self.steps.iter().any(|s| s.holds_gc && s.undoable())
     }
 
-    /// What Cmd+Z means, without its first command.
+    /// What Cmd+Z means, without its first command: the newest step that can be undone
+    /// or finished. Work done after an undo stopped half-way is therefore undone first,
+    /// newest first, and then the finish is offered: the guards of the half-done undo
+    /// were captured before that work and pass again once it is undone. A step that
+    /// blocks (a push, an open operation) hides the steps that can be undone below it,
+    /// except a partly undone one: finishing only completes work already half done, and
+    /// its guards still check every action, so the target is then its finish.
     pub(crate) fn target(&self) -> UndoTarget {
-        for step in self.steps.iter().rev() {
+        let act_on = |step: &Step| UndoTarget::Step {
+            number: step.number,
+            title: step.title.clone(),
+            finish: step.undo == UndoState::PartlyUndone,
+            first_command: None,
+        };
+        for (i, step) in self.steps.iter().enumerate().rev() {
             if let Some(block) = step.blocks() {
-                return UndoTarget::Blocked {
-                    number: step.number,
-                    block,
+                return match self
+                    .steps
+                    .iter()
+                    .take(i)
+                    .rev()
+                    .find(|s| s.undo == UndoState::PartlyUndone)
+                {
+                    Some(partly) => act_on(partly),
+                    None => UndoTarget::Blocked {
+                        number: step.number,
+                        block,
+                    },
                 };
             }
             if step.undoable() {
-                return UndoTarget::Step {
-                    number: step.number,
-                    title: step.title.clone(),
-                    finish: step.undo == UndoState::PartlyUndone,
-                    first_command: None,
-                };
+                return act_on(step);
             }
         }
         UndoTarget::Nothing {
@@ -411,6 +437,26 @@ impl Timeline {
             self.operation_ended(kind, false);
         }
         !ended.is_empty()
+    }
+
+    /// The operations that are no longer in progress `now` ended outside the app: the open
+    /// step of one closes as ended by another program, and the steps made during one that
+    /// could still be undone cannot be any more. Returns whether any step changed.
+    pub(crate) fn close_ended_outside(&mut self, now: Option<OpKind>) -> bool {
+        let closed = match self.open() {
+            Some((open, kind)) if now != Some(kind) => {
+                if let Some(step) = self.get_mut(open) {
+                    step.undo = UndoState::Cannot(CannotUndo::EndedBy {
+                        title: ANOTHER_PROGRAM.into(),
+                    });
+                }
+                self.operation_ended(kind, false);
+                true
+            }
+            _ => false,
+        };
+        // So did one that steps made during it, with no open step, still wait on.
+        self.operations_ended_outside(now) || closed
     }
 
     /// Drops the oldest steps over [`MAX_STEPS`], never an open or partly undone one;
@@ -480,10 +526,5 @@ impl Steps {
 
     pub(crate) fn last_cost(&self) -> Option<Duration> {
         *self.last_cost.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Empties the undo folder; errors are ignored.
-    pub(crate) fn empty_store(&self) {
-        self.store.empty();
     }
 }

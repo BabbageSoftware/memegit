@@ -28,12 +28,13 @@ export function cannotText(reason: CannotUndo): string {
         return "memegit could not keep a copy";
     }
   }
-  const { PartOfFinished, Aborted, EndedBy, MadeDuringOperation, NotStartedHere, TooLarge } = reason;
+  const { PartOfFinished, Aborted, EndedBy, MadeDuringOperation, NotStartedHere, TooManyFiles, TooLarge } = reason;
   if (PartOfFinished) return `part of the finished ${OP_NAME[PartOfFinished]}`;
   if (Aborted) return "aborted: nothing to undo";
   if (EndedBy) return `ended by ${oneLine(EndedBy.title)}`;
   if (MadeDuringOperation) return `made while a ${OP_NAME[MadeDuringOperation]} was in progress`;
   if (NotStartedHere) return `the ${OP_NAME[NotStartedHere]} was not started here`;
+  if (TooManyFiles) return `too many files to keep a copy (${TooManyFiles.files} files)`;
   return `too large to keep a copy (${TooLarge?.megabytes} MB)`;
 }
 
@@ -56,6 +57,11 @@ export function stateText(step: StepInfo): string {
   if (typeof reason === "object" && reason.Aborted) return "aborted: nothing to undo";
   if (typeof reason === "object" && reason.EndedBy) return `ended by ${oneLine(reason.EndedBy.title)}: cannot be undone`;
   return `cannot be undone: ${cannotText(reason)}`;
+}
+
+/** The word a timeline row shows for a step that failed (not colour alone); null when it ran. */
+export function failedText(step: StepInfo): string | null {
+  return step.ok ? null : "Failed";
 }
 
 /** What Cmd+Z would do: `Undo: <title>` or `Finish undo: <title>`; null when it cannot act. */
@@ -84,6 +90,7 @@ export function blockedText(target: UndoTarget): string | null {
 export function coverText(reason: CannotUndo): string {
   if (reason === "NotSupported") return "undo is not supported in a repository with a sparse checkout or a split index";
   if (typeof reason === "object" && reason.TooLarge) return `the changes are too large to keep a copy (${reason.TooLarge.megabytes} MB)`;
+  if (typeof reason === "object" && reason.TooManyFiles) return `the changes are too many files to keep a copy (${reason.TooManyFiles.files} files)`;
   if (typeof reason === "object" && reason.MadeDuringOperation) return `a ${OP_NAME[reason.MadeDuringOperation]} is in progress`;
   return cannotText(reason);
 }

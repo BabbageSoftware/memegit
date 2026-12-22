@@ -250,7 +250,7 @@ impl RepoWriter {
         let bytes = contents.as_bytes().to_vec();
         let expected = expected.map(|e| e.as_bytes().to_vec());
         blocking(&turn, move || {
-            save_file(&repo, &path, &bytes, expected.as_deref())
+            save_file(&repo, &path, &bytes, expected.as_deref(), true)
         })
         .await
     }
@@ -351,12 +351,15 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// Checks `path` and replaces the file there with `bytes`, if it still holds `expected`
-/// when that is given.
+/// when that is given. `sync`: the new content reaches the disk before the rename (a file
+/// a person saves); without it the rename may reach the disk first, as with Git's own
+/// checkout (undo's bulk write-back, whose content stays in the object store).
 pub(crate) fn save_file(
     repo: &Repo,
     path: &str,
     bytes: &[u8],
     expected: Option<&[u8]>,
+    sync: bool,
 ) -> Result<()> {
     repo.check_relative(path)?;
     let full = repo.resolve_inside(path)?;
@@ -412,15 +415,16 @@ pub(crate) fn save_file(
         }
     }
     drop(opened);
-    replace_file(&full, bytes, meta.permissions()).map_err(failed)
+    replace_file(&full, bytes, meta.permissions(), sync).map_err(failed)
 }
 
-/// Writes `bytes` with `permissions` to a new file next to `target`, then renames it
-/// over `target`. On any failure the new file is removed.
+/// Writes `bytes` with `permissions` to a new file next to `target` (`sync`: and to the
+/// disk), then renames it over `target`. On any failure the new file is removed.
 fn replace_file(
     target: &Path,
     bytes: &[u8],
     permissions: std::fs::Permissions,
+    sync: bool,
 ) -> std::io::Result<()> {
     let dir = target
         .parent()
@@ -429,7 +433,7 @@ fn replace_file(
     let written = file
         .write_all(bytes)
         .and_then(|()| file.set_permissions(permissions))
-        .and_then(|()| file.sync_all());
+        .and_then(|()| if sync { file.sync_all() } else { Ok(()) });
     drop(file);
     let result = written.and_then(|()| std::fs::rename(&temp, target));
     if result.is_err() {
@@ -473,7 +477,7 @@ mod tests {
         std::fs::create_dir(&target).unwrap();
         std::fs::write(target.join("inside"), b"x").unwrap();
         let permissions = std::fs::metadata(&target).unwrap().permissions();
-        assert!(replace_file(&target, b"new", permissions).is_err());
+        assert!(replace_file(&target, b"new", permissions, true).is_err());
         let names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())

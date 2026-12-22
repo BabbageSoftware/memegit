@@ -84,11 +84,14 @@ function confirmWhile(
   bench: Workbench,
   still: (refs: Refs_Serialize) => boolean,
   cover: CoverRequest,
-  options: { title: string; body: string; action: string },
+  options: { title: string; body: string | ((undoable: boolean) => string); action: string },
 ) {
   const watch = bench.watch(still);
   return askCover(bench.repoId, cover)
-    .then((undo) => confirm({ ...options, danger: true, undo, signal: watch.signal }))
+    .then((undo) => {
+      const body = typeof options.body === "string" ? options.body : options.body(undo.kind === "undoable");
+      return confirm({ ...options, body, danger: true, undo, signal: watch.signal });
+    })
     .then((yes) => {
       watch.stop();
       return yes && !watch.signal.aborted;
@@ -157,9 +160,10 @@ export function reset(bench: Workbench, c: CommitTarget, mode: ResetMode) {
   const at = headOid(refs);
   return confirmWhile(bench, (now) => JSON.stringify(now.head) === head && headOid(now) === at, { ResetHard: { oid: c.oid } }, {
     title: `Reset ${branch} to ${short(c.oid)} and discard all uncommitted changes?`,
-    body:
+    // Under "You can undo this with ⌘Z." nothing is called lost.
+    body: (undoable) =>
       `${branch} moves to commit ${short(c.oid)} “${oneLine(c.summary)}”.\n\n` +
-      `All uncommitted changes in the working tree and the index are lost: every staged change, and every ` +
+      `All uncommitted changes in the working tree and the index are ${undoable ? "removed" : "lost"}: every staged change, and every ` +
       `unstaged change to a tracked file. Untracked files are kept, except those in the way of files ` +
         `in ${short(c.oid)}: Git overwrites or removes them. Commits on ${branch} that ` +
       `${short(c.oid)} does not contain are no longer on it.`,
@@ -179,7 +183,8 @@ export const stashPop = (bench: Workbench, index: number, oid: string) =>
 export function stashDrop(bench: Workbench, index: number, oid: string, message: string) {
   return confirmWhile(bench, (refs) => refs.stashes[index]?.oid === oid, "References", {
     title: `Drop stash ${index}?`,
-    body: `The stash “${oneLine(message)}” is deleted without being applied. The changes saved in it are lost.`,
+    body: (undoable) =>
+      `The stash “${oneLine(message)}” is deleted without being applied. The changes saved in it are ${undoable ? "removed" : "lost"}.`,
     action: "Drop",
   }).then((yes) => {
     if (yes) return write(bench, `Dropping stash ${index}`, (opId) => commands.stashDrop(bench.repoId, index, oid, opId));

@@ -11,7 +11,7 @@
 import { memo, type RefObject } from "react";
 import type { OpLogEntry, RepoId } from "../../ipc/bindings";
 import { requestUndo, type StepInfo } from "../steps/store";
-import { stateText } from "../steps/words";
+import { failedText, stateText } from "../steps/words";
 import { entryStatus, oneLine, visibleText } from "./text";
 
 type EntryProps = {
@@ -72,6 +72,7 @@ type StepProps = {
 
 export function StepRow({ repoId, step, entries, undoLabel, finish, expanded, marked, markedSeq, open, markRef, onToggle, onToggleEntry }: StepProps) {
   const state = stateText(step);
+  const failed = failedText(step);
   const cannot = typeof step.undo === "object" && "Cannot" in step.undo;
   return (
     <li
@@ -90,6 +91,7 @@ export function StepRow({ repoId, step, entries, undoLabel, finish, expanded, ma
             {oneLine(step.title)}
           </bdi>
           <span className="shrink-0 text-fg-muted">{`${step.duration_ms} ms`}</span>
+          {failed !== null && <span className="shrink-0 font-sans text-danger">{failed}</span>}
           {state !== "" && <span className={`shrink-0 font-sans ${cannot ? "text-danger" : "text-fg-muted"}`}>{state}</span>}
         </button>
         {undoLabel !== null && (

@@ -66,6 +66,7 @@ function read(repoId: RepoId, e: Entry) {
     },
     (err) => {
       e.running--;
+      // A read for a tab that has closed since (its entry dropped) fails quietly.
       if (entries.get(repoId) !== e) return;
       notifyError(toCoreError(err));
     },
@@ -107,6 +108,11 @@ export function useSteps(repoId: RepoId | null): StepList | null {
 /** What is held now for `repoId`, without asking the core (the palette). */
 export function stepsOf(repoId: RepoId): StepList | null {
   return entries.get(repoId)?.list ?? null;
+}
+
+/** Tab `repoId` closed: its steps are dropped, and a read still on its way is ignored. */
+export function forgetSteps(repoId: RepoId): void {
+  if (entries.delete(repoId)) tell();
 }
 
 /** Calls `cb` whenever any repository's held steps change. */

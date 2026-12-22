@@ -369,6 +369,22 @@ test("a partly undone step's button finishes the undo", async () => {
   expect(stepRow("Discard a.txt").textContent).toContain("partly undone");
 });
 
+test("a failed step says Failed on its row, in words; one that ran does not", async () => {
+  commands.oplogList.mockResolvedValue([]);
+  commands.stepsList.mockResolvedValue({
+    steps: [
+      step(2, { title: "Reset main to a1b2c3d (hard)", ok: false, undo: { Cannot: "NothingToUndo" } }),
+      step(1, { title: "Stage a" }),
+    ],
+    target: NOTHING,
+  });
+  render(<OpLogPanel repoId={1} />);
+  await settle();
+  const failed = within(stepRow("Reset main to a1b2c3d (hard)")).getByText("Failed");
+  expect(failed.className).toContain("text-danger");
+  expect(within(stepRow("Stage a")).queryByText("Failed")).toBeNull();
+});
+
 test("an undone step is struck through and says undone", async () => {
   commands.oplogList.mockResolvedValue([]);
   commands.stepsList.mockResolvedValue({ steps: [step(2, { title: "Undo: Stage a", kind: "Undo", undo: { Cannot: "UndoOfUndo" } }), step(1, { title: "Stage a", undo: "Undone" })], target: NOTHING });
