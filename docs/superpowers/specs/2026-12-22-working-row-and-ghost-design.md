@@ -236,7 +236,7 @@ pub fn forecast(repo: &Repo, kind: ForecastKind, rev: &str) -> Result<Forecast>;
 40-character ids. It rests on one walk, the one that already counts a branch against its
 upstream (`ahead_behind` in `read/refs.rs`), made to work for any two commits and to report:
 commits only HEAD has (`ahead`), commits only the target has (`behind`), whether any `ahead`
-commit is a merge, and whether it gave up. It gives up when it has read 10,000 commits, and
+commit is a merge, whether the two share a commit at all, and whether it gave up. It gives up when it has read 10,000 commits, and
 when it meets a commit that is not in the repository (the edge of a shallow clone): counts
 past such an edge would be wrong.
 
@@ -245,7 +245,10 @@ Rules, with `head` = HEAD's commit and `target` = the commit `rev` names:
 - No commit on the current branch, or a merge, rebase, cherry-pick or revert is stopped half
   way (Git refuses all five actions then): `Unknown` for every kind.
 - The walk gave up: `Unknown` for every kind. Two histories that share no commit end here
-  too, in any repository of size, because only reading both to the end shows it.
+  in any repository of size, because only reading both to the end shows it.
+- The walk finished and the two commits share no commit: `Unknown` for Merge (Git refuses to
+  merge unrelated histories). Rebase, Reset, CherryPick and Revert answer by their rules: Git
+  does them.
 - **CherryPick:** `behind == 0` (HEAD already contains the commit) → `Moot`; else
   `Adds { parents: [head], joins: 1 }`.
 - **Revert:** `behind > 0` (HEAD does not contain the commit) → `Moot`; else
@@ -418,3 +421,13 @@ What changed:
 - Left as they were, with the limits now written down under "Known limits of the forecast":
   commit dates out of order, very old merged branches, configuration visible only to the
   login shell.
+
+## Settled by the review of the forecast
+
+- **Merge of two histories that share no commit** answered "a new merge commit" in a small
+  repository, where the walk reads both histories to the end without giving up. Git refuses
+  such a merge. The walk now reports whether the two share a commit, and Merge answers
+  Unknown when they do not.
+- **Cherry-pick or revert of a merge commit** still answers "a new commit", though Git needs
+  to be told which parent. Left as it is: the interface disables both actions for a merge
+  commit, and a disabled action shows no ghost.
