@@ -1,9 +1,11 @@
 # Milestone 9 smoke check: the graph's scope chips (All, Current branch, Mine)
 
 This checks what only the real window shows of the scope chips above the graph: their
-look in both themes, what each scope shows against what Git says, the keyboard and
-VoiceOver, Mine without `user.email`, a branch clicked outside the scope, the speed on a
-large repository, a rebase, and tabs and restarts. It takes about forty minutes. Tick each
+look in both themes and at the smallest window, what each scope shows against what Git
+says, the keyboard, the focus rings and VoiceOver, Mine without `user.email`, a branch
+clicked outside the scope, the speed on a large repository, a rebase, tabs and restarts,
+the palette, Mine's lines, and the search words on a cut history. It takes about fifty
+minutes. Tick each
 box when you see what it describes. If something looks different, write down what you saw
 next to the step.
 
@@ -16,7 +18,7 @@ You need:
 - The large fixture for section 6: in the project folder, `npm run fixtures` (it builds
   `target/fixtures/history`, 100,000 commits). Do not change anything in it.
 - VoiceOver (Cmd+F5) for section 3.
-- Two small repositories made for this session. Copy these lines into Terminal as they
+- Three small repositories made for this session. Copy these lines into Terminal as they
   are. They set the repositories' own `user.name` and `user.email`, so your global Git
   settings are not used or changed.
 
@@ -54,6 +56,17 @@ You need:
     git -c user.name=Bot -c user.email=bot@example.com commit -q --allow-empty -m "Filler $i"
   done
   cd ..
+
+  # mine: two of your commits that are parent and child (a drawn line), someone else's
+  # commit between two of yours (a gap), then 120 more of yours (a cut history at 100).
+  git init -q -b main mine && cd mine
+  git config user.name "Smoke Me" && git config user.email me@example.com
+  git commit -q --allow-empty -m "Mine 1"
+  git commit -q --allow-empty -m "Mine 2"
+  git -c user.name=Ann -c user.email=ann@example.com commit -q --allow-empty -m "Ann between"
+  git commit -q --allow-empty -m "Mine 3"
+  for i in $(seq 1 120); do git commit -q --allow-empty -m "Mine filler $i"; done
+  cd ..
   ```
 
   In `work`, `main` is checked out and is 1 ahead of and 1 behind `origin/main`. Do not
@@ -77,6 +90,12 @@ You need:
    **Use greyscale** (or squint at the bar). The chosen chip can still be told from the
    others by its filled background, heavier border and heavier text alone. Turn greyscale
    off again.
+5. [ ] The bar at the smallest window. Click **Current branch**, type `work` in the search
+   field and wait for the count ("2 matches in this branch"). Drag the window's corner to
+   make it as small as it goes. The three chips, the search field and the count are all
+   whole and usable: every chip's text can be read and clicked, you can click in the
+   field and see what you type, and the count is not cut off. Nothing overlaps. Press
+   **Esc** in the field, click **All**, and make the window large again.
 
 ## 2. Each scope against Git
 
@@ -122,22 +141,38 @@ newest N" changes nothing in steps 1 to 4; steps 5 to 7 check the limit.
    not on each chip in turn.
 2. [ ] Press **Right**: focus and the choice move to **Current branch** and the graph
    changes to it. **Right** again: **Mine**. **Right** again: back to **All** (it wraps).
-   **Left** goes the other way.
+   **Left** goes the other way. **Down** and **Up** do the same as **Right** and **Left**.
 3. [ ] Turn VoiceOver on (Cmd+F5) and Tab to the chips: VoiceOver says "Commits shown,
    radio group" and the chosen chip's name with "selected" (or "checked"), for example
    "All, selected, radio button, 1 of 3". Press **Right**: it reads the newly chosen chip
    as selected. Turn VoiceOver off.
+4. [ ] The focus rings, by keyboard only, in **Light** and then in **Dark** (Settings ⚙).
+   Tab to the chips: the chosen chip shows a ring of the accent colour that stands apart
+   from its own border, with a gap between them, so the ring can be seen. Press **Right**
+   to move to each other chip in turn: each shows the same ring while it has the focus.
+   Then press **Tab** until the graph has the focus: a ring of the accent colour runs
+   along the inside of the graph's area. Click a row with the pointer: no ring appears on
+   the graph from the click alone.
+5. [ ] VoiceOver and Mine with no rows. Go to `long` (any limit). Turn VoiceOver on, Tab
+   to the chips and press **Right** until **Mine** is chosen: after the chip, VoiceOver
+   says the graph's sentence ("None of the newest … commits are yours. Git knows you as
+   me@example.com." or "No commits here are yours. …"). Press **Left** to **All**, then
+   **Right** to **Mine** again: it says the sentence again. Turn VoiceOver off.
 
 ## 4. Mine without `user.email`
 
 1. [ ] In the `work` Terminal run `git config user.email ""` (an empty value in the
    repository hides your global one). In memegit close the `work` tab (its ×) and open
    `work` again. **Mine** is dimmed; hovering it shows the tooltip "Set user.email in
-   Git to see your commits."; clicking it changes nothing.
+   Git to see your commits."; clicking it changes nothing. With VoiceOver on (Cmd+F5),
+   move the VoiceOver cursor (Ctrl+Option+Right) onto **Mine**: after its name it reads
+   "Set user.email in Git to see your commits." Turn VoiceOver off.
 2. [ ] With the focus on **All**, press **Right** twice: the choice goes to **Current
    branch**, then wraps to **All**, skipping **Mine**.
-3. [ ] Open the palette (**Cmd+K**) and type `graph`: "Graph: show my commits" is greyed,
-   and hovering it says "Set user.email in Git to see your commits." Press **Esc**.
+3. [ ] Open the palette (**Cmd+K**) and type `graph`: "Graph: show my commits" is greyed.
+   Move to it with the arrow keys or the pointer: when it is the active row, the reason
+   "Set user.email in Git to see your commits." is shown at the right of the row. Press
+   **Esc**.
 4. [ ] Run `git config user.email me@example.com`, close the tab and open `work` again:
    **Mine** can be chosen.
 
@@ -168,7 +203,11 @@ newest N" changes nothing in steps 1 to 4; steps 5 to 7 check the limit.
    moment is the graph area blank.
 3. [ ] Click the three chips quickly one after another, ending on **All**: the chip
    ends on **All** and the graph shows All's rows.
-4. [ ] Set the limit back to `1000` in Settings and close the fixture's tab.
+4. [ ] **All, Mine, All, quickly.** With **All** chosen, click **Mine** and then at once
+   **All** again, before the **Mine** chip is shown as chosen (if **Mine** is dimmed, use
+   **Current branch** instead). The chip ends on **All** and the graph shows All's rows;
+   wait five seconds: it stays on **All**.
+5. [ ] Set the limit back to `1000` in Settings and close the fixture's tab.
 
 ## 7. A rebase in Current branch
 
@@ -191,14 +230,38 @@ newest N" changes nothing in steps 1 to 4; steps 5 to 7 check the limit.
 
 1. [ ] In `work` with **All** chosen, open the palette (**Cmd+K**) and type `graph`: three
    rows, "Graph: show all commits", "Graph: show current branch", "Graph: show my
-   commits". None shows a Git command on its right. "Graph: show all commits" is greyed
-   and hovering it says "Already shown."
+   commits". None shows a Git command on its right. "Graph: show all commits" is greyed;
+   move to it with the arrow keys or the pointer: when it is the active row, the reason
+   "Already shown." is shown at the right of the row.
 2. [ ] Choose "Graph: show current branch": the palette closes, the chip changes to
    **Current branch**, and the graph changes as in section 2.
 3. [ ] The commit heading. Open the palette and type `work`; wait a moment. The section
    over the matching commits (Local work, Remote work) is headed "Commits in this
    branch". Press **Esc**, click **Mine**, and do the same: "Your commits". Click **All**
    and do the same: "Commits".
+
+## 10. Mine's lines, and the search words on a cut history
+
+Open `mine` in a tab, with the limit at `1000`.
+
+1. [ ] **A drawn line beside a gap.** Click **Mine** and scroll to the bottom. The last
+   three rows are Mine 3, Mine 2, Mine 1; Ann between is not shown. A line joins Mine 2
+   to Mine 1 (Mine 1 is Mine 2's parent). No line leaves Mine 3 downwards: its parent is
+   Ann between, which is not shown, so there is a gap and Mine 3 is not joined to Mine 2.
+   It matches `git log --oneline --graph -i --author=me@example.com` run in `mine`
+   (the same commits).
+2. [ ] **Not cut.** Still at `1000`: type `Mine` in the search field. In **All** the count
+   is "123 matches"; in **Current branch** "123 matches in this branch"; in **Mine** "123
+   matches in your commits". Open the palette (**Cmd+K**), type `Mine filler` and wait a
+   moment, in each scope: the commit section is headed "Commits", "Commits in this
+   branch", "Your commits". Press **Esc** each time.
+3. [ ] **Cut.** In **Settings** set the limit to `100`, press **Enter**, close Settings.
+   With `Mine` in the search field: in **All** the count is "100 matches in the newest 100
+   commits"; in **Current branch** "100 matches in the newest 100 commits of this
+   branch"; in **Mine** "100 matches in your commits among the newest 100". In the
+   palette, with `Mine filler`, the heading is "Commits in the newest 100 commits",
+   "Commits in the newest 100 commits of this branch", "Your commits among the newest
+   100". Clear the search field, click **All**, and set the limit back to `1000`.
 
 When done: in **Settings** put **Commits loaded per repository** back to the number you
 wrote down, quit memegit and delete `~/Desktop/memegit-smoke-9`.
