@@ -262,6 +262,80 @@ async fn l8_hard_reset_undo_whose_second_action_fails_then_finish_undo() {
     assert_undone(&writer, step);
 }
 
+/// The target has `p/q`; the person had an untracked file `p`. Returns the repository,
+/// the target and the tip.
+fn file_where_the_target_has_a_folder() -> (TestRepo, String, String) {
+    let repo = TestRepo::new();
+    repo.write("base.txt", b"base\n");
+    repo.write("p/q", b"under p in the target\n");
+    let target = repo.commit("target");
+    repo.git(&["rm", "-q", "--cached", "p/q"]);
+    repo.git(&["commit", "-q", "-m", "untrack"]);
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    std::fs::remove_dir_all(repo.path().join("p")).unwrap();
+    repo.write("p", b"an untracked file\n");
+    (repo, target, tip)
+}
+
+#[tokio::test]
+async fn a_hard_reset_undo_refuses_when_a_folder_the_reset_made_holds_a_new_file() {
+    let (repo, target, _) = file_where_the_target_has_a_folder();
+    let (writer, _) = repo.writer();
+    writer.reset(&target, ResetMode::Hard).await.unwrap();
+    let step = newest(&writer).number;
+
+    repo.write("p/extra.txt", b"the person's\n");
+    let moved = repo.state();
+    let sentence = "Files Git does not track are where the undo would write: p/extra.txt. Move them away first.";
+    assert_eq!(
+        writer.undo_plan().await.unwrap().refusal.as_deref(),
+        Some(sentence)
+    );
+    assert_eq!(undo_newest(&writer).await.unwrap_err().message, sentence);
+    assert_eq!(repo.state(), moved);
+    assert_eq!(state_of(&writer, step), UndoState::CanBeUndone);
+}
+
+#[tokio::test]
+async fn a_hard_reset_undo_blocked_by_a_new_file_in_a_folder_the_reset_made_stops_half_way_and_can_be_finished()
+ {
+    for remove_the_folder in [false, true] {
+        let (repo, target, tip) = file_where_the_target_has_a_folder();
+        let (writer, _) = repo.writer();
+        let before = repo.state();
+        writer.reset(&target, ResetMode::Hard).await.unwrap();
+        let step = newest(&writer).number;
+
+        // The person's file appears after the checks, once `reset --keep` has moved the
+        // branch (and removed `p/q` and its folder).
+        repo.hook(
+            "reference-transaction",
+            "#!/bin/sh\ncat >/dev/null\n[ \"$1\" = committed ] && mkdir -p p && \
+             printf \"the person's\\n\" > p/extra.txt\nexit 0\n",
+        );
+        let err = undo_newest(&writer).await.unwrap_err();
+        assert!(err.message.starts_with(HALF_WAY), "{err:?}");
+        assert_eq!(state_of(&writer, step), UndoState::PartlyUndone);
+        assert_eq!(repo.git(&["rev-parse", "main"]), tip, "the branch is back");
+        // Nothing written over or removed: the person's file is intact, `p` not written.
+        assert_eq!(repo.read("p/extra.txt"), b"the person's\n");
+        assert!(!repo.path().join("p/q").exists());
+        std::fs::remove_file(repo.path().join(".git/hooks/reference-transaction")).unwrap();
+
+        std::fs::remove_file(repo.path().join("p/extra.txt")).unwrap();
+        if remove_the_folder {
+            std::fs::remove_dir(repo.path().join("p")).unwrap();
+        }
+        undo_newest(&writer).await.unwrap();
+        assert_eq!(
+            repo.state(),
+            before,
+            "folder removed too: {remove_the_folder}"
+        );
+        assert_undone(&writer, step);
+    }
+}
+
 /// A repository with one stash entry made from a clean `main`: `a.txt` modified,
 /// `gone.txt` deleted, `n.txt` added and staged, `u/new.txt` untracked. The tree is clean.
 fn stashed() -> TestRepo {
