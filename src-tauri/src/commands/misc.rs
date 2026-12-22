@@ -3,6 +3,7 @@
 
 use memegit_core::CoreError;
 use memegit_core::oplog::OpLogEntry;
+use memegit_core::write::preview::{self, PreviewTemplate};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
@@ -76,4 +77,11 @@ pub async fn shell_env_fallback(state: State<'_, AppState>) -> Result<Option<Str
 #[tauri::command]
 pub fn prompt_helper_missing(state: State<'_, AppState>) -> Option<String> {
     state.prompt_notice()
+}
+
+/// The Git command template of every write variant, for the interface's previews; read
+/// once at start.
+#[tauri::command]
+pub fn preview_templates() -> Vec<PreviewTemplate> {
+    preview::templates()
 }

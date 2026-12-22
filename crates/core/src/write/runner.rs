@@ -741,6 +741,46 @@ fn display_command(args: &[String]) -> String {
     out
 }
 
+/// The arguments after `git` of a command as [`display_command`] wrote it: words
+/// separated by one space, each plain or in single quotes with `'\''` for a quote.
+/// `None` when `command` is not written that way.
+pub fn split_display(command: &str) -> Option<Vec<String>> {
+    let mut rest = command.strip_prefix("git")?;
+    let mut args = Vec::new();
+    while !rest.is_empty() {
+        rest = rest.strip_prefix(' ')?;
+        let mut arg = String::new();
+        if let Some(mut quoted) = rest.strip_prefix('\'') {
+            loop {
+                let end = quoted.find('\'')?;
+                arg.push_str(&quoted[..end]);
+                quoted = &quoted[end + 1..];
+                match quoted.strip_prefix(r"\''") {
+                    Some(more) => {
+                        arg.push('\'');
+                        quoted = more;
+                    }
+                    None => break,
+                }
+            }
+            rest = quoted;
+        } else {
+            let end = rest.find(' ').unwrap_or(rest.len());
+            let word = &rest[..end];
+            if word.is_empty() || word.contains('\'') {
+                return None;
+            }
+            arg.push_str(word);
+            rest = &rest[end..];
+        }
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        args.push(arg);
+    }
+    Some(args)
+}
+
 fn epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -763,6 +803,17 @@ mod tests {
             display_command(&args),
             r"git commit -m 'it'\''s done' -- 'a b.txt' ''"
         );
+    }
+
+    #[test]
+    fn split_display_reverses_display_command() {
+        for args in [
+            vec!["stash", "apply", "stash@{0}"],
+            vec!["commit", "-m", "it's done", "--", "a b.txt", ""],
+        ] {
+            let args: Vec<String> = args.into_iter().map(String::from).collect();
+            assert_eq!(split_display(&display_command(&args)), Some(args));
+        }
     }
 
     #[test]

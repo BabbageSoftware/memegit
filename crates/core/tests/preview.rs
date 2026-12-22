@@ -1,0 +1,518 @@
+//! Every write variant's preview template against the command the core really runs: each
+//! operation runs on a real repository and its logged command must be an instance of the
+//! template. A new public write method without a template fails here too.
+
+mod common;
+
+use std::collections::{BTreeSet, HashSet};
+
+use common::TestRepo;
+use memegit_core::ErrorKind;
+use memegit_core::oplog::OpLog;
+use memegit_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
+use memegit_core::read::status::OpKind;
+use memegit_core::write::patch::LineSelection;
+use memegit_core::write::preview::{NO_PREVIEW, OPERATIONS, PreviewKey, matches};
+use memegit_core::write::progress::Progress;
+use memegit_core::write::remote_ops;
+use memegit_core::write::{CancelToken, ConflictSide, OpOutcome, ResetMode};
+
+/// Every key the tests below assert.
+const TESTED: &[PreviewKey] = &[
+    // remote_operations_run_their_templates
+    PreviewKey::Fetch,
+    PreviewKey::Pull,
+    PreviewKey::Push,
+    PreviewKey::PushSetUpstream,
+    PreviewKey::PushForce,
+    PreviewKey::PushForceSetUpstream,
+    PreviewKey::Clone,
+    // branch_operations_run_their_templates
+    PreviewKey::BranchCreate,
+    PreviewKey::BranchCreateSwitch,
+    PreviewKey::SwitchLocal,
+    PreviewKey::SwitchTrack,
+    PreviewKey::CheckoutDetached,
+    PreviewKey::BranchRename,
+    PreviewKey::BranchDelete,
+    PreviewKey::BranchDeleteForce,
+    // history_operations_run_their_templates
+    PreviewKey::Merge,
+    PreviewKey::Rebase,
+    PreviewKey::CherryPick,
+    PreviewKey::Revert,
+    PreviewKey::ResetSoft,
+    PreviewKey::ResetMixed,
+    PreviewKey::ResetHard,
+    // stash_operations_run_their_templates
+    PreviewKey::StashSave,
+    PreviewKey::StashSaveMessage,
+    PreviewKey::StashApply,
+    PreviewKey::StashPop,
+    PreviewKey::StashDrop,
+    // commit_and_amend_run_their_templates
+    PreviewKey::Commit,
+    PreviewKey::CommitAmend,
+    // index_operations_run_their_templates
+    PreviewKey::Stage,
+    PreviewKey::Unstage,
+    PreviewKey::UnstageUnborn,
+    PreviewKey::StageLines,
+    PreviewKey::UnstageLines,
+    PreviewKey::DiscardTracked,
+    PreviewKey::DiscardFiles,
+    PreviewKey::DiscardFolders,
+    // finishing_operations_run_their_templates_for_each_kind
+    PreviewKey::MergeContinue,
+    PreviewKey::RebaseContinue,
+    PreviewKey::CherryPickContinue,
+    PreviewKey::RevertContinue,
+    PreviewKey::RebaseSkip,
+    PreviewKey::CherryPickSkip,
+    PreviewKey::RevertSkip,
+    PreviewKey::MergeAbort,
+    PreviewKey::RebaseAbort,
+    PreviewKey::CherryPickAbort,
+    PreviewKey::RevertAbort,
+    // conflict_resolution_runs_its_templates
+    PreviewKey::TakeOurs,
+    PreviewKey::TakeTheirs,
+    PreviewKey::TakeDeletion,
+    PreviewKey::MarkResolved,
+];
+
+/// Panics, listing every logged command, unless some entry of `oplog` is an instance of
+/// `key`'s template.
+fn assert_logged(oplog: &OpLog, key: PreviewKey) {
+    let commands: Vec<String> = oplog.list().into_iter().map(|e| e.command).collect();
+    assert!(
+        commands.iter().any(|c| matches(key.template(), c)),
+        "{key:?}: no logged command matches {:?}. Logged:\n{}",
+        key.template(),
+        commands.join("\n")
+    );
+}
+
+fn ignore() -> impl Fn(Progress) + Send + 'static {
+    |_| {}
+}
+
+fn paths(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+/// A bare remote whose `main` has one commit adding `a.txt` = "base".
+fn remote_with_commit() -> TestRepo {
+    let remote = TestRepo::new_bare();
+    let seed = TestRepo::clone_from(&remote);
+    seed.write("a.txt", b"base\n");
+    seed.commit("base");
+    seed.git(&["push", "-q", "origin", "main"]);
+    remote
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn remote_operations_run_their_templates() {
+    let never = CancelToken::new();
+    let remote = remote_with_commit();
+    let theirs = TestRepo::clone_from(&remote);
+    // A remote branch the clone below will not have locally.
+    theirs.git(&["switch", "-q", "-c", "solo"]);
+    theirs.write("solo.txt", b"theirs\n");
+    theirs.commit("theirs solo");
+    theirs.git(&["push", "-q", "origin", "solo"]);
+    theirs.git(&["switch", "-q", "main"]);
+
+    let ours = TestRepo::clone_from(&remote);
+    let (writer, oplog) = ours.writer();
+    writer.fetch(None, ignore(), &never).await.unwrap();
+    assert_logged(&oplog, PreviewKey::Fetch);
+    assert_eq!(
+        writer.pull(None, ignore(), &never).await.unwrap(),
+        OpOutcome::Done
+    );
+    assert_logged(&oplog, PreviewKey::Pull);
+
+    // `main` has an upstream.
+    ours.write("b.txt", b"b\n");
+    ours.commit("b");
+    writer.push(None, None, ignore(), &never).await.unwrap();
+    assert_logged(&oplog, PreviewKey::Push);
+
+    // A new branch has none.
+    ours.git(&["switch", "-q", "-c", "feature"]);
+    writer.push(None, None, ignore(), &never).await.unwrap();
+    assert_logged(&oplog, PreviewKey::PushSetUpstream);
+
+    // Rejected, then forced with the remote-tracking id as the lease.
+    ours.git(&["switch", "-q", "main"]);
+    theirs.git(&["pull", "-q", "--no-rebase"]);
+    theirs.write("c.txt", b"c\n");
+    theirs.commit("c");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    ours.write("d.txt", b"d\n");
+    ours.commit("d");
+    let err = writer.push(None, None, ignore(), &never).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::PushRejected, "{err:?}");
+    writer.fetch(None, ignore(), &never).await.unwrap();
+    let lease = ours.git(&["rev-parse", "refs/remotes/origin/main"]);
+    writer
+        .push(None, Some(&lease), ignore(), &never)
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::PushForce);
+
+    // A local `solo` with no upstream replaces the remote's `solo`.
+    ours.git(&["switch", "-q", "-c", "solo", "main"]);
+    let lease = ours.git(&["rev-parse", "refs/remotes/origin/solo"]);
+    writer
+        .push(None, Some(&lease), ignore(), &never)
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::PushForceSetUpstream);
+
+    let (runner, clone_log) = remote.runner();
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().canonicalize().unwrap().join("copy");
+    remote_ops::clone(&runner, &remote.url(), &dest, ignore(), &never)
+        .await
+        .unwrap();
+    assert_logged(&clone_log, PreviewKey::Clone);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn branch_operations_run_their_templates() {
+    let remote = remote_with_commit();
+    let seed = TestRepo::clone_from(&remote);
+    seed.git(&["push", "-q", "origin", "main:x"]);
+    let repo = TestRepo::clone_from(&remote);
+    let (writer, oplog) = repo.writer();
+
+    writer.branch_create("b1", "main", false).await.unwrap();
+    assert_logged(&oplog, PreviewKey::BranchCreate);
+    writer.branch_create("b2", "main", true).await.unwrap();
+    assert_logged(&oplog, PreviewKey::BranchCreateSwitch);
+    writer.branch_switch("main").await.unwrap();
+    assert_logged(&oplog, PreviewKey::SwitchLocal);
+    writer.branch_switch("origin/x").await.unwrap();
+    assert_logged(&oplog, PreviewKey::SwitchTrack);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    writer.checkout_detached(&head).await.unwrap();
+    assert_logged(&oplog, PreviewKey::CheckoutDetached);
+    writer.branch_switch("main").await.unwrap();
+    writer.branch_rename("b1", "b1-renamed").await.unwrap();
+    assert_logged(&oplog, PreviewKey::BranchRename);
+    writer.branch_delete("b1-renamed", false).await.unwrap();
+    assert_logged(&oplog, PreviewKey::BranchDelete);
+    writer.branch_delete("b2", true).await.unwrap();
+    assert_logged(&oplog, PreviewKey::BranchDeleteForce);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn history_operations_run_their_templates() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    let base = repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "other"]);
+    repo.write("o.txt", b"other\n");
+    repo.commit("other");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("m.txt", b"main\n");
+    repo.commit("main");
+    let (writer, oplog) = repo.writer();
+
+    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Done);
+    assert_logged(&oplog, PreviewKey::Merge);
+
+    repo.git(&["switch", "-q", "-c", "topic", &base]);
+    repo.write("t.txt", b"topic\n");
+    repo.commit("topic");
+    assert_eq!(writer.rebase("main").await.unwrap(), OpOutcome::Done);
+    assert_logged(&oplog, PreviewKey::Rebase);
+
+    repo.git(&["switch", "-q", "main"]);
+    let topic = repo.git(&["rev-parse", "topic"]);
+    assert_eq!(writer.cherry_pick(&topic).await.unwrap(), OpOutcome::Done);
+    assert_logged(&oplog, PreviewKey::CherryPick);
+    let picked = repo.git(&["rev-parse", "HEAD"]);
+    assert_eq!(writer.revert(&picked).await.unwrap(), OpOutcome::Done);
+    assert_logged(&oplog, PreviewKey::Revert);
+
+    let back = repo.git(&["rev-parse", "HEAD~1"]);
+    writer.reset(&back, ResetMode::Soft).await.unwrap();
+    assert_logged(&oplog, PreviewKey::ResetSoft);
+    writer.reset(&back, ResetMode::Mixed).await.unwrap();
+    assert_logged(&oplog, PreviewKey::ResetMixed);
+    writer.reset(&back, ResetMode::Hard).await.unwrap();
+    assert_logged(&oplog, PreviewKey::ResetHard);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn stash_operations_run_their_templates() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.write("b.txt", b"b\n");
+    repo.commit("base");
+    let (writer, oplog) = repo.writer();
+
+    repo.write("a.txt", b"a changed\n");
+    writer.stash_save(None).await.unwrap();
+    assert_logged(&oplog, PreviewKey::StashSave);
+    repo.write("b.txt", b"b changed\n");
+    writer.stash_save(Some("two words")).await.unwrap();
+    assert_logged(&oplog, PreviewKey::StashSaveMessage);
+
+    let newest = repo.git(&["rev-parse", "stash@{0}"]);
+    assert_eq!(
+        writer.stash_apply(0, &newest).await.unwrap(),
+        OpOutcome::Done
+    );
+    assert_logged(&oplog, PreviewKey::StashApply);
+    let oldest = repo.git(&["rev-parse", "stash@{1}"]);
+    assert_eq!(writer.stash_pop(1, &oldest).await.unwrap(), OpOutcome::Done);
+    assert_logged(&oplog, PreviewKey::StashPop);
+    writer.stash_drop(0, &newest).await.unwrap();
+    assert_logged(&oplog, PreviewKey::StashDrop);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn commit_and_amend_run_their_templates() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.git(&["add", "a.txt"]);
+    let (writer, oplog) = repo.writer();
+    writer.commit("first", false).await.unwrap();
+    assert_logged(&oplog, PreviewKey::Commit);
+    writer.commit("first, reworded", true).await.unwrap();
+    assert_logged(&oplog, PreviewKey::CommitAmend);
+}
+
+/// Every added and removed line of the first hunk of `diff`.
+fn first_hunk(diff: &FileDiff) -> LineSelection {
+    let DiffBody::Text(hunks) = &diff.body else {
+        panic!("not text");
+    };
+    let lines = hunks[0]
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.kind != LineKind::Context)
+        .map(|(i, _)| i as u32)
+        .collect();
+    LineSelection { hunk: 0, lines }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn index_operations_run_their_templates() {
+    let unborn = TestRepo::new();
+    unborn.write("new.txt", b"new\n");
+    let (writer, oplog) = unborn.writer();
+    writer.stage(&paths(&["new.txt"])).await.unwrap();
+    writer.unstage(&paths(&["new.txt"])).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UnstageUnborn);
+
+    let repo = TestRepo::new();
+    repo.write("f.txt", b"one\ntwo\n");
+    repo.commit("base");
+    repo.write("f.txt", b"one\ntwo\nthree\n");
+    let (writer, oplog) = repo.writer();
+
+    writer.stage(&paths(&["f.txt"])).await.unwrap();
+    assert_logged(&oplog, PreviewKey::Stage);
+    writer.unstage(&paths(&["f.txt"])).await.unwrap();
+    assert_logged(&oplog, PreviewKey::Unstage);
+
+    let d = diff::worktree_file(&repo.repo(), "f.txt", WorktreeSide::Unstaged).unwrap();
+    writer
+        .stage_lines("f.txt", &d.stamp, &[first_hunk(&d)])
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::StageLines);
+    let s = diff::worktree_file(&repo.repo(), "f.txt", WorktreeSide::Staged).unwrap();
+    writer
+        .unstage_lines("f.txt", &s.stamp, &[first_hunk(&s)])
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::UnstageLines);
+
+    writer.discard(&paths(&["f.txt"])).await.unwrap();
+    assert_logged(&oplog, PreviewKey::DiscardTracked);
+    repo.write("u.txt", b"untracked\n");
+    writer.discard(&paths(&["u.txt"])).await.unwrap();
+    assert_logged(&oplog, PreviewKey::DiscardFiles);
+    repo.write("dir/inside.txt", b"untracked\n");
+    writer.discard(&paths(&["dir/"])).await.unwrap();
+    assert_logged(&oplog, PreviewKey::DiscardFolders);
+}
+
+/// A repository stopped part way through `kind` with `a.txt` conflicted; a cherry-pick,
+/// revert or rebase has one more commit to go after the stopped one.
+async fn stopped(kind: OpKind) -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    match kind {
+        OpKind::Revert => {
+            repo.write("a.txt", b"one\n");
+            repo.commit("one");
+            repo.write("a.txt", b"two\n");
+            repo.commit("two");
+        }
+        _ => {
+            repo.git(&["switch", "-q", "-c", "other"]);
+            repo.write("a.txt", b"other\n");
+            repo.commit("other change");
+            repo.git(&["switch", "-q", "main"]);
+            repo.write("a.txt", b"main\n");
+            repo.commit("main change");
+        }
+    }
+    let (writer, _) = repo.writer();
+    let outcome = match kind {
+        OpKind::Merge => writer.merge("other").await,
+        OpKind::Rebase => writer.rebase("other").await,
+        OpKind::CherryPick => writer.cherry_pick(&repo.git(&["rev-parse", "other"])).await,
+        OpKind::Revert => writer.revert(&repo.git(&["rev-parse", "HEAD~1"])).await,
+    };
+    assert_eq!(outcome.unwrap(), OpOutcome::Conflicts, "{kind:?}");
+    repo
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn finishing_operations_run_their_templates_for_each_kind() {
+    let kinds = [
+        (
+            OpKind::Merge,
+            PreviewKey::MergeContinue,
+            None,
+            PreviewKey::MergeAbort,
+        ),
+        (
+            OpKind::Rebase,
+            PreviewKey::RebaseContinue,
+            Some(PreviewKey::RebaseSkip),
+            PreviewKey::RebaseAbort,
+        ),
+        (
+            OpKind::CherryPick,
+            PreviewKey::CherryPickContinue,
+            Some(PreviewKey::CherryPickSkip),
+            PreviewKey::CherryPickAbort,
+        ),
+        (
+            OpKind::Revert,
+            PreviewKey::RevertContinue,
+            Some(PreviewKey::RevertSkip),
+            PreviewKey::RevertAbort,
+        ),
+    ];
+    for (kind, continue_key, skip_key, abort_key) in kinds {
+        let repo = stopped(kind).await;
+        let (writer, oplog) = repo.writer();
+        repo.write("a.txt", b"resolved\n");
+        repo.git(&["add", "a.txt"]);
+        assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+        assert_logged(&oplog, continue_key);
+
+        if let Some(skip_key) = skip_key {
+            let repo = stopped(kind).await;
+            let (writer, oplog) = repo.writer();
+            assert_eq!(writer.op_skip().await.unwrap(), OpOutcome::Done);
+            assert_logged(&oplog, skip_key);
+        }
+
+        let repo = stopped(kind).await;
+        let (writer, oplog) = repo.writer();
+        writer.op_abort().await.unwrap();
+        assert_logged(&oplog, abort_key);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn conflict_resolution_runs_its_templates() {
+    let repo = TestRepo::new();
+    for f in ["a.txt", "b.txt", "c.txt"] {
+        repo.write(f, b"base\n");
+    }
+    repo.write("gone.txt", b"base\n");
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "other"]);
+    for f in ["a.txt", "b.txt", "c.txt"] {
+        repo.write(f, b"theirs\n");
+    }
+    repo.git(&["rm", "-q", "gone.txt"]);
+    repo.commit("theirs");
+    repo.git(&["switch", "-q", "main"]);
+    for f in ["a.txt", "b.txt", "c.txt", "gone.txt"] {
+        repo.write(f, b"ours\n");
+    }
+    repo.commit("ours");
+    assert!(!repo.try_git(&["merge", "other"]));
+    let (writer, oplog) = repo.writer();
+
+    writer
+        .conflict_take("a.txt", ConflictSide::Ours)
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::TakeOurs);
+    writer
+        .conflict_take("b.txt", ConflictSide::Theirs)
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::TakeTheirs);
+    writer
+        .conflict_take("gone.txt", ConflictSide::Theirs)
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::TakeDeletion);
+    repo.write("c.txt", b"by hand\n");
+    writer.conflict_mark_resolved("c.txt").await.unwrap();
+    assert_logged(&oplog, PreviewKey::MarkResolved);
+}
+
+#[test]
+fn every_key_has_a_test() {
+    let tested: HashSet<PreviewKey> = TESTED.iter().copied().collect();
+    let all: HashSet<PreviewKey> = PreviewKey::ALL.into_iter().collect();
+    let untested: Vec<_> = all.difference(&tested).collect();
+    assert!(untested.is_empty(), "keys with no test: {untested:?}");
+    assert_eq!(
+        tested.len(),
+        TESTED.len(),
+        "a key is listed twice in TESTED"
+    );
+}
+
+#[test]
+fn every_public_write_method_is_listed() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/write");
+    let mut found = BTreeSet::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".rs") || ["queue.rs", "runner.rs", "env.rs"].contains(&name.as_str()) {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        for (at, marker) in source.match_indices("pub async fn ") {
+            let rest = &source[at + marker.len()..];
+            let ident: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            found.insert(ident);
+        }
+    }
+    let listed: BTreeSet<String> = OPERATIONS
+        .iter()
+        .map(|(name, _)| name.to_string())
+        .chain(NO_PREVIEW.iter().map(|name| name.to_string()))
+        .collect();
+    if let Some(name) = found.difference(&listed).next() {
+        panic!("{name} runs Git but has no preview template: add it to preview::OPERATIONS");
+    }
+    assert_eq!(
+        found, listed,
+        "OPERATIONS or NO_PREVIEW names a method that is gone"
+    );
+}
