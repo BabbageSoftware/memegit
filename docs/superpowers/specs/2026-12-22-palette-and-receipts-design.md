@@ -84,7 +84,8 @@ figures on the paper palette.
 **Where the Git command text comes from**
 
 1. *The core owns it* (chosen). The core module that builds each command's arguments
-   also states its preview template (for example `git merge --no-edit <branch>`), a
+   also states its preview template (for example `git merge --no-edit --end-of-options
+   <branch>`), a
    command hands the templates to the interface, and a core test per write operation
    checks the command that really ran against its template. Cost: a table and tests in
    the core. Gain: the row cannot lie.
@@ -145,7 +146,8 @@ the plan sets and tests a budget.
 
 - Up/Down move, Home/End jump, Enter runs the row's default, Esc closes.
 - **Action row:** label on the left; on the right, in mono, the Git command it will
-  run, with placeholders for what is not chosen yet (`git rebase <branch>`). A dangerous
+  run, with placeholders for what is not chosen yet (`git rebase --end-of-options
+  <branch>`). A dangerous
   action is marked as in the menus. An unavailable action is listed disabled with the
   reason the menu gives (for example while another write runs).
 - **Action that needs a reference** (merge, rebase, switch, delete, rename, new branch
@@ -267,6 +269,52 @@ title ("Merge into main: choose a branch"). Everything is reachable by keyboard;
 - How a matched commit's summary is fetched for its row (existing row pages, or a
   small addition to the search answer).
 - The exact colours within the tokens.
+
+## Settled after the builder check
+
+These are the controller's calls on the questions a builder raised.
+
+1. **A template is the logged command with its variable arguments replaced.** It holds
+   every literal word the core passes, safety flags included (`git switch --no-guess
+   --end-of-options <branch>`, `git add --all --pathspec-from-file=- --pathspec-file-nul
+   --`), so the row, the receipt and the operation log all show the same text. The test
+   compares word by word against the logged command: literal words equal, each
+   placeholder matching one or more arguments. Nothing is stripped. A long preview is
+   cut at its end in the row; the full text is the row's title.
+2. **One template per variant, not per operation.** Where the core chooses between
+   commands (switch to a local branch or create a tracking branch; create a branch with
+   or without switching; reset soft, mixed, hard; push with or without a lease; the
+   continue, skip and abort of each operation kind), each variant has its own key and
+   template. An action names the variant from what is known when its row is drawn: in
+   step one the variant of its usual target, in step two the variant of the row's
+   target.
+3. **"Cannot disagree" covers** the label, availability (including the reason shown
+   while a write runs), the danger mark, the confirmation and the function that runs,
+   with the follow-up offers that function already makes (force push, force delete).
+   The order of items and the separators stay each menu's own. The refactor's test
+   fixes each menu's rendered items (label, disabled, title, danger) for a set of
+   targets before the change and requires the same after.
+4. **Cmd+K opens the palette only when the layer stack is empty.** An open context
+   menu closes as it already does when a layer opens. The palette is a `dialog`-rank
+   layer; no new rank unless the builder shows one is needed. Running a row closes the
+   palette first, then runs the action; if that opens a confirmation or a dialog and
+   the person cancels it, focus returns to where it was before the palette opened.
+   This has a test.
+5. **The palette is mounted by the app, not by a workspace,** so it works with no
+   repository open. The active workspace provides its context while it is mounted: its
+   workbench, cached references, status, selected commit, graph handle. The selected
+   commit lives where it lives today; nothing about how long it is kept changes.
+6. **Commit rows may get their summaries either way:** existing row pages asked per
+   match (at most 8), or a new core read that returns rows for given indices of one
+   generation. The meaning of existing fields of the search answer does not change.
+7. **Stash and tag actions use the same cached reference list and the same functions
+   as the menus;** a stale stash index meets the existing guard (the stash's id) and
+   the existing error notice.
+8. **The status bar's branch and counts update live** from the same read that feeds
+   the header's branch today (re-read on a reference change); one read feeds both.
+9. **A receipt is an entry whose command starts with `git `.** Anything else in the
+   log (the login-shell environment entry) is not a receipt.
+10. The smoke checklist is `docs/smoke/milestone-7.md`; 1 to 6 exist.
 
 ## Calls made without asking
 
