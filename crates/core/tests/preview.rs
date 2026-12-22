@@ -4,7 +4,9 @@
 
 mod common;
 
-use std::collections::{BTreeSet, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Weak};
 
 use common::TestRepo;
 use memegit_core::ErrorKind;
@@ -15,6 +17,7 @@ use memegit_core::write::patch::LineSelection;
 use memegit_core::write::preview::{NO_PREVIEW, OPERATIONS, PreviewKey, matches};
 use memegit_core::write::progress::Progress;
 use memegit_core::write::remote_ops;
+use memegit_core::write::runner::split_display;
 use memegit_core::write::{CancelToken, ConflictSide, OpOutcome, ResetMode};
 
 /// Every key the tests below assert.
@@ -81,16 +84,75 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::MarkResolved,
 ];
 
-/// Panics, listing every logged command, unless some entry of `oplog` is an instance of
-/// `key`'s template.
-fn assert_logged(oplog: &OpLog, key: PreviewKey) {
-    let commands: Vec<String> = oplog.list().into_iter().map(|e| e.command).collect();
+thread_local! {
+    /// Per operation log (by address), the newest `seq` an earlier `assert_logged` saw. The
+    /// `Weak` keeps the address from being reused by a later log while it is held.
+    static ASSERTED: RefCell<HashMap<usize, (Weak<OpLog>, u64)>> = RefCell::new(HashMap::new());
+}
+
+/// Panics, listing the commands it looked at, unless some entry of `oplog` logged since
+/// the previous `assert_logged` on it is an instance of `key`'s template. Stricter than
+/// `matches`: only `<paths>` may stand for more than one argument, so one placeholder
+/// cannot swallow the extra words of another variant (`--track`).
+fn assert_logged(oplog: &Arc<OpLog>, key: PreviewKey) {
+    let address = Arc::as_ptr(oplog) as usize;
+    let after = ASSERTED.with(|a| a.borrow().get(&address).map_or(0, |(_, seq)| *seq));
+    let entries = oplog.list();
+    let commands: Vec<String> = entries
+        .iter()
+        .filter(|e| e.seq > after)
+        .map(|e| e.command.clone())
+        .collect();
+    let newest = entries.iter().map(|e| e.seq).max().unwrap_or(after);
+    ASSERTED.with(|a| {
+        a.borrow_mut()
+            .insert(address, (Arc::downgrade(oplog), newest))
+    });
     assert!(
-        commands.iter().any(|c| matches(key.template(), c)),
-        "{key:?}: no logged command matches {:?}. Logged:\n{}",
+        commands.iter().any(|c| strictly_matches(key.template(), c)),
+        "{key:?}: no command logged since the previous step matches {:?}. Logged since:\n{}",
         key.template(),
         commands.join("\n")
     );
+}
+
+/// `matches`, and every placeholder but `<paths>` stands for exactly one argument.
+fn strictly_matches(template: &str, command: &str) -> bool {
+    let Some(args) = split_display(command) else {
+        return false;
+    };
+    matches(template, command)
+        && (template.contains("<paths>") || template.split(' ').count() == args.len() + 1)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn assert_logged_looks_only_at_entries_since_the_previous_step() {
+    // A switch that creates a tracking branch is not an instance of BranchCreateSwitch,
+    // though `matches` lets `<name>` take `b --track`.
+    let track = "git switch --create b --track --end-of-options origin/b";
+    assert!(matches(PreviewKey::BranchCreateSwitch.template(), track));
+    assert!(!strictly_matches(
+        PreviewKey::BranchCreateSwitch.template(),
+        track
+    ));
+    assert!(strictly_matches(PreviewKey::SwitchTrack.template(), track));
+    assert!(strictly_matches(
+        PreviewKey::DiscardFiles.template(),
+        "git clean -f -q -x -- a.txt 'b c.txt'"
+    ));
+
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.git(&["add", "a.txt"]);
+    let (writer, oplog) = repo.writer();
+    writer.commit("first", false).await.unwrap();
+    assert_logged(&oplog, PreviewKey::Commit);
+    writer.commit("first, reworded", true).await.unwrap();
+    // The plain commit is still in the log, but it was asserted already.
+    let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_logged(&oplog, PreviewKey::Commit)
+    }));
+    assert!(again.is_err(), "the plain commit was asserted already");
 }
 
 fn ignore() -> impl Fn(Progress) + Send + 'static {
