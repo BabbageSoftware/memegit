@@ -639,23 +639,34 @@ fn reaches(
     Ok(false)
 }
 
-/// Refuses when the step's result `made` is on `upstream` now and was not when the step
-/// ended: the commits it made have been published since. `merges_only`: only a result
-/// with two parents (a merge commit) counts.
+/// Refuses when the step's result `made` is on branch `branch`'s upstream now and was not
+/// when the step ended: the commits it made have been published since. The upstream is
+/// read from the configuration when the check runs, so one set or changed after the step
+/// (`push -u`, `--set-upstream-to`) counts. `recorded` is the upstream recorded when the
+/// step ended and its tip then; that tip counts only for the same upstream; for any other
+/// one, the step's result is taken as not reached when the step ended. `merges_only`:
+/// only a result with two parents (a merge commit) counts.
 fn not_published(
-    upstream: String,
-    at_end: Option<ObjectId>,
+    branch: String,
+    recorded: Option<(String, Option<ObjectId>)>,
     made: ObjectId,
     merges_only: bool,
 ) -> Shared {
     Arc::new(move |repo: &Repo| {
         let gix = repo.gix_for_read().map_err(failed)?;
+        let Some(upstream) = upstream_of(&gix, &branch) else {
+            return Ok(());
+        };
         if merges_only {
             let commit = gix.find_commit(made).map_err(unreadable)?;
             if commit.parent_ids().count() < 2 {
                 return Ok(());
             }
         }
+        let at_end = match &recorded {
+            Some((name, tip)) if *name == upstream => *tip,
+            _ => None,
+        };
         let Some(now) = ref_value(&gix, &upstream).map_err(failed)? else {
             return Ok(());
         };
@@ -676,15 +687,17 @@ fn not_published(
     })
 }
 
-/// The published check of a step that made commits on HEAD's branch, when the branch has
-/// an upstream.
+/// The published check of a step that made commits on HEAD's branch. Reads nothing: the
+/// upstream is looked up when the check runs.
 fn published_check(ctx: &PlanCtx<'_>, merges_only: bool) -> Option<Shared> {
-    let upstream = ctx.after.refs.upstream.clone()?;
-    let HeadRecord::Branch { id: made, .. } = ctx.after.head else {
+    let HeadRecord::Branch { name, id: made } = &ctx.after.head else {
         return None;
     };
-    let at_end = ctx.after.refs.value(&upstream);
-    Some(not_published(upstream, at_end, made, merges_only))
+    let recorded = ctx.after.refs.upstream.clone().map(|upstream| {
+        let tip = ctx.after.refs.value(&upstream);
+        (upstream, tip)
+    });
+    Some(not_published(name.clone(), recorded, *made, merges_only))
 }
 
 /// The tracked paths a stash holds are as the step left them (no staged or unstaged

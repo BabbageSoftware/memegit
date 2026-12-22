@@ -927,6 +927,35 @@ async fn commit_undo_refuses_when_the_commit_is_on_the_upstream() {
     assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
     repo.git(&["update-ref", "refs/heads/main", "feat"]);
     assert_refused(&repo, &writer, "This is already on main.").await;
+
+    // A branch with no upstream when the step ended, pushed with `-u` afterwards.
+    let repo = TestRepo::clone_from(&remote);
+    repo.git(&["switch", "-q", "-c", "feat"]);
+    repo.write("f.txt", b"f\n");
+    repo.git(&["add", "f.txt"]);
+    let (writer, _) = repo.writer();
+    writer.commit("f", false).await.unwrap();
+    assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+    repo.git(&["push", "-q", "-u", "origin", "feat"]);
+    assert_refused(&repo, &writer, "This is already on origin/feat.").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn commit_undo_refuses_when_the_upstream_was_changed_to_one_that_has_the_commit() {
+    let remote = remote_with_commit();
+    let repo = TestRepo::clone_from(&remote);
+    repo.git(&["push", "-q", "origin", "main:a", "main:b"]);
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["switch", "-q", "-c", "a", "--track", "origin/a"]);
+    repo.write("a2.txt", b"a2\n");
+    repo.git(&["add", "a2.txt"]);
+    let (writer, _) = repo.writer();
+    writer.commit("a2", false).await.unwrap();
+    assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+
+    repo.git(&["push", "-q", "origin", "a:b"]);
+    repo.git(&["branch", "-q", "--set-upstream-to=origin/b"]);
+    assert_refused(&repo, &writer, "This is already on origin/b.").await;
 }
 
 #[tokio::test(flavor = "current_thread")]
