@@ -1,0 +1,66 @@
+//! The timeline of steps and undo. Each repository's steps live in its write queue; the
+//! interface reads them with `steps_list` whenever `StepsChanged` says they changed.
+//!
+//! `undo_plan` and `undo_cover` change nothing. `undo_run` is a write like any other:
+//! with an `op_id` it can be cancelled, and it reports every view as changed when it
+//! returns, whether it succeeded or not.
+
+use memegit_core::steps::{Cover, CoverRequest, StepList, UndoDone, UndoPlan};
+use memegit_core::watch::ChangeScope;
+use memegit_core::{CoreError, ErrorKind};
+use tauri::{AppHandle, State};
+
+use crate::events::repo_changed;
+use crate::state::{AppState, RepoId};
+
+/// Everything: an undo can move HEAD, the index and files.
+const ALL: &[ChangeScope] = &[ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs];
+
+/// Repository `id`'s steps, newest first, and what Cmd+Z means there.
+#[tauri::command]
+pub async fn steps_list(state: State<'_, AppState>, id: RepoId) -> Result<StepList, CoreError> {
+    let writer = state.writer(id)?;
+    // The target's planner runs to name its first command: off the async workers.
+    tauri::async_runtime::spawn_blocking(move || writer.steps())
+        .await
+        .map_err(|e| CoreError {
+            kind: ErrorKind::Internal,
+            message: "Reading the steps stopped unexpectedly.".into(),
+            detail: Some(e.to_string()),
+            log_entry: None,
+        })
+}
+
+/// What undoing the step Cmd+Z means would do, every check run; or why it cannot be done.
+#[tauri::command]
+pub async fn undo_plan(state: State<'_, AppState>, id: RepoId) -> Result<UndoPlan, CoreError> {
+    state.writer(id)?.undo_plan().await
+}
+
+/// Undoes step `step` (or finishes its undo), which must still be what Cmd+Z means; the
+/// checks run again first, and a refusal changes nothing.
+#[tauri::command]
+pub async fn undo_run(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    step: u32,
+    op_id: Option<String>,
+) -> Result<UndoDone, CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.undo_run(step))
+        .await;
+    repo_changed(&app, id, ALL.to_vec());
+    result
+}
+
+/// Whether the write a confirmation asks about (a discard, a hard reset) will be undoable.
+#[tauri::command]
+pub async fn undo_cover(
+    state: State<'_, AppState>,
+    id: RepoId,
+    request: CoverRequest,
+) -> Result<Cover, CoreError> {
+    state.writer(id)?.undo_cover(request).await
+}

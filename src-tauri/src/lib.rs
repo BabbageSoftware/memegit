@@ -51,6 +51,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::misc::shell_env_fallback,
             commands::misc::prompt_helper_missing,
             commands::misc::preview_templates,
+            commands::steps::steps_list,
+            commands::steps::undo_plan,
+            commands::steps::undo_run,
+            commands::steps::undo_cover,
             commands::history::branch_create,
             commands::history::branch_switch,
             commands::history::checkout_detached,
@@ -177,6 +181,12 @@ pub fn run() {
             });
             state.set_watcher(events::watcher_for(app.handle().clone()));
             state.on_graph_progress(graph_progress(app.handle().clone()));
+            let handle = app.handle().clone();
+            state.on_steps_changed(move |id| {
+                if let Err(e) = (events::StepsChanged { id }).emit(&handle) {
+                    eprintln!("memegit: could not send StepsChanged: {e}");
+                }
+            });
             // Managed before any repository opens, so a graph's progress can reach it.
             app.manage(state);
             let state = app.state::<state::AppState>();

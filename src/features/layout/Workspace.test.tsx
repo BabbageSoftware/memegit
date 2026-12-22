@@ -3,6 +3,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { GraphRow } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   refsList: vi.fn(),
   graphLen: vi.fn(),
   graphRows: vi.fn(),
@@ -31,7 +36,7 @@ const { listeners, event } = vi.hoisted(() => {
 });
 vi.mock("../../ipc/bindings", () => ({
   commands,
-  events: { graphProgress: event("progress"), repoChanged: event("changed"), repoGone: event("gone") },
+  events: { stepsChanged: { listen: () => Promise.resolve(() => {}) }, graphProgress: event("progress"), repoChanged: event("changed"), repoGone: event("gone") },
 }));
 vi.mock("../../measure/measure", () => ({
   markFirstGraphRows: vi.fn(),

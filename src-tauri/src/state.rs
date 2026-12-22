@@ -165,6 +165,9 @@ struct Refresh {
 /// Receives graph progress: repository, graph generation, rows known.
 type GraphListener = Box<dyn Fn(RepoId, u32, GraphLen) + Send + Sync>;
 
+/// Hears that a repository's timeline of steps changed.
+type StepsListener = Box<dyn Fn(RepoId) + Send + Sync>;
+
 /// Shared state behind every command.
 pub struct AppState {
     /// Where `settings.json` lives; `None` in measurement mode, which never reads
@@ -195,6 +198,8 @@ pub struct AppState {
     /// no store. Readers clone the `Arc` and read without the lock.
     graphs: Mutex<Graphs>,
     graph_listener: Arc<OnceLock<GraphListener>>,
+    /// Set once by [`AppState::on_steps_changed`]; every writer calls it with its tab.
+    steps_listener: Arc<OnceLock<StepsListener>>,
     /// Tests only: runs after a graph's store has started and before it is put in place,
     /// with no lock held, given the repository and the graph's generation.
     #[cfg(test)]
@@ -402,6 +407,7 @@ impl AppState {
             clone_dest: Mutex::new(None),
             graphs: Mutex::new(Graphs::default()),
             graph_listener: Arc::new(OnceLock::new()),
+            steps_listener: Arc::new(OnceLock::new()),
             #[cfg(test)]
             before_install: OnceLock::new(),
         }
@@ -519,9 +525,16 @@ impl AppState {
             CoreError::new(ErrorKind::Internal, "Git commands are not ready yet.")
         })?;
         let runner = writes.runner.clone()?;
-        let writer = writers
-            .entry(id)
-            .or_insert_with(|| Arc::new(RepoWriter::new(repo, runner, id.0)));
+        let writer = writers.entry(id).or_insert_with(|| {
+            let writer = RepoWriter::new(repo, runner, id.0);
+            let listener = self.steps_listener.clone();
+            writer.on_steps_changed(move || {
+                if let Some(listener) = listener.get() {
+                    listener(id);
+                }
+            });
+            Arc::new(writer)
+        });
         Ok(writer.clone())
     }
 
@@ -631,6 +644,12 @@ impl AppState {
         listener: impl Fn(RepoId, u32, GraphLen) + Send + Sync + 'static,
     ) {
         let _ = self.graph_listener.set(Box::new(listener));
+    }
+
+    /// Sets who hears that a repository's steps changed, with its tab. Only the first
+    /// call has an effect; it reaches writers made before it as well.
+    pub fn on_steps_changed(&self, listener: impl Fn(RepoId) + Send + Sync + 'static) {
+        let _ = self.steps_listener.set(Box::new(listener));
     }
 
     /// The commit graph of open repository `id`; `NotARepo` once its tab is closed.
@@ -2820,5 +2839,28 @@ mod tests {
             state.term_close(term).unwrap();
             assert!(state.term(term).is_err());
         }
+    }
+
+    #[test]
+    fn a_writer_tells_the_steps_listener_its_tab() {
+        let f = Fixture::new();
+        let a = f.repo("a");
+        std::fs::write(a.join("a.txt"), "a\n").unwrap();
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let into = heard.clone();
+        state.on_steps_changed(move |id| into.lock().unwrap().push(id));
+        let env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        state.start_writes(EnvSource::fixed(env), |_| {});
+        let id = state.open(&a).unwrap().id;
+
+        let writer = state.writer(id).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(writer.stage(&["a.txt".to_string()])).unwrap();
+
+        assert_eq!(*heard.lock().unwrap(), [id]);
     }
 }

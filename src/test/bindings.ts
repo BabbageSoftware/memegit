@@ -78,4 +78,7 @@ export function resetBindings(): void {
   commands.promptCurrent.mockResolvedValue([]);
   commands.oplogList.mockResolvedValue([]);
   commands.measureConfig.mockResolvedValue({ active: false, scroll: false, stage: false });
+  commands.stepsList.mockResolvedValue({ steps: [], target: { Nothing: { older: false } } });
+  commands.undoPlan.mockResolvedValue({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." });
+  commands.undoCover.mockResolvedValue({ undoable: true, reason: null });
 }

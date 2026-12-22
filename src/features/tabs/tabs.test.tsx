@@ -5,6 +5,11 @@ import { resetViews } from "../layout/viewState";
 import type { RepoInfo_Serialize as RepoInfo, SessionState_Serialize as SessionState } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   promptCurrent: vi.fn(() => Promise.resolve([])),
   shellEnvFallback: vi.fn(() => Promise.resolve(null)),
   promptHelperMissing: vi.fn(() => Promise.resolve(null)),
@@ -23,6 +28,7 @@ vi.mock("../../ipc/bindings", () => ({
   commands,
   // The app follows the active tab's reference changes, for its header.
   events: {
+    stepsChanged: { listen: () => Promise.resolve(() => {}) },
     // The status bar listens for the receipt of the last Git command.
     opLogAdded: { listen: () => Promise.resolve(() => {}) },
     repoChanged: { listen: () => Promise.resolve(() => {}) },

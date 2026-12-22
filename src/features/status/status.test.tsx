@@ -7,6 +7,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { OpLogEntry } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   clone: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
@@ -21,6 +26,7 @@ vi.mock("../../ipc/bindings", () => {
   return {
     commands,
     events: {
+      stepsChanged: { listen: () => Promise.resolve(() => {}) },
       opLogAdded: event("opLogAdded"),
       opProgress: event("progress"),
       clonePasswordIgnored: event("passwordIgnored"),

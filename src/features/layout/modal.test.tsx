@@ -9,6 +9,11 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   pickDirectory: vi.fn(),
   clone: vi.fn(),
   promptAnswer: vi.fn(() => Promise.resolve(null)),
@@ -27,6 +32,7 @@ vi.mock("../../ipc/bindings", () => {
   return {
     commands,
     events: {
+      stepsChanged: { listen: () => Promise.resolve(() => {}) },
       promptRequested: event("requested"),
       promptWithdrawn: event("withdrawn"),
       opProgress: event("progress"),

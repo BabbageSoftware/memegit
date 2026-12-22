@@ -1,0 +1,202 @@
+import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
+import { createElement } from "react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
+
+import type { StepInfo, StepList } from "./store";
+import { commands, emit, resetBindings } from "../../test/bindings";
+import { clearNotices, Notices } from "../oplog/Notice";
+import { onUndoRequest, requestUndo, resetStepsForTests, stepsOf, subscribeSteps, useSteps } from "./store";
+import { blockedText, cannotText, coverText, stateText, targetLabel, waitText } from "./words";
+
+const settle = async () => {
+  for (let i = 0; i < 4; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
+};
+
+/** A promise and the function that resolves it. */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+const step = (over: Partial<StepInfo>): StepInfo => ({
+  number: 1,
+  kind: "Stage",
+  title: "Stage a.txt",
+  started_ms: 0,
+  duration_ms: 3,
+  ok: true,
+  main_entry: null,
+  main_command: null,
+  main_exit_code: null,
+  undo: "CanBeUndone",
+  waiting: null,
+  ...over,
+});
+
+const listOf = (title: string): StepList => ({
+  steps: [step({ title })],
+  target: { Step: { number: 1, title, finish: false, first_command: null } },
+});
+
+beforeEach(() => {
+  resetBindings();
+  resetStepsForTests();
+  clearNotices();
+});
+afterEach(cleanup);
+
+test("useSteps reads once, re-reads on StepsChanged for its repository, and keeps the newest answer", async () => {
+  const first = deferred<StepList>();
+  const second = deferred<StepList>();
+  commands.stepsList.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+  const a = renderHook(() => useSteps(1));
+  const b = renderHook(() => useSteps(1));
+  await settle();
+  expect(commands.stepsList).toHaveBeenCalledTimes(1);
+  expect(commands.stepsList).toHaveBeenLastCalledWith(1);
+  expect(a.result.current).toBeNull();
+
+  await emit("stepsChanged", { id: 2 });
+  await settle();
+  expect(commands.stepsList).toHaveBeenCalledTimes(1);
+
+  await emit("stepsChanged", { id: 1 });
+  await settle();
+  expect(commands.stepsList).toHaveBeenCalledTimes(2);
+
+  // The newer answer arrives first; the older one, arriving last, is dropped.
+  const A = listOf("Stage a.txt");
+  const B = listOf("Stage 3 files");
+  await act(async () => second.resolve(B));
+  await settle();
+  expect(a.result.current).toEqual(B);
+  expect(b.result.current).toEqual(B);
+  await act(async () => first.resolve(A));
+  await settle();
+  expect(a.result.current).toEqual(B);
+
+  // Held: a new reader does not ask again.
+  const c = renderHook(() => useSteps(1));
+  await settle();
+  expect(c.result.current).toEqual(B);
+  expect(commands.stepsList).toHaveBeenCalledTimes(2);
+
+  // No repository: nothing asked, nothing held.
+  const none = renderHook(() => useSteps(null));
+  await settle();
+  expect(none.result.current).toBeNull();
+  expect(commands.stepsList).toHaveBeenCalledTimes(2);
+});
+
+test("stepsOf answers what is held without asking the core", async () => {
+  expect(stepsOf(1)).toBeNull();
+  expect(commands.stepsList).not.toHaveBeenCalled();
+
+  const A = listOf("Discard 3 files");
+  commands.stepsList.mockResolvedValue(A);
+  const told = vi.fn();
+  const stop = subscribeSteps(told);
+  renderHook(() => useSteps(1));
+  await settle();
+  expect(told).toHaveBeenCalled();
+  expect(stepsOf(1)).toEqual(A);
+  expect(stepsOf(2)).toBeNull();
+  expect(commands.stepsList).toHaveBeenCalledTimes(1);
+  stop();
+});
+
+test("a failed read is reported as a notice", async () => {
+  commands.stepsList.mockRejectedValue({ kind: "NotARepo", message: "The tab was closed.", detail: null });
+  const { result } = renderHook(() => useSteps(1));
+  await settle();
+  render(createElement(Notices));
+  expect(result.current).toBeNull();
+  expect(screen.getByText("The tab was closed.")).toBeTruthy();
+});
+
+test("requestUndo reaches every subscriber with the repository", () => {
+  const one = vi.fn();
+  const two = vi.fn();
+  const stopOne = onUndoRequest(one);
+  onUndoRequest(two);
+  requestUndo(4);
+  expect(one).toHaveBeenCalledWith(4);
+  expect(two).toHaveBeenCalledWith(4);
+  stopOne();
+  requestUndo(5);
+  expect(one).toHaveBeenCalledTimes(1);
+  expect(two).toHaveBeenLastCalledWith(5);
+});
+
+test("state words for every state", () => {
+  const says = (over: Partial<StepInfo>) => stateText(step(over));
+  expect(says({ undo: "Undone" })).toBe("undone");
+  expect(says({ undo: "PartlyUndone" })).toBe("partly undone");
+  expect(says({ undo: "PartlyUndone", waiting: "StepAbove" })).toBe("partly undone");
+  expect(says({ undo: { InProgress: "Rebase" } })).toBe("in progress");
+  expect(says({ undo: { Cannot: "NothingToUndo" } })).toBe("nothing to undo");
+  expect(says({ undo: { Cannot: { Aborted: "Merge" } } })).toBe("aborted: nothing to undo");
+  expect(says({ undo: { Cannot: { EndedBy: { title: "Reset main to a1b2c3d (hard)" } } } })).toBe(
+    "ended by Reset main to a1b2c3d (hard): cannot be undone",
+  );
+  expect(says({ undo: { Cannot: { TooLarge: { megabytes: 312 } } } })).toBe("cannot be undone: too large to keep a copy (312 MB)");
+  expect(says({ undo: { Cannot: "LeftThisMachine" } })).toBe("cannot be undone: left this machine");
+  expect(says({ undo: "CanBeUndone", waiting: "Push" })).toBe("everything before the push is published; undo stops here");
+  expect(says({ undo: "CanBeUndone", waiting: "StepAbove" })).toBe("undo the step above first");
+  expect(says({ undo: "CanBeUndone", waiting: { Operation: "CherryPick" } })).toBe("finish or abort the cherry-pick first");
+  // The target.
+  expect(says({ undo: "CanBeUndone", waiting: null })).toBe("");
+  // A title from the repository cannot add a line.
+  expect(says({ undo: { Cannot: { EndedBy: { title: "Commit: a\nb" } } } })).toBe("ended by Commit: a[U+000A]b: cannot be undone");
+
+  expect(cannotText("LeftThisMachine")).toBe("left this machine");
+  expect(cannotText("NothingToUndo")).toBe("nothing to undo");
+  expect(cannotText("UndoOfUndo")).toBe("an undo cannot be undone");
+  expect(cannotText({ PartOfFinished: "Rebase" })).toBe("part of the finished rebase");
+  expect(cannotText({ Aborted: "Merge" })).toBe("aborted: nothing to undo");
+  expect(cannotText({ EndedBy: { title: "another program" } })).toBe("ended by another program");
+  expect(cannotText({ MadeDuringOperation: "Revert" })).toBe("made while a revert was in progress");
+  expect(cannotText({ NotStartedHere: "Rebase" })).toBe("the rebase was not started here");
+  expect(cannotText({ TooLarge: { megabytes: 312 } })).toBe("too large to keep a copy (312 MB)");
+  expect(cannotText("UncommittedChanges")).toBe("there were uncommitted changes");
+  expect(cannotText("DataGone")).toBe("the data is gone (Git removed it)");
+  expect(cannotText("NotSupported")).toBe("not supported here");
+  expect(cannotText("NoCopy")).toBe("memegit could not keep a copy");
+
+  expect(waitText("StepAbove")).toBe("undo the step above first");
+  expect(waitText("Push")).toBe("everything before the push is published; undo stops here");
+  expect(waitText({ Operation: "Merge" })).toBe("finish or abort the merge first");
+});
+
+test("cover words", () => {
+  expect(coverText({ MadeDuringOperation: "Rebase" })).toBe("a rebase is in progress");
+  expect(coverText({ TooLarge: { megabytes: 312 } })).toBe("the changes are too large to keep a copy (312 MB)");
+  expect(coverText("NotSupported")).toBe("undo is not supported in a repository with a sparse checkout or a split index");
+  expect(coverText("NoCopy")).toBe("memegit could not keep a copy");
+});
+
+test("target labels and blocked texts", () => {
+  const target = { Step: { number: 3, title: "Discard 3 files", finish: false, first_command: null } };
+  expect(targetLabel(target)).toBe("Undo: Discard 3 files");
+  expect(targetLabel({ Step: { ...target.Step, finish: true } })).toBe("Finish undo: Discard 3 files");
+  expect(targetLabel({ Step: { ...target.Step, title: "Commit: a\tb" } })).toBe("Undo: Commit: a[U+0009]b");
+  expect(blockedText(target)).toBeNull();
+
+  expect(targetLabel({ Nothing: { older: false } })).toBeNull();
+  expect(blockedText({ Nothing: { older: false } })).toBe("Nothing to undo in this repository.");
+  expect(blockedText({ Nothing: { older: true } })).toBe(
+    "Nothing to undo in this repository: older steps are not kept (only the newest 30).",
+  );
+  expect(targetLabel({ Blocked: { number: 4, block: "Push" } })).toBeNull();
+  expect(blockedText({ Blocked: { number: 4, block: "Push" } })).toBe("Everything before the push is published; undo stops here.");
+  expect(blockedText({ Blocked: { number: 4, block: { Operation: "Rebase" } } })).toBe(
+    "A rebase is in progress. Abort it to go back to where it started, or finish it.",
+  );
+  expect(blockedText({ Blocked: { number: 4, block: { Operation: "CherryPick" } } })).toBe(
+    "A cherry-pick is in progress. Abort it to go back to where it started, or finish it.",
+  );
+});

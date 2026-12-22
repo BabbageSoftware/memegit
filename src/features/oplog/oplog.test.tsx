@@ -3,6 +3,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { OpLogEntry } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   oplogList: vi.fn(),
   shellEnvFallback: vi.fn(),
   promptHelperMissing: vi.fn(),
@@ -12,6 +17,7 @@ const added = vi.hoisted(() => ({ listeners: [] as Listener[] }));
 vi.mock("../../ipc/bindings", () => ({
   commands,
   events: {
+    stepsChanged: { listen: () => Promise.resolve(() => {}) },
     opLogAdded: {
       listen: (cb: Listener) => {
         added.listeners.push(cb);

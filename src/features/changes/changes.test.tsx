@@ -4,6 +4,11 @@ import { resetViews } from "../layout/viewState";
 import type { FileDiff_Serialize, Status_Serialize } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   status: vi.fn(),
   diffWorktreeFile: vi.fn(),
   stage: vi.fn(),
@@ -30,7 +35,7 @@ const { listeners, event } = vi.hoisted(() => {
 });
 vi.mock("../../ipc/bindings", () => ({
   commands,
-  events: { repoChanged: event("changed"), repoGone: event("gone"), opLogAdded: event("oplog") },
+  events: { stepsChanged: { listen: () => Promise.resolve(() => {}) }, repoChanged: event("changed"), repoGone: event("gone"), opLogAdded: event("oplog") },
 }));
 vi.mock("../../measure/measure", () => ({ stageIfMeasuring: vi.fn(), stagedListPainted: vi.fn() }));
 // The real editor is CodeMirror; the stand-in shows the text and lets a test select

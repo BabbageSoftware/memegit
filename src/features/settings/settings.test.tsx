@@ -3,6 +3,11 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   settingsGet: vi.fn(),
   settingsSetTheme: vi.fn(),
   settingsSetGraphCommitLimit: vi.fn(),
@@ -18,7 +23,7 @@ vi.mock("../../ipc/bindings", () => {
       return Promise.resolve(() => prompts.map.set(name, (prompts.map.get(name) ?? []).filter((l) => l !== cb)));
     },
   });
-  return { commands, events: { promptRequested: event("requested"), promptWithdrawn: event("withdrawn") } };
+  return { commands, events: { stepsChanged: { listen: () => Promise.resolve(() => {}) }, promptRequested: event("requested"), promptWithdrawn: event("withdrawn") } };
 });
 
 import { confirm } from "../confirm/confirm";
