@@ -59,8 +59,8 @@ const oid = (c: string) => c.repeat(40);
 const withUpstream: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat", oid: oid("b"), upstream: null, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: "origin/main", ahead: 0, behind: 0, is_head: true },
+    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, ahead: 0, behind: 0, is_head: true },
   ],
   remotes: [
     { name: "origin/main", oid: oid("a") },
@@ -71,7 +71,7 @@ const withUpstream: Refs_Serialize = {
 };
 const noUpstream: Refs_Serialize = {
   ...withUpstream,
-  locals: withUpstream.locals.map((b) => ({ ...b, upstream: null })),
+  locals: withUpstream.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false })),
 };
 const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [] };
 

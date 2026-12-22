@@ -328,6 +328,11 @@ export type BranchInfo_Deserialize = {
 	 *  `behind` are then 0.
 	 */
 	upstream?: string | null,
+	/**
+	 *  True when an upstream is configured, whether or not its reference exists. A push
+	 *  sets the upstream exactly when this is false (`RepoWriter::push_target`).
+	 */
+	upstream_configured: boolean,
 	/**  Commits on this branch that are not on its upstream. */
 	ahead: number,
 	/**  Commits on the upstream that are not on this branch. */
@@ -345,6 +350,11 @@ export type BranchInfo_Serialize = {
 	 *  `behind` are then 0.
 	 */
 	upstream: string | null,
+	/**
+	 *  True when an upstream is configured, whether or not its reference exists. A push
+	 *  sets the upstream exactly when this is false (`RepoWriter::push_target`).
+	 */
+	upstream_configured: boolean,
 	/**  Commits on this branch that are not on its upstream. */
 	ahead: number,
 	/**  Commits on the upstream that are not on this branch. */

@@ -90,7 +90,7 @@ const status = (over: object = {}) => ({ staged: [], unstaged: [], conflicted: [
 
 const REFS: Refs_Serialize = {
   head: { Branch: "main" },
-  locals: [{ name: "main", oid: LOCAL, upstream: "origin/main", ahead: 1, behind: 1, is_head: true }],
+  locals: [{ name: "main", oid: LOCAL, upstream: "origin/main", upstream_configured: true, ahead: 1, behind: 1, is_head: true }],
   remotes: [{ name: "origin/main", oid: TRACKING }],
   tags: [],
   stashes: [],

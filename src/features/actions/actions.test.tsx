@@ -28,9 +28,9 @@ const oid = (c: string) => c.repeat(40);
 const REFS: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat", oid: oid("b"), upstream: null, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: "origin/main", ahead: 0, behind: 0, is_head: true },
-    { name: "x", oid: oid("e"), upstream: null, ahead: 0, behind: 0, is_head: false },
+    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, ahead: 0, behind: 0, is_head: true },
+    { name: "x", oid: oid("e"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
   ],
   remotes: [
     { name: "origin/main", oid: oid("a") },
@@ -216,6 +216,12 @@ test("the provided workspace is withdrawn only by its own unmount", () => {
 // Final fix wave.
 
 /** Each action's id and the preview key it names, in order. */
+/** `main`'s upstream is configured, but its tracking reference was pruned. */
+const pruned: Refs_Serialize = {
+  ...REFS,
+  locals: REFS.locals.map((b) => (b.name === "main" ? { ...b, upstream: null, upstream_configured: true } : b)),
+};
+
 const keysOf = (entries: (Entry | PaletteEntry)[]) => entries.filter((e): e is Action | PaletteEntry => e !== "separator").map((a) => [a.id, a.preview]);
 
 test("every action names the preview key of what it runs", () => {
@@ -263,11 +269,14 @@ test("every action names the preview key of what it runs", () => {
     ...VIEW,
   ]);
 
-  // Push sets the upstream when the head branch has none.
-  const noUpstream: Refs_Serialize = { ...REFS, locals: REFS.locals.map((b) => ({ ...b, upstream: null })) };
+  // Push sets the upstream when the head branch has none configured.
+  const noUpstream: Refs_Serialize = { ...REFS, locals: REFS.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false })) };
   const pushOf = (refs: Refs_Serialize) => paletteActions(app, workspace({ bench: { ...bench, refs: () => refs } })).find((a) => a.id === "remote.push")!.preview;
   expect(pushOf(REFS)).toBe("Push");
   expect(pushOf(noUpstream)).toBe("PushSetUpstream");
+  // Configured, but its tracking reference is gone (pruned): the core pushes without
+  // setting the upstream, so the row names plain Push.
+  expect(pushOf(pruned)).toBe("Push");
 
   // An unborn HEAD: Unstage all is the unborn variant, and nothing merges or rebases.
   const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: REFS.remotes, tags: REFS.tags, stashes: [] };
@@ -337,7 +346,7 @@ test("titles and busy reasons that hold repository text show it with its marks",
   const refs: Refs_Serialize = {
     ...REFS,
     head: { Branch: evil },
-    locals: [{ name: evil, oid: oid("a"), upstream: "origin/\u202Ex", ahead: 0, behind: 0, is_head: true }],
+    locals: [{ name: evil, oid: oid("a"), upstream: "origin/\u202Ex", upstream_configured: true, ahead: 0, behind: 0, is_head: true }],
   };
   const evilBench = { ...bench, refs: () => refs };
   const titles = [
@@ -350,4 +359,13 @@ test("titles and busy reasons that hold repository text show it with its marks",
   for (const t of titles) expect(t ?? "").not.toContain("\u202E");
   expect(titles).toContain("Push evil[U+202E]abc to origin/[U+202E]x");
   expect(titles).toContain("Wait for “Pushing evil[U+202E]abc” to finish");
+});
+
+test("a pruned upstream: Push neither sets the upstream nor says it will, as the core decides", () => {
+  const [, , push] = toolbarActions({ ...bench, refs: () => pruned }, pruned, "alpha", null);
+  expect(push.preview).toBe("Push");
+  expect(push.title).toBe("Push main to its configured upstream");
+  const [, , none] = toolbarActions(bench, { ...REFS, locals: REFS.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false })) }, "alpha", null);
+  expect(none.preview).toBe("PushSetUpstream");
+  expect(none.title).toBe("Push main and make the remote branch its upstream");
 });

@@ -1286,6 +1286,37 @@ async fn push_target_of_a_branch_never_pushed_has_no_lease_and_sets_upstream() {
     assert!(oplog.list().iter().all(|e| !e.command.contains(" push ")));
 }
 
+/// The interface shows a push's command from the references read; the core decides from
+/// configuration. They must agree, including when the upstream's tracking reference is gone.
+#[tokio::test(flavor = "current_thread")]
+async fn the_references_read_says_a_push_sets_the_upstream_exactly_when_push_target_does() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    // `main` tracks `origin/main`, which exists.
+    // `pruned` tracks `origin/pruned`, deleted on the remote and pruned here.
+    local.git(&["switch", "-q", "-c", "pruned"]);
+    local.git(&["push", "-q", "-u", "origin", "pruned"]);
+    remote.git(&["branch", "-q", "-D", "pruned"]);
+    local.git(&["fetch", "-q", "--prune"]);
+    assert!(!has_ref(&local, "refs/remotes/origin/pruned"));
+    // `fresh` has no upstream.
+    local.git(&["switch", "-q", "-c", "fresh"]);
+
+    for (branch, configured) in [("main", true), ("pruned", true), ("fresh", false)] {
+        local.git(&["switch", "-q", branch]);
+        let refs = memegit_core::read::refs::list(&local.repo()).unwrap();
+        let info = refs.locals.iter().find(|b| b.name == branch).unwrap();
+        let (writer, _) = local.writer();
+        let target = writer.push_target(&CancelToken::new()).await.unwrap();
+        assert_eq!(info.upstream_configured, configured, "{branch}");
+        assert_eq!(target.sets_upstream, !info.upstream_configured, "{branch}");
+    }
+    // The pruned upstream is configured, but the read has no reference to count against.
+    let refs = memegit_core::read::refs::list(&local.repo()).unwrap();
+    let pruned = refs.locals.iter().find(|b| b.name == "pruned").unwrap();
+    assert_eq!(pruned.upstream, None);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_lease_that_is_not_a_commit_id_is_refused_before_git_runs() {
     let remote = remote_with_commit();

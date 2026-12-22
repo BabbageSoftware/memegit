@@ -46,6 +46,9 @@ pub struct BranchInfo {
     /// is configured or the configured upstream reference does not exist; `ahead` and
     /// `behind` are then 0.
     pub upstream: Option<String>,
+    /// True when an upstream is configured, whether or not its reference exists. A push
+    /// sets the upstream exactly when this is false (`RepoWriter::push_target`).
+    pub upstream_configured: bool,
     /// Commits on this branch that are not on its upstream.
     pub ahead: u32,
     /// Commits on the upstream that are not on this branch.
@@ -98,7 +101,9 @@ pub fn list(repo: &Repo) -> Result<Refs> {
             continue;
         };
         let name = short(reference.name());
-        let (upstream, ahead, behind) = match upstream_of(&gix, reference.name()) {
+        let tracking = tracking_name(&gix, reference.name());
+        let upstream_configured = tracking.is_some();
+        let (upstream, ahead, behind) = match tracking.and_then(|t| upstream_at(&gix, &t)) {
             Some((upstream_name, upstream_id)) => {
                 // A commit that cannot be read leaves this one branch uncounted.
                 let (ahead, behind) = ahead_behind(&mut graph, id, upstream_id).unwrap_or((0, 0));
@@ -111,6 +116,7 @@ pub fn list(repo: &Repo) -> Result<Refs> {
             name,
             oid: id.to_string(),
             upstream,
+            upstream_configured,
             ahead,
             behind,
         });
@@ -163,12 +169,18 @@ fn short(name: &FullNameRef) -> String {
     lossy(name.shorten())
 }
 
-/// The configured upstream of `branch`, if it is configured and exists: its short name and
-/// the commit it points at.
-fn upstream_of(gix: &gix::Repository, branch: &FullNameRef) -> Option<(String, ObjectId)> {
-    let tracking = gix
-        .branch_remote_tracking_ref_name(branch, gix::remote::Direction::Fetch)?
-        .ok()?;
+/// The full name of the remote-tracking reference configured as `branch`'s upstream;
+/// `None` when no upstream is configured. The reference need not exist.
+fn tracking_name(gix: &gix::Repository, branch: &FullNameRef) -> Option<gix::refs::FullName> {
+    gix.branch_remote_tracking_ref_name(branch, gix::remote::Direction::Fetch)?
+        .ok()
+}
+
+/// The upstream `tracking`, if it exists: its short name and the commit it points at.
+fn upstream_at(
+    gix: &gix::Repository,
+    tracking: &gix::refs::FullName,
+) -> Option<(String, ObjectId)> {
     let mut reference = gix.try_find_reference(tracking.as_ref()).ok()??;
     let id = reference.peel_to_id().ok()?.detach();
     Some((short(tracking.as_ref()), id))

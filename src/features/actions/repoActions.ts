@@ -16,20 +16,27 @@ import { pushWithForceOffer } from "../remotes/push";
 import type { PreviewKey } from "./previewKey";
 import type { Action } from "./types";
 
-/** The current branch and its upstream, as the toolbar describes Push; names shown as repository text. */
+/**
+ * The current branch and its upstream, as the toolbar describes Push; names shown as
+ * repository text. Whether the push sets the upstream follows the core's decision
+ * (`upstream_configured`), so a configured upstream whose reference was pruned is not
+ * described as one to make.
+ */
 function pushTitle(refs: Refs_Serialize | null): string {
   const head = refs?.head;
   if (!head || !("Branch" in head) || head.Branch === undefined) return "Push the current branch";
   const branch = refs?.locals.find((b) => b.name === head.Branch);
-  if (branch?.upstream) return `Push ${oneLine(head.Branch)} to ${oneLine(branch.upstream)}`;
+  if (branch?.upstream_configured) {
+    return `Push ${oneLine(head.Branch)} to ${branch.upstream ? oneLine(branch.upstream) : "its configured upstream"}`;
+  }
   return `Push ${oneLine(head.Branch)} and make the remote branch its upstream`;
 }
 
-/** Push's variant: one that sets the upstream when the head branch has none. */
+/** Push's variant: one that sets the upstream when the head branch has none configured, as the core decides. */
 function pushPreview(refs: Refs_Serialize | null): PreviewKey {
   const head = refs?.head;
   if (!head || !("Branch" in head) || head.Branch === undefined) return "Push";
-  return refs?.locals.find((b) => b.name === head.Branch)?.upstream ? "Push" : "PushSetUpstream";
+  return refs?.locals.find((b) => b.name === head.Branch)?.upstream_configured ? "Push" : "PushSetUpstream";
 }
 
 /** Fetch, Pull, Push, New branch… and Stash changes…, in the toolbar's order. */

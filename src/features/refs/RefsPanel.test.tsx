@@ -13,8 +13,8 @@ const oid = (c: string) => c.repeat(40);
 const refs: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat/x", oid: oid("b"), upstream: null, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: "origin/main", ahead: 2, behind: 1, is_head: true },
+    { name: "feat/x", oid: oid("b"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, ahead: 2, behind: 1, is_head: true },
   ],
   remotes: [{ name: "origin/main", oid: oid("a") }],
   tags: [
