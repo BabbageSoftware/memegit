@@ -147,7 +147,9 @@ export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, sc
         aria-roledescription="commit graph"
         aria-label="Commit graph"
         aria-describedby={`graph-selection-${repoId}`}
-        className="absolute inset-0 overflow-x-hidden overflow-y-auto outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+        // `outline-none` sets Tailwind 4's `--tw-outline-style: none`, which `outline-2` reads:
+        // `outline-solid` sets the style back, or the ring would never show.
+        className="absolute inset-0 overflow-x-hidden overflow-y-auto outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-accent"
         onScroll={() => viewRef.current?.schedule()}
         // Scrolling by hand (wheel or scrollbar) cancels a pending reveal.
         onWheel={() => viewRef.current?.cancelReveal()}
@@ -219,6 +221,8 @@ class GraphView {
   private widenedFor: string | null = null;
   /** The generation in place when the scope was changed for `widenedFor`. */
   private widenedAt = -1;
+  /** The sentence of a Mine graph with no rows last said through the live region. */
+  private said: string | null = null;
   /**
    * The scope just changed with a commit selected: the view goes to it once its row is
    * found, or to the top when the selection is dropped.
@@ -302,7 +306,9 @@ class GraphView {
   private apply(len: GraphLength) {
     if (this.disposed || len.generation < this.generation) return;
     const replaced = this.generation >= 0 && len.generation > this.generation;
-    if (!replaced && len.generation === this.generation && len.known < this.known) return;
+    // Answers and events about one graph arrive in any order: within a generation the
+    // view never goes back to fewer rows, nor from complete to walking.
+    if (!replaced && len.generation === this.generation && (len.known < this.known || (this.complete && !len.complete))) return;
     if (replaced) this.held = Math.max(this.held, this.shownRows);
     const email = len.email ?? null;
     if (replaced && this.scope !== null && len.scope !== this.scope) this.scopeChanged();
@@ -315,7 +321,13 @@ class GraphView {
     this.known = len.known;
     this.complete = len.complete;
     this.truncated = len.complete && len.truncated === true;
-    this.hooks.current.onEnd(this.endText());
+    const end = this.endText();
+    this.hooks.current.onEnd(end);
+    // The sentence of a Mine graph with no rows is said once, when it appears: nothing
+    // else in the view would say it.
+    const sentence = end && this.known === 0 ? end.text : null;
+    if (sentence !== null && sentence !== this.said) this.hooks.current.onLive(sentence);
+    this.said = sentence;
     this.cache.setKnown(len.known);
     this.cache.setGeneration(len.generation);
     if (replaced) this.selectedIndex = -1;
@@ -340,8 +352,14 @@ class GraphView {
    */
   private scopeChanged() {
     this.pendingTop = null;
+    // A jump an earlier scope change left pending was for rows of another graph.
+    this.jumpTop = null;
     this.scopeMoved = this.selectedOid !== null;
-    if (!this.scopeMoved) this.jumpWhenLoaded(0);
+    if (!this.scopeMoved) {
+      // What the live region said was of the graph before.
+      this.hooks.current.onLive("");
+      this.jumpWhenLoaded(0);
+    }
   }
 
   /**
@@ -435,7 +453,11 @@ class GraphView {
               // Shown in the All graph that replaced the scope: the old rows stay drawn
               // until the new ones at the commit have arrived.
               this.widenedFor = null;
-              this.jumpWhenLoaded(this.revealTop(index));
+              const top = this.revealTop(index);
+              // Already in view where the view is: a jump to the top left pending by
+              // the scope change would take it away.
+              if (top === null) this.jumpTop = null;
+              else this.jumpWhenLoaded(top);
               notifyInfo(SHOWING_ALL);
             } else {
               this.revealRow(index);
@@ -481,6 +503,11 @@ class GraphView {
       },
       (e) => {
         this.locating = false;
+        // The view no longer waits for the selection's row after a scope change.
+        if (this.scopeMoved) {
+          this.scopeMoved = false;
+          this.schedule();
+        }
         this.report(e);
       },
     );
@@ -687,9 +714,10 @@ class GraphView {
     }
     const ctx = this.canvas.getContext("2d");
     if (!ctx) return;
-    // A jump after a scope change waits for its rows; meanwhile only those are asked
-    // for, and the rows in view (the old graph's) stay drawn.
-    const waiting = this.jumpTop !== null && !this.landJump(height);
+    // A jump after a scope change waits for its rows, and before it, a kept selection
+    // waits for its row to be found; meanwhile the rows in view (the old graph's) stay
+    // drawn where they are, and only a jump's rows are asked for.
+    const waiting = (this.jumpTop !== null && !this.landJump(height)) || this.scopeMoved;
     let scrollTop = s.scrollTop;
     let [first, last] = visibleRange(scrollTop, height, this.shownRows);
     if (!waiting) this.cache.ensure(Math.max(0, first - 1), last);

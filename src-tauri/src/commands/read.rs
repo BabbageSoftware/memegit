@@ -75,6 +75,8 @@ pub struct GraphMatches {
     pub rows: Vec<u32>,
     /// The scope of the graph searched: its rows are the commits searched.
     pub scope: GraphScope,
+    /// The commit limit the graph searched was built with: the N a cut history names.
+    pub limit: u32,
 }
 
 /// HEAD, branches with their upstream counts, remote branches, tags and stashes.
@@ -171,6 +173,7 @@ fn matches(graph: &Graph, query: &str) -> GraphMatches {
         searched: len.known,
         rows: graph.store.search(query),
         scope: graph.scope,
+        limit: graph.limit,
     }
 }
 
@@ -668,6 +671,7 @@ mod tests {
                 searched: 3,
                 rows: vec![0, 2],
                 scope: GraphScope::All,
+                limit: 1000,
             }
         );
         assert!(matches(&graph, "").rows.is_empty());
@@ -685,6 +689,7 @@ mod tests {
                 searched: 2,
                 rows: vec![0],
                 scope: GraphScope::All,
+                limit: 2,
             }
         );
     }
@@ -781,6 +786,7 @@ mod tests {
                 searched: 2,
                 rows: vec![1],
                 scope: GraphScope::CurrentBranch,
+                limit: 1000,
             }
         );
     }

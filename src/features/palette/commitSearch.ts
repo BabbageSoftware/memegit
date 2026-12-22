@@ -22,11 +22,13 @@ const MIN_QUERY = 3;
 
 /**
  * The section's heading: the scope searched when it is not All, as the search count names
- * it; in All, the newest commits searched when the history was cut.
+ * it, and the newest commits searched when the history was cut, in every scope (in a
+ * narrow scope N is the limit the graph was built with).
  */
 function commitsHeading(m: GraphMatches): string {
-  if (m.scope === "CurrentBranch") return "Commits in this branch";
-  if (m.scope === "Mine") return "Your commits";
+  const n = () => commitCount(m.limit);
+  if (m.scope === "CurrentBranch") return m.truncated ? `Commits in the newest ${n()} commits of this branch` : "Commits in this branch";
+  if (m.scope === "Mine") return m.truncated ? `Your commits among the newest ${n()}` : "Your commits";
   return m.truncated ? `Commits in the newest ${commitCount(m.searched)} commits` : "Commits";
 }
 

@@ -1,14 +1,18 @@
 /**
  * The chips above the graph that choose which commits it shows: All, Current branch,
  * Mine. One radio group named "Commits shown": Tab reaches the checked chip, Left and
- * Right move to the previous and next available chip (wrapping) and choose it.
+ * Up, Right and Down move to the previous and next available chip (wrapping) and choose
+ * it.
  *
  * The checked chip is the scope of the graph the core reports (`info`), never the one
- * clicked: a choice asks the graph, and the chip follows once the core answers. Mine is
- * unavailable while Git has no `user.email`; before the graph reports, none is checked and
- * none can be chosen.
+ * clicked: a choice asks the graph, and the chip follows once the core answers. Every
+ * available chip asks, the checked one included (All, Mine, All quickly ends in All).
+ * Mine is unavailable while Git has no `user.email`, and says why in its `title` and, for
+ * assistive technology, through `aria-describedby` to a visually hidden element (not
+ * `aria-description`, which is not yet in a published ARIA standard); before the graph
+ * reports, none is checked and none can be chosen.
  */
-import { useRef, type KeyboardEvent } from "react";
+import { useId, useRef, type KeyboardEvent } from "react";
 import type { GraphScope } from "../../ipc/bindings";
 import type { GraphInfo } from "./GraphCanvas";
 import { NO_EMAIL, SCOPES } from "./limitText";
@@ -17,25 +21,30 @@ type Props = { info: GraphInfo | null; onChoose: (scope: GraphScope) => void };
 
 // No `outline-none`: in Tailwind 4 it sets `--tw-outline-style: none`, which `outline-2`
 // then reads, and the focus ring would never show. `outline-solid` sets the style itself.
+// The offset keeps the ring apart from the checked chip's own accent border and ring.
 const CHIP =
-  "shrink-0 rounded border px-2 py-0.5 text-xs focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-accent aria-disabled:opacity-50";
+  "shrink-0 rounded border px-2 py-0.5 text-xs focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-accent aria-disabled:opacity-50";
 // Marked by more than colour: a filled background, a heavier border and heavier text.
 const ON = "border-accent bg-surface font-semibold text-fg ring-1 ring-accent";
 const OFF = "border-border text-fg-muted hover:text-fg";
 
 export function ScopeChips({ info, onChoose }: Props) {
   const chips = useRef<(HTMLButtonElement | null)[]>([]);
+  const whyId = useId();
   const available = (scope: GraphScope) => info !== null && !(scope === "Mine" && info.email === null);
   const checkedAt = SCOPES.findIndex((c) => c.scope === info?.scope);
 
+  // The checked chip asks too: the core judges against the scope last asked for, which
+  // may not be the graph on screen yet, and starts nothing when it is the same.
   function choose(scope: GraphScope) {
-    if (available(scope) && scope !== info?.scope) onChoose(scope);
+    if (available(scope)) onChoose(scope);
   }
 
   function onKeyDown(e: KeyboardEvent, at: number) {
-    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const step =
+      e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (step === 0) return;
     e.preventDefault();
-    const step = e.key === "ArrowRight" ? 1 : -1;
     const n = SCOPES.length;
     for (let k = 1; k < n; k++) {
       const next = (at + step * k + n) % n;
@@ -47,29 +56,39 @@ export function ScopeChips({ info, onChoose }: Props) {
   }
 
   return (
-    <div role="radiogroup" aria-label="Commits shown" className="flex shrink-0 items-center gap-1">
-      {SCOPES.map(({ scope, label }, i) => {
-        const on = i === checkedAt;
-        const off = !available(scope);
-        return (
-          <button
-            key={scope}
-            ref={(el) => void (chips.current[i] = el)}
-            type="button"
-            role="radio"
-            aria-checked={on}
-            aria-disabled={off || undefined}
-            title={info !== null && off ? NO_EMAIL : undefined}
-            // Tab reaches the checked chip; the first one while none is.
-            tabIndex={on || (checkedAt < 0 && i === 0) ? 0 : -1}
-            className={`${CHIP} ${on ? ON : OFF}`}
-            onClick={() => choose(scope)}
-            onKeyDown={(e) => onKeyDown(e, i)}
-          >
-            {label}
-          </button>
-        );
-      })}
-    </div>
+    <>
+      <div role="radiogroup" aria-label="Commits shown" className="flex shrink-0 items-center gap-1">
+        {SCOPES.map(({ scope, label }, i) => {
+          const on = i === checkedAt;
+          const off = !available(scope);
+          const why = info !== null && off;
+          return (
+            <button
+              key={scope}
+              ref={(el) => void (chips.current[i] = el)}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              aria-disabled={off || undefined}
+              title={why ? NO_EMAIL : undefined}
+              aria-describedby={why ? whyId : undefined}
+              // Tab reaches the checked chip; the first one while none is.
+              tabIndex={on || (checkedAt < 0 && i === 0) ? 0 : -1}
+              className={`${CHIP} ${on ? ON : OFF}`}
+              onClick={() => choose(scope)}
+              onKeyDown={(e) => onKeyDown(e, i)}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+      {/* Outside the group, which holds only its radios. */}
+      {info !== null && info.email === null && (
+        <span id={whyId} className="sr-only">
+          {NO_EMAIL}
+        </span>
+      )}
+    </>
   );
 }

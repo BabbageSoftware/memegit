@@ -37,11 +37,17 @@ test("a click on an unchecked chip asks for its scope; the checked chip follows 
   expect(checked()).toEqual(["Mine"]);
 });
 
-test("a click on the checked chip asks nothing", () => {
+test("a click on the checked chip asks for its scope too: the core judges against the scope last asked for", () => {
   const onChoose = vi.fn();
   render(<ScopeChips info={info("All")} onChoose={onChoose} />);
   fireEvent.click(chip("All"));
-  expect(onChoose).not.toHaveBeenCalled();
+  expect(onChoose).toHaveBeenCalledTimes(1);
+  expect(onChoose).toHaveBeenCalledWith("All");
+  // Mine asked, then All again before Mine's answer: the chip shown is still All.
+  fireEvent.click(chip("Mine"));
+  fireEvent.click(chip("All"));
+  expect(onChoose.mock.calls.map(([s]) => s)).toEqual(["All", "Mine", "All"]);
+  expect(checked()).toEqual(["All"]);
 });
 
 test("Tab reaches only the checked chip; Right and Left move to the next and previous chip, wrapping, and choose it", () => {
@@ -60,9 +66,34 @@ test("Tab reaches only the checked chip; Right and Left move to the next and pre
   expect(onChoose).toHaveBeenLastCalledWith("Mine");
   fireEvent.keyDown(chip("Mine"), { key: "ArrowLeft" });
   expect(document.activeElement).toBe(chip("Current branch"));
-  // Back on the scope shown: nothing to ask.
+  // Back on the scope shown: asked too.
+  expect(onChoose).toHaveBeenCalledTimes(4);
+  expect(onChoose).toHaveBeenLastCalledWith("CurrentBranch");
+});
+
+test("Down and Up move to the next and previous chip, wrapping, and choose it, as Right and Left do", () => {
+  const onChoose = vi.fn();
+  render(<ScopeChips info={info("CurrentBranch")} onChoose={onChoose} />);
+  chip("Current branch").focus();
+  fireEvent.keyDown(chip("Current branch"), { key: "ArrowDown" });
+  expect(document.activeElement).toBe(chip("Mine"));
+  expect(onChoose).toHaveBeenLastCalledWith("Mine");
+  fireEvent.keyDown(chip("Mine"), { key: "ArrowDown" });
+  expect(document.activeElement).toBe(chip("All"));
+  expect(onChoose).toHaveBeenLastCalledWith("All");
+  fireEvent.keyDown(chip("All"), { key: "ArrowUp" });
+  expect(document.activeElement).toBe(chip("Mine"));
+  expect(onChoose).toHaveBeenLastCalledWith("Mine");
   expect(onChoose).toHaveBeenCalledTimes(3);
 });
+
+/** The text of the elements `el`'s `aria-describedby` names. */
+const description = (el: HTMLElement) =>
+  (el.getAttribute("aria-describedby") ?? "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((id) => document.getElementById(id)?.textContent ?? "")
+    .join(" ");
 
 test("without user.email Mine is unavailable, says why, and is never chosen", () => {
   const onChoose = vi.fn();
@@ -70,6 +101,10 @@ test("without user.email Mine is unavailable, says why, and is never chosen", ()
   const mine = chip("Mine");
   expect(mine.getAttribute("aria-disabled")).toBe("true");
   expect(mine.title).toBe(NO_EMAIL);
+  // The reason reaches assistive technology too, from a visually hidden element.
+  expect(description(mine)).toBe(NO_EMAIL);
+  expect(document.getElementById(mine.getAttribute("aria-describedby")!)!.className).toContain("sr-only");
+  expect(description(chip("All"))).toBe("");
   expect(chip("All").getAttribute("aria-disabled")).not.toBe("true");
   fireEvent.click(mine);
   expect(onChoose).not.toHaveBeenCalled();
@@ -105,11 +140,13 @@ test("the checked chip differs from the others by more than colour", () => {
   expect(off).not.toContain("font-semibold");
 });
 
-test("a chip with keyboard focus shows a ring: no outline-none to cancel it", () => {
+test("a chip with keyboard focus shows a ring, set off from its border: no outline-none to cancel it", () => {
   render(<ScopeChips info={info("All")} onChoose={() => {}} />);
   for (const r of screen.getAllByRole("radio")) {
     const classes = r.className.split(/\s+/);
     expect(classes).toContain("focus-visible:outline-solid");
+    // Apart from the checked chip's own border and ring.
+    expect(classes).toContain("focus-visible:outline-offset-2");
     expect(classes).not.toContain("outline-none");
     expect(classes).not.toContain("outline-hidden");
   }

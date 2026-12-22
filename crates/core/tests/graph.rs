@@ -1225,6 +1225,28 @@ fn mine_matches_the_email_whatever_its_case_or_spacing() {
 }
 
 #[test]
+fn the_sorted_mine_walk_keeps_no_message_of_a_commit_it_hides() {
+    // Nothing reads a hidden commit's message: rows, search and summaries go through
+    // the rows shown. A long one by someone else must not stay in memory.
+    let t = TestRepo::new();
+    let own = commit_by(&t, ADA, "mine", T + 1);
+    let long = "x".repeat(200_000);
+    commit_by(&t, BOB, &long, T + 2);
+    let repo = t.repo();
+    let all = scoped(&repo, GraphScope::All, ALL, true);
+    let store = mine(&repo, ALL, true);
+    assert_eq!(oids(&store), [own]);
+    assert_eq!(summaries(&store), ["mine"]);
+    // All holds the long message; Mine does not.
+    assert!(
+        store.heap_bytes() + long.len() / 2 <= all.heap_bytes(),
+        "Mine holds {} bytes, All {}",
+        store.heap_bytes(),
+        all.heap_bytes()
+    );
+}
+
+#[test]
 fn mine_without_an_email_shows_nothing() {
     for exact in [false, true] {
         let t = TestRepo::new();
