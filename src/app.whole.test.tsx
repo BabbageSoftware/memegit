@@ -10,7 +10,7 @@ vi.mock("./ipc/bindings", async () => (await import("./test/bindings")).bindings
 
 import App from "./App";
 import { resetConfirmsForTests } from "./features/confirm/confirm";
-import { resetViews } from "./features/layout/viewState";
+import { resetViews, saveView } from "./features/layout/viewState";
 import { runningWrite } from "./features/layout/writeGate";
 import { clearNotices } from "./features/oplog/Notice";
 import { resetOpsForTests } from "./features/remotes/ops";
@@ -266,4 +266,28 @@ test("All shown, Mine asked, then All asked before Mine's answer: the last ask i
     [alpha.id, "Mine"],
     [alpha.id, "All"],
   ]);
+});
+
+test("with a commit selected, choosing the working row shows the working changes", async () => {
+  const oid = "c".repeat(40);
+  commands.graphLen.mockResolvedValue({ generation: 0, known: 1, complete: true, truncated: false, scope: "All", limit: 1000, email: null });
+  commands.graphRows.mockResolvedValue({
+    generation: 0,
+    rows: [{ oid, lane: 0, color: 0, edges: [], is_merge: false, summary: "Fix the parser", author: "Avery", time: 0, refs: [] }],
+  });
+  commands.graphIndexOf.mockResolvedValue({ generation: 0, index: 0, past_limit: false, outside_scope: false });
+  commands.status.mockResolvedValue({ staged: [], unstaged: [{ path: "a.txt", old_path: null, kind: "Modified" }], conflicted: [], in_progress: null });
+  saveView(alpha.id, { selectedOid: oid });
+  render(<App />);
+  expect(await screen.findByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
+  await settle();
+  expect(screen.getByRole("complementary", { name: "Commit details" })).toBeTruthy();
+  const row = screen.getByRole("button", { name: "Working changes: 1 changed" });
+  expect(row.getAttribute("aria-pressed")).toBe("false");
+
+  fireEvent.click(row);
+  await settle();
+  expect(screen.getByRole("complementary", { name: "Working changes" })).toBeTruthy();
+  expect(screen.queryByRole("complementary", { name: "Commit details" })).toBeNull();
+  expect(row.getAttribute("aria-pressed")).toBe("true");
 });
