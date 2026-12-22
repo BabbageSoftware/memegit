@@ -38,7 +38,7 @@ import { shortCommand } from "../oplog/text";
 import { ProgressToast } from "../remotes/ProgressToast";
 import { cloneRepo, resetOpsForTests } from "../remotes/ops";
 import { branchText } from "./head";
-import { middleCut } from "./receipt";
+import { middleCut, useLastReceipt } from "./receipt";
 import { StatusBar } from "./StatusBar";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
@@ -124,4 +124,32 @@ test("the progress toast's corner placement sits above the status bar", async ()
   expect(list.dataset.placement).toBe("corner");
   expect(list.className).toContain("bottom-9");
   expect(list.className).not.toContain("bottom-3");
+});
+
+// Final fix wave.
+
+test("the receipt keeps the entry's seq, command, time and exit code, not its output", async () => {
+  let held: unknown = null;
+  function Probe() {
+    held = useLastReceipt();
+    return null;
+  }
+  render(<Probe />);
+  await fire({ seq: 7, command: "git fetch --all", started_ms: 5, duration_ms: 12, exit_code: 0, output: "x".repeat(65_536) });
+  expect(held).toEqual({ seq: 7, command: "git fetch --all", duration_ms: 12, exit_code: 0 });
+});
+
+test("the counts are said in words to a screen reader; the visible text is unchanged", () => {
+  const refs = { head: { Branch: "main" }, locals: [{ name: "main", oid: "a".repeat(40), upstream: "origin/main", ahead: 2, behind: 0, is_head: true }], remotes: [], tags: [], stashes: [] };
+  const { container } = render(<StatusBar head={{ Branch: "main" }} refs={refs} />);
+  const visible = container.querySelector("[aria-hidden=true]")!;
+  expect(visible.textContent).toBe("main ↑2 ↓0");
+  const spoken = container.querySelector(".sr-only")!;
+  expect(spoken.textContent).toBe("main, 2 ahead, 0 behind");
+  cleanup();
+  // Without an upstream there are no counts and nothing hidden.
+  const plain = render(<StatusBar head={{ Branch: "main" }} refs={null} />);
+  expect(plain.container.querySelector("[aria-hidden=true]")).toBeNull();
+  expect(plain.container.querySelector(".sr-only")).toBeNull();
+  expect(plain.container.textContent).toBe("main");
 });

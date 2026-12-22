@@ -23,3 +23,13 @@ export function branchText(head: HeadState | null | undefined, refs: Refs_Serial
   }
   return oneLine(describeHead(head));
 }
+
+/**
+ * `branchText` for a screen reader where it has counts, which arrows would be read as:
+ * `main, 2 ahead, 0 behind`; null where it has none.
+ */
+export function branchSpoken(head: HeadState | null | undefined, refs: Refs_Serialize | null): string | null {
+  if (!head || !("Branch" in head) || head.Branch === undefined) return null;
+  const local = refs?.locals.find((b) => b.name === head.Branch);
+  return local?.upstream ? oneLine(`${local.name}, ${local.ahead} ahead, ${local.behind} behind`) : null;
+}

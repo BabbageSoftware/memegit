@@ -42,7 +42,7 @@ export function oneLine(name: string): string {
 }
 
 /** An operation log entry's status: its time, its exit code, or that it did not finish. */
-export function entryStatus(e: OpLogEntry): string {
+export function entryStatus(e: Pick<OpLogEntry, "exit_code" | "duration_ms">): string {
   if (e.exit_code === null || e.exit_code === undefined) return "did not finish";
   return e.exit_code === 0 ? `${e.duration_ms} ms` : `exit ${e.exit_code}`;
 }

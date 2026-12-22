@@ -7,19 +7,29 @@
 import { showLogEntry } from "../layout/panelState";
 import { entryStatus, shortCommand, visibleText } from "../oplog/text";
 import type { HeadState, Refs_Serialize } from "../../ipc/bindings";
-import { branchText } from "./head";
+import { branchSpoken, branchText } from "./head";
 import { middleCut, RECEIPT_MAX_CHARS, useLastReceipt } from "./receipt";
 
 export const STATUS_BAR_HEIGHT = "h-6";
 
 export function StatusBar({ head, refs }: { head: HeadState | null | undefined; refs: Refs_Serialize | null }) {
   const e = useLastReceipt();
+  const spoken = branchSpoken(head, refs);
   return (
     <footer
       aria-label="Status bar"
       className={`flex ${STATUS_BAR_HEIGHT} shrink-0 items-center gap-3 overflow-hidden border-t border-border bg-surface px-3 text-xs whitespace-nowrap`}
     >
-      <span className="min-w-0 truncate text-fg-muted">{branchText(head, refs)}</span>
+      <span className="min-w-0 truncate text-fg-muted">
+        {spoken === null ? (
+          branchText(head, refs)
+        ) : (
+          <>
+            <span aria-hidden="true">{branchText(head, refs)}</span>
+            <span className="sr-only">{spoken}</span>
+          </>
+        )}
+      </span>
       {e && (
         <button
           type="button"

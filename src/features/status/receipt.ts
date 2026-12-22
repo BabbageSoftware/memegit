@@ -22,13 +22,18 @@ export function middleCut(text: string, max: number): string {
   return `${points.slice(0, head).join("")}…${points.slice(points.length - tail).join("")}`;
 }
 
+/** What the receipt keeps of a log entry: not its output, which can be 64 KiB. */
+export type Receipt = Pick<OpLogEntry, "seq" | "command" | "duration_ms" | "exit_code">;
+
 /** The newest receipt heard from `OpLogAdded` since mount; `null` before the first. */
-export function useLastReceipt(): OpLogEntry | null {
-  const [last, setLast] = useState<OpLogEntry | null>(null);
+export function useLastReceipt(): Receipt | null {
+  const [last, setLast] = useState<Receipt | null>(null);
   useEffect(() => {
     let live = true;
     const started = events.opLogAdded.listen(({ payload }) => {
-      if (live && isReceipt(payload)) setLast((prev) => (prev && prev.seq > payload.seq ? prev : payload));
+      if (!live || !isReceipt(payload)) return;
+      const { seq, command, duration_ms, exit_code } = payload;
+      setLast((prev) => (prev && prev.seq > seq ? prev : { seq, command, duration_ms, exit_code }));
     });
     return () => {
       live = false;
