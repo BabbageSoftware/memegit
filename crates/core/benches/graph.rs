@@ -12,6 +12,9 @@
 //! - resident memory after completion, above the process's before `start`, stays
 //!   < 25 MB for `start` and for `start_exact` (largest of their fresh-process samples).
 //!
+//! Every store is started with the fixture's size as its commit limit, so it holds the
+//! whole fixture, as before the limit existed.
+//!
 //! It also prints every sample, each sample's resident memory before `start` and after
 //! completion, the store's own memory, the number of lanes used, and how long
 //! `start_exact` takes to complete (3 fresh-process samples, not gated).
@@ -23,6 +26,8 @@ use std::time::{Duration, Instant};
 use memegit_core::Repo;
 use memegit_core::graph::{GraphLen, GraphStore};
 
+/// Commits in the fixture: every store's limit.
+const FIXTURE_COMMITS: u32 = 100_000;
 const SAMPLES: usize = 5;
 const EXACT_SAMPLES: usize = 3;
 const FIRST_ROWS: u32 = 2_000;
@@ -104,9 +109,14 @@ fn main() {
     }
 
     // Reads on one complete store.
-    let store = GraphStore::start(&open(), |_| {});
+    let store = GraphStore::start(&open(), FIXTURE_COMMITS, |_| {});
     wait(&store, |len| len.complete);
     let len = store.len();
+    assert_eq!(
+        (len.known, len.truncated),
+        (FIXTURE_COMMITS, false),
+        "the whole fixture is loaded"
+    );
     let page = slowest(10, || {
         assert_eq!(store.rows(50_000, 50_200).len(), 200);
     });
@@ -223,9 +233,9 @@ fn sample(exact: bool) {
     let rss_before = resident_bytes();
     let start = Instant::now();
     let store = if exact {
-        GraphStore::start_exact(&repo, |_| {})
+        GraphStore::start_exact(&repo, FIXTURE_COMMITS, |_| {})
     } else {
-        GraphStore::start(&repo, |_| {})
+        GraphStore::start(&repo, FIXTURE_COMMITS, |_| {})
     };
     wait(&store, |len| len.known >= FIRST_ROWS || len.complete);
     let first = ms(start.elapsed());

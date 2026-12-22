@@ -10,10 +10,14 @@
 //! Clock skew can still place a parent before a child reached by another path. The
 //! streaming walk notices when it later takes that child and ends at once: it keeps the
 //! rows placed before (none placed after would be right) and completes with
-//! [`GraphStore::needs_exact`]. The exact walk ([`GraphStore::start_exact`]) reads every
-//! commit first, writing each straight into the columns the finished store keeps (in the
-//! order reached), then places them in topological order like `git log --date-order`,
-//! working only on node numbers, and publishes when it is done.
+//! [`GraphStore::needs_exact`]. The exact walk ([`GraphStore::start_exact`]) takes the
+//! same commits in the same order, writing each straight into the columns the finished
+//! store keeps (in the order taken), then places them in topological order like
+//! `git log --date-order`, working only on node numbers, and publishes when it is done.
+//!
+//! Both walks stop after `limit` commits: the store never holds more, and no commit is
+//! read unless it gets a row or is a parent of one (its line needs it), or a reference
+//! points at it.
 //!
 //! Per placed commit the store keeps its 20-byte id, author time, author (an index into a
 //! table of distinct people), message (in one shared buffer) and the lane decisions in
@@ -144,18 +148,39 @@ impl GraphStore {
     /// Starts walking `repo` on a new thread and returns at once. `on_progress` is called
     /// from that thread as rows become known, at most once every 100 ms; its last call has
     /// `complete: true`. It is not called again once the store is dropped.
-    pub fn start(repo: &Repo, on_progress: impl Fn(GraphLen) + Send + 'static) -> GraphStore {
-        Self::spawn(repo, Mode::Streaming, on_progress)
+    ///
+    /// The store holds at most `limit` commits, the newest first: the walk takes commits
+    /// newest first by committer time (lowered to a child's, as above) and stops after
+    /// `limit`. It reads nothing more than those commits, their parents and the commits
+    /// the references point at. A loaded commit's lines toward parents that are not loaded
+    /// run off the bottom of the last row. With commit times far out of order, a loaded
+    /// commit can lack its line up to a child that is not loaded (the child's time was
+    /// older than the cut).
+    pub fn start(
+        repo: &Repo,
+        limit: u32,
+        on_progress: impl Fn(GraphLen) + Send + 'static,
+    ) -> GraphStore {
+        Self::spawn(repo, Mode::Streaming, limit, on_progress)
     }
 
-    /// Like [`GraphStore::start`], but reads every commit before placing any, so children
-    /// always precede parents whatever the commit times. No rows are known until the walk
-    /// is complete.
-    pub fn start_exact(repo: &Repo, on_progress: impl Fn(GraphLen) + Send + 'static) -> GraphStore {
-        Self::spawn(repo, Mode::Exact, on_progress)
+    /// Like [`GraphStore::start`], with the same `limit` and the same commits, but takes
+    /// all of them before placing any, so children always precede parents whatever the
+    /// commit times. No rows are known until the walk is complete.
+    pub fn start_exact(
+        repo: &Repo,
+        limit: u32,
+        on_progress: impl Fn(GraphLen) + Send + 'static,
+    ) -> GraphStore {
+        Self::spawn(repo, Mode::Exact, limit, on_progress)
     }
 
-    fn spawn(repo: &Repo, mode: Mode, on_progress: impl Fn(GraphLen) + Send + 'static) -> Self {
+    fn spawn(
+        repo: &Repo,
+        mode: Mode,
+        limit: u32,
+        on_progress: impl Fn(GraphLen) + Send + 'static,
+    ) -> Self {
         let shared = Arc::new(Shared {
             data: RwLock::new(Data::default()),
             stop: AtomicBool::new(false),
@@ -164,7 +189,7 @@ impl GraphStore {
         let repo = repo.clone();
         let spawned = std::thread::Builder::new()
             .name("memegit-graph".into())
-            .spawn(move || run(&repo, &walk_shared, mode, on_progress));
+            .spawn(move || run(&repo, &walk_shared, mode, limit, on_progress));
         let walker = match spawned {
             Ok(handle) => Some(handle.thread().clone()),
             Err(e) => {
@@ -290,8 +315,8 @@ enum Mode {
 }
 
 /// The walk thread: walks, then completes the store, then makes the last report.
-fn run(repo: &Repo, shared: &Shared, mode: Mode, on_progress: impl Fn(GraphLen)) {
-    run_with(repo, shared, mode, on_progress, Lanes::default());
+fn run(repo: &Repo, shared: &Shared, mode: Mode, limit: u32, on_progress: impl Fn(GraphLen)) {
+    run_with(repo, shared, mode, limit, on_progress, Lanes::default());
 }
 
 /// [`run`], placing rows in `lanes`.
@@ -299,6 +324,7 @@ fn run_with(
     repo: &Repo,
     shared: &Shared,
     mode: Mode,
+    limit: u32,
     on_progress: impl Fn(GraphLen),
     lanes: Lanes,
 ) {
@@ -312,9 +338,9 @@ fn run_with(
         // unmapped (and leave resident memory) when it ends.
         let gix = match repo.gix_for_read() {
             Ok(gix) => gix,
-            Err(e) => return (Err(e), false),
+            Err(e) => return (Err(e), false, false),
         };
-        let mut walk = Walk::new(gix, shared, mode);
+        let mut walk = Walk::new(gix, shared, mode, limit as usize);
         walk.lanes = lanes;
         let result = walk.run(&mut reporter);
         walk.publish(&mut reporter, false);
@@ -322,16 +348,17 @@ fn run_with(
             Some(problem) if result.is_ok() => Err(problem),
             _ => result,
         };
-        (result, walk.inexact)
+        (result, walk.inexact, walk.truncated)
     }));
-    let (error, needs_exact) = match outcome {
-        Ok((Ok(()), inexact)) => (None, inexact),
-        Ok((Err(e), inexact)) => (Some(e), inexact),
+    let (error, needs_exact, truncated) = match outcome {
+        Ok((Ok(()), inexact, truncated)) => (None, inexact, truncated),
+        Ok((Err(e), inexact, truncated)) => (Some(e), inexact, truncated),
         Err(_) => (
             Some(CoreError::new(
                 ErrorKind::Internal,
                 "Reading the history stopped unexpectedly.",
             )),
+            false,
             false,
         ),
     };
@@ -353,6 +380,7 @@ fn run_with(
         data.len = GraphLen {
             known: data.rows() as u32,
             complete: true,
+            truncated,
         };
         data.error = error;
         data.needs_exact = needs_exact;
@@ -411,6 +439,8 @@ struct Pending {
     is_merge: bool,
     author: u32,
     time: i64,
+    /// Committer time, as read.
+    committed: i64,
     message: Vec<u8>,
 }
 
@@ -430,6 +460,12 @@ struct Walk<'a> {
     gix: gix::Repository,
     shared: &'a Shared,
     mode: Mode,
+    /// Commits the store may hold.
+    limit: usize,
+    /// Commits taken from the queue.
+    taken: usize,
+    /// The walk stopped at `limit` with commits reached and not taken.
+    truncated: bool,
     /// A parent was placed before its child: no more rows are placed.
     inexact: bool,
     /// Walk node number of every commit reached.
@@ -447,8 +483,6 @@ struct Walk<'a> {
     person_key: Vec<u8>,
     shallow: HashSet<ObjectId>,
     buf: Vec<u8>,
-    /// Parent ids of the commit being read by the exact walk.
-    scratch: Vec<ObjectId>,
     chunk: Chunk,
     placed: usize,
     published: usize,
@@ -458,7 +492,7 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(gix: gix::Repository, shared: &'a Shared, mode: Mode) -> Self {
+    fn new(gix: gix::Repository, shared: &'a Shared, mode: Mode, limit: usize) -> Self {
         let shallow = match gix.shallow_commits() {
             Ok(Some(commits)) => commits.iter().copied().collect(),
             _ => HashSet::new(),
@@ -467,6 +501,9 @@ impl<'a> Walk<'a> {
             gix,
             shared,
             mode,
+            limit,
+            taken: 0,
+            truncated: false,
             inexact: false,
             nodes: Default::default(),
             times: Vec::new(),
@@ -480,7 +517,6 @@ impl<'a> Walk<'a> {
             person_key: Vec::new(),
             shallow,
             buf: Vec::new(),
-            scratch: Vec::new(),
             chunk: Chunk::default(),
             placed: 0,
             published: 0,
@@ -495,9 +531,6 @@ impl<'a> Walk<'a> {
 
     fn run<F: Fn(GraphLen)>(&mut self, reporter: &mut Reporter<'_, F>) -> crate::Result<()> {
         let tips = self.tips();
-        if self.mode == Mode::Exact {
-            return self.run_exact(tips);
-        }
         for tip in tips {
             if self.stopped() {
                 return Ok(());
@@ -512,15 +545,15 @@ impl<'a> Walk<'a> {
                 Err(Reach::Failed(e)) => return Err(e),
             }
         }
+        if self.mode == Mode::Exact {
+            return self.run_exact();
+        }
         self.last_publish = Instant::now();
-        while let Some((time, Reverse(node))) = self.queue.pop() {
+        while let Some(node) = self.next() {
             if self.stopped() {
                 return Ok(());
             }
-            let n = node as usize;
-            if self.status[n] != Status::Queued || self.times[n] != time {
-                continue; // superseded by an entry with a lower time
-            }
+            let time = self.times[node as usize];
             if !self.group.is_empty() && time != self.group_time {
                 self.place_group()?;
                 if self.chunk.oids.len() >= self.publish_threshold()
@@ -530,7 +563,6 @@ impl<'a> Walk<'a> {
                 }
             }
             self.group_time = time;
-            self.status[n] = Status::Taken;
             self.group.push(node);
             let result = self.take(node);
             if self.inexact {
@@ -547,62 +579,85 @@ impl<'a> Walk<'a> {
         self.place_group()
     }
 
-    /// The exact walk: reads every commit reachable from `tips` into [`Reached`], links
-    /// each to its parents by node number, places them all (a commit once all its
-    /// children are placed, the newest committer time first, then the order reached),
-    /// and hands the columns and layout to the store.
-    fn run_exact(&mut self, tips: Vec<ObjectId>) -> crate::Result<()> {
+    /// Takes the next commit from the queue (newest committer time first), or `None` when
+    /// the queue is empty or `limit` commits are taken. In that last case, a commit still
+    /// queued sets `truncated`.
+    fn next(&mut self) -> Option<u32> {
+        while let Some((time, Reverse(node))) = self.queue.pop() {
+            let n = node as usize;
+            if self.status[n] != Status::Queued || self.times[n] != time {
+                continue; // superseded by an entry with a lower time
+            }
+            if self.taken == self.limit {
+                self.truncated = true;
+                return None;
+            }
+            self.taken += 1;
+            self.status[n] = Status::Taken;
+            return Some(node);
+        }
+        None
+    }
+
+    /// The exact walk: takes the commits the streaming walk would, writing each into
+    /// [`Reached`], links each to its parents by node number, places them all (a commit
+    /// once all its loaded children are placed, the newest committer time first, then the
+    /// order taken), and hands the columns and layout to the store. Parents not taken
+    /// keep their lines open below the last row.
+    fn run_exact(&mut self) -> crate::Result<()> {
         let mut reached = Reached::default();
-        for tip in tips {
-            if self.stopped() {
-                return Ok(());
-            }
-            match self.reach_exact(tip, &mut reached) {
-                Ok(_) | Err(Reach::NotACommit) => {}
-                Err(Reach::Missing) => {
-                    self.problem.get_or_insert(missing(tip));
-                }
-                Err(Reach::Failed(e)) => return Err(e),
-            }
-        }
-        // Nodes are numbered as reached, so going through them in order reads every
-        // commit, and their parent lists are written in node order.
-        let mut result = Ok(());
         let mut parents: Packed<u32> = Packed::default();
-        let (mut ids, mut list) = (Vec::new(), Vec::new());
-        let mut node = 0;
-        while node < reached.oids.len() {
+        let mut taken = Vec::new();
+        let mut result = Ok(());
+        while let Some(node) = self.next() {
             if self.stopped() {
                 return Ok(());
             }
-            list.clear();
-            ids.clear();
-            ids.extend_from_slice(reached.parent_oids.get(node));
-            for &parent in &ids {
-                if result.is_err() {
-                    break;
-                }
-                match self.reach_exact(parent, &mut reached) {
-                    Ok(p) if p as usize != node && !list.contains(&p) => list.push(p),
-                    Ok(_) => {}
-                    Err(Reach::Missing) => result = Err(missing(parent)),
-                    Err(Reach::NotACommit) => {
-                        result = Err(not_a_commit(reached.oids[node], parent));
-                    }
-                    Err(Reach::Failed(e)) => result = Err(e),
-                }
+            result = self.take(node);
+            let Some(commit) = self.pending.remove(&node) else {
+                continue;
+            };
+            taken.push(node);
+            reached.oids.push(commit.oid);
+            reached.times.push(commit.time);
+            reached.authors.push(commit.author);
+            reached.messages.push(&commit.message);
+            reached.committed.push(commit.committed);
+            reached.merges.push(commit.is_merge);
+            parents.push(&commit.parent_nodes);
+            if result.is_err() {
+                break;
             }
-            parents.push(&list);
-            node += 1;
         }
-        // Only node numbers from here on.
+        // Walk node numbers become row numbers in `reached`; a parent not taken gets a
+        // number from `count` up, which no row has.
+        let count = taken.len() as u32;
+        let mut index = vec![None; self.times.len()];
+        for (i, &node) in taken.iter().enumerate() {
+            index[node as usize] = Some(i as u32);
+        }
+        let mut linked: Packed<u32> = Packed::default();
+        let mut list = Vec::new();
+        for row in 0..taken.len() {
+            list.clear();
+            list.extend(
+                parents
+                    .get(row)
+                    .iter()
+                    .map(|&p| index[p as usize].unwrap_or(count + p)),
+            );
+            linked.push(&list);
+        }
+        // Only row numbers from here on.
+        drop(parents);
         self.nodes = Default::default();
-        reached.parent_oids = Packed::default();
+        self.pending = HashMap::new();
+        self.queue = BinaryHeap::new();
 
         let shared = self.shared;
         let stop = || shared.stop.load(Ordering::Relaxed);
         let Some((log, order, placed)) = lay_out_exact(
-            &parents,
+            &linked,
             &reached.committed,
             &reached.merges,
             &mut self.lanes,
@@ -624,31 +679,6 @@ impl<'a> Walk<'a> {
             data.people.append(&mut self.chunk.people);
             data.rows_to_nodes = order;
         }
-        result
-    }
-
-    /// Like [`Walk::reach`] for the exact walk: the commit's data goes straight into
-    /// `reached`, and nothing is queued.
-    fn reach_exact(&mut self, id: ObjectId, reached: &mut Reached) -> Result<u32, Reach> {
-        if let Some(&node) = self.nodes.get(&id) {
-            return Ok(node);
-        }
-        let mut parents = std::mem::take(&mut self.scratch);
-        parents.clear();
-        let messages = &mut reached.messages;
-        let header = self.decode(id, &mut parents, |message| messages.push(message));
-        let result = header.map(|header| {
-            let node = reached.oids.len() as u32;
-            self.nodes.insert(id, node);
-            reached.oids.push(id);
-            reached.times.push(header.time);
-            reached.authors.push(header.author);
-            reached.committed.push(header.committed);
-            reached.merges.push(header.is_merge);
-            reached.parent_oids.push(&parents);
-            node
-        });
-        self.scratch = parents;
         result
     }
 
@@ -778,6 +808,7 @@ impl<'a> Walk<'a> {
             parent_nodes: Vec::new(),
             author: header.author,
             time: header.time,
+            committed: header.committed,
             message,
         };
         let node = self.times.len() as u32;
@@ -974,8 +1005,8 @@ struct Header {
     is_merge: bool,
 }
 
-/// Every commit the exact walk has reached, by node number: the columns the store keeps,
-/// plus what ordering needs until it is done.
+/// Every commit the exact walk has taken, in the order taken: the columns the store
+/// keeps, plus what ordering needs until it is done.
 #[derive(Default)]
 struct Reached {
     oids: Column<ObjectId>,
@@ -984,13 +1015,14 @@ struct Reached {
     messages: Packed<u8>,
     committed: Column<i64>,
     merges: Column<bool>,
-    parent_oids: Packed<ObjectId>,
 }
 
 /// The exact order: a commit once all its children are placed, the newest committer
-/// time first, then the lowest node. Places each in `lanes`, writing `Log` rows, and
-/// returns them with the node of each row. Stops at the first commit it cannot place;
-/// the rows before it are returned. `None` if `stop` asked it to stop.
+/// time first, then the lowest node. A parent numbered past the last node is not loaded:
+/// it is never placed, and its line stays open below the last row. Places each in
+/// `lanes`, writing `Log` rows, and returns them with the node of each row. Stops at the
+/// first commit it cannot place; the rows before it are returned. `None` if `stop` asked
+/// it to stop.
 fn lay_out_exact(
     parents: &Packed<u32>,
     committed: &Column<i64>,
@@ -1002,7 +1034,9 @@ fn lay_out_exact(
     let mut children = vec![0u32; count];
     for node in 0..count {
         for &parent in parents.get(node) {
-            children[parent as usize] += 1;
+            if let Some(c) = children.get_mut(parent as usize) {
+                *c += 1;
+            }
         }
     }
     let mut ready: BinaryHeap<(i64, Reverse<u32>)> = (0..count)
@@ -1021,8 +1055,11 @@ fn lay_out_exact(
         }
         order.push(node);
         for &parent in parents.get(n) {
-            children[parent as usize] -= 1;
-            if children[parent as usize] == 0 {
+            let Some(c) = children.get_mut(parent as usize) else {
+                continue;
+            };
+            *c -= 1;
+            if *c == 0 {
                 ready.push((committed[parent as usize], Reverse(parent)));
             }
         }
@@ -1135,6 +1172,7 @@ mod tests {
             &Repo::open(path).unwrap(),
             &shared,
             Mode::Exact,
+            100,
             |_| {},
             lanes,
         );
@@ -1146,7 +1184,8 @@ mod tests {
             store.len(),
             GraphLen {
                 known: 2,
-                complete: true
+                complete: true,
+                truncated: false,
             }
         );
         let summaries: Vec<String> = store.rows(0, 10).into_iter().map(|r| r.summary).collect();

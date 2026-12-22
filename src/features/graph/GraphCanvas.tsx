@@ -7,12 +7,20 @@
  * A commit's menu opens with a right click on its row, or the context-menu key or
  * Shift+F10 on the selected row; the owner is handed the commit itself (id, summary,
  * whether it is a merge), never a row number.
+ *
+ * A graph holds at most the newest N commits (the core's limit). When the completed walk
+ * stopped there with older history left, one line below the last row says so; it
+ * scrolls with the rows, and Down from the last row reads it out. A commit asked for
+ * (a reference to show, or the selection) that such a graph does not hold gets a notice
+ * saying it is older than the commits loaded.
  */
 import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
 import { commands, type GraphLength, type GraphRow, type RepoId } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
+import { notifyError } from "../oplog/Notice";
 import { drawGraph, readTheme, ROW_HEIGHT, TextFitter, type Theme, visibleRange } from "./draw";
+import { endLine, olderThanLoaded } from "./limitText";
 import { createRowCache, type RowCache } from "./rowCache";
 
 /** What other parts of the interface can ask of the graph. */
@@ -51,6 +59,8 @@ type Props = {
 
 type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled"> & {
   onLive: (text: string) => void;
+  /** The line below the last row, and its row; `null` when the graph is not cut. */
+  onEnd: (end: { row: number; text: string } | null) => void;
 };
 
 export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, scrollTop = 0, onScrolled, ref }: Props) {
@@ -59,8 +69,9 @@ export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, sc
   const spacerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<GraphView | null>(null);
   const [live, setLive] = useState("");
-  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onLive: setLive });
-  hooks.current = { onSelect, onError, onMenu, onScrolled, onLive: setLive };
+  const [end, setEnd] = useState<{ row: number; text: string } | null>(null);
+  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onLive: setLive, onEnd: setEnd });
+  hooks.current = { onSelect, onError, onMenu, onScrolled, onLive: setLive, onEnd: setEnd };
   const selected = useRef(selectedOid);
   selected.current = selectedOid;
   const restoreTop = useRef(scrollTop);
@@ -73,6 +84,7 @@ export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, sc
       view.dispose();
       viewRef.current = null;
       setLive("");
+      setEnd(null);
     };
   }, [repoId]);
 
@@ -119,6 +131,15 @@ export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, sc
       >
         {/* As tall as the rows shown; its height is set by the view, frame by frame. */}
         <div ref={spacerRef} />
+        {end && (
+          <p
+            data-graph-end=""
+            style={{ top: `${end.row * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px`, lineHeight: `${ROW_HEIGHT}px` }}
+            className="absolute right-0 left-0 truncate px-3 text-xs text-fg-muted"
+          >
+            {end.text}
+          </p>
+        )}
       </div>
       <div id={`graph-selection-${repoId}`} aria-live="polite" className="sr-only">
         {live}
@@ -132,6 +153,8 @@ class GraphView {
   private generation = -1;
   private known = 0;
   private complete = false;
+  /** The completed walk stopped at the limit with older history left. */
+  private truncated = false;
   /**
    * Rows the scroll height keeps after a replacement while the previous generation is
    * still drawn, so a new graph that is still being laid out never shortens the view.
@@ -215,6 +238,8 @@ class GraphView {
     this.generation = len.generation;
     this.known = len.known;
     this.complete = len.complete;
+    this.truncated = len.complete && len.truncated === true;
+    this.hooks.current.onEnd(this.truncated ? { row: len.known, text: endLine(len.known) } : null);
     this.cache.setKnown(len.known);
     this.cache.setGeneration(len.generation);
     if (replaced) this.selectedIndex = -1;
@@ -232,10 +257,12 @@ class GraphView {
    */
   private setShownRows() {
     const rows = Math.max(this.known, this.held);
-    if (rows === this.shownRows) return;
+    // The end line of a cut graph takes one more row's height below the rows.
+    const height = (rows + (this.truncated && !this.held ? 1 : 0)) * ROW_HEIGHT;
+    if (rows === this.shownRows && this.spacer.style.height === `${height}px`) return;
     this.shownRows = rows;
-    this.spacer.style.height = `${rows * ROW_HEIGHT}px`;
-    const max = Math.max(0, rows * ROW_HEIGHT - this.scroller.clientHeight);
+    this.spacer.style.height = `${height}px`;
+    const max = Math.max(0, height - this.scroller.clientHeight);
     if (this.scroller.scrollTop > max) this.scroller.scrollTop = max;
     if (this.pendingTop !== null && (max >= this.pendingTop || this.complete)) {
       this.scroller.scrollTop = Math.min(this.pendingTop, max);
@@ -309,7 +336,9 @@ class GraphView {
           if (oid === this.selectedOid) this.foundAt(index);
         } else if (this.complete) {
           // The walk is over and the commit is not in this graph. A reference to show
-          // changes nothing; the selection, if it was this commit, is gone.
+          // changes nothing; the selection, if it was this commit, is gone. In a graph
+          // cut at its limit, the commit is older than the rows loaded: that is said.
+          if (this.truncated) notifyError({ kind: "Internal", message: olderThanLoaded(this.known), detail: null });
           if (oid === this.revealOid) this.revealOid = null;
           else if (oid === this.selectedOid) this.hooks.current.onSelect(null);
         }
@@ -392,6 +421,12 @@ class GraphView {
         const step = key === "ArrowDown" ? 1 : -1;
         const [first] = visibleRange(s.scrollTop, s.clientHeight, this.known);
         const index = this.selectedIndex >= 0 ? this.selectedIndex + step : first;
+        if (this.truncated && this.selectedIndex >= 0 && index === this.known) {
+          // Past the last row of a cut graph: its end line, read out and scrolled to.
+          this.scrollIntoView(index);
+          this.hooks.current.onLive(endLine(this.known));
+          return true;
+        }
         const row = index >= 0 && index < this.known ? this.cache.get(index) : undefined;
         if (row) this.choose(index, row);
         return true;

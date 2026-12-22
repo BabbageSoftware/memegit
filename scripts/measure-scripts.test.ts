@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 
@@ -20,4 +21,17 @@ test("measure-scroll.sh fails blank rows, slow frames, slow graphs and failed ru
 
 test("measure-stage.sh fails a stage_ms of 100 or more and failed runs", () => {
   expect(selfTest("measure-stage.sh")).toContain("self-test PASS");
+});
+
+test("only the scroll run loads the whole 100,000-commit fixture; the others use the default limit", () => {
+  const launch = (script: string) =>
+    readFileSync(join(import.meta.dirname, script), "utf8")
+      .split("\n")
+      .filter((line) => line.includes('"$bin" --measure'));
+  expect(launch("measure-scroll.sh")).toEqual([expect.stringContaining("--commits 100000")]);
+  for (const script of ["measure-launch.sh", "measure-memory.sh", "measure-stage.sh"]) {
+    const lines = launch(script);
+    expect(lines.length, script).toBe(1);
+    expect(lines[0], script).not.toContain("--commits");
+  }
 });

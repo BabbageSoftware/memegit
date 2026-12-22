@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 const commands = vi.hoisted(() => ({
   settingsGet: vi.fn(),
   settingsSetTheme: vi.fn(),
+  settingsSetGraphCommitLimit: vi.fn(),
   promptCurrent: vi.fn(() => Promise.resolve([])),
   promptAnswer: vi.fn(() => Promise.resolve(null)),
 }));
@@ -49,8 +50,9 @@ beforeEach(() => {
     addEventListener: (_: string, cb: () => void) => osListeners.push(cb),
     removeEventListener: (_: string, cb: () => void) => (osListeners = osListeners.filter((l) => l !== cb)),
   }));
-  commands.settingsGet.mockResolvedValue({ theme: "System" });
+  commands.settingsGet.mockResolvedValue({ theme: "System", graph_commit_limit: 1000 });
   commands.settingsSetTheme.mockResolvedValue(null);
+  commands.settingsSetGraphCommitLimit.mockResolvedValue(null);
   resetTheme();
   delete document.documentElement.dataset.theme;
 });
@@ -96,7 +98,7 @@ test("choosing Dark sets data-theme and persists it", async () => {
 });
 
 test("a saved theme read at launch is applied", async () => {
-  commands.settingsGet.mockResolvedValue({ theme: "Dark" });
+  commands.settingsGet.mockResolvedValue({ theme: "Dark", graph_commit_limit: 1000 });
   startTheme(vi.fn());
   await settle();
   expect(theme()).toBe("dark");
@@ -137,8 +139,14 @@ test("the settings dialog traps Tab, closes on Escape, restores focus and is ine
   );
   const system = screen.getByRole("radio", { name: "System" });
   const close = screen.getByRole("button", { name: "Close" });
+  const limit = screen.getByRole("textbox", { name: "Commits loaded per repository" });
+  const apply = screen.getByRole("button", { name: "Apply" });
   expect(document.activeElement).toBe(system);
   fireEvent.keyDown(system, { key: "Tab" });
+  expect(document.activeElement).toBe(limit);
+  fireEvent.keyDown(limit, { key: "Tab" });
+  expect(document.activeElement).toBe(apply);
+  fireEvent.keyDown(apply, { key: "Tab" });
   expect(document.activeElement).toBe(close);
   fireEvent.keyDown(close, { key: "Tab" });
   expect(document.activeElement).toBe(system);
@@ -231,4 +239,55 @@ test("the settings dialog is inert under a credential prompt and under its withd
   expect(document.activeElement).toBe(screen.getByRole("radio", { name: "System" }));
   fireEvent.keyDown(settings(), { key: "Escape" });
   expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("the commit limit field shows the saved limit and its range, and saves a new one", async () => {
+  const report = vi.fn();
+  render(<SettingsDialog onClose={() => {}} onError={report} />);
+  await settle();
+  const field = screen.getByRole("textbox", { name: "Commits loaded per repository" }) as HTMLInputElement;
+  expect(field.value).toBe("1000");
+  const hint = document.getElementById(field.getAttribute("aria-describedby")!.split(" ")[0])!;
+  expect(hint.textContent).toContain(`${(100).toLocaleString()} to ${(100_000).toLocaleString()}`);
+
+  fireEvent.change(field, { target: { value: "5000" } });
+  fireEvent.submit(field.form!);
+  await settle();
+  expect(commands.settingsSetGraphCommitLimit).toHaveBeenCalledWith(5000);
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  // The Apply button does the same.
+  fireEvent.change(field, { target: { value: "100000" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+  await settle();
+  expect(commands.settingsSetGraphCommitLimit).toHaveBeenLastCalledWith(100_000);
+
+  // A failed save is reported.
+  commands.settingsSetGraphCommitLimit.mockRejectedValueOnce({ kind: "Io", message: "Could not save settings.", detail: null });
+  fireEvent.change(field, { target: { value: "300" } });
+  fireEvent.submit(field.form!);
+  await settle();
+  expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: "Could not save settings." }));
+});
+
+test("an out-of-range commit limit is refused with a message and left as typed", async () => {
+  render(<SettingsDialog onClose={() => {}} />);
+  await settle();
+  const field = screen.getByRole("textbox", { name: "Commits loaded per repository" }) as HTMLInputElement;
+  const message = `Enter a whole number from ${(100).toLocaleString()} to ${(100_000).toLocaleString()}.`;
+  for (const wrong of ["99", "100001", "lots", "250.5", "", "-200"]) {
+    fireEvent.change(field, { target: { value: wrong } });
+    fireEvent.submit(field.form!);
+    await settle();
+    expect(screen.getByRole("alert").textContent).toBe(message);
+    expect(field.value).toBe(wrong);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+  }
+  expect(commands.settingsSetGraphCommitLimit).not.toHaveBeenCalled();
+  // Corrected, the message goes.
+  fireEvent.change(field, { target: { value: "2000" } });
+  fireEvent.submit(field.form!);
+  await settle();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(commands.settingsSetGraphCommitLimit).toHaveBeenCalledWith(2000);
 });

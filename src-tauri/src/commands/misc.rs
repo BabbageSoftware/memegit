@@ -20,6 +20,8 @@ pub async fn oplog_list(app: AppHandle) -> Result<Vec<OpLogEntry>, CoreError> {
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
 pub struct Settings {
     pub theme: Theme,
+    /// The most commits each repository's graph loads, newest first (100 to 100,000).
+    pub graph_commit_limit: u32,
 }
 
 /// The current settings.
@@ -27,7 +29,15 @@ pub struct Settings {
 pub fn settings_get(state: State<'_, AppState>) -> Settings {
     Settings {
         theme: state.theme(),
+        graph_commit_limit: state.graph_commit_limit(),
     }
+}
+
+/// Saves `limit` (100 to 100,000; anything else is refused) as the most commits a graph
+/// loads, and restarts every open tab's graph with it: each gets a new generation.
+#[tauri::command]
+pub async fn settings_set_graph_commit_limit(app: AppHandle, limit: u32) -> Result<(), CoreError> {
+    off_main(app, move |state| state.set_graph_commit_limit(limit)).await
 }
 
 /// Saves `theme` and gives the window's own appearance the same theme, so the web

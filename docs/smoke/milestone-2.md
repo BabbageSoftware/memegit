@@ -46,9 +46,29 @@ A second paragraph, with <i>tags</i> that stay as text.'
   then quickly. Rows may be blank for an instant while dragging fast, but no
   blank rows stay once you stop moving.
 - [ ] 5. In the references list on the left, click a tag or branch whose commit
-  is far down the history, and at once (before the graph scrolls to it) drag
+  is far down the newest 1,000 commits, and at once (before the graph scrolls to it) drag
   the scrollbar somewhere else. The graph stays where you dragged it: it is not
   pulled back to the reference afterwards.
+
+## The commit limit
+
+- [ ] 5a. In the large repository's tab, drag the scrollbar to the bottom. Below
+  the last row, one line reads "Showing the newest 1,000 commits. Change the
+  limit in Settings." It scrolls with the rows. Click the last row and press the
+  Down arrow key. With VoiceOver on (⌘F5), the line is read out.
+- [ ] 5b. In the references list, click a tag whose commit is older than the
+  newest 1,000 commits. (In the history fixture, the tags far down the list
+  are, for example `fixture/diff-2000`.) A notice says "That commit is older
+  than the newest 1,000 commits loaded. Raise the limit in Settings to show
+  it." The graph does not move and does not keep waiting.
+- [ ] 5c. Type `needle` in **Search commits**. The count ends with "in the
+  newest 1,000 commits".
+- [ ] 5d. With the large repository's tab open, open Settings (⚙). In
+  **Commits loaded per repository**, type `5000` and press Enter. The graph
+  reloads at once: the end line now says 5,000, and the tag from 5b is shown
+  when clicked again. Type `50` and press Enter: a message says to enter a
+  whole number from 100 to 100,000, and the field still shows `50`. Set it back
+  to `1000`.
 
 ## Tabs
 

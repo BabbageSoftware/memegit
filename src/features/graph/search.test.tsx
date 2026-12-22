@@ -148,7 +148,7 @@ test("a search answer for a replaced graph is dropped and the search runs again"
   expect(count()).toBe("2 matches");
 
   // The core replaces the graph (a reference changed): the matches belong to the old one.
-  await act(async () => progress.listeners.forEach((l) => l({ payload: { id: 3, generation: 1, known: 10, complete: false } })));
+  await act(async () => progress.listeners.forEach((l) => l({ payload: { id: 3, generation: 1, known: 10, complete: false, truncated: false } })));
   expect(count()).toBe("");
   fireEvent.keyDown(input, { key: "Enter" });
   expect(shown).toEqual([]);
@@ -164,7 +164,7 @@ test("a search answer for a replaced graph is dropped and the search runs again"
   expect(shown).toEqual([[3, 1]]);
   shown.length = 0;
   // The walk completes: the rows it added are searched too.
-  await act(async () => progress.listeners.forEach((l) => l({ payload: { id: 3, generation: 1, known: 99, complete: true } })));
+  await act(async () => progress.listeners.forEach((l) => l({ payload: { id: 3, generation: 1, known: 99, complete: true, truncated: false } })));
   expect(commands.graphSearch).toHaveBeenCalledTimes(4);
   await act(async () => answers[3]({ generation: 1, complete: true, rows: [3, 50] }));
   expect(count()).toBe("2 matches");
@@ -260,4 +260,32 @@ test("an answer arriving while the next query waits out its pause is dropped", a
   expect(commands.graphSearch).toHaveBeenLastCalledWith(3, "fixup");
   await act(async () => answers[1]({ generation: 0, complete: false, rows: [] }));
   expect(count()).toBe("No matches yet");
+});
+
+test("a search of a graph cut at its limit says its results are from the newest commits", async () => {
+  vi.useFakeTimers();
+  const answers: ((m: unknown) => void)[] = [];
+  commands.graphSearch.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+  const { input } = renderBox();
+  const newest = `in the newest ${(1000).toLocaleString()} commits`;
+  fireEvent.change(input, { target: { value: "fix" } });
+  await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
+  await act(async () => answers[0]({ generation: 0, complete: true, truncated: true, searched: 1000, rows: [4, 8] }));
+  expect(count()).toBe(`2 matches ${newest}`);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(count()).toBe(`1 of 2 ${newest}`);
+  fireEvent.change(input, { target: { value: "nothing" } });
+  await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
+  await act(async () => answers[1]({ generation: 0, complete: true, truncated: true, searched: 1000, rows: [] }));
+  expect(count()).toBe(`No matches ${newest}`);
+  fireEvent.change(input, { target: { value: "one" } });
+  await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
+  await act(async () => answers[2]({ generation: 0, complete: true, truncated: true, searched: 1000, rows: [7] }));
+  expect(count()).toBe(`1 match ${newest}`);
+  // A graph that holds its whole history says nothing more.
+  fireEvent.change(input, { target: { value: "all" } });
+  await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
+  await act(async () => answers[3]({ generation: 0, complete: true, truncated: false, searched: 1000, rows: [7] }));
+  expect(count()).toBe("1 match");
+  vi.useRealTimers();
 });

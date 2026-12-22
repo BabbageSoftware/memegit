@@ -1,6 +1,6 @@
-//! The commit graph: every commit reachable from HEAD, the branches and the tags, newest
-//! first with children above their parents, each on a lane with the lines that join it to
-//! its parents. [`GraphStore`] walks the history on its own thread and answers row,
+//! The commit graph: the newest commits reachable from HEAD, the branches and the tags (at
+//! most a limit given when it starts), newest first with children above their parents,
+//! each on a lane with the lines that join it to its parents. [`GraphStore`] walks the history on its own thread and answers row,
 //! position and search queries while the walk is still going.
 
 mod layout;
@@ -58,4 +58,9 @@ pub struct GraphLen {
     pub known: u32,
     /// The walk has ended: `known` will not grow.
     pub complete: bool,
+    /// The walk stopped at its limit with history left: a commit was reached (a parent of
+    /// a loaded commit, or one a reference points at) and not loaded. A history of exactly
+    /// `limit` commits reports `false`: the walk ran out of commits, not room. Meaningful
+    /// once `complete`.
+    pub truncated: bool,
 }

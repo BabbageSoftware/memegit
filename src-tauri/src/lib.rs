@@ -47,6 +47,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::misc::oplog_list,
             commands::misc::settings_get,
             commands::misc::settings_set_theme,
+            commands::misc::settings_set_graph_commit_limit,
             commands::misc::shell_env_fallback,
             commands::misc::prompt_helper_missing,
             commands::history::branch_create,
@@ -104,6 +105,7 @@ fn graph_progress(app: tauri::AppHandle) -> impl Fn(state::RepoId, u32, GraphLen
             generation,
             known: len.known,
             complete: len.complete,
+            truncated: len.truncated,
         };
         if let Err(e) = event.emit(&app) {
             eprintln!("memegit: could not send graph progress: {e}");
@@ -137,6 +139,12 @@ pub fn run() {
                 Some(_) => state::AppState::without_settings(git),
                 None => state::AppState::new(app.path().app_config_dir()?, git),
             };
+            // `--commits`: this run's limit, kept in memory only (no settings file).
+            if let Some(limit) = measurement.as_ref().and_then(|m| m.args().commits)
+                && let Err(e) = state.set_graph_commit_limit(limit)
+            {
+                eprintln!("memegit: {}", e.message);
+            }
             // The saved theme, set on the window's appearance before the web view
             // paints: its system colour scheme then gives the right theme at once.
             app.set_theme(commands::misc::native_theme(state.theme()));

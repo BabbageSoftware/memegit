@@ -79,6 +79,11 @@ export const commands = {
 	 */
 	settingsSetTheme: (theme: Theme, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_theme", { theme }, options),
 	/**
+	 * Saves `limit` (100 to 100,000; anything else is refused) as the most commits a graph
+	 * loads, and restarts every open tab's graph with it: each gets a new generation.
+	 */
+	settingsSetGraphCommitLimit: (limit: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_graph_commit_limit", { limit }, options),
+	/**
 	 * Waits for the login shell's environment lookup to finish, then says why Git runs
 	 * with the environment memegit was started with instead, or `None` when it does not.
 	 * The reason names the shell and what went wrong; it never holds a variable's value.
@@ -639,6 +644,11 @@ export type GraphLength = {
 	known: number,
 	/**  `known` will not grow. */
 	complete: boolean,
+	/**
+	 *  The walk stopped at the commit limit with older history left: the rows are the
+	 *  newest `known` commits. Only meaningful once `complete`.
+	 */
+	truncated: boolean,
 };
 
 /**  The rows of one generation of a repository's commit graph that match a search. */
@@ -650,6 +660,13 @@ export type GraphMatches = {
 	 *  were not searched.
 	 */
 	complete: boolean,
+	/**
+	 *  The graph stopped at the commit limit with older history left: only its newest
+	 *  `searched` commits were searched.
+	 */
+	truncated: boolean,
+	/**  Rows searched. */
+	searched: number,
 	/**  Matching rows, ascending. */
 	rows: number[],
 };
@@ -671,6 +688,8 @@ export type GraphProgress = {
 	generation: number,
 	known: number,
 	complete: boolean,
+	/**  The walk stopped at the commit limit with older history left; see `GraphLength`. */
+	truncated: boolean,
 };
 
 /**  One commit as the graph shows it. */
@@ -1220,6 +1239,8 @@ export type SessionState_Serialize = {
 /**  The settings the interface shows and changes. */
 export type Settings = {
 	theme: Theme,
+	/**  The most commits each repository's graph loads, newest first (100 to 100,000). */
+	graph_commit_limit: number,
 };
 
 /**  One entry of the stash, `stash@{index}`. */

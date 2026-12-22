@@ -24,6 +24,9 @@ pub struct GraphLength {
     pub known: u32,
     /// `known` will not grow.
     pub complete: bool,
+    /// The walk stopped at the commit limit with older history left: the rows are the
+    /// newest `known` commits. Only meaningful once `complete`.
+    pub truncated: bool,
 }
 
 /// Rows of one generation of a repository's commit graph.
@@ -51,6 +54,11 @@ pub struct GraphMatches {
     /// Whether the walk was complete before the search: if not, rows it adds later
     /// were not searched.
     pub complete: bool,
+    /// The graph stopped at the commit limit with older history left: only its newest
+    /// `searched` commits were searched.
+    pub truncated: bool,
+    /// Rows searched.
+    pub searched: u32,
     /// Matching rows, ascending.
     pub rows: Vec<u32>,
 }
@@ -141,10 +149,12 @@ fn page(graph: &Graph, start: u32, end: u32) -> GraphPage {
 
 fn matches(graph: &Graph, query: &str) -> GraphMatches {
     // Read before searching: a walk complete then has every row in the search.
-    let complete = graph.store.len().complete;
+    let len = graph.store.len();
     GraphMatches {
         generation: graph.generation,
-        complete,
+        complete: len.complete,
+        truncated: len.complete && len.truncated,
+        searched: len.known,
         rows: graph.store.search(query),
     }
 }
@@ -169,6 +179,7 @@ fn graph_len_in(state: &AppState, id: RepoId) -> Result<GraphLength, CoreError> 
         generation: graph.generation,
         known: len.known,
         complete: len.complete,
+        truncated: len.truncated,
     })
 }
 
@@ -398,6 +409,15 @@ mod tests {
     /// A complete graph, generation `generation`, of a new repository with `messages`
     /// committed in order; returns it and the commit ids, newest first.
     fn graph_of(generation: u32, messages: &[&str]) -> (tempfile::TempDir, Graph, Vec<String>) {
+        graph_limited(generation, messages, 1000)
+    }
+
+    /// [`graph_of`], holding at most `limit` commits.
+    fn graph_limited(
+        generation: u32,
+        messages: &[&str],
+        limit: u32,
+    ) -> (tempfile::TempDir, Graph, Vec<String>) {
         let dir = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git")
@@ -419,7 +439,7 @@ mod tests {
         }
         let oids: Vec<String> = git(&["rev-list", "HEAD"]).lines().map(Into::into).collect();
         let repo = Repo::open(dir.path()).unwrap();
-        let store = memegit_core::graph::GraphStore::start(&repo, |_| {});
+        let store = memegit_core::graph::GraphStore::start(&repo, limit, |_| {});
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !store.len().complete {
             assert!(
@@ -432,6 +452,7 @@ mod tests {
             generation,
             store,
             exact: false,
+            limit,
         };
         (dir, graph, oids)
     }
@@ -529,10 +550,27 @@ mod tests {
             GraphMatches {
                 generation: 5,
                 complete: true,
+                truncated: false,
+                searched: 3,
                 rows: vec![0, 2]
             }
         );
         assert!(matches(&graph, "").rows.is_empty());
+    }
+
+    #[test]
+    fn a_search_of_a_graph_cut_at_its_limit_says_so() {
+        let (_dir, graph, _oids) = graph_limited(1, &["fix one", "add two", "Fix three"], 2);
+        assert_eq!(
+            matches(&graph, "fix"),
+            GraphMatches {
+                generation: 1,
+                complete: true,
+                truncated: true,
+                searched: 2,
+                rows: vec![0]
+            }
+        );
     }
 
     /// How many callers wait on the run queued for `id` (0 if none is queued).

@@ -14,9 +14,22 @@ use memegit_core::Repo;
 use memegit_core::graph::{GraphLen, GraphRow, GraphStore};
 use memegit_core::read::refs::{RefKind, RefLabel};
 
+/// A limit above every history these tests walk.
+const ALL: u32 = 100_000;
+
+/// Waits until `store`'s walk is complete.
+fn wait(store: GraphStore) -> GraphStore {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !store.len().complete {
+        assert!(Instant::now() < deadline, "graph walk did not complete");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    store
+}
+
 /// Starts a store on `repo` and waits until its walk is complete.
 fn complete(repo: &Repo) -> GraphStore {
-    let store = GraphStore::start(repo, |_| {});
+    let store = GraphStore::start(repo, ALL, |_| {});
     let deadline = Instant::now() + Duration::from_secs(60);
     while !store.len().complete {
         assert!(Instant::now() < deadline, "graph walk did not complete");
@@ -81,7 +94,8 @@ fn linear_history_uses_one_lane() {
         store.len(),
         GraphLen {
             known: 5,
-            complete: true
+            complete: true,
+            truncated: false,
         }
     );
     let rows = all_rows(&store);
@@ -231,7 +245,7 @@ fn rows_are_clamped_to_known_length() {
 fn empty_repository_yields_a_complete_empty_graph() {
     let t = TestRepo::new();
     let (tx, rx) = mpsc::channel();
-    let store = GraphStore::start(&t.repo(), move |len| {
+    let store = GraphStore::start(&t.repo(), ALL, move |len| {
         let _ = tx.send(len);
     });
     let last = rx
@@ -241,7 +255,8 @@ fn empty_repository_yields_a_complete_empty_graph() {
         last,
         GraphLen {
             known: 0,
-            complete: true
+            complete: true,
+            truncated: false,
         }
     );
     assert_eq!(store.len(), last);
@@ -355,7 +370,7 @@ fn assert_lines_reach_parents(store: &GraphStore, dir: &Path) {
 
 /// Starts an exact store on `repo` and waits until it is complete.
 fn complete_exact(repo: &Repo) -> GraphStore {
-    let store = GraphStore::start_exact(repo, |_| {});
+    let store = GraphStore::start_exact(repo, ALL, |_| {});
     let deadline = Instant::now() + Duration::from_secs(60);
     while !store.len().complete {
         assert!(Instant::now() < deadline, "graph walk did not complete");
@@ -546,7 +561,7 @@ fn a_reference_to_a_missing_commit_is_skipped_and_reported() {
 #[test]
 fn dropping_the_store_stops_the_walk() {
     let (tx, rx) = mpsc::channel::<GraphLen>();
-    let store = GraphStore::start(&Repo::open(history()).unwrap(), move |len| {
+    let store = GraphStore::start(&Repo::open(history()).unwrap(), ALL, move |len| {
         let _ = tx.send(len);
     });
     drop(store);
@@ -563,7 +578,7 @@ fn dropping_the_store_stops_the_walk() {
 #[test]
 fn progress_is_throttled_and_ends_complete() {
     let (tx, rx) = mpsc::channel::<(Instant, GraphLen)>();
-    let store = GraphStore::start(&Repo::open(history()).unwrap(), move |len| {
+    let store = GraphStore::start(&Repo::open(history()).unwrap(), ALL, move |len| {
         let _ = tx.send((Instant::now(), len));
     });
     let mut reports = Vec::new();
@@ -601,4 +616,201 @@ fn edges_and_rows_agree_on_colors() {
         colors.insert(row.lane, row.color);
     }
     assert!(colors.len() > 1);
+}
+
+/// Starts a store of at most `limit` commits, streaming or exact, and waits for it.
+fn limited(repo: &Repo, limit: u32, exact: bool) -> GraphStore {
+    wait(if exact {
+        GraphStore::start_exact(repo, limit, |_| {})
+    } else {
+        GraphStore::start(repo, limit, |_| {})
+    })
+}
+
+/// Deletes commit `id`'s loose object, so reading it fails.
+fn make_unreadable(t: &TestRepo, id: &str) {
+    let object = t.path().join(".git/objects").join(&id[..2]).join(&id[2..]);
+    std::fs::remove_file(object).expect("remove a commit's object");
+}
+
+#[test]
+fn the_walk_reads_nothing_beyond_the_limit_and_the_parents_of_the_last_rows() {
+    // c0 ← c1 ← … ← c9. With a limit of 4, rows are c9..c6 and c5 (c6's parent) is read
+    // for its line; c0..c4 are never read, so making them unreadable changes nothing.
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let ids: Vec<String> = (0..10)
+            .map(|i| t.commit_at(&format!("c{i}"), T + i))
+            .collect();
+        for id in &ids[..5] {
+            make_unreadable(&t, id);
+        }
+        let store = limited(&t.repo(), 4, exact);
+        assert_eq!(
+            store.len(),
+            GraphLen {
+                known: 4,
+                complete: true,
+                truncated: true,
+            },
+            "exact: {exact}"
+        );
+        assert!(
+            store.error().is_none(),
+            "exact: {exact}: {:?}",
+            store.error()
+        );
+        let summaries: Vec<String> = all_rows(&store).into_iter().map(|r| r.summary).collect();
+        assert_eq!(summaries, ["c9", "c8", "c7", "c6"], "exact: {exact}");
+    }
+}
+
+#[test]
+fn truncated_says_whether_history_was_left_at_the_limit() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        for i in 0..5 {
+            t.commit_at(&format!("c{i}"), T + i);
+        }
+        let len = |limit| limited(&t.repo(), limit, exact).len();
+        let shorter = len(6);
+        assert_eq!(
+            (shorter.known, shorter.truncated),
+            (5, false),
+            "exact: {exact}"
+        );
+        let exactly = len(5);
+        assert_eq!(
+            (exactly.known, exactly.truncated),
+            (5, false),
+            "exact: {exact}"
+        );
+        let longer = len(4);
+        assert_eq!(
+            (longer.known, longer.truncated),
+            (4, true),
+            "exact: {exact}"
+        );
+    }
+}
+
+/// Where a line leaving row `from` in `lane` ends: the row of the commit it reaches, or
+/// `None` when it runs off the bottom of the last row.
+fn follow_to_end(rows: &[GraphRow], from: usize, mut lane: u16) -> Option<usize> {
+    for (r, row) in rows.iter().enumerate().skip(from + 1) {
+        if row.lane == lane {
+            return Some(r);
+        }
+        let edge = row.edges.iter().find(|e| e.from == lane);
+        let edge = edge.unwrap_or_else(|| panic!("a line from row {from} stops at row {r}"));
+        lane = edge.to;
+    }
+    None
+}
+
+/// The rows of a store cut at the limit: each commit's own lines end at the rows of its
+/// loaded parents, and one line runs off the bottom for each parent not loaded.
+fn assert_lines_at_the_cut(store: &GraphStore, dir: &Path) {
+    let rows = all_rows(store);
+    let parents: HashMap<String, Vec<String>> = parents_of_everything(dir)
+        .into_iter()
+        .map(|ids| (ids[0].clone(), ids[1..].to_vec()))
+        .collect();
+    let row_of: HashMap<&str, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.oid.as_str(), i))
+        .collect();
+    let lanes = rows
+        .iter()
+        .flat_map(|r| r.edges.iter().map(|e| e.from.max(e.to)));
+    let widest = lanes.chain(rows.iter().map(|r| r.lane)).max().unwrap();
+    assert!(widest <= 31, "max lane {widest}");
+    for (child, row) in rows.iter().enumerate() {
+        let mut loaded: Vec<usize> = Vec::new();
+        let mut off = 0;
+        for parent in &parents[&row.oid] {
+            match row_of.get(parent.as_str()) {
+                Some(&p) => {
+                    assert!(p > child, "{} is not above its parent", row.oid);
+                    loaded.push(p);
+                }
+                None => off += 1,
+            }
+        }
+        let mut reached = Vec::new();
+        let mut ran_off = 0;
+        for e in row.edges.iter().filter(|e| e.from == row.lane) {
+            match follow_to_end(&rows, child, e.to) {
+                Some(r) => reached.push(r),
+                None => ran_off += 1,
+            }
+        }
+        loaded.sort();
+        reached.sort();
+        reached.dedup();
+        assert_eq!(reached, loaded, "the lines of {}", row.oid);
+        assert!(
+            ran_off >= off.min(1),
+            "a line of {} runs to its unloaded parents",
+            row.oid
+        );
+    }
+}
+
+#[test]
+fn rows_at_the_cut_keep_their_lines_toward_parents_not_loaded() {
+    let dir = history();
+    let everything = all_rows(&complete(&Repo::open(dir).unwrap()));
+    for exact in [false, true] {
+        let store = limited(&Repo::open(dir).unwrap(), 500, exact);
+        let len = store.len();
+        assert_eq!((len.known, len.truncated), (500, true), "exact: {exact}");
+        assert!(store.error().is_none());
+        assert_lines_at_the_cut(&store, dir);
+        let rows = all_rows(&store);
+        // The newest 500 commits, as the whole graph orders them (without clock skew both
+        // orders are the same). Only the last row differs: nothing follows it to bend to.
+        assert!(rows[..499] == everything[..499], "exact: {exact}");
+        assert_eq!(rows[499].oid, everything[499].oid);
+        // The last row's lines all run off the bottom.
+        assert!(!rows[499].edges.is_empty());
+    }
+}
+
+#[test]
+fn a_commit_beyond_the_cut_has_no_row_and_is_not_searched() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let old = t.commit_at("needle old", T);
+        t.commit_at("middle", T + 1);
+        let new = t.commit_at("needle new", T + 2);
+        let store = limited(&t.repo(), 2, exact);
+        assert_eq!(store.index_of(&new), Some(0));
+        assert_eq!(store.index_of(&old), None, "exact: {exact}");
+        assert_eq!(store.search("needle"), [0], "exact: {exact}");
+        assert!(store.search(&old[..8]).is_empty());
+    }
+}
+
+#[test]
+fn both_walks_hold_the_same_commits_when_clocks_are_out_of_order() {
+    // The skewed history of `a_side_branch_with_a_slow_clock_needs_the_exact_order`,
+    // cut after four rows: the exact walk lays out the commits the streaming walk takes.
+    let t = TestRepo::new();
+    t.commit_at("R", T + 10);
+    t.commit_at("P", T + 90);
+    t.git(&["checkout", "-q", "-b", "side"]);
+    t.commit_at("B", T + 50);
+    t.git(&["checkout", "-q", "main"]);
+    t.commit_at("A", T + 99);
+    t.git(&["merge", "-q", "--no-ff", "--no-commit", "side"]);
+    t.commit_at("M", T + 100);
+    let exact = limited(&t.repo(), 4, true);
+    let len = exact.len();
+    assert_eq!((len.known, len.truncated), (4, true));
+    assert!(exact.error().is_none());
+    let summaries: Vec<String> = all_rows(&exact).into_iter().map(|r| r.summary).collect();
+    assert_eq!(summaries, ["M", "A", "B", "P"]);
+    assert_lines_at_the_cut(&exact, t.path());
 }

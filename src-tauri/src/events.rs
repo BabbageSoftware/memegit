@@ -28,6 +28,8 @@ pub struct GraphProgress {
     pub generation: u32,
     pub known: u32,
     pub complete: bool,
+    /// The walk stopped at the commit limit with older history left; see `GraphLength`.
+    pub truncated: bool,
 }
 
 /// Repository `id`'s folder disappeared (deleted, renamed or unmounted). Its commands

@@ -1,8 +1,10 @@
-//! The settings file: theme, recent repositories, and the open tabs.
+//! The settings file: theme, recent repositories, the open tabs, and how many commits a
+//! graph loads.
 //!
 //! Lives at `<app_config_dir>/settings.json`. Every function takes the directory,
 //! so the logic runs in tests without an app.
 
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use memegit_core::{CoreError, ErrorKind, Result};
@@ -10,8 +12,13 @@ use serde::{Deserialize, Serialize};
 
 const FILE: &str = "settings.json";
 
+/// Commits a repository's graph loads unless the settings say otherwise.
+pub const DEFAULT_GRAPH_COMMIT_LIMIT: u32 = 1000;
+/// The commit limits allowed.
+pub const GRAPH_COMMIT_LIMITS: RangeInclusive<u32> = 100..=100_000;
+
 /// The persisted settings. Unknown or missing fields fall back to defaults.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     #[serde(deserialize_with = "theme_or_system")]
@@ -22,6 +29,22 @@ pub struct Settings {
     pub open_tabs: Vec<String>,
     /// Index into `open_tabs`.
     pub active_tab: usize,
+    /// The most commits each repository's graph loads, newest first: within
+    /// [`GRAPH_COMMIT_LIMITS`], [`DEFAULT_GRAPH_COMMIT_LIMIT`] by default.
+    #[serde(deserialize_with = "commit_limit_or_default")]
+    pub graph_commit_limit: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            recent: Vec::new(),
+            open_tabs: Vec::new(),
+            active_tab: 0,
+            graph_commit_limit: DEFAULT_GRAPH_COMMIT_LIMIT,
+        }
+    }
 }
 
 /// The interface's colours: light, dark, or following the system.
@@ -40,6 +63,18 @@ fn theme_or_system<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Resul
         Some("Light") => Theme::Light,
         Some("Dark") => Theme::Dark,
         _ => Theme::System,
+    })
+}
+
+/// A commit limit as saved: a number outside [`GRAPH_COMMIT_LIMITS`] is brought to its
+/// nearest end, anything else is the default, and the rest of the file is kept.
+fn commit_limit_or_default<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<u32, D::Error> {
+    let (min, max) = (*GRAPH_COMMIT_LIMITS.start(), *GRAPH_COMMIT_LIMITS.end());
+    Ok(match serde_json::Value::deserialize(d)?.as_f64() {
+        Some(n) if n.is_finite() => n.round().clamp(f64::from(min), f64::from(max)) as u32,
+        _ => DEFAULT_GRAPH_COMMIT_LIMIT,
     })
 }
 
@@ -111,6 +146,7 @@ mod tests {
             recent: vec!["/a".into(), "/b".into()],
             open_tabs: vec!["/a".into(), "/b".into()],
             active_tab: 0,
+            ..Settings::default()
         };
         let active = Settings {
             active_tab: 1,
@@ -153,6 +189,7 @@ mod tests {
             recent: vec!["/a".into(), "/b".into()],
             open_tabs: vec!["/b".into()],
             active_tab: 0,
+            graph_commit_limit: 2500,
         };
         save(&dir.path().join("nested"), &s, true).unwrap();
         assert_eq!(load(&dir.path().join("nested")), s);
@@ -173,6 +210,36 @@ mod tests {
         }
         std::fs::write(dir.path().join(FILE), r#"{"theme": "Dark"}"#).unwrap();
         assert_eq!(load(dir.path()).theme, Theme::Dark);
+    }
+
+    #[test]
+    fn the_graph_commit_limit_defaults_to_1000_and_is_kept_in_range() {
+        assert_eq!(Settings::default().graph_commit_limit, 1000);
+        let dir = tempfile::tempdir().unwrap();
+        for (value, limit) in [
+            ("5000", 5000),
+            ("100", 100),
+            ("100000", 100_000),
+            ("99", 100),
+            ("-3", 100),
+            ("100001", 100_000),
+            ("1e12", 100_000),
+            ("250.4", 250),
+            (r#""2000""#, 1000),
+            ("null", 1000),
+            ("[]", 1000),
+        ] {
+            std::fs::write(
+                dir.path().join(FILE),
+                format!(r#"{{"graph_commit_limit": {value}, "recent": ["/a"]}}"#),
+            )
+            .unwrap();
+            let s = load(dir.path());
+            assert_eq!(s.graph_commit_limit, limit, "{value}");
+            assert_eq!(s.recent, vec!["/a".to_string()], "{value}");
+        }
+        std::fs::write(dir.path().join(FILE), r#"{"theme": "Dark"}"#).unwrap();
+        assert_eq!(load(dir.path()).graph_commit_limit, 1000, "missing field");
     }
 
     #[test]

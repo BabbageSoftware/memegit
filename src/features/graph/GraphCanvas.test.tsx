@@ -10,6 +10,8 @@ const commands = vi.hoisted(() => ({
 }));
 const measure = vi.hoisted(() => ({ markFirstGraphRows: vi.fn(), scrollIfMeasuring: vi.fn() }));
 vi.mock("../../measure/measure", () => measure);
+const notice = vi.hoisted(() => ({ notifyError: vi.fn() }));
+vi.mock("../oplog/Notice", () => notice);
 const progress = vi.hoisted(() => ({ listeners: [] as ((e: { payload: GraphProgress }) => void)[] }));
 vi.mock("../../ipc/bindings", () => ({
   commands,
@@ -178,9 +180,9 @@ test("Down moves the selection and the selected summary is announced", async () 
 });
 
 /** The core replaces the graph and says so. */
-async function replaceGraph(generation: number, known = 100_000, complete = true) {
+async function replaceGraph(generation: number, known = 100_000, complete = true, truncated = false) {
   await act(async () => {
-    for (const l of progress.listeners) l({ payload: { id: 3, generation, known, complete } });
+    for (const l of progress.listeners) l({ payload: { id: 3, generation, known, complete, truncated } });
   });
 }
 
@@ -309,7 +311,7 @@ test("progress of another repository is ignored", async () => {
   await frame();
   commands.graphRows.mockClear();
   await act(async () => {
-    for (const l of progress.listeners) l({ payload: { id: 4, generation: 9, known: 5, complete: true } });
+    for (const l of progress.listeners) l({ payload: { id: 4, generation: 9, known: 5, complete: true, truncated: false } });
   });
   await frame();
   expect(commands.graphRows).not.toHaveBeenCalled();
@@ -431,4 +433,99 @@ test("the graph's focusable element has a role and a name", async () => {
   const graph = screen.getByRole("application", { name: "Commit graph" });
   expect(graph.tabIndex).toBe(0);
   expect(graph.getAttribute("aria-roledescription")).toBe("commit graph");
+});
+
+const LIMIT = 1000;
+const endLine = `Showing the newest ${LIMIT.toLocaleString()} commits. Change the limit in Settings.`;
+const older = `That commit is older than the newest ${LIMIT.toLocaleString()} commits loaded. Raise the limit in Settings to show it.`;
+
+/** The graph holds the newest LIMIT commits of a longer history. */
+function serveTruncated() {
+  commands.graphLen.mockResolvedValue({ generation: 0, known: LIMIT, complete: true, truncated: true });
+  commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+    Promise.resolve({
+      generation: 0,
+      rows: Array.from({ length: Math.max(0, Math.min(end, LIMIT) - start) }, (_, i) => row(start + i)),
+    }),
+  );
+  core.indexOf = (oid) => {
+    const i = plainIndex(oid);
+    return i !== null && i < LIMIT ? i : null;
+  };
+}
+
+test("a graph cut at its limit ends with one line below its last row, reachable from the keyboard", async () => {
+  serveTruncated();
+  const onSelect = vi.fn();
+  const { rerender } = render(<GraphCanvas repoId={3} selectedOid={row(LIMIT - 1).oid} onSelect={onSelect} />);
+  await frame();
+  await frame();
+  const end = screen.getByText(endLine);
+  // In the scrolled content, right below the last row; the content is one row taller.
+  expect(screen.getByLabelText("Commit graph").contains(end)).toBe(true);
+  expect(end.style.top).toBe(`${LIMIT * ROW_HEIGHT}px`);
+  expect(spacerHeight()).toBe(`${(LIMIT + 1) * ROW_HEIGHT}px`);
+  // Down from the last row reads the line out; the selection stays.
+  fireEvent.keyDown(screen.getByLabelText("Commit graph"), { key: "ArrowDown" });
+  expect(liveText()).toBe(endLine);
+  expect(onSelect).not.toHaveBeenCalled();
+  rerender(<GraphCanvas repoId={3} selectedOid={row(LIMIT - 1).oid} onSelect={onSelect} />);
+});
+
+test("a graph that holds its whole history has no end line", async () => {
+  commands.graphLen.mockResolvedValue({ generation: 0, known: LIMIT, complete: true, truncated: false });
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await frame();
+  expect(screen.queryByText(endLine)).toBeNull();
+  expect(spacerHeight()).toBe(`${LIMIT * ROW_HEIGHT}px`);
+});
+
+test("the end line follows a new graph: a restart with another limit", async () => {
+  serveTruncated();
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  expect(screen.getByText(endLine)).toBeTruthy();
+  // Walking again: no end line until the new graph is complete.
+  await replaceGraph(1, 200, false);
+  await frame();
+  expect(screen.queryByText(endLine)).toBeNull();
+  await replaceGraph(1, 5000, true, true);
+  await frame();
+  expect(screen.getByText(`Showing the newest ${(5000).toLocaleString()} commits. Change the limit in Settings.`)).toBeTruthy();
+});
+
+test("revealing a commit older than the loaded commits says so once the walk is complete", async () => {
+  serveTruncated();
+  commands.graphLen.mockResolvedValue({ generation: 0, known: 500, complete: false, truncated: false });
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await act(async () => handle.current!.reveal(row(5000).oid));
+  // Still walking: it may yet be reached.
+  expect(notice.notifyError).not.toHaveBeenCalled();
+  await replaceGraph(0, LIMIT, true, true);
+  expect(notice.notifyError).toHaveBeenCalledTimes(1);
+  expect(notice.notifyError.mock.calls[0][0]).toMatchObject({ message: older });
+  expect(screen.getByLabelText("Commit graph").scrollTop).toBe(0);
+});
+
+test("a selected commit beyond a smaller limit is deselected with a notice", async () => {
+  const onSelect = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={row(5000).oid} onSelect={onSelect} />);
+  await frame();
+  serveTruncated();
+  core.generation = 1;
+  await replaceGraph(1, LIMIT, true, true);
+  expect(onSelect).toHaveBeenCalledWith(null);
+  expect(notice.notifyError.mock.calls[0][0]).toMatchObject({ message: older });
+});
+
+test("a commit the whole walk never reached is not said to be older than the limit", async () => {
+  const handle = createRef<GraphHandle>();
+  core.indexOf = () => null;
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await act(async () => handle.current!.reveal("f".repeat(40)));
+  expect(notice.notifyError).not.toHaveBeenCalled();
 });

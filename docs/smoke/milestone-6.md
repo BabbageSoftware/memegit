@@ -294,8 +294,9 @@ that was force-quit) may already be there. You may remove old ones with
 These are only visible in the real window.
 
 1. [ ] Set the Mac to Dark. Click the settings button (⚙) at the right of the tab bar.
-   A dialog shows Light, Dark and System, with System chosen. Press Tab: focus moves
-   between the chosen theme and **Close** and never leaves the dialog. Press Escape:
+   A dialog shows Light, Dark and System, with System chosen, and the
+   **Commits loaded per repository** field. Press Tab: focus moves from the chosen
+   theme to the field, **Apply** and **Close**, and never leaves the dialog. Press Escape:
    the dialog closes and the settings button has the focus again.
 2. [ ] With System chosen, switch the Mac between Light and Dark. memegit follows at
    once, without a restart: the graph, the open diff editor, the conflict editor,
@@ -314,6 +315,18 @@ These are only visible in the real window.
 6. [ ] Quit memegit. In `~/Library/Application Support/com.memegit.app/settings.json`,
    change the theme to `"Sepia"` and start memegit. It opens with System chosen, and
    the tabs and the recent list are still there.
+7. [ ] Open a repository with more than 1,000 commits, such as the history fixture.
+   Scroll to the bottom of the graph. One line below the last row reads "Showing
+   the newest 1,000 commits. Change the limit in Settings."
+8. [ ] With that tab open, open the settings dialog. Use only the keyboard: press
+   Tab to reach **Commits loaded per repository**, type `250`, and press Enter.
+   The graph reloads at once, and its end line says 250. Type `100001` and
+   press Enter. A message says to enter a whole number from 100 to 100,000, and
+   the field still shows `100001`. Close the dialog; the limit stays 250.
+9. [ ] Click a reference (in the references list) whose commit is older than the
+   newest 250 commits. A notice says it is older than the newest 250 commits
+   loaded and to raise the limit in Settings. Quit memegit, start it again, and
+   open the settings dialog. The field shows `250`. Type `1000` and press Enter.
 
 ## 13. Nothing left running
 

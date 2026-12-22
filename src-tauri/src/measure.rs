@@ -1,4 +1,5 @@
-//! Measurement mode: `memegit --measure <out.json> [--repo <path>] [--scroll] [--stage]`.
+//! Measurement mode: `memegit --measure <out.json> [--repo <path>] [--scroll] [--stage]
+//! [--commits <n>]`.
 //!
 //! The app records how long launch takes (process creation to the first presented
 //! frame), how long until the first graph rows are drawn, the scroll run's frame
@@ -7,8 +8,10 @@
 //! staged list, writes them to `<out.json>`, and exits by itself: 0 when every
 //! expected mark arrived, 1 on an error or after [`TIMEOUT`] without them.
 //!
-//! Measurement mode never reads or writes the person's settings. `--repo`, `--scroll`
-//! and `--stage` mean nothing without `--measure`. `--stage` changes the repository's
+//! Measurement mode never reads or writes the person's settings. `--commits <n>` sets
+//! the graph's commit limit (100 to 100,000) for the run only; without it the default
+//! applies. `--repo`, `--scroll`, `--stage` and `--commits` mean nothing without
+//! `--measure`. `--stage` changes the repository's
 //! index: give it a copy. `--stay-open` keeps the app running
 //! after the file is written (and disables the timeout) so `measure-memory.sh` can
 //! sample it; that script stops the app itself.
@@ -67,15 +70,18 @@ pub struct MeasureArgs {
     pub scroll: bool,
     pub stage: bool,
     pub stay_open: bool,
+    /// `--commits <n>`: the graph's commit limit for this run only.
+    pub commits: Option<u32>,
 }
 
 /// Reads the arguments after the program name. `Ok(None)` without `--measure <file>`,
 /// in which case every other flag is ignored and the app starts normally. A bare
-/// `--measure` with no value is the only error; `--repo` with no value is ignored.
-/// Unknown arguments are ignored.
+/// `--measure` with no value is an error, and so is `--commits` without a whole number
+/// from 100 to 100,000; `--repo` with no value is ignored. Unknown arguments are ignored.
 pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<MeasureArgs>, String> {
     let (mut out, mut repo, mut scroll, mut stage, mut stay_open) =
         (None, None, false, false, false);
+    let mut commits: Option<Option<OsString>> = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -88,15 +94,29 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Mea
             Some("--scroll") => scroll = true,
             Some("--stage") => stage = true,
             Some("--stay-open") => stay_open = true,
+            Some("--commits") => commits = Some(args.next()),
             _ => {}
         }
     }
+    if out.is_none() {
+        return Ok(None);
+    }
+    let commits = match commits {
+        None => None,
+        Some(value) => Some(
+            value
+                .and_then(|v| v.to_str()?.parse::<u32>().ok())
+                .filter(|n| crate::settings::GRAPH_COMMIT_LIMITS.contains(n))
+                .ok_or("--commits needs a whole number from 100 to 100000")?,
+        ),
+    };
     Ok(out.map(|out| MeasureArgs {
         out,
         repo,
         scroll,
         stage,
         stay_open,
+        commits,
     }))
 }
 
@@ -593,6 +613,24 @@ mod tests {
             scroll,
             stage: false,
             stay_open: false,
+            commits: None,
         }
+    }
+
+    #[test]
+    fn commits_sets_the_limit_of_the_run_within_its_range() {
+        let os = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+        let limit = |n: &str| parse_args(os(&["--measure", "/o.json", "--commits", n]));
+        assert_eq!(limit("100000").unwrap().unwrap().commits, Some(100_000));
+        assert_eq!(limit("100").unwrap().unwrap().commits, Some(100));
+        let none = parse_args(os(&["--measure", "/o.json"])).unwrap().unwrap();
+        assert_eq!(none.commits, None, "the default limit");
+        for wrong in ["99", "100001", "lots", "-5", "1e3"] {
+            let e = limit(wrong).unwrap_err();
+            assert!(e.contains("100 to 100000"), "{wrong}: {e}");
+        }
+        assert!(parse_args(os(&["--measure", "/o.json", "--commits"])).is_err());
+        // Without `--measure` it means nothing, like every other flag.
+        assert_eq!(parse_args(os(&["--commits", "lots"])), Ok(None));
     }
 }

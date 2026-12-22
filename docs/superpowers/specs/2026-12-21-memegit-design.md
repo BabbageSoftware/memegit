@@ -187,6 +187,20 @@ canvas, virtualised, so cost is proportional to rows on screen and not to
 history size. Commit search (message, author, hash) runs in the core over the
 loaded commit metadata.
 
+The graph never loads a whole history. It holds at most N commits, the newest
+first (default 1,000). **Settings → Commits loaded per repository** changes N,
+from 100 to 100,000. Saving a new N restarts every open tab's graph with it.
+The walk stops at N commits. It reads only those commits, their parents (for
+the lines that run off the bottom of the last row) and the commits references
+point at. When older history is left, one line below the last row says
+"Showing the newest 1,000 commits. Change the limit in Settings." (the number
+in the person's format). Search covers the loaded commits and says so. A
+reference or selection older than the loaded commits gets a notice telling the
+person to raise the limit. When commit times are far out of order, a loaded
+commit can lack its line up to a child that is not loaded. Measurement mode
+takes `--commits <n>` for one run without saving it. The scroll gate passes
+`--commits 100000`, so it still measures the whole 100,000-commit fixture.
+
 ### 7.4 Change detection
 
 A file watcher observes the working tree and the Git directory. Events are

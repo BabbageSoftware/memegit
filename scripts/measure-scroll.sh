@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Graph gates (spec §2): runs the release app with
-# `--measure <file> --repo target/fixtures/history --scroll`. The app opens the
-# history fixture, records when the first graph rows are drawn, scrolls the whole
+# `--measure <file> --repo target/fixtures/history --scroll --commits 100000`. The
+# commit limit is raised for this run only (never saved) so the graph holds the whole
+# 100,000-commit fixture, as the gates assume. The app opens the history fixture, records when the first graph rows are drawn, scrolls the whole
 # graph by script and records every frame. Fails on a failed run, any blank row,
 # fewer than 95% of the run's 60 fps frame slots (1000/60 ms each) on time, or
 # first_graph_ms of 1000 or more. `frames` is the slots the run lasted and
@@ -143,7 +144,7 @@ fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/memegit-scroll.XXXXXX")"
 out="$work/measure.json"
-"$bin" --measure "$out" --repo "$fixture" --scroll &
+"$bin" --measure "$out" --repo "$fixture" --scroll --commits 100000 &
 app_pid=$!
 waited=0
 while kill -0 "$app_pid" 2>/dev/null; do

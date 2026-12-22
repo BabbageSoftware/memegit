@@ -57,7 +57,10 @@ briefly). Build the app first with `npm run tauri build`.
 
 - `scripts/measure-launch.sh`: launch time.
 - `scripts/measure-memory.sh`: idle memory.
-- `scripts/measure-scroll.sh`: graph first rows and scrolling.
+- `scripts/measure-scroll.sh`: graph first rows and scrolling. The app's graph holds
+  only the newest 1,000 commits by default (Settings → Commits loaded per repository).
+  This script starts it with `--commits 100000`, so it walks the whole 100,000-commit
+  fixture. The limit applies to that run only and is never saved.
 - `scripts/measure-stage.sh`: time for a staged file to show as staged.
 
 ## Manual smoke checks

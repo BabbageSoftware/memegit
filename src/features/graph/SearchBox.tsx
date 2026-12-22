@@ -16,7 +16,9 @@
  * and searches it again.
  *
  * Each key press supersedes the answer on its way. A count taken while the graph's walk
- * was still running is shown as a lower bound ("17+ matches", "3 of 17+").
+ * was still running is shown as a lower bound ("17+ matches", "3 of 17+"). A graph cut
+ * at its commit limit holds only the newest commits, and the count says so ("3 matches
+ * in the newest 1,000 commits").
  */
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { commands, type GraphMatches, type RepoId } from "../../ipc/bindings";
@@ -25,6 +27,7 @@ import { onGraphProgress } from "../../ipc/events";
 import { notifyError } from "../oplog/Notice";
 import { saveView, viewOf } from "../layout/viewState";
 import type { GraphHandle } from "./GraphCanvas";
+import { commitCount } from "./limitText";
 
 /** How long typing must pause before the query is sent. */
 export const SEARCH_PAUSE_MS = 150;
@@ -148,8 +151,16 @@ export function SearchBox({ repoId, graph }: Props) {
   );
 }
 
-/** The count; while the walk was incomplete it is a lower bound, marked "+". */
+/**
+ * The count; while the walk was incomplete it is a lower bound, marked "+". From a graph
+ * cut at its limit, it says the commits searched were the newest ones.
+ */
 function describe(f: Found): string {
+  const count = counted(f);
+  return f.truncated ? `${count} in the newest ${commitCount(f.searched)} commits` : count;
+}
+
+function counted(f: Found): string {
   const n = f.rows.length;
   const more = f.complete ? "" : "+";
   if (n === 0) return f.complete ? "No matches" : "No matches yet";

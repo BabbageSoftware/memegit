@@ -61,6 +61,8 @@ pub struct Graph {
     /// Read with the exact walk: this repository's commit times are out of order enough
     /// that the streaming walk could not lay it out, so every later graph is exact too.
     pub exact: bool,
+    /// The most commits it holds: the settings' limit when it started.
+    pub limit: u32,
 }
 
 /// Every open tab's graph, and the first graphs being started.
@@ -774,15 +776,17 @@ impl AppState {
                 listener(id, generation, len);
             }
         };
+        let limit = self.graph_commit_limit();
         let store = if exact {
-            GraphStore::start_exact(repo, on_progress)
+            GraphStore::start_exact(repo, limit, on_progress)
         } else {
-            GraphStore::start(repo, on_progress)
+            GraphStore::start(repo, limit, on_progress)
         };
         Arc::new(Graph {
             generation,
             store,
             exact,
+            limit,
         })
     }
 
@@ -830,8 +834,11 @@ impl AppState {
                 drop(graphs);
                 continue;
             }
+            // The limit changed while it started: it is replaced at once.
+            let outdated = graph.limit != self.graph_commit_limit();
             let mut slot = GraphSlot::new(graph);
             let next = if completed { slot.completed(id) } else { None };
+            let next = next.or_else(|| outdated.then(|| slot.exact()));
             graphs.slots.insert(id, slot);
             if let Some(exact) = next {
                 self.start_replacement(graphs, id, exact);
@@ -958,6 +965,43 @@ impl AppState {
             .remove(&id);
         lock(&self.gone).remove(&id);
         self.end_terminals(id);
+    }
+
+    /// The most commits a graph holds, from the settings.
+    pub fn graph_commit_limit(&self) -> u32 {
+        self.lock().settings.graph_commit_limit
+    }
+
+    /// Saves `limit` as the most commits a graph holds and replaces every open tab's
+    /// graph with one read with it, one generation later. A limit outside
+    /// [`settings::GRAPH_COMMIT_LIMITS`] is refused and changes nothing; the same limit
+    /// again replaces nothing. Without a settings file (measurement mode) it is kept for
+    /// this run only.
+    pub fn set_graph_commit_limit(&self, limit: u32) -> Result<()> {
+        if !settings::GRAPH_COMMIT_LIMITS.contains(&limit) {
+            return Err(CoreError::new(
+                ErrorKind::Internal,
+                "The number of commits loaded must be from 100 to 100,000.",
+            ));
+        }
+        {
+            let mut session = self.lock();
+            if session.settings.graph_commit_limit == limit {
+                return Ok(());
+            }
+            let mut next = session.settings.clone();
+            next.graph_commit_limit = limit;
+            if let Some(dir) = &self.config_dir {
+                settings::save(dir, &next, true)?;
+            }
+            session.settings = next;
+        }
+        let open: Vec<RepoId> = self.lock_graphs().slots.keys().copied().collect();
+        for id in open {
+            // A tab closed meanwhile has nothing to replace.
+            let _ = self.replace_graph(id);
+        }
+        Ok(())
     }
 
     /// The theme in the settings.
@@ -1631,6 +1675,104 @@ mod tests {
         assert!(lock(&state.gone).is_empty());
     }
 
+    /// Adds `n` commits to the repository at `dir` in one `git fast-import`.
+    fn add_commits(dir: &Path, n: usize) {
+        let mut stream = String::new();
+        for i in 0..n {
+            let (at, message) = (1_600_000_000 + i, format!("c{i}"));
+            stream.push_str(&format!(
+                "commit refs/heads/main\ncommitter T <t@example.com> {at} +0000\ndata {}\n{message}\n",
+                message.len()
+            ));
+        }
+        let mut child = Command::new("git")
+            .args(["fast-import", "--quiet"])
+            .current_dir(dir)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), stream.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success());
+        let ok = Command::new("git")
+            .args(["symbolic-ref", "HEAD", "refs/heads/main"])
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+    }
+
+    /// Waits until open repository `id`'s current graph is complete; returns it.
+    fn complete_graph(state: &AppState, id: RepoId) -> Arc<Graph> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let graph = state.graph(id).unwrap();
+            if graph.store.len().complete {
+                return graph;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "graph did not complete"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_new_commit_limit_is_saved_and_restarts_every_open_graph() {
+        let f = Fixture::new();
+        let (a, b) = (f.repo("a"), f.repo("b"));
+        add_commits(&a, 150);
+        add_commits(&b, 120);
+        let state = f.state();
+        assert_eq!(state.graph_commit_limit(), 1000);
+        let a = state.open(&a).unwrap().id;
+        let b = state.open(&b).unwrap().id;
+        let len = complete_graph(&state, a).store.len();
+        assert_eq!((len.known, len.truncated), (150, false));
+
+        // Outside the range: refused, nothing saved, nothing restarted.
+        for wrong in [99, 100_001] {
+            let e = state.set_graph_commit_limit(wrong).unwrap_err();
+            assert!(e.message.contains("100 to 100,000"), "{}", e.message);
+        }
+        assert_eq!(settings::load(&f.config()).graph_commit_limit, 1000);
+        assert_eq!(state.graph(a).unwrap().generation, 0);
+
+        state.set_graph_commit_limit(100).unwrap();
+        assert_eq!(state.graph_commit_limit(), 100);
+        assert_eq!(settings::load(&f.config()).graph_commit_limit, 100);
+        for (id, generation) in [(a, 1), (b, 1)] {
+            let graph = complete_graph(&state, id);
+            assert_eq!(graph.generation, generation);
+            let len = graph.store.len();
+            assert_eq!((len.known, len.truncated), (100, true));
+        }
+        // The same limit again changes nothing.
+        state.set_graph_commit_limit(100).unwrap();
+        assert_eq!(state.graph(a).unwrap().generation, 1);
+        // A later start uses the saved limit.
+        drop(state);
+        assert_eq!(f.state().graph_commit_limit(), 100);
+    }
+
+    #[test]
+    fn a_commit_limit_set_without_settings_is_never_written() {
+        let f = Fixture::new();
+        let a = f.repo("a");
+        add_commits(&a, 150);
+        f.state().open(&f.repo("saved")).unwrap();
+        let before = std::fs::read(f.config().join("settings.json")).unwrap();
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        state.set_graph_commit_limit(100).unwrap();
+        let id = state.open(&a).unwrap().id;
+        assert_eq!(complete_graph(&state, id).store.len().known, 100);
+        assert_eq!(
+            std::fs::read(f.config().join("settings.json")).unwrap(),
+            before
+        );
+    }
+
     #[test]
     fn the_theme_is_saved_with_the_settings_and_leaves_the_tabs_alone() {
         let f = Fixture::new();
@@ -1900,6 +2042,24 @@ mod tests {
         let id = state.open(&dir).unwrap().id;
         state.repo_changed(id, &[ChangeScope::Refs]);
         assert!(settled(&state, id, 2), "the queued change was applied once");
+    }
+
+    #[test]
+    fn a_first_graph_started_before_the_limit_changed_is_replaced_with_the_new_limit() {
+        let f = Fixture::new();
+        let dir = f.repo("a");
+        add_commits(&dir, 150);
+        // The limit changes after the first graph started and before it is in place.
+        let state = completing_before_install(&f, |state, _, generation| {
+            if generation == 0 {
+                state.set_graph_commit_limit(100).unwrap();
+            }
+        });
+        let id = state.open(&dir).unwrap().id;
+        assert!(settled(&state, id, 1), "replaced once, with the new limit");
+        let graph = state.graph(id).unwrap();
+        assert_eq!(graph.limit, 100);
+        assert_eq!(graph.store.len().known, 100);
     }
 
     #[test]

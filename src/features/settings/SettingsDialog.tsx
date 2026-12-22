@@ -1,6 +1,11 @@
 /**
- * The settings dialog: in this phase, the theme (Light, Dark or System). Mounted only
- * while open; a choice takes effect once the core has saved it.
+ * The settings dialog: the theme (Light, Dark or System), and how many commits each
+ * repository's graph loads. Mounted only while open; a choice takes effect once the core
+ * has saved it.
+ *
+ * The commit limit is typed in a field and applied with Enter or Apply. A value that is
+ * not a whole number from 100 to 100,000 is refused with a message and left as typed;
+ * the core saves a valid one and restarts every open tab's graph with it.
  *
  * Focus starts on the checked theme; Tab and Shift+Tab stay inside the dialog; Escape
  * closes it, and focus goes back to the control that had it before.
@@ -9,12 +14,24 @@
  * confirmation are drawn above it; while either is shown this dialog is inert, so a key
  * meant for them never acts here. When they close, focus comes back to the checked theme.
  */
-import { useId, useRef } from "react";
-import type { Theme } from "../../ipc/bindings";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { commands, type Theme } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
 import { chooseTheme, useThemeChoice } from "./theme";
+
+/** The commit limits the core accepts. */
+const MIN_COMMITS = 100;
+const MAX_COMMITS = 100_000;
+const RANGE = `${MIN_COMMITS.toLocaleString()} to ${MAX_COMMITS.toLocaleString()}`;
+
+/** The limit typed, if it is a whole number in range. */
+function parseLimit(text: string): number | null {
+  if (!/^\d+$/.test(text.trim())) return null;
+  const n = Number(text.trim());
+  return n >= MIN_COMMITS && n <= MAX_COMMITS ? n : null;
+}
 
 const THEMES: { value: Theme; label: string }[] = [
   { value: "Light", label: "Light" },
@@ -33,6 +50,31 @@ export function SettingsDialog({ onClose, onError }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const name = useId();
+  const limitId = useId();
+  const [limit, setLimit] = useState<string | null>(null);
+  const [limitError, setLimitError] = useState(false);
+  const fail = onError ?? report;
+
+  useEffect(() => {
+    let alive = true;
+    commands.settingsGet().then(
+      // Not over what the person has started typing.
+      (s) => alive && setLimit((typed) => typed ?? String(s.graph_commit_limit)),
+      (e) => alive && fail(toCoreError(e)),
+    );
+    return () => void (alive = false);
+  }, []);
+
+  function applyLimit(e: FormEvent) {
+    e.preventDefault();
+    const n = parseLimit(limit ?? "");
+    setLimitError(n === null);
+    if (n === null) return;
+    commands.settingsSetGraphCommitLimit(n).then(
+      () => {},
+      (err) => fail(toCoreError(err)),
+    );
+  }
 
   const checked = () => box.current?.querySelector<HTMLInputElement>("input[type=radio]:checked") ?? null;
 
@@ -65,6 +107,37 @@ export function SettingsDialog({ onClose, onError }: Props) {
             </label>
           ))}
         </fieldset>
+        <form className="flex flex-col gap-1" onSubmit={(e) => (top ? applyLimit(e) : e.preventDefault())}>
+          <label htmlFor={limitId} className="text-xs text-fg-muted">
+            Commits loaded per repository
+          </label>
+          <div className="flex gap-2">
+            <input
+              id={limitId}
+              type="text"
+              inputMode="numeric"
+              value={limit ?? ""}
+              onChange={(e) => setLimit(e.target.value)}
+              aria-describedby={`${limitId}-range${limitError ? ` ${limitId}-error` : ""}`}
+              aria-invalid={limitError}
+              className="w-28 rounded border border-border bg-bg px-2 py-0.5 outline-none focus:border-accent"
+            />
+            <button
+              type="submit"
+              className="rounded border border-border px-3 py-0.5 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent"
+            >
+              Apply
+            </button>
+          </div>
+          <p id={`${limitId}-range`} className="text-xs text-fg-muted">
+            From {RANGE}, newest first. Open repositories reload.
+          </p>
+          {limitError && (
+            <p id={`${limitId}-error`} role="alert" className="text-xs text-danger">
+              Enter a whole number from {RANGE}.
+            </p>
+          )}
+        </form>
         <div className="flex justify-end">
           <button
             type="button"
