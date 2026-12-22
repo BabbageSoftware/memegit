@@ -29,8 +29,9 @@ export type GraphHandle = {
   refresh(): void;
   /**
    * Selects commit `oid` and scrolls to it, now or when the walk reaches it. Does
-   * nothing if the walk completes without it; scrolling by hand, choosing a row or
-   * another selection cancels it.
+   * nothing if the walk completes without it, except in a graph cut at its limit: then a
+   * notice says the commit is older than the commits loaded. Scrolling by hand, choosing
+   * a row or another selection cancels it.
    */
   reveal(oid: string): void;
   /**

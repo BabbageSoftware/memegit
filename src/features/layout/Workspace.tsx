@@ -204,7 +204,8 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
 
   /**
    * A reference was chosen: the graph selects its commit and scrolls to it once it
-   * finds it, and changes nothing if the commit is not in the graph.
+   * finds it, and changes nothing if the commit is not in the graph (with a notice when
+   * the commit is older than the commits the graph loaded).
    */
   function jump(oid: string) {
     graph.current?.reveal(oid);
