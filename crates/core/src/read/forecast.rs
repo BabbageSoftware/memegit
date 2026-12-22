@@ -53,7 +53,8 @@ pub const WALK_LIMIT: usize = 10_000;
 /// current branch has no commit, when a merge, rebase, cherry-pick or revert is stopped
 /// half way, and when the walk gave up (past [`WALK_LIMIT`] commits, or at the edge of a
 /// shallow clone). A merge of two histories that share no commit is `Unknown` too: Git
-/// refuses it.
+/// refuses it. So is a merge that would move the branch to a tag not stored in its own
+/// place (`refs/tags/` and the name written in the tag): Git makes a merge commit there.
 pub fn forecast(repo: &Repo, kind: ForecastKind, rev: &str) -> Result<Forecast> {
     let gix = repo.gix_for_read()?;
     let target = target_commit(&gix, rev)?;
@@ -118,6 +119,10 @@ pub fn forecast(repo: &Repo, kind: ForecastKind, rev: &str) -> Result<Forecast> 
             } else if behind == 0 {
                 Forecast::Nothing
             } else if ahead == 0 && matches!(ff, FastForward::Yes | FastForward::Only) {
+                // Git makes a merge commit for a tag that is not in its own place.
+                if tag_out_of_place(&gix, rev) {
+                    return Ok(Forecast::Unknown);
+                }
                 Forecast::Moves {
                     to: target_hex,
                     leaves: 0,
@@ -186,6 +191,37 @@ fn rebase_merges(config: &gix::config::File) -> bool {
         config.boolean_by("rebase", None, "rebaseMerges"),
         Ok(None) | Ok(Some(false))
     )
+}
+
+/// Whether `rev` is a reference to a tag object whose own name `N` is not stored as that
+/// same tag object at `refs/tags/N` (a tag renamed with `git tag new old; git tag -d old`).
+fn tag_out_of_place(gix: &gix::Repository, rev: &str) -> bool {
+    if parse_oid(rev).is_ok() {
+        return false;
+    }
+    let Ok(Some(mut reference)) = gix.try_find_reference(rev) else {
+        return false;
+    };
+    let Ok(id) = reference.follow_to_object() else {
+        return false;
+    };
+    let Ok(object) = id.object() else {
+        return false;
+    };
+    if object.kind != gix::object::Kind::Tag {
+        return false;
+    }
+    let Ok(tag) = object.into_tag().decode().map(|tag| tag.name.to_owned()) else {
+        return true;
+    };
+    let mut own_place = b"refs/tags/".to_vec();
+    own_place.extend_from_slice(&tag);
+    let stored = own_place
+        .to_str()
+        .ok()
+        .and_then(|name| gix.try_find_reference(name).ok().flatten())
+        .and_then(|mut stored| stored.follow_to_object().ok());
+    stored.is_none_or(|stored| stored != id)
 }
 
 /// The commit `rev` names, a full reference name or a full commit id, tags followed.

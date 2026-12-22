@@ -186,7 +186,50 @@ fn merge_of_an_annotated_tag_follows_it_to_its_commit() {
     ));
 }
 
+/// `fast_forward_case`, then an annotated tag `v1` at `f`'s commit renamed to `renamed`
+/// (`git tag renamed v1; git tag -d v1`): the tag object still says `v1`. Returns HEAD's
+/// commit and `f`'s.
+fn renamed_tag_case(t: &TestRepo) -> (String, String) {
+    let (a, f) = fast_forward_case(t);
+    t.git(&["tag", "-a", "v1", "-m", "annotated", &f]);
+    t.git(&["tag", "renamed", "v1"]);
+    t.git(&["tag", "-d", "v1"]);
+    (a, f)
+}
+
+#[test]
+fn merge_of_a_renamed_annotated_tag_that_would_move_is_unknown() {
+    let t = TestRepo::new();
+    renamed_tag_case(&t);
+    assert_eq!(
+        ask(&t, ForecastKind::Merge, "refs/tags/renamed"),
+        Forecast::Unknown
+    );
+}
+
+#[test]
+fn merge_with_fast_forward_only_and_nothing_ahead_moves() {
+    let t = TestRepo::new();
+    let (_, f) = fast_forward_case(&t);
+    t.git(&["config", "merge.ff", "only"]);
+    assert_eq!(
+        ask(&t, ForecastKind::Merge, "refs/heads/f"),
+        moves(&f, 0, 2)
+    );
+}
+
 // ---- Rebase ----
+
+#[test]
+fn rebase_with_rebase_merges_off_onto_an_ancestor_with_a_merge_between_copies() {
+    let t = TestRepo::new();
+    let (f, count) = merge_between_case(&t);
+    t.git(&["config", "rebase.rebaseMerges", "false"]);
+    assert_eq!(
+        ask(&t, ForecastKind::Rebase, "refs/heads/f"),
+        copies(&f, count)
+    );
+}
 
 #[test]
 fn rebase_onto_the_same_commit_changes_nothing() {
@@ -534,6 +577,25 @@ fn truth_merge_adds_with_fast_forward_off() {
     truth(&t, ForecastKind::Merge, "refs/heads/f", |f| {
         matches!(f, Forecast::Adds { .. })
     });
+}
+
+#[test]
+fn truth_merge_of_an_annotated_tag_in_its_own_place_moves() {
+    let t = TestRepo::new();
+    let (_, f) = fast_forward_case(&t);
+    t.git(&["tag", "-a", "v1", "-m", "annotated", &f]);
+    truth(&t, ForecastKind::Merge, "refs/tags/v1", |f| {
+        matches!(f, Forecast::Moves { .. })
+    });
+    assert_eq!(head(&t), f, "HEAD's commit is the tag's commit");
+}
+
+#[test]
+fn truth_merge_of_a_renamed_annotated_tag_makes_a_merge_commit() {
+    let t = TestRepo::new();
+    let (a, f) = renamed_tag_case(&t);
+    assert!(t.try_git(&["merge", "--no-edit", "--end-of-options", "renamed"]));
+    assert_eq!(head_parents(&t), vec![a, f], "a commit with two parents");
 }
 
 #[test]
