@@ -59,6 +59,11 @@ export function stateText(step: StepInfo): string {
   return `cannot be undone: ${cannotText(reason)}`;
 }
 
+/** The word a timeline row shows for a step that failed (not colour alone); null when it ran. */
+export function failedText(step: StepInfo): string | null {
+  return step.ok ? null : "Failed";
+}
+
 /** What Cmd+Z would do: `Undo: <title>` or `Finish undo: <title>`; null when it cannot act. */
 export function targetLabel(target: UndoTarget): string | null {
   if (!("Step" in target) || !target.Step) return null;

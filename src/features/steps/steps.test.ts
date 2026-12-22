@@ -8,7 +8,7 @@ import type { StepInfo, StepList } from "./store";
 import { commands, emit, resetBindings } from "../../test/bindings";
 import { clearNotices, Notices } from "../oplog/Notice";
 import { onUndoRequest, requestUndo, resetStepsForTests, stepsOf, subscribeSteps, useSteps } from "./store";
-import { blockedText, cannotText, coverText, stateText, targetLabel, waitText } from "./words";
+import { blockedText, cannotText, coverText, failedText, stateText, targetLabel, waitText } from "./words";
 
 const settle = async () => {
   for (let i = 0; i < 4; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
@@ -172,6 +172,11 @@ test("state words for every state", () => {
   expect(waitText("StepAbove")).toBe("undo the step above first");
   expect(waitText("Push")).toBe("everything before the push is published; undo stops here");
   expect(waitText({ Operation: "Merge" })).toBe("finish or abort the merge first");
+});
+
+test("a failed step's word", () => {
+  expect(failedText(step({ ok: false }))).toBe("Failed");
+  expect(failedText(step({ ok: true }))).toBeNull();
 });
 
 test("cover words", () => {
