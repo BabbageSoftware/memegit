@@ -108,3 +108,8 @@ export function resetBottomPanel(): void {
   clock = 0;
   set(initial);
 }
+
+/** What the bottom panel shows now, outside React. */
+export function bottomPanelState(): PanelState {
+  return state;
+}

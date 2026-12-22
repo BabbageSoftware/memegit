@@ -291,6 +291,11 @@ export function moveEarly(repoId: RepoId, write: FileWrite, paths: string[]): vo
   for (const l of [...e.listeners]) l.status(s);
 }
 
+/** The status of `repoId` as last read (or moved early); null while none is held. */
+export function currentStatus(repoId: RepoId): Status | null {
+  return entries.get(repoId)?.last ?? null;
+}
+
 /** The latest status of `repoId`; null until the first read is in. */
 export function useStatus(repoId: RepoId): Status | null {
   const [status, setStatus] = useState<Status | null>(null);

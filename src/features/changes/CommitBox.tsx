@@ -7,10 +7,11 @@
  * The draft message is kept per repository while its tab is open, so it survives
  * choosing a commit in the graph or switching tabs.
  */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
+import { onChangesRequest } from "./requests";
 
 const drafts = new Map<RepoId, string>();
 
@@ -36,6 +37,20 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
   // turned on again, is dropped.
   const amendRequest = useRef(0);
   const messageNow = useRef(message);
+  const amendNow = useRef(amend);
+  amendNow.current = amend;
+  const box = useRef<HTMLTextAreaElement>(null);
+
+  // The palette's Commit… moves focus to the message; Amend last commit… turns Amend
+  // over, then moves focus there.
+  useEffect(
+    () =>
+      onChangesRequest(repoId, ["focusMessage", "amend"], (r) => {
+        if (r.kind === "amend") toggleAmend(!amendNow.current);
+        box.current?.focus();
+      }),
+    [repoId],
+  );
 
   function setMessage(text: string) {
     drafts.set(repoId, text);
@@ -44,6 +59,7 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
   }
 
   function toggleAmend(on: boolean) {
+    amendNow.current = on;
     setAmend(on);
     const request = ++amendRequest.current;
     if (!on) return;
@@ -85,6 +101,7 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
   return (
     <div className="flex shrink-0 flex-col gap-2 border-t border-border p-3">
       <textarea
+        ref={box}
         aria-label="Commit message"
         placeholder="Commit message"
         rows={3}

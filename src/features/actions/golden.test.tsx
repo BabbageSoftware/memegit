@@ -1,0 +1,1153 @@
+/**
+ * Every menu's and bar's items as they are drawn (label, disabled, title, danger), fixed
+ * before the action list replaced where they come from, so the list changes none of them.
+ */
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Refs_Serialize, Status } from "../../ipc/bindings";
+
+const commands = vi.hoisted(() => ({
+  status: vi.fn(),
+  refsList: vi.fn(),
+  graphLen: vi.fn(),
+  graphRows: vi.fn(),
+  graphIndexOf: vi.fn(),
+  repoGone: vi.fn(),
+  graphSearch: vi.fn(),
+  diffWorktreeFile: vi.fn(),
+  opCancel: vi.fn(),
+}));
+vi.mock("../../ipc/bindings", () => {
+  const quiet = { listen: () => Promise.resolve(() => {}) };
+  return { commands, events: { graphProgress: quiet, repoChanged: quiet, repoGone: quiet } };
+});
+vi.mock("../../measure/measure", () => ({
+  markFirstGraphRows: vi.fn(),
+  scrollIfMeasuring: vi.fn(),
+  onScrollMeasured: () => () => {},
+  runDiffScript: vi.fn(),
+  stageIfMeasuring: vi.fn(),
+  stagedListPainted: vi.fn(),
+}));
+
+import { ChangesPanel } from "../changes/ChangesPanel";
+import { ConflictBanner } from "../conflicts/ConflictBanner";
+import { CommitMenu } from "../graph/CommitMenu";
+import { cancelWrite, runWrite } from "../layout/writeGate";
+import { resetViews } from "../layout/viewState";
+import { Workspace } from "../layout/Workspace";
+import type { CommitTarget, Workbench } from "../refs/actions";
+import { RefMenu, type RefTarget } from "../refs/RefMenu";
+import { Toolbar } from "../remotes/Toolbar";
+import { TabBar } from "../tabs/TabBar";
+
+type Item = { text: string | null; disabled: boolean; title: string | null; danger: boolean };
+
+/** Each menu item or button in `root`, as drawn. */
+function items(root: HTMLElement): Item[] {
+  return [...root.querySelectorAll<HTMLButtonElement>("[role=menuitem], button")].map((b) => ({
+    text: b.textContent,
+    disabled: b.disabled,
+    title: b.getAttribute("title"),
+    danger: b.className.includes("text-danger"),
+  }));
+}
+
+const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const oid = (c: string) => c.repeat(40);
+
+const withUpstream: Refs_Serialize = {
+  head: { Branch: "main" },
+  locals: [
+    { name: "feat", oid: oid("b"), upstream: null, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: "origin/main", ahead: 0, behind: 0, is_head: true },
+  ],
+  remotes: [
+    { name: "origin/main", oid: oid("a") },
+    { name: "origin/topic", oid: oid("e") },
+  ],
+  tags: [{ name: "v1", oid: oid("f") }],
+  stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
+};
+const noUpstream: Refs_Serialize = {
+  ...withUpstream,
+  locals: withUpstream.locals.map((b) => ({ ...b, upstream: null })),
+};
+const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [] };
+
+let refsNow: Refs_Serialize = withUpstream;
+const bench: Workbench = {
+  repoId: 1,
+  refs: () => refsNow,
+  watch: () => ({ signal: new AbortController().signal, stop: () => {} }),
+  openDialog: vi.fn(),
+};
+
+const TARGETS: Record<string, RefTarget> = {
+  local: { kind: "Local", name: "feat", oid: oid("b"), isHead: false },
+  head: { kind: "Local", name: "main", oid: oid("a"), isHead: true },
+  remote: { kind: "Remote", name: "origin/topic", oid: oid("e") },
+  tag: { kind: "Tag", name: "v1", oid: oid("f") },
+  stash: { kind: "Stash", index: 0, oid: oid("c"), message: "WIP on main: tidy" },
+};
+
+let release: (() => void) | null = null;
+/** A write holds repository 1's gate until the test ends. */
+async function hold(label = "Merging feat") {
+  const held = new Promise<void>((r) => (release = r));
+  runWrite(1, label, () => held);
+  await settle();
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  refsNow = withUpstream;
+  commands.opCancel.mockReturnValue(new Promise(() => {}));
+});
+afterEach(async () => {
+  cleanup();
+  release?.();
+  release = null;
+  await settle();
+  resetViews();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+/** Every reference kind's menu, as `items` gives each. */
+function refMenus(): Record<string, Item[]> {
+  const out: Record<string, Item[]> = {};
+  for (const [key, target] of Object.entries(TARGETS)) {
+    render(<RefMenu bench={bench} target={target} x={0} y={0} onClose={() => {}} />);
+    out[key] = items(screen.getByRole("menu"));
+    cleanup();
+  }
+  return out;
+}
+
+test("reference menus, idle", () => {
+  expect(refMenus()).toMatchInlineSnapshot(`
+    {
+      "head": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "New branch from main…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Rename main…",
+          "title": null,
+        },
+      ],
+      "local": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Switch to feat",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Merge feat into main",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Rebase main onto feat",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "New branch from feat…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Rename feat…",
+          "title": null,
+        },
+        {
+          "danger": true,
+          "disabled": false,
+          "text": "Delete feat",
+          "title": null,
+        },
+      ],
+      "remote": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Switch to origin/topic",
+          "title": "Switches to the local branch for it, creating one that tracks it if there is none",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Merge origin/topic into main",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Rebase main onto origin/topic",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "New branch from origin/topic…",
+          "title": null,
+        },
+      ],
+      "stash": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Apply stash 0",
+          "title": "Restores its changes and keeps the stash",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Pop stash 0",
+          "title": "Restores its changes and drops the stash, unless they conflict",
+        },
+        {
+          "danger": true,
+          "disabled": false,
+          "text": "Drop stash 0…",
+          "title": null,
+        },
+      ],
+      "tag": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Merge v1 into main",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Rebase main onto v1",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "New branch from v1…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Check out v1",
+          "title": "Detaches HEAD at the tag's commit",
+        },
+      ],
+    }
+  `);
+});
+
+test("reference menus, while a write runs", async () => {
+  await hold();
+  expect(refMenus()).toMatchInlineSnapshot(`
+    {
+      "head": [
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "New branch from main…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Rename main…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+      ],
+      "local": [
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Switch to feat",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Merge feat into main",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Rebase main onto feat",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "New branch from feat…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Rename feat…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": true,
+          "disabled": true,
+          "text": "Delete feat",
+          "title": "Wait for “Merging feat” to finish",
+        },
+      ],
+      "remote": [
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Switch to origin/topic",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Merge origin/topic into main",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Rebase main onto origin/topic",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "New branch from origin/topic…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+      ],
+      "stash": [
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Apply stash 0",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Pop stash 0",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": true,
+          "disabled": true,
+          "text": "Drop stash 0…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+      ],
+      "tag": [
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Merge v1 into main",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Rebase main onto v1",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "New branch from v1…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Check out v1",
+          "title": "Wait for “Merging feat” to finish",
+        },
+      ],
+    }
+  `);
+});
+
+test("reference menus, on an unborn branch", () => {
+  refsNow = unborn;
+  expect(refMenus()).toMatchInlineSnapshot(`
+    {
+      "head": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "New branch from main…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Rename main…",
+          "title": null,
+        },
+      ],
+      "local": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Switch to feat",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "New branch from feat…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Rename feat…",
+          "title": null,
+        },
+        {
+          "danger": true,
+          "disabled": false,
+          "text": "Delete feat",
+          "title": null,
+        },
+      ],
+      "remote": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Switch to origin/topic",
+          "title": "Switches to the local branch for it, creating one that tracks it if there is none",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "New branch from origin/topic…",
+          "title": null,
+        },
+      ],
+      "stash": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Apply stash 0",
+          "title": "Restores its changes and keeps the stash",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Pop stash 0",
+          "title": "Restores its changes and drops the stash, unless they conflict",
+        },
+        {
+          "danger": true,
+          "disabled": false,
+          "text": "Drop stash 0…",
+          "title": null,
+        },
+      ],
+      "tag": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "New branch from v1…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Check out v1",
+          "title": "Detaches HEAD at the tag's commit",
+        },
+      ],
+    }
+  `);
+});
+
+const COMMIT: CommitTarget = { oid: oid("d"), summary: "Fix it", isMerge: false };
+function commitMenu(commit: CommitTarget): Item[] {
+  render(<CommitMenu bench={bench} commit={commit} x={0} y={0} onClose={() => {}} />);
+  return items(screen.getByRole("menu"));
+}
+
+test("commit menu, a commit", () => {
+  expect(commitMenu(COMMIT)).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Cherry-pick ddddddd",
+        "title": "Applies ddddddd's changes on top of main",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Revert ddddddd",
+        "title": "Commits the opposite of ddddddd's changes on main",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Reset main here: soft",
+        "title": "Moves the branch; your changes stay, staged",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Reset main here: mixed",
+        "title": "Moves the branch; your changes stay, unstaged",
+      },
+      {
+        "danger": true,
+        "disabled": false,
+        "text": "Reset main here: hard…",
+        "title": "Moves the branch and discards uncommitted changes",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "New branch here…",
+        "title": null,
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Check out ddddddd",
+        "title": "Detaches HEAD at this commit",
+      },
+    ]
+  `);
+});
+
+test("commit menu, a merge commit", () => {
+  expect(commitMenu({ ...COMMIT, isMerge: true })).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Cherry-pick ddddddd",
+        "title": "memegit cannot do this with a merge commit: it needs a choice of parent",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Revert ddddddd",
+        "title": "memegit cannot do this with a merge commit: it needs a choice of parent",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Reset main here: soft",
+        "title": "Moves the branch; your changes stay, staged",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Reset main here: mixed",
+        "title": "Moves the branch; your changes stay, unstaged",
+      },
+      {
+        "danger": true,
+        "disabled": false,
+        "text": "Reset main here: hard…",
+        "title": "Moves the branch and discards uncommitted changes",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "New branch here…",
+        "title": null,
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Check out ddddddd",
+        "title": "Detaches HEAD at this commit",
+      },
+    ]
+  `);
+});
+
+test("commit menu, on an unborn branch", () => {
+  refsNow = unborn;
+  expect(commitMenu(COMMIT)).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Cherry-pick ddddddd",
+        "title": "There is no commit on the current branch yet",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Revert ddddddd",
+        "title": "There is no commit on the current branch yet",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Reset main here: soft",
+        "title": "There is no commit on the current branch yet",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Reset main here: mixed",
+        "title": "There is no commit on the current branch yet",
+      },
+      {
+        "danger": true,
+        "disabled": true,
+        "text": "Reset main here: hard…",
+        "title": "There is no commit on the current branch yet",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "New branch here…",
+        "title": null,
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Check out ddddddd",
+        "title": "Detaches HEAD at this commit",
+      },
+    ]
+  `);
+});
+
+test("commit menu, while a write runs", async () => {
+  await hold();
+  expect(commitMenu({ ...COMMIT, isMerge: true })).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Cherry-pick ddddddd",
+        "title": "Wait for “Merging feat” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Revert ddddddd",
+        "title": "Wait for “Merging feat” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Reset main here: soft",
+        "title": "Wait for “Merging feat” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Reset main here: mixed",
+        "title": "Wait for “Merging feat” to finish",
+      },
+      {
+        "danger": true,
+        "disabled": true,
+        "text": "Reset main here: hard…",
+        "title": "Wait for “Merging feat” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "New branch here…",
+        "title": "Wait for “Merging feat” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Check out ddddddd",
+        "title": "Wait for “Merging feat” to finish",
+      },
+    ]
+  `);
+});
+
+function toolbar(refs: Refs_Serialize): Item[] {
+  refsNow = refs;
+  render(<Toolbar bench={bench} refs={refs} name="alpha" />);
+  return items(screen.getByRole("toolbar"));
+}
+
+test("toolbar, the head branch has an upstream", () => {
+  expect(toolbar(withUpstream)).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Fetch",
+        "title": "Fetch every remote and remove remote branches that are gone from it",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Pull",
+        "title": "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Push",
+        "title": "Push main to origin/main",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Branch",
+        "title": "Create a branch at main",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Stash",
+        "title": "Save every change, untracked files included, and leave a clean working tree",
+      },
+    ]
+  `);
+});
+
+test("toolbar, the head branch has no upstream", () => {
+  expect(toolbar(noUpstream)).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Fetch",
+        "title": "Fetch every remote and remove remote branches that are gone from it",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Pull",
+        "title": "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Push",
+        "title": "Push main and make the remote branch its upstream",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Branch",
+        "title": "Create a branch at main",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Stash",
+        "title": "Save every change, untracked files included, and leave a clean working tree",
+      },
+    ]
+  `);
+});
+
+test("toolbar, no commit yet", () => {
+  expect(toolbar(unborn)).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Fetch",
+        "title": "Fetch every remote and remove remote branches that are gone from it",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Pull",
+        "title": "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Push",
+        "title": "Push the current branch",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Branch",
+        "title": "There is no commit to branch from yet",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Stash",
+        "title": "Save every change, untracked files included, and leave a clean working tree",
+      },
+    ]
+  `);
+});
+
+test("toolbar, while a write runs", async () => {
+  await hold("Pushing alpha");
+  expect(toolbar(withUpstream)).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Fetch",
+        "title": "Wait for “Pushing alpha” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Pull",
+        "title": "Wait for “Pushing alpha” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Push",
+        "title": "Wait for “Pushing alpha” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Branch",
+        "title": "Wait for “Pushing alpha” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Stash",
+        "title": "Wait for “Pushing alpha” to finish",
+      },
+    ]
+  `);
+});
+
+const status = (s: Partial<Status>): Status => ({ staged: [], unstaged: [], conflicted: [], in_progress: null, ...s });
+
+async function banner(s: Status): Promise<Item[]> {
+  commands.status.mockResolvedValue(s);
+  render(<ConflictBanner repoId={1} />);
+  await settle();
+  return items(screen.getByRole("region", { name: "Operation in progress" }));
+}
+
+test("conflict banner, a merge with two conflicted files", async () => {
+  expect(await banner(status({ in_progress: "Merge", conflicted: ["a.txt", "b.txt"] }))).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Continue",
+        "title": "Resolve 2 conflicted files first",
+      },
+      {
+        "danger": true,
+        "disabled": false,
+        "text": "Abort",
+        "title": null,
+      },
+    ]
+  `);
+});
+
+test("conflict banner, a rebase with nothing conflicted", async () => {
+  expect(await banner(status({ in_progress: "Rebase" }))).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Continue",
+        "title": null,
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Skip",
+        "title": null,
+      },
+      {
+        "danger": true,
+        "disabled": false,
+        "text": "Abort",
+        "title": null,
+      },
+    ]
+  `);
+});
+
+test("conflict banner, a cherry-pick while a write runs", async () => {
+  await hold("Fetching alpha");
+  expect(await banner(status({ in_progress: "CherryPick", conflicted: ["a.txt"] }))).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Continue",
+        "title": "Wait for “Fetching alpha” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Skip",
+        "title": "Wait for “Fetching alpha” to finish",
+      },
+      {
+        "danger": true,
+        "disabled": true,
+        "text": "Abort",
+        "title": "Wait for “Fetching alpha” to finish",
+      },
+    ]
+  `);
+});
+
+const CHANGES = status({
+  unstaged: [{ path: "u.txt", old_path: null, kind: "Modified" }],
+  staged: [{ path: "s.txt", old_path: null, kind: "Added" }],
+});
+
+async function changes(): Promise<Item[]> {
+  commands.status.mockResolvedValue(CHANGES);
+  const { container } = render(<ChangesPanel repoId={1} />);
+  await settle();
+  return items(container);
+}
+
+test("working changes, idle", async () => {
+  expect(await changes()).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Stage all",
+        "title": null,
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Mu.txt",
+        "title": "u.txt",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "↺",
+        "title": "Discard u.txt",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "+",
+        "title": "Stage u.txt",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Unstage all",
+        "title": null,
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "As.txt",
+        "title": "s.txt",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "−",
+        "title": "Unstage s.txt",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Commit",
+        "title": "Write a message first",
+      },
+    ]
+  `);
+});
+
+test("working changes, while a write runs", async () => {
+  await hold();
+  expect(await changes()).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Stage all",
+        "title": null,
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Mu.txt",
+        "title": "u.txt",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "↺",
+        "title": "Discard u.txt",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "+",
+        "title": "Stage u.txt",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Unstage all",
+        "title": null,
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "As.txt",
+        "title": "s.txt",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "−",
+        "title": "Unstage s.txt",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Commit",
+        "title": "Write a message first",
+      },
+    ]
+  `);
+});
+
+test("tab bar with settings", () => {
+  const { container } = render(
+    <TabBar
+      tabs={[
+        { id: 1, name: "alpha", path: "/r/alpha", head: { Branch: "main" } },
+        { id: 2, name: "beta", path: "/r/beta", head: null },
+      ]}
+      activeId={1}
+      onActivate={() => {}}
+      onClose={() => {}}
+      onOpen={() => {}}
+      onInit={() => {}}
+      onClone={() => {}}
+      onSettings={() => {}}
+    />,
+  );
+  expect(items(container)).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "alpha",
+        "title": "/r/alpha",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "×",
+        "title": "Close alpha",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "beta",
+        "title": "/r/beta",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "×",
+        "title": "Close beta",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Open…",
+        "title": null,
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "New…",
+        "title": null,
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Clone…",
+        "title": null,
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "⚙",
+        "title": "Settings",
+      },
+    ]
+  `);
+});
+
+test("the workspace's running band, running and cancelling", async () => {
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  commands.repoGone.mockResolvedValue(false);
+  commands.refsList.mockResolvedValue(withUpstream);
+  commands.graphLen.mockResolvedValue({ generation: 0, known: 0, complete: true });
+  commands.graphRows.mockResolvedValue({ generation: 0, rows: [] });
+  commands.status.mockResolvedValue(status({}));
+  render(<Workspace repoId={1} name="alpha" onError={() => {}} />);
+  await settle();
+  await hold("Rebasing onto main");
+  const band = () => screen.getByRole("button", { name: "Cancel Rebasing onto main" }).parentElement!;
+  const running = items(band());
+  act(() => cancelWrite(1));
+  expect({ running, cancelling: items(band()) }).toMatchInlineSnapshot(`
+    {
+      "cancelling": [
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Cancelling…",
+          "title": null,
+        },
+      ],
+      "running": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Cancel",
+          "title": null,
+        },
+      ],
+    }
+  `);
+});

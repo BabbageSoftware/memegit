@@ -51,9 +51,12 @@ import { gatedWrite } from "../layout/gatedWrite";
 import { useWriteInFlight, writeInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
+import { stageAllAction, unstageAllAction, writeWholeFiles, type PanelHooks } from "../actions/repoActions";
+import { busyText, type Action } from "../actions/types";
 import { CommitBox } from "./CommitBox";
 import { FileList } from "./FileList";
-import { moveEarly, refreshStatus, subscribeStatus, type FileWrite } from "./statusStore";
+import { onChangesRequest } from "./requests";
+import { refreshStatus, subscribeStatus, type FileWrite } from "./statusStore";
 
 type Props = {
   repoId: RepoId;
@@ -75,7 +78,8 @@ const isFolder = (path: string) => path.endsWith("/");
 export function ChangesPanel({ repoId, diffHost }: Props) {
   const [status, setStatus] = useState<Status | null>(null);
   const [statusFailed, setStatusFailed] = useState(false);
-  const writing = useWriteInFlight(repoId) !== null;
+  const running = useWriteInFlight(repoId);
+  const writing = running !== null;
   const [shown, setShown] = useState<Shown | null>(null);
   // The conflicted file open in the conflict editor; never at the same time as a diff.
   const [conflict, setConflict] = useState<string | null>(null);
@@ -222,6 +226,10 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
         if (alive.current && c && !isFolder(c.path) && (scopes.includes("Worktree") || scopes.includes("Index"))) readDiff(c);
       }),
       onRepoGone(repoId, end),
+      // The palette asked for a file's diff: as if the person chose it here.
+      onChangesRequest(repoId, ["showFile"], (r) => {
+        if (r.kind === "showFile" && alive.current) open({ side: r.side, path: r.path });
+      }),
     ];
     return () => {
       end();
@@ -239,29 +247,32 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
   /**
    * Runs `op` unless a write is under way (then a notice says which), then reads the
    * status and the chosen diff again, whatever the outcome. A failure is shown as a notice. Resolves whether `op`
-   * ran and succeeded, and with the diff request made afterwards. When `early` names a
-   * whole-file stage or unstage that succeeded, its rows move before the status is read.
+   * ran and succeeded, and with the diff request made afterwards.
    */
-  function runWrite(
-    label: string,
-    op: (opId: string) => Promise<unknown>,
-    early?: { write: FileWrite; paths: string[] },
-  ): Promise<{ ok: boolean; diffRequest: number | null } | null> {
+  function runWrite(label: string, op: (opId: string) => Promise<unknown>): Promise<{ ok: boolean; diffRequest: number | null } | null> {
     if (!alive.current) return Promise.resolve(null);
     return gatedWrite(repoId, label, op, { refresh: false }).then((r) => {
       if (r === null) return null;
       if (!alive.current) return { ok: r.ok, diffRequest: null };
-      if (r.ok && early) moveEarly(repoId, early.write, early.paths);
       return { ok: r.ok, diffRequest: refresh() };
     });
   }
 
   const write = (label: string, op: (opId: string) => Promise<unknown>) => runWrite(label, op).then((r) => r?.ok ?? false);
 
+  // A whole-file stage or unstage started here re-reads this panel's chosen diff after it.
+  const panel: PanelHooks = {
+    alive: () => alive.current,
+    after: () => {
+      const c = chosen.current;
+      if (c && !isFolder(c.path)) readDiff(c);
+    },
+  };
+
   /** Stages or unstages whole files `paths`; their rows move as soon as it succeeds. */
   function writeFiles(label: string, fileWrite: FileWrite, paths: string[]) {
-    const send = fileWrite === "stage" ? commands.stage : commands.unstage;
-    runWrite(label, (opId) => send(repoId, paths, opId), { write: fileWrite, paths });
+    if (!alive.current) return;
+    writeWholeFiles(repoId, label, fileWrite, paths, panel);
   }
 
   function applyLines(selection: LineSelection[]) {
@@ -359,7 +370,8 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
       diffPanel
     );
 
-  const stagedPaths = status.staged.flatMap((f) => (f.old_path ? [f.old_path, f.path] : [f.path]));
+  const stageAll = stageAllAction(repoId, status, busyText(running), panel);
+  const unstageAll = unstageAllAction(repoId, status, busyText(running), { panel });
   return (
     <div className="flex h-full min-h-0 flex-col text-sm">
       <div ref={scroller} data-file-scroller="" className="min-h-0 flex-1 overflow-y-auto pb-2">
@@ -395,17 +407,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
         <ListHeading
           title="Unstaged"
           count={status.unstaged.length}
-          action={
-            status.unstaged.length > 0 && (
-              <button
-                disabled={writing}
-                className="rounded px-1.5 text-xs font-normal tracking-normal normal-case hover:bg-bg hover:text-fg disabled:opacity-50"
-                onClick={() => writeFiles("Staging all files", "stage", status.unstaged.map((f) => f.path))}
-              >
-                Stage all
-              </button>
-            )
-          }
+          action={stageAll && <HeadingButton action={stageAll} />}
         />
         <FileList
           label="Unstaged changes"
@@ -437,17 +439,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
         <ListHeading
           title="Staged"
           count={status.staged.length}
-          action={
-            status.staged.length > 0 && (
-              <button
-                disabled={writing}
-                className="rounded px-1.5 text-xs font-normal tracking-normal normal-case hover:bg-bg hover:text-fg disabled:opacity-50"
-                onClick={() => writeFiles("Unstaging all files", "unstage", stagedPaths)}
-              >
-                Unstage all
-              </button>
-            )
-          }
+          action={unstageAll && <HeadingButton action={unstageAll} />}
         />
         <FileList
           label="Staged changes"
@@ -542,6 +534,19 @@ function discardWording(file: FileChange, s: Status) {
       ? `${f.path} returns to its staged content. Its changes that are not staged are lost; what is staged stays staged. ${never}`
       : `${f.path} returns to its content in the last commit. All of its changes are lost. ${never}`,
   };
+}
+
+/** A list's whole-list action, beside its heading. */
+function HeadingButton({ action }: { action: Action }) {
+  return (
+    <button
+      disabled={action.disabled !== null}
+      className="rounded px-1.5 text-xs font-normal tracking-normal normal-case hover:bg-bg hover:text-fg disabled:opacity-50"
+      onClick={() => action.run()}
+    >
+      {action.short ?? action.label}
+    </button>
+  );
 }
 
 function ListHeading({ title, count, action }: { title: string; count: number; action?: React.ReactNode }) {

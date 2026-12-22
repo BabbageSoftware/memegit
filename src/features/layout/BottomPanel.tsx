@@ -28,7 +28,7 @@ import { chooseMember, memberOf, setCollapsed, useBottomPanel, type Member } fro
 const OpLogPanel = lazy(() => import("../oplog/OpLogPanel").then((m) => ({ default: m.OpLogPanel })));
 
 /** Every member, in the order the strip shows them; the first two need a repository. */
-const MEMBERS: { id: Member; label: string; perRepo: boolean }[] = [
+export const MEMBERS: { id: Member; label: string; perRepo: boolean }[] = [
   { id: "diff", label: "Diff", perRepo: true },
   { id: "terminal", label: "Terminal", perRepo: true },
   { id: "oplog", label: "Operation log", perRepo: false },

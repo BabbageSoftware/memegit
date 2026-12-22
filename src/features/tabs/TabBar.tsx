@@ -1,5 +1,6 @@
 import type { KeyboardEvent } from "react";
 import type { RepoId, RepoInfo } from "../../ipc/bindings";
+import { tabBarActions } from "../actions/appActions";
 
 type Props = {
   tabs: RepoInfo[];
@@ -21,6 +22,7 @@ type Props = {
  * what assistive technology reads, which offers Delete instead.
  */
 export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, onClone, onSettings }: Props) {
+  const [open, init, clone, settings] = tabBarActions({ openRepo: onOpen, initRepo: onInit, cloneRepo: onClone, openSettings: onSettings });
   const focusable = tabs.some((t) => t.id === activeId) ? activeId : (tabs[0]?.id ?? null);
 
   function onKey(e: KeyboardEvent<HTMLButtonElement>, i: number) {
@@ -79,18 +81,14 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, on
           );
         })}
       </div>
-      <button className="px-3 text-fg-muted hover:text-fg" onClick={onOpen}>
-        Open…
-      </button>
-      <button className="px-3 text-fg-muted hover:text-fg" onClick={onInit}>
-        New…
-      </button>
-      <button className="px-3 text-fg-muted hover:text-fg" onClick={onClone}>
-        Clone…
-      </button>
-      {onSettings && (
-        <button aria-label="Settings" title="Settings" className="ml-auto px-3 text-fg-muted hover:text-fg" onClick={onSettings}>
-          ⚙
+      {[open, init, clone].map((a) => (
+        <button key={a.id} className="px-3 text-fg-muted hover:text-fg" onClick={() => a.run()}>
+          {a.short ?? a.label}
+        </button>
+      ))}
+      {settings && (
+        <button aria-label={settings.label} title={settings.title} className="ml-auto px-3 text-fg-muted hover:text-fg" onClick={() => settings.run()}>
+          {settings.short ?? settings.label}
         </button>
       )}
     </nav>

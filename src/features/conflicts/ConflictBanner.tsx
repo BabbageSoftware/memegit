@@ -14,112 +14,29 @@
  *
  * Nothing is rendered while nothing is stopped.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { commands, type OpKind, type RepoId, type Status } from "../../ipc/bindings";
-import { toCoreError } from "../../ipc/errors";
+import { useEffect, type ReactNode } from "react";
+import type { OpKind, RepoId, Status } from "../../ipc/bindings";
+import { finishActions } from "../actions/repoActions";
+import { busyText } from "../actions/types";
 import { useStatus } from "../changes/statusStore";
-import { confirm } from "../confirm/confirm";
-import { gatedWrite } from "../layout/gatedWrite";
 import { useWriteInFlight } from "../layout/writeGate";
-import { notifyError } from "../oplog/Notice";
-import { oneLine } from "../oplog/text";
-import { discardAll, draftPaths } from "./drafts";
+import { attachFinish, conflictedFiles, followOp, setAfterAbort, SKIPPABLE, useAfterAbort } from "./finish";
 import { conflictLabels, OP_NAME } from "./labels";
 
 type Props = { repoId: RepoId };
 
-/** A Skip or Abort confirmation that is open: the operation it asked about. */
-type Pending = { op: OpKind; withdraw: AbortController };
-
-const SKIPPABLE: ReadonlySet<OpKind> = new Set(["Rebase", "CherryPick", "Revert"]);
-
 export function ConflictBanner({ repoId }: Props) {
   const status = useStatus(repoId);
   const running = useWriteInFlight(repoId);
-  const [afterAbort, setAfterAbort] = useState<string | null>(null);
-  const pending = useRef(new Set<Pending>());
-  const alive = useRef(true);
+  const afterAbort = useAfterAbort(repoId);
 
-  useEffect(() => {
-    alive.current = true;
-    const open = pending.current;
-    return () => {
-      alive.current = false;
-      for (const p of open) p.withdraw.abort();
-      open.clear();
-    };
-  }, [repoId]);
+  // Confirmations and the line after an abort belong to this banner while it is shown.
+  useEffect(() => attachFinish(repoId), [repoId]);
 
   // A confirmation about an operation that has ended or changed is withdrawn.
   useEffect(() => {
-    for (const p of pending.current) {
-      if (status?.in_progress === p.op) continue;
-      p.withdraw.abort();
-      pending.current.delete(p);
-    }
+    followOp(repoId, status);
   }, [status]);
-
-  function ask(op: OpKind, options: { title: string; body: string; action: string }): Promise<boolean> {
-    const p: Pending = { op, withdraw: new AbortController() };
-    pending.current.add(p);
-    return confirm({ ...options, danger: true, signal: p.withdraw.signal }).then((yes) => {
-      pending.current.delete(p);
-      return yes && alive.current && !p.withdraw.signal.aborted;
-    });
-  }
-
-  /**
-   * Runs `call`; when it succeeds, the stop has ended: its editor edits go (they were
-   * named in the confirmation, or none can exist after a Continue) and a new stop begins.
-   */
-  function run<T>(label: string, call: (opId: string) => Promise<T>) {
-    return gatedWrite(repoId, label, call).then((r) => {
-      if (r?.ok) discardAll(repoId);
-      return r;
-    });
-  }
-
-  function cont(op: OpKind) {
-    setAfterAbort(null);
-    run(`Continuing the ${OP_NAME[op]}`, (opId) => commands.opContinue(repoId, opId));
-  }
-
-  function skip(op: OpKind) {
-    const name = OP_NAME[op];
-    ask(op, {
-      title: `Skip this commit of the ${name}?`,
-      body:
-        `The commit the ${name} stopped at is left out, with everything done to resolve it: its conflicted ` +
-        `files return to how they were before it. The ${name} then goes on with the next commit.` +
-        unsavedNote(repoId),
-      action: "Skip commit",
-    }).then((yes) => {
-      if (!yes) return;
-      run(`Skipping a commit of the ${name}`, (opId) => commands.opSkip(repoId, opId));
-    });
-  }
-
-  function abort(op: OpKind) {
-    const name = OP_NAME[op];
-    ask(op, {
-      title: `Abort the ${name}?`,
-      body:
-        `Git's abort ends the ${name} and returns HEAD and the branch to where they were before it started. ` +
-        `The files it changed return to that state: conflicts you resolved and edits you saved are lost. ` +
-        `Changes you had before it started, in files it did not touch, and untracked files are kept.` +
-        unsavedNote(repoId),
-      action: `Abort the ${name}`,
-    }).then((yes) => {
-      if (!yes) return;
-      run(`Aborting the ${name}`, (opId) => commands.opAbort(repoId, opId)).then((r) => {
-        if (!r?.ok) return;
-        whereIsHead(repoId, name).then(
-          (text) => alive.current && setAfterAbort(text),
-          (e) => notifyError(toCoreError(e)),
-        );
-      });
-    });
-  }
 
   const op = status?.in_progress ?? null;
   const conflicted = status?.conflicted.length ?? 0;
@@ -137,7 +54,7 @@ export function ConflictBanner({ repoId }: Props) {
     return live(
       <div className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-3 py-1 text-sm">
         <span className="min-w-0 flex-1">{afterAbort}</span>
-        <button aria-label="Dismiss" className="rounded px-1.5 hover:bg-bg" onClick={() => setAfterAbort(null)}>
+        <button aria-label="Dismiss" className="rounded px-1.5 hover:bg-bg" onClick={() => setAfterAbort(repoId, null)}>
           ×
         </button>
       </div>,
@@ -145,7 +62,8 @@ export function ConflictBanner({ repoId }: Props) {
   }
 
   const labels = conflictLabels(op);
-  const disabledTitle = running ? `Wait for “${running}” to finish` : undefined;
+  const actions = finishActions(repoId, status, busyText(running));
+  const [cont, skip, abort] = ["op.continue", "op.skip", "op.abort"].map((id) => actions.find((a) => a.id === id));
   const button =
     "rounded border px-2.5 py-0.5 text-xs font-medium disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent";
 
@@ -166,23 +84,33 @@ export function ConflictBanner({ repoId }: Props) {
           </span>
         )}
       </p>
-      {op && (
+      {cont && abort && (
         <div className="flex shrink-0 gap-1.5">
           <button
             className={`${button} border-accent text-accent hover:bg-bg`}
-            disabled={running !== null || conflicted > 0}
-            title={disabledTitle ?? (conflicted > 0 ? `Resolve ${files(conflicted)} first` : undefined)}
-            onClick={() => cont(op)}
+            disabled={cont.disabled !== null}
+            title={cont.disabled ?? cont.title}
+            onClick={() => cont.run()}
           >
-            Continue
+            {cont.short}
           </button>
-          {SKIPPABLE.has(op) && (
-            <button className={`${button} border-border hover:bg-bg`} disabled={running !== null} title={disabledTitle} onClick={() => skip(op)}>
-              Skip
+          {skip && (
+            <button
+              className={`${button} border-border hover:bg-bg`}
+              disabled={skip.disabled !== null}
+              title={skip.disabled ?? skip.title}
+              onClick={() => skip.run()}
+            >
+              {skip.short}
             </button>
           )}
-          <button className={`${button} border-danger text-danger hover:bg-bg`} disabled={running !== null} title={disabledTitle} onClick={() => abort(op)}>
-            Abort
+          <button
+            className={`${button} border-danger text-danger hover:bg-bg`}
+            disabled={abort.disabled !== null}
+            title={abort.disabled ?? abort.title}
+            onClick={() => abort.run()}
+          >
+            {abort.short}
           </button>
         </div>
       )}
@@ -190,35 +118,11 @@ export function ConflictBanner({ repoId }: Props) {
   );
 }
 
-const files = (n: number) => (n === 1 ? "1 conflicted file" : `${n} conflicted files`);
-
 function describe(status: Status, op: OpKind | null): string {
   const n = status.conflicted.length;
   if (!op) return `Resolve ${n === 1 ? "the conflicted file" : `each of the ${n} conflicted files`} in the working changes; the stash was kept.`;
   const name = OP_NAME[op];
-  if (n > 0) return `${files(n)} left: resolve each one in the working changes, then continue.`;
+  if (n > 0) return `${conflictedFiles(n)} left: resolve each one in the working changes, then continue.`;
   const skip = SKIPPABLE.has(op) ? ", Skip to leave out the commit it stopped at," : "";
   return `Nothing is conflicted. Git may have stopped because the commit became empty or a hook failed: Continue to commit what is staged${skip} or Abort to end the ${name}.`;
-}
-
-/** A sentence about unsaved conflict-editor edits that the action would drop. */
-function unsavedNote(repoId: RepoId): string {
-  const paths = draftPaths(repoId);
-  if (paths.length === 0) return "";
-  return `\n\nUnsaved edits in the conflict editor are discarded too: ${paths.map(oneLine).join(", ")}.`;
-}
-
-/** Where HEAD is after an abort, read afresh. */
-function whereIsHead(repoId: RepoId, name: string): Promise<string> {
-  return commands.refsList(repoId).then((refs) => {
-    const head = refs.head;
-    if ("Branch" in head && head.Branch !== undefined) {
-      const oid = refs.locals.find((b) => b.name === head.Branch)?.oid;
-      return `The ${name} was aborted. HEAD is on ${head.Branch}${oid ? ` at ${oid.slice(0, 7)}` : ""}.`;
-    }
-    if ("Detached" in head && head.Detached !== undefined) {
-      return `The ${name} was aborted. HEAD is detached at ${head.Detached.slice(0, 7)}.`;
-    }
-    return `The ${name} was aborted. HEAD is on ${head.Unborn}, which has no commits yet.`;
-  });
 }
