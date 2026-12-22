@@ -221,11 +221,10 @@ fn assert_no_user_email(t: &TestRepo) {
         .env(EMAIL_REPO, t.path())
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    // A name that matches no test also exits 0: the child must have run the check.
+    assert!(stdout.contains("1 passed"), "{stdout}");
 }
 
 #[test]
