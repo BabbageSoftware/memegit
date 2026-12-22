@@ -745,7 +745,12 @@ impl<'a> Walk<'a> {
             reached.oids.push(commit.oid);
             reached.times.push(commit.time);
             reached.authors.push(commit.author);
-            reached.messages.push(&commit.message);
+            // In `Mine` a commit not the person's gets no row, and nothing reads its
+            // message: an empty one keeps the columns aligned.
+            let hidden = self.scope == GraphScope::Mine && !self.shown[commit.author as usize];
+            reached
+                .messages
+                .push(if hidden { &[] } else { &commit.message[..] });
             reached.committed.push(commit.committed);
             reached.merges.push(commit.is_merge);
             parents.push(&commit.parent_nodes);
