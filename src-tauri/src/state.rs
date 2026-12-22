@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use memegit_core::graph::{GraphLen, GraphOptions, GraphStore};
+use memegit_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore};
 use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::GitLocation;
 use memegit_core::prompt::{PromptHub, PromptRequest};
@@ -63,6 +63,18 @@ pub struct Graph {
     pub exact: bool,
     /// The most commits it holds: the settings' limit when it started.
     pub limit: u32,
+    /// The scope it was built in.
+    pub scope: GraphScope,
+    /// `user.email` when it started.
+    pub email: Option<String>,
+}
+
+/// What a graph was started with, as each of its progress reports gives it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GraphInputs {
+    pub scope: GraphScope,
+    pub limit: u32,
+    pub email: Option<String>,
 }
 
 /// Every open tab's graph, and the first graphs being started.
@@ -110,12 +122,16 @@ struct GraphSlot {
     /// Graph `latest` completed before it was put in place.
     completed_early: bool,
     refresh: Refresh,
+    /// The tab's scope: the one last asked for. Every graph started for the tab is built
+    /// in it.
+    scope: GraphScope,
 }
 
 impl GraphSlot {
     fn new(graph: Arc<Graph>) -> Self {
         Self {
             latest: graph.generation,
+            scope: graph.scope,
             graph,
             starting: false,
             completed_early: false,
@@ -162,8 +178,9 @@ struct Refresh {
     queued: bool,
 }
 
-/// Receives graph progress: repository, graph generation, rows known.
-type GraphListener = Box<dyn Fn(RepoId, u32, GraphLen) + Send + Sync>;
+/// Receives graph progress: repository, graph generation, rows known, and what the graph
+/// was started with.
+type GraphListener = Box<dyn Fn(RepoId, u32, GraphLen, &GraphInputs) + Send + Sync>;
 
 /// Hears that a repository's timeline of steps changed.
 type StepsListener = Box<dyn Fn(RepoId) + Send + Sync>;
@@ -641,7 +658,7 @@ impl AppState {
     /// Sets where every graph's progress goes. Only the first call has an effect.
     pub fn on_graph_progress(
         &self,
-        listener: impl Fn(RepoId, u32, GraphLen) + Send + Sync + 'static,
+        listener: impl Fn(RepoId, u32, GraphLen, &GraphInputs) + Send + Sync + 'static,
     ) {
         let _ = self.graph_listener.set(Box::new(listener));
     }
@@ -671,6 +688,27 @@ impl AppState {
             Some(slot.exact())
         })
         .ok_or_else(closed)
+    }
+
+    /// Makes `scope` the scope of tab `id` and returns the graph now in place: a new one,
+    /// one generation later, built in `scope`; or the current one when `scope` is the
+    /// scope last asked for. The closed-tab error when `id` has no graph.
+    ///
+    /// "Last asked for" is the tab's scope, not the current graph's: while a graph for
+    /// one scope starts, asking for the scope before it starts another, which wins.
+    pub fn set_graph_scope(&self, id: RepoId, scope: GraphScope) -> Result<Arc<Graph>> {
+        let mut graphs = self.lock_graphs();
+        let slot = graphs.slots.get_mut(&id).ok_or_else(closed)?;
+        if slot.scope != scope {
+            slot.scope = scope;
+            // This graph reads the references as they are now: nothing is left to refresh.
+            slot.refresh = Refresh::default();
+            let exact = slot.exact();
+            self.start_replacement(graphs, id, exact);
+        } else {
+            drop(graphs);
+        }
+        self.graph(id)
     }
 
     /// Repository `id` changed in `scopes`: a change to its references replaces its graph
@@ -746,11 +784,12 @@ impl AppState {
             slot.starting = true;
             slot.completed_early = false;
             let generation = slot.latest;
+            let scope = slot.scope;
             drop(graphs);
             let graph = self
                 .repo(id)
                 .ok()
-                .map(|repo| self.start_graph(id, generation, exact, &repo));
+                .map(|repo| self.start_graph(id, generation, exact, scope, &repo));
             #[cfg(test)]
             if let Some(hook) = self.before_install.get() {
                 hook(id, generation);
@@ -788,24 +827,45 @@ impl AppState {
         last
     }
 
-    fn start_graph(&self, id: RepoId, generation: u32, exact: bool, repo: &Repo) -> Arc<Graph> {
+    /// Starts graph `generation` of `id` in `scope`, with the settings' limit and the
+    /// person's e-mail as Git gives it now.
+    fn start_graph(
+        &self,
+        id: RepoId,
+        generation: u32,
+        exact: bool,
+        scope: GraphScope,
+        repo: &Repo,
+    ) -> Arc<Graph> {
+        let inputs = GraphInputs {
+            scope,
+            limit: self.graph_commit_limit(),
+            email: repo.user_email(),
+        };
+        let options = GraphOptions {
+            limit: inputs.limit,
+            scope,
+            email: inputs.email.clone(),
+        };
+        let (limit, email) = (inputs.limit, inputs.email.clone());
         let listener = self.graph_listener.clone();
         let on_progress = move |len| {
             if let Some(listener) = listener.get() {
-                listener(id, generation, len);
+                listener(id, generation, len, &inputs);
             }
         };
-        let limit = self.graph_commit_limit();
         let store = if exact {
-            GraphStore::start_exact(repo, GraphOptions::all(limit), on_progress)
+            GraphStore::start_exact(repo, options, on_progress)
         } else {
-            GraphStore::start(repo, GraphOptions::all(limit), on_progress)
+            GraphStore::start(repo, options, on_progress)
         };
         Arc::new(Graph {
             generation,
             store,
             exact,
             limit,
+            scope,
+            email,
         })
     }
 
@@ -840,7 +900,8 @@ impl AppState {
         };
         drop(closed);
         for (id, repo) in missing {
-            let graph = self.start_graph(id, 0, false, &repo);
+            // A tab's first graph is always in `All`: its scope is set only once it has one.
+            let graph = self.start_graph(id, 0, false, GraphScope::All, &repo);
             #[cfg(test)]
             if let Some(hook) = self.before_install.get() {
                 hook(id, 0);
@@ -1843,7 +1904,7 @@ mod tests {
         }
         let state = f.state();
         let (tx, rx) = std::sync::mpsc::channel();
-        state.on_graph_progress(move |id, generation, len| {
+        state.on_graph_progress(move |id, generation, len, _| {
             let _ = tx.send((id, generation, len));
         });
         let tabs = state.restore().unwrap().tabs;
@@ -1892,7 +1953,7 @@ mod tests {
 
         let state = f.state();
         let (tx, rx) = std::sync::mpsc::channel();
-        state.on_graph_progress(move |_, generation, len| {
+        state.on_graph_progress(move |_, generation, len, _| {
             if len.complete {
                 let _ = tx.send(generation);
             }
@@ -1922,7 +1983,7 @@ mod tests {
         let state = Arc::new(f.state());
         let (tx, rx) = std::sync::mpsc::channel();
         let weak = Arc::downgrade(&state);
-        state.on_graph_progress(move |id, generation, len| {
+        state.on_graph_progress(move |id, generation, len, _| {
             if let Some(state) = weak.upgrade() {
                 state.graph_progressed(id, generation, len);
             }
@@ -1975,7 +2036,7 @@ mod tests {
         let state = Arc::new(f.state());
         let reported = Arc::new(Reported::default());
         let (weak, done) = (Arc::downgrade(&state), reported.clone());
-        state.on_graph_progress(move |id, generation, len| {
+        state.on_graph_progress(move |id, generation, len, _| {
             if let Some(state) = weak.upgrade() {
                 state.graph_progressed(id, generation, len);
             }
@@ -2133,7 +2194,7 @@ mod tests {
             let weak = Arc::downgrade(&state);
             // Closes the tab on the replacement's first report, which for an empty
             // repository is usually before the replacement is put in place.
-            state.on_graph_progress(move |id, generation, len| {
+            state.on_graph_progress(move |id, generation, len, _| {
                 if let Some(state) = weak.upgrade() {
                     if generation == 1 {
                         let _ = state.close(id);
@@ -2290,6 +2351,295 @@ mod tests {
         state.graph_completed(id, 0);
         let graph = state.graph(id).unwrap();
         assert_eq!((graph.generation, graph.exact), (0, false));
+    }
+
+    /// The full id `rev` names in the repository at `dir`.
+    fn rev_parse(dir: &Path, rev: &str) -> String {
+        let out = Command::new("git")
+            .args(["rev-parse", rev])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git rev-parse {rev}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// A repository `name` with two commits on the checked-out branch and a branch `side`
+    /// holding one more; returns it and `side`'s commit.
+    fn branched(f: &Fixture, name: &str) -> (PathBuf, String) {
+        let dir = f.repo(name);
+        let t = 1_600_000_000;
+        git_at(&dir, &["commit", "-q", "--allow-empty", "-m", "one"], t);
+        git_at(
+            &dir,
+            &["commit", "-q", "--allow-empty", "-m", "two"],
+            t + 10,
+        );
+        git_at(&dir, &["checkout", "-q", "-b", "side"], t + 10);
+        git_at(
+            &dir,
+            &["commit", "-q", "--allow-empty", "-m", "three"],
+            t + 20,
+        );
+        git_at(&dir, &["checkout", "-q", "-"], t + 20);
+        let side = rev_parse(&dir, "side");
+        (dir, side)
+    }
+
+    #[test]
+    fn a_scope_change_replaces_the_graph_in_that_scope() {
+        let f = Fixture::new();
+        let (dir, side) = branched(&f, "a");
+        let state = f.state();
+        let id = state.open(&dir).unwrap().id;
+        let first = complete_graph(&state, id);
+        assert_eq!((first.generation, first.scope), (0, GraphScope::All));
+        assert!(first.store.index_of(&side).is_some());
+
+        let graph = state
+            .set_graph_scope(id, GraphScope::CurrentBranch)
+            .unwrap();
+        assert_eq!(
+            (graph.generation, graph.scope),
+            (1, GraphScope::CurrentBranch)
+        );
+        let graph = complete_graph(&state, id);
+        assert_eq!(
+            (graph.generation, graph.scope),
+            (1, GraphScope::CurrentBranch)
+        );
+        assert_eq!(graph.store.len().known, 2);
+        assert_eq!(graph.store.index_of(&side), None);
+        assert!(graph.store.outside_scope(&side));
+    }
+
+    #[test]
+    fn the_scope_last_asked_for_again_changes_nothing() {
+        let f = Fixture::new();
+        let (dir, _) = branched(&f, "a");
+        let state = f.state();
+        let id = state.open(&dir).unwrap().id;
+        assert_eq!(
+            state
+                .set_graph_scope(id, GraphScope::All)
+                .unwrap()
+                .generation,
+            0
+        );
+        let first = state
+            .set_graph_scope(id, GraphScope::CurrentBranch)
+            .unwrap();
+        let again = state
+            .set_graph_scope(id, GraphScope::CurrentBranch)
+            .unwrap();
+        assert_eq!((first.generation, again.generation), (1, 1));
+        assert!(Arc::ptr_eq(&again, &state.graph(id).unwrap()));
+    }
+
+    #[test]
+    fn all_mine_all_asked_quickly_ends_in_all() {
+        let f = Fixture::new();
+        let (dir, _) = branched(&f, "a");
+        let state = f.state();
+        // Holds the Mine graph (generation 1) after its store started and before it is
+        // put in place, until All has been asked for and answered.
+        let (started_tx, started) = std::sync::mpsc::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let hook = move |_, generation| {
+            if generation == 1 {
+                started_tx.send(()).unwrap();
+                released.lock().unwrap().recv().unwrap();
+            }
+        };
+        assert!(state.before_install.set(Box::new(hook)).is_ok());
+        let id = state.open(&dir).unwrap().id;
+
+        let (mine, all) = std::thread::scope(|s| {
+            let mine = s.spawn(|| state.set_graph_scope(id, GraphScope::Mine).unwrap());
+            started
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the Mine graph started");
+            let all = s
+                .spawn(|| state.set_graph_scope(id, GraphScope::All).unwrap())
+                .join()
+                .unwrap();
+            release.send(()).unwrap();
+            (mine.join().unwrap(), all)
+        });
+        assert_eq!((all.generation, all.scope), (2, GraphScope::All));
+        assert_eq!((mine.generation, mine.scope), (2, GraphScope::All));
+        let graph = state.graph(id).unwrap();
+        assert_eq!((graph.generation, graph.scope), (2, GraphScope::All));
+        assert_eq!(complete_graph(&state, id).scope, GraphScope::All);
+        state.refs_changed(id);
+        let graph = complete_graph(&state, id);
+        assert_eq!((graph.generation, graph.scope), (3, GraphScope::All));
+    }
+
+    #[test]
+    fn every_later_graph_keeps_the_tabs_scope() {
+        let f = Fixture::new();
+        let (dir, _) = branched(&f, "a");
+        let state = f.state();
+        let id = state.open(&dir).unwrap().id;
+        state
+            .set_graph_scope(id, GraphScope::CurrentBranch)
+            .unwrap();
+        let scoped = |generation: u32| {
+            let graph = complete_graph(&state, id);
+            assert_eq!(
+                (graph.generation, graph.scope),
+                (generation, GraphScope::CurrentBranch)
+            );
+            graph
+        };
+        scoped(1);
+        state.refs_changed(id);
+        scoped(2);
+        assert_eq!(state.replace_graph(id).unwrap(), 3);
+        scoped(3);
+        state.set_graph_commit_limit(100).unwrap();
+        assert_eq!(scoped(4).limit, 100);
+
+        // A merge whose second parent is the first parent's own parent, with a newer
+        // commit time: the streaming walk of the checked-out branch places it too early,
+        // so the graph is replaced by an exact one, in the tab's scope. The merge is made
+        // after the scope is set, so the scope's first graph is a streaming one.
+        let skewed = f.repo("skewed");
+        let t = 1_600_000_000;
+        git_at(
+            &skewed,
+            &["commit", "-q", "--allow-empty", "-m", "A"],
+            t + 100,
+        );
+        git_at(
+            &skewed,
+            &["commit", "-q", "--allow-empty", "-m", "B"],
+            t + 50,
+        );
+        let id = state.open(&skewed).unwrap().id;
+        let first = complete_graph(&state, id);
+        assert!(!first.store.needs_exact());
+        let graph = state
+            .set_graph_scope(id, GraphScope::CurrentBranch)
+            .unwrap();
+        assert_eq!((graph.generation, graph.exact), (1, false));
+
+        let (a, b) = (rev_parse(&skewed, "HEAD~1"), rev_parse(&skewed, "HEAD"));
+        let tree = rev_parse(&skewed, "HEAD^{tree}");
+        let date = format!("{} +0000", t + 200);
+        let out = Command::new("git")
+            .args(["commit-tree", &tree, "-p", &b, "-p", &a, "-m", "M"])
+            .current_dir(&skewed)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let merge = String::from_utf8(out.stdout).unwrap().trim().to_string();
+        git_at(&skewed, &["reset", "-q", "--hard", &merge], t + 200);
+
+        state.refs_changed(id);
+        let graph = complete_graph(&state, id);
+        assert_eq!(
+            (graph.generation, graph.scope),
+            (2, GraphScope::CurrentBranch)
+        );
+        assert!(
+            !graph.exact && graph.store.needs_exact(),
+            "the streaming walk needs help"
+        );
+        state.graph_completed(id, 2);
+        let graph = complete_graph(&state, id);
+        assert_eq!(
+            (graph.generation, graph.exact, graph.scope),
+            (3, true, GraphScope::CurrentBranch)
+        );
+        assert_eq!(graph.store.len().known, 3);
+    }
+
+    #[test]
+    fn a_scope_belongs_to_its_tab() {
+        let f = Fixture::new();
+        let (a, _) = branched(&f, "a");
+        let (b, _) = branched(&f, "b");
+        let state = f.state();
+        let a_id = state.open(&a).unwrap().id;
+        let b_id = state.open(&b).unwrap().id;
+        let b_graph = state.graph(b_id).unwrap();
+        state
+            .set_graph_scope(a_id, GraphScope::CurrentBranch)
+            .unwrap();
+        assert!(Arc::ptr_eq(&b_graph, &state.graph(b_id).unwrap()));
+        assert_eq!((b_graph.generation, b_graph.scope), (0, GraphScope::All));
+
+        state.close(a_id).unwrap();
+        let a_id = state.open(&a).unwrap().id;
+        let graph = state.graph(a_id).unwrap();
+        assert_eq!((graph.generation, graph.scope), (0, GraphScope::All));
+        assert_eq!(
+            state
+                .set_graph_scope(a_id, GraphScope::All)
+                .unwrap()
+                .generation,
+            0,
+            "a reopened tab's scope is All"
+        );
+    }
+
+    #[test]
+    fn a_graph_carries_the_email_it_started_with() {
+        let f = Fixture::new();
+        let (dir, _) = branched(&f, "a");
+        let config = |email: &str| {
+            let ok = Command::new("git")
+                .args(["config", "user.email", email])
+                .current_dir(&dir)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+        };
+        config("me@example.com");
+        let state = f.state();
+        let id = state.open(&dir).unwrap().id;
+        assert_eq!(
+            state.graph(id).unwrap().email.as_deref(),
+            Some("me@example.com")
+        );
+        let mine = state.set_graph_scope(id, GraphScope::Mine).unwrap();
+        assert_eq!(
+            (mine.generation, mine.scope, mine.email.as_deref()),
+            (1, GraphScope::Mine, Some("me@example.com"))
+        );
+
+        config("other@example.com");
+        state.refs_changed(id);
+        let graph = state.graph(id).unwrap();
+        assert_eq!(
+            (graph.generation, graph.scope, graph.email.as_deref()),
+            (2, GraphScope::Mine, Some("other@example.com"))
+        );
+    }
+
+    #[test]
+    fn a_scope_for_a_closed_tab_is_the_closed_tab_error() {
+        let f = Fixture::new();
+        let state = f.state();
+        let id = state.open(&f.repo("a")).unwrap().id;
+        state.close(id).unwrap();
+        for id in [id, RepoId(999)] {
+            let Err(e) = state.set_graph_scope(id, GraphScope::Mine) else {
+                panic!("a closed tab has no scope");
+            };
+            assert_eq!(e.kind, ErrorKind::NotARepo);
+            assert_eq!(e.message, "That repository is no longer open.");
+        }
     }
 
     #[test]

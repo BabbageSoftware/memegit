@@ -38,6 +38,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::read::graph_len,
             commands::read::graph_search,
             commands::read::graph_index_of,
+            commands::read::graph_set_scope,
             commands::read::repo_gone,
             commands::read::diff_commit_file,
             commands::read::diff_worktree_file,
@@ -103,15 +104,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
 
 /// Sends each graph's progress to the interface and hands it to the state, which logs
 /// why a walk ended early and replaces graphs as needed.
-fn graph_progress(app: tauri::AppHandle) -> impl Fn(state::RepoId, u32, GraphLen) + Send + Sync {
-    move |id, generation, len| {
-        let event = events::GraphProgress {
-            id,
-            generation,
-            known: len.known,
-            complete: len.complete,
-            truncated: len.truncated,
-        };
+fn graph_progress(
+    app: tauri::AppHandle,
+) -> impl Fn(state::RepoId, u32, GraphLen, &state::GraphInputs) + Send + Sync {
+    move |id, generation, len, inputs| {
+        let event = events::GraphProgress::new(id, generation, len, inputs);
         if let Err(e) = event.emit(&app) {
             eprintln!("memegit: could not send graph progress: {e}");
         }

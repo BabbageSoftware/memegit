@@ -154,7 +154,7 @@ test("a search answer for a replaced graph is dropped and the search runs again"
   expect(count()).toBe("2 matches");
 
   // The core replaces the graph (a reference changed): the matches belong to the old one.
-  await act(async () => progress.listeners.forEach((l) => l({ payload: { id: 3, generation: 1, known: 10, complete: false, truncated: false } })));
+  await act(async () => progress.listeners.forEach((l) => l({ payload: { id: 3, generation: 1, known: 10, complete: false, truncated: false, scope: "All", limit: 1000, email: null } })));
   expect(count()).toBe("");
   fireEvent.keyDown(input, { key: "Enter" });
   expect(shown).toEqual([]);
@@ -170,7 +170,7 @@ test("a search answer for a replaced graph is dropped and the search runs again"
   expect(shown).toEqual([[3, 1]]);
   shown.length = 0;
   // The walk completes: the rows it added are searched too.
-  await act(async () => progress.listeners.forEach((l) => l({ payload: { id: 3, generation: 1, known: 99, complete: true, truncated: false } })));
+  await act(async () => progress.listeners.forEach((l) => l({ payload: { id: 3, generation: 1, known: 99, complete: true, truncated: false, scope: "All", limit: 1000, email: null } })));
   expect(commands.graphSearch).toHaveBeenCalledTimes(4);
   await act(async () => answers[3]({ generation: 1, complete: true, rows: [3, 50] }));
   expect(count()).toBe("2 matches");
