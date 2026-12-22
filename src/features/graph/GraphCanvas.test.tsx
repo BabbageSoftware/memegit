@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "../layout/viewState";
-import type { GraphProgress, GraphRow } from "../../ipc/bindings";
+import type { GraphLength_Serialize, GraphProgress, GraphRow } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
@@ -12,6 +12,7 @@ const commands = vi.hoisted(() => ({
   graphLen: vi.fn(),
   graphRows: vi.fn(),
   graphIndexOf: vi.fn(),
+  graphSetScope: vi.fn(),
 }));
 const measure = vi.hoisted(() => ({ markFirstGraphRows: vi.fn(), scrollIfMeasuring: vi.fn() }));
 vi.mock("../../measure/measure", () => measure);
@@ -57,8 +58,15 @@ let core: {
   indexOf: (oid: string) => number | null;
   /** Whether the walk reached the commit and stopped at its limit before loading it. */
   pastLimit?: (oid: string) => boolean;
+  /** Whether the commit has no row because of the graph's scope. */
+  outsideScope?: (oid: string) => boolean;
 };
 const plainIndex = (oid: string) => (/^\d{40}$/.test(oid) ? Number(oid) : null);
+
+/** What `graph_len` answers: a complete graph of 100,000 rows in All unless told otherwise. */
+function len(over: Partial<GraphLength_Serialize> = {}): GraphLength_Serialize {
+  return { generation: 0, known: 100_000, complete: true, truncated: false, scope: "All", limit: 100_000, email: null, ...over };
+}
 
 /** What the canvas showed in the last frame. */
 let texts: string[] = [];
@@ -96,7 +104,7 @@ beforeEach(() => {
     },
   );
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
-  commands.graphLen.mockResolvedValue({ generation: 0, known: 100_000, complete: true });
+  commands.graphLen.mockResolvedValue(len());
   texts = [];
   core = { generation: 0, rowAt: (i) => row(i), indexOf: plainIndex };
   commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
@@ -106,7 +114,12 @@ beforeEach(() => {
     }),
   );
   commands.graphIndexOf.mockImplementation((_id: number, oid: string) =>
-    Promise.resolve({ generation: core.generation, index: core.indexOf(oid), past_limit: core.pastLimit?.(oid) ?? false }),
+    Promise.resolve({
+      generation: core.generation,
+      index: core.indexOf(oid),
+      past_limit: core.pastLimit?.(oid) ?? false,
+      outside_scope: core.outsideScope?.(oid) ?? false,
+    }),
   );
 });
 afterEach(() => {
@@ -191,10 +204,17 @@ test("Down moves the selection and the selected summary is announced", async () 
   expect(liveText()).toContain("summary 5");
 });
 
-/** The core replaces the graph and says so. */
-async function replaceGraph(generation: number, known = 100_000, complete = true, truncated = false) {
+/** The core replaces the graph and says so; `info` overrides the scope, limit and e-mail. */
+async function replaceGraph(
+  generation: number,
+  known = 100_000,
+  complete = true,
+  truncated = false,
+  info: Partial<Pick<GraphProgress, "scope" | "limit" | "email">> = {},
+) {
   await act(async () => {
-    for (const l of progress.listeners) l({ payload: { id: 3, generation, known, complete, truncated, scope: "All", limit: 100_000, email: null } });
+    for (const l of progress.listeners)
+      l({ payload: { id: 3, generation, known, complete, truncated, scope: "All", limit: 100_000, email: null, ...info } });
   });
 }
 
@@ -453,7 +473,7 @@ const older = `That commit is older than the newest ${LIMIT.toLocaleString()} co
 
 /** The graph holds the newest LIMIT commits of a longer history. */
 function serveTruncated() {
-  commands.graphLen.mockResolvedValue({ generation: 0, known: LIMIT, complete: true, truncated: true });
+  commands.graphLen.mockResolvedValue(len({ known: LIMIT, truncated: true, limit: LIMIT }));
   commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
     Promise.resolve({
       generation: 0,
@@ -504,21 +524,21 @@ test("the end line follows a new graph: a restart with another limit", async () 
   await replaceGraph(1, 200, false);
   await frame();
   expect(screen.queryByText(endLine)).toBeNull();
-  await replaceGraph(1, 5000, true, true);
+  await replaceGraph(1, 5000, true, true, { limit: 5000 });
   await frame();
   expect(screen.getByText(`Showing the newest ${(5000).toLocaleString()} commits. Change the limit in Settings.`)).toBeTruthy();
 });
 
 test("revealing a commit older than the loaded commits says so once the walk is complete", async () => {
   serveTruncated();
-  commands.graphLen.mockResolvedValue({ generation: 0, known: 500, complete: false, truncated: false });
+  commands.graphLen.mockResolvedValue(len({ known: 500, complete: false, limit: LIMIT }));
   const handle = createRef<GraphHandle>();
   render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={() => {}} />);
   await frame();
   await act(async () => handle.current!.reveal(row(5000).oid));
   // Still walking: it may yet be reached.
   expect(notice.notifyInfo).not.toHaveBeenCalled();
-  await replaceGraph(0, LIMIT, true, true);
+  await replaceGraph(0, LIMIT, true, true, { limit: LIMIT });
   // Information, not an error.
   expect(notice.notifyInfo).toHaveBeenCalledTimes(1);
   expect(notice.notifyInfo).toHaveBeenCalledWith(older);
@@ -556,7 +576,7 @@ test("a selected commit beyond a smaller limit is deselected with a notice", asy
   await frame();
   serveTruncated();
   core.generation = 1;
-  await replaceGraph(1, LIMIT, true, true);
+  await replaceGraph(1, LIMIT, true, true, { limit: LIMIT });
   expect(onSelect).toHaveBeenCalledWith(null);
   expect(notice.notifyInfo).toHaveBeenCalledWith(older);
 });
@@ -569,4 +589,376 @@ test("a commit the whole walk never reached is not said to be older than the lim
   await act(async () => handle.current!.reveal("f".repeat(40)));
   expect(notice.notifyError).not.toHaveBeenCalled();
   expect(notice.notifyInfo).not.toHaveBeenCalled();
+});
+
+// The graph's scope.
+
+const ANA = "ana@example.com";
+/** The text in the line the graph shows below its rows, and the row it sits at. */
+const endText = () => document.querySelector<HTMLElement>("[data-graph-end]");
+
+test("the scope, limit and e-mail a graph reports reach onInfo", async () => {
+  commands.graphLen.mockResolvedValue(len({ scope: "CurrentBranch", limit: 1000, email: ANA }));
+  const onInfo = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} onInfo={onInfo} />);
+  await frame();
+  expect(onInfo).toHaveBeenCalledTimes(1);
+  expect(onInfo).toHaveBeenLastCalledWith({ scope: "CurrentBranch", limit: 1000, email: ANA });
+  // More of the same graph, and a newer graph built the same way: nothing new.
+  await replaceGraph(0, 100_000, true, false, { scope: "CurrentBranch", limit: 1000, email: ANA });
+  await replaceGraph(1, 50, false, false, { scope: "CurrentBranch", limit: 1000, email: ANA });
+  expect(onInfo).toHaveBeenCalledTimes(1);
+  // A newer graph in another scope, with another limit, with another e-mail.
+  await replaceGraph(2, 50, false, false, { scope: "Mine", limit: 1000, email: ANA });
+  expect(onInfo).toHaveBeenCalledTimes(2);
+  expect(onInfo).toHaveBeenLastCalledWith({ scope: "Mine", limit: 1000, email: ANA });
+  await replaceGraph(3, 50, false, false, { scope: "Mine", limit: 2000, email: ANA });
+  expect(onInfo).toHaveBeenLastCalledWith({ scope: "Mine", limit: 2000, email: ANA });
+  await replaceGraph(4, 50, false, false, { scope: "Mine", limit: 2000, email: null });
+  expect(onInfo).toHaveBeenCalledTimes(4);
+  expect(onInfo).toHaveBeenLastCalledWith({ scope: "Mine", limit: 2000, email: null });
+  // News of an older graph changes nothing.
+  await replaceGraph(3, 50, false, false, { scope: "All", limit: 2000, email: ANA });
+  expect(onInfo).toHaveBeenCalledTimes(4);
+});
+
+test("setScope asks the core and follows its answer", async () => {
+  commands.graphLen.mockResolvedValue(len({ email: ANA }));
+  commands.graphSetScope.mockResolvedValue(len({ generation: 1, known: 0, complete: false, scope: "Mine", email: ANA }));
+  const handle = createRef<GraphHandle>();
+  const onInfo = vi.fn();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={() => {}} onInfo={onInfo} />);
+  await frame();
+  expect(onInfo).toHaveBeenLastCalledWith({ scope: "All", limit: 100_000, email: ANA });
+  await act(async () => handle.current!.setScope("Mine"));
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+  expect(commands.graphSetScope).toHaveBeenCalledWith(3, "Mine");
+  // No progress event was sent: the answer itself is the new graph.
+  expect(onInfo).toHaveBeenLastCalledWith({ scope: "Mine", limit: 100_000, email: ANA });
+});
+
+test("a failed scope change is reported", async () => {
+  const onError = vi.fn();
+  commands.graphSetScope.mockRejectedValue({ kind: "Internal", message: "no" });
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={() => {}} onError={onError} />);
+  await frame();
+  await act(async () => handle.current!.setScope("CurrentBranch"));
+  expect(onError).toHaveBeenCalledWith({ kind: "Internal", message: "no" });
+});
+
+test("the end line names the scope and the limit", async () => {
+  commands.graphLen.mockResolvedValue(len({ known: 1000, truncated: true, scope: "CurrentBranch", limit: 1000 }));
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  expect(endText()!.textContent).toBe(`Showing the newest ${(1000).toLocaleString()} commits of this branch. Change the limit in Settings.`);
+  expect(endText()!.style.top).toBe(`${1000 * ROW_HEIGHT}px`);
+  await replaceGraph(1, 37, true, true, { scope: "Mine", limit: 1000, email: ANA });
+  await frame();
+  expect(endText()!.textContent).toBe(`Showing your commits among the newest ${(1000).toLocaleString()}. Change the limit in Settings.`);
+  // One row below row 36, the last.
+  expect(endText()!.style.top).toBe(`${37 * ROW_HEIGHT}px`);
+});
+
+test("a complete Mine graph with no rows says so", async () => {
+  commands.graphLen.mockResolvedValue(len({ known: 0, truncated: true, scope: "Mine", limit: 1000, email: ANA }));
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  expect(endText()!.textContent).toBe(`None of the newest ${(1000).toLocaleString()} commits are yours. Git knows you as ${ANA}.`);
+  expect(endText()!.style.top).toBe("0px");
+  // Still walking: nothing is said yet.
+  await replaceGraph(1, 0, false, false, { scope: "Mine", limit: 1000, email: ANA });
+  expect(endText()).toBeNull();
+  await replaceGraph(1, 0, true, false, { scope: "Mine", limit: 1000, email: ANA });
+  expect(endText()!.textContent).toBe(`No commits here are yours. Git knows you as ${ANA}.`);
+  expect(endText()!.style.top).toBe("0px");
+  await replaceGraph(2, 0, true, false, { scope: "Mine", limit: 1000, email: null });
+  expect(endText()!.textContent).toBe("Set user.email in Git to see your commits.");
+  // Another scope with no rows says nothing of the person's commits.
+  await replaceGraph(3, 0, true, false, { scope: "CurrentBranch", limit: 1000, email: ANA });
+  expect(endText()).toBeNull();
+});
+
+test("the notice for a commit older than the limit names the limit, not the rows", async () => {
+  commands.graphLen.mockResolvedValue(len({ known: 37, truncated: true, scope: "Mine", limit: 1000, email: ANA }));
+  core.indexOf = () => null;
+  core.pastLimit = (oid) => oid === row(5000).oid;
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={() => {}} />);
+  await frame();
+  await act(async () => handle.current!.reveal(row(5000).oid));
+  expect(notice.notifyInfo).toHaveBeenCalledTimes(1);
+  expect(notice.notifyInfo).toHaveBeenCalledWith(older);
+  expect(commands.graphSetScope).not.toHaveBeenCalled();
+});
+
+/** Renders the graph with row 400 selected and scrolled to; returns the scroll element. */
+async function selectedFar(onSelect: (oid: string | null) => void) {
+  render(<GraphCanvas repoId={3} selectedOid={row(400).oid} onSelect={onSelect} />);
+  await frame();
+  const scroller = screen.getByLabelText("Commit graph");
+  scroller.scrollTop = 400 * ROW_HEIGHT - VIEWPORT / 2;
+  fireEvent.scroll(scroller);
+  await frame();
+  await frame();
+  return scroller;
+}
+
+/**
+ * From now on the core's answers for rows wait until `release` is called; they are then
+ * the rows of `core` as it is at that time.
+ */
+function holdRows() {
+  const held: (() => void)[] = [];
+  commands.graphRows.mockImplementation(
+    (_id: number, start: number, end: number) =>
+      new Promise((resolve) =>
+        held.push(() =>
+          resolve({ generation: core.generation, rows: Array.from({ length: Math.max(0, Math.min(end, 100_000) - start) }, (_, i) => core.rowAt(start + i)) }),
+        ),
+      ),
+  );
+  return {
+    release: async () => {
+      await act(async () => held.splice(0).forEach((r) => r()));
+      await frame();
+    },
+  };
+}
+
+/** No row of the frame drawn was left blank, and the rows drawn include `summary`. */
+function drawnWithoutBlank(scroller: HTMLElement, blankBefore: number, summary: string) {
+  expect(Number(scroller.dataset.blankRowsTotal)).toBe(blankBefore);
+  expect(shown(summary)).toBe(true);
+}
+
+test("after a scope change the graph scrolls to the selected commit when it is kept", async () => {
+  const onSelect = vi.fn();
+  const scroller = await selectedFar(onSelect);
+  const blank = Number(scroller.dataset.blankRowsTotal);
+  const before = scroller.scrollTop;
+  const rows = holdRows();
+  core = { generation: 1, rowAt: (i) => (i === 3 ? row(400) : row(i, "m")), indexOf: (oid) => (oid === row(400).oid ? 3 : null) };
+  await replaceGraph(1, 2000, true, false, { scope: "Mine", email: ANA });
+  for (let i = 0; i < 3; i++) await frame();
+  // The new rows at the commit have not arrived: the old rows stay drawn where they were.
+  expect(scroller.scrollTop).toBe(before);
+  drawnWithoutBlank(scroller, blank, "summary 400");
+  expect(shown("summary m")).toBe(false);
+  await rows.release();
+  await frame();
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(3 * ROW_HEIGHT).toBeGreaterThanOrEqual(scroller.scrollTop);
+  expect(4 * ROW_HEIGHT).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
+  await rows.release();
+  drawnWithoutBlank(scroller, blank, "summary m4");
+  expect(liveText()).toContain("summary 400");
+});
+
+test("after a scope change that drops the selection the graph is at the top", async () => {
+  const onSelect = vi.fn();
+  const scroller = await selectedFar(onSelect);
+  const blank = Number(scroller.dataset.blankRowsTotal);
+  const before = scroller.scrollTop;
+  const rows = holdRows();
+  core = { generation: 1, rowAt: (i) => row(i, "m"), indexOf: () => null };
+  await replaceGraph(1, 2000, true, false, { scope: "CurrentBranch" });
+  for (let i = 0; i < 3; i++) await frame();
+  expect(onSelect).toHaveBeenCalledWith(null);
+  expect(scroller.scrollTop).toBe(before);
+  drawnWithoutBlank(scroller, blank, "summary 400");
+  await rows.release();
+  await rows.release();
+  expect(scroller.scrollTop).toBe(0);
+  drawnWithoutBlank(scroller, blank, "summary m0");
+});
+
+test("after a scope change with nothing selected the graph is at the top", async () => {
+  const scroller = await scrolledFar();
+  const blank = Number(scroller.dataset.blankRowsTotal);
+  const rows = holdRows();
+  core = { generation: 1, rowAt: (i) => row(i, "n"), indexOf: () => null };
+  await replaceGraph(1, 5000, true, false, { scope: "CurrentBranch" });
+  for (let i = 0; i < 3; i++) await frame();
+  expect(scroller.scrollTop).toBe(FAR * ROW_HEIGHT);
+  drawnWithoutBlank(scroller, blank, `summary ${FAR}`);
+  expect(shown("summary n")).toBe(false);
+  await rows.release();
+  await rows.release();
+  expect(scroller.scrollTop).toBe(0);
+  drawnWithoutBlank(scroller, blank, "summary n0");
+  expect(shown(`summary ${FAR}`)).toBe(false);
+});
+
+test("scrolling by hand while the new graph's rows are on their way cancels the jump", async () => {
+  const scroller = await scrolledFar();
+  const rows = holdRows();
+  core = { generation: 1, rowAt: (i) => row(i, "n"), indexOf: () => null };
+  await replaceGraph(1, 100_000, true, false, { scope: "CurrentBranch" });
+  await frame();
+  fireEvent.wheel(scroller);
+  await rows.release();
+  await rows.release();
+  expect(scroller.scrollTop).toBe(FAR * ROW_HEIGHT);
+});
+
+/** The commit a branch of another line points at: no row in Current branch. */
+const OTHER = row(7, "b").oid;
+
+/** A complete Current branch graph that left OTHER out; `all` is what All then serves. */
+function serveCurrentBranch(all: { reached: () => boolean; at: number | null; pastLimit?: boolean }) {
+  commands.graphLen.mockResolvedValue(len({ known: 50, scope: "CurrentBranch", limit: 1000, email: ANA }));
+  core.indexOf = (oid) => (oid === OTHER ? null : plainIndex(oid));
+  core.outsideScope = (oid) => oid === OTHER;
+  commands.graphSetScope.mockImplementation(() => {
+    core = {
+      generation: 1,
+      rowAt: (i) => (i === all.at ? row(7, "b") : row(i, "a")),
+      indexOf: (oid) => (oid === OTHER && all.reached() ? all.at : null),
+      pastLimit: (oid) => oid === OTHER && all.reached() && all.pastLimit === true,
+    };
+    return Promise.resolve(len({ generation: 1, known: 0, complete: false, scope: "All", limit: 1000, email: ANA }));
+  });
+}
+
+test("revealing a commit the scope left out changes the scope to All and shows it", async () => {
+  let reached = false;
+  serveCurrentBranch({ reached: () => reached, at: 7 });
+  const onSelect = vi.fn();
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={onSelect} />);
+  await frame();
+  await act(async () => handle.current!.reveal(OTHER));
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+  expect(commands.graphSetScope).toHaveBeenCalledWith(3, "All");
+  // The All graph is being walked: not found yet, nothing said.
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(notice.notifyInfo).not.toHaveBeenCalled();
+  reached = true;
+  await replaceGraph(1, 1000, true, true, { scope: "All", limit: 1000, email: ANA });
+  await frame();
+  expect(onSelect).toHaveBeenCalledWith(OTHER);
+  expect(notice.notifyInfo).toHaveBeenCalledTimes(1);
+  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.");
+  const scroller = screen.getByLabelText("Commit graph");
+  expect(7 * ROW_HEIGHT).toBeGreaterThanOrEqual(scroller.scrollTop);
+  expect(8 * ROW_HEIGHT).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+});
+
+test("a commit the scope left out that All cannot show either", async () => {
+  let reached = false;
+  serveCurrentBranch({ reached: () => reached, at: null, pastLimit: true });
+  const onSelect = vi.fn();
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={onSelect} />);
+  await frame();
+  await act(async () => handle.current!.reveal(OTHER));
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+  reached = true;
+  await replaceGraph(1, 1000, true, true, { scope: "All", limit: 1000, email: ANA });
+  await frame();
+  expect(notice.notifyInfo).toHaveBeenCalledTimes(1);
+  expect(notice.notifyInfo).toHaveBeenCalledWith(older);
+  expect(onSelect).not.toHaveBeenCalled();
+  // Later news (a fetch, a new commit) asks for no scope change.
+  core.generation = 2;
+  await replaceGraph(2, 500, false, false, { scope: "All", limit: 1000, email: ANA });
+  await replaceGraph(2, 1000, true, true, { scope: "All", limit: 1000, email: ANA });
+  await frame();
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+  expect(notice.notifyInfo).toHaveBeenCalledTimes(1);
+});
+
+test("a scope change answered with the graph before waits for the next graph, asking once", async () => {
+  serveCurrentBranch({ reached: () => true, at: 7 });
+  const toAll = commands.graphSetScope.getMockImplementation()!;
+  // A fetch replaced the graph in the same moment: the answer is the graph in place before.
+  commands.graphSetScope.mockImplementation(() => Promise.resolve(len({ known: 50, scope: "CurrentBranch", limit: 1000, email: ANA })));
+  const onSelect = vi.fn();
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={onSelect} />);
+  await frame();
+  await act(async () => handle.current!.reveal(OTHER));
+  await frame();
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+  expect(onSelect).not.toHaveBeenCalled();
+  // The All graph the core builds next.
+  void toAll();
+  await replaceGraph(1, 1000, true, true, { scope: "All", limit: 1000, email: ANA });
+  await frame();
+  expect(onSelect).toHaveBeenCalledWith(OTHER);
+  expect(notice.notifyInfo).toHaveBeenCalledWith("Showing all commits to show this one.");
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+});
+
+test("a selected commit the scope leaves out is deselected without changing the scope", async () => {
+  serveCurrentBranch({ reached: () => true, at: 7 });
+  const onSelect = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={OTHER} onSelect={onSelect} />);
+  await frame();
+  await frame();
+  expect(onSelect).toHaveBeenCalledWith(null);
+  expect(commands.graphSetScope).not.toHaveBeenCalled();
+  expect(notice.notifyInfo).not.toHaveBeenCalled();
+});
+
+test("a stash or unknown commit changes nothing", async () => {
+  serveCurrentBranch({ reached: () => true, at: 7 });
+  const onSelect = vi.fn();
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={null} onSelect={onSelect} />);
+  await frame();
+  await act(async () => handle.current!.reveal("c".repeat(40)));
+  await frame();
+  expect(commands.graphIndexOf).toHaveBeenCalledWith(3, "c".repeat(40));
+  expect(commands.graphSetScope).not.toHaveBeenCalled();
+  expect(notice.notifyInfo).not.toHaveBeenCalled();
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+test("a reveal whose scope change is refused ends there, the selection kept", async () => {
+  serveCurrentBranch({ reached: () => true, at: 7 });
+  commands.graphSetScope.mockRejectedValue({ kind: "Internal", message: "no" });
+  const onSelect = vi.fn();
+  const onError = vi.fn();
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={row(3).oid} onSelect={onSelect} onError={onError} />);
+  await frame();
+  await act(async () => handle.current!.reveal(OTHER));
+  await frame();
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+  // Reported once, by the error path; no notice besides.
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(notice.notifyInfo).not.toHaveBeenCalled();
+  // The reveal is over: a later graph that holds the commit does not show it.
+  core = { generation: 1, rowAt: (i) => (i === 7 ? row(7, "b") : row(i, "a")), indexOf: (oid) => (oid === OTHER ? 7 : oid === row(3).oid ? 3 : null) };
+  await replaceGraph(1, 1000, true, false, { scope: "All", limit: 1000, email: ANA });
+  await frame();
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+});
+
+test("a reveal whose next graph is complete and still leaves the commit out ends there", async () => {
+  serveCurrentBranch({ reached: () => true, at: 7 });
+  // The graph in place answers (a race); the graph after it is again Current branch.
+  commands.graphSetScope.mockResolvedValue(len({ known: 50, scope: "CurrentBranch", limit: 1000, email: ANA }));
+  const onSelect = vi.fn();
+  const handle = createRef<GraphHandle>();
+  render(<GraphCanvas ref={handle} repoId={3} selectedOid={row(3).oid} onSelect={onSelect} />);
+  await frame();
+  await act(async () => handle.current!.reveal(OTHER));
+  await frame();
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+  core.generation = 1;
+  await replaceGraph(1, 50, true, false, { scope: "CurrentBranch", limit: 1000, email: ANA });
+  await frame();
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
+  expect(notice.notifyInfo).not.toHaveBeenCalled();
+  // Ended: an All graph that comes later does not show it, and the selection stays.
+  core = { generation: 2, rowAt: (i) => (i === 7 ? row(7, "b") : row(i, "a")), indexOf: (oid) => (oid === OTHER ? 7 : oid === row(3).oid ? 3 : null) };
+  await replaceGraph(2, 1000, true, false, { scope: "All", limit: 1000, email: ANA });
+  await frame();
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(commands.graphSetScope).toHaveBeenCalledTimes(1);
 });

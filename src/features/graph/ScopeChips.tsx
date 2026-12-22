@@ -1,0 +1,75 @@
+/**
+ * The chips above the graph that choose which commits it shows: All, Current branch,
+ * Mine. One radio group named "Commits shown": Tab reaches the checked chip, Left and
+ * Right move to the previous and next available chip (wrapping) and choose it.
+ *
+ * The checked chip is the scope of the graph the core reports (`info`), never the one
+ * clicked: a choice asks the graph, and the chip follows once the core answers. Mine is
+ * unavailable while Git has no `user.email`; before the graph reports, none is checked and
+ * none can be chosen.
+ */
+import { useRef, type KeyboardEvent } from "react";
+import type { GraphScope } from "../../ipc/bindings";
+import type { GraphInfo } from "./GraphCanvas";
+import { NO_EMAIL, SCOPES } from "./limitText";
+
+type Props = { info: GraphInfo | null; onChoose: (scope: GraphScope) => void };
+
+// No `outline-none`: in Tailwind 4 it sets `--tw-outline-style: none`, which `outline-2`
+// then reads, and the focus ring would never show. `outline-solid` sets the style itself.
+const CHIP =
+  "shrink-0 rounded border px-2 py-0.5 text-xs focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-accent aria-disabled:opacity-50";
+// Marked by more than colour: a filled background, a heavier border and heavier text.
+const ON = "border-accent bg-surface font-semibold text-fg ring-1 ring-accent";
+const OFF = "border-border text-fg-muted hover:text-fg";
+
+export function ScopeChips({ info, onChoose }: Props) {
+  const chips = useRef<(HTMLButtonElement | null)[]>([]);
+  const available = (scope: GraphScope) => info !== null && !(scope === "Mine" && info.email === null);
+  const checkedAt = SCOPES.findIndex((c) => c.scope === info?.scope);
+
+  function choose(scope: GraphScope) {
+    if (available(scope) && scope !== info?.scope) onChoose(scope);
+  }
+
+  function onKeyDown(e: KeyboardEvent, at: number) {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    const step = e.key === "ArrowRight" ? 1 : -1;
+    const n = SCOPES.length;
+    for (let k = 1; k < n; k++) {
+      const next = (at + step * k + n) % n;
+      if (!available(SCOPES[next].scope)) continue;
+      chips.current[next]?.focus();
+      choose(SCOPES[next].scope);
+      return;
+    }
+  }
+
+  return (
+    <div role="radiogroup" aria-label="Commits shown" className="flex shrink-0 items-center gap-1">
+      {SCOPES.map(({ scope, label }, i) => {
+        const on = i === checkedAt;
+        const off = !available(scope);
+        return (
+          <button
+            key={scope}
+            ref={(el) => void (chips.current[i] = el)}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            aria-disabled={off || undefined}
+            title={info !== null && off ? NO_EMAIL : undefined}
+            // Tab reaches the checked chip; the first one while none is.
+            tabIndex={on || (checkedAt < 0 && i === 0) ? 0 : -1}
+            className={`${CHIP} ${on ? ON : OFF}`}
+            onClick={() => choose(scope)}
+            onKeyDown={(e) => onKeyDown(e, i)}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

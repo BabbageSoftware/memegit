@@ -7,7 +7,7 @@
  */
 import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import type { RepoId, RepoInfo, Status } from "../../ipc/bindings";
-import type { GraphHandle } from "../graph/GraphCanvas";
+import type { GraphHandle, GraphInfo } from "../graph/GraphCanvas";
 import type { CommitTarget, Workbench } from "../refs/actions";
 
 export type WorkspaceContext = {
@@ -23,6 +23,12 @@ export type WorkspaceContext = {
    */
   selectedOid?: () => string | null;
   graph: () => GraphHandle | null;
+  /**
+   * The scope, limit and e-mail of the graph in place, as it last reported them; null
+   * before it has. Optional in the type only so stand-in contexts in tests need not have
+   * it; the workspace's always does.
+   */
+  graphInfo?: () => GraphInfo | null;
   showFileDiff: (side: "Unstaged" | "Staged", path: string) => void;
   focusCommitBox: () => void;
   /** Asks the commit box to turn Amend on (never off) and moves focus to the message. */
