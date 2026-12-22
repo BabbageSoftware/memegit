@@ -67,6 +67,17 @@ briefly). Build the app first with `npm run tauri build`.
 
 The smoke checklists are in `docs/smoke/` (one per milestone).
 
+## The history graph
+
+Three chips above the graph choose which commits it shows. **All** shows the history of `HEAD`
+and of every branch, remote branch and tag. **Current branch** shows the commits reachable from `HEAD` and from
+the checked-out branch's upstream, when it has one. **Mine** shows the commits whose author
+e-mail equals Git's `user.email` for the repository, case ignored; it is unavailable while
+`user.email` is not set. Every scope is bounded by the commit limit (Settings → Commits
+loaded per repository): Mine shows your commits among the newest N commits walked, not your
+newest N. The scope belongs to each tab, starts at All, and is not remembered across
+launches.
+
 ## Keyboard
 
 Cmd+K opens the command palette: every action, branch, tag, stash, changed file, repository and loaded commit; Cmd+K again (or Esc) closes it. Action rows show the Git command they run. The status bar at the bottom shows the current branch and the last Git command with its time; click it to see that command in the operation log.

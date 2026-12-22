@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { OpKind, Refs_Serialize, Status } from "../../ipc/bindings";
+import type { GraphScope, OpKind, Refs_Serialize, Status } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
@@ -17,6 +17,8 @@ vi.mock("../../ipc/bindings", () => {
 });
 
 import { askChanges, onChangesRequest } from "../changes/requests";
+import type { GraphHandle, GraphInfo } from "../graph/GraphCanvas";
+import { NO_EMAIL } from "../graph/limitText";
 import { runWrite } from "../layout/writeGate";
 import type { CommitTarget, Workbench } from "../refs/actions";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
@@ -24,6 +26,7 @@ import { commitMenuEntries } from "./commitActions";
 import { useProvideWorkspace, workspaceContext, type AppContext, type WorkspaceContext } from "./context";
 import { paletteActions } from "./paletteActions";
 import { refMenuEntries, refPickers } from "./refActions";
+import { viewActions } from "./appActions";
 import { toolbarActions } from "./repoActions";
 import { busyText, type Action, type Entry, type PaletteEntry } from "./types";
 
@@ -237,6 +240,9 @@ test("every action names the preview key of what it runs", () => {
     ["view.oplog", null],
     ["view.collapse", null],
     ["view.search", null],
+    ["view.scope.all", null],
+    ["view.scope.branch", null],
+    ["view.scope.mine", null],
     ["view.back", null],
   ];
   expect(keysOf(paletteActions(app, ws))).toEqual([
@@ -374,4 +380,58 @@ test("a pruned upstream: Push neither sets the upstream nor says it will, as the
   const [, , none] = toolbarActions(bench, { ...REFS, locals: REFS.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false })) }, "alpha", null);
   expect(none.preview).toBe("PushSetUpstream");
   expect(none.title).toBe("Push main and make the remote branch its upstream");
+});
+
+// The graph's scope.
+
+const SCOPE_IDS = ["view.scope.all", "view.scope.branch", "view.scope.mine"];
+const scopeActions = (ws: WorkspaceContext) => viewActions(ws).filter((a) => SCOPE_IDS.includes(a.id));
+const shown = (scope: GraphScope, email: string | null = "me@example.com"): GraphInfo => ({ scope, limit: 1000, email });
+const disabledOf = (ws: WorkspaceContext) => Object.fromEntries(scopeActions(ws).map((a) => [a.id, a.disabled]));
+
+test("the three scope actions follow Search commits, run no Git command, and say what they show", () => {
+  const ws = workspace({ graphInfo: () => shown("All") });
+  const ids = viewActions(ws).map((a) => a.id);
+  expect(ids.slice(ids.indexOf("view.search"), ids.indexOf("view.search") + 4)).toEqual(["view.search", ...SCOPE_IDS]);
+  for (const a of scopeActions(ws)) {
+    expect(a.preview).toBeNull();
+    expect(a.command).toBeUndefined();
+  }
+  expect(scopeActions(ws).map((a) => a.label)).toEqual(["Graph: show all commits", "Graph: show current branch", "Graph: show my commits"]);
+});
+
+test("the scope shown is disabled as already shown; the others set their scope on the graph", () => {
+  const setScope = vi.fn();
+  const handle = { setScope } as unknown as GraphHandle;
+  const cases: [GraphScope, string][] = [
+    ["All", "view.scope.all"],
+    ["CurrentBranch", "view.scope.branch"],
+    ["Mine", "view.scope.mine"],
+  ];
+  for (const [scope, id] of cases) {
+    const ws = workspace({ graph: () => handle, graphInfo: () => shown(scope) });
+    expect(disabledOf(ws)).toEqual(Object.fromEntries(SCOPE_IDS.map((i) => [i, i === id ? "Already shown." : null])));
+    for (const [other, otherId] of cases) {
+      if (otherId === id) continue;
+      setScope.mockClear();
+      scopeActions(ws).find((a) => a.id === otherId)!.run();
+      expect(setScope).toHaveBeenCalledExactlyOnceWith(other);
+    }
+  }
+});
+
+test("show my commits needs user.email, unless Mine is already shown", () => {
+  expect(disabledOf(workspace({ graphInfo: () => shown("All", null) }))).toEqual({
+    "view.scope.all": "Already shown.",
+    "view.scope.branch": null,
+    "view.scope.mine": NO_EMAIL,
+  });
+  expect(disabledOf(workspace({ graphInfo: () => shown("CurrentBranch", null) }))["view.scope.mine"]).toBe(NO_EMAIL);
+  expect(disabledOf(workspace({ graphInfo: () => shown("Mine", null) }))["view.scope.mine"]).toBe("Already shown.");
+});
+
+test("before the graph has reported, every scope action waits for the history", () => {
+  const loading = Object.fromEntries(SCOPE_IDS.map((i) => [i, "The history is still loading."]));
+  expect(disabledOf(workspace())).toEqual(loading);
+  expect(disabledOf(workspace({ graphInfo: () => null }))).toEqual(loading);
 });

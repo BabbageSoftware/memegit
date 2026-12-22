@@ -543,6 +543,33 @@ test("commit search waits for the pause, needs three characters, and drops stale
   expect(within(commits).getAllByRole("option").map(labelOf)).toEqual(["commit 3"]);
 });
 
+test("the commit heading names the scope when it is not All", async () => {
+  commands.graphRows.mockResolvedValue({
+    generation: 0,
+    rows: [{ oid: oid("d"), lane: 0, color: 0, edges: [], is_merge: false, summary: "Fix the alpha bug", author: "a", time: 0, refs: [] }],
+  });
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  const headingFor = async (scope: string, truncated: boolean) => {
+    commands.graphSearch.mockResolvedValue({ generation: 0, complete: true, truncated, searched: 1000, rows: [3], scope });
+    pressK();
+    type(`alpha bug ${scope} ${truncated}`);
+    await act(async () => new Promise((r) => setTimeout(r, 200)));
+    await settle();
+    const commits = screen.getAllByRole("group").at(-1)!;
+    const heading = document.getElementById(commits.getAttribute("aria-labelledby")!)!.textContent;
+    closePalette();
+    await settle();
+    return heading;
+  };
+  expect(await headingFor("CurrentBranch", false)).toBe("Commits in this branch");
+  expect(await headingFor("CurrentBranch", true)).toBe("Commits in this branch");
+  expect(await headingFor("Mine", false)).toBe("Your commits");
+  expect(await headingFor("Mine", true)).toBe("Your commits");
+  expect(await headingFor("All", false)).toBe("Commits");
+  expect(await headingFor("All", true)).toBe("Commits in the newest 1,000 commits");
+});
+
 test("a confirmed action closes the palette first; cancelling returns focus to where it was", async () => {
   const selected = () => ({ oid: oid("d"), summary: "Fix it", isMerge: false });
   render(<Harness app={makeApp()} ws={workspace({ selected })} />);
