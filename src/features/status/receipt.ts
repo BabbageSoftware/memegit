@@ -1,14 +1,11 @@
-/** The receipt: the newest Git command of the operation log, cut to fit one line. */
-import { useEffect, useState } from "react";
-import { events, type OpLogEntry } from "../../ipc/bindings";
+/**
+ * The receipt: the newest step of the active repository, by its main command (its title
+ * when it ran none) and the step's whole duration, cut to fit one line.
+ */
+import type { StepList } from "../steps/store";
 
 /** How many characters of the command the receipt shows. */
 export const RECEIPT_MAX_CHARS = 72;
-
-/** A Git command; not the login-shell environment entry nor any other pseudo-entry. */
-export function isReceipt(e: OpLogEntry): boolean {
-  return e.command.startsWith("git ");
-}
 
 /**
  * `text` in at most `max` code points: when longer, its start and its end with `…`
@@ -22,26 +19,20 @@ export function middleCut(text: string, max: number): string {
   return `${points.slice(0, head).join("")}…${points.slice(points.length - tail).join("")}`;
 }
 
-/** What the receipt keeps of a log entry: not its output, which can be 64 KiB. */
-export type Receipt = Pick<OpLogEntry, "seq" | "command" | "duration_ms" | "exit_code">;
+/** What the receipt shows of a step. */
+export type StepReceipt = { step: number; title: string; command: string | null; status: string; failed: boolean };
 
-/** The newest receipt heard from `OpLogAdded` since mount; `null` before the first. */
-export function useLastReceipt(): Receipt | null {
-  const [last, setLast] = useState<Receipt | null>(null);
-  useEffect(() => {
-    let live = true;
-    const started = events.opLogAdded.listen(({ payload }) => {
-      if (!live || !isReceipt(payload)) return;
-      const { seq, command, duration_ms, exit_code } = payload;
-      setLast((prev) => (prev && prev.seq > seq ? prev : { seq, command, duration_ms, exit_code }));
-    });
-    return () => {
-      live = false;
-      started.then(
-        (stop) => stop(),
-        () => {},
-      );
-    };
-  }, []);
-  return last;
+/** The newest step's receipt; null before the first. */
+export function stepReceipt(list: StepList | null): StepReceipt | null {
+  const s = list?.steps[0];
+  if (!s) return null;
+  // A failed step whose main command exited 0 failed later: "exit 0" would mislead.
+  const status = s.ok
+    ? `${s.duration_ms} ms`
+    : s.main_exit_code === null
+      ? "did not finish"
+      : s.main_exit_code === 0
+        ? "failed"
+        : `exit ${s.main_exit_code}`;
+  return { step: s.number, title: s.title, command: s.main_command, status, failed: !s.ok };
 }

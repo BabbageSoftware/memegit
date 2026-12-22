@@ -262,6 +262,7 @@ export default function App() {
       )}
       {!active && <BottomPanel />}
       <StatusBar
+        repoId={active?.id ?? null}
         head={active && (activeRefs?.id === active.id ? activeRefs.refs.head : active.head)}
         refs={active && activeRefs?.id === active.id ? activeRefs.refs : null}
       />

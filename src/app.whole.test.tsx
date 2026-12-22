@@ -145,3 +145,53 @@ test("Cmd+K, type, Enter fetches the active repository", async () => {
   expect(commands.fetch).toHaveBeenCalledWith(alpha.id, expect.any(String));
   expect(screen.queryByRole("combobox")).toBeNull();
 });
+
+test("the receipt follows the active tab and a fetch in another tab does not replace it", async ({ onTestFinished }) => {
+  const { resetStepsForTests } = await import("./features/steps/store");
+  resetStepsForTests();
+  // Undone whether or not an assertion fails, so nothing leaks to a test after this one.
+  onTestFinished(() => {
+    commands.stepsList.mockReset();
+    commands.stepsList.mockResolvedValue({ steps: [], target: { Nothing: { older: false } } });
+    resetStepsForTests();
+  });
+  const step = (number: number, title: string, main_command: string) => ({
+    number,
+    kind: title === "Fetch" ? "Fetch" : "Stage",
+    title,
+    started_ms: 0,
+    duration_ms: 31,
+    ok: true,
+    main_entry: null,
+    main_command,
+    main_exit_code: 0,
+    undo: title === "Fetch" ? { Cannot: "NothingToUndo" } : "CanBeUndone",
+    waiting: null,
+  });
+  const fetch = "git -c protocol.ext.allow=never -c protocol.fd.allow=never fetch --all --prune --progress";
+  let betaSteps: unknown[] = [];
+  commands.stepsList.mockImplementation((id: number) =>
+    Promise.resolve(
+      id === alpha.id
+        ? { steps: [step(3, "Stage src/a.ts", "git add --all --pathspec-from-file=- --pathspec-file-nul --")], target: { Nothing: { older: false } } }
+        : { steps: betaSteps, target: { Nothing: { older: false } } },
+    ),
+  );
+  const { container } = render(<App />);
+  expect(await screen.findByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
+  await settle();
+  const bar = () => container.firstElementChild!.lastElementChild!;
+  expect(within(bar() as HTMLElement).getByRole("button", { name: "Last step: Stage src/a.ts, 31 ms. Show in the operation log." })).toBeTruthy();
+
+  // A fetch ends in beta while alpha is shown.
+  betaSteps = [step(1, "Fetch", fetch)];
+  await emit("stepsChanged", { id: beta.id });
+  await settle();
+  expect(bar().textContent).toContain("git add --all --pathspec-from-file=- --pathspec-file-nul -- · 31 ms");
+  expect(bar().textContent).not.toContain("fetch");
+
+  fireEvent.click(screen.getByRole("tab", { name: "beta" }));
+  expect(await screen.findByRole("tab", { name: "beta", selected: true })).toBeTruthy();
+  await settle();
+  expect(bar().textContent).toContain("git -c … fetch --all --prune --progress · 31 ms");
+});
