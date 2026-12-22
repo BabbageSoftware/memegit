@@ -812,6 +812,8 @@ export type GraphMatches = {
 	rows: number[],
 	/**  The scope of the graph searched: its rows are the commits searched. */
 	scope: GraphScope,
+	/**  The commit limit the graph searched was built with: the N a cut history names. */
+	limit: number,
 };
 
 /**  Rows of one generation of a repository's commit graph. */

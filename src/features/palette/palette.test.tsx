@@ -543,15 +543,17 @@ test("commit search waits for the pause, needs three characters, and drops stale
   expect(within(commits).getAllByRole("option").map(labelOf)).toEqual(["commit 3"]);
 });
 
-test("the commit heading names the scope when it is not All", async () => {
+test("the commit heading names the scope when it is not All, and where a cut history stopped in every scope", async () => {
   commands.graphRows.mockResolvedValue({
     generation: 0,
     rows: [{ oid: oid("d"), lane: 0, color: 0, edges: [], is_merge: false, summary: "Fix the alpha bug", author: "a", time: 0, refs: [] }],
   });
   render(<Harness app={makeApp()} ws={workspace()} />);
   await settle();
+  // In a narrow scope N is the limit the graph was built with, not the rows searched.
   const headingFor = async (scope: string, truncated: boolean) => {
-    commands.graphSearch.mockResolvedValue({ generation: 0, complete: true, truncated, searched: 1000, rows: [3], scope });
+    const limit = scope === "All" ? 1000 : 5000;
+    commands.graphSearch.mockResolvedValue({ generation: 0, complete: true, truncated, searched: 1000, limit, rows: [3], scope });
     pressK();
     type(`alpha bug ${scope} ${truncated}`);
     await act(async () => new Promise((r) => setTimeout(r, 200)));
@@ -563,9 +565,9 @@ test("the commit heading names the scope when it is not All", async () => {
     return heading;
   };
   expect(await headingFor("CurrentBranch", false)).toBe("Commits in this branch");
-  expect(await headingFor("CurrentBranch", true)).toBe("Commits in this branch");
+  expect(await headingFor("CurrentBranch", true)).toBe("Commits in the newest 5,000 commits of this branch");
   expect(await headingFor("Mine", false)).toBe("Your commits");
-  expect(await headingFor("Mine", true)).toBe("Your commits");
+  expect(await headingFor("Mine", true)).toBe("Your commits among the newest 5,000");
   expect(await headingFor("All", false)).toBe("Commits");
   expect(await headingFor("All", true)).toBe("Commits in the newest 1,000 commits");
 });

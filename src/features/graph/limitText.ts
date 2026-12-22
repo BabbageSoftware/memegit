@@ -53,7 +53,18 @@ export function olderThanLoaded(n: number): string {
   return `That commit is older than the newest ${commitCount(n)} commits loaded. Raise the limit in Settings to show it.`;
 }
 
-/** What the search count adds for the commits searched: nothing in All. */
-export function searchWhere(scope: GraphScope): string {
-  return scope === "CurrentBranch" ? " in this branch" : scope === "Mine" ? " in your commits" : "";
+/**
+ * What the search count adds for the commits searched in a narrow scope, naming the
+ * `limit` the graph was built with when the history was cut; nothing in All, whose
+ * count says the newest commits searched itself.
+ */
+export function searchWhere(scope: GraphScope, truncated: boolean, limit: number): string {
+  switch (scope) {
+    case "CurrentBranch":
+      return truncated ? ` in the newest ${commitCount(limit)} commits of this branch` : " in this branch";
+    case "Mine":
+      return truncated ? ` in your commits among the newest ${commitCount(limit)}` : " in your commits";
+    default:
+      return "";
+  }
 }

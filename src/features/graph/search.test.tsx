@@ -297,7 +297,7 @@ test("a search of a graph cut at its limit says its results are from the newest 
   vi.useRealTimers();
 });
 
-test("the count names a scope that is not All, and only All speaks of the newest commits", async () => {
+test("the count names a scope that is not All, and says where a cut history stopped in every scope", async () => {
   vi.useFakeTimers();
   const answers: ((m: unknown) => void)[] = [];
   commands.graphSearch.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
@@ -305,11 +305,13 @@ test("the count names a scope that is not All, and only All speaks of the newest
   const ask = async (q: string, answer: object) => {
     fireEvent.change(input, { target: { value: q } });
     await act(async () => void vi.advanceTimersByTime(SEARCH_PAUSE_MS));
-    await act(async () => answers[answers.length - 1]({ generation: 0, complete: true, searched: 1000, ...answer }));
+    await act(async () => answers[answers.length - 1]({ generation: 0, complete: true, searched: 1000, limit: 1000, ...answer }));
   };
   const rows12 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  // In a narrow scope N is the limit the graph was built with, not the rows searched.
+  const n = (5000).toLocaleString();
 
-  await ask("fix", { scope: "CurrentBranch", truncated: true, rows: rows12 });
+  await ask("fix", { scope: "CurrentBranch", truncated: false, rows: rows12 });
   expect(count()).toBe("12 matches in this branch");
   fireEvent.keyDown(input, { key: "Enter" });
   fireEvent.keyDown(input, { key: "Enter" });
@@ -317,9 +319,19 @@ test("the count names a scope that is not All, and only All speaks of the newest
   expect(count()).toBe("3 of 12 in this branch");
   await ask("nothing", { scope: "CurrentBranch", truncated: false, rows: [] });
   expect(count()).toBe("No matches in this branch");
+  await ask("cut", { scope: "CurrentBranch", truncated: true, searched: 5000, limit: 5000, rows: rows12 });
+  expect(count()).toBe(`12 matches in the newest ${n} commits of this branch`);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(count()).toBe(`1 of 12 in the newest ${n} commits of this branch`);
+  await ask("cut none", { scope: "CurrentBranch", truncated: true, searched: 5000, limit: 5000, rows: [] });
+  expect(count()).toBe(`No matches in the newest ${n} commits of this branch`);
 
-  await ask("mine", { scope: "Mine", truncated: true, rows: [4, 8] });
+  await ask("mine", { scope: "Mine", truncated: false, rows: [4, 8] });
   expect(count()).toBe("2 matches in your commits");
+  await ask("mine cut", { scope: "Mine", truncated: true, searched: 37, limit: 5000, rows: [4, 8] });
+  expect(count()).toBe(`2 matches in your commits among the newest ${n}`);
+  await ask("mine cut none", { scope: "Mine", truncated: true, searched: 37, limit: 5000, rows: [] });
+  expect(count()).toBe(`No matches in your commits among the newest ${n}`);
 
   await ask("all", { scope: "All", truncated: true, rows: [4, 8] });
   expect(count()).toBe(`2 matches in the newest ${(1000).toLocaleString()} commits`);

@@ -18,8 +18,10 @@
  * Each key press supersedes the answer on its way. A count taken while the graph's walk
  * was still running is shown as a lower bound ("17+ matches", "3 of 17+"). A graph cut
  * at its commit limit holds only the newest commits, and the count says so ("3 matches
- * in the newest 1,000 commits"). A graph in a narrower scope says that instead ("3 of 12
- * in this branch", "2 matches in your commits").
+ * in the newest 1,000 commits"). A graph in a narrower scope names it ("3 of 12 in this
+ * branch", "2 matches in your commits"), with the limit when the history was cut ("3 of
+ * 12 in the newest 1,000 commits of this branch", "2 matches in your commits among the
+ * newest 1,000").
  *
  * The bar holds what the owner puts before the field (the scope chips), in one row.
  */
@@ -162,12 +164,12 @@ export function SearchBox({ repoId, graph, inputRef, before }: Props) {
 
 /**
  * The count; while the walk was incomplete it is a lower bound, marked "+". It names the
- * graph's scope when that is not All; in All, from a graph cut at its limit, it says the
- * commits searched were the newest ones.
+ * graph's scope when that is not All; from a graph cut at its limit it says the commits
+ * searched were the newest ones, in every scope.
  */
 function describe(f: Found): string {
   const count = counted(f);
-  const where = searchWhere(f.scope);
+  const where = searchWhere(f.scope, f.truncated, f.limit);
   if (where) return count + where;
   return f.truncated ? `${count} in the newest ${commitCount(f.searched)} commits` : count;
 }

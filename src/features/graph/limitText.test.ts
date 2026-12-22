@@ -14,10 +14,11 @@ test("Mine with no rows says so, with the e-mail Git knows", () => {
   expect(noneMine(1000, false, "ana\n@x\u202e.com")).toBe("No commits here are yours. Git knows you as ana[U+000A]@x[U+202E].com.");
 });
 
-test("the search count names a scope that is not All", () => {
-  expect(searchWhere("All")).toBe("");
-  expect(searchWhere("CurrentBranch")).toBe(" in this branch");
-  expect(searchWhere("Mine")).toBe(" in your commits");
+test("the search count names a scope that is not All, and the limit when the history was cut", () => {
+  expect(searchWhere("CurrentBranch", false, 1000)).toBe(" in this branch");
+  expect(searchWhere("Mine", false, 1000)).toBe(" in your commits");
+  expect(searchWhere("CurrentBranch", true, 1000)).toBe(" in the newest 1,000 commits of this branch");
+  expect(searchWhere("Mine", true, 1000)).toBe(" in your commits among the newest 1,000");
 });
 
 test("the fixed sentences and the chips", () => {
