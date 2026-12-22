@@ -830,3 +830,44 @@ async fn the_copy_set_in_a_repository_with_a_filter_driver_runs_no_git() {
         }
     );
 }
+
+#[tokio::test]
+async fn the_filter_driver_copy_set_holds_a_file_rewritten_with_its_time_and_size_kept() {
+    let repo = TestRepo::new();
+    repo.write(".gitattributes", b"*.dat filter=x\n");
+    repo.write("f.dat", b"data\n");
+    // An old time, so the index does not hold the file as racily clean.
+    let ok = std::process::Command::new("touch")
+        .args(["-t", "200001010000"])
+        .arg(repo.path().join("f.dat"))
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    let head = repo.commit("base");
+    repo.git(&["config", "filter.x.clean", "no-such-filter-program-memegit"]);
+    repo.git(&[
+        "config",
+        "filter.x.smudge",
+        "no-such-filter-program-memegit",
+    ]);
+    repo.git(&["config", "filter.x.required", "true"]);
+
+    // Rewritten later, as `cp -p` or `rsync -a` would: other bytes, the same length, and
+    // the old modification time put back.
+    let file = repo.path().join("f.dat");
+    let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(&file, b"DATA\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), mtime);
+
+    let id = gix::ObjectId::from_hex(head.as_bytes()).unwrap();
+    let set = memegit_core::steps::files::hard_reset_copy_set(&repo.repo(), id).unwrap();
+    assert!(set.contains(&"f.dat".to_string()), "{set:?}");
+}

@@ -1410,7 +1410,11 @@ fn changes_by_times(repo: &Repo) -> Result<Changes> {
     })
 }
 
-/// Whether the file at `path` may differ from `entry`, judged by what `lstat` gives.
+/// Whether the file at `path` may differ from `entry`, judged by what `lstat` gives: any
+/// stat field the index holds differs (kind, executable bit, size, mtime, ctime, inode,
+/// device, owner, group, each truncated to 32 bits as Git writes it), or the file is not
+/// older than the index. A nanosecond field of 0 in the index means its writer kept none,
+/// so it is not compared. Never misses a change Git's stat check would see.
 fn differs_by_times(
     workdir: &Path,
     path: &str,
@@ -1418,6 +1422,7 @@ fn differs_by_times(
     index_secs: u64,
 ) -> bool {
     use gix::index::entry::Mode;
+    use std::os::unix::fs::MetadataExt;
     let Ok(meta) = std::fs::symlink_metadata(workdir.join(path)) else {
         return true;
     };
@@ -1430,22 +1435,19 @@ fn differs_by_times(
     {
         return true;
     }
-    if meta.len() as u32 != entry.stat.size {
-        return true;
-    }
-    let Some(mtime) = meta
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-    else {
-        return true;
+    let stat = &entry.stat;
+    let time_differs = |time: &gix::index::entry::stat::Time, secs: i64, nsecs: i64| {
+        time.secs != secs as u32 || (time.nsecs != 0 && time.nsecs != nsecs as u32)
     };
-    let nanos_differ =
-        entry.stat.mtime.nsecs != 0 && mtime.subsec_nanos() != entry.stat.mtime.nsecs;
-    mtime.as_secs() != u64::from(entry.stat.mtime.secs)
-        || nanos_differ
-        // Written in the same second as the index: Git cannot tell either.
-        || mtime.as_secs() >= index_secs
+    meta.len() as u32 != stat.size
+        || time_differs(&stat.mtime, meta.mtime(), meta.mtime_nsec())
+        || time_differs(&stat.ctime, meta.ctime(), meta.ctime_nsec())
+        || meta.ino() as u32 != stat.ino
+        || meta.dev() as u32 != stat.dev
+        || meta.uid() != stat.uid
+        || meta.gid() != stat.gid
+        // Written in the same second as the index, or later: Git cannot tell either.
+        || u64::try_from(meta.mtime()).map_or(true, |secs| secs >= index_secs)
 }
 
 /// Whether a tracked file has a staged or unstaged change, or a conflict.
