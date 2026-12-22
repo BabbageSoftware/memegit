@@ -281,6 +281,10 @@ These are the controller's calls on the questions a builder raised.
    compares word by word against the logged command: literal words equal, each
    placeholder matching one or more arguments. Nothing is stripped. A long preview is
    cut at its end in the row; the full text is the row's title.
+   **1a.** On one line (an action row, the receipt) the `-c <pair>` options that
+   directly follow `git` are folded into a single `-c …`, so the verb stays in sight
+   (`git -c … fetch --all --prune --progress`). Titles, accessible names and the
+   operation log keep the full command.
 2. **One template per variant, not per operation.** Where the core chooses between
    commands (switch to a local branch or create a tracking branch; create a branch with
    or without switching; reset soft, mixed, hard; push with or without a lease; the
