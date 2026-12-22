@@ -24,7 +24,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use memegit_core::Repo;
-use memegit_core::graph::{GraphLen, GraphStore};
+use memegit_core::graph::{GraphLen, GraphOptions, GraphStore};
 
 /// Commits in the fixture: every store's limit.
 const FIXTURE_COMMITS: u32 = 100_000;
@@ -109,7 +109,7 @@ fn main() {
     }
 
     // Reads on one complete store.
-    let store = GraphStore::start(&open(), FIXTURE_COMMITS, |_| {});
+    let store = GraphStore::start(&open(), GraphOptions::all(FIXTURE_COMMITS), |_| {});
     wait(&store, |len| len.complete);
     let len = store.len();
     assert_eq!(
@@ -233,9 +233,9 @@ fn sample(exact: bool) {
     let rss_before = resident_bytes();
     let start = Instant::now();
     let store = if exact {
-        GraphStore::start_exact(&repo, FIXTURE_COMMITS, |_| {})
+        GraphStore::start_exact(&repo, GraphOptions::all(FIXTURE_COMMITS), |_| {})
     } else {
-        GraphStore::start(&repo, FIXTURE_COMMITS, |_| {})
+        GraphStore::start(&repo, GraphOptions::all(FIXTURE_COMMITS), |_| {})
     };
     wait(&store, |len| len.known >= FIRST_ROWS || len.complete);
     let first = ms(start.elapsed());

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use memegit_core::graph::{GraphLen, GraphStore};
+use memegit_core::graph::{GraphLen, GraphOptions, GraphStore};
 use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::GitLocation;
 use memegit_core::prompt::{PromptHub, PromptRequest};
@@ -797,9 +797,9 @@ impl AppState {
         };
         let limit = self.graph_commit_limit();
         let store = if exact {
-            GraphStore::start_exact(repo, limit, on_progress)
+            GraphStore::start_exact(repo, GraphOptions::all(limit), on_progress)
         } else {
-            GraphStore::start(repo, limit, on_progress)
+            GraphStore::start(repo, GraphOptions::all(limit), on_progress)
         };
         Arc::new(Graph {
             generation,
