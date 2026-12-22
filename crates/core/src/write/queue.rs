@@ -68,11 +68,12 @@ pub struct WriteTurn<'a> {
 
 impl RepoWriter {
     /// The queue of `repo`, open in the tab with id `repo_id`: credential prompts its
-    /// commands raise name that tab. Empties the repository's undo folder
-    /// (`<git dir>/memegit/undo/`), left over from an earlier session.
+    /// commands raise name that tab. Its undo copies go to a folder of its own,
+    /// `<git dir>/memegit/undo/<pid>-<random>/`; starting removes the folders of
+    /// processes that have ended, never one of a live process.
     pub fn new(repo: Repo, runner: Arc<GitRunner>, repo_id: u32) -> RepoWriter {
         let steps = Steps::new(repo.git_dir());
-        steps.empty_store();
+        steps.store.sweep();
         RepoWriter {
             repo,
             runner,
@@ -158,9 +159,10 @@ impl RepoWriter {
 }
 
 impl Drop for RepoWriter {
-    /// The tab closed: its steps end, and so do the copies they kept.
+    /// The tab closed: its steps end, and so do the copies they kept (this writer's
+    /// folder only).
     fn drop(&mut self) {
-        self.steps.empty_store();
+        self.steps.store.remove_own();
     }
 }
 

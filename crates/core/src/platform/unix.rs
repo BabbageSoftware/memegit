@@ -282,6 +282,22 @@ pub(super) fn child_exited(pid: u32) -> io::Result<bool> {
     Ok(info.si_signo != 0)
 }
 
+/// Whether process `pid` exists: signal 0 reaches it, or it exists but belongs to
+/// another user (`EPERM`).
+pub(super) fn process_alive(pid: u32) -> bool {
+    let Ok(id) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if id <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 sends nothing; it only checks that the process exists.
+    if unsafe { libc::kill(id, 0) } == 0 {
+        return true;
+    }
+    io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 /// Runs `call` again for as long as a signal interrupts it (`EINTR`), so an interrupted
 /// call is never mistaken for a failure: a child would then be dropped unreaped.
 fn retry_interrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {

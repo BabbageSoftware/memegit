@@ -106,14 +106,19 @@ fn chmod(path: &Path, mode: &str) {
     assert!(ok);
 }
 
+/// The copies in every writer's folder under `<git_dir>/memegit/undo/`.
 fn undo_dir(git_dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(git_dir.join("memegit/undo"))
-        .map(|entries| {
-            entries
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
+    let list = |dir: &Path| -> Vec<std::fs::DirEntry> {
+        std::fs::read_dir(dir)
+            .map(|entries| entries.map(|e| e.unwrap()).collect())
+            .unwrap_or_default()
+    };
+    let mut names: Vec<String> = list(&git_dir.join("memegit/undo"))
+        .into_iter()
+        .filter(|e| e.file_type().unwrap().is_dir())
+        .flat_map(|folder| list(&folder.path()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
     names.sort();
     names
 }
@@ -718,9 +723,9 @@ async fn l8_discard_undo_whose_index_put_fails_is_partly_undone_then_finished() 
         .position(|e| e.command == "memegit writes the saved content of 2 files back")
         .expect("the content line");
     assert!(notes < first_action);
-    let copy = repo
-        .path()
-        .join(format!(".git/memegit/undo/{discard}-before.index"));
+    let copy = writer
+        .undo_folder()
+        .join(format!("{discard}-before.index"));
     let output = &log[notes].output;
     assert!(
         output.contains(&format!("index copy: {}", copy.display())),

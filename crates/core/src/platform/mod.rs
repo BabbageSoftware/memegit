@@ -112,6 +112,12 @@ pub fn make_symlink(target: &[u8], at: &Path) -> std::io::Result<()> {
     imp::make_symlink(target, at)
 }
 
+/// Whether a process with id `pid` exists now (a zombie counts; so does one this user may
+/// not signal). Used to tell a folder of a process that has ended from one still in use.
+pub fn process_alive(pid: u32) -> bool {
+    imp::process_alive(pid)
+}
+
 /// What [`dir_identity`] found at a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirIdentity {

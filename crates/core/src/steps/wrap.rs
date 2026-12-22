@@ -79,6 +79,12 @@ impl RepoWriter {
         self.steps.store.set_limit(bytes);
     }
 
+    /// Tests: the folder where this writer keeps its index copies.
+    #[doc(hidden)]
+    pub fn undo_folder(&self) -> std::path::PathBuf {
+        self.steps.store.dir().to_path_buf()
+    }
+
     /// Bench: the time the newest step's before and after records took.
     #[doc(hidden)]
     pub fn last_record_cost(&self) -> Option<Duration> {

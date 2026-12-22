@@ -481,9 +481,4 @@ impl Steps {
     pub(crate) fn last_cost(&self) -> Option<Duration> {
         *self.last_cost.lock().unwrap_or_else(|e| e.into_inner())
     }
-
-    /// Empties the undo folder; errors are ignored.
-    pub(crate) fn empty_store(&self) {
-        self.store.empty();
-    }
 }

@@ -594,20 +594,107 @@ async fn steps_in_a_sparse_checkout_or_split_index_cannot_be_undone() {
     }
 }
 
+/// The id of a process that has ended (and been reaped).
+fn dead_pid() -> u32 {
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    pid
+}
+
+fn names_in(folder: &std::path::Path) -> BTreeSet<String> {
+    std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[tokio::test(flavor = "current_thread")]
-async fn the_undo_folder_is_emptied_when_a_writer_starts_and_ends() {
+async fn a_writer_keeps_its_copies_in_its_own_folder_and_removes_only_its_own() {
     let repo = changed();
     let folder = Repo::open(repo.path())
         .unwrap()
         .git_dir()
         .join(steps::UNDO_DIR);
     std::fs::create_dir_all(&folder).unwrap();
+    // Left by an earlier build, and by a process that has ended.
     std::fs::write(folder.join("7-before.index"), b"old").unwrap();
+    let dead = format!("{}-0a0b0c", dead_pid());
+    std::fs::create_dir_all(folder.join(&dead)).unwrap();
+    std::fs::write(folder.join(&dead).join("1-before.index"), b"old").unwrap();
+    // A folder of a process that is alive (this one): never removed by another writer.
+    let live = format!("{}-ffffff", std::process::id());
+    std::fs::create_dir_all(folder.join(&live)).unwrap();
+    std::fs::write(folder.join(&live).join("1-before.index"), b"theirs").unwrap();
+
     let (writer, _) = repo.writer();
-    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
-    std::fs::write(folder.join("8-before.index"), b"old").unwrap();
+    assert_eq!(names_in(&folder), BTreeSet::from([live.clone()]));
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+    let own = writer.undo_folder();
+    assert_eq!(own.parent().unwrap(), folder);
+    let name = own.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.starts_with(&format!("{}-", std::process::id())), "{name}");
+    assert_eq!(
+        names_in(&own),
+        BTreeSet::from(["1-after.index".to_string(), "1-before.index".to_string()])
+    );
+    assert_eq!(names_in(&folder), BTreeSet::from([live.clone(), name]));
+
     drop(writer);
-    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    assert_eq!(names_in(&folder), BTreeSet::from([live.clone()]));
+    assert_eq!(
+        std::fs::read(folder.join(&live).join("1-before.index")).unwrap(),
+        b"theirs"
+    );
+}
+
+/// Two writers on one repository (two instances of the app, or a tab reopened while a
+/// command of the old one still runs): each undoes its own step.
+#[tokio::test(flavor = "current_thread")]
+async fn two_live_writers_on_one_repository_each_undo_their_own_stage() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.write("b.txt", b"b\n");
+    repo.commit("base");
+    repo.write("a.txt", b"a2\n");
+    repo.write("b.txt", b"b2\n");
+    let staged = || repo.git(&["diff", "--cached", "--name-only"]);
+    let (first, _) = repo.writer();
+    let (second, _) = repo.writer();
+    first.stage(&paths(&["a.txt"])).await.unwrap();
+    second.stage(&paths(&["b.txt"])).await.unwrap();
+    assert_eq!(staged(), "a.txt\nb.txt");
+
+    // The first's step 1 is "Stage a.txt"; the staging area changed since (b.txt).
+    let plan = first.undo_plan().await.unwrap();
+    assert_eq!(plan.title.as_deref(), Some("Undo: Stage a.txt"));
+    assert_eq!(
+        plan.refusal.as_deref(),
+        Some("The staging area changed after this step.")
+    );
+    // The second's step 1 is "Stage b.txt", and it is the newest change.
+    common::undo_newest(&second).await.unwrap();
+    assert_eq!(staged(), "a.txt");
+    // Now the first's own step can go: it unstages a.txt, and only a.txt.
+    common::undo_newest(&first).await.unwrap();
+    assert_eq!(staged(), "");
+}
+
+/// Starting or dropping a second writer leaves the first's steps undoable.
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_writer_starting_or_ending_leaves_the_first_steps_undoable() {
+    let repo = changed();
+    let (first, _) = repo.writer();
+    first.stage(&paths(&["a.txt"])).await.unwrap();
+    let (second, _) = repo.writer();
+    assert_eq!(first.undo_plan().await.unwrap().refusal, None);
+    drop(second);
+    assert_eq!(first.undo_plan().await.unwrap().refusal, None);
+    common::undo_newest(&first).await.unwrap();
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
 }
 
 #[tokio::test(flavor = "current_thread")]
