@@ -76,11 +76,20 @@ pub enum PreviewKey {
     TakeTheirs,
     TakeDeletion,
     MarkResolved,
+    UndoMoveBranch,
+    UndoMoveDetached,
+    UndoDeleteFirstCommit,
+    UndoResetKeep,
+    UndoSwitch,
+    UndoSwitchDetach,
+    UndoConfigAdd,
+    UndoStashPop,
+    UndoStashStore,
 }
 
 impl PreviewKey {
     /// Every key, in declaration order.
-    pub const ALL: [PreviewKey; 52] = [
+    pub const ALL: [PreviewKey; 61] = [
         PreviewKey::Fetch,
         PreviewKey::Pull,
         PreviewKey::Push,
@@ -133,6 +142,15 @@ impl PreviewKey {
         PreviewKey::TakeTheirs,
         PreviewKey::TakeDeletion,
         PreviewKey::MarkResolved,
+        PreviewKey::UndoMoveBranch,
+        PreviewKey::UndoMoveDetached,
+        PreviewKey::UndoDeleteFirstCommit,
+        PreviewKey::UndoResetKeep,
+        PreviewKey::UndoSwitch,
+        PreviewKey::UndoSwitchDetach,
+        PreviewKey::UndoConfigAdd,
+        PreviewKey::UndoStashPop,
+        PreviewKey::UndoStashStore,
     ];
 
     /// The logged command with its variable arguments as placeholders (S1).
@@ -219,6 +237,24 @@ impl PreviewKey {
             PreviewKey::TakeTheirs => "git checkout-index --force --stage=3 -- <path>",
             PreviewKey::TakeDeletion => "git --literal-pathspecs rm --quiet --force -- <path>",
             PreviewKey::MarkResolved => "git update-index --add --remove -- <path>",
+            // steps (undo)
+            PreviewKey::UndoMoveBranch => {
+                "git update-ref -m <reason> <ref> <new-commit> <old-commit>"
+            }
+            PreviewKey::UndoMoveDetached => {
+                "git update-ref --no-deref -m <reason> HEAD <new-commit> <old-commit>"
+            }
+            PreviewKey::UndoDeleteFirstCommit => "git update-ref -m <reason> -d <ref> <old-commit>",
+            PreviewKey::UndoResetKeep => "git reset --quiet --keep --end-of-options <commit> --",
+            PreviewKey::UndoSwitch => {
+                "git switch --no-overwrite-ignore --no-guess --end-of-options <branch>"
+            }
+            PreviewKey::UndoSwitchDetach => {
+                "git switch --no-overwrite-ignore --detach --end-of-options <commit>"
+            }
+            PreviewKey::UndoConfigAdd => "git config --add <key> <value>",
+            PreviewKey::UndoStashPop => "git stash pop --index <stash>",
+            PreviewKey::UndoStashStore => "git stash store --message=<message> <commit>",
         }
     }
 }
@@ -416,7 +452,23 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
     ("stash_apply", &[PreviewKey::StashApply]),
     ("stash_pop", &[PreviewKey::StashPop]),
     ("stash_drop", &[PreviewKey::StashDrop]),
-    ("undo_run", &[]),
+    (
+        "undo_run",
+        &[
+            PreviewKey::UndoMoveBranch,
+            PreviewKey::UndoMoveDetached,
+            PreviewKey::UndoDeleteFirstCommit,
+            PreviewKey::UndoResetKeep,
+            PreviewKey::UndoSwitch,
+            PreviewKey::UndoSwitchDetach,
+            PreviewKey::UndoConfigAdd,
+            PreviewKey::UndoStashPop,
+            PreviewKey::UndoStashStore,
+            PreviewKey::BranchDeleteForce,
+            PreviewKey::BranchRename,
+            PreviewKey::BranchCreate,
+        ],
+    ),
 ];
 
 /// Public async methods in `src/write/` that run no working Git command.
@@ -462,13 +514,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 52);
+        assert_eq!(t.len(), 61);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            52
+            61
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }

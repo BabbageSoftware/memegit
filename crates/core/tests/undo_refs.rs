@@ -1,0 +1,986 @@
+//! Undo of the reference steps: commit, amend, soft reset, branch create, switch, check
+//! out, rename and delete, merge, pull, rebase, cherry-pick, revert, stash and drop. Each
+//! step is made through the writer on a real repository and undone; the state before the
+//! step must come back exactly, and every check must refuse, changing nothing, when what
+//! the undo would overwrite moved after the step.
+
+mod common;
+
+use common::{TestRepo, newest, undo_newest, write_executable};
+use memegit_core::read::status::OpKind;
+use memegit_core::steps::{CannotUndo, StepKind, UndoLine, UndoState, UndoTarget};
+use memegit_core::write::progress::Progress;
+use memegit_core::write::{CancelToken, ConflictSide, OpOutcome, RepoWriter, ResetMode};
+
+const DATA_GONE: &str = "Cannot be undone: the data is gone (Git removed it).";
+const GC_HELD: &str =
+    "memegit keeps Git's automatic gc off in this repository while this step can be undone";
+
+fn ignore() -> impl Fn(Progress) + Send + 'static {
+    |_| {}
+}
+
+fn short(id: &str) -> &str {
+    &id[..7]
+}
+
+fn line(text: &str) -> UndoLine {
+    UndoLine {
+        text: text.into(),
+        paths: Vec::new(),
+    }
+}
+
+/// The plan's lines, as text.
+async fn plan_lines(writer: &RepoWriter) -> Vec<String> {
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    plan.lines.into_iter().map(|l| l.text).collect()
+}
+
+/// The newest step is the undo, which cannot be undone, and step `number` is undone.
+fn assert_undone(writer: &RepoWriter, number: u32) {
+    let steps = writer.steps().steps;
+    assert_eq!(steps[0].kind, StepKind::Undo);
+    assert_eq!(steps[0].undo, UndoState::Cannot(CannotUndo::UndoOfUndo));
+    let step = steps.iter().find(|s| s.number == number).expect("the step");
+    assert_eq!(step.undo, UndoState::Undone, "{step:?}");
+}
+
+/// The undo plan and the undo itself refuse with `sentence`, and nothing changes.
+async fn assert_refused(repo: &TestRepo, writer: &RepoWriter, sentence: &str) {
+    let moved = repo.state();
+    assert_eq!(
+        writer.undo_plan().await.unwrap().refusal.as_deref(),
+        Some(sentence)
+    );
+    let err = undo_newest(writer).await.unwrap_err();
+    assert_eq!(err.message, sentence);
+    assert_eq!(repo.state(), moved);
+}
+
+/// `main` with `a.txt` committed as "base".
+fn based() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    repo
+}
+
+/// `main` with `files` at "base", a branch `other` that changed each of them, and `main`
+/// changed each of them differently.
+fn diverged(files: &[&str]) -> TestRepo {
+    let repo = TestRepo::new();
+    for f in files {
+        repo.write(f, b"base\n");
+    }
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "other"]);
+    for f in files {
+        repo.write(f, format!("other {f}\n").as_bytes());
+    }
+    repo.commit("other change");
+    repo.git(&["switch", "-q", "main"]);
+    for f in files {
+        repo.write(f, format!("main {f}\n").as_bytes());
+    }
+    repo.commit("main change");
+    repo
+}
+
+/// A bare remote whose `main` has one commit adding `a.txt` = "base".
+fn remote_with_commit() -> TestRepo {
+    let remote = TestRepo::new_bare();
+    let seed = TestRepo::clone_from(&remote);
+    seed.write("a.txt", b"base\n");
+    seed.commit("base");
+    seed.git(&["push", "-q", "origin", "main"]);
+    remote
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_commit_puts_the_state_before_back_and_returns_its_message() {
+    let repo = based();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("a.txt", b"fixed\n");
+    repo.git(&["add", "a.txt"]);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.commit("fix typo\n\nbody\n", false).await.unwrap();
+
+    assert_eq!(
+        plan_lines(&writer).await,
+        [
+            format!(
+                "Moves main back to {}; the changes stay staged.",
+                short(&base)
+            ),
+            "The message goes back to the commit box if it is empty.".into(),
+        ]
+    );
+    let done = undo_newest(&writer).await.unwrap();
+    assert_eq!(done.commit_message.as_deref(), Some("fix typo\n\nbody\n"));
+    assert_eq!(done.title, "Commit: fix typo");
+    assert_eq!(repo.state(), before);
+    assert_eq!(repo.index_content("a.txt"), b"fixed\n");
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn first_commit_undo_leaves_an_unborn_branch_and_the_index() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.git(&["add", "a.txt"]);
+    let staged = repo.git(&["ls-files", "-s"]);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.commit("first", false).await.unwrap();
+
+    assert_eq!(
+        plan_lines(&writer).await[0],
+        "Removes the first commit of main; the changes stay staged."
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_eq!(repo.state().head, "refs/heads/main");
+    assert!(!repo.try_git(&["rev-parse", "--verify", "-q", "HEAD"]));
+    assert_eq!(repo.git(&["ls-files", "-s"]), staged);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_amend_puts_the_amended_commit_back() {
+    let repo = based();
+    repo.write("a.txt", b"one\n");
+    let one = repo.commit("one");
+    repo.write("b.txt", b"b\n");
+    repo.git(&["add", "b.txt"]);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.commit("one, reworded", true).await.unwrap();
+
+    assert_eq!(
+        plan_lines(&writer).await,
+        [format!(
+            "Moves main back to {}, the commit before the amend; the changes stay staged.",
+            short(&one)
+        )]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_a_commit_on_a_detached_head_puts_head_back() {
+    let repo = based();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["switch", "-q", "--detach", &base]);
+    repo.write("a.txt", b"detached\n");
+    repo.git(&["add", "a.txt"]);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.commit("on a detached head", false).await.unwrap();
+
+    assert_eq!(
+        plan_lines(&writer).await[0],
+        format!(
+            "Moves the detached HEAD back to {}; the changes stay staged.",
+            short(&base)
+        )
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_reset_soft_puts_the_branch_back() {
+    let repo = based();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("a.txt", b"second\n");
+    let second = repo.commit("second");
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.reset(&base, ResetMode::Soft).await.unwrap();
+
+    assert_eq!(
+        plan_lines(&writer).await,
+        [format!("Moves main back to {}.", short(&second))]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_create_branch_deletes_it() {
+    let repo = based();
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.branch_create("feat", "main", false).await.unwrap();
+
+    assert_eq!(plan_lines(&writer).await, ["Deletes the branch feat."]);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_create_and_switch_switches_back_then_deletes_it() {
+    let repo = based();
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.branch_create("feat", "main", true).await.unwrap();
+
+    assert_eq!(
+        plan_lines(&writer).await,
+        ["Switches back to main.", "Deletes the branch feat."]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_switch_switches_back_and_carries_local_changes() {
+    let repo = based();
+    repo.write("b.txt", b"b\n");
+    repo.commit("b");
+    repo.git(&["switch", "-q", "-c", "feat"]);
+    repo.write("b.txt", b"feat b\n");
+    repo.commit("feat b");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("a.txt", b"local change\n");
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.branch_switch("feat").await.unwrap();
+    assert_eq!(repo.read("a.txt"), b"local change\n");
+
+    assert_eq!(plan_lines(&writer).await, ["Switches back to main."]);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_eq!(repo.read("a.txt"), b"local change\n");
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_a_switch_to_a_remote_branch_deletes_the_branch_it_created() {
+    let remote = remote_with_commit();
+    let seed = TestRepo::clone_from(&remote);
+    seed.git(&["switch", "-q", "-c", "x"]);
+    seed.write("x.txt", b"x\n");
+    seed.commit("x");
+    seed.git(&["push", "-q", "origin", "x"]);
+    let repo = TestRepo::clone_from(&remote);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.branch_switch("origin/x").await.unwrap();
+    assert_eq!(repo.git(&["config", "branch.x.remote"]), "origin");
+
+    assert_eq!(
+        plan_lines(&writer).await,
+        [
+            "Switches back to main.",
+            "Deletes the branch x, which the switch created."
+        ]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert!(!repo.try_git(&["config", "--get-regexp", r"^branch\.x\."]));
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_check_out_returns_to_the_branch() {
+    let repo = based();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("a.txt", b"second\n");
+    repo.commit("second");
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.checkout_detached(&base).await.unwrap();
+
+    assert_eq!(plan_lines(&writer).await, ["Switches back to main."]);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_rename_renames_back() {
+    let repo = based();
+    repo.git(&["branch", "feat"]);
+    repo.git(&["config", "branch.feat.description", "the feature"]);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.branch_rename("feat", "feature").await.unwrap();
+    assert_eq!(
+        repo.git(&["config", "branch.feature.description"]),
+        "the feature"
+    );
+
+    assert_eq!(plan_lines(&writer).await, ["Renames feature back to feat."]);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn l13_delete_undo_restores_every_branch_setting() {
+    let repo = based();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["branch", "feat"]);
+    let config = repo.path().join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(
+        "[branch \"feat\"]\n\tremote = origin\n\tmerge = refs/heads/feat\n\
+         \tdescription = -starts with a dash\n\tpushRemote = origin\n\trebase\n",
+    );
+    std::fs::write(&config, text).unwrap();
+    let settings = || repo.git(&["config", "--local", "--get-regexp", r"^branch\.feat\."]);
+    let listed = settings();
+    assert!(
+        listed.lines().any(|l| l == "branch.feat.rebase"),
+        "{listed}"
+    );
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.branch_delete("feat", true).await.unwrap();
+    assert!(!repo.try_git(&["config", "--get-regexp", r"^branch\.feat\."]));
+
+    assert_eq!(
+        plan_lines(&writer).await,
+        [
+            format!(
+                "Brings back the branch feat at {}, with its settings.",
+                short(&base)
+            ),
+            "Its reflog is not brought back.".into(),
+        ]
+    );
+    undo_newest(&writer).await.unwrap();
+    // A setting written without a value comes back as `true`.
+    let normalised: Vec<String> = listed
+        .lines()
+        .map(|l| match l {
+            "branch.feat.rebase" => "branch.feat.rebase true".to_string(),
+            other => other.to_string(),
+        })
+        .collect();
+    let now: Vec<String> = settings().lines().map(str::to_string).collect();
+    assert_eq!(now, normalised);
+    let after = repo.state();
+    assert_eq!(
+        (after.head, after.refs, after.index, after.files),
+        (before.head, before.refs, before.index, before.files)
+    );
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_plan_hides_credentials_of_a_restored_branch_setting() {
+    let repo = based();
+    repo.git(&["branch", "feat"]);
+    repo.git(&[
+        "config",
+        "branch.feat.remote",
+        "https://user:secret@example.com/r.git",
+    ]);
+    let (writer, _) = repo.writer();
+    writer.branch_delete("feat", true).await.unwrap();
+
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None);
+    assert!(
+        plan.commands
+            .iter()
+            .any(|c| c.starts_with("git config --add")),
+        "{plan:?}"
+    );
+    assert!(
+        plan.commands.iter().all(|c| !c.contains("secret")),
+        "{:?}",
+        plan.commands
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_a_fast_forward_pull_is_not_refused_as_published() {
+    let never = CancelToken::new();
+    let remote = remote_with_commit();
+    let repo = TestRepo::clone_from(&remote);
+    let theirs = TestRepo::clone_from(&remote);
+    theirs.write("b.txt", b"theirs\n");
+    theirs.commit("theirs");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    let main = repo.git(&["rev-parse", "main"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer.pull(None, ignore(), &never).await.unwrap(),
+        OpOutcome::Done
+    );
+    assert_ne!(repo.git(&["rev-parse", "main"]), main);
+
+    assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["rev-parse", "main"]), main);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_partly_undone_create_and_switch_can_be_finished() {
+    let repo = based();
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.branch_create("feat", "main", true).await.unwrap();
+    // Refuses every reference change to `feat`: `git branch -D` fails, the switch back
+    // (which changes HEAD only) does not.
+    repo.hook(
+        "reference-transaction",
+        "#!/bin/sh\nwhile read old new name; do\n  \
+         if [ \"$name\" = refs/heads/feat ]; then exit 1; fi\ndone\nexit 0\n",
+    );
+
+    let err = undo_newest(&writer).await.unwrap_err();
+    assert!(
+        err.message.starts_with("The undo stopped half-way"),
+        "{err:?}"
+    );
+    let step = writer
+        .steps()
+        .steps
+        .into_iter()
+        .find(|s| s.number == 1)
+        .unwrap();
+    assert_eq!(step.undo, UndoState::PartlyUndone);
+    assert_eq!(repo.state().head, "refs/heads/main");
+    assert!(matches!(
+        writer.steps().target,
+        UndoTarget::Step {
+            number: 1,
+            finish: true,
+            ..
+        }
+    ));
+
+    std::fs::remove_file(repo.path().join(".git/hooks/reference-transaction")).unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert!(!repo.try_git(&["rev-parse", "--verify", "-q", "refs/heads/feat"]));
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
+/// A `pre-commit` hook that writes the `gc.auto` and `maintenance.auto` its commit sees
+/// to `../gc.txt`.
+fn gc_hook(repo: &TestRepo) -> std::path::PathBuf {
+    write_executable(
+        &repo.path().join(".git/hooks/pre-commit"),
+        "#!/bin/sh\n{ echo \"$(git config --get gc.auto)\"; \
+         echo \"$(git config --get maintenance.auto)\"; } > ../gc.txt\n",
+    );
+    repo.path().parent().unwrap().join("gc.txt")
+}
+
+/// The gc lines logged in step `number`.
+fn gc_lines(oplog: &memegit_core::oplog::OpLog, number: u32) -> usize {
+    oplog
+        .list()
+        .iter()
+        .filter(|e| e.step == Some(number) && e.command == GC_HELD)
+        .count()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_rebase_that_stopped_and_was_continued_holds_gc_off() {
+    let repo = diverged(&["a.txt", "b.txt"]);
+    let (writer, oplog) = repo.writer();
+    assert_eq!(writer.rebase("other").await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(newest(&writer).undo, UndoState::InProgress(OpKind::Rebase));
+    assert_eq!(gc_lines(&oplog, 1), 0, "not logged while stopped");
+
+    writer
+        .conflict_take("a.txt", ConflictSide::Theirs)
+        .await
+        .unwrap();
+    repo.write("b.txt", b"resolved\n");
+    writer.conflict_mark_resolved("b.txt").await.unwrap();
+    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    let rebase = writer
+        .steps()
+        .steps
+        .into_iter()
+        .find(|s| s.number == 1)
+        .unwrap();
+    assert_eq!(rebase.undo, UndoState::CanBeUndone);
+    assert_eq!(gc_lines(&oplog, 1), 1, "logged by the continue");
+
+    let gc = gc_hook(&repo);
+    repo.write("c.txt", b"c\n");
+    repo.git(&["add", "c.txt"]);
+    writer.commit("after the rebase", false).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&gc).unwrap(), "0\nfalse\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_a_fast_forward_merge_puts_the_branch_back() {
+    let repo = based();
+    repo.git(&["switch", "-q", "-c", "other"]);
+    repo.write("o.txt", b"other\n");
+    repo.commit("other");
+    repo.git(&["switch", "-q", "main"]);
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Done);
+
+    assert_eq!(
+        plan_lines(&writer).await,
+        [format!(
+            "Moves main back to {}, where it was before the merge.",
+            short(&base)
+        )]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_a_merge_commit_puts_the_branch_back() {
+    let repo = based();
+    repo.git(&["switch", "-q", "-c", "other"]);
+    repo.write("o.txt", b"other\n");
+    repo.commit("other");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("m.txt", b"main\n");
+    repo.commit("main");
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Done);
+    assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
+
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_cherry_pick_and_of_revert_put_the_branch_back() {
+    let repo = based();
+    repo.git(&["switch", "-q", "-c", "other"]);
+    repo.write("o.txt", b"other\n");
+    let picked = repo.commit("other");
+    repo.git(&["switch", "-q", "main"]);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.cherry_pick(&picked).await.unwrap(), OpOutcome::Done);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+
+    repo.write("a.txt", b"second\n");
+    let second = repo.commit("second");
+    let before = repo.state();
+    assert_eq!(writer.revert(&second).await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        plan_lines(&writer).await,
+        [format!(
+            "Moves main back to {}, where it was before the revert.",
+            short(&second)
+        )]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 3);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_a_rebase_that_stopped_and_was_continued_puts_the_branch_back() {
+    let repo = diverged(&["a.txt", "b.txt"]);
+    let main = repo.git(&["rev-parse", "main"]);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.rebase("other").await.unwrap(), OpOutcome::Conflicts);
+    writer
+        .conflict_take("a.txt", ConflictSide::Theirs)
+        .await
+        .unwrap();
+    repo.write("b.txt", b"resolved\n");
+    writer.conflict_mark_resolved("b.txt").await.unwrap();
+    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert!(matches!(
+        writer.steps().target,
+        UndoTarget::Step { number: 1, .. }
+    ));
+
+    assert_eq!(
+        plan_lines(&writer).await,
+        [format!(
+            "Moves main back to {}, where it was before the rebase.",
+            short(&main)
+        )]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["rev-parse", "main"]), main);
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_pull_moves_the_branch_back_and_keeps_what_it_fetched() {
+    let never = CancelToken::new();
+    let remote = remote_with_commit();
+    let repo = TestRepo::clone_from(&remote);
+    let theirs = TestRepo::clone_from(&remote);
+    theirs.write("b.txt", b"theirs\n");
+    let fetched = theirs.commit("theirs");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    let main = repo.git(&["rev-parse", "main"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer.pull(None, ignore(), &never).await.unwrap(),
+        OpOutcome::Done
+    );
+
+    let lines = plan_lines(&writer).await;
+    assert_eq!(
+        lines,
+        [
+            format!(
+                "Moves main back to {}, where it was before the pull.",
+                short(&main)
+            ),
+            "What the pull fetched stays.".into(),
+        ]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["rev-parse", "main"]), main);
+    assert_eq!(
+        repo.git(&["rev-parse", "refs/remotes/origin/main"]),
+        fetched
+    );
+    assert_eq!(repo.read("a.txt"), b"base\n");
+    assert!(!repo.path().join("b.txt").exists());
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn l10_rebase_undo_moves_back_every_branch_it_moved() {
+    let repo = based();
+    repo.git(&["config", "rebase.updateRefs", "true"]);
+    repo.git(&["branch", "old"]);
+    repo.git(&["switch", "-q", "-c", "feat"]);
+    repo.write("f1.txt", b"f1\n");
+    repo.commit("f1");
+    repo.git(&["branch", "part"]);
+    repo.write("f2.txt", b"f2\n");
+    repo.commit("f2");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("m.txt", b"m\n");
+    repo.commit("m");
+    repo.git(&["switch", "-q", "feat"]);
+    let part = repo.git(&["rev-parse", "part"]);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.rebase("main").await.unwrap(), OpOutcome::Done);
+    assert_ne!(
+        repo.git(&["rev-parse", "part"]),
+        part,
+        "updateRefs moved it"
+    );
+
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None);
+    assert_eq!(
+        plan.lines[1],
+        UndoLine {
+            text: "Also moves back:".into(),
+            paths: vec!["part".into()],
+        }
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_stash_save_with_untracked_files_puts_them_back() {
+    let repo = based();
+    repo.write("b.txt", b"b\n");
+    repo.commit("b");
+    repo.write("a.txt", b"staged\n");
+    repo.git(&["add", "a.txt"]);
+    repo.write("a.txt", b"staged, then edited\n");
+    repo.write("b.txt", b"unstaged\n");
+    repo.write("u.txt", b"untracked\n");
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.stash_save(None).await.unwrap();
+    assert!(!repo.path().join("u.txt").exists());
+
+    assert_eq!(
+        writer.undo_plan().await.unwrap().lines,
+        [line(
+            "Puts the stashed changes back and removes the stash entry."
+        )]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert!(!repo.try_git(&["rev-parse", "--verify", "-q", "refs/stash"]));
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn stash_undo_keeps_an_edit_to_another_file() {
+    let repo = based();
+    repo.write("c.txt", b"c\n");
+    repo.commit("c");
+    repo.write("a.txt", b"staged\n");
+    repo.git(&["add", "a.txt"]);
+    let (writer, _) = repo.writer();
+    writer.stash_save(Some("work")).await.unwrap();
+    repo.write("c.txt", b"edited after\n");
+
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.index_content("a.txt"), b"staged\n");
+    assert_eq!(repo.read("a.txt"), b"staged\n");
+    assert_eq!(repo.read("c.txt"), b"edited after\n");
+    assert_eq!(repo.index_content("c.txt"), b"c\n");
+    assert!(repo.state().stash.is_empty());
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn l11_stash_undo_refuses_when_an_untracked_path_of_the_stash_exists() {
+    let repo = based();
+    repo.write("a.txt", b"changed\n");
+    repo.write("u", b"untracked\n");
+    let (writer, _) = repo.writer();
+    writer.stash_save(None).await.unwrap();
+    repo.write("u", b"made again\n");
+
+    assert_refused(
+        &repo,
+        &writer,
+        "Files Git does not track are where the undo would write: u. Move them away first.",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_drop_stash_brings_the_entry_back_as_the_newest() {
+    let repo = based();
+    repo.write("a.txt", b"one\n");
+    repo.git(&["stash", "push", "-q", "-m", "one"]);
+    repo.write("a.txt", b"two\n");
+    repo.git(&["stash", "push", "-q", "-m", "two"]);
+    let newest_entry = repo.git(&["rev-parse", "stash@{0}"]);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.stash_drop(0, &newest_entry).await.unwrap();
+
+    assert_eq!(
+        plan_lines(&writer).await,
+        ["Brings back the stash “On main: two” as the newest entry."]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_eq!(repo.git(&["rev-parse", "stash@{0}"]), newest_entry);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn l1_commit_undo_refuses_after_head_moved_to_another_branch() {
+    let repo = based();
+    repo.git(&["branch", "feat"]);
+    let feat = repo.git(&["rev-parse", "feat"]);
+    repo.write("a.txt", b"change\n");
+    repo.git(&["add", "a.txt"]);
+    let (writer, _) = repo.writer();
+    writer.commit("on main", false).await.unwrap();
+    repo.git(&["switch", "-q", "feat"]);
+
+    assert_refused(
+        &repo,
+        &writer,
+        "You are on feat now; this step was made on main.",
+    )
+    .await;
+    assert_eq!(repo.git(&["rev-parse", "feat"]), feat);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn commit_undo_refuses_when_the_branch_moved() {
+    let repo = based();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("a.txt", b"change\n");
+    repo.git(&["add", "a.txt"]);
+    let (writer, _) = repo.writer();
+    let made = writer.commit("change", false).await.unwrap();
+    repo.git(&["update-ref", "refs/heads/main", &base]);
+
+    assert_refused(
+        &repo,
+        &writer,
+        &format!(
+            "main has moved since this step (it was {}, it is now {}).",
+            short(&made),
+            short(&base)
+        ),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_run_checks_again_and_refuses_what_moved_after_the_plan() {
+    let repo = based();
+    repo.write("a.txt", b"change\n");
+    repo.git(&["add", "a.txt"]);
+    let (writer, _) = repo.writer();
+    let made = writer.commit("change", false).await.unwrap();
+    assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "in the terminal"]);
+    let now = repo.git(&["rev-parse", "HEAD"]);
+    let moved = repo.state();
+    let err = undo_newest(&writer).await.unwrap_err();
+    assert_eq!(
+        err.message,
+        format!(
+            "main has moved since this step (it was {}, it is now {}).",
+            short(&made),
+            short(&now)
+        )
+    );
+    assert_eq!(repo.state(), moved);
+}
+
+/// `main` tracks `.env`; `other` stops tracking it and ignores it.
+fn env_branches() -> TestRepo {
+    let repo = based();
+    repo.write(".env", b"committed\n");
+    repo.commit("env");
+    repo.git(&["switch", "-q", "-c", "other"]);
+    repo.git(&["rm", "-q", ".env"]);
+    repo.write(".gitignore", b".env\n");
+    repo.commit("ignore env");
+    repo.git(&["switch", "-q", "main"]);
+    repo
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn l2_merge_undo_refuses_when_an_ignored_file_is_in_the_way() {
+    let repo = env_branches();
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Done);
+    assert!(!repo.path().join(".env").exists());
+    repo.write(".env", b"mine\n");
+
+    assert_refused(
+        &repo,
+        &writer,
+        "Files Git does not track are where the undo would write: .env. Move them away first.",
+    )
+    .await;
+    assert_eq!(repo.read(".env"), b"mine\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn l2_switch_undo_refuses_when_an_ignored_file_is_in_the_way() {
+    let repo = env_branches();
+    let (writer, _) = repo.writer();
+    writer.branch_switch("other").await.unwrap();
+    assert!(!repo.path().join(".env").exists());
+    repo.write(".env", b"mine\n");
+
+    assert_refused(
+        &repo,
+        &writer,
+        "Files Git does not track are where the undo would write: .env. Move them away first.",
+    )
+    .await;
+    assert_eq!(repo.read(".env"), b"mine\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn commit_undo_refuses_when_the_commit_is_on_the_upstream() {
+    let remote = remote_with_commit();
+    let repo = TestRepo::clone_from(&remote);
+    repo.write("b.txt", b"b\n");
+    repo.git(&["add", "b.txt"]);
+    let (writer, _) = repo.writer();
+    writer.commit("b", false).await.unwrap();
+    assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+    repo.git(&["push", "-q", "origin", "main"]);
+    assert_refused(&repo, &writer, "This is already on origin/main.").await;
+
+    // An upstream that is a local branch.
+    let repo = based();
+    repo.git(&["switch", "-q", "-c", "feat"]);
+    repo.git(&["config", "branch.feat.remote", "."]);
+    repo.git(&["config", "branch.feat.merge", "refs/heads/main"]);
+    repo.write("f.txt", b"f\n");
+    repo.git(&["add", "f.txt"]);
+    let (writer, _) = repo.writer();
+    writer.commit("f", false).await.unwrap();
+    assert_eq!(writer.undo_plan().await.unwrap().refusal, None);
+    repo.git(&["update-ref", "refs/heads/main", "feat"]);
+    assert_refused(&repo, &writer, "This is already on main.").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn l5_old_stash_dropped_then_pruned_says_the_data_is_gone() {
+    let repo = based();
+    let (writer, _) = repo.writer();
+    writer.branch_create("kept", "main", false).await.unwrap();
+    repo.write("a.txt", b"stashed\n");
+    repo.git(&["stash", "push", "-q"]);
+    let entry = repo.git(&["rev-parse", "stash@{0}"]);
+    writer.stash_drop(0, &entry).await.unwrap();
+    repo.git(&["reflog", "expire", "--expire-unreachable=now", "--all"]);
+    repo.git(&["gc", "-q", "--prune=now"]);
+    assert!(!repo.try_git(&["cat-file", "-e", &entry]), "pruned");
+
+    assert_eq!(
+        writer.undo_plan().await.unwrap().refusal.as_deref(),
+        Some(DATA_GONE)
+    );
+    let drop = writer
+        .steps()
+        .steps
+        .into_iter()
+        .find(|s| s.number == 2)
+        .unwrap();
+    assert_eq!(drop.undo, UndoState::Cannot(CannotUndo::DataGone));
+    assert!(matches!(
+        writer.steps().target,
+        UndoTarget::Step { number: 1, .. }
+    ));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn l5_automatic_gc_is_off_for_the_apps_commands_while_a_dropped_stash_can_be_undone() {
+    let repo = based();
+    let gc = gc_hook(&repo);
+    repo.write("a.txt", b"stashed\n");
+    repo.git(&["stash", "push", "-q"]);
+    let entry = repo.git(&["rev-parse", "stash@{0}"]);
+    let (writer, oplog) = repo.writer();
+    writer.stash_drop(0, &entry).await.unwrap();
+    assert_eq!(gc_lines(&oplog, 1), 1);
+
+    repo.write("b.txt", b"b\n");
+    repo.git(&["add", "b.txt"]);
+    writer.commit("while held", false).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&gc).unwrap(), "0\nfalse\n");
+
+    undo_newest(&writer).await.unwrap();
+    assert_undone(&writer, 2);
+    undo_newest(&writer).await.unwrap();
+    assert_undone(&writer, 1);
+    assert_eq!(repo.git(&["rev-parse", "stash@{0}"]), entry);
+
+    writer.commit("no longer held", false).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&gc).unwrap(), "\n\n");
+}

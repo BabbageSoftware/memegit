@@ -1,37 +1,1248 @@
 //! References: what reference kinds record (the branch HEAD is on, the branches and the
 //! stash the arguments name), the checks on them, and their undo planners.
 //!
-//! A stub until Task 3: records nothing, and no reference step can be undone yet.
+//! Every undo here moves references only with commands that refuse to overwrite work:
+//! `update-ref` with the expected old value, `reset --keep`, `switch --no-overwrite-ignore`,
+//! `stash pop --index`, `stash store`. Each action's check runs first and refuses, naming
+//! what moved, when what the action would overwrite is no longer what the step left.
+//!
+//! Planners only read the two records and single references or objects (`steps()` runs
+//! them to fill `first_command`); whatever walks history, reads the index or the working
+//! tree is in the actions' checks.
 
-use crate::steps::CannotUndo;
-use crate::steps::engine::{PlanCtx, Planned, Refusal};
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Arc;
+
+use gix::ObjectId;
+use gix::bstr::{BStr, ByteSlice};
+
+use crate::read::status::{StatusRoute, status_route, status_with_git, status_with_gix};
+use crate::read::{lossy, read_error};
+use crate::steps::engine::{Action, ActionRun, Check, PlanCtx, Planned, Refusal, cut_list};
 use crate::steps::record::{HeadRecord, Recorded};
-use crate::steps::spec::StepSpec;
+use crate::steps::spec::{StepArgs, StepSpec, rev};
+use crate::steps::{CannotUndo, StepKind, UndoLine};
+use crate::write::branch_ops::local_name_for_remote;
+use crate::write::preview::PreviewKey;
+use crate::write::stash_ops::stash_ids;
 use crate::{Repo, Result};
+
+/// The stash's reference.
+const STASH: &str = "refs/stash";
+
+/// How much later a commit's time may be than the times of commits made after it, for the
+/// walk that asks whether an upstream reaches a commit: older commits are not walked.
+const CLOCK_SKEW_SECONDS: i64 = 24 * 60 * 60;
 
 /// What a reference kind recorded.
 #[derive(Default, Debug)]
-pub(crate) struct RefsRecord {}
+pub(crate) struct RefsRecord {
+    /// Full name → value (`None`: absent), the kind's references.
+    pub refs: Vec<(String, Option<ObjectId>)>,
+    /// `BranchDelete`: the `branch.<name>.<var>` entries of the repository's config file,
+    /// in file order; `None` for a setting written without a value.
+    pub branch_config: Vec<(String, Option<String>)>,
+    /// Stash kinds: the entries, newest first (commit, message).
+    pub stash: Vec<(ObjectId, String)>,
+    /// The kinds the published check covers: the full name of the upstream of HEAD's
+    /// branch, whose value is in `refs`.
+    pub upstream: Option<String>,
+}
+
+impl RefsRecord {
+    /// The value recorded for `full_name`; `None` when it was absent or not recorded.
+    pub fn value(&self, full_name: &str) -> Option<ObjectId> {
+        self.refs
+            .iter()
+            .find(|(name, _)| name == full_name)
+            .and_then(|(_, value)| *value)
+    }
+}
+
+/// The kinds whose undo needs a commit the step can leave reachable from no reference.
+fn holds_gc(kind: StepKind) -> bool {
+    use StepKind as K;
+    matches!(
+        kind,
+        K::StashDrop
+            | K::StashPop
+            | K::BranchDelete
+            | K::ResetSoft
+            | K::ResetMixed
+            | K::ResetHard
+            | K::Amend
+            | K::Rebase
+            | K::Pull
+    )
+}
+
+/// The kinds that make commits, checked against the upstream.
+fn publishes(kind: StepKind) -> bool {
+    use StepKind as K;
+    matches!(
+        kind,
+        K::Commit | K::Amend | K::CherryPick | K::Revert | K::Rebase | K::Pull | K::Merge
+    )
+}
 
 /// Records what `spec`'s kind can change among the references, with HEAD at `head`.
+/// In-process reads only; nothing at all for the kinds that change no reference.
 pub(crate) fn record(
-    _spec: &StepSpec,
-    _head: &HeadRecord,
-    _repo: &Repo,
+    spec: &StepSpec,
+    head: &HeadRecord,
+    repo: &Repo,
 ) -> Result<Recorded<RefsRecord>> {
-    Ok(Recorded {
-        record: RefsRecord::default(),
+    use StepKind as K;
+    let mut record = RefsRecord::default();
+    let branch = match head {
+        HeadRecord::Branch { name, .. } | HeadRecord::Unborn(name) => Some(name.as_str()),
+        HeadRecord::Detached(_) => None,
+    };
+    let mut names: Vec<String> = Vec::new();
+    let mut opened = None;
+    match (spec.kind, &spec.args) {
+        (
+            K::Commit
+            | K::Amend
+            | K::ResetSoft
+            | K::ResetMixed
+            | K::ResetHard
+            | K::Merge
+            | K::CherryPick
+            | K::Revert,
+            _,
+        ) => names.extend(branch.map(|b| format!("refs/heads/{b}"))),
+        (K::Rebase | K::Pull, _) => {
+            let gix = repo.gix_for_read()?;
+            record.refs = local_branches(&gix)?;
+            opened = Some(gix);
+        }
+        (K::BranchCreate, StepArgs::Create { name, .. }) => {
+            names.push(format!("refs/heads/{name}"));
+        }
+        (K::Switch, StepArgs::Switch { name }) => {
+            names.push(format!("refs/heads/{name}"));
+            // A remote branch: the switch may create its local branch.
+            if name.contains('/') {
+                let local = format!("refs/heads/{}", local_name_for_remote(repo, name));
+                if !names.contains(&local) {
+                    names.push(local);
+                }
+            }
+        }
+        (K::BranchRename, StepArgs::Rename { old, new }) => {
+            names.push(format!("refs/heads/{old}"));
+            names.push(format!("refs/heads/{new}"));
+        }
+        (K::BranchDelete, StepArgs::Delete { name, .. }) => {
+            names.push(format!("refs/heads/{name}"));
+            let gix = repo.gix_for_read()?;
+            record.branch_config = branch_config(&gix, name)?;
+            opened = Some(gix);
+        }
+        (K::StashSave | K::StashApply | K::StashPop | K::StashDrop, _) => {
+            names.push(STASH.into());
+            let gix = repo.gix_for_read()?;
+            record.stash = stash_list(repo, &gix)?;
+            opened = Some(gix);
+        }
+        _ => {}
+    }
+    if names.is_empty() && opened.is_none() {
+        return Ok(recorded(spec.kind, record));
+    }
+    let gix = match opened {
+        Some(gix) => gix,
+        None => repo.gix_for_read()?,
+    };
+    if publishes(spec.kind)
+        && let Some(b) = branch
+        && let Some(upstream) = upstream_of(&gix, b)
+    {
+        let known = names.contains(&upstream) || record.refs.iter().any(|(n, _)| *n == upstream);
+        if !known {
+            names.push(upstream.clone());
+        }
+        record.upstream = Some(upstream);
+    }
+    for name in names {
+        let value = ref_value(&gix, &name)?;
+        record.refs.push((name, value));
+    }
+    Ok(recorded(spec.kind, record))
+}
+
+fn recorded(kind: StepKind, record: RefsRecord) -> Recorded<RefsRecord> {
+    Recorded {
+        record,
         cannot: None,
-        holds_gc: false,
-    })
+        holds_gc: holds_gc(kind),
+    }
 }
 
 /// Whether the references recorded differ.
-pub(crate) fn changed(_before: &RefsRecord, _after: &RefsRecord) -> bool {
-    false
+pub(crate) fn changed(before: &RefsRecord, after: &RefsRecord) -> bool {
+    before.refs != after.refs
+        || before.stash != after.stash
+        || before.branch_config != after.branch_config
+}
+
+/// The value of reference `full_name` (`None`: absent). A reference that points at an
+/// object directly is not peeled, so a value whose object is gone still reads.
+fn ref_value(gix: &gix::Repository, full_name: &str) -> Result<Option<ObjectId>> {
+    let found = gix
+        .try_find_reference(full_name)
+        .map_err(|e| read_error("Could not read the references.", e))?;
+    let Some(mut reference) = found else {
+        return Ok(None);
+    };
+    if let Some(id) = reference.target().try_id() {
+        return Ok(Some(id.to_owned()));
+    }
+    Ok(reference.peel_to_id().ok().map(|id| id.detach()))
+}
+
+/// Every `refs/heads/*` with its value, by name.
+fn local_branches(gix: &gix::Repository) -> Result<Vec<(String, Option<ObjectId>)>> {
+    let failed = |e: &dyn std::fmt::Display| read_error("Could not list the branches.", e);
+    let platform = gix.references().map_err(|e| failed(&e))?;
+    let mut branches = Vec::new();
+    for reference in platform.local_branches().map_err(|e| failed(&e))? {
+        let mut reference = reference.map_err(|e| failed(&e))?;
+        let name = lossy(reference.name().as_bstr());
+        let value = match reference.target().try_id() {
+            Some(id) => Some(id.to_owned()),
+            None => reference.peel_to_id().ok().map(|id| id.detach()),
+        };
+        branches.push((name, value));
+    }
+    branches.sort();
+    Ok(branches)
+}
+
+/// The full name of branch `b`'s upstream from `branch.<b>.remote` and `.merge`:
+/// `refs/heads/<merge's branch>` for `remote = .`, else `refs/remotes/<remote>/<branch>`.
+fn upstream_of(gix: &gix::Repository, b: &str) -> Option<String> {
+    let config = gix.config_snapshot();
+    let value = |key: &str| {
+        config
+            .plumbing()
+            .string_by("branch", Some(b.as_bytes().as_bstr()), key)
+            .map(|v| lossy(v.as_ref()))
+    };
+    let (remote, merge) = (value("remote")?, value("merge")?);
+    let branch = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
+    Some(if remote == "." {
+        format!("refs/heads/{branch}")
+    } else {
+        format!("refs/remotes/{remote}/{branch}")
+    })
+}
+
+/// A `branch.<name>.<var>` setting, and its value (`None`: written without one).
+type Setting = (String, Option<String>);
+
+/// The `branch.<name>.<var>` entries of the repository's own config file, in file order.
+fn branch_config(gix: &gix::Repository, name: &str) -> Result<Vec<Setting>> {
+    use gix::config::parse::{EventRef, Events};
+    let unreadable =
+        |e: &dyn std::fmt::Display| read_error("Could not read the repository's settings.", e);
+    let path = gix.common_dir().join("config");
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(unreadable(&e)),
+    };
+    let events = Events::from_bytes(&bytes, None).map_err(|e| unreadable(&e))?;
+    let value = |raw: &[u8]| lossy(gix::config::value::normalize(raw.as_bstr()).as_ref());
+    let mut settings = Vec::new();
+    let mut inside = false;
+    // The setting being read; its value once one is seen.
+    let mut pending: Option<Setting> = None;
+    // Whether the setting being read has its `=`: without one it has no value, though the
+    // parser still reports an empty one.
+    let mut separated = false;
+    let mut continued: Vec<u8> = Vec::new();
+    let finish = |pending: &mut Option<Setting>, settings: &mut Vec<Setting>| {
+        if let Some((var, value)) = pending.take() {
+            settings.push((format!("branch.{name}.{var}"), value));
+        }
+    };
+    for event in events.iter() {
+        match event {
+            EventRef::SectionHeader {
+                name: section,
+                subsection_name,
+                ..
+            } => {
+                finish(&mut pending, &mut settings);
+                inside = section.eq_ignore_ascii_case(b"branch")
+                    && subsection_name.is_some_and(|s| s == name.as_bytes().as_bstr());
+            }
+            EventRef::SectionValueName(var) if inside => {
+                finish(&mut pending, &mut settings);
+                pending = Some((lossy(var), None));
+                separated = false;
+            }
+            EventRef::KeyValueSeparator if inside => separated = true,
+            EventRef::Value(raw) if inside => {
+                if separated && let Some((_, v)) = pending.as_mut() {
+                    *v = Some(value(raw));
+                }
+                finish(&mut pending, &mut settings);
+            }
+            EventRef::ValueNotDone(raw) if inside => continued.extend_from_slice(raw),
+            EventRef::ValueDone(raw) if inside => {
+                continued.extend_from_slice(raw);
+                if let Some((_, v)) = pending.as_mut() {
+                    *v = Some(value(&continued));
+                }
+                continued.clear();
+                finish(&mut pending, &mut settings);
+            }
+            _ => {}
+        }
+    }
+    finish(&mut pending, &mut settings);
+    Ok(settings)
+}
+
+/// The stash entries, newest first, each with its message.
+fn stash_list(repo: &Repo, gix: &gix::Repository) -> Result<Vec<(ObjectId, String)>> {
+    let ids = stash_ids(repo)?;
+    let failed = |e: &dyn std::fmt::Display| read_error("Could not read the stash.", e);
+    let mut messages = Vec::new();
+    if let Some(reference) = gix.try_find_reference(STASH).map_err(|e| failed(&e))? {
+        let mut platform = reference.log_iter();
+        if let Some(lines) = platform.rev().map_err(|e| failed(&e))? {
+            for line in lines {
+                messages.push(lossy(line.map_err(|e| failed(&e))?.message.as_ref()));
+            }
+        }
+    }
+    Ok(ids
+        .into_iter()
+        .enumerate()
+        .map(|(at, id)| (id, messages.get(at).cloned().unwrap_or_default()))
+        .collect())
+}
+
+// ----- checks -----
+
+type Outcome = std::result::Result<(), Refusal>;
+
+/// A check that can run more than once: before the action, and again (as the check its
+/// guard captures) when an undo that stopped half-way is finished. Each check here
+/// compares the repository with values the step recorded, which the earlier actions of
+/// the same undo never change, so the check captured later is the same check.
+type Shared = Arc<dyn Fn(&Repo) -> Outcome + Send + Sync>;
+
+fn action(run: ActionRun, check: Shared) -> Action {
+    let again = check.clone();
+    Action {
+        run,
+        check: Box::new(move |repo: &Repo| check(repo)),
+        guard: Arc::new(move |_: &Repo| {
+            let check = again.clone();
+            Ok(Box::new(move |repo: &Repo| check(repo)) as Check)
+        }),
+    }
+}
+
+fn git(key: PreviewKey, args: &[&str]) -> ActionRun {
+    ActionRun::Git {
+        key,
+        args: args.iter().map(|a| a.to_string()).collect(),
+        stdin: None,
+        literal: false,
+    }
+}
+
+fn all(checks: Vec<Shared>) -> Shared {
+    Arc::new(move |repo: &Repo| checks.iter().try_for_each(|check| check(repo)))
+}
+
+fn nothing_to_check() -> Shared {
+    Arc::new(|_: &Repo| Ok(()))
+}
+
+fn failed(e: crate::CoreError) -> Refusal {
+    Refusal::Failed(e)
+}
+
+fn unreadable(e: impl std::fmt::Display) -> Refusal {
+    Refusal::Failed(read_error("Could not read the repository.", e))
+}
+
+fn short(id: &ObjectId) -> String {
+    id.to_hex_with_len(7).to_string()
+}
+
+fn line(text: impl Into<String>) -> UndoLine {
+    UndoLine {
+        text: text.into(),
+        paths: Vec::new(),
+    }
+}
+
+/// What moved: `main has moved since this step (it was a1b2c3d, it is now d4e5f6a).`, or
+/// for a branch the step had removed, `There is a branch named feat now; …`.
+fn moved_sentence(full: &str, was: Option<ObjectId>, now: Option<ObjectId>) -> String {
+    let name = rev(full);
+    match (was, now) {
+        (None, _) => format!("There is a branch named {name} now; this step had removed it."),
+        (Some(was), Some(now)) => format!(
+            "{name} has moved since this step (it was {}, it is now {}).",
+            short(&was),
+            short(&now)
+        ),
+        (Some(was), None) => format!(
+            "{name} has moved since this step (it was {}, it is now deleted).",
+            short(&was)
+        ),
+    }
+}
+
+/// Reference `full` is still at `expected` (`None`: still absent).
+fn ref_at(full: String, expected: Option<ObjectId>) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        let now = ref_value(&gix, &full).map_err(failed)?;
+        if now == expected {
+            return Ok(());
+        }
+        Err(Refusal::Moved(moved_sentence(&full, expected, now)))
+    })
+}
+
+/// HEAD is still detached at `expected`.
+fn head_at(expected: ObjectId) -> Shared {
+    Arc::new(
+        move |repo: &Repo| match HeadRecord::read(repo).map_err(failed)? {
+            HeadRecord::Detached(id) if id == expected => Ok(()),
+            HeadRecord::Detached(id) => Err(Refusal::Moved(format!(
+                "HEAD has moved since this step (it was {}, it is now {}).",
+                short(&expected),
+                short(&id)
+            ))),
+            now => Err(Refusal::Moved(format!(
+                "You are {} now; this step was made at {} (detached).",
+                now.describe(),
+                short(&expected)
+            ))),
+        },
+    )
+}
+
+/// `refs/stash` is still at `expected` (`None`: absent).
+fn stash_at(expected: Option<ObjectId>) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        if ref_value(&gix, STASH).map_err(failed)? == expected {
+            Ok(())
+        } else {
+            Err(Refusal::Moved(
+                "The stash has changed since this step.".into(),
+            ))
+        }
+    })
+}
+
+fn data(ids: Vec<ObjectId>) -> Shared {
+    Arc::new(move |repo: &Repo| data_exists(repo, &ids))
+}
+
+/// Refuses with the data-gone refusal unless every object is in the repository (commits
+/// with their trees; stash commits with their parents).
+///
+/// A commit's parents are not looked at here: the parents of a shallow clone's oldest
+/// commit are missing by design. The stash actions pass a stash commit's parents (HEAD,
+/// the index and the untracked files at the stash) as well.
+pub(crate) fn data_exists(repo: &Repo, ids: &[ObjectId]) -> std::result::Result<(), Refusal> {
+    let gix = repo.gix_for_read().map_err(failed)?;
+    for &id in ids {
+        let Some(object) = gix.try_find_object(id).map_err(unreadable)? else {
+            return Err(Refusal::Cannot(CannotUndo::DataGone));
+        };
+        if object.kind == gix::object::Kind::Commit {
+            let tree = object.into_commit().tree_id().map_err(unreadable)?;
+            if !gix.has_object(tree) {
+                return Err(Refusal::Cannot(CannotUndo::DataGone));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The stash commit `commit`, its parents and their trees exist.
+fn stash_data(commit: ObjectId) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        data_exists(repo, &[commit])?;
+        let gix = repo.gix_for_read().map_err(failed)?;
+        let parents: Vec<ObjectId> = gix
+            .find_commit(commit)
+            .map_err(unreadable)?
+            .parent_ids()
+            .map(|id| id.detach())
+            .collect();
+        data_exists(repo, &parents)
+    })
+}
+
+/// `Files Git does not track are where the undo would write: …`
+fn in_the_way_sentence(paths: &[String]) -> String {
+    format!(
+        "Files Git does not track are where the undo would write: {}. Move them away first.",
+        cut_list(paths)
+    )
+}
+
+/// Where a switch or reset goes: a fixed commit, or wherever a branch is when the check
+/// runs (a switch goes to the branch as it is then).
+enum Goal {
+    Commit(ObjectId),
+    Branch(String),
+}
+
+/// Nothing Git does not track is where moving the working tree from HEAD to `goal` would
+/// write: every path added or changed in the goal's tree is looked at on disk.
+fn nothing_in_the_way(goal: Goal) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        let target = match &goal {
+            Goal::Commit(id) => *id,
+            Goal::Branch(full) => match ref_value(&gix, full).map_err(failed)? {
+                Some(id) => id,
+                // Git refuses to switch to a branch that is not there.
+                None => return Ok(()),
+            },
+        };
+        let Some(object) = gix.try_find_object(target).map_err(unreadable)? else {
+            return Err(Refusal::Cannot(CannotUndo::DataGone));
+        };
+        let target_tree = object
+            .try_into_commit()
+            .map_err(unreadable)?
+            .tree()
+            .map_err(unreadable)?;
+        let head_tree = match gix.head_commit() {
+            Ok(commit) => commit.tree().map_err(unreadable)?,
+            Err(_) => gix.empty_tree(),
+        };
+        let options = gix::diff::Options::default().with_rewrites(None);
+        let changes = gix
+            .diff_tree_to_tree(Some(&head_tree), Some(&target_tree), options)
+            .map_err(unreadable)?;
+        let index = gix.index_or_empty().map_err(unreadable)?;
+        let mut found = Vec::new();
+        for change in &changes {
+            if matches!(
+                change,
+                gix::object::tree::diff::ChangeDetached::Deletion { .. }
+            ) || !change.entry_mode().is_blob_or_symlink()
+            {
+                continue;
+            }
+            let path = change.location();
+            if occupied(repo.workdir(), path, &index) {
+                found.push(lossy(path));
+            }
+        }
+        if found.is_empty() {
+            Ok(())
+        } else {
+            Err(Refusal::Moved(in_the_way_sentence(&found)))
+        }
+    })
+}
+
+/// Whether writing `rel` would overwrite something Git does not track: `rel`, or a proper
+/// prefix of it, exists on disk (no link followed) as a file or link not in the index; or
+/// `rel` is a folder holding such a file.
+fn occupied(workdir: &Path, rel: &BStr, index: &gix::index::File) -> bool {
+    let on_disk = |path: &BStr| {
+        gix::path::from_bstr(path)
+            .ok()
+            .and_then(|path| std::fs::symlink_metadata(workdir.join(path)).ok())
+    };
+    let prefix_taken = rel.find_iter("/").any(|at| {
+        let prefix = &rel[..at];
+        on_disk(prefix).is_some_and(|m| !m.is_dir()) && index.entry_by_path(prefix).is_none()
+    });
+    if prefix_taken {
+        return true;
+    }
+    match on_disk(rel) {
+        None => false,
+        Some(meta) if meta.is_dir() => untracked_inside(workdir, rel, index),
+        Some(_) => index.entry_by_path(rel).is_none(),
+    }
+}
+
+/// Whether folder `rel` holds, at any depth, a file or link that is not in the index.
+fn untracked_inside(workdir: &Path, rel: &BStr, index: &gix::index::File) -> bool {
+    let Some(entries) = gix::path::from_bstr(rel)
+        .ok()
+        .and_then(|folder| std::fs::read_dir(workdir.join(folder)).ok())
+    else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let Ok(name) = gix::path::into_bstr(std::path::PathBuf::from(entry.file_name())) else {
+            // A name that is not text cannot be in the index.
+            return true;
+        };
+        let mut path = rel.to_owned();
+        path.push(b'/');
+        path.extend_from_slice(gix::path::to_unix_separators_on_windows(name).as_ref());
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => untracked_inside(workdir, path.as_bstr(), index),
+            Ok(_) => index.entry_by_path(path.as_bstr()).is_none(),
+            Err(_) => true,
+        }
+    })
+}
+
+/// Whether `tip` reaches `target` by its parents (a commit reaches itself). Commits much
+/// older than `target` are not walked.
+fn reaches(
+    gix: &gix::Repository,
+    tip: ObjectId,
+    target: ObjectId,
+) -> std::result::Result<bool, Refusal> {
+    use gix::revision::walk::Sorting;
+    use gix::traverse::commit::simple::CommitTimeOrder;
+    if tip == target {
+        return Ok(true);
+    }
+    let seconds = gix
+        .find_commit(target)
+        .map_err(unreadable)?
+        .time()
+        .map_err(unreadable)?
+        .seconds
+        - CLOCK_SKEW_SECONDS;
+    let walk = gix
+        .rev_walk([tip])
+        .sorting(Sorting::ByCommitTimeCutoff {
+            order: CommitTimeOrder::NewestFirst,
+            seconds,
+        })
+        .all()
+        .map_err(unreadable)?;
+    for info in walk {
+        if info.map_err(unreadable)?.id == target {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Refuses when the step's result `made` is on `upstream` now and was not when the step
+/// ended: the commits it made have been published since. `merges_only`: only a result
+/// with two parents (a merge commit) counts.
+fn not_published(
+    upstream: String,
+    at_end: Option<ObjectId>,
+    made: ObjectId,
+    merges_only: bool,
+) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        if merges_only {
+            let commit = gix.find_commit(made).map_err(unreadable)?;
+            if commit.parent_ids().count() < 2 {
+                return Ok(());
+            }
+        }
+        let Some(now) = ref_value(&gix, &upstream).map_err(failed)? else {
+            return Ok(());
+        };
+        if Some(now) == at_end || !reaches(&gix, now, made)? {
+            return Ok(());
+        }
+        let reached_at_end = match at_end {
+            Some(end) => reaches(&gix, end, made)?,
+            None => false,
+        };
+        if reached_at_end {
+            return Ok(());
+        }
+        Err(Refusal::Moved(format!(
+            "This is already on {}.",
+            rev(&upstream)
+        )))
+    })
+}
+
+/// The published check of a step that made commits on HEAD's branch, when the branch has
+/// an upstream.
+fn published_check(ctx: &PlanCtx<'_>, merges_only: bool) -> Option<Shared> {
+    let upstream = ctx.after.refs.upstream.clone()?;
+    let HeadRecord::Branch { id: made, .. } = ctx.after.head else {
+        return None;
+    };
+    let at_end = ctx.after.refs.value(&upstream);
+    Some(not_published(upstream, at_end, made, merges_only))
+}
+
+/// The tracked paths a stash holds are as the step left them (no staged or unstaged
+/// change now), and its untracked paths are absent on disk.
+fn stash_paths_as_left(made: ObjectId) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        let commit = gix.find_commit(made).map_err(unreadable)?;
+        let parents: Vec<ObjectId> = commit.parent_ids().map(|id| id.detach()).collect();
+        let tree_of = |id: ObjectId| -> std::result::Result<gix::Tree<'_>, Refusal> {
+            gix.find_commit(id)
+                .map_err(unreadable)?
+                .tree()
+                .map_err(unreadable)
+        };
+        let Some(&first) = parents.first() else {
+            return Ok(());
+        };
+        let base = tree_of(first)?;
+        // The working tree's changes, and the index's (a change staged, then undone in
+        // the working tree, is only in the index commit).
+        let mut tracked = changed_paths(&gix, &base, &commit.tree().map_err(unreadable)?)?;
+        if let Some(&index_commit) = parents.get(1) {
+            tracked.extend(changed_paths(&gix, &base, &tree_of(index_commit)?)?);
+        }
+        let untracked = match parents.get(2) {
+            Some(&id) => changed_paths(&gix, &gix.empty_tree(), &tree_of(id)?)?,
+            None => BTreeSet::new(),
+        };
+
+        let status = current_status(repo)?;
+        let touched = |path: &str| {
+            status
+                .staged
+                .iter()
+                .chain(status.unstaged.iter())
+                .flat_map(|f| std::iter::once(&f.path).chain(f.old_path.as_ref()))
+                .chain(status.conflicted.iter())
+                .any(|p| p == path || (p.ends_with('/') && path.starts_with(p.as_str())))
+        };
+        let changed: Vec<String> = tracked.into_iter().filter(|p| touched(p)).collect();
+        if !changed.is_empty() {
+            return Err(Refusal::Moved(format!(
+                "These files changed after this step: {}.",
+                cut_list(&changed)
+            )));
+        }
+        let workdir = repo.workdir();
+        let present: Vec<String> = untracked
+            .into_iter()
+            .filter(|p| on_disk_or_beneath_a_file(workdir, p))
+            .collect();
+        if !present.is_empty() {
+            return Err(Refusal::Moved(in_the_way_sentence(&present)));
+        }
+        Ok(())
+    })
+}
+
+/// Whether `rel` exists on disk (no link followed), or a proper prefix of it is a file or
+/// link.
+fn on_disk_or_beneath_a_file(workdir: &Path, rel: &str) -> bool {
+    let meta = |p: &str| std::fs::symlink_metadata(workdir.join(p));
+    meta(rel).is_ok()
+        || rel
+            .match_indices('/')
+            .any(|(at, _)| meta(&rel[..at]).is_ok_and(|m| !m.is_dir()))
+}
+
+/// The file paths (blobs and links) that differ between trees `a` and `b`.
+fn changed_paths(
+    gix: &gix::Repository,
+    a: &gix::Tree<'_>,
+    b: &gix::Tree<'_>,
+) -> std::result::Result<BTreeSet<String>, Refusal> {
+    let options = gix::diff::Options::default().with_rewrites(None);
+    let changes = gix
+        .diff_tree_to_tree(Some(a), Some(b), options)
+        .map_err(unreadable)?;
+    Ok(changes
+        .iter()
+        .filter(|c| {
+            c.entry_mode().is_blob_or_symlink()
+                || c.source_entry_mode_and_id().0.is_blob_or_symlink()
+        })
+        .map(|c| lossy(c.location()))
+        .collect())
+}
+
+/// The status as memegit reads it: in-process, or through `git status` when the
+/// repository configures a filter driver.
+fn current_status(repo: &Repo) -> std::result::Result<crate::read::status::Status, Refusal> {
+    match status_route(repo).map_err(failed)? {
+        StatusRoute::InProcess => status_with_gix(repo).map_err(failed),
+        StatusRoute::Git => {
+            let git = crate::platform::locate_git().map_err(failed)?;
+            status_with_git(repo, &git).map_err(failed)
+        }
+    }
+}
+
+// ----- actions that Task 5's planners share -----
+
+/// `memegit: undo <title>`, on one line.
+fn reason(ctx: &PlanCtx<'_>) -> String {
+    format!("memegit: undo {}", ctx.title.replace(['\r', '\n'], " "))
+}
+
+/// [`move_head_back`]'s command and check.
+fn move_head(ctx: &PlanCtx<'_>) -> std::result::Result<(ActionRun, Shared), Refusal> {
+    let reason = reason(ctx);
+    match (&ctx.before.head, &ctx.after.head) {
+        (HeadRecord::Unborn(was), HeadRecord::Branch { name, id }) if was == name => {
+            let full = format!("refs/heads/{name}");
+            let run = git(
+                PreviewKey::UndoDeleteFirstCommit,
+                &["update-ref", "-m", &reason, "-d", &full, &id.to_string()],
+            );
+            Ok((run, ref_at(full, Some(*id))))
+        }
+        (HeadRecord::Branch { name: was, id: old }, HeadRecord::Branch { name, id: new })
+            if was == name =>
+        {
+            let full = format!("refs/heads/{name}");
+            let run = git(
+                PreviewKey::UndoMoveBranch,
+                &[
+                    "update-ref",
+                    "-m",
+                    &reason,
+                    &full,
+                    &old.to_string(),
+                    &new.to_string(),
+                ],
+            );
+            Ok((run, all(vec![ref_at(full, Some(*new)), data(vec![*old])])))
+        }
+        (HeadRecord::Detached(old), HeadRecord::Detached(new)) => {
+            let run = git(
+                PreviewKey::UndoMoveDetached,
+                &[
+                    "update-ref",
+                    "--no-deref",
+                    "-m",
+                    &reason,
+                    "HEAD",
+                    &old.to_string(),
+                    &new.to_string(),
+                ],
+            );
+            Ok((run, all(vec![head_at(*new), data(vec![*old])])))
+        }
+        _ => Err(Refusal::Cannot(CannotUndo::NotSupported)),
+    }
+}
+
+/// HEAD's branch (or detached HEAD) back from `after` to `before` with `update-ref` (`-d`
+/// when `before` is unborn); its check: the reference is at after, and the commit it goes
+/// back to exists. Reason `memegit: undo <title>`.
+#[allow(dead_code)] // used by Task 5 (`mixed.rs`)
+pub(crate) fn move_head_back(ctx: &PlanCtx<'_>) -> std::result::Result<Action, Refusal> {
+    move_head(ctx).map(|(run, check)| action(run, check))
+}
+
+/// [`reset_keep_back`]'s command and check.
+fn reset_keep(ctx: &PlanCtx<'_>) -> std::result::Result<(ActionRun, Shared), Refusal> {
+    let (target, at) = match (&ctx.before.head, &ctx.after.head) {
+        (HeadRecord::Branch { name: was, id: old }, HeadRecord::Branch { name, id: new })
+            if was == name =>
+        {
+            (*old, ref_at(format!("refs/heads/{name}"), Some(*new)))
+        }
+        (HeadRecord::Detached(old), HeadRecord::Detached(new)) => (*old, head_at(*new)),
+        _ => return Err(Refusal::Cannot(CannotUndo::NotSupported)),
+    };
+    let run = git(
+        PreviewKey::UndoResetKeep,
+        &[
+            "reset",
+            "--quiet",
+            "--keep",
+            "--end-of-options",
+            &target.to_string(),
+            "--",
+        ],
+    );
+    let check = all(vec![
+        at,
+        data(vec![target]),
+        nothing_in_the_way(Goal::Commit(target)),
+    ]);
+    Ok((run, check))
+}
+
+/// `git reset --quiet --keep --end-of-options <before> --`; checks: HEAD's branch at
+/// after, the commit exists, nothing in the way (paths the move would create, untracked
+/// or ignored on disk).
+#[allow(dead_code)] // used by Task 5 (`mixed.rs`)
+pub(crate) fn reset_keep_back(ctx: &PlanCtx<'_>) -> std::result::Result<Action, Refusal> {
+    reset_keep(ctx).map(|(run, check)| action(run, check))
+}
+
+/// `git stash store --message=<message> <commit>`; check: `refs/stash` is at `expected`
+/// (None: absent); data exists (the commit, its parents and their trees).
+pub(crate) fn stash_store(commit: ObjectId, message: &str, expected: Option<ObjectId>) -> Action {
+    let run = git(
+        PreviewKey::UndoStashStore,
+        &[
+            "stash",
+            "store",
+            &format!("--message={message}"),
+            &commit.to_string(),
+        ],
+    );
+    action(run, all(vec![stash_at(expected), stash_data(commit)]))
+}
+
+/// "Moves main back to a1b2c3d." (or the first-commit / detached wording), with the
+/// kind's ending: a commit's changes stay staged, an amend names the commit before it, an
+/// operation says where the branch was.
+pub(crate) fn moved_line(ctx: &PlanCtx<'_>) -> UndoLine {
+    use StepKind as K;
+    const STAYS: &str = "; the changes stay staged.";
+    let moves = match &ctx.before.head {
+        HeadRecord::Unborn(name) if ctx.spec.kind == K::Commit => {
+            return line(format!("Removes the first commit of {name}{STAYS}"));
+        }
+        HeadRecord::Unborn(name) => return line(format!("Removes the first commit of {name}.")),
+        HeadRecord::Branch { name, id } => format!("Moves {name} back to {}", short(id)),
+        HeadRecord::Detached(id) => format!("Moves the detached HEAD back to {}", short(id)),
+    };
+    let operation = match ctx.spec.kind {
+        K::Merge => Some("merge"),
+        K::Pull => Some("pull"),
+        K::Rebase => Some("rebase"),
+        K::CherryPick => Some("cherry-pick"),
+        K::Revert => Some("revert"),
+        _ => None,
+    };
+    line(match (ctx.spec.kind, operation) {
+        (K::Commit, _) => format!("{moves}{STAYS}"),
+        (K::Amend, _) => format!("{moves}, the commit before the amend{STAYS}"),
+        (_, Some(op)) => format!("{moves}, where it was before the {op}."),
+        _ => format!("{moves}."),
+    })
+}
+
+// ----- planners -----
+
+fn planned(lines: Vec<UndoLine>, actions: Vec<Action>) -> Planned {
+    Planned {
+        lines,
+        actions,
+        notes: Vec::new(),
+        commit_message: None,
+    }
+}
+
+fn not_supported<T>() -> std::result::Result<T, Refusal> {
+    Err(Refusal::Cannot(CannotUndo::NotSupported))
 }
 
 /// The undo of a reference step.
-pub(crate) fn plan(_ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
-    Err(Refusal::Cannot(CannotUndo::NotSupported))
+pub(crate) fn plan(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    use StepKind as K;
+    match ctx.spec.kind {
+        K::Commit | K::Amend | K::ResetSoft => undo_commit(ctx),
+        K::Merge | K::Pull | K::Rebase | K::CherryPick | K::Revert => undo_operation(ctx),
+        K::BranchCreate => undo_create(ctx),
+        K::Switch | K::CheckoutDetached => undo_switch(ctx),
+        K::BranchRename => undo_rename(ctx),
+        K::BranchDelete => undo_delete(ctx),
+        K::StashSave => undo_stash(ctx),
+        K::StashDrop => undo_drop(ctx),
+        _ => not_supported(),
+    }
+}
+
+/// Commit, amend, soft reset: the branch back with `update-ref`; the changes stay staged.
+fn undo_commit(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    let (run, mut check) = move_head(ctx)?;
+    if ctx.spec.kind != StepKind::ResetSoft
+        && let Some(published) = published_check(ctx, false)
+    {
+        check = all(vec![check, published]);
+    }
+    let mut lines = vec![moved_line(ctx)];
+    let mut commit_message = None;
+    if ctx.spec.kind == StepKind::Commit {
+        lines.push(line(
+            "The message goes back to the commit box if it is empty.",
+        ));
+        commit_message = message_of(ctx);
+    }
+    Ok(Planned {
+        commit_message,
+        ..planned(lines, vec![action(run, check)])
+    })
+}
+
+/// The full message of the commit the step made.
+fn message_of(ctx: &PlanCtx<'_>) -> Option<String> {
+    let id = match ctx.after.head {
+        HeadRecord::Branch { id, .. } | HeadRecord::Detached(id) => id,
+        HeadRecord::Unborn(_) => return None,
+    };
+    let gix = ctx.repo.gix_for_read().ok()?;
+    let commit = gix.find_commit(id).ok()?;
+    Some(lossy(commit.message_raw_sloppy()))
+}
+
+/// Merge, pull, rebase, cherry-pick, revert: the branch and its files back with `reset
+/// --keep`; for rebase and pull, every other branch it moved back with `update-ref`.
+fn undo_operation(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    let kind = ctx.spec.kind;
+    let (run, mut check) = reset_keep(ctx)?;
+    if let Some(published) = published_check(ctx, kind == StepKind::Merge) {
+        check = all(vec![check, published]);
+    }
+    let mut actions = vec![action(run, check)];
+    let mut lines = vec![moved_line(ctx)];
+    if matches!(kind, StepKind::Rebase | StepKind::Pull) {
+        let current = match &ctx.after.head {
+            HeadRecord::Branch { name, .. } => Some(format!("refs/heads/{name}")),
+            _ => None,
+        };
+        let reason = reason(ctx);
+        let mut also = Vec::new();
+        for (full, was) in &ctx.before.refs.refs {
+            if !full.starts_with("refs/heads/") || current.as_ref() == Some(full) {
+                continue;
+            }
+            // A branch the operation created is left alone.
+            let (Some(was), Some(now)) = (*was, ctx.after.refs.value(full)) else {
+                continue;
+            };
+            if was == now {
+                continue;
+            }
+            let run = git(
+                PreviewKey::UndoMoveBranch,
+                &[
+                    "update-ref",
+                    "-m",
+                    &reason,
+                    full,
+                    &was.to_string(),
+                    &now.to_string(),
+                ],
+            );
+            actions.push(action(
+                run,
+                all(vec![ref_at(full.clone(), Some(now)), data(vec![was])]),
+            ));
+            also.push(rev(full));
+        }
+        if !also.is_empty() {
+            lines.push(UndoLine {
+                text: "Also moves back:".into(),
+                paths: also,
+            });
+        }
+    }
+    if kind == StepKind::Pull {
+        lines.push(line("What the pull fetched stays."));
+    }
+    Ok(planned(lines, actions))
+}
+
+/// Back to where HEAD was before the step, with `switch --no-overwrite-ignore`.
+fn switch_back(ctx: &PlanCtx<'_>) -> std::result::Result<(Action, UndoLine), Refusal> {
+    match &ctx.before.head {
+        HeadRecord::Branch { name, .. } => {
+            let run = git(
+                PreviewKey::UndoSwitch,
+                &[
+                    "switch",
+                    "--no-overwrite-ignore",
+                    "--no-guess",
+                    "--end-of-options",
+                    name,
+                ],
+            );
+            let check = nothing_in_the_way(Goal::Branch(format!("refs/heads/{name}")));
+            Ok((
+                action(run, check),
+                line(format!("Switches back to {name}.")),
+            ))
+        }
+        HeadRecord::Detached(id) => {
+            let run = git(
+                PreviewKey::UndoSwitchDetach,
+                &[
+                    "switch",
+                    "--no-overwrite-ignore",
+                    "--detach",
+                    "--end-of-options",
+                    &id.to_string(),
+                ],
+            );
+            let check = all(vec![data(vec![*id]), nothing_in_the_way(Goal::Commit(*id))]);
+            Ok((
+                action(run, check),
+                line(format!("Switches back to {} (detached).", short(id))),
+            ))
+        }
+        HeadRecord::Unborn(_) => not_supported(),
+    }
+}
+
+/// `git branch -D <name>`, checked at the value the step left.
+fn delete_branch(name: &str, expected: ObjectId) -> Action {
+    let run = git(
+        PreviewKey::BranchDeleteForce,
+        &["branch", "-D", "--end-of-options", name],
+    );
+    action(run, ref_at(format!("refs/heads/{name}"), Some(expected)))
+}
+
+/// Create branch: switch back if it switched, then delete it.
+fn undo_create(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    let StepArgs::Create { name, checkout, .. } = &ctx.spec.args else {
+        return not_supported();
+    };
+    let Some(made) = ctx.after.refs.value(&format!("refs/heads/{name}")) else {
+        return not_supported();
+    };
+    let mut actions = Vec::new();
+    let mut lines = Vec::new();
+    if *checkout {
+        let (back, said) = switch_back(ctx)?;
+        actions.push(back);
+        lines.push(said);
+    }
+    actions.push(delete_branch(name, made));
+    lines.push(line(format!("Deletes the branch {name}.")));
+    Ok(planned(lines, actions))
+}
+
+/// Switch, check out: back to where HEAD was; a branch the switch created is deleted.
+fn undo_switch(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    let (back, said) = switch_back(ctx)?;
+    let mut actions = vec![back];
+    let mut lines = vec![said];
+    for (full, was) in &ctx.before.refs.refs {
+        if was.is_some() {
+            continue;
+        }
+        let (Some(made), Some(local)) =
+            (ctx.after.refs.value(full), full.strip_prefix("refs/heads/"))
+        else {
+            continue;
+        };
+        actions.push(delete_branch(local, made));
+        lines.push(line(format!(
+            "Deletes the branch {local}, which the switch created."
+        )));
+    }
+    Ok(planned(lines, actions))
+}
+
+/// Rename: `git branch --move <new> <old>`.
+fn undo_rename(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    let StepArgs::Rename { old, new } = &ctx.spec.args else {
+        return not_supported();
+    };
+    let new_full = format!("refs/heads/{new}");
+    let check = all(vec![
+        ref_at(new_full.clone(), ctx.after.refs.value(&new_full)),
+        ref_at(format!("refs/heads/{old}"), None),
+    ]);
+    let run = git(
+        PreviewKey::BranchRename,
+        &["branch", "--move", "--end-of-options", new, old],
+    );
+    Ok(planned(
+        vec![line(format!("Renames {new} back to {old}."))],
+        vec![action(run, check)],
+    ))
+}
+
+/// Delete: the branch again at its commit, then each of its settings.
+fn undo_delete(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    let StepArgs::Delete { name, .. } = &ctx.spec.args else {
+        return not_supported();
+    };
+    let full = format!("refs/heads/{name}");
+    let Some(id) = ctx.before.refs.value(&full) else {
+        return not_supported();
+    };
+    let run = git(
+        PreviewKey::BranchCreate,
+        &["branch", "--end-of-options", name, &id.to_string()],
+    );
+    let mut actions = vec![action(run, all(vec![ref_at(full, None), data(vec![id])]))];
+    for (key, value) in &ctx.before.refs.branch_config {
+        // A setting written without a value means `true`.
+        let value = value.as_deref().unwrap_or("true");
+        let run = git(PreviewKey::UndoConfigAdd, &["config", "--add", key, value]);
+        actions.push(action(run, nothing_to_check()));
+    }
+    Ok(Planned {
+        notes: vec![format!("branch {name}: {id}")],
+        ..planned(
+            vec![
+                line(format!(
+                    "Brings back the branch {name} at {}, with its settings.",
+                    short(&id)
+                )),
+                line("Its reflog is not brought back."),
+            ],
+            actions,
+        )
+    })
+}
+
+/// Stash: `git stash pop --index` of the entry the step made, once its paths are as the
+/// step left them.
+fn undo_stash(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    let Some(made) = ctx.after.refs.value(STASH) else {
+        return not_supported();
+    };
+    let check = all(vec![
+        stash_at(Some(made)),
+        stash_data(made),
+        stash_paths_as_left(made),
+    ]);
+    let run = git(
+        PreviewKey::UndoStashPop,
+        &["stash", "pop", "--index", "stash@{0}"],
+    );
+    Ok(planned(
+        vec![line(
+            "Puts the stashed changes back and removes the stash entry.",
+        )],
+        vec![action(run, check)],
+    ))
+}
+
+/// Drop: the entry stored again, as the newest.
+fn undo_drop(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    let StepArgs::Stash { oid, .. } = &ctx.spec.args else {
+        return not_supported();
+    };
+    let Ok(commit) = ObjectId::from_hex(oid.as_bytes()) else {
+        return not_supported();
+    };
+    let Some((_, message)) = ctx.before.refs.stash.iter().find(|(id, _)| *id == commit) else {
+        return not_supported();
+    };
+    let store = stash_store(commit, message, ctx.after.refs.value(STASH));
+    Ok(Planned {
+        notes: vec![format!("stash: {commit} {message}")],
+        ..planned(
+            vec![line(format!(
+                "Brings back the stash “{message}” as the newest entry."
+            ))],
+            vec![store],
+        )
+    })
 }
