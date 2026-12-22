@@ -467,6 +467,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
             PreviewKey::BranchDeleteForce,
             PreviewKey::BranchRename,
             PreviewKey::BranchCreate,
+            PreviewKey::DiscardTracked,
         ],
     ),
 ];
