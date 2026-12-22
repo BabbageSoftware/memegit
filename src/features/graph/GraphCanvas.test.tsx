@@ -1123,3 +1123,11 @@ test("a failed locate after a scope change stops the wait: a shorter new graph i
   expect(scroller.scrollTop).toBe(100 * ROW_HEIGHT - VIEWPORT);
   expect(shown("summary n99")).toBe(true);
 });
+
+
+test("the graph shows a focus ring on keyboard focus: outline-none's style is set back", () => {
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  const classes = screen.getByRole("application", { name: "Commit graph" }).className.split(/\s+/);
+  expect(classes).toContain("focus-visible:outline-2");
+  expect(classes).toContain("focus-visible:outline-solid");
+});

@@ -147,7 +147,9 @@ export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, sc
         aria-roledescription="commit graph"
         aria-label="Commit graph"
         aria-describedby={`graph-selection-${repoId}`}
-        className="absolute inset-0 overflow-x-hidden overflow-y-auto outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+        // `outline-none` sets Tailwind 4's `--tw-outline-style: none`, which `outline-2` reads:
+        // `outline-solid` sets the style back, or the ring would never show.
+        className="absolute inset-0 overflow-x-hidden overflow-y-auto outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-accent"
         onScroll={() => viewRef.current?.schedule()}
         // Scrolling by hand (wheel or scrollbar) cancels a pending reveal.
         onWheel={() => viewRef.current?.cancelReveal()}
