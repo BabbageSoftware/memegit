@@ -20,11 +20,16 @@
  * the end line. A commit to show that the scope left out changes the scope to All, once,
  * and a notice says so when its row is found. After a scope change the view goes to the
  * selected commit, or to the top when the selection is dropped or there is none.
+ *
+ * The view follows its repository's ghost itself (no React render): a changed ghost
+ * schedules a frame, which draws its marks on the rows in view.
  */
 import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from "react";
 import { commands, type GraphLength, type GraphRow, type GraphScope, type RepoId } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
+import { currentGhost, subscribeGhost, type Ghost } from "../ghost/ghostStore";
+import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
 import { notifyInfo } from "../oplog/Notice";
 import type { CommitTarget } from "../refs/actions";
 import { drawGraph, readTheme, ROW_HEIGHT, TextFitter, type Theme, visibleRange } from "./draw";
@@ -244,6 +249,8 @@ class GraphView {
   /** A scroll position to go back to once the graph is that long (a tab shown again). */
   private pendingTop: number | null = null;
   private toldTop = 0;
+  /** What the repository's ghost marks; null when there is none. */
+  private ghost: GhostMarks | null = null;
 
   constructor(
     private readonly id: RepoId,
@@ -263,6 +270,8 @@ class GraphView {
     });
     this.theme = this.readTheme();
     this.stops.push(onGraphProgress(id, (p) => this.apply(p)));
+    this.setGhost(currentGhost(id));
+    this.stops.push(subscribeGhost(id, (g) => this.setGhost(g)));
     const themeWatch = new MutationObserver(() => {
       this.theme = this.readTheme();
       this.text.clear();
@@ -283,6 +292,13 @@ class GraphView {
     cancelAnimationFrame(this.frame);
     this.cache.dispose();
     for (const stop of this.stops) stop();
+  }
+
+  private setGhost(ghost: Ghost | null) {
+    const marks = ghost === null ? null : ghostMarks(ghost);
+    if (marks === null && this.ghost === null) return;
+    this.ghost = marks;
+    this.schedule();
   }
 
   refresh() {
@@ -758,6 +774,7 @@ class GraphView {
       lanes: this.lanes,
       now: Date.now() / 1000,
       text: this.text,
+      ghost: this.ghost,
     });
     if (result.blank > 0) {
       this.blankTotal += result.blank;

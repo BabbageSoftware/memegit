@@ -4,12 +4,23 @@
  * definitions, so their wording, availability, danger mark and what runs cannot
  * disagree. Each place keeps its own order, separators and look.
  */
-import type { RepoId } from "../../ipc/bindings";
+import type { ForecastKind, RepoId } from "../../ipc/bindings";
 import { writeInFlight } from "../layout/writeGate";
 import type { MenuItem } from "../menu/Menu";
 import { oneLine } from "../oplog/text";
 import type { RefTarget } from "../refs/RefMenu";
 import type { PreviewKey } from "./previewKey";
+
+/** The forecast an action asks for while it is about to be chosen. */
+export type GhostAsk = {
+  kind: ForecastKind;
+  /** A full reference name or a full commit id, as the write takes it. */
+  rev: string;
+  /** X: the reference's short name, or the commit's first 7 characters. */
+  name: string;
+  /** B: the current branch's name as `headName` gives it. */
+  branch: string;
+};
 
 export type Action = {
   kind: "run";
@@ -30,6 +41,8 @@ export type Action = {
   command?: string | null;
   /** The same function the menu runs, confirmations and offers included. */
   run: () => void;
+  /** The forecast to show while it is about to be chosen; none for actions with no ghost. */
+  ghost?: GhostAsk;
 };
 
 /** An action that needs a reference chosen first (the palette's second step). */

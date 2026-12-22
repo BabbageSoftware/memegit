@@ -1,9 +1,14 @@
 /**
  * A context menu at a point: mounted when opened, unmounted when closed. Focus moves to
- * its first enabled item; Up and Down (wrapping), Home and End move between items; Enter
- * or Space chooses one; Escape, Tab, a press outside, losing the window or a modal layer
- * coming up (`layout/layers.ts`) closes it.
+ * its first enabled item; Up and Down (wrapping), Home and End move between items, and
+ * the pointer moving onto an enabled item gives it the focus, so one item is highlighted,
+ * never two (a disabled item never has the focus). Enter or Space chooses one; Escape,
+ * Tab, a press outside, losing the window or a modal layer coming up
+ * (`layout/layers.ts`) closes it.
  * Focus then returns to what had it before the menu opened, if it is still there.
+ *
+ * The owner hears which item has the focus (`onItemFocus`, an index into `items`): the
+ * item about to be chosen.
  *
  * Items run what they were built with when the menu opened: the menu never rebuilds its
  * subject from a newer list.
@@ -29,9 +34,11 @@ type Props = {
   y: number;
   items: MenuItem[];
   onClose: () => void;
+  /** An item received the focus; `index` is its index in `items`. */
+  onItemFocus?: (index: number) => void;
 };
 
-export function Menu({ label, x, y, items, onClose }: Props) {
+export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState({ x, y });
   const close = useRef(onClose);
@@ -112,13 +119,17 @@ export function Menu({ label, x, y, items, onClose }: Props) {
             type="button"
             disabled={item.disabled}
             title={item.title}
+            onFocus={() => onItemFocus?.(i)}
+            onPointerEnter={(e) => {
+              if (!item.disabled) e.currentTarget.focus();
+            }}
             onClick={() => {
               // Focus goes back first, so a dialog the item opens returns it there too.
               if (before.current?.isConnected) before.current.focus();
               close.current();
               item.onSelect();
             }}
-            className={`truncate px-3 py-1 text-left hover:bg-surface focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent focus:bg-surface disabled:text-fg-muted disabled:hover:bg-transparent ${
+            className={`truncate px-3 py-1 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent focus:bg-surface disabled:text-fg-muted ${
               item.danger ? "text-danger" : ""
             }`}
           >

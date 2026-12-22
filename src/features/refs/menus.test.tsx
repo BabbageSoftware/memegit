@@ -20,6 +20,7 @@ const commands = vi.hoisted(() => ({
   stashApply: vi.fn(),
   stashPop: vi.fn(),
   stashDrop: vi.fn(),
+  forecast: vi.fn(),
 }));
 vi.mock("../../ipc/bindings", () => ({
   commands,
@@ -32,6 +33,10 @@ vi.mock("../../ipc/bindings", () => ({
 
 import { passArming } from "../../test/clock";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
+import { commitMenuEntries } from "../actions/commitActions";
+import { refMenuEntries } from "../actions/refActions";
+import type { Action } from "../actions/types";
+import { currentGhost } from "../ghost/ghostStore";
 import { CommitMenu } from "../graph/CommitMenu";
 import { clearNotices, Notices } from "../oplog/Notice";
 import type { Workbench } from "./actions";
@@ -77,6 +82,7 @@ beforeEach(() => {
   current = refs;
   watches = [];
   commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: [], in_progress: null });
+  commands.forecast.mockResolvedValue("Unknown");
 });
 afterEach(() => {
   cleanup();
@@ -217,4 +223,84 @@ test("a focused menu item shows a visible outline", () => {
   const item = screen.getAllByRole("menuitem")[0];
   expect(item.className).toContain("focus-visible:outline-2");
   expect(item.className).not.toContain("outline-none");
+});
+
+const actions = (entries: (Action | "separator")[]) => entries.filter((e): e is Action => e !== "separator");
+
+test("merge and rebase of a reference carry the forecast to ask for; no other reference entry does", () => {
+  const targets: RefTarget[] = [
+    { kind: "Local", name: "feat", oid: oid("b"), isHead: false },
+    { kind: "Remote", name: "origin/main", oid: oid("a") },
+    { kind: "Tag", name: "v1", oid: oid("e") },
+  ];
+  for (const target of targets) {
+    const name = target.kind === "Stash" ? "" : target.name;
+    const full = { Local: "refs/heads/", Remote: "refs/remotes/", Tag: "refs/tags/", Stash: "" }[target.kind] + name;
+    const entries = actions(refMenuEntries(bench, target, null));
+    expect(entries.find((a) => a.id === "ref.merge")?.ghost).toEqual({ kind: "Merge", rev: full, name, branch: "main" });
+    expect(entries.find((a) => a.id === "ref.rebase")?.ghost).toEqual({ kind: "Rebase", rev: full, name, branch: "main" });
+    expect(entries.filter((a) => a.ghost).map((a) => a.id)).toEqual(["ref.merge", "ref.rebase"]);
+  }
+  const stash = actions(refMenuEntries(bench, { kind: "Stash", index: 0, oid: oid("c"), message: "WIP" }, null));
+  expect(stash.some((a) => a.ghost)).toBe(false);
+});
+
+test("the commit menu's cherry-pick, revert and resets carry the forecast to ask for; no other entry does", () => {
+  const entries = actions(commitMenuEntries(bench, { oid: oid("d"), summary: "Fix it", isMerge: false }, null));
+  const asked = (kind: string) => ({ kind, rev: oid("d"), name: "ddddddd", branch: "main" });
+  expect(entries.filter((a) => a.ghost).map((a) => [a.id, a.ghost])).toEqual([
+    ["commit.cherryPick", asked("CherryPick")],
+    ["commit.revert", asked("Revert")],
+    ["commit.reset.soft", asked("Reset")],
+    ["commit.reset.mixed", asked("Reset")],
+    ["commit.reset.hard", asked("Reset")],
+  ]);
+});
+
+test("in the commit menu the item with the focus asks for its forecast; closing the menu clears the ghost", async () => {
+  const { unmount } = render(<CommitMenu bench={bench} commit={{ oid: oid("d"), summary: "Fix it", isMerge: false }} x={0} y={0} onClose={() => {}} />);
+  await settle();
+  // The first item has the focus when the menu opens.
+  expect(document.activeElement?.textContent).toBe("Cherry-pick ddddddd");
+  expect(commands.forecast).toHaveBeenLastCalledWith(1, "CherryPick", oid("d"));
+  expect(currentGhost(1)?.ask.kind).toBe("CherryPick");
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(document.activeElement?.textContent).toBe("Revert ddddddd");
+  expect(commands.forecast).toHaveBeenLastCalledWith(1, "Revert", oid("d"));
+  await settle();
+  expect(currentGhost(1)?.ask.kind).toBe("Revert");
+  // An item that is not in the table clears it.
+  screen.getByRole("menuitem", { name: "New branch here…" }).focus();
+  expect(currentGhost(1)).toBeNull();
+  screen.getByRole("menuitem", { name: "Reset main here: soft" }).focus();
+  await settle();
+  expect(currentGhost(1)?.ask.kind).toBe("Reset");
+  unmount();
+  expect(currentGhost(1)).toBeNull();
+});
+
+test("an answer that arrives after the menu closed shows no ghost", async () => {
+  let answer: (f: string) => void = () => {};
+  commands.forecast.mockImplementation(() => new Promise((r) => (answer = r)));
+  const { unmount } = render(<CommitMenu bench={bench} commit={{ oid: oid("d"), summary: "Fix it", isMerge: false }} x={0} y={0} onClose={() => {}} />);
+  expect(commands.forecast).toHaveBeenCalledTimes(1);
+  unmount();
+  answer("Moot");
+  await settle();
+  expect(currentGhost(1)).toBeNull();
+});
+
+test("the pointer gives an enabled item the focus, and never a disabled one", async () => {
+  render(<CommitMenu bench={bench} commit={{ oid: oid("d"), summary: "Merge it", isMerge: true }} x={0} y={0} onClose={() => {}} />);
+  await settle();
+  // Cherry-pick and revert are disabled for a merge commit: the first enabled item has the focus.
+  expect(document.activeElement?.textContent).toBe("Reset main here: soft");
+  const revert = screen.getByRole("menuitem", { name: "Revert ddddddd" }) as HTMLButtonElement;
+  expect(revert.disabled).toBe(true);
+  fireEvent.pointerEnter(revert);
+  expect(document.activeElement?.textContent).toBe("Reset main here: soft");
+  expect(currentGhost(1)?.ask.kind).toBe("Reset");
+  fireEvent.pointerEnter(screen.getByRole("menuitem", { name: "Check out ddddddd" }));
+  expect(document.activeElement?.textContent).toBe("Check out ddddddd");
+  expect(currentGhost(1)).toBeNull();
 });

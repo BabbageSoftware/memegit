@@ -6,7 +6,8 @@
  */
 import { checkout, cherryPick, headName, reset, revert, short, type CommitTarget, type Workbench } from "../refs/actions";
 import { oneLine } from "../oplog/text";
-import type { Action, Entry } from "./types";
+import type { ForecastKind } from "../../ipc/bindings";
+import type { Action, Entry, GhostAsk } from "./types";
 
 type Item = Omit<Action, "kind" | "disabled">;
 
@@ -20,6 +21,7 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
   const merge = commit.isMerge ? "memegit cannot do this with a merge commit: it needs a choice of parent" : null;
   const noHead = unborn ? "There is no commit on the current branch yet" : null;
   const item = (i: Item, why: string | null = null): Action => ({ kind: "run", disabled: busy ?? why, ...i });
+  const ask = (kind: ForecastKind): GhostAsk => ({ kind, rev: commit.oid, name: id, branch });
   return [
     item(
       {
@@ -28,6 +30,7 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
         title: `Applies ${id}'s changes on top of ${shown}`,
         preview: "CherryPick",
         run: () => cherryPick(bench, commit),
+        ghost: ask("CherryPick"),
       },
       merge ?? noHead,
     ),
@@ -38,6 +41,7 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
         title: `Commits the opposite of ${id}'s changes on ${shown}`,
         preview: "Revert",
         run: () => revert(bench, commit),
+        ghost: ask("Revert"),
       },
       merge ?? noHead,
     ),
@@ -49,6 +53,7 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
         title: "Moves the branch; your changes stay, staged",
         preview: "ResetSoft",
         run: () => reset(bench, commit, "Soft"),
+        ghost: ask("Reset"),
       },
       noHead,
     ),
@@ -59,6 +64,7 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
         title: "Moves the branch; your changes stay, unstaged",
         preview: "ResetMixed",
         run: () => reset(bench, commit, "Mixed"),
+        ghost: ask("Reset"),
       },
       noHead,
     ),
@@ -70,6 +76,7 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
         title: "Moves the branch and discards uncommitted changes",
         preview: "ResetHard",
         run: () => reset(bench, commit, "Hard"),
+        ghost: ask("Reset"),
       },
       noHead,
     ),

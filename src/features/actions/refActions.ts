@@ -66,8 +66,20 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
   const bringIn: Action[] = unborn
     ? []
     : [
-        w({ id: "ref.merge", label: `Merge ${name} into ${current}`, preview: "Merge", run: () => mergeInto(bench, full, name) }),
-        w({ id: "ref.rebase", label: `Rebase ${current} onto ${name}`, preview: "Rebase", run: () => rebaseOnto(bench, full, name) }),
+        w({
+          id: "ref.merge",
+          label: `Merge ${name} into ${current}`,
+          preview: "Merge",
+          run: () => mergeInto(bench, full, name),
+          ghost: { kind: "Merge", rev: full, name, branch: current },
+        }),
+        w({
+          id: "ref.rebase",
+          label: `Rebase ${current} onto ${name}`,
+          preview: "Rebase",
+          run: () => rebaseOnto(bench, full, name),
+          ghost: { kind: "Rebase", rev: full, name, branch: current },
+        }),
       ];
   const rename = () =>
     w({ id: "ref.rename", label: `Rename ${name}…`, preview: "BranchRename", run: () => bench.openDialog({ kind: "RenameBranch", name, oid }) });

@@ -21,6 +21,8 @@ const commands = vi.hoisted(() => ({
   graphSearch: vi.fn(),
   diffWorktreeFile: vi.fn(),
   opCancel: vi.fn(),
+  // A menu asks for the forecast of the item with the focus.
+  forecast: vi.fn(() => Promise.resolve("Unknown")),
 }));
 vi.mock("../../ipc/bindings", () => {
   const quiet = { listen: () => Promise.resolve(() => {}) };

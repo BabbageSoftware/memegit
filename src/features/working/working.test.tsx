@@ -9,6 +9,7 @@ const commands = vi.hoisted(() => ({
   undoRun: vi.fn(() => Promise.resolve(null)),
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   status: vi.fn(),
+  forecast: vi.fn(),
 }));
 vi.mock("../../ipc/bindings", () => ({
   commands,
@@ -20,6 +21,7 @@ vi.mock("../../ipc/bindings", () => ({
 }));
 
 import { refreshStatus } from "../changes/statusStore";
+import { showGhost } from "../ghost/ghostStore";
 import { WorkingRow } from "./WorkingRow";
 import { workingName, workingParts, workingSummary } from "./workingText";
 
@@ -129,5 +131,45 @@ describe("WorkingRow", () => {
     const classes = screen.getByRole("button", { name: "Working changes" }).className.split(/\s+/);
     expect(classes).toContain("focus-visible:outline-solid");
     expect(classes).not.toContain("outline-none");
+  });
+});
+
+describe("WorkingRow with a ghost", () => {
+  let answer: (s: Status) => void;
+  beforeEach(() => {
+    commands.status.mockReset();
+    commands.status.mockImplementation(() => new Promise<Status>((resolve) => (answer = resolve)));
+    commands.forecast.mockReset();
+  });
+  afterEach(() => {
+    act(() => showGhost(4, null));
+    cleanup();
+  });
+
+  const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+  const live = () => document.querySelector("[aria-live=polite]");
+
+  test("says the ghost's sentence in place of the summary, and again in a polite live region", async () => {
+    render(<WorkingRow repoId={4} selected={false} onChoose={vi.fn()} onDown={vi.fn()} />);
+    await act(async () => answer(busy));
+    const row = screen.getByRole("button", { name: "Working changes: 3 staged, 5 changed, 2 untracked" });
+    commands.forecast.mockResolvedValue({ Adds: { parents: ["a".repeat(40), "b".repeat(40)], joins: 2 } });
+    showGhost(4, { kind: "Merge", rev: "refs/heads/feature", name: "feature", branch: "main" });
+    await settle();
+    const sentence = "Merge: a new merge commit would join feature into main, bringing in 2 commits.";
+    expect(row.textContent).toContain(sentence);
+    expect(row.textContent).not.toContain("3 staged");
+    expect(live()?.textContent).toBe(sentence);
+    expect(row.getAttribute("data-ghost")).toBe("adds");
+
+    commands.forecast.mockResolvedValue({ Moves: { to: "a".repeat(40), leaves: 0, joins: 3 } });
+    showGhost(4, { kind: "Merge", rev: "refs/heads/feature", name: "feature", branch: "main" });
+    await settle();
+    expect(row.getAttribute("data-ghost")).toBe("moves");
+
+    act(() => showGhost(4, null));
+    expect(row.textContent).toContain("3 staged · 5 changed · 2 untracked");
+    expect(row.hasAttribute("data-ghost")).toBe(false);
+    expect(live()?.textContent).toBe("");
   });
 });
