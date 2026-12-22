@@ -644,63 +644,218 @@ async fn a_hard_reset_undo_keeps_a_tracked_file_the_person_had_deleted_deleted()
     }
 }
 
-/// Tracked file `d` at the tip and in the target; the person deleted it and made a folder
-/// `d/` in its place with an untracked and an ignored file. Returns the repository and the
-/// target.
-fn folder_where_a_tracked_file_was() -> (TestRepo, String) {
-    let repo = TestRepo::new();
-    repo.write(".gitignore", b"*.log\n");
-    repo.write("base.txt", b"base\n");
+const FOLDER_REFUSAL: &str = "\"d\" is tracked as a file but is now a folder; a hard reset would \
+     delete the files inside it. Move them away first. Nothing was changed.";
+
+#[tokio::test]
+async fn a_hard_reset_is_refused_when_a_folder_with_files_stands_where_a_tracked_file_was() {
+    // (target has d, d staged as deleted, what is in the folder, copy limit 0, split index)
+    // A split index takes the status route through Git, where no recorder runs.
+    let cases: [(bool, bool, &str, bool, bool); 7] = [
+        (true, false, "d/e/x.txt", false, false),
+        (false, false, "d/e/x.txt", false, false),
+        (true, true, "d/e/x.txt", false, false),
+        (true, false, "d/y.log", false, false),
+        (true, false, "d/e/x.txt", true, false),
+        (true, false, "d/e/x.txt", false, true),
+        (true, true, "d/e/x.txt", false, true),
+    ];
+    for (target_has_d, staged, inside, no_copy, split) in cases {
+        let case = format!(
+            "target has d: {target_has_d}, staged: {staged}, {inside}, limit 0: {no_copy}, \
+             split: {split}"
+        );
+        let repo = TestRepo::new();
+        repo.write(".gitignore", b"*.log\n");
+        repo.write("base.txt", b"base\n");
+        if target_has_d {
+            repo.write("d", b"a tracked file\n");
+        }
+        let target = repo.commit("target");
+        repo.write("d", b"a tracked file, at the tip\n");
+        repo.commit("tip");
+        if split {
+            repo.git(&["update-index", "--split-index"]);
+        }
+        if staged {
+            repo.git(&["rm", "-q", "d"]);
+        } else {
+            std::fs::remove_file(repo.path().join("d")).unwrap();
+        }
+        repo.write(inside, b"the person's\n");
+        repo.write("s.txt", b"to stage\n");
+        let (writer, oplog) = repo.writer();
+        if no_copy {
+            writer.set_copy_limit(0);
+        }
+        writer.stage(&["s.txt".to_string()]).await.unwrap();
+        let staged_step = newest(&writer).number;
+        let before = repo.state();
+        let target_before = format!("{:?}", writer.steps().target);
+
+        let err = writer.reset(&target, ResetMode::Hard).await.unwrap_err();
+        assert_eq!(err.message, FOLDER_REFUSAL, "{case}");
+        assert_eq!(err.detail, None, "{case}");
+        assert!(
+            oplog
+                .list()
+                .iter()
+                .all(|e| !e.command.starts_with("git reset")),
+            "{case}"
+        );
+        assert_eq!(repo.state(), before, "{case}");
+        assert_eq!(repo.read(inside), b"the person's\n", "{case}");
+        // The refused step has nothing to undo; Cmd+Z means what it meant before: the stage
+        // (in a split index nothing is recorded, so no step is undoable either way).
+        assert!(
+            matches!(newest(&writer).undo, UndoState::Cannot(_)),
+            "{case}"
+        );
+        assert_eq!(
+            format!("{:?}", writer.steps().target),
+            target_before,
+            "{case}"
+        );
+        if !split {
+            assert!(
+                matches!(writer.steps().target, UndoTarget::Step { number, .. } if number == staged_step),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_hard_reset_with_an_empty_folder_where_a_tracked_file_was_goes_ahead_and_can_be_undone() {
+    let repo = based();
     repo.write("d", b"a tracked file\n");
     let target = repo.commit("target");
-    repo.write("base.txt", b"base, later\n");
+    repo.write("a.txt", b"two\n");
     repo.commit("tip");
     std::fs::remove_file(repo.path().join("d")).unwrap();
-    repo.write("d/x.txt", b"the person's\n");
-    repo.write("d/y.log", b"the person's, ignored\n");
+    std::fs::create_dir_all(repo.path().join("d/e")).unwrap();
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer.reset(&target, ResetMode::Hard).await.unwrap();
+    assert_eq!(repo.read("d"), b"a tracked file\n");
+    let step = newest(&writer).number;
+
+    undo_newest(&writer).await.unwrap();
+    // Empty folders are not part of the state; `d` is absent again.
+    assert!(!repo.path().join("d").is_file());
+    eprintln!(
+        "empty folder after undo: d exists = {}",
+        repo.path().join("d").exists()
+    );
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, step);
+}
+
+#[tokio::test]
+async fn a_hard_reset_over_an_untracked_folder_with_a_subfolder_brings_its_files_back() {
+    // The target has a file `p`; neither the index nor HEAD has it; the person has an
+    // untracked folder `p/` with a subfolder.
+    let repo = TestRepo::new();
+    repo.write("base.txt", b"base\n");
+    repo.write("p", b"a file in the target\n");
+    let target = repo.commit("target");
+    repo.git(&["rm", "-q", "p"]);
+    repo.git(&["commit", "-q", "-m", "untrack"]);
+    repo.write("p/e/x.txt", b"the person's\n");
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer.reset(&target, ResetMode::Hard).await.unwrap();
+    assert_eq!(repo.read("p"), b"a file in the target\n");
+    let step = newest(&writer).number;
+
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.read("p/e/x.txt"), b"the person's\n");
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, step);
+}
+
+/// `G` tracked at the tip, not in the target; the person deleted it. Returns the repository
+/// and the target.
+fn deleted_g(setup: impl Fn(&TestRepo)) -> (TestRepo, String) {
+    let repo = based();
+    setup(&repo);
+    let target = repo.commit("target");
+    repo.write("G", b"one\ntwo\n");
+    repo.commit("add G");
+    std::fs::remove_file(repo.path().join("G")).unwrap();
     (repo, target)
 }
 
 #[tokio::test]
-async fn a_hard_reset_over_a_folder_that_replaced_a_tracked_file_brings_its_files_back() {
-    let (repo, target) = folder_where_a_tracked_file_was();
-    let (writer, _) = repo.writer();
-    let before = repo.state();
-    let status = repo.git(&["status", "--porcelain", "--ignored"]);
-    writer.reset(&target, ResetMode::Hard).await.unwrap();
-    // Git deleted the folder's files and wrote `d` as a file.
-    assert_eq!(repo.read("d"), b"a tracked file\n");
-    let step = newest(&writer);
-    assert_eq!(step.undo, UndoState::CanBeUndone);
-
-    undo_newest(&writer).await.unwrap();
-    assert!(repo.path().join("d").is_dir());
-    assert_eq!(repo.read("d/x.txt"), b"the person's\n");
-    assert_eq!(repo.read("d/y.log"), b"the person's, ignored\n");
-    assert_eq!(repo.git(&["status", "--porcelain", "--ignored"]), status);
-    assert_eq!(repo.state(), before);
-    assert_undone(&writer, step.number);
-}
-
-#[tokio::test]
 async fn the_removal_after_a_hard_reset_undo_leaves_a_file_the_person_changed() {
-    let (repo, target) = folder_where_a_tracked_file_was();
+    let (repo, target) = deleted_g(|_| {});
     let (writer, _) = repo.writer();
     writer.reset(&target, ResetMode::Hard).await.unwrap();
     let step = newest(&writer).number;
 
-    // The person edits `d`, the file the reset wrote, before the undo: it refuses up front.
-    repo.write("d", b"edited by the person\n");
+    // The person puts a `G` of their own where the step left none: refused up front.
+    repo.write("G", b"the person's\n");
     let moved = repo.state();
-    let sentence = "These files changed after this step: d.";
+    let sentence =
+        "Files Git does not track are where the undo would write: G. Move them away first.";
     assert_eq!(
         writer.undo_plan().await.unwrap().refusal.as_deref(),
         Some(sentence)
     );
     assert_eq!(undo_newest(&writer).await.unwrap_err().message, sentence);
     assert_eq!(repo.state(), moved);
-    assert_eq!(repo.read("d"), b"edited by the person\n");
+    assert_eq!(repo.read("G"), b"the person's\n");
     assert_eq!(state_of(&writer, step), UndoState::CanBeUndone);
+}
+
+#[tokio::test]
+async fn the_removal_after_a_hard_reset_undo_works_where_git_converts_line_endings() {
+    let (repo, target) = deleted_g(|repo| {
+        repo.git(&["config", "core.autocrlf", "true"]);
+    });
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer.reset(&target, ResetMode::Hard).await.unwrap();
+    let step = newest(&writer).number;
+
+    undo_newest(&writer).await.unwrap();
+    assert!(!repo.path().join("G").exists());
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, step);
+}
+
+#[tokio::test]
+async fn the_removal_stops_with_a_helpful_sentence_where_a_filter_driver_is_set() {
+    let (repo, target) = deleted_g(|repo| {
+        repo.git(&["config", "filter.x.clean", "sed -e s/^S//"]);
+        repo.git(&["config", "filter.x.smudge", "sed -e s/^/S/"]);
+        std::fs::write(repo.path().join(".git/info/attributes"), "G filter=x\n").unwrap();
+    });
+    let (writer, _) = repo.writer();
+    let before = repo.state();
+    writer.reset(&target, ResetMode::Hard).await.unwrap();
+    let step = newest(&writer).number;
+
+    let err = undo_newest(&writer).await.unwrap_err();
+    assert!(err.message.starts_with(HALF_WAY), "{err:?}");
+    let sentence = "memegit cannot tell whether G is the file Git wrote back. G was not there \
+                    before this step: delete it and press ⌘Z to finish the undo, or keep it.";
+    assert!(
+        err.detail.as_deref().is_some_and(|d| d.contains(sentence)),
+        "{err:?}"
+    );
+    assert_eq!(state_of(&writer, step), UndoState::PartlyUndone);
+    assert_eq!(repo.read("G"), b"Sone\nStwo\n", "Git's checkout, untouched");
+    // Cmd+Z, before the person decides, says the same.
+    assert_eq!(
+        writer.undo_plan().await.unwrap().refusal.as_deref(),
+        Some(sentence)
+    );
+
+    std::fs::remove_file(repo.path().join("G")).unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, step);
 }
 
 #[tokio::test]

@@ -140,6 +140,9 @@ impl RepoWriter {
         };
         self.step(spec, async |turn| {
             let id = commit_id(turn.repo(), oid)?;
+            if matches!(mode, ResetMode::Hard) {
+                refuse_folder_where_a_tracked_file_was(turn).await?;
+            }
             let mode = match mode {
                 ResetMode::Soft => "--soft",
                 ResetMode::Mixed => "--mixed",
@@ -157,6 +160,26 @@ impl RepoWriter {
             .map(|_| ())
         })
         .await
+    }
+}
+
+/// Refuses a hard reset, before Git runs, when a tracked file was replaced on disk by a
+/// folder holding files: Git would delete them to write the file back.
+async fn refuse_folder_where_a_tracked_file_was(turn: &WriteTurn<'_>) -> Result<()> {
+    let repo = turn.repo().clone();
+    let found = crate::steps::engine::blocking(move || {
+        crate::steps::files::folder_where_a_tracked_file_was(&repo)
+    })
+    .await??;
+    match found {
+        Some(path) => Err(CoreError::new(
+            ErrorKind::Internal,
+            format!(
+                "{path:?} is tracked as a file but is now a folder; a hard reset would delete \
+                 the files inside it. Move them away first. Nothing was changed."
+            ),
+        )),
+        None => Ok(()),
     }
 }
 
