@@ -814,3 +814,71 @@ test("a held request is dropped when its repository is gone", async () => {
   onChangesRequest(1, ["showFile", "amend", "focusMessage"], taken)();
   expect(taken).not.toHaveBeenCalled();
 });
+
+// Fix round 1.
+
+test("keys of an input method's composition are left to it: no row runs, the active row stays, the palette stays open", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  const first = options()[0];
+  expect(labelOf(first)).toBe("Fetch");
+  for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+    for (const k of ["Enter", "ArrowDown", "End", "Home", "Tab", "Escape"]) {
+      fireEvent.keyDown(combobox(), { key: k, ...composing });
+      expect(screen.getByRole("combobox")).toBeTruthy();
+      expect(combobox().getAttribute("aria-activedescendant")).toBe(first.id);
+    }
+  }
+  await settle();
+  expect(commands.fetch).not.toHaveBeenCalled();
+  // In step two, Backspace in the empty input during a composition stays there too.
+  type("merge into");
+  key("Enter");
+  expect(labels()).toEqual(["feat", "origin/main", "v1"]);
+  fireEvent.keyDown(combobox(), { key: "Backspace", isComposing: true });
+  fireEvent.keyDown(combobox(), { key: "Backspace", keyCode: 229 });
+  expect(labels()).toEqual(["feat", "origin/main", "v1"]);
+  key("Escape");
+  key("Escape");
+  // Once the composition is over, Enter runs the active row as before.
+  pressK();
+  key("Enter");
+  await settle();
+  expect(commands.fetch).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("combobox")).toBeNull();
+});
+
+test("Cmd+K during an input method's composition does not open the palette", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  const message = screen.getByRole("textbox", { name: "Commit message" });
+  fireEvent.keyDown(message, { key: "k", metaKey: true, isComposing: true });
+  fireEvent.keyDown(message, { key: "k", metaKey: true, keyCode: 229 });
+  expect(screen.queryByRole("combobox")).toBeNull();
+});
+
+test("step two's title shows repository text with its marks: heading, accessible name and live region", async () => {
+  const evil = "evil\u202Eabc";
+  refsNow = {
+    ...REFS,
+    head: { Branch: evil },
+    locals: [
+      { name: "feat", oid: oid("b"), upstream: null, ahead: 0, behind: 0, is_head: false },
+      { name: evil, oid: oid("a"), upstream: null, ahead: 0, behind: 0, is_head: true },
+    ],
+  };
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("merge into");
+  key("Enter");
+  const title = "Merge into evil[U+202E]abc: choose a branch";
+  const dialog = screen.getByRole("dialog", { name: "Command palette" });
+  expect(dialog.querySelector("p")!.textContent).toBe(title);
+  expect(combobox().getAttribute("aria-label")).toBe(title);
+  expect(live()).toBe(title);
+  const heading = document.getElementById(screen.getAllByRole("group")[0].getAttribute("aria-labelledby")!)!;
+  expect(heading.textContent).toBe(title);
+  expect(dialog.textContent).not.toContain("\u202E");
+});

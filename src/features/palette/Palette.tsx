@@ -23,11 +23,12 @@ import type { RefPicker } from "../actions/types";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
 import { useRunningWrite } from "../layout/writeGate";
-import { shortCommand } from "../oplog/text";
+import { oneLine, shortCommand } from "../oplog/text";
 import type { RefTarget } from "../refs/RefMenu";
 import { useCommitSearch } from "./commitSearch";
 import type { Ranges } from "./match";
 import { previewText } from "./previews";
+import { isComposing } from "./shortcut";
 import { buildSections, menuRows, pickerRows, refDefault, type Row, type Section } from "./sections";
 import { closePalette, usePaletteOpen } from "./store";
 
@@ -90,6 +91,8 @@ function PaletteDialog() {
   }
 
   function enter(next: Step) {
+    // A picker's title holds the current branch's name: shown as repository text.
+    next = { ...next, title: oneLine(next.title) };
     setStep({ ...next, back: query });
     setQuery("");
     setActive(0);
@@ -159,8 +162,13 @@ function PaletteDialog() {
     enter({ kind: "menu", target: row.target, title: `${row.text}: choose an action` });
   }
 
-  /** Tab, before the layer's focus trap: on a reference row, its menu's items. */
+  /**
+   * Every key, before the layer's Escape and focus trap. During an input method's
+   * composition the key is taken and left alone, so the input method keeps Escape and
+   * Tab; otherwise Tab on a reference row opens its menu's items.
+   */
   function onLayerKey(e: KeyboardEvent): boolean {
+    if (isComposing(e)) return true;
     if (e.key !== "Tab" || e.shiftKey || step) return false;
     const row = rows[at];
     if (row?.type !== "ref") return false;
@@ -170,6 +178,8 @@ function PaletteDialog() {
   }
 
   function onKeyDown(e: ReactKeyboardEvent<HTMLInputElement>) {
+    // Enter, arrows, Home, End and Backspace pick or edit the composition's text.
+    if (isComposing(e.nativeEvent)) return;
     const last = rows.length - 1;
     const move = (to: number) => {
       e.preventDefault();
