@@ -37,11 +37,17 @@ test("a click on an unchecked chip asks for its scope; the checked chip follows 
   expect(checked()).toEqual(["Mine"]);
 });
 
-test("a click on the checked chip asks nothing", () => {
+test("a click on the checked chip asks for its scope too: the core judges against the scope last asked for", () => {
   const onChoose = vi.fn();
   render(<ScopeChips info={info("All")} onChoose={onChoose} />);
   fireEvent.click(chip("All"));
-  expect(onChoose).not.toHaveBeenCalled();
+  expect(onChoose).toHaveBeenCalledTimes(1);
+  expect(onChoose).toHaveBeenCalledWith("All");
+  // Mine asked, then All again before Mine's answer: the chip shown is still All.
+  fireEvent.click(chip("Mine"));
+  fireEvent.click(chip("All"));
+  expect(onChoose.mock.calls.map(([s]) => s)).toEqual(["All", "Mine", "All"]);
+  expect(checked()).toEqual(["All"]);
 });
 
 test("Tab reaches only the checked chip; Right and Left move to the next and previous chip, wrapping, and choose it", () => {
@@ -60,8 +66,9 @@ test("Tab reaches only the checked chip; Right and Left move to the next and pre
   expect(onChoose).toHaveBeenLastCalledWith("Mine");
   fireEvent.keyDown(chip("Mine"), { key: "ArrowLeft" });
   expect(document.activeElement).toBe(chip("Current branch"));
-  // Back on the scope shown: nothing to ask.
-  expect(onChoose).toHaveBeenCalledTimes(3);
+  // Back on the scope shown: asked too.
+  expect(onChoose).toHaveBeenCalledTimes(4);
+  expect(onChoose).toHaveBeenLastCalledWith("CurrentBranch");
 });
 
 test("without user.email Mine is unavailable, says why, and is never chosen", () => {

@@ -247,3 +247,23 @@ test("a click on Current branch asks the core for the active tab, and the chip f
   expect(current.getAttribute("aria-checked")).toBe("true");
   expect(within(chips).getByRole("radio", { name: "All" }).getAttribute("aria-checked")).toBe("false");
 });
+
+test("All shown, Mine asked, then All asked before Mine's answer: the last ask is for All", async () => {
+  commands.graphLen.mockResolvedValue({ generation: 0, known: 0, complete: true, truncated: false, scope: "All", limit: 1000, email: "ana@example.com" });
+  commands.graphSetScope.mockReturnValue(new Promise(() => {}));
+  render(<App />);
+  expect(await screen.findByRole("tab", { name: "alpha", selected: true })).toBeTruthy();
+  await settle();
+  const chips = screen.getByRole("radiogroup", { name: "Commits shown" });
+  const all = within(chips).getByRole("radio", { name: "All" });
+  fireEvent.click(within(chips).getByRole("radio", { name: "Mine" }));
+  await settle();
+  // Mine's answer has not come: All is still the chip shown as checked.
+  expect(all.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(all);
+  await settle();
+  expect(commands.graphSetScope.mock.calls).toEqual([
+    [alpha.id, "Mine"],
+    [alpha.id, "All"],
+  ]);
+});

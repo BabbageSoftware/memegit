@@ -4,7 +4,8 @@
  * Right move to the previous and next available chip (wrapping) and choose it.
  *
  * The checked chip is the scope of the graph the core reports (`info`), never the one
- * clicked: a choice asks the graph, and the chip follows once the core answers. Mine is
+ * clicked: a choice asks the graph, and the chip follows once the core answers. Every
+ * available chip asks, the checked one included (All, Mine, All quickly ends in All). Mine is
  * unavailable while Git has no `user.email`; before the graph reports, none is checked and
  * none can be chosen.
  */
@@ -28,8 +29,10 @@ export function ScopeChips({ info, onChoose }: Props) {
   const available = (scope: GraphScope) => info !== null && !(scope === "Mine" && info.email === null);
   const checkedAt = SCOPES.findIndex((c) => c.scope === info?.scope);
 
+  // The checked chip asks too: the core judges against the scope last asked for, which
+  // may not be the graph on screen yet, and starts nothing when it is the same.
   function choose(scope: GraphScope) {
-    if (available(scope) && scope !== info?.scope) onChoose(scope);
+    if (available(scope)) onChoose(scope);
   }
 
   function onKeyDown(e: KeyboardEvent, at: number) {
