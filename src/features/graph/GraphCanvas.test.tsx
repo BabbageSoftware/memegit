@@ -194,7 +194,7 @@ test("Down moves the selection and the selected summary is announced", async () 
 /** The core replaces the graph and says so. */
 async function replaceGraph(generation: number, known = 100_000, complete = true, truncated = false) {
   await act(async () => {
-    for (const l of progress.listeners) l({ payload: { id: 3, generation, known, complete, truncated } });
+    for (const l of progress.listeners) l({ payload: { id: 3, generation, known, complete, truncated, scope: "All", limit: 100_000, email: null } });
   });
 }
 
@@ -323,7 +323,7 @@ test("progress of another repository is ignored", async () => {
   await frame();
   commands.graphRows.mockClear();
   await act(async () => {
-    for (const l of progress.listeners) l({ payload: { id: 4, generation: 9, known: 5, complete: true, truncated: false } });
+    for (const l of progress.listeners) l({ payload: { id: 4, generation: 9, known: 5, complete: true, truncated: false, scope: "All", limit: 1000, email: null } });
   });
   await frame();
   expect(commands.graphRows).not.toHaveBeenCalled();

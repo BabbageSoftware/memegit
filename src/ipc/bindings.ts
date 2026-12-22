@@ -39,7 +39,7 @@ export const commands = {
 	/** Graph rows `start..end`, clamped to the rows known, with the generation they belong to. */
 	graphRows: (id: RepoId, start: number, end: number, options?: InvokeOptions) => __TAURI_INVOKE<GraphPage>("graph_rows", { id, start, end }, options),
 	/** How many graph rows are known, whether the walk is complete, and the graph's generation. */
-	graphLen: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<GraphLength>("graph_len", { id }, options),
+	graphLen: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<GraphLength_Serialize>("graph_len", { id }, options),
 	/**
 	 * Rows, ascending, whose message or author contains `query` (ignoring case), or whose
 	 * id starts with it (4 or more hexadecimal digits), with the generation they belong to.
@@ -47,6 +47,12 @@ export const commands = {
 	graphSearch: (id: RepoId, query: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphMatches>("graph_search", { id, query }, options),
 	/** The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet. */
 	graphIndexOf: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphIndex_Serialize>("graph_index_of", { id, oid }, options),
+	/**
+	 * Makes `scope` the scope of tab `id`'s graph: a new graph, one generation later, unless
+	 * `scope` is the one last asked for. Answers with the graph now in place, before any of
+	 * its rows are known; its progress follows as `GraphProgress` events.
+	 */
+	graphSetScope: (id: RepoId, scope: GraphScope, options?: InvokeOptions) => __TAURI_INVOKE<GraphLength_Serialize>("graph_set_scope", { id, scope }, options),
 	/**
 	 * Whether repository `id`'s folder has disappeared. A tab whose folder is gone shows
 	 * only that, whenever it is shown: the `RepoGone` event comes once.
@@ -280,7 +286,7 @@ export const commands = {
 /** Events */
 export const events = {
 	clonePasswordIgnored: makeEvent<ClonePasswordIgnored, ClonePasswordIgnored>("clone-password-ignored"),
-	graphProgress: makeEvent<GraphProgress, GraphProgress>("graph-progress"),
+	graphProgress: makeEvent<GraphProgress_Serialize, GraphProgress_Deserialize>("graph-progress"),
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
 	opProgress: makeEvent<OpProgress_Serialize, OpProgress_Deserialize>("op-progress"),
 	promptRequested: makeEvent<PromptRequested_Serialize, PromptRequested_Deserialize>("prompt-requested"),
@@ -721,6 +727,8 @@ export type GraphIndex_Deserialize = {
 	 *  other commit.
 	 */
 	past_limit: boolean,
+	/**  The commit has no row because of the graph's scope; see `GraphStore::outside_scope`. */
+	outside_scope: boolean,
 };
 
 /**  Where a commit is in one generation of a repository's commit graph. */
@@ -735,10 +743,15 @@ export type GraphIndex_Serialize = {
 	 *  other commit.
 	 */
 	past_limit: boolean,
+	/**  The commit has no row because of the graph's scope; see `GraphStore::outside_scope`. */
+	outside_scope: boolean,
 };
 
 /**  How much of a repository's commit graph is known, and which graph that is. */
-export type GraphLength = {
+export type GraphLength = GraphLength_Serialize | GraphLength_Deserialize;
+
+/**  How much of a repository's commit graph is known, and which graph that is. */
+export type GraphLength_Deserialize = {
 	/**  The graph's number; see the `GraphProgress` event. */
 	generation: number,
 	/**  Rows `0..known` can be read. */
@@ -750,6 +763,33 @@ export type GraphLength = {
 	 *  newest `known` commits. Only meaningful once `complete`.
 	 */
 	truncated: boolean,
+	/**  The scope the graph was built in. */
+	scope: GraphScope,
+	/**  The commit limit the graph was built with. */
+	limit: number,
+	/**  `user.email` when the graph started; `None` when Git has none. */
+	email?: string | null,
+};
+
+/**  How much of a repository's commit graph is known, and which graph that is. */
+export type GraphLength_Serialize = {
+	/**  The graph's number; see the `GraphProgress` event. */
+	generation: number,
+	/**  Rows `0..known` can be read. */
+	known: number,
+	/**  `known` will not grow. */
+	complete: boolean,
+	/**
+	 *  The walk stopped at the commit limit with older history left: the rows are the
+	 *  newest `known` commits. Only meaningful once `complete`.
+	 */
+	truncated: boolean,
+	/**  The scope the graph was built in. */
+	scope: GraphScope,
+	/**  The commit limit the graph was built with. */
+	limit: number,
+	/**  `user.email` when the graph started; `None` when Git has none. */
+	email: string | null,
 };
 
 /**  The rows of one generation of a repository's commit graph that match a search. */
@@ -770,6 +810,8 @@ export type GraphMatches = {
 	searched: number,
 	/**  Matching rows, ascending. */
 	rows: number[],
+	/**  The scope of the graph searched: its rows are the commits searched. */
+	scope: GraphScope,
 };
 
 /**  Rows of one generation of a repository's commit graph. */
@@ -784,13 +826,46 @@ export type GraphPage = {
  *  graph; the last one for a graph has `complete: true`. `generation` numbers the graph:
  *  rows read from an older generation belong to a graph since replaced.
  */
-export type GraphProgress = {
+export type GraphProgress = GraphProgress_Serialize | GraphProgress_Deserialize;
+
+/**
+ *  More of a repository's commit graph is known. Sent at most 10 times a second per
+ *  graph; the last one for a graph has `complete: true`. `generation` numbers the graph:
+ *  rows read from an older generation belong to a graph since replaced.
+ */
+export type GraphProgress_Deserialize = {
 	id: RepoId,
 	generation: number,
 	known: number,
 	complete: boolean,
 	/**  The walk stopped at the commit limit with older history left; see `GraphLength`. */
 	truncated: boolean,
+	/**  The scope the graph was built in. */
+	scope: GraphScope,
+	/**  The commit limit the graph was built with. */
+	limit: number,
+	/**  `user.email` when the graph started; `None` when Git has none. */
+	email?: string | null,
+};
+
+/**
+ *  More of a repository's commit graph is known. Sent at most 10 times a second per
+ *  graph; the last one for a graph has `complete: true`. `generation` numbers the graph:
+ *  rows read from an older generation belong to a graph since replaced.
+ */
+export type GraphProgress_Serialize = {
+	id: RepoId,
+	generation: number,
+	known: number,
+	complete: boolean,
+	/**  The walk stopped at the commit limit with older history left; see `GraphLength`. */
+	truncated: boolean,
+	/**  The scope the graph was built in. */
+	scope: GraphScope,
+	/**  The commit limit the graph was built with. */
+	limit: number,
+	/**  `user.email` when the graph started; `None` when Git has none. */
+	email: string | null,
 };
 
 /**  One commit as the graph shows it. */
@@ -821,6 +896,15 @@ export type GraphRow = {
 	 */
 	refs: RefLabel[],
 };
+
+/**  Which commits a graph shows. */
+export type GraphScope = 
+/**  HEAD and every branch, remote branch and tag. */
+"All" | 
+/**  HEAD and the upstream of the checked-out branch. */
+"CurrentBranch" | 
+/**  What `All` walks; rows only for commits whose author e-mail is `GraphOptions::email`. */
+"Mine";
 
 /**  What HEAD points at. */
 export type HeadState = 

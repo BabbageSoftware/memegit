@@ -2,6 +2,7 @@
 //! which also puts it in the generated bindings.
 
 use memegit_core::Repo;
+use memegit_core::graph::{GraphLen, GraphScope};
 use memegit_core::oplog::OpLogEntry;
 use memegit_core::prompt::PromptRequest;
 use memegit_core::watch::{self, ChangeScope, Watcher};
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
-use crate::state::{AppState, RepoId};
+use crate::state::{AppState, GraphInputs, RepoId};
 
 /// Something in repository `id` changed; the interface refetches the views `scopes` affect.
 #[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
@@ -22,7 +23,7 @@ pub struct RepoChanged {
 /// More of a repository's commit graph is known. Sent at most 10 times a second per
 /// graph; the last one for a graph has `complete: true`. `generation` numbers the graph:
 /// rows read from an older generation belong to a graph since replaced.
-#[derive(Serialize, Deserialize, specta::Type, tauri_specta::Event, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, specta::Type, tauri_specta::Event, Clone, Debug)]
 pub struct GraphProgress {
     pub id: RepoId,
     pub generation: u32,
@@ -30,6 +31,28 @@ pub struct GraphProgress {
     pub complete: bool,
     /// The walk stopped at the commit limit with older history left; see `GraphLength`.
     pub truncated: bool,
+    /// The scope the graph was built in.
+    pub scope: GraphScope,
+    /// The commit limit the graph was built with.
+    pub limit: u32,
+    /// `user.email` when the graph started; `None` when Git has none.
+    pub email: Option<String>,
+}
+
+impl GraphProgress {
+    /// Graph `generation` of repository `id`, started with `inputs`, knows `len`.
+    pub fn new(id: RepoId, generation: u32, len: GraphLen, inputs: &GraphInputs) -> Self {
+        GraphProgress {
+            id,
+            generation,
+            known: len.known,
+            complete: len.complete,
+            truncated: len.truncated,
+            scope: inputs.scope,
+            limit: inputs.limit,
+            email: inputs.email.clone(),
+        }
+    }
 }
 
 /// Repository `id`'s folder disappeared (deleted, renamed or unmounted). Its commands

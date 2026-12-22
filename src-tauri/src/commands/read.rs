@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use memegit_core::graph::GraphRow;
+use memegit_core::graph::{GraphRow, GraphScope};
 use memegit_core::read::commits::{self, CommitDetails};
 use memegit_core::read::diff::{self, FileDiff, WorktreeSide};
 use memegit_core::read::refs::{self, Refs};
@@ -16,7 +16,7 @@ use tauri::State;
 use crate::state::{AppState, Graph, RepoId};
 
 /// How much of a repository's commit graph is known, and which graph that is.
-#[derive(Serialize, specta::Type, Clone, Copy, Debug)]
+#[derive(Serialize, specta::Type, Clone, Debug)]
 pub struct GraphLength {
     /// The graph's number; see the `GraphProgress` event.
     pub generation: u32,
@@ -27,6 +27,12 @@ pub struct GraphLength {
     /// The walk stopped at the commit limit with older history left: the rows are the
     /// newest `known` commits. Only meaningful once `complete`.
     pub truncated: bool,
+    /// The scope the graph was built in.
+    pub scope: GraphScope,
+    /// The commit limit the graph was built with.
+    pub limit: u32,
+    /// `user.email` when the graph started; `None` when Git has none.
+    pub email: Option<String>,
 }
 
 /// Rows of one generation of a repository's commit graph.
@@ -48,6 +54,8 @@ pub struct GraphIndex {
     /// parent of a loaded commit, or a commit a reference points at). `false` for any
     /// other commit.
     pub past_limit: bool,
+    /// The commit has no row because of the graph's scope; see `GraphStore::outside_scope`.
+    pub outside_scope: bool,
 }
 
 /// The rows of one generation of a repository's commit graph that match a search.
@@ -65,6 +73,8 @@ pub struct GraphMatches {
     pub searched: u32,
     /// Matching rows, ascending.
     pub rows: Vec<u32>,
+    /// The scope of the graph searched: its rows are the commits searched.
+    pub scope: GraphScope,
 }
 
 /// HEAD, branches with their upstream counts, remote branches, tags and stashes.
@@ -160,6 +170,7 @@ fn matches(graph: &Graph, query: &str) -> GraphMatches {
         truncated: len.complete && len.truncated,
         searched: len.known,
         rows: graph.store.search(query),
+        scope: graph.scope,
     }
 }
 
@@ -168,6 +179,7 @@ fn index_of(graph: &Graph, oid: &str) -> GraphIndex {
         generation: graph.generation,
         index: graph.store.index_of(oid),
         past_limit: graph.store.past_limit(oid),
+        outside_scope: graph.store.outside_scope(oid),
     }
 }
 
@@ -178,14 +190,42 @@ pub async fn graph_len(state: State<'_, AppState>, id: RepoId) -> Result<GraphLe
 }
 
 fn graph_len_in(state: &AppState, id: RepoId) -> Result<GraphLength, CoreError> {
-    let graph = live_graph(state, id)?;
+    Ok(length(&*live_graph(state, id)?))
+}
+
+fn length(graph: &Graph) -> GraphLength {
     let len = graph.store.len();
-    Ok(GraphLength {
+    GraphLength {
         generation: graph.generation,
         known: len.known,
         complete: len.complete,
         truncated: len.truncated,
-    })
+        scope: graph.scope,
+        limit: graph.limit,
+        email: graph.email.clone(),
+    }
+}
+
+/// Makes `scope` the scope of tab `id`'s graph: a new graph, one generation later, unless
+/// `scope` is the one last asked for. Answers with the graph now in place, before any of
+/// its rows are known; its progress follows as `GraphProgress` events.
+#[tauri::command]
+pub async fn graph_set_scope(
+    state: State<'_, AppState>,
+    id: RepoId,
+    scope: GraphScope,
+) -> Result<GraphLength, CoreError> {
+    graph_set_scope_in(&state, id, scope)
+}
+
+fn graph_set_scope_in(
+    state: &AppState,
+    id: RepoId,
+    scope: GraphScope,
+) -> Result<GraphLength, CoreError> {
+    // A gone tab gives the missing-folder error, like every other graph command.
+    state.repo(id)?;
+    Ok(length(&*state.set_graph_scope(id, scope)?))
 }
 
 /// Rows, ascending, whose message or author contains `query` (ignoring case), or whose
@@ -409,7 +449,10 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    use memegit_core::graph::GraphOptions;
+
     use super::*;
+    use crate::events::GraphProgress;
 
     /// A complete graph, generation `generation`, of a new repository with `messages`
     /// committed in order; returns it and the commit ids, newest first.
@@ -423,32 +466,52 @@ mod tests {
         messages: &[&str],
         limit: u32,
     ) -> (tempfile::TempDir, Graph, Vec<String>) {
+        graph_in(generation, messages, &[], GraphOptions::all(limit))
+    }
+
+    /// Runs `git args` in `dir` with a fixed identity; returns what it printed.
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// A new repository with `messages` committed in order on `main`, and `side`
+    /// committed in order on a branch `side` made from `main`'s last commit, `main`
+    /// checked out. A complete graph of it, generation `generation`, read with
+    /// `options`; returns it and `main`'s commit ids, newest first.
+    fn graph_in(
+        generation: u32,
+        messages: &[&str],
+        side: &[&str],
+        options: GraphOptions,
+    ) -> (tempfile::TempDir, Graph, Vec<String>) {
         let dir = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args(["-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(dir.path())
-                .env("GIT_AUTHOR_NAME", "Test")
-                .env("GIT_AUTHOR_EMAIL", "test@example.com")
-                .env("GIT_COMMITTER_NAME", "Test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.com")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "git {args:?}");
-            String::from_utf8(out.stdout).unwrap().trim().to_string()
-        };
+        let git = |args: &[&str]| git(dir.path(), args);
         git(&["init", "-q", "-b", "main"]);
         for m in messages {
             git(&["commit", "-q", "--allow-empty", "-m", m]);
         }
+        if !side.is_empty() {
+            git(&["checkout", "-q", "-b", "side"]);
+            for m in side {
+                git(&["commit", "-q", "--allow-empty", "-m", m]);
+            }
+            git(&["checkout", "-q", "main"]);
+        }
         let oids: Vec<String> = git(&["rev-list", "HEAD"]).lines().map(Into::into).collect();
         let repo = Repo::open(dir.path()).unwrap();
-        let store = memegit_core::graph::GraphStore::start(
-            &repo,
-            memegit_core::graph::GraphOptions::all(limit),
-            |_| {},
-        );
+        let (limit, scope, email) = (options.limit, options.scope, options.email.clone());
+        let store = memegit_core::graph::GraphStore::start(&repo, options, |_| {});
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !store.len().complete {
             assert!(
@@ -462,8 +525,29 @@ mod tests {
             store,
             exact: false,
             limit,
+            scope,
+            email,
         };
         (dir, graph, oids)
+    }
+
+    /// An app state with one open repository, `main` with two commits checked out and a
+    /// branch `side` with one more, whose own `user.email` is `me@example.com`. Returns
+    /// `side`'s commit too.
+    fn open_branched() -> (tempfile::TempDir, AppState, RepoId, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        git(&path, &["init", "-q", "-b", "main"]);
+        git(&path, &["config", "user.email", "me@example.com"]);
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        git(&path, &["checkout", "-q", "-b", "side"]);
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "three"]);
+        git(&path, &["checkout", "-q", "main"]);
+        let side = git(&path, &["rev-parse", "side"]);
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let id = state.open(&path).unwrap().id;
+        (dir, state, id, side)
     }
 
     /// An app state with one open repository, `a`, whose folder is reported gone.
@@ -500,6 +584,7 @@ mod tests {
             tauri::async_runtime::block_on(graph_index_of_in(&state, id, "0".repeat(40)))
                 .unwrap_err(),
         );
+        is_missing(graph_set_scope_in(&state, id, GraphScope::CurrentBranch).unwrap_err());
         // The same error the repository's other commands give.
         is_missing(state.repo(id).unwrap_err());
     }
@@ -545,6 +630,7 @@ mod tests {
                 generation: 3,
                 index: Some(2),
                 past_limit: false,
+                outside_scope: false,
             }
         );
         assert_eq!(index_of(&graph, &"0".repeat(40)).index, None);
@@ -580,7 +666,8 @@ mod tests {
                 complete: true,
                 truncated: false,
                 searched: 3,
-                rows: vec![0, 2]
+                rows: vec![0, 2],
+                scope: GraphScope::All,
             }
         );
         assert!(matches(&graph, "").rows.is_empty());
@@ -596,9 +683,148 @@ mod tests {
                 complete: true,
                 truncated: true,
                 searched: 2,
-                rows: vec![0]
+                rows: vec![0],
+                scope: GraphScope::All,
             }
         );
+    }
+
+    #[test]
+    fn graph_len_says_the_scope_the_limit_and_the_email() {
+        let (_dir, state, id, _) = open_branched();
+        let len = graph_len_in(&state, id).unwrap();
+        assert_eq!(
+            (len.generation, len.scope, len.limit, len.email.as_deref()),
+            (0, GraphScope::All, 1000, Some("me@example.com"))
+        );
+        state.set_graph_commit_limit(100).unwrap();
+        state.set_graph_scope(id, GraphScope::Mine).unwrap();
+        let len = graph_len_in(&state, id).unwrap();
+        assert_eq!(
+            (len.generation, len.scope, len.limit, len.email.as_deref()),
+            (2, GraphScope::Mine, 100, Some("me@example.com"))
+        );
+    }
+
+    #[test]
+    fn graph_set_scope_answers_with_the_new_graph() {
+        let (_dir, state, id, _) = open_branched();
+        let len = graph_set_scope_in(&state, id, GraphScope::CurrentBranch).unwrap();
+        assert_eq!(
+            (len.generation, len.scope, len.limit, len.email.as_deref()),
+            (1, GraphScope::CurrentBranch, 1000, Some("me@example.com"))
+        );
+        // The scope last asked for again: the same graph.
+        let again = graph_set_scope_in(&state, id, GraphScope::CurrentBranch).unwrap();
+        assert_eq!(
+            (again.generation, again.scope),
+            (1, GraphScope::CurrentBranch)
+        );
+        state.close(id).unwrap();
+        assert_eq!(
+            graph_set_scope_in(&state, id, GraphScope::All)
+                .unwrap_err()
+                .kind,
+            ErrorKind::NotARepo
+        );
+    }
+
+    #[test]
+    fn graph_index_of_says_when_the_scope_left_a_commit_out() {
+        // `main`: oids[0] "three", oids[1] "two", oids[2] "one"; two loaded. `side` holds
+        // "four" on top of "three".
+        let options = GraphOptions {
+            limit: 2,
+            scope: GraphScope::CurrentBranch,
+            email: None,
+        };
+        let (dir, graph, oids) = graph_in(1, &["one", "two", "three"], &["four"], options);
+        let side = git(dir.path(), &["rev-parse", "side"]);
+        assert_eq!(
+            index_of(&graph, &side),
+            GraphIndex {
+                generation: 1,
+                index: None,
+                past_limit: false,
+                outside_scope: true,
+            }
+        );
+        let past = index_of(&graph, &oids[2]);
+        assert_eq!(
+            (past.index, past.past_limit, past.outside_scope),
+            (None, true, false)
+        );
+        let loaded = index_of(&graph, &oids[0]);
+        assert_eq!((loaded.index, loaded.outside_scope), (Some(0), false));
+
+        // In `All` nothing is left out by the scope.
+        let (dir, graph, _) = graph_in(1, &["one"], &["two"], GraphOptions::all(1000));
+        let side = git(dir.path(), &["rev-parse", "side"]);
+        let found = index_of(&graph, &side);
+        assert_eq!((found.index, found.outside_scope), (Some(0), false));
+    }
+
+    #[test]
+    fn a_search_says_the_scope_it_searched() {
+        let options = GraphOptions {
+            limit: 1000,
+            scope: GraphScope::CurrentBranch,
+            email: None,
+        };
+        let (_dir, graph, _) = graph_in(4, &["fix one", "add two"], &["fix three"], options);
+        assert_eq!(
+            matches(&graph, "fix"),
+            GraphMatches {
+                generation: 4,
+                complete: true,
+                truncated: false,
+                searched: 2,
+                rows: vec![1],
+                scope: GraphScope::CurrentBranch,
+            }
+        );
+    }
+
+    #[test]
+    fn every_progress_event_carries_its_graphs_scope_limit_and_email() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        git(&path, &["init", "-q", "-b", "main"]);
+        git(&path, &["config", "user.email", "me@example.com"]);
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let (tx, rx) = mpsc::channel();
+        state.on_graph_progress(move |id, generation, len, inputs| {
+            let _ = tx.send(GraphProgress::new(id, generation, len, inputs));
+        });
+        let id = state.open(&path).unwrap().id;
+        state
+            .set_graph_scope(id, GraphScope::CurrentBranch)
+            .unwrap();
+        state.set_graph_commit_limit(100).unwrap();
+        state.set_graph_scope(id, GraphScope::Mine).unwrap();
+        let expected = [
+            (GraphScope::All, 1000),
+            (GraphScope::CurrentBranch, 1000),
+            (GraphScope::CurrentBranch, 100),
+            (GraphScope::Mine, 100),
+        ];
+        loop {
+            let event = rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the last graph completes");
+            assert_eq!(event.id, id);
+            let (scope, limit) = expected[event.generation as usize];
+            assert_eq!(
+                (event.scope, event.limit, event.email.as_deref()),
+                (scope, limit, Some("me@example.com")),
+                "generation {}",
+                event.generation
+            );
+            if event.generation == 3 && event.complete {
+                break;
+            }
+        }
     }
 
     /// How many callers wait on the run queued for `id` (0 if none is queued).
