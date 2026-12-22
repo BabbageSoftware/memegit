@@ -34,6 +34,20 @@ You need:
    0…**) and press **Cmd+K** while the confirmation shows: nothing happens. Cancel.
 6. [ ] Click the **⌘K** button in the tab bar: the palette opens. Hover over it first:
    its tooltip says "Command palette (⌘K)".
+7. [ ] Click a commit so the graph has focus, press **Cmd+K**, then **Cmd+K** again:
+   the palette closes and focus is back on the graph. Open it again, type `merge into`,
+   press **Enter** (step two), then **Cmd+K**: it closes from step two as well.
+8. [ ] Hold **Cmd+K** down for a second: the palette opens once and stays open (it
+   does not flicker open and shut). Release, then press **Esc**.
+9. [ ] Click a file in the working changes so its diff shows, click inside the diff
+   text, press **Cmd+K**: the palette opens. **Esc** puts the cursor back in the diff.
+10. [ ] Right-click a branch in the references panel so its menu shows, then press
+    **Cmd+K**: the menu closes and the palette opens.
+11. [ ] Switch the keyboard to an input method that composes (Japanese Kana or
+    Pinyin), open the palette and type a word: while the candidate window shows,
+    **Enter** picks the candidate (no row runs), the arrows move in the candidate
+    window, **Esc** closes only the candidate window. **Cmd+K** during a composition
+    does not close the palette. Switch the keyboard back.
 
 ## 2. Rows and steps
 
@@ -77,12 +91,24 @@ You need:
 
 ## 6. The status bar
 
-1. [ ] Make a command fail (for example **Push** with no remote reachable, or Pull with
-   a conflict): the receipt at the bottom shows the command in red with `exit 1`.
-   Click it: the operation log opens at that entry.
+1. [ ] Make a command fail: in the small repository (it has no remote), run
+   `git remote add origin /nonexistent` in a terminal, then press **Push** in memegit.
+   The receipt at the bottom shows the push in red with `exit 128` (Git's code for a
+   remote it cannot reach). Click it: the operation log opens at that entry. Then run
+   `git remote remove origin`.
 2. [ ] Fetch a repository with a remote: the progress toast sits above the status bar,
    never over it.
 3. [ ] Run several commands in a row: the status bar's height stays the same as
    receipts come (the window's content does not jump).
+4. [ ] Make the window as narrow as it goes (950 points wide) and run a fetch: the
+   receipt still shows its start, `…`, its end and the time on one line, and the
+   branch at the left is still there.
+5. [ ] The left side: on `main` with an upstream it shows `main ↑0 ↓0`; commit once
+   and it shows `↑1`. On `feat` with no upstream it shows `feat` alone. Check out a
+   tag (palette, **Check out a tag…**): it shows `detached at` and the commit's short
+   id. In a new empty repository (`git init` in a fresh folder, then open it) it shows
+   `main (no commits yet)`.
+6. [ ] With VoiceOver on, move to the status bar's branch: it is read as "main, 1
+   ahead, 0 behind", not as arrows.
 
 When done: quit memegit and delete `~/Desktop/memegit-smoke-7`.

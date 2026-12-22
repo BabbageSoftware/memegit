@@ -108,6 +108,9 @@ figures on the paper palette.
 - A `⌘K` button in the tab bar opens it too, so it can be found.
 - It is a dialog-rank layer (`Modal`): focus goes to its input, Tab stays inside, Esc
   closes it and focus returns to where it was.
+- Cmd+K again closes it, from step one or step two, the same way as Esc in step one:
+  focus returns to where it was. A held key's repeats neither open nor close it.
+  (Amended after the final review, by the owner's ruling.)
 - With no repository open it lists only what makes sense then: open, new, clone,
   recent repositories, settings.
 
@@ -180,7 +183,9 @@ and the palette:
 - Stashes: stash changes, apply, pop, drop.
 - Commits (selected commit): cherry-pick, revert, reset soft / mixed / hard, check out.
 - Working changes: stage all, unstage all, commit (moves focus to the message box),
-  amend last commit (toggles it and moves focus there).
+  amend last commit (turns Amend on, never off, and moves focus there; the checkbox
+  itself still toggles. Amended after the final review: a row that says "amend" must
+  not untick it).
 - An operation in progress: continue, skip, abort.
 - A running write: cancel.
 - Repositories: open, new, clone, close this tab.
@@ -298,8 +303,12 @@ These are the controller's calls on the questions a builder raised.
    The order of items and the separators stay each menu's own. The refactor's test
    fixes each menu's rendered items (label, disabled, title, danger) for a set of
    targets before the change and requires the same after.
-4. **Cmd+K opens the palette only when the layer stack is empty.** An open context
-   menu closes as it already does when a layer opens. The palette is a `dialog`-rank
+4. **Cmd+K opens the palette only when the layer stack is empty, and closes it when
+   the palette is the top layer.** With any other layer on top (a confirmation the
+   palette's row opened, a dialog) it does nothing. The palette's own layer key hook
+   takes the key, so the window's listener never sees it; a held key's repeats do
+   nothing. (Amended after the final review: the closing half is the owner's ruling.)
+   An open context menu closes as it already does when a layer opens. The palette is a `dialog`-rank
    layer; no new rank unless the builder shows one is needed. Running a row closes the
    palette first, then runs the action; if that opens a confirmation or a dialog and
    the person cancels it, focus returns to where it was before the palette opened.

@@ -69,7 +69,7 @@ The smoke checklists are in `docs/smoke/` (one per milestone).
 
 ## Keyboard
 
-Cmd+K opens the command palette: every action, branch, tag, stash, changed file, repository and loaded commit. Action rows show the Git command they run. The status bar at the bottom shows the current branch and the last Git command with its time; click it to see that command in the operation log.
+Cmd+K opens the command palette: every action, branch, tag, stash, changed file, repository and loaded commit; Cmd+K again (or Esc) closes it. Action rows show the Git command they run. The status bar at the bottom shows the current branch and the last Git command with its time; click it to see that command in the operation log.
 
 ## Security note
 
