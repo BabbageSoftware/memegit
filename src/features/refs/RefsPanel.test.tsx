@@ -35,8 +35,8 @@ const refs: Refs_Serialize = {
     { name: "on-a-blob", oid: null },
   ],
   stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
-  remote_names: [],
-  active_remote: null,
+  remote_names: ["origin"],
+  active_remote: "origin",
 };
 
 beforeEach(() => {
