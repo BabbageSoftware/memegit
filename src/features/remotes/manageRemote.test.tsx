@@ -286,3 +286,36 @@ describe("Remove", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Choose from GitHub… in Change address", () => {
+  const CONNECTED = { set_up: true, connected: true, login: "octocat", key_fingerprint: null, notice: null, can_list: true };
+  beforeEach(() => {
+    commands.githubStatus.mockResolvedValue(CONNECTED);
+    commands.githubReposStart.mockResolvedValue(1);
+    commands.githubReposRead.mockResolvedValue({
+      listing: 1,
+      repos: [{ owner: "octocat", name: "app", private: false }],
+      total: 1,
+      state: { Done: { truncated: false } },
+    });
+  });
+
+  test("picking only fills the field; the stored-password line stays", async () => {
+    render(<RemoteFieldDialog bench={bench} name="tokened" what="Address" onClose={() => {}} />);
+    await flush();
+    fireEvent.click(button("Choose from GitHub…"));
+    await flush();
+    await flush();
+    fireEvent.doubleClick(screen.getByTestId("github-repo"));
+    await flush();
+    expect(field("GitHub address").value).toBe("git@github.com:octocat/app.git");
+    expect(screen.getByText("The stored address holds a password. Saving removes it, and this cannot be undone.")).toBeTruthy();
+    expect(commands.remoteSetAddress).not.toHaveBeenCalled();
+  });
+
+  test("Rename has no such button", async () => {
+    render(<RemoteFieldDialog bench={bench} name="origin" what="Rename" onClose={() => {}} />);
+    await flush();
+    expect(screen.queryByRole("button", { name: "Choose from GitHub…" })).toBeNull();
+  });
+});

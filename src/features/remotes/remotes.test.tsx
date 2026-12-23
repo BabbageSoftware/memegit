@@ -9,6 +9,8 @@ const commands = vi.hoisted(() => ({
   undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
   undoRun: vi.fn(() => Promise.resolve(null)),
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+  // Not connected to GitHub: the Clone dialog offers no `Choose from GitHub…`.
+  githubStatus: vi.fn(() => Promise.resolve(null)),
   fetch: vi.fn(),
   fetchAll: vi.fn(),
   pull: vi.fn(),

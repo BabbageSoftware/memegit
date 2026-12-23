@@ -49,19 +49,43 @@ impl Endpoints {
 /// Why a request got no answer to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Failure {
-    /// No connection, a TLS failure, or the timeout.
+    /// No connection, or a TLS failure.
     Network,
+    /// The request took longer than [`TIMEOUT`].
+    Timeout,
     /// The answer was a redirect, which is never followed.
     Redirect,
     /// The answer was longer than [`MAX_BODY`].
     TooLarge,
 }
 
-/// An answer: its status, and its body (at most [`MAX_BODY`] bytes) or why the body
-/// could not be read. A caller that decides on the status alone need not read it.
+/// The answer's headers memegit reads (the listing of repositories, see `repos`), by
+/// their lower-case names; every other header is dropped unread.
+const KEPT_HEADERS: [&str; 5] = [
+    "x-oauth-scopes",
+    "x-ratelimit-remaining",
+    "x-ratelimit-reset",
+    "retry-after",
+    "link",
+];
+
+/// An answer: its status, the headers of [`KEPT_HEADERS`] it had, and its body (at most
+/// the request's size limit) or why the body could not be read. A caller that decides on
+/// the status alone need not read it.
 pub(crate) struct Answer {
     pub status: u16,
+    pub headers: Vec<(&'static str, String)>,
     pub body: Result<Vec<u8>, Failure>,
+}
+
+impl Answer {
+    /// The value of kept header `name` (lower case), when the answer had it as text.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 impl Endpoints {
@@ -89,18 +113,28 @@ impl Endpoints {
             .post(url)
             .header("Accept", "application/json")
             .send_form(form.iter().copied());
-        read(sent)
+        read(sent, MAX_BODY)
     }
 
     /// `GET url` with the token, asking for GitHub's JSON.
     pub(crate) fn get(&self, url: &str, token: &Secret) -> Result<Answer, Failure> {
+        self.get_limited(url, token, MAX_BODY)
+    }
+
+    /// `GET url` as [`Endpoints::get`], reading at most `limit` bytes of the answer.
+    pub(crate) fn get_limited(
+        &self,
+        url: &str,
+        token: &Secret,
+        limit: u64,
+    ) -> Result<Answer, Failure> {
         let sent = self
             .agent()
             .get(url)
             .header("Accept", "application/vnd.github+json")
             .header("Authorization", &format!("Bearer {}", token.expose()))
             .call();
-        read(sent)
+        read(sent, limit)
     }
 
     /// `POST url` with the token and `body` as JSON.
@@ -117,29 +151,40 @@ impl Endpoints {
             .header("Authorization", &format!("Bearer {}", token.expose()))
             .header("Content-Type", "application/json")
             .send(body.to_string());
-        read(sent)
+        read(sent, MAX_BODY)
     }
 }
 
-fn read(sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Answer, Failure> {
+fn read(
+    sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    limit: u64,
+) -> Result<Answer, Failure> {
     let mut response = match sent {
         Ok(response) => response,
         Err(ureq::Error::TooManyRedirects) => return Err(Failure::Redirect),
+        Err(ureq::Error::Timeout(_)) => return Err(Failure::Timeout),
         Err(_) => return Err(Failure::Network),
     };
     let status = response.status().as_u16();
     if (300..400).contains(&status) {
         return Err(Failure::Redirect);
     }
-    let body = match response
-        .body_mut()
-        .with_config()
-        .limit(MAX_BODY)
-        .read_to_vec()
-    {
+    let headers = KEPT_HEADERS
+        .iter()
+        .filter_map(|name| {
+            let value = response.headers().get(*name)?.to_str().ok()?;
+            Some((*name, value.to_string()))
+        })
+        .collect();
+    let body = match response.body_mut().with_config().limit(limit).read_to_vec() {
         Ok(body) => Ok(body),
         Err(ureq::Error::BodyExceedsLimit(_)) => Err(Failure::TooLarge),
+        Err(ureq::Error::Timeout(_)) => Err(Failure::Timeout),
         Err(_) => Err(Failure::Network),
     };
-    Ok(Answer { status, body })
+    Ok(Answer {
+        status,
+        headers,
+        body,
+    })
 }

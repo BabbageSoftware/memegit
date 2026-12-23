@@ -1,0 +1,577 @@
+//! The person's repositories on GitHub, for the picker: one page of
+//! `GET /user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100&page=N`.
+//!
+//! What GitHub answers is untrusted. An entry is kept only when its owner has the shape of
+//! a GitHub login ([`is_login`]) and its name the shape of a repository name
+//! ([`is_repo_name`]); the rest are dropped without a word. Only the two names and whether
+//! the repository is private are kept: no address, no URL and no other text of the
+//! answer. The interface builds the address from the two names. The next page is asked
+//! for by its number, never by an address from the answer.
+//!
+//! Every failure is one of the sentences below; none holds GitHub's text or the token.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use super::http::{Endpoints, Failure};
+use super::{LIST_SCOPE, Secret, is_login};
+
+/// The most repositories listed; then the picker says to type the address.
+pub const LIMIT: u32 = 1000;
+
+/// Repositories asked for per page: GitHub's largest page.
+pub const PER_PAGE: u32 = 100;
+
+/// The most pages asked for: [`LIMIT`] / [`PER_PAGE`].
+pub const PAGES: u32 = LIMIT / PER_PAGE;
+
+/// The largest page read. A page of 100 repositories is a few hundred KiB of JSON.
+pub(crate) const MAX_PAGE_BODY: u64 = 4 * 1024 * 1024;
+
+/// The longest a repository name may be on GitHub.
+const MAX_REPO_NAME: usize = 100;
+
+pub const TIMEOUT: &str = "GitHub took too long to answer. Try again.";
+pub const NO_PERMISSION: &str =
+    "memegit cannot list your repositories yet. Connect again in the GitHub section of Settings.";
+pub const RATE_LIMITED: &str = "GitHub's limit on requests has been reached.";
+pub const SIGNED_OUT: &str = "Connect to GitHub first, in Settings.";
+
+/// One repository as the interface gets it.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct ListedRepo {
+    /// The owner's login, of a GitHub login's shape.
+    pub owner: String,
+    /// The repository's name: letters, digits, `.`, `_` and `-`.
+    pub name: String,
+    pub private: bool,
+}
+
+/// Why a listing ended without its list.
+#[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListProblem {
+    /// GitHub could not be reached.
+    Network,
+    /// GitHub took longer than the time limit.
+    Timeout,
+    /// GitHub no longer accepts the sign-in (it is dropped), or there is none.
+    SignedOut,
+    /// The sign-in lacks the `repo` permission: connect again in Settings.
+    NoPermission,
+    /// GitHub's rate limit.
+    RateLimited,
+    /// Anything else.
+    Other,
+}
+
+/// How the session's listing stands.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
+pub enum ListState {
+    /// None asked for, or it was stopped.
+    Idle,
+    /// Pages are still coming.
+    Loading,
+    /// All listed; `truncated` when it stopped at [`LIMIT`] with more on GitHub.
+    Done { truncated: bool },
+    /// Ended, for this reason, with the sentence to show.
+    Failed {
+        problem: ListProblem,
+        message: String,
+    },
+}
+
+/// What the picker reads: the repositories from position `from` on, of listing
+/// `listing` (`None`: no listing), how many there are in all, and how it stands.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
+pub struct RepoPage {
+    pub listing: Option<u32>,
+    pub repos: Vec<ListedRepo>,
+    pub total: u32,
+    pub state: ListState,
+}
+
+/// A failure of one page: its kind and its sentence.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ListError {
+    pub problem: ListProblem,
+    pub message: String,
+}
+
+impl ListError {
+    pub(crate) fn new(problem: ListProblem, message: impl Into<String>) -> ListError {
+        ListError {
+            problem,
+            message: message.into(),
+        }
+    }
+}
+
+/// One page as read: the entries kept, and whether GitHub has more after it.
+#[derive(Debug)]
+pub(crate) struct Page {
+    pub repos: Vec<ListedRepo>,
+    pub more: bool,
+}
+
+/// Whether `name` has the shape of a GitHub repository name: 1 to 100 ASCII letters,
+/// digits, `.`, `_` and `-`, and not `.` or `..`.
+pub fn is_repo_name(name: &str) -> bool {
+    (1..=MAX_REPO_NAME).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && name != "."
+        && name != ".."
+}
+
+fn http_failure(f: Failure) -> ListError {
+    match f {
+        Failure::Network => ListError::new(ListProblem::Network, super::device_flow::NETWORK),
+        Failure::Timeout => ListError::new(ListProblem::Timeout, TIMEOUT),
+        Failure::Redirect | Failure::TooLarge => {
+            ListError::new(ListProblem::Other, super::api::FAILED)
+        }
+    }
+}
+
+/// The address of page `page`: built here from fixed parts and the number only.
+fn page_url(endpoints: &Endpoints, page: u32) -> String {
+    format!(
+        "{}/user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page={PER_PAGE}&page={page}",
+        endpoints.api
+    )
+}
+
+/// Page `page` (from 1) of the person's repositories. `now` is the time a rate limit's
+/// reset is counted from.
+pub(crate) fn fetch_page(
+    endpoints: &Endpoints,
+    token: &Secret,
+    page: u32,
+    now: SystemTime,
+) -> Result<Page, ListError> {
+    let answer = endpoints
+        .get_limited(&page_url(endpoints, page), token, MAX_PAGE_BODY)
+        .map_err(http_failure)?;
+    match answer.status {
+        200 => {}
+        401 => {
+            return Err(ListError::new(
+                ListProblem::SignedOut,
+                super::api::UNAUTHORIZED,
+            ));
+        }
+        403 | 429 => {
+            return Err(match rate_limit(&answer, now) {
+                Some(message) => ListError::new(ListProblem::RateLimited, message),
+                None if answer.status == 429 => {
+                    ListError::new(ListProblem::RateLimited, format!("{RATE_LIMITED} {LATER}"))
+                }
+                None => ListError::new(ListProblem::NoPermission, NO_PERMISSION),
+            });
+        }
+        _ => return Err(ListError::new(ListProblem::Other, super::api::FAILED)),
+    }
+    // GitHub says which scopes the token has: without `repo` the list would hold only
+    // public repositories.
+    if let Some(scopes) = answer.header("x-oauth-scopes")
+        && !scopes.split(',').any(|s| s.trim() == LIST_SCOPE)
+    {
+        return Err(ListError::new(ListProblem::NoPermission, NO_PERMISSION));
+    }
+    let body = answer.body.as_deref().map_err(|f| http_failure(*f))?;
+    let entries: Vec<serde_json::Value> = serde_json::from_slice(body)
+        .map_err(|_| ListError::new(ListProblem::Other, super::api::FAILED))?;
+    let full = entries.len() >= PER_PAGE as usize;
+    // GitHub's `Link` header names the next page when there is one; only that fact is
+    // read, never its address. Without the header, a full page may have more.
+    let more = full
+        && answer
+            .header("link")
+            .is_none_or(|link| link.contains("rel=\"next\""));
+    let repos = entries
+        .into_iter()
+        .filter_map(|e| serde_json::from_value::<RawRepo>(e).ok())
+        .filter(|r| is_login(&r.owner.login) && is_repo_name(&r.name))
+        .map(|r| ListedRepo {
+            owner: r.owner.login,
+            name: r.name,
+            private: r.private,
+        })
+        .collect();
+    Ok(Page { repos, more })
+}
+
+const LATER: &str = "Try again later.";
+
+/// The sentence for a rate limit, when the answer is one: `Retry-After` (seconds), or
+/// `X-RateLimit-Remaining: 0` with `X-RateLimit-Reset` (seconds since 1970, UTC).
+fn rate_limit(answer: &super::http::Answer, now: SystemTime) -> Option<String> {
+    let number = |name: &str| {
+        answer
+            .header(name)
+            .and_then(|v| v.trim().parse::<u64>().ok())
+    };
+    let wait = if answer.header("retry-after").is_some() {
+        number("retry-after")
+    } else if answer.header("x-ratelimit-remaining").map(str::trim) == Some("0") {
+        let now = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        number("x-ratelimit-reset").map(|reset| reset.saturating_sub(now))
+    } else {
+        return None;
+    };
+    Some(match wait {
+        Some(secs) => {
+            let minutes = secs.div_ceil(60).max(1);
+            let unit = if minutes == 1 { "minute" } else { "minutes" };
+            format!("{RATE_LIMITED} Try again in {minutes} {unit}.")
+        }
+        None => format!("{RATE_LIMITED} {LATER}"),
+    })
+}
+
+#[derive(Deserialize)]
+struct RawRepo {
+    name: String,
+    private: bool,
+    owner: RawOwner,
+}
+
+#[derive(Deserialize)]
+struct RawOwner {
+    login: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::api::{FAILED, UNAUTHORIZED};
+    use crate::github::device_flow::NETWORK;
+    use crate::github::test_server::{Reply, TestServer, closed_base};
+    use crate::write::github_remote::GithubRemote;
+
+    const TOKEN: &str = "gho_KNOWNtokenFORtests0123456789abcdef";
+
+    fn token() -> Secret {
+        Secret::new(TOKEN.into())
+    }
+
+    /// One entry of GitHub's answer, with some of the other fields GitHub sends.
+    pub(crate) fn entry(owner: &str, name: &str, private: bool) -> serde_json::Value {
+        serde_json::json!({
+            "id": 1,
+            "name": name,
+            "full_name": format!("{owner}/{name}"),
+            "private": private,
+            "owner": { "login": owner, "id": 2, "type": "User" },
+            "html_url": "https://evil.example/x",
+            "ssh_url": "git@evil.example:x/y.git",
+            "clone_url": "https://evil.example/x/y.git",
+            "description": "<img src=x onerror=alert(1)>",
+        })
+    }
+
+    fn page_reply(entries: Vec<serde_json::Value>, headers: &[(&str, &str)]) -> Reply {
+        let mut reply = Reply::json(200, &serde_json::Value::Array(entries).to_string());
+        for (k, v) in headers {
+            reply.headers.push((k.to_string(), v.to_string()));
+        }
+        reply
+    }
+
+    fn fetch(reply: Reply) -> (Result<Page, ListError>, TestServer) {
+        let server = TestServer::start(vec![reply]);
+        let result = fetch_page(
+            &Endpoints::local(&server.base),
+            &token(),
+            3,
+            SystemTime::now(),
+        );
+        (result, server)
+    }
+
+    #[test]
+    fn a_page_is_asked_for_by_its_number_with_the_token() {
+        let (result, server) = fetch(page_reply(vec![entry("octocat", "app", true)], &[]));
+        result.unwrap();
+        let seen = &server.seen()[0];
+        assert_eq!(seen.method, "GET");
+        assert_eq!(
+            seen.path,
+            "/user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100&page=3"
+        );
+        assert_eq!(
+            seen.header("authorization"),
+            Some(format!("Bearer {TOKEN}").as_str())
+        );
+        assert_eq!(seen.header("accept"), Some("application/vnd.github+json"));
+    }
+
+    #[test]
+    fn only_the_two_names_and_private_are_kept() {
+        let (result, _) = fetch(page_reply(
+            vec![
+                entry("octocat", "app", true),
+                entry("some-org", "service.rs", false),
+            ],
+            &[],
+        ));
+        let page = result.unwrap();
+        assert_eq!(
+            page.repos,
+            [
+                ListedRepo {
+                    owner: "octocat".into(),
+                    name: "app".into(),
+                    private: true
+                },
+                ListedRepo {
+                    owner: "some-org".into(),
+                    name: "service.rs".into(),
+                    private: false
+                },
+            ]
+        );
+        // Fewer than a full page: nothing more.
+        assert!(!page.more);
+    }
+
+    #[test]
+    fn entries_of_another_shape_are_dropped() {
+        let mut odd = entry("octocat", "fine", false);
+        odd["private"] = serde_json::json!("yes");
+        let mut no_owner = entry("octocat", "fine", false);
+        no_owner.as_object_mut().unwrap().remove("owner");
+        let entries = vec![
+            entry("octocat", "kept", false),
+            entry("-bad", "r", false),
+            entry("a--b", "r", false),
+            entry("<b>x</b>", "r", false),
+            entry("octocat", "a/b", false),
+            entry("octocat", "..", false),
+            entry("octocat", ".", false),
+            entry("octocat", "", false),
+            entry("octocat", "has space", false),
+            entry("octocat", "é", false),
+            entry("octocat", "x\u{202e}y", false),
+            entry("octocat", &"r".repeat(101), false),
+            odd,
+            no_owner,
+            serde_json::json!("not an object"),
+            serde_json::json!({ "name": 5, "owner": { "login": "octocat" }, "private": false }),
+            entry("octocat", &"r".repeat(100), false),
+            entry("octocat", ".github", false),
+        ];
+        let (result, _) = fetch(page_reply(entries, &[]));
+        let names: Vec<String> = result.unwrap().repos.into_iter().map(|r| r.name).collect();
+        assert_eq!(
+            names,
+            ["kept".to_string(), "r".repeat(100), ".github".into()]
+        );
+    }
+
+    #[test]
+    fn repository_names_are_recognised_by_shape() {
+        for ok in [
+            "a",
+            "app",
+            "my.app_2-x",
+            ".github",
+            "a..b",
+            &"x".repeat(100),
+        ] {
+            assert!(is_repo_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a b",
+            "a\\b",
+            "é",
+            "a:b",
+            &"x".repeat(101),
+        ] {
+            assert!(!is_repo_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_addresses_built_from_kept_names_pass_the_apps_own_check() {
+        for (owner, name) in [("octocat", "app"), ("a-b", "x.y_z-1"), ("o", "foo.git")] {
+            assert!(is_login(owner) && is_repo_name(name));
+            for address in [
+                format!("git@github.com:{owner}/{name}.git"),
+                format!("https://github.com/{owner}/{name}.git"),
+            ] {
+                let parsed = GithubRemote::parse(&address).unwrap();
+                assert_eq!((parsed.owner.as_str(), parsed.repo.as_str()), (owner, name));
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_page_has_more_unless_github_says_it_is_the_last() {
+        let full = || {
+            (0..100)
+                .map(|i| entry("o", &format!("r{i}"), false))
+                .collect::<Vec<_>>()
+        };
+        let (result, _) = fetch(page_reply(full(), &[]));
+        assert!(result.unwrap().more);
+        let next = r#"<https://api.github.com/user/repos?page=4>; rel="next", <https://api.github.com/user/repos?page=9>; rel="last""#;
+        let (result, _) = fetch(page_reply(full(), &[("Link", next)]));
+        assert!(result.unwrap().more);
+        let last = r#"<https://api.github.com/user/repos?page=2>; rel="prev", <https://api.github.com/user/repos?page=1>; rel="first""#;
+        let (result, _) = fetch(page_reply(full(), &[("Link", last)]));
+        assert!(!result.unwrap().more);
+        // Dropped entries still count towards a full page.
+        let mut odd = full();
+        odd[0] = entry("-x", "r", false);
+        let (result, _) = fetch(page_reply(odd, &[]));
+        let page = result.unwrap();
+        assert!(page.more && page.repos.len() == 99);
+    }
+
+    #[test]
+    fn a_token_without_repo_cannot_list() {
+        let (result, _) = fetch(page_reply(
+            vec![entry("o", "r", false)],
+            &[("X-OAuth-Scopes", "write:public_key")],
+        ));
+        assert_eq!(
+            result.unwrap_err(),
+            ListError::new(ListProblem::NoPermission, NO_PERMISSION)
+        );
+        let (result, _) = fetch(page_reply(
+            vec![entry("o", "r", false)],
+            &[("X-OAuth-Scopes", "repo, write:public_key")],
+        ));
+        assert_eq!(result.unwrap().repos.len(), 1);
+        let (result, _) = fetch(Reply::json(403, r#"{"message":"Resource not accessible"}"#));
+        assert_eq!(result.unwrap_err().problem, ListProblem::NoPermission);
+    }
+
+    #[test]
+    fn the_rate_limit_says_when_it_resets() {
+        let now = SystemTime::now();
+        let reset = now.duration_since(UNIX_EPOCH).unwrap().as_secs() + 14 * 60 + 5;
+        let limited = |status: u16, headers: Vec<(String, String)>| Reply {
+            status,
+            body: br#"{"message":"API rate limit exceeded"}"#.to_vec(),
+            headers,
+        };
+        let run = |reply: Reply| {
+            let server = TestServer::start(vec![reply]);
+            fetch_page(&Endpoints::local(&server.base), &token(), 1, now).unwrap_err()
+        };
+        let err = run(limited(
+            403,
+            vec![
+                ("X-RateLimit-Remaining".into(), "0".into()),
+                ("X-RateLimit-Reset".into(), reset.to_string()),
+            ],
+        ));
+        assert_eq!(err.problem, ListProblem::RateLimited);
+        assert_eq!(
+            err.message,
+            format!("{RATE_LIMITED} Try again in 15 minutes.")
+        );
+        let err = run(limited(429, vec![("Retry-After".into(), "30".into())]));
+        assert_eq!(
+            err.message,
+            format!("{RATE_LIMITED} Try again in 1 minute.")
+        );
+        let err = run(limited(403, vec![("Retry-After".into(), "120".into())]));
+        assert_eq!(
+            err.message,
+            format!("{RATE_LIMITED} Try again in 2 minutes.")
+        );
+        let err = run(limited(429, vec![]));
+        assert_eq!(err.message, format!("{RATE_LIMITED} Try again later."));
+        let err = run(limited(
+            403,
+            vec![
+                ("X-RateLimit-Remaining".into(), "0".into()),
+                ("X-RateLimit-Reset".into(), "soon".into()),
+            ],
+        ));
+        assert_eq!(err.message, format!("{RATE_LIMITED} Try again later."));
+    }
+
+    #[test]
+    fn each_failure_is_one_sentence_without_githubs_text_or_the_token() {
+        let cases = [
+            (
+                Reply::json(401, r#"{"message":"Bad credentials"}"#),
+                ListProblem::SignedOut,
+                UNAUTHORIZED,
+            ),
+            (
+                Reply::json(500, &format!("oops {TOKEN}")),
+                ListProblem::Other,
+                FAILED,
+            ),
+            (
+                Reply::json(404, r#"{"message":"Not Found"}"#),
+                ListProblem::Other,
+                FAILED,
+            ),
+            (
+                Reply::json(200, &format!("{{not json {TOKEN}")),
+                ListProblem::Other,
+                FAILED,
+            ),
+            (
+                Reply::json(200, r#"{"message":"an object"}"#),
+                ListProblem::Other,
+                FAILED,
+            ),
+            (
+                Reply {
+                    status: 200,
+                    body: vec![b'['; MAX_PAGE_BODY as usize + 1],
+                    headers: vec![],
+                },
+                ListProblem::Other,
+                FAILED,
+            ),
+            (
+                Reply {
+                    status: 302,
+                    body: Vec::new(),
+                    headers: vec![("Location".into(), "https://elsewhere.example/".into())],
+                },
+                ListProblem::Other,
+                FAILED,
+            ),
+        ];
+        for (reply, problem, message) in cases {
+            let (result, server) = fetch(reply);
+            let err = result.unwrap_err();
+            assert_eq!((err.problem, err.message.as_str()), (problem, message));
+            assert!(!format!("{err:?}").contains(TOKEN));
+            // One request: a redirect is not followed.
+            assert_eq!(server.seen().len(), 1);
+        }
+        let err = fetch_page(
+            &Endpoints::local(&closed_base()),
+            &token(),
+            1,
+            SystemTime::now(),
+        )
+        .unwrap_err();
+        assert_eq!(err.problem, ListProblem::Network);
+        assert_eq!(err.message, NETWORK);
+    }
+
+    #[test]
+    fn a_timeout_is_said_as_one() {
+        assert_eq!(
+            http_failure(Failure::Timeout),
+            ListError::new(ListProblem::Timeout, TIMEOUT)
+        );
+    }
+}
