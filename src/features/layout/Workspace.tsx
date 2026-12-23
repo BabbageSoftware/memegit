@@ -108,9 +108,16 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     saveView(repoId, { refsCol: width });
     setRefsColWidth(width);
   };
-  // The History section: the graph writes its graph column's width on it, with no render.
+  // The History section: the graph writes its graph column's width on it, and whether it
+  // draws author and date (`data-meta="off"` when not, for the heading line), with no render.
   const historyRef = useRef<HTMLElement>(null);
-  const showGraphWidth = (width: number) => historyRef.current?.style.setProperty("--mg-graph-col", `${width}px`);
+  const showGraphWidth = (width: number, meta: boolean) => {
+    const el = historyRef.current;
+    if (!el) return;
+    el.style.setProperty("--mg-graph-col", `${width}px`);
+    if (meta) el.removeAttribute("data-meta");
+    else el.setAttribute("data-meta", "off");
+  };
   // Refresh entry points for the "repository changed" event of a later task.
   const refs = useRef<RefsHandle>(null);
   const graph = useRef<GraphHandle>(null);

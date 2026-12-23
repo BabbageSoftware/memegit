@@ -32,7 +32,8 @@
  *
  * A press on a row may become a drag (`drag/drag.ts`) of that row's commit, or of the
  * reference whose pill is under the press when it is another branch than the current one,
- * a remote branch or a tag; the current branch's ticked pill, HEAD's and the count drag the commit. Nothing starts from the rightmost 16 px (the scrollbar), from
+ * a remote branch or a tag; the current branch's ticked pill, HEAD's, a ghost's and the count
+ * drag the commit. Nothing starts from the rightmost 16 px (the scrollbar), from
  * a row whose data is not loaded, or below the last row. The scroller holds the pointer
  * while dragging. What is dragged is held by name and commit id, never by row. Such a
  * press cancels its `mousedown`'s default (no text selection to scroll the graph by
@@ -109,8 +110,11 @@ type Props = {
   refs?: () => Refs_Serialize | null;
   /** The branch column's width, in CSS pixels (`REFS_DEFAULT` when not given). */
   refsWidth?: number;
-  /** The graph column's width changed (first: after the first frame); never called per frame otherwise. */
-  onGraphWidth?: (width: number) => void;
+  /**
+   * The graph column's width, or whether author and date are drawn (`meta`), changed
+   * (first: after the first frame); never called per frame otherwise.
+   */
+  onGraphWidth?: (width: number, meta: boolean) => void;
   ref?: Ref<GraphHandle>;
 };
 
@@ -317,6 +321,8 @@ class GraphView {
   private current: CurrentBranch | null = null;
   /** The graph column's width as last told to the owner; -1 before the first frame. */
   private graphWidth = -1;
+  /** Whether author and date were drawn, as last told to the owner. */
+  private meta = true;
 
   constructor(
     private readonly id: RepoId,
@@ -692,7 +698,9 @@ class GraphView {
     const index = Math.floor((clientY - box.top + s.scrollTop) / ROW_HEIGHT);
     const row = index >= 0 && index < this.known ? this.cache.get(index) : undefined;
     if (!row) return null;
-    const label = labelAt(row, x, this.refsWidth, this.current?.name ?? null, this.text);
+    // Laid out as drawn: with the ghost's pill when this row carries it.
+    const ghost = this.ghost?.label?.oid === row.oid ? this.ghost.label.text : null;
+    const label = labelAt(row, x, this.refsWidth, this.current, ghost, this.text);
     if (label && this.draggable(label)) {
       const { name, kind } = label;
       const oid = row.oid;
@@ -891,9 +899,10 @@ class GraphView {
       refsWidth: this.refsWidth,
       current: this.current,
     });
-    if (result.graphWidth !== this.graphWidth) {
+    if (result.graphWidth !== this.graphWidth || result.meta !== this.meta) {
       this.graphWidth = result.graphWidth;
-      this.hooks.current.onGraphWidth?.(result.graphWidth);
+      this.meta = result.meta;
+      this.hooks.current.onGraphWidth?.(result.graphWidth, result.meta);
     }
     if (result.blank > 0) {
       this.blankTotal += result.blank;

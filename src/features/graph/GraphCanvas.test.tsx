@@ -1307,7 +1307,7 @@ test("labelAt finds the pill under a point where drawGraph drew it, and nothing 
   const text = new TextFitter();
   const r = { ...row(2), refs: labels };
   // The branch column at its default width, 160 px; no current branch.
-  const at = (x: number) => labelAt(r, x, 160, null, text);
+  const at = (x: number) => labelAt(r, x, 160, null, null, text);
   expect(at(pills[1].x + 2)).toEqual(labels[1]);
   expect(at(pills[0].x + 2)).toEqual(labels[0]);
   expect(at(pills[0].x - 1)).toBeNull();
@@ -1489,7 +1489,7 @@ test("labelAt agrees with the drawing", () => {
     const pills = pillsOn(0);
     expect(pills, c.what).toHaveLength(c.pills.length);
     const text = new TextFitter();
-    const at = (x: number) => labelAt(r, x, c.refsWidth, c.current, text);
+    const at = (x: number) => labelAt(r, x, c.refsWidth, c.current === null ? null : tickOf(c.current), null, text);
     pills.forEach((p, k) => {
       for (const x of [p.x, p.x + p.w / 2, p.x + p.w - 1]) expect(at(x), `${c.what}: pill ${k} at ${x}`).toEqual(c.pills[k]);
       expect(at(p.x + p.w + 1), `${c.what}: right of pill ${k}`).toBeNull();
@@ -1506,17 +1506,30 @@ test("labelAt agrees with the drawing", () => {
   }
 });
 
-test("a ghost's pill comes first and labelAt does not count it", () => {
-  const r = withRefs([local("feature")]);
-  drawRows([r], { ghost: { label: { oid: r.oid, text: "main" }, parents: [] } });
-  const [ghostPill, feature] = pillsOn(0);
-  expect(ghostPill.x).toBe(8);
-  expect(feature.x).toBe(ghostPill.x + ghostPill.w + 4);
-  expect(filledTexts().slice(0, 2)).toEqual(["main", "feature"]);
-  // labelAt lays the row out without the ghost's pill: its own label is first.
-  const text = new TextFitter();
-  expect(labelAt(r, 8 + 2, 160, null, text)).toEqual(local("feature"));
-  expect(labelAt(r, feature.x + feature.w - 1, 160, null, text)).toBeNull();
+test("a ghost's pill comes first, and labelAt lays out what is drawn: the ghost's own pill answers null", () => {
+  const refs: RefLabel[] = [{ name: "HEAD", kind: "Head" }, local("main"), local("feature"), { name: "v1", kind: "Tag" }, { name: "origin/main", kind: "Remote" }];
+  const r = withRefs(refs);
+  for (const refsWidth of [80, 160, 360]) {
+    drawRows([r], { refsWidth, current: tickOf("main"), ghost: { label: { oid: r.oid, text: "ghost-x" }, parents: [] } });
+    const pills = pillsOn(0);
+    const shown = filledTexts().slice(0, pills.length);
+    expect(shown[0], `${refsWidth}`).toBe("ghost-x".slice(0, shown[0].length - 1) + shown[0].slice(-1));
+    const text = new TextFitter();
+    const at = (x: number) => labelAt(r, x, refsWidth, tickOf("main"), "ghost-x", text);
+    // On the ghost's pill: nothing (the commit).
+    for (const x of [pills[0].x, pills[0].x + pills[0].w / 2, pills[0].x + pills[0].w - 1]) expect(at(x), `${refsWidth}: ghost at ${x}`).toBeNull();
+    // Every other pill drawn answers its own label.
+    const expected: Record<string, RefLabel> = { "✓ main": local("main"), feature: local("feature"), v1: refs[3], "origin/main": refs[4] };
+    pills.slice(1).forEach((p, k) => {
+      const label = expected[shown[k + 1]];
+      expect(label, `${refsWidth}: ${shown[k + 1]}`).toBeTruthy();
+      for (const x of [p.x, p.x + p.w / 2, p.x + p.w - 1]) expect(at(x), `${refsWidth}: ${shown[k + 1]} at ${x}`).toEqual(label);
+    });
+  }
+  // At 160 the second pill drawn is the ticked one: labelAt answers main there, not feature.
+  drawRows([r], { current: tickOf("main"), ghost: { label: { oid: r.oid, text: "ghost-x" }, parents: [] } });
+  const second = pillsOn(0)[1];
+  expect(labelAt(r, second.x + 2, 160, tickOf("main"), "ghost-x", new TextFitter())).toEqual(local("main"));
 });
 
 test("lanes start after the branch column", () => {
@@ -1610,7 +1623,7 @@ test("the graph column's width is reported when it changes and not otherwise", a
   await frame();
   await frame();
   await frame();
-  expect(onGraphWidth.mock.calls).toEqual([[22]]);
+  expect(onGraphWidth.mock.calls).toEqual([[22, true]]);
   const scroller = screen.getByLabelText("Commit graph");
   scroller.scrollTop = 90 * ROW_HEIGHT;
   fireEvent.scroll(scroller);
@@ -1618,13 +1631,19 @@ test("the graph column's width is reported when it changes and not otherwise", a
   await frame();
   await frame();
   // Four lanes seen: 8 + 4 * 14.
-  expect(onGraphWidth.mock.calls).toEqual([[22], [64]]);
+  expect(onGraphWidth.mock.calls).toEqual([
+    [22, true],
+    [64, true],
+  ]);
   // A scroll that changes nothing reports nothing.
   scroller.scrollTop = 0;
   fireEvent.scroll(scroller);
   await frame();
   await frame();
-  expect(onGraphWidth.mock.calls).toEqual([[22], [64]]);
+  expect(onGraphWidth.mock.calls).toEqual([
+    [22, true],
+    [64, true],
+  ]);
 });
 
 test("the menu by keyboard opens right of the branch column", async () => {
@@ -1636,6 +1655,61 @@ test("the menu by keyboard opens right of the branch column", async () => {
   fireEvent.keyDown(screen.getByLabelText("Commit graph"), { key: "ContextMenu" });
   expect(onMenu).toHaveBeenCalledTimes(1);
   expect(onMenu.mock.calls[0][1]).toBe(200 + 48);
+});
+
+test("in a narrow graph author and date are not drawn, and nothing leaves its column", () => {
+  for (const [width, refsWidth] of [
+    [300, 160],
+    [200, 360],
+  ]) {
+    const r = withRefs([local("main"), local("feature")]);
+    const result = drawRows([r], { width, refsWidth });
+    const what = `${width} / ${refsWidth}`;
+    expect(result.meta, what).toBe(false);
+    expect(result.graphWidth, what).toBeGreaterThanOrEqual(0);
+    expect(filledTexts(), what).not.toContain("ana");
+    expect(filledTexts(), what).not.toContain("0s");
+    const edge = refsWidth + result.graphWidth;
+    for (const p of pillsOn(0)) {
+      expect(p.x, what).toBeGreaterThanOrEqual(8);
+      expect(p.x + p.w, what).toBeLessThanOrEqual(refsWidth - 8);
+    }
+    for (const c of calls.filter((c) => c.name === "fillText")) {
+      const x = c.args[1] as number;
+      const s = c.args[0] as string;
+      if (s.startsWith("summary")) {
+        // The subject starts after the bar and ends inside the canvas.
+        expect(x, what).toBeGreaterThanOrEqual(edge + 2);
+        expect(x + s.length * 7, what).toBeLessThanOrEqual(width - 8);
+      } else {
+        // Labels and the count stay in the branch column.
+        expect(x, what).toBeGreaterThanOrEqual(8);
+        expect(x, what).toBeLessThan(refsWidth - 8);
+      }
+    }
+  }
+  // Wide: author and date where they were.
+  const result = drawRows([row(0)], { width: 1000 });
+  expect(result.meta).toBe(true);
+  expect(calls.find((c) => c.name === "fillText" && c.args[0] === "ana")?.args[1]).toBe(1000 - 240);
+  expect(calls.find((c) => c.name === "fillText" && c.args[0] === "0s")?.args[1]).toBe(1000 - 92);
+});
+
+test("whether author and date are drawn is reported when it changes", async () => {
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(300);
+  const onGraphWidth = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refsWidth={160} onGraphWidth={onGraphWidth} />);
+  await frame();
+  await frame();
+  await frame();
+  expect(onGraphWidth.mock.calls).toEqual([[22, false]]);
+  width.mockReturnValue(1000);
+  fireEvent.scroll(screen.getByLabelText("Commit graph"));
+  await frame();
+  expect(onGraphWidth.mock.calls).toEqual([
+    [22, false],
+    [22, true],
+  ]);
 });
 
 describe("dragging from the graph", () => {
@@ -1677,7 +1751,7 @@ describe("dragging from the graph", () => {
   }
   const source = () => currentDrag()?.source ?? null;
 
-  async function showGraph(refs: () => Refs_Serialize | null = () => refsOf("main")) {
+  async function showGraph(refs: () => Refs_Serialize | null = () => refsOf("main"), refsWidth = 160) {
     recordCalls();
     core.rowAt = (i) =>
       i === 3
@@ -1691,7 +1765,7 @@ describe("dragging from the graph", () => {
             ],
           }
         : row(i);
-    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} refs={refs} refsWidth={160} />);
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} refs={refs} refsWidth={refsWidth} />);
     await frame();
     await frame();
     await frame();
@@ -1737,14 +1811,24 @@ describe("dragging from the graph", () => {
     }
   });
 
-  test("with a ghost on the row, a press on the pills drags what labelAt finds without the ghost's pill", async () => {
-    await showGraph();
+  test("with a ghost on the row, a press lands on the pill drawn there", async () => {
+    await showGraph(() => refsOf("main"), 360);
     await ghost({ Moves: { to: row(3).oid, leaves: 0, joins: 0 } });
-    // The ghost's pill is drawn first; the row's own pills follow it.
-    expect(textsOn(3)[0]).toBe("main");
-    // labelAt does not count the ghost's pill: at x 10 it finds the row's first label, the
-    // current branch's, which drags the commit.
-    press(10, at(3), 10);
+    // The ghost's pill first, then the row's own: at 360 every one fits.
+    expect(textsOn(3).slice(0, 4)).toEqual(["main", "✓ main", "feature", "v1"]);
+    const [ghostPill, , feature, tag] = pillsOn(3);
+    // Without the ghost's pill counted these points would be v1 and nothing.
+    press(feature.x + feature.w - 3, at(3), 10);
+    expect(source()).toEqual({ kind: "Ref", target: { kind: "Local", name: "feature", oid: row(3).oid, isHead: false } });
+    fireEvent.pointerUp(scroller(), { pointerId: 1 });
+    // A drag ended away from the working row clears the ghost: it is shown again.
+    await ghost({ Moves: { to: row(3).oid, leaves: 0, joins: 0 } });
+    press(tag.x + tag.w - 1, at(3), 10);
+    expect(source()).toEqual({ kind: "Ref", target: { kind: "Tag", name: "v1", oid: row(3).oid } });
+    fireEvent.pointerUp(scroller(), { pointerId: 1 });
+    // The ghost's own pill: the commit.
+    await ghost({ Moves: { to: row(3).oid, leaves: 0, joins: 0 } });
+    press(ghostPill.x + 2, at(3), 10);
     expect(source()).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
     fireEvent.pointerUp(scroller(), { pointerId: 1 });
     showGhost(3, null);

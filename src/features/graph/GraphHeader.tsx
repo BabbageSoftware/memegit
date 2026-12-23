@@ -10,6 +10,8 @@
  *
  * The columns' left edges come from the History section's CSS variables: `--mg-refs-col`
  * (the branch column's width) and `--mg-graph-col` (the graph column's, set by the graph).
+ * While the graph draws no author and date (a narrow History section, which then carries
+ * `data-meta="off"`), their captions are hidden too.
  */
 import { useRef, type PointerEvent } from "react";
 import { AUTHOR_WIDTH, DATE_WIDTH, PAD, REFS_MAX, REFS_MIN } from "./draw";
@@ -21,6 +23,8 @@ type Props = {
 };
 
 const CAPTION = "absolute top-0 bottom-0 truncate";
+/** Author's and date's captions: hidden while the section says the graph draws neither. */
+const META = `${CAPTION} in-data-[meta=off]:hidden`;
 /** Where the author's and the date's columns start, from the right edge, as the graph draws them. */
 const AUTHOR_FROM_RIGHT = PAD + DATE_WIDTH + PAD + AUTHOR_WIDTH;
 const DATE_FROM_RIGHT = PAD + DATE_WIDTH;
@@ -45,10 +49,10 @@ export function GraphHeader({ refsWidth, onRefsWidth }: Props) {
         >
           COMMIT MESSAGE
         </span>
-        <span className={CAPTION} style={{ left: `calc(100% - ${AUTHOR_FROM_RIGHT}px)`, right: DATE_FROM_RIGHT + PAD }}>
+        <span className={META} style={{ left: `calc(100% - ${AUTHOR_FROM_RIGHT}px)`, right: DATE_FROM_RIGHT + PAD }}>
           AUTHOR
         </span>
-        <span className={CAPTION} style={{ left: `calc(100% - ${DATE_FROM_RIGHT}px)`, right: 0 }}>
+        <span className={META} style={{ left: `calc(100% - ${DATE_FROM_RIGHT}px)`, right: 0 }}>
           DATE
         </span>
       </div>
@@ -67,10 +71,17 @@ export function GraphHeader({ refsWidth, onRefsWidth }: Props) {
           drag.current = { x: e.clientX, width: refsWidth };
         }}
         onPointerMove={(e) => {
-          if (drag.current) set(drag.current.width + e.clientX - drag.current.x);
+          if (!drag.current) return;
+          // No button down: the drag ended without its pointerup reaching here.
+          if (e.buttons === 0) {
+            drag.current = null;
+            return;
+          }
+          set(drag.current.width + e.clientX - drag.current.x);
         }}
         onPointerUp={() => (drag.current = null)}
         onPointerCancel={() => (drag.current = null)}
+        onLostPointerCapture={() => (drag.current = null)}
         onKeyDown={(e) => {
           if (e.key === "ArrowLeft") set(refsWidth - 16);
           else if (e.key === "ArrowRight") set(refsWidth + 16);

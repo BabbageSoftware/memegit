@@ -511,9 +511,80 @@ test("the graph column's width reaches the History section as a variable", async
   await frame();
   await frame();
   await frame();
-  // One lane: 8 + 14.
+  // One lane: 8 + 14; 800 px wide: author and date are drawn.
   expect(history().style.getPropertyValue("--mg-graph-col")).toBe("22px");
+  expect(history().hasAttribute("data-meta")).toBe(false);
   // A render of the workspace leaves it in place.
   fireEvent.keyDown(screen.getByRole("separator", { name: "Resize branch column" }), { key: "ArrowRight" });
   expect(history().style.getPropertyValue("--mg-graph-col")).toBe("22px");
+});
+
+/** A 2D context that records the texts drawn since the last clear. */
+function textCanvas(): { texts: string[] } {
+  const seen = { texts: [] as string[] };
+  const ctx = new Proxy(
+    {},
+    {
+      get: (_t, name) => {
+        if (name === "measureText") return (s: string) => ({ width: s.length * 7 });
+        if (name === "clearRect") return () => (seen.texts = []);
+        if (name === "fillText") return (s: string) => seen.texts.push(s);
+        return () => {};
+      },
+      set: () => true,
+    },
+  );
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+  return seen;
+}
+
+test("a narrow History section says the graph draws no author and date; a wide one clears it", async () => {
+  textCanvas();
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(300);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  await frame();
+  await frame();
+  expect(history().getAttribute("data-meta")).toBe("off");
+  width.mockReturnValue(1000);
+  fireEvent.scroll(graph());
+  await frame();
+  expect(history().hasAttribute("data-meta")).toBe(false);
+});
+
+test("a references read that changes the current branch at the same commit redraws the tick", async () => {
+  const seen = textCanvas();
+  const rowsServed = commands.graphRows.getMockImplementation()!;
+  commands.graphRows.mockImplementation(async (id: number, start: number, end: number) => {
+    const page = await rowsServed(id, start, end);
+    return {
+      ...page,
+      rows: page.rows.map((r: GraphRow) =>
+        r.oid === oidOf(0)
+          ? {
+              ...r,
+              refs: [
+                { name: "HEAD", kind: "Head" },
+                { name: "feature", kind: "Local" },
+                { name: "main", kind: "Local" },
+              ],
+            }
+          : r,
+      ),
+    };
+  });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  await frame();
+  await frame();
+  await frame();
+  expect(seen.texts).toContain("✓ main");
+  // The same commits; HEAD is now on feature.
+  const refs = await commands.refsList.mock.results[0].value;
+  commands.refsList.mockResolvedValue({ ...refs, head: { Branch: "feature" } });
+  await emit("changed", { id: 5, scopes: ["Refs"] });
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  await frame();
+  expect(seen.texts).toContain("✓ feature");
+  expect(seen.texts).not.toContain("✓ main");
 });
