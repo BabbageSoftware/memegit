@@ -58,7 +58,7 @@ export function readTheme(root: Element, fontFamily: string): Theme {
     accent: v("--mg-accent"),
     selection: v("--mg-selection"),
     lanes: lanes.length ? lanes : [v("--mg-fg")],
-    font: `12px ${fontFamily}`,
+    font: `13px ${fontFamily}`,
   };
 }
 

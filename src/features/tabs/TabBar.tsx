@@ -1,6 +1,7 @@
 import type { KeyboardEvent } from "react";
 import type { RepoId, RepoInfo } from "../../ipc/bindings";
 import { tabBarActions } from "../actions/appActions";
+import { RepoIcon } from "../icons/icons";
 
 type Props = {
   tabs: RepoInfo[];
@@ -48,7 +49,7 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, on
   }
 
   return (
-    <nav className="flex h-9 shrink-0 items-stretch border-b border-border bg-surface text-sm">
+    <nav className="flex h-9 shrink-0 items-stretch border-b border-line bg-surface text-sm">
       <div role="tablist" aria-label="Open repositories" className="flex min-w-0 items-stretch overflow-x-auto">
         {tabs.map((t, i) => {
           const active = t.id === activeId;
@@ -56,7 +57,8 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, on
             <div
               key={t.id}
               role="presentation"
-              className={`flex items-center border-r border-border ${active ? "bg-bg text-fg" : "text-fg-muted"}`}
+              // The active tab: the window's background with a 2 px accent line on top.
+              className={`flex items-center border-t-2 border-r border-r-line ${active ? "border-accent bg-bg text-fg" : "border-t-transparent text-fg-muted"}`}
             >
               <button
                 role="tab"
@@ -64,11 +66,12 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, on
                 aria-keyshortcuts="Delete"
                 tabIndex={t.id === focusable ? 0 : -1}
                 title={t.path}
-                className="max-w-48 truncate py-1 pr-1 pl-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+                className="flex max-w-48 min-w-0 items-center gap-1.5 py-1 pr-1 pl-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
                 onClick={() => onActivate(t.id)}
                 onKeyDown={(e) => onKey(e, i)}
               >
-                {t.name}
+                <RepoIcon className="shrink-0" />
+                <span className="truncate">{t.name}</span>
               </button>
               <button
                 aria-label={`Close ${t.name}`}

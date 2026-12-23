@@ -6,59 +6,75 @@
   --color-*: initial;
   --color-bg: var(--mg-bg);
   --color-surface: var(--mg-surface);
+  --color-raised: var(--mg-raised);
+  --color-line: var(--mg-line);
   --color-border: var(--mg-border);
   --color-fg: var(--mg-fg);
   --color-fg-muted: var(--mg-fg-muted);
   --color-accent: var(--mg-accent);
   --color-danger: var(--mg-danger);
+  --color-ok: var(--mg-ok);
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --mg-bg: #fbfaf7;
-  --mg-surface: #f1efe9;
-  --mg-border: #857f73;
-  --mg-fg: #1f1d1a;
-  --mg-fg-muted: #6b665c;
-  --mg-accent: #c2410c;
-  --mg-selection: #c2410c24;
+  --mg-bg: #f7f8fa;
+  --mg-surface: #eef0f4;
+  --mg-raised: #e4e7ed;
+  --mg-line: #d5d9e0;
+  --mg-border: #6e7684;
+  --mg-fg: #1b1f26;
+  --mg-fg-muted: #5b6472;
+  --mg-accent: #0b7285;
+  --mg-selection: #0b728524;
   /* Graph lanes: colours are numbered by the core and taken modulo this list. */
-  --mg-lane-0: #b53c0c;
-  --mg-lane-1: #0f7b6c;
-  --mg-lane-2: #7048e8;
-  --mg-lane-3: #8f5a00;
-  --mg-lane-4: #1971c2;
+  --mg-lane-0: #0b7285;
+  --mg-lane-1: #6741d9;
+  --mg-lane-2: #9a5b00;
+  --mg-lane-3: #7a6400;
+  --mg-lane-4: #1864ab;
   --mg-lane-5: #c2255c;
-  --mg-lane-6: #2a7a3a;
-  --mg-lane-7: #5c6b7a;
+  --mg-lane-6: #2b7a3d;
+  --mg-lane-7: #55606e;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --mg-bg: #18171a;
-  --mg-surface: #222125;
-  --mg-border: #75727d;
-  --mg-fg: #ecebe8;
-  --mg-fg-muted: #9a978f;
-  --mg-accent: #fb923c;
-  --mg-selection: #fb923c33;
-  --mg-lane-0: #ff8a4c;
-  --mg-lane-1: #3dc9b0;
-  --mg-lane-2: #a98bfa;
-  --mg-lane-3: #f2c14e;
-  --mg-lane-4: #63a4f5;
-  --mg-lane-5: #f06595;
-  --mg-lane-6: #69db7c;
+  --mg-bg: #1b1e25;
+  --mg-surface: #20242c;
+  --mg-raised: #272c36;
+  --mg-line: #2f3541;
+  --mg-border: #6f7888;
+  --mg-fg: #e6e9ef;
+  --mg-fg-muted: #a0a9b8;
+  --mg-accent: #4fc1d9;
+  --mg-selection: #4fc1d933;
+  --mg-lane-0: #45b8d6;
+  --mg-lane-1: #b58cf5;
+  --mg-lane-2: #f0a04b;
+  --mg-lane-3: #e3c84f;
+  --mg-lane-4: #6fa0f7;
+  --mg-lane-5: #f06a9b;
+  --mg-lane-6: #5fd08a;
   --mg-lane-7: #a3b1c2;
 }
 
 /* Derived from the lane colours above, so they follow the theme. */
 :root {
-  /* Destructive actions: the lane red, distinct from the orange accent. */
+  /* Destructive actions: the lane red, distinct from the cyan accent. */
   --mg-danger: var(--mg-lane-5);
+  /* Positive actions (stage all, commit): the lane green. */
+  --mg-ok: var(--mg-lane-6);
+  --mg-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
   --mg-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
   --mg-diff-add: color-mix(in srgb, var(--mg-lane-6) 16%, transparent);
   --mg-diff-del: color-mix(in srgb, var(--mg-lane-5) 16%, transparent);
+}
+
+/* The interface's type: the system face at 13 px. */
+html {
+  font-family: var(--mg-font-ui);
+  font-size: 13px;
 }
 
 /* Operation log rows: off-screen rows skip layout and painting, for up to the 500

@@ -39,3 +39,42 @@ test("borders of inputs and panes reach 3:1 against the background and the surfa
     expect(contrast(t["--mg-border"], t["--mg-surface"]), `${name} on surface`).toBeGreaterThanOrEqual(3);
   }
 });
+
+test("both themes define the raised and line colours", () => {
+  for (const name of ["light", "dark"] as const) {
+    const t = theme(name);
+    expect(t["--mg-raised"], `${name} raised`).toBeDefined();
+    expect(t["--mg-line"], `${name} line`).toBeDefined();
+  }
+});
+
+test("outlines of controls reach 3:1 against the raised colour in both themes", () => {
+  for (const name of ["light", "dark"] as const) {
+    const t = theme(name);
+    expect(contrast(t["--mg-border"], t["--mg-raised"]), `${name} on raised`).toBeGreaterThanOrEqual(3);
+  }
+});
+
+test("text, secondary text and the accent read at 4.5:1 or more on the background, the surface and the raised colour", () => {
+  for (const name of ["light", "dark"] as const) {
+    const t = theme(name);
+    for (const fg of ["--mg-fg", "--mg-fg-muted", "--mg-accent"]) {
+      for (const bg of ["--mg-bg", "--mg-surface", "--mg-raised"]) {
+        expect(contrast(t[fg], t[bg]), `${name} ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  }
+});
+
+test("text on the filled buttons (the background colour on the accent and on lane 6) reads at 4.5:1 or more", () => {
+  for (const name of ["light", "dark"] as const) {
+    const t = theme(name);
+    expect(contrast(t["--mg-bg"], t["--mg-accent"]), `${name} on accent`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(t["--mg-bg"], t["--mg-lane-6"]), `${name} on lane 6`).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+test("the background is the cool slate of each theme", () => {
+  expect(theme("dark")["--mg-bg"]).toBe("#1b1e25");
+  expect(theme("light")["--mg-bg"]).toBe("#f7f8fa");
+});

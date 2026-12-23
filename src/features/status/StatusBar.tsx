@@ -21,7 +21,7 @@ export function StatusBar({ repoId, head, refs }: { repoId: RepoId | null; head:
   return (
     <footer
       aria-label="Status bar"
-      className={`flex ${STATUS_BAR_HEIGHT} shrink-0 items-center gap-3 overflow-hidden border-t border-border bg-surface px-3 text-xs whitespace-nowrap`}
+      className={`flex ${STATUS_BAR_HEIGHT} shrink-0 items-center gap-3 overflow-hidden border-t border-line bg-surface px-3 text-xs whitespace-nowrap`}
     >
       <span className="min-w-0 truncate text-fg-muted">
         {spoken === null ? (

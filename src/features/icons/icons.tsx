@@ -1,0 +1,212 @@
+/**
+ * memegit's own icons, drawn for this app from plain geometry (lines, arcs, circles and
+ * rectangles) on a 16 px grid. Each is a 1.5 px stroke in `currentColor`, hidden from
+ * assistive technology: the button or heading it sits in carries the words.
+ */
+import type { ReactNode } from "react";
+
+type IconProps = { className?: string };
+
+function Svg({ className, children }: IconProps & { children: ReactNode }) {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      className={className}
+    >
+      {children}
+    </svg>
+  );
+}
+
+/** A hook turning back to the left. */
+export function UndoIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M3.5 6.5h6.5a3 3 0 0 1 0 6H7" />
+      <path d="M6 4 3.5 6.5 6 9" />
+    </Svg>
+  );
+}
+
+/** Most of a circle, its open end an arrowhead: the remote is asked again. */
+export function FetchIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M13 8a5 5 0 1 1-1.8-3.85" />
+      <path d="M12 2v2.75H9.25" />
+    </Svg>
+  );
+}
+
+/** An arrow down onto a line. */
+export function PullIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M8 2.5V10" />
+      <path d="M4.75 6.75 8 10l3.25-3.25" />
+      <path d="M3 13.5h10" />
+    </Svg>
+  );
+}
+
+/** An arrow up from a line. */
+export function PushIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M8 11V3.5" />
+      <path d="M4.75 6.75 8 3.5l3.25 3.25" />
+      <path d="M3 13.5h10" />
+    </Svg>
+  );
+}
+
+/** A trunk with a second line leaving it, each end a small circle. */
+export function BranchIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <circle cx="5" cy="3.5" r="1.5" />
+      <circle cx="5" cy="12.5" r="1.5" />
+      <circle cx="11.5" cy="5" r="1.5" />
+      <path d="M5 5v6" />
+      <path d="M11.5 6.5c0 2.5-6.5 1.5-6.5 4.5" />
+    </Svg>
+  );
+}
+
+/** An arrow going down into a tray. */
+export function StashIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M2.5 9.5v4h11v-4" />
+      <path d="M8 2.5V9" />
+      <path d="M5.75 6.75 8 9l2.25-2.25" />
+    </Svg>
+  );
+}
+
+/** An arrow leaving a tray, upward. */
+export function PopIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M2.5 9.5v4h11v-4" />
+      <path d="M8 10.5V3" />
+      <path d="M5.75 5.25 8 3l2.25 2.25" />
+    </Svg>
+  );
+}
+
+/** A prompt mark and a cursor line in a box. */
+export function TerminalIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+      <path d="M5 6l2 2-2 2" />
+      <path d="M8.5 10.5h2.5" />
+    </Svg>
+  );
+}
+
+/** A bound volume: a box with a spine. */
+export function RepoIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <rect x="3" y="2" width="10" height="12" rx="1.5" />
+      <path d="M5.75 2v12" />
+    </Svg>
+  );
+}
+
+/** A screen on a stand: this machine. */
+export function LocalIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <rect x="2" y="3" width="12" height="7.5" rx="1" />
+      <path d="M8 10.5v3" />
+      <path d="M5.5 13.5h5" />
+    </Svg>
+  );
+}
+
+/** A globe: a circle with one meridian and the equator. */
+export function RemoteIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <circle cx="8" cy="8" r="5.5" />
+      <ellipse cx="8" cy="8" rx="2.25" ry="5.5" />
+      <path d="M2.5 8h11" />
+    </Svg>
+  );
+}
+
+/** A label with a cut corner and a hole. */
+export function TagIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M2.5 3.5v4l6 6 5-5-6-6h-4a1 1 0 0 0-1 1z" />
+      <circle cx="5.5" cy="5.5" r="1" />
+    </Svg>
+  );
+}
+
+/** A tray under two shelves narrowing upward: what has been put away. */
+export function StashesIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <rect x="2.5" y="9" width="11" height="4.5" rx="1" />
+      <path d="M4 6.5h8" />
+      <path d="M5.5 4h5" />
+    </Svg>
+  );
+}
+
+/** A lens with a handle. */
+export function SearchIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <circle cx="7" cy="7" r="4.25" />
+      <path d="M10.25 10.25 13.5 13.5" />
+    </Svg>
+  );
+}
+
+export function ChevronRightIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M6 3.5 10.5 8 6 12.5" />
+    </Svg>
+  );
+}
+
+export function ChevronDownIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M3.5 6 8 10.5 12.5 6" />
+    </Svg>
+  );
+}
+
+export function CheckIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M3 8.5 6.5 12 13 4.5" />
+    </Svg>
+  );
+}
+
+export function CloseIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M4 4l8 8" />
+      <path d="M12 4l-8 8" />
+    </Svg>
+  );
+}

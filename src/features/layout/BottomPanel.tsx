@@ -57,15 +57,16 @@ export function BottomPanel({ repoId, onDiffHost }: Props) {
 
   const open = !panel.collapsed;
   return (
-    <div className="flex shrink-0 flex-col border-t border-border bg-bg">
-      <div className="flex h-6 shrink-0 items-stretch gap-1 bg-surface px-2 text-xs">
+    <div className="flex shrink-0 flex-col bg-bg">
+      <div className="flex h-6 shrink-0 items-stretch gap-1 border-t border-line bg-surface px-2 text-xs">
         {members.map((m) => (
           <button
             key={m.id}
             aria-pressed={shown === m.id}
             // The terminal takes focus when shown from here (see `XtermHost`).
             data-terminal-toggle={m.id === "terminal" ? "" : undefined}
-            className={`px-2 ${shown === m.id ? "text-fg" : "text-fg-muted hover:text-fg"}`}
+            // The chosen member: fg text over a 2 px accent line; the others muted.
+            className={`border-b-2 px-2 ${shown === m.id ? "border-accent text-fg" : "border-transparent text-fg-muted hover:text-fg"}`}
             onClick={() => (shown === m.id ? setCollapsed(true) : chooseMember(m.id, tab))}
           >
             {m.label}

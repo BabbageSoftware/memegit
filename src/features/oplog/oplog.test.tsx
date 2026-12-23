@@ -112,6 +112,27 @@ test("an entry added while the list is still on its way is kept, once", async ()
   expect(listed()).toEqual(["git command-4", "git command-3"]);
 });
 
+test("the bottom strip marks the chosen member with fg text and an accent line under it", async () => {
+  render(<BottomPanel />);
+  const log = screen.getByRole("button", { name: "Operation log" });
+  const strip = log.parentElement!;
+  expect(strip.className).toMatch(/\bbg-surface\b/);
+  expect(strip.className).toMatch(/\bborder-line\b/);
+  // Not chosen: muted, with a transparent line.
+  expect(log.getAttribute("aria-pressed")).toBe("false");
+  expect(log.className).not.toMatch(/\bborder-accent\b/);
+  expect(log.className).toMatch(/\bborder-b-2\b/);
+  expect(log.className).toMatch(/\bborder-transparent\b/);
+  expect(log.className).toMatch(/\btext-fg-muted\b/);
+  fireEvent.click(log);
+  await settle();
+  expect(log.getAttribute("aria-pressed")).toBe("true");
+  expect(log.className).toMatch(/\bborder-b-2\b/);
+  expect(log.className).toMatch(/\bborder-accent\b/);
+  expect(log.className).toMatch(/\btext-fg\b/);
+  expect(log.className).not.toMatch(/\btext-fg-muted\b/);
+});
+
 test("a failed operation raises a notice whose link opens that log entry", async () => {
   const scrolled = vi.fn();
   Element.prototype.scrollIntoView = scrolled;
