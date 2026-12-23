@@ -397,7 +397,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               </div>
             </>
           ) : (
-            <ChangesPanel repoId={repoId} diffHost={diffHost} />
+            <ChangesPanel repoId={repoId} diffHost={diffHost} head={refsShown?.head ?? null} />
           )}
         </aside>
       </div>

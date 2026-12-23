@@ -131,7 +131,7 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
       {details ? (
         <>
           <Header details={details} />
-          <h2 className="shrink-0 px-3 pt-2 pb-1 text-xs font-semibold tracking-wider text-fg-muted uppercase">
+          <h2 className="flex h-[26px] shrink-0 items-center border-b border-line px-3 text-xs font-semibold tracking-wider text-fg-muted uppercase">
             Changed files <span className="font-normal tabular-nums">{details.files.length}</span>
           </h2>
           <FileList
@@ -144,10 +144,10 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
                 data-diff-file={f.path}
                 aria-current={current?.path === f.path ? "true" : undefined}
                 title={f.old_path ? `${f.old_path} → ${f.path}` : f.path}
-                className="flex h-full w-full items-center gap-2 px-3 text-left hover:bg-bg aria-[current=true]:bg-bg aria-[current=true]:text-accent"
+                className="flex h-full w-full items-center gap-2 px-3 text-left hover:bg-raised aria-[current=true]:bg-raised aria-[current=true]:text-accent"
                 onClick={() => open(f.path)}
               >
-                <span aria-label={f.kind} className="w-3 shrink-0 text-center font-mono text-xs text-fg-muted">
+                <span aria-label={f.kind} className={KIND_LETTER_CLASS[f.kind]}>
                   {KIND_LETTER[f.kind]}
                 </span>
                 <span className="truncate">{f.path}</span>
@@ -158,7 +158,7 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
       ) : (
         <p className="p-3 text-fg-muted">{ours ? "Could not read this commit." : "Loading commit…"}</p>
       )}
-      {diffPanel && (diffHost ? createPortal(diffPanel, diffHost) : <div className="h-1/2 shrink-0 border-t border-border">{diffPanel}</div>)}
+      {diffPanel && (diffHost ? createPortal(diffPanel, diffHost) : <div className="h-1/2 shrink-0 border-t border-line">{diffPanel}</div>)}
     </div>
   );
 }
@@ -174,6 +174,25 @@ export const KIND_LETTER: Record<ChangeKind, string> = {
   Conflicted: "!",
 };
 
+/**
+ * The kind letter's classes, colour included: added and untracked in the positive
+ * colour, deleted and conflicted in the danger colour, the other changes in amber. The
+ * letter stays, so the colour is never the only sign. Built once, not per row.
+ */
+export const KIND_LETTER_CLASS: Record<ChangeKind, string> = Object.fromEntries(
+  (
+    [
+      ["Added", "text-ok"],
+      ["Untracked", "text-ok"],
+      ["Deleted", "text-danger"],
+      ["Conflicted", "text-danger"],
+      ["Modified", "text-warn"],
+      ["Renamed", "text-warn"],
+      ["TypeChanged", "text-warn"],
+    ] as const
+  ).map(([kind, colour]) => [kind, `w-3 shrink-0 text-center font-mono text-xs ${colour}`]),
+) as Record<ChangeKind, string>;
+
 /** Message, author and commit ids. Everything from the repository is plain text. */
 function Header({ details }: { details: Details }) {
   const newline = details.message.indexOf("\n");
@@ -181,7 +200,7 @@ function Header({ details }: { details: Details }) {
   const body = newline < 0 ? "" : details.message.slice(newline + 1).trim();
   const { author, committer } = details;
   return (
-    <header className="flex max-h-[45%] shrink-0 flex-col gap-1 overflow-y-auto border-b border-border p-3">
+    <header className="flex max-h-[45%] shrink-0 flex-col gap-1 overflow-y-auto border-b border-line bg-raised p-3">
       <p className="font-semibold break-words whitespace-pre-wrap text-fg">{summary}</p>
       {body && <p className="text-xs break-words whitespace-pre-wrap text-fg">{body}</p>}
       <p className="text-xs text-fg-muted">

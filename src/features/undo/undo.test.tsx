@@ -364,7 +364,7 @@ test("an undo still running when the active repository changes ends for its own 
   expect(commands.undoPlan).toHaveBeenCalledTimes(1);
   expect(commands.undoPlan).toHaveBeenLastCalledWith(1);
   expect(screen.getByText("Undone: Discard 3 files")).toBeTruthy();
-  const [one, two] = screen.getAllByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement[];
+  const [one, two] = screen.getAllByRole("textbox", { name: "Commit summary" }) as HTMLInputElement[];
   expect(one.value).toBe("fix typo");
   expect(two.value).toBe("");
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -384,15 +384,19 @@ test("undoing a commit puts its message in an empty commit box and leaves a writ
       <CommitBox repoId={1} hasStaged busy={false} write={() => Promise.resolve(true)} />
     </Harness>,
   );
-  const box = screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
+  const box = screen.getByRole("textbox", { name: "Commit summary" }) as HTMLInputElement;
+  const description = screen.getByRole("textbox", { name: "Commit description" }) as HTMLTextAreaElement;
   cmdZ();
   await settle();
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Undo" }));
   await settle();
-  expect(box.value).toBe("fix typo\n\nIn the README.");
+  // The message comes back split into the summary and the description.
+  expect(box.value).toBe("fix typo");
+  expect(description.value).toBe("In the README.");
   expect(screen.getByText("Undone: Commit: fix typo")).toBeTruthy();
 
   fireEvent.change(box, { target: { value: "my own words" } });
+  fireEvent.change(description, { target: { value: "" } });
   cmdZ();
   await settle();
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Undo" }));

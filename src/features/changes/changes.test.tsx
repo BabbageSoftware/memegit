@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "../layout/viewState";
-import type { FileDiff_Serialize, Status_Serialize } from "../../ipc/bindings";
+import type { FileDiff_Serialize, HeadState, Status_Serialize } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
@@ -54,6 +54,8 @@ import { passArming } from "../../test/clock";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { clearNotices, Notices } from "../oplog/Notice";
 import { ChangesPanel } from "./ChangesPanel";
+import { FILE_ROW_HEIGHT } from "./FileList";
+import { askChanges } from "./requests";
 import { runWrite } from "../layout/writeGate";
 import { CommitBox, forgetCommitDraft } from "./CommitBox";
 import { useState } from "react";
@@ -61,6 +63,9 @@ import { BottomPanel } from "../layout/BottomPanel";
 import { resetBottomPanel } from "../layout/panelState";
 
 const HEAD = "h".repeat(40);
+
+const summary = () => screen.getByRole("textbox", { name: "Commit summary" }) as HTMLInputElement;
+const description = () => screen.getByRole("textbox", { name: "Commit description" }) as HTMLTextAreaElement;
 
 function status(over: Partial<Status_Serialize> = {}): Status_Serialize {
   return {
@@ -119,11 +124,11 @@ async function emit(name: string, payload: unknown) {
   await settle();
 }
 
-async function show() {
+async function show(head: HeadState | null = { Branch: "main" }) {
   render(
     <>
       <Notices />
-      <ChangesPanel repoId={1} />
+      <ChangesPanel repoId={1} head={head} />
       <ConfirmDialog />
     </>,
   );
@@ -135,6 +140,8 @@ beforeEach(() => {
   listeners.map.clear();
   clearNotices();
   resetBottomPanel();
+  // A draft a test left in repository 1's commit box is not the next test's.
+  forgetCommitDraft(1);
   // An answer a test queued and never used is not left for the next test.
   commands.status.mockReset().mockResolvedValue(status());
   commands.diffWorktreeFile.mockResolvedValue(diff("b.txt", "stamp-1"));
@@ -334,7 +341,7 @@ test("Commit is disabled with nothing staged or an empty message", async () => {
   commands.status.mockResolvedValue(status({ staged: [] }));
   await show();
   const commit = () => screen.getByRole("button", { name: "Commit" }) as HTMLButtonElement;
-  const message = screen.getByRole("textbox", { name: "Commit message" });
+  const message = screen.getByRole("textbox", { name: "Commit summary" });
   expect(commit().disabled).toBe(true);
   fireEvent.change(message, { target: { value: "Add things" } });
   expect(commit().disabled).toBe(true);
@@ -342,13 +349,13 @@ test("Commit is disabled with nothing staged or an empty message", async () => {
   commands.status.mockResolvedValue(status());
   await emit("changed", { id: 1, scopes: ["Index"] });
   expect(commit().disabled).toBe(false);
-  fireEvent.change(message, { target: { value: "   \n" } });
+  fireEvent.change(message, { target: { value: "   " } });
   expect(commit().disabled).toBe(true);
   fireEvent.change(message, { target: { value: "Add things" } });
   fireEvent.click(commit());
   await settle();
   expect(commands.commit).toHaveBeenCalledWith(1, "Add things", false, expect.any(String));
-  expect((message as HTMLTextAreaElement).value).toBe("");
+  expect((message as HTMLInputElement).value).toBe("");
 });
 
 test("Amend prefills the last message", async () => {
@@ -356,15 +363,15 @@ test("Amend prefills the last message", async () => {
   await show();
   fireEvent.click(screen.getByRole("checkbox", { name: "Amend last commit" }));
   await settle();
-  const message = screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
-  expect(message.value).toBe("Fix the thing\n\nIt was broken.\n");
+  expect(summary().value).toBe("Fix the thing");
+  expect(description().value).toBe("It was broken.");
   expect(commands.commitDetails).toHaveBeenCalledWith(1, HEAD);
   // Rewording needs nothing staged.
   const commit = screen.getByRole("button", { name: "Amend" }) as HTMLButtonElement;
   expect(commit.disabled).toBe(false);
   fireEvent.click(commit);
   await settle();
-  expect(commands.commit).toHaveBeenCalledWith(1, "Fix the thing\n\nIt was broken.\n", true, expect.any(String));
+  expect(commands.commit).toHaveBeenCalledWith(1, "Fix the thing\n\nIt was broken.", true, expect.any(String));
 });
 
 test("a failed commit shows Git's output", async () => {
@@ -374,7 +381,7 @@ test("a failed commit shows Git's output", async () => {
     detail: "pre-commit: <b>lint</b> failed\nsrc/a.ts:1 error",
   });
   await show();
-  fireEvent.change(screen.getByRole("textbox", { name: "Commit message" }), { target: { value: "Try" } });
+  fireEvent.change(summary(), { target: { value: "Try" } });
   fireEvent.click(screen.getByRole("button", { name: "Commit" }));
   await settle();
   const alert = screen.getByRole("alert");
@@ -382,7 +389,7 @@ test("a failed commit shows Git's output", async () => {
   expect(alert.textContent).toContain("pre-commit: <b>lint</b> failed\nsrc/a.ts:1 error");
   expect(alert.querySelector("b")).toBeNull();
   // The message is kept, to try again.
-  expect((screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement).value).toBe("Try");
+  expect(summary().value).toBe("Try");
 });
 
 test("two writes are never sent at once", async () => {
@@ -467,7 +474,7 @@ test("an unrelated status refresh keeps the Discard dialog, which then discards"
 
 test("a closed tab's commit message draft is forgotten", () => {
   const write = () => Promise.resolve(true);
-  const box = () => screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
+  const box = summary;
   const first = render(<CommitBox repoId={41} hasStaged busy={false} write={write} />);
   fireEvent.change(box(), { target: { value: "Half written" } });
   first.unmount();
@@ -553,7 +560,7 @@ test("10,000 changed files on each side render a bounded number of rows, and scr
   // Scrolled to the end of the unstaged list, its last rows are there.
   const list = screen.getByRole("list", { name: "Unstaged changes" });
   const scroller = list.closest("[data-file-scroller]") as HTMLElement;
-  vi.spyOn(list, "getBoundingClientRect").mockReturnValue({ top: -10_000 * 22 + 400 } as DOMRect);
+  vi.spyOn(list, "getBoundingClientRect").mockReturnValue({ top: -10_000 * FILE_ROW_HEIGHT + 400 } as DOMRect);
   fireEvent.scroll(scroller);
   await settle();
   expect(screen.getByText("u/09999.txt")).toBeTruthy();
@@ -714,4 +721,237 @@ test("unstage all moves the rows at once", async () => {
   await settle();
   expect(commands.unstage).toHaveBeenCalledWith(1, ["a.txt", "b.txt"], expect.any(String));
   expect(lists()).toEqual({ unstaged: ["b.txt", "c/"], staged: ["a.txt"] });
+});
+
+test("the commit box has a summary and a description", async () => {
+  await show();
+  expect(summary().tagName).toBe("INPUT");
+  expect(summary().placeholder).toBe("Summary");
+  expect(description().tagName).toBe("TEXTAREA");
+  expect(description().placeholder).toBe("Description");
+  expect(screen.queryByRole("textbox", { name: "Commit message" })).toBeNull();
+});
+
+test("the counter shows what is left of 72", async () => {
+  await show();
+  const counter = () => summary().parentElement!.querySelector("[aria-hidden='true']") as HTMLElement;
+  expect(counter().textContent).toBe("72");
+  fireEvent.change(summary(), { target: { value: "x".repeat(10) } });
+  expect(counter().textContent).toBe("62");
+  expect(counter().className).not.toContain("text-danger");
+  expect(summary().getAttribute("aria-describedby")).toBeNull();
+  fireEvent.change(summary(), { target: { value: "x".repeat(80) } });
+  expect(counter().textContent).toBe("-8");
+  expect(counter().className).toContain("text-danger");
+  // Nothing is refused: the length is said once, not on every key.
+  const said = document.getElementById(summary().getAttribute("aria-describedby")!);
+  expect(said?.textContent).toBe("The summary is longer than 72 characters.");
+  expect((screen.getByRole("button", { name: "Commit" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("what is sent is the summary, a blank line and the description", async () => {
+  await show();
+  fireEvent.change(summary(), { target: { value: "Fix it" } });
+  fireEvent.change(description(), { target: { value: "Because." } });
+  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  await settle();
+  expect(commands.commit).toHaveBeenLastCalledWith(1, "Fix it\n\nBecause.", false, expect.any(String));
+  // Sent and still as sent: both fields are cleared.
+  expect(summary().value).toBe("");
+  expect(description().value).toBe("");
+
+  fireEvent.change(summary(), { target: { value: "Fix it" } });
+  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  await settle();
+  expect(commands.commit).toHaveBeenLastCalledWith(1, "Fix it", false, expect.any(String));
+});
+
+test("Enter in the summary moves to the description", async () => {
+  await show();
+  summary().focus();
+  fireEvent.change(summary(), { target: { value: "Fix it" } });
+  const enter = fireEvent.keyDown(summary(), { key: "Enter" });
+  expect(enter).toBe(false);
+  expect(document.activeElement).toBe(description());
+  expect(commands.commit).not.toHaveBeenCalled();
+});
+
+test("a blank summary disables Commit whatever the description holds", async () => {
+  await show();
+  const commit = screen.getByRole("button", { name: "Commit" }) as HTMLButtonElement;
+  fireEvent.change(description(), { target: { value: "Because." } });
+  expect(commit.disabled).toBe(true);
+  expect(commit.title).toBe("Write a message first");
+  fireEvent.change(summary(), { target: { value: "  " } });
+  expect(commit.disabled).toBe(true);
+  fireEvent.change(summary(), { target: { value: "Fix it" } });
+  expect(commit.disabled).toBe(false);
+});
+
+test("a description alone survives typing", async () => {
+  await show();
+  fireEvent.change(description(), { target: { value: "First\n" } });
+  fireEvent.change(description(), { target: { value: "First\n\nSecond" } });
+  expect(summary().value).toBe("");
+  expect(description().value).toBe("First\n\nSecond");
+});
+
+test("turning Amend on fills an empty box with the last message, split", async () => {
+  commands.commitDetails.mockResolvedValue({
+    oid: HEAD,
+    message: "Old subject\n\nOld body",
+    author: { name: "A", email: "a@example.com" },
+    committer: { name: "A", email: "a@example.com" },
+    time: 0,
+    parents: [],
+    files: [],
+  });
+  await show();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Amend last commit" }));
+  await settle();
+  expect(summary().value).toBe("Old subject");
+  expect(description().value).toBe("Old body");
+});
+
+test("turning Amend on keeps a box that has only a description", async () => {
+  await show();
+  fireEvent.change(description(), { target: { value: "Mine" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Amend last commit" }));
+  await settle();
+  expect(summary().value).toBe("");
+  expect(description().value).toBe("Mine");
+});
+
+test("an undone commit's message comes back split", async () => {
+  await show();
+  act(() => askChanges(1, { kind: "undoneMessage", message: "fix typo\n\nIn the README.\n" }));
+  expect(summary().value).toBe("fix typo");
+  expect(description().value).toBe("In the README.");
+  // A box with something in it is left as it is.
+  fireEvent.change(summary(), { target: { value: "" } });
+  fireEvent.change(description(), { target: { value: "my own words" } });
+  act(() => askChanges(1, { kind: "undoneMessage", message: "other" }));
+  expect(summary().value).toBe("");
+  expect(description().value).toBe("my own words");
+});
+
+test("a failed commit keeps both fields", async () => {
+  commands.commit.mockRejectedValueOnce({ kind: "GitFailed", message: "git commit failed.", detail: null });
+  await show();
+  fireEvent.change(summary(), { target: { value: "Try" } });
+  fireEvent.change(description(), { target: { value: "Again." } });
+  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  await settle();
+  expect(commands.commit).toHaveBeenCalledWith(1, "Try\n\nAgain.", false, expect.any(String));
+  expect(summary().value).toBe("Try");
+  expect(description().value).toBe("Again.");
+});
+
+test("the palette's Commit… focuses the summary", async () => {
+  await show();
+  act(() => askChanges(1, { kind: "focusMessage" }));
+  expect(document.activeElement).toBe(summary());
+  description().focus();
+  act(() => askChanges(1, { kind: "amend" }));
+  expect(document.activeElement).toBe(summary());
+  await settle();
+});
+
+/** The panel's top line: its words without the branch, and the branch's pill. */
+function topLine() {
+  const line = screen.getByTestId("changes-top-line");
+  return { words: line.firstElementChild!.textContent, branch: line.lastElementChild! };
+}
+
+test("the top line says how many files changed and where", async () => {
+  commands.status.mockResolvedValue(status({ staged: [], unstaged: [{ path: "b.txt", old_path: null, kind: "Modified" }] }));
+  await show();
+  expect(screen.getByText("1 changed file on")).toBeTruthy();
+  expect(topLine().branch.textContent).toBe("main");
+  expect(topLine().branch.className).toContain("bg-accent");
+  cleanup();
+
+  // a.txt is both staged and unstaged: counted once.
+  commands.status.mockResolvedValue(
+    status({
+      staged: [{ path: "a.txt", old_path: null, kind: "Modified" }],
+      unstaged: [
+        { path: "a.txt", old_path: null, kind: "Modified" },
+        { path: "b.txt", old_path: null, kind: "Modified" },
+      ],
+      conflicted: ["c.txt"],
+    }),
+  );
+  await show();
+  expect(topLine().words).toBe("3 changed files on");
+  cleanup();
+
+  commands.status.mockResolvedValue(status({ staged: [], unstaged: [] }));
+  await show();
+  expect(topLine().words).toBe("No changes on");
+  cleanup();
+
+  // Detached: HEAD in words, as plain muted text.
+  await show({ Detached: "abcdef1234567890" });
+  expect(topLine().branch.textContent).toBe("detached at abcdef1");
+  expect(topLine().branch.className).not.toContain("bg-accent");
+  expect(topLine().branch.className).toContain("text-fg-muted");
+});
+
+test("the kind letter has a colour as well as a letter", async () => {
+  commands.status.mockResolvedValue(
+    status({
+      staged: [{ path: "new.ts", old_path: null, kind: "Added" }],
+      unstaged: [
+        { path: "src/a.ts", old_path: null, kind: "Modified" },
+        { path: "gone.ts", old_path: null, kind: "Deleted" },
+      ],
+      conflicted: ["both.ts"],
+      in_progress: "Merge",
+    }),
+  );
+  await show();
+  const letter = (path: string) => screen.getByTitle(path).firstElementChild as HTMLElement;
+  expect(letter("new.ts").className).toContain("text-ok");
+  expect(letter("gone.ts").className).toContain("text-danger");
+  expect(letter("src/a.ts").className).toContain("text-warn");
+  expect((screen.getByTitle("Resolve both.ts").firstElementChild as HTMLElement).className).toContain("text-danger");
+  expect(screen.getByTitle("src/a.ts").textContent).toBe("Msrc/a.ts");
+});
+
+test("Stage all is filled, Unstage all outlined", async () => {
+  await show();
+  const stageAll = screen.getByRole("button", { name: "Stage all" });
+  const unstageAll = screen.getByRole("button", { name: "Unstage all" });
+  expect(stageAll.className).toContain("bg-ok");
+  expect(stageAll.className).toContain("text-bg");
+  expect(unstageAll.className).not.toContain("bg-ok");
+  expect(unstageAll.className).toContain("border-border");
+});
+
+test("the headings stay at the top of the scroller, and the rows in view are measured from each list's own top", async () => {
+  commands.status.mockResolvedValue({ staged: many(1_000, "s"), unstaged: many(1_000, "u"), conflicted: [], in_progress: null });
+  await show();
+  for (const name of [/Unstaged/, /^Staged/]) {
+    const bar = screen.getByRole("heading", { name }).parentElement!;
+    expect(bar.className).toContain("sticky");
+    expect(bar.className).toContain("top-0");
+    // A sibling of the lists, not around them: a sticky element keeps its place in the
+    // flow, so each list's offset in the scroller is what it would be without it.
+    expect(bar.querySelector("ul")).toBeNull();
+  }
+  const list = screen.getByRole("list", { name: "Unstaged changes" });
+  const scroller = list.closest("[data-file-scroller]") as HTMLElement;
+  // The list's top is 500 rows above the scroller's: rows 488 (12 rows of margin) to
+  // 542 (an 800 px view, 31 rows, and 12 of margin) are in the document.
+  vi.spyOn(list, "getBoundingClientRect").mockReturnValue({ top: -500 * FILE_ROW_HEIGHT } as DOMRect);
+  vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue({ top: 0 } as DOMRect);
+  fireEvent.scroll(scroller);
+  await settle();
+  const shown = within(list).getAllByRole("listitem");
+  expect(FILE_ROW_HEIGHT).toBe(26);
+  expect(shown.length).toBe(542 - 488 + 1);
+  expect(shown[0].textContent).toContain("u/00488.txt");
+  expect(shown[shown.length - 1].textContent).toContain("u/00542.txt");
+  expect(shown[0].style.top).toBe(`${488 * 26}px`);
 });

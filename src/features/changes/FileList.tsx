@@ -13,7 +13,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 /** Height of one row, in pixels. */
-export const FILE_ROW_HEIGHT = 22;
+export const FILE_ROW_HEIGHT = 26;
 /** Rows kept in the document beyond each edge of the view. */
 const OVERSCAN = 12;
 /** Assumed view height until the scroller has been measured. */
