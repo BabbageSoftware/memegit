@@ -474,7 +474,7 @@ describe("dropping on a branch", () => {
     vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
     vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
     commands.forecast.mockResolvedValue("Unknown");
-    commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [local("a", 1), local("b", 2), local("main", 0, true)], remotes: [], tags: [], stashes: [] });
+    commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [local("a", 1), local("b", 2), local("main", 0, true)], remotes: [], tags: [], remote_names: [], stashes: [] });
   });
   afterEach(() => {
     fireEvent.blur(window);
