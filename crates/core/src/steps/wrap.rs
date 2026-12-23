@@ -90,6 +90,15 @@ impl RepoWriter {
         self.steps.store.dir().to_path_buf()
     }
 
+    /// Tests: step `number`'s before and after records, as `Debug` prints them; `None`
+    /// when the step is not kept.
+    #[doc(hidden)]
+    pub fn step_records(&self, number: u32) -> Option<String> {
+        let timeline = self.steps.timeline();
+        let step = timeline.get(number)?;
+        Some(format!("{:?}\n{:?}", step.before, step.after))
+    }
+
     /// Bench: the time the newest step's before and after records took.
     #[doc(hidden)]
     pub fn last_record_cost(&self) -> Option<Duration> {
