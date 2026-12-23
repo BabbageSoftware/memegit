@@ -134,6 +134,7 @@ export function RemoteFieldDialog({ bench, name, what, onClose }: Props) {
             </label>
             {what === "Address" && (
               <ChooseFromGithub
+                field={() => input.current}
                 onPick={(picked) => {
                   setValue(picked);
                   setError(null);

@@ -51,9 +51,11 @@ type Props = {
   /** A repository was picked: its address in the chosen form. */
   onPick: (address: string) => void;
   onClose: () => void;
+  /** Where focus goes when the picker closes; by default, back to what had it. */
+  returnFocus?: () => HTMLElement | null;
 };
 
-export function RepoPicker({ onPick, onClose }: Props) {
+export function RepoPicker({ onPick, onClose, returnFocus }: Props) {
   const titleId = useId();
   const filterInput = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -142,6 +144,11 @@ export function RepoPicker({ onPick, onClose }: Props) {
     // The picker is drawn in a layer of its own, but React passes its keys on to the
     // dialog that opened it (Enter there would send that dialog): none goes past here.
     e.stopPropagation();
+    // With the list replaced by its failure, no line is shown: nothing to move to or pick.
+    if (failed !== null) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter") e.preventDefault();
+      return;
+    }
     if (e.key === "ArrowDown") setChosen(Math.min(at + 1, Math.max(0, shown.length - 1)));
     else if (e.key === "ArrowUp") setChosen(Math.max(at - 1, 0));
     else if (e.key === "Enter") pick(shown[at]);
@@ -162,7 +169,7 @@ export function RepoPicker({ onPick, onClose }: Props) {
   }
 
   return (
-    <Modal rank="dialog" initialFocus={() => filterInput.current} onEscape={onClose}>
+    <Modal rank="dialog" initialFocus={() => filterInput.current} onEscape={onClose} returnFocus={returnFocus}>
       {() => (
         <div
           role="dialog"

@@ -655,7 +655,17 @@ export type CannotUndo =
  *  A remote's address (or another of its settings) held a password or a token, so it
  *  was not kept: a change of address or a removal of the remote.
  */
-"AddressHeldPassword";
+"AddressHeldPassword" | 
+/**
+ *  The remote's name is outside memegit's name rule (Git allows `team/fork`), so the
+ *  step kept no name to undo it by.
+ */
+"NameOutsideRule" | 
+/**
+ *  A setting of the remote, or of a branch tracking it, is not text, so it could not
+ *  be kept as it is.
+ */
+"SettingNotText";
 
 /**  How a file changed. */
 export type ChangeKind = "Added" | "Modified" | "Deleted" | "Renamed" | 
@@ -1958,6 +1968,13 @@ export type RemoteLook_Deserialize = {
 	 */
 	next_active?: string | null,
 	/**
+	 *  The removal can be undone: memegit can keep everything its undo puts back (see
+	 *  [`kept_settings`](crate::steps::remotes::kept_settings)). False when a setting of
+	 *  the remote, or one Git removes with it, may hold a password or token or is not
+	 *  text, and for a name outside memegit's name rule. The dialog then says so.
+	 */
+	undoable: boolean,
+	/**
 	 *  Identifies the set of references that go, to tell a different set with the same
 	 *  count. Compared only within one run of the app (look, then the press).
 	 */
@@ -1987,6 +2004,13 @@ export type RemoteLook_Serialize = {
 	 *  rule; `None` when no remote is left, and when it is not the active one.
 	 */
 	next_active: string | null,
+	/**
+	 *  The removal can be undone: memegit can keep everything its undo puts back (see
+	 *  [`kept_settings`](crate::steps::remotes::kept_settings)). False when a setting of
+	 *  the remote, or one Git removes with it, may hold a password or token or is not
+	 *  text, and for a name outside memegit's name rule. The dialog then says so.
+	 */
+	undoable: boolean,
 	/**
 	 *  Identifies the set of references that go, to tell a different set with the same
 	 *  count. Compared only within one run of the app (look, then the press).

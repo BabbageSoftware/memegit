@@ -417,8 +417,23 @@ fn first_state(
         }
         _ => {}
     }
+    let unchanged = before_record.head == after.head
+        && before_record.in_progress == after.in_progress
+        && !refs::changed(&before_record.refs, &after.refs)
+        && !files::changed(&before_record.files, &after.files);
     if before.unsupported {
         return cannot(CannotUndo::NotSupported);
+    }
+    // A remote step refused before Git ran changed nothing: what its record could not keep
+    // (a password, a name outside the rule) is not lost, so it is not said.
+    if !ok
+        && unchanged
+        && matches!(
+            kind,
+            StepKind::RemoteRename | StepKind::RemoteSetAddress | StepKind::RemoteRemove
+        )
+    {
+        return cannot(CannotUndo::NothingToUndo);
     }
     if let Some(reason) = before.cannot {
         return cannot(reason);
@@ -434,10 +449,6 @@ fn first_state(
     {
         return cannot(CannotUndo::MadeDuringOperation(op));
     }
-    let unchanged = before_record.head == after.head
-        && before_record.in_progress == after.in_progress
-        && !refs::changed(&before_record.refs, &after.refs)
-        && !files::changed(&before_record.files, &after.files);
     if !ok && unchanged {
         return cannot(CannotUndo::NothingToUndo);
     }

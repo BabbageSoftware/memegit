@@ -215,6 +215,7 @@ export function AddRemoteDialog({ bench, taken, onClose }: Props) {
               />
             </label>
             <ChooseFromGithub
+              field={() => addressInput.current}
               onPick={(picked) => {
                 setAddress(picked);
                 setAddressError(null);

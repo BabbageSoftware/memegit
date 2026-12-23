@@ -94,6 +94,7 @@ fn holds_gc(kind: StepKind) -> bool {
         K::StashDrop
             | K::StashPop
             | K::BranchDelete
+            | K::RemoteRemove
             | K::WorktreeRemove
             | K::ResetSoft
             | K::ResetMixed
@@ -370,6 +371,8 @@ pub(crate) struct LocalSetting {
     pub var: String,
     /// `None` for a setting written without a value.
     pub value: Option<String>,
+    /// The value is text (valid UTF-8): when not, `value` holds it changed.
+    pub text: bool,
 }
 
 /// The entries of the repository's own config file (not the global or system ones, nor
@@ -389,24 +392,29 @@ pub(crate) fn local_config(
         Err(e) => return Err(unreadable(&e)),
     };
     let events = Events::from_bytes(&bytes, None).map_err(|e| unreadable(&e))?;
-    let value = |raw: &[u8]| lossy(gix::config::value::normalize(raw.as_bstr()).as_ref());
+    let value = |raw: &[u8]| {
+        let normalized = gix::config::value::normalize(raw.as_bstr());
+        let text = std::str::from_utf8(normalized.as_ref()).is_ok();
+        (lossy(normalized.as_ref()), text)
+    };
     let mut settings = Vec::new();
     // The kept section being read: its subsection's name.
     let mut inside: Option<Option<Vec<u8>>> = None;
     // The setting being read; its value once one is seen.
-    let mut pending: Option<(String, Option<String>)> = None;
+    let mut pending: Option<(String, Option<String>, bool)> = None;
     // Whether the setting being read has its `=`: without one it has no value, though the
     // parser still reports an empty one.
     let mut separated = false;
     let mut continued: Vec<u8> = Vec::new();
-    let finish = |pending: &mut Option<(String, Option<String>)>,
+    let finish = |pending: &mut Option<(String, Option<String>, bool)>,
                   inside: &Option<Option<Vec<u8>>>,
                   settings: &mut Vec<LocalSetting>| {
-        if let (Some((var, value)), Some(sub)) = (pending.take(), inside) {
+        if let (Some((var, value, text)), Some(sub)) = (pending.take(), inside) {
             settings.push(LocalSetting {
                 sub: sub.clone(),
                 var,
                 value,
+                text,
             });
         }
     };
@@ -423,21 +431,23 @@ pub(crate) fn local_config(
             }
             EventRef::SectionValueName(var) if inside.is_some() => {
                 finish(&mut pending, &inside, &mut settings);
-                pending = Some((lossy(var), None));
+                pending = Some((lossy(var), None, true));
                 separated = false;
             }
             EventRef::KeyValueSeparator if inside.is_some() => separated = true,
             EventRef::Value(raw) if inside.is_some() => {
-                if separated && let Some((_, v)) = pending.as_mut() {
-                    *v = Some(value(raw));
+                if separated && let Some((_, v, text)) = pending.as_mut() {
+                    let (read, is_text) = value(raw);
+                    (*v, *text) = (Some(read), is_text);
                 }
                 finish(&mut pending, &inside, &mut settings);
             }
             EventRef::ValueNotDone(raw) if inside.is_some() => continued.extend_from_slice(raw),
             EventRef::ValueDone(raw) if inside.is_some() => {
                 continued.extend_from_slice(raw);
-                if let Some((_, v)) = pending.as_mut() {
-                    *v = Some(value(&continued));
+                if let Some((_, v, text)) = pending.as_mut() {
+                    let (read, is_text) = value(&continued);
+                    (*v, *text) = (Some(read), is_text);
                 }
                 continued.clear();
                 finish(&mut pending, &inside, &mut settings);
@@ -497,6 +507,7 @@ pub(super) fn git(key: PreviewKey, args: &[&str]) -> ActionRun {
         args: args.iter().map(|a| a.to_string()).collect(),
         stdin: None,
         literal: false,
+        logged_as: None,
     }
 }
 

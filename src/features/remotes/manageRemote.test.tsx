@@ -196,6 +196,7 @@ describe("Remove", () => {
     tracking: ["main", "feature/login"],
     active: false,
     next_active: null,
+    undoable: true,
     digest: "2:abc",
     ...over,
   });
@@ -228,6 +229,21 @@ describe("Remove", () => {
     expect(document.activeElement).toBe(button("Cancel"));
     expect(button("Remove remote").className).toContain("text-danger");
     expect(button("Remove remote").type).toBe("button");
+  });
+
+  test("a removal that cannot be undone says so as its last line before the buttons", async () => {
+    commands.remoteLook.mockResolvedValue(look({ undoable: false, active: true, next_active: "origin" }));
+    render(<RemoveRemoteDialog bench={bench} name="upstream" onClose={() => {}} />);
+    await flush();
+    const dialog = screen.getByRole("alertdialog", { name: "Remove the remote upstream?" });
+    const said = [...dialog.querySelectorAll(`#${CSS.escape(dialog.getAttribute("aria-describedby")!)} p`)].map((p) => p.textContent);
+    expect(said.at(-1)).toBe("This cannot be undone.");
+    expect(screen.getByText("This cannot be undone.").className).toContain("text-danger");
+    cleanup();
+    commands.remoteLook.mockResolvedValue(look());
+    render(<RemoveRemoteDialog bench={bench} name="upstream" onClose={() => {}} />);
+    await flush();
+    expect(screen.queryByText("This cannot be undone.")).toBeNull();
   });
 
   test("the active remote's removal names the next one, or says none is left", async () => {

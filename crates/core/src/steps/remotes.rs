@@ -22,9 +22,9 @@ use gix::bstr::ByteSlice;
 use crate::read::lossy;
 use crate::steps::engine::{ActionRun, PlanCtx, Planned, Refusal, cut_list};
 use crate::steps::refs::{
-    RefsRecord, Setting, Shared, action, active_remote_at, active_remote_values, all, data, failed,
-    git, line, local_config, not_supported, nothing_to_check, planned, reason, remote_configured,
-    section_config, unreadable,
+    LocalSetting, RefsRecord, Setting, Shared, action, active_remote_at, active_remote_values, all,
+    data, failed, git, line, local_config, not_supported, nothing_to_check, planned, reason,
+    remote_configured, section_config, unreadable,
 };
 use crate::steps::spec::{StepArgs, StepSpec, rev};
 use crate::steps::{CannotUndo, UndoLine};
@@ -33,7 +33,8 @@ use crate::write::remote_address::{cut, holds_secret};
 use crate::write::remote_manage::{
     RefTarget, branches_follow_a_rename, has_branches_under, removed_refs,
 };
-use crate::write::remote_ops::ACTIVE_REMOTE_KEY;
+use crate::write::remote_ops::{ACTIVE_REMOTE_KEY, is_remote_name};
+use crate::write::runner::display_command;
 use crate::{Repo, Result};
 
 /// What a remote step recorded, besides the active-remote choice
@@ -60,52 +61,98 @@ pub(crate) fn record(
     record: &mut RefsRecord,
 ) -> Result<Option<CannotUndo>> {
     use crate::steps::StepKind as K;
-    let secret = |settings: &[Setting]| {
-        settings
-            .iter()
-            .any(|(_, value)| value.as_deref().is_some_and(holds_secret))
-    };
     match (spec.kind, &spec.args) {
-        (K::RemoteRename, StepArgs::RemoteRename { old, .. }) if !old.is_empty() => {
-            record.active_remote = active_remote_values(gix)?;
+        // A name outside the rule is not kept (it could hold anything): nothing to undo by.
+        (K::RemoteRename, StepArgs::RemoteRename { old, .. }) if old.is_empty() => {
+            return Ok(Some(CannotUndo::NameOutsideRule));
         }
-        (K::RemoteSetAddress, StepArgs::Remote { name }) if !name.is_empty() => {
-            let urls: Vec<Setting> = section_config(gix, "remote", name)?
-                .into_iter()
-                .filter(|(key, _)| {
-                    key.rsplit('.')
-                        .next()
-                        .is_some_and(|v| v.eq_ignore_ascii_case("url"))
-                })
-                .collect();
-            if secret(&urls) {
-                return Ok(Some(CannotUndo::AddressHeldPassword));
+        (K::RemoteSetAddress | K::RemoteRemove, StepArgs::Remote { name }) if name.is_empty() => {
+            return Ok(Some(CannotUndo::NameOutsideRule));
+        }
+        (K::RemoteRename, _) => record.active_remote = active_remote_values(gix)?,
+        (K::RemoteSetAddress, StepArgs::Remote { name }) => match kept_settings(gix, name)? {
+            Err(reason) => return Ok(Some(reason)),
+            Ok(kept) => {
+                record.remote.urls = kept
+                    .section
+                    .into_iter()
+                    .filter(|(key, _)| {
+                        key.rsplit('.')
+                            .next()
+                            .is_some_and(|v| v.eq_ignore_ascii_case("url"))
+                    })
+                    .map(|(_, value)| value)
+                    .collect();
             }
-            record.remote.urls = urls.into_iter().map(|(_, value)| value).collect();
-        }
-        (K::RemoteRemove, StepArgs::Remote { name }) if !name.is_empty() => {
-            let section = section_config(gix, "remote", name)?;
-            let upstreams = upstream_settings(gix, name)?;
+        },
+        (K::RemoteRemove, StepArgs::Remote { name }) => {
             record.remote.refs = removed_refs(gix, name)?;
             record.active_remote = active_remote_values(gix)?;
-            if secret(&section) || secret(&upstreams) {
-                return Ok(Some(CannotUndo::AddressHeldPassword));
+            match kept_settings(gix, name)? {
+                Err(reason) => return Ok(Some(reason)),
+                Ok(kept) => {
+                    record.remote.section = kept.section;
+                    record.remote.upstreams = kept.upstreams;
+                }
             }
-            record.remote.section = section;
-            record.remote.upstreams = upstreams;
         }
         _ => {}
     }
     Ok(None)
 }
 
+/// The stored settings an undo of a change of address or of a removal of remote `name`
+/// would put back: its own section, and what Git removes with it.
+pub(crate) struct Kept {
+    pub section: Vec<Setting>,
+    pub upstreams: Vec<Setting>,
+}
+
+/// What undo would put back of remote `name`, or why it may not be kept.
+///
+/// The rule for stored settings: undo puts a stored value back as a value, after `--`
+/// (that is what restoring is), and logs, shows and reports the command with the value
+/// as `<value>`, the key only. A value is kept only when none of the values below may
+/// hold a password or token ([`holds_secret`], over every value of the section and of
+/// the settings removed with it, not only the addresses) and all are text: else none is
+/// kept, and the step cannot be undone, saying why. The removal dialog's look asks the
+/// same, so it says so before the press.
+pub(crate) fn kept_settings(
+    gix: &gix::Repository,
+    name: &str,
+) -> Result<std::result::Result<Kept, CannotUndo>> {
+    if !is_remote_name(name) {
+        return Ok(Err(CannotUndo::NameOutsideRule));
+    }
+    let own = local_config(gix, |section, sub| {
+        section.eq_ignore_ascii_case(b"remote") && sub == Some(name.as_bytes())
+    })?;
+    let (upstreams, upstreams_text) = upstream_settings(gix, name)?;
+    let section: Vec<Setting> = own
+        .iter()
+        .map(|s| (format!("remote.{name}.{}", s.var), s.value.clone()))
+        .collect();
+    let values = section
+        .iter()
+        .chain(&upstreams)
+        .filter_map(|(_, v)| v.as_deref());
+    if values.clone().any(holds_secret) {
+        return Ok(Err(CannotUndo::AddressHeldPassword));
+    }
+    if !upstreams_text || own.iter().any(|s| !s.text) {
+        return Ok(Err(CannotUndo::SettingNotText));
+    }
+    Ok(Ok(Kept { section, upstreams }))
+}
+
 /// The settings `git remote remove <name>` removes besides the remote's own section, from
 /// this repository's own configuration file, in file order: see
-/// [`RemoteRecord::upstreams`].
-fn upstream_settings(gix: &gix::Repository, name: &str) -> Result<Vec<Setting>> {
+/// [`RemoteRecord::upstreams`]; and whether all of them (branch names included) are text.
+fn upstream_settings(gix: &gix::Repository, name: &str) -> Result<(Vec<Setting>, bool)> {
     let settings = local_config(gix, |section, _| {
         section.eq_ignore_ascii_case(b"branch") || section.eq_ignore_ascii_case(b"remote")
     })?;
+    let mut text = true;
     let names_it = |value: &Option<String>| value.as_deref() == Some(name);
     // The branches whose upstream is on the remote: Git removes their `remote` and `merge`.
     let tracking: Vec<&[u8]> = settings
@@ -113,11 +160,11 @@ fn upstream_settings(gix: &gix::Repository, name: &str) -> Result<Vec<Setting>> 
         .filter(|s| s.var.eq_ignore_ascii_case("remote") && names_it(&s.value))
         .filter_map(|s| s.sub.as_deref())
         .collect();
-    Ok(settings
+    let kept = settings
         .iter()
         .filter_map(|s| {
             let var = s.var.to_ascii_lowercase();
-            match (&s.sub, var.as_str()) {
+            let key = match (&s.sub, var.as_str()) {
                 (Some(branch), "remote" | "merge") if tracking.contains(&branch.as_slice()) => {
                     Some(format!("branch.{}.{}", lossy(branch.as_bstr()), s.var))
                 }
@@ -126,10 +173,16 @@ fn upstream_settings(gix: &gix::Repository, name: &str) -> Result<Vec<Setting>> 
                 }
                 (None, "pushdefault") if names_it(&s.value) => Some(format!("remote.{}", s.var)),
                 _ => None,
-            }
-            .map(|key| (key, s.value.clone()))
+            }?;
+            let named = s
+                .sub
+                .as_deref()
+                .is_none_or(|b| std::str::from_utf8(b).is_ok());
+            text &= s.text && named;
+            Some((key, s.value.clone()))
         })
-        .collect())
+        .collect();
+    Ok((kept, text))
 }
 
 /// Whether the records differ.
@@ -269,6 +322,23 @@ fn settings_absent(keys: Vec<String>) -> Shared {
 
 // ----- planners -----
 
+/// `git <args> <value>`, shown and logged as `git <args> <value>` with the placeholder in
+/// place of the stored value (see [`kept_settings`]).
+fn put_back(key: PreviewKey, args: &[&str], value: &str) -> ActionRun {
+    let ActionRun::Git { args: mut all, .. } = git(key, args) else {
+        unreachable!("git() makes a Git action")
+    };
+    let logged_as = format!("{} <value>", display_command(&all));
+    all.push(value.to_string());
+    ActionRun::Git {
+        key,
+        args: all,
+        stdin: None,
+        literal: false,
+        logged_as: Some(logged_as),
+    }
+}
+
 /// The action that puts the active-remote choice back to `before`, from what the step left
 /// (`after`); `None` when the step did not change it. `coming`: a remote the same undo
 /// brings back, which need not be configured when the checks run.
@@ -400,9 +470,10 @@ pub(crate) fn undo_set_address(ctx: &PlanCtx<'_>) -> std::result::Result<Planned
         }),
         urls_at(name.clone(), ctx.after.refs.remote.urls.clone()),
     ]);
-    let run = git(
+    let run = put_back(
         PreviewKey::RemoteSetAddress,
-        &["remote", "set-url", "--", name, old],
+        &["remote", "set-url", "--", name],
+        old,
     );
     Ok(planned(
         vec![line(format!(
@@ -426,11 +497,21 @@ pub(crate) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
     let add = |key: &str, value: &Option<String>| {
         // A setting written without a value means `true`.
         let value = value.as_deref().unwrap_or("true");
-        git(
+        put_back(
             PreviewKey::UndoRemoteConfigAdd,
-            &["config", "--local", "--add", "--", key, value],
+            &["config", "--local", "--add", "--", key],
+            value,
         )
     };
+    // The settings Git removed with the remote go back only where nothing took their
+    // place: a branch's, while the branch exists and has no upstream of its own now; the
+    // default push remote, while none is set. The others are left as they are.
+    let gix = ctx.repo.gix_for_read().map_err(failed)?;
+    let now = local_config(&gix, |section, _| {
+        section.eq_ignore_ascii_case(b"branch") || section.eq_ignore_ascii_case(b"remote")
+    })
+    .map_err(failed)?;
+    let upstreams = restorable(&gix, &now, &kept.upstreams);
     let ids: Vec<ObjectId> = kept
         .refs
         .iter()
@@ -448,7 +529,8 @@ pub(crate) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
         }),
         refs_absent(kept.refs.iter().map(|(full, _)| full.clone()).collect()),
         data(ids.clone()),
-        settings_absent(kept.upstreams.iter().map(|(key, _)| key.clone()).collect()),
+        settings_absent(upstreams.iter().map(|(key, _)| key.clone()).collect()),
+        branches_exist(branch_names(&upstreams)),
     ];
     // Every check runs before the first action: they ride on it.
     let mut runs: Vec<ActionRun> = kept.section.iter().map(|(k, v)| add(k, v)).collect();
@@ -466,6 +548,7 @@ pub(crate) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
                 .to_vec(),
             stdin: Some(stdin),
             literal: false,
+            logged_as: None,
         });
     }
     for (full, target) in &kept.refs {
@@ -476,7 +559,7 @@ pub(crate) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
             ));
         }
     }
-    runs.extend(kept.upstreams.iter().map(|(k, v)| add(k, v)));
+    runs.extend(upstreams.iter().map(|(k, v)| add(k, v)));
     let mut lines = vec![line(format!(
         "Brings back the remote {name} with its settings."
     ))];
@@ -487,14 +570,7 @@ pub(crate) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
             "Brings back its {n} branches at the commits they were at."
         ))),
     }
-    let mut branches: Vec<String> = kept
-        .upstreams
-        .iter()
-        .filter_map(|(key, _)| key.strip_prefix("branch."))
-        .filter_map(|rest| rest.rsplit_once('.').map(|(b, _)| b.to_string()))
-        .collect();
-    branches.sort();
-    branches.dedup();
+    let branches = branch_names(&upstreams);
     match branches.len() {
         0 => {}
         1 => lines.push(line(format!(
@@ -521,4 +597,63 @@ pub(crate) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
         lines.push(said);
     }
     Ok(planned(lines, actions))
+}
+
+/// The branches the settings `upstreams` name (`branch.<b>.<var>`), sorted, once each.
+fn branch_names(upstreams: &[Setting]) -> Vec<String> {
+    let mut branches: Vec<String> = upstreams
+        .iter()
+        .filter_map(|(key, _)| key.strip_prefix("branch."))
+        .filter_map(|rest| rest.rsplit_once('.').map(|(b, _)| b.to_string()))
+        .collect();
+    branches.sort();
+    branches.dedup();
+    branches
+}
+
+/// Of the settings `kept`, those an undo of the removal puts back, given the settings
+/// `now`: a branch's while `refs/heads/<b>` exists and none of its upstream settings
+/// (`remote`, `merge`, `pushRemote`) is set; `remote.pushDefault` while it is not set.
+fn restorable(gix: &gix::Repository, now: &[LocalSetting], kept: &[Setting]) -> Vec<Setting> {
+    let set = |sub: Option<&str>, vars: &[&str]| {
+        now.iter().any(|s| {
+            s.sub.as_deref() == sub.map(str::as_bytes)
+                && vars.iter().any(|v| s.var.eq_ignore_ascii_case(v))
+        })
+    };
+    kept.iter()
+        .filter(|(key, _)| match key.strip_prefix("branch.") {
+            Some(rest) => {
+                let branch = rest.rsplit_once('.').map_or(rest, |(b, _)| b);
+                let exists = gix
+                    .try_find_reference(format!("refs/heads/{branch}").as_str())
+                    .ok()
+                    .flatten()
+                    .is_some();
+                exists && !set(Some(branch), &["remote", "merge", "pushRemote"])
+            }
+            None => !set(None, &["pushDefault"]),
+        })
+        .cloned()
+        .collect()
+}
+
+/// Each of the local branches `names` exists.
+fn branches_exist(names: Vec<String>) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        for name in &names {
+            let full = format!("refs/heads/{name}");
+            if gix
+                .try_find_reference(full.as_str())
+                .map_err(unreadable)?
+                .is_none()
+            {
+                return Err(Refusal::Moved(format!(
+                    "The branch {name} is gone now; its upstream cannot be put back."
+                )));
+            }
+        }
+        Ok(())
+    })
 }

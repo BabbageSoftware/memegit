@@ -56,6 +56,11 @@ pub struct RemoteLook {
     /// When it is the active remote: the remote active once it is gone, by the usual
     /// rule; `None` when no remote is left, and when it is not the active one.
     pub next_active: Option<String>,
+    /// The removal can be undone: memegit can keep everything its undo puts back (see
+    /// [`kept_settings`](crate::steps::remotes::kept_settings)). False when a setting of
+    /// the remote, or one Git removes with it, may hold a password or token or is not
+    /// text, and for a name outside memegit's name rule. The dialog then says so.
+    pub undoable: bool,
     /// Identifies the set of references that go, to tell a different set with the same
     /// count. Compared only within one run of the app (look, then the press).
     pub digest: String,
@@ -91,6 +96,7 @@ fn look_at(gix: &gix::Repository, name: &str) -> Result<RemoteLook> {
         tracking: tracking(gix, name)?,
         active,
         next_active,
+        undoable: crate::steps::remotes::kept_settings(gix, name)?.is_ok(),
         digest: format!("{}:{:016x}", names.len(), hasher.finish()),
     })
 }

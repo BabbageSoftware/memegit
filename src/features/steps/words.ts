@@ -29,6 +29,10 @@ export function cannotText(reason: CannotUndo): string {
       case "AddressHeldPassword":
         // The design's sentence, verbatim.
         return "The old address held a password. It was not kept.";
+      case "NameOutsideRule":
+        return "the remote's name is outside memegit's name rule, so memegit kept nothing to undo it by";
+      case "SettingNotText":
+        return "a setting of the remote is not text, so memegit could not keep it as it is";
     }
   }
   const { PartOfFinished, Aborted, EndedBy, MadeDuringOperation, NotStartedHere, TooManyFiles, TooLarge } = reason;
