@@ -1,6 +1,7 @@
 /**
  * The settings dialog: the theme (Light, Dark or System), how many commits each
- * repository's graph loads, and whether a merge fast-forwards. Mounted only while open; a
+ * repository's graph loads, whether a merge fast-forwards, and the GitHub sign-in (see
+ * `github/GithubSection`). Mounted only while open; a
  * choice takes effect once the core has saved it.
  *
  * The commit limit is typed in a field and applied with Enter or Apply. A value that is
@@ -19,6 +20,7 @@ import { commands, type Theme } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
+import { GithubSection } from "../github/GithubSection";
 import { chooseFastForward, fastForwardChoices, readFastForward, useFastForward } from "./fastForward";
 import { chooseTheme, useThemeChoice } from "./theme";
 
@@ -161,6 +163,7 @@ export function SettingsDialog({ onClose, onError }: Props) {
             branch has nothing of its own, it just moves forward.
           </p>
         </div>
+        <GithubSection top={top} />
         <div className="flex justify-end">
           <button
             type="button"

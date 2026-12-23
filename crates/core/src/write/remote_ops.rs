@@ -142,7 +142,9 @@ async fn clone_claiming(
 
     let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
     args.extend(["clone", "--progress", "--", url.as_str(), dest_arg]);
-    let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+    let mut cmd = GitCmd::new(args);
+    cmd.remote_addresses = vec![url.as_str().to_string()];
+    let (cmd, pacer) = with_progress(cmd, on_progress);
     let context = PromptContext {
         op_id: op_id.map(str::to_string),
         operation: PromptOperation::Clone,
@@ -300,7 +302,9 @@ impl RepoWriter {
             };
             let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
             args.extend(["fetch", "--prune", "--progress", "--", active.as_str()]);
-            let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+            let mut cmd = GitCmd::new(args);
+            cmd.remote_addresses = remote_addresses(turn, std::slice::from_ref(&active))?;
+            let (cmd, pacer) = with_progress(cmd, on_progress);
             let result = turn
                 .run_as(cmd, PromptOperation::Fetch, op_id, cancel)
                 .await;
@@ -323,12 +327,15 @@ impl RepoWriter {
             args: StepArgs::FetchAll,
         };
         self.step_cancellable(spec, cancel, async |turn| {
-            if remote_names(turn, cancel).await?.is_empty() {
+            let remotes = remote_names(turn, cancel).await?;
+            if remotes.is_empty() {
                 return Ok(());
             }
             let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
             args.extend(["fetch", "--all", "--prune", "--progress"]);
-            let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+            let mut cmd = GitCmd::new(args);
+            cmd.remote_addresses = remote_addresses(turn, &remotes)?;
+            let (cmd, pacer) = with_progress(cmd, on_progress);
             let result = turn
                 .run_as(cmd, PromptOperation::Fetch, op_id, cancel)
                 .await;
@@ -445,7 +452,9 @@ impl RepoWriter {
                 remote.as_str(),
                 source.as_str(),
             ]);
-            let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+            let mut cmd = GitCmd::new(args);
+            cmd.remote_addresses = remote_addresses(turn, std::slice::from_ref(&remote))?;
+            let (cmd, pacer) = with_progress(cmd, on_progress);
             let result = turn
                 .run_as(cmd, PromptOperation::Pull, op_id, cancel)
                 .await;
@@ -572,6 +581,7 @@ impl RepoWriter {
             let mut cmd = GitCmd::new(args.clone());
             // 1: some ref was not updated. Its status line is read before failing.
             cmd.ok_codes = vec![0, 1];
+            cmd.remote_addresses = remote_addresses(turn, std::slice::from_ref(&plan.remote))?;
             let (cmd, pacer) = with_progress(cmd, on_progress);
             let result = turn.run_as(cmd, PromptOperation::Push, op_id, cancel).await;
             flush(&pacer);
@@ -1096,6 +1106,7 @@ async fn pull_in_turn(
             ));
         }
     };
+    let mut contacted = Vec::new();
     let from_active = {
         let gix = turn.repo().gix_for_read()?;
         let name = branch.as_bytes().as_bstr();
@@ -1105,6 +1116,8 @@ async fn pull_in_turn(
         let named = upstream_branch(&gix, name).is_some();
         let remotes = remote_names(turn, cancel).await?;
         let active = active_remote(turn, &remotes)?;
+        // A plain pull contacts the upstream's remote, which is then the active one.
+        contacted.extend(active.clone());
         match &active {
             Some(active) if upstream_on(&gix, name, active).is_some() => None,
             Some(active) => Some((active.clone(), format!("refs/heads/{branch}"))),
@@ -1124,7 +1137,9 @@ async fn pull_in_turn(
     if let Some((remote, refspec)) = &from_active {
         args.extend(["--", remote.as_str(), refspec.as_str()]);
     }
-    let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+    let mut cmd = GitCmd::new(args);
+    cmd.remote_addresses = remote_addresses(turn, &contacted)?;
+    let (cmd, pacer) = with_progress(cmd, on_progress);
     let result = run_may_stop_as(turn, cmd, PromptOperation::Pull, op_id, cancel).await;
     flush(&pacer);
     result
@@ -1365,6 +1380,23 @@ async fn remote_names(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<Vec<
         .filter(|l| !l.is_empty())
         .map(str::to_string)
         .collect())
+}
+
+/// Every address the remotes `names` fetch from and push to, `url.<base>.insteadOf` and
+/// `pushInsteadOf` applied, read in-process; for choosing whether a command gets the app's
+/// own SSH key (see [`GitCmd::remote_addresses`]). Never shown or logged.
+fn remote_addresses(turn: &WriteTurn<'_>, names: &[String]) -> Result<Vec<String>> {
+    let gix = turn.repo().gix_for_read()?;
+    let mut out = Vec::new();
+    for name in names {
+        let Ok(remote) = gix.find_remote(name.as_bytes().as_bstr()) else {
+            continue;
+        };
+        for direction in [gix::remote::Direction::Fetch, gix::remote::Direction::Push] {
+            out.extend(remote.urls(direction).map(|u| u.to_bstring().to_string()));
+        }
+    }
+    Ok(out)
 }
 
 /// The commit id reference `full_name` points at now; `None` when it does not exist.

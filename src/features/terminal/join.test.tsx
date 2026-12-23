@@ -24,6 +24,7 @@ const commands = vi.hoisted(() => ({
   settingsSetTheme: vi.fn(),
   promptCurrent: vi.fn(() => Promise.resolve([])),
   promptAnswer: vi.fn(() => Promise.resolve(null)),
+  githubStatus: vi.fn(() => Promise.resolve({ set_up: false, connected: false, login: null, key_fingerprint: null, notice: null })),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const events = vi.hoisted(() => ({ map: new Map<string, Listener[]>() }));
