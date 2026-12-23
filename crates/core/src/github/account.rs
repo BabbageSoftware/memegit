@@ -137,6 +137,10 @@ pub struct GithubAccount {
     load: Mutex<()>,
     /// Held while a key is made and added, so two cannot overlap.
     generating: AtomicBool,
+    /// Held while a connect saves its sign-in and takes it into memory (or puts the one
+    /// before back), and while a disconnect forgets it. Lock order: before `load` and
+    /// `state`.
+    saving: Mutex<()>,
 }
 
 impl GithubAccount {
@@ -188,6 +192,7 @@ impl GithubAccount {
             }),
             load: Mutex::new(()),
             generating: AtomicBool::new(false),
+            saving: Mutex::new(()),
         })
     }
 
@@ -352,13 +357,22 @@ impl GithubAccount {
                 (self.wait)(d, cancel)
             })?;
         let token = granted.token;
-        let can_list = granted.scopes.iter().any(|s| s == super::LIST_SCOPE);
+        // A `scope` that leaves out `repo` means it was not granted. No `scope` at all says
+        // nothing: `repo` was asked for, so the sign-in counts as able to list, and the
+        // first listing's `X-OAuth-Scopes` corrects that if GitHub says otherwise.
+        let can_list = granted
+            .scopes
+            .is_none_or(|s| s.iter().any(|s| s == super::LIST_SCOPE));
         (self.redact)(token.expose());
         secrets.push(token.expose().to_string());
         let login = api::user_login(&self.endpoints, &token).map_err(ApiError::into_core)?;
         if cancel.load(Ordering::SeqCst) {
             return Ok(());
         }
+        // Saving, taking the sign-in into memory and putting back the one before are one
+        // turn: a connect replaced meanwhile never writes the older sign-in over a newer
+        // connect's, nor over a disconnect.
+        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         self.store
             .save(&stored(login.as_deref(), can_list, &token))
             .map_err(|_| {
@@ -412,6 +426,7 @@ impl GithubAccount {
     /// Forgets the sign-in: the store's value and the memory's. The key, if any, stays.
     pub fn disconnect(&self) -> Result<()> {
         self.connect_cancel(None);
+        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         self.store.delete().map_err(|_| {
             CoreError::new(
                 ErrorKind::Io,
@@ -595,6 +610,9 @@ impl GithubAccount {
                 ListError::new(ListProblem::NoPermission, repos::NO_PERMISSION),
             );
         }
+        // Each repository kept, as `owner/name` in lower case: a push while listing shifts
+        // the pages (they are sorted by push), and a repository may come again.
+        let mut seen = std::collections::HashSet::new();
         for page in 1..=repos::PAGES {
             if cancel.load(Ordering::SeqCst) {
                 return;
@@ -607,10 +625,22 @@ impl GithubAccount {
                     let Some(l) = state.listing_mut(id) else {
                         return;
                     };
-                    l.repos.extend(got.repos);
-                    if !got.more || page == repos::PAGES {
+                    // More than the limit: in this page, or after it.
+                    let mut beyond = got.more;
+                    for repo in got.repos {
+                        if !seen.insert(format!("{}/{}", repo.owner, repo.name).to_lowercase()) {
+                            continue;
+                        }
+                        if l.repos.len() == repos::LIMIT as usize {
+                            beyond = true;
+                            break;
+                        }
+                        l.repos.push(repo);
+                    }
+                    let full = l.repos.len() == repos::LIMIT as usize;
+                    if !got.more || full || page == repos::PAGES {
                         l.state = ListState::Done {
-                            truncated: got.more,
+                            truncated: full && beyond,
                         };
                         return;
                     }
@@ -935,7 +965,7 @@ mod tests {
         assert_eq!(status.key_fingerprint, None);
         assert_eq!(
             f.store.value().unwrap(),
-            format!("memegit-github-v2\noctocat\n-\n{TOKEN}")
+            format!("memegit-github-v2\noctocat\nrepo\n{TOKEN}")
         );
         // Registered with the log's redactions the moment they existed.
         assert_eq!(
@@ -1484,6 +1514,85 @@ mod tests {
         assert_eq!(list_requests(&f).len(), 10);
     }
 
+    /// A page of the repositories `names` of `owner`.
+    fn named_reply(owner: &str, names: &[String]) -> Reply {
+        let entries: Vec<serde_json::Value> = names
+            .iter()
+            .map(
+                |n| serde_json::json!({ "name": n, "private": false, "owner": { "login": owner } }),
+            )
+            .collect();
+        Reply::json(200, &serde_json::Value::Array(entries).to_string())
+    }
+
+    #[test]
+    fn a_repository_that_arrives_twice_is_listed_once() {
+        // Something was pushed while listing: the pages shifted, and a50..a99 come again,
+        // one of them in another letter case.
+        let first: Vec<String> = (0..100).map(|i| format!("a{i}")).collect();
+        let mut second: Vec<String> = (50..100).map(|i| format!("a{i}")).collect();
+        second[0] = "A50".into();
+        second.push("b0".into());
+        let f = connected_listing(vec![
+            named_reply("octocat", &first),
+            named_reply("OctoCat", &second),
+        ]);
+        f.account.repos_start(false).unwrap();
+        let page = listed(&f.account);
+        assert_eq!(page.total, 101);
+        assert_eq!(page.repos.last().unwrap().name, "b0");
+        assert_eq!(page.state, ListState::Done { truncated: false });
+    }
+
+    #[test]
+    fn the_thousand_counts_the_repositories_kept() {
+        // Each page repeats ten of the page before: 90 new per page after the first.
+        let pages: Vec<Reply> = (0..13)
+            .map(|p| {
+                let names: Vec<String> = (p * 90..p * 90 + 100).map(|i| format!("r{i}")).collect();
+                named_reply("o", &names)
+            })
+            .collect();
+        let f = connected_listing(pages);
+        f.account.repos_start(false).unwrap();
+        let page = listed(&f.account);
+        assert_eq!(page.total, 1000);
+        assert_eq!(page.state, ListState::Done { truncated: true });
+        assert_eq!(page.repos.last().unwrap().name, "r999");
+        // 100 + 10 × 90 = 1,000 after page 11.
+        assert_eq!(list_requests(&f).len(), 11);
+    }
+
+    #[test]
+    fn a_bare_403_while_listing_changes_nothing() {
+        let f = connected_listing(vec![Reply::json(
+            403,
+            r#"{"message":"secondary rate limit"}"#,
+        )]);
+        let before = f.store.value();
+        f.account.repos_start(false).unwrap();
+        assert_eq!(
+            listed(&f.account).state,
+            ListState::Failed {
+                problem: ListProblem::RateLimited,
+                message: repos::REFUSED_FOR_NOW.into()
+            }
+        );
+        let status = f.account.status();
+        assert!(status.connected && status.can_list);
+        assert_eq!(f.store.value(), before);
+    }
+
+    #[test]
+    fn a_token_answer_without_a_scope_field_counts_as_able_to_list() {
+        let f = connected(vec![]);
+        assert!(f.account.status().can_list);
+        assert_eq!(
+            f.store.value().unwrap(),
+            format!("memegit-github-v2\noctocat\nrepo\n{TOKEN}")
+        );
+    }
+
     #[test]
     fn closing_the_picker_stops_the_listing_and_keeps_nothing() {
         let f = connected_listing((0..5).map(|_| repos_reply("o", "r", 100)).collect());
@@ -1553,7 +1662,13 @@ mod tests {
 
     #[test]
     fn a_sign_in_that_cannot_list_asks_nothing() {
-        let f = connected(vec![]);
+        let f = fixture(
+            None,
+            vec![code(), token_granting(TOKEN, "write:public_key"), user()],
+            "c",
+        );
+        f.account.connect_start().unwrap();
+        assert_eq!(settled(&f.account), ConnectStatus::Connected);
         assert!(!f.account.status().can_list);
         f.account.repos_start(false).unwrap();
         assert_eq!(
@@ -1624,6 +1739,123 @@ mod tests {
         let second = f.account.repos_start(false).unwrap();
         assert_ne!(first, second);
         assert_eq!(listed(&f.account).total, 1);
+    }
+
+    /// A store whose saves can be held: a save holding `first` waits for `release_first`;
+    /// a save of `old` waits for `release_old`.
+    #[derive(Clone)]
+    struct GatedStore {
+        value: Arc<Mutex<Option<String>>>,
+        first: String,
+        old: String,
+        release_first: Arc<AtomicBool>,
+        release_old: Arc<AtomicBool>,
+        saving_first: Arc<AtomicBool>,
+        saves: Arc<AtomicU32>,
+    }
+    impl SecretStore for GatedStore {
+        fn load(&self) -> Result<Option<String>> {
+            Ok(self.value.lock().unwrap().clone())
+        }
+        fn save(&self, v: &str) -> Result<()> {
+            let gate = if v.contains(&self.first) {
+                self.saving_first.store(true, Ordering::SeqCst);
+                Some(&self.release_first)
+            } else if v == self.old {
+                Some(&self.release_old)
+            } else {
+                None
+            };
+            if let Some(gate) = gate {
+                while !gate.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            *self.value.lock().unwrap() = Some(v.to_string());
+            self.saves.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn delete(&self) -> Result<()> {
+            *self.value.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_cancelled_connect_putting_the_old_sign_in_back_never_overwrites_a_newer_one() {
+        const FIRST: &str = "gho_FIRSTtokenFORtests0123456789abcdefg";
+        let old = format!("memegit-github-v2\noctocat\n-\n{TOKEN}");
+        let server = TestServer::start(vec![
+            code(),
+            token_granting(FIRST, "repo"),
+            user(),
+            code(),
+            token_granting(NEW_TOKEN, "repo"),
+            user(),
+        ]);
+        let store = GatedStore {
+            value: Arc::new(Mutex::new(Some(old.clone()))),
+            first: FIRST.into(),
+            old: old.clone(),
+            release_first: Arc::new(AtomicBool::new(false)),
+            release_old: Arc::new(AtomicBool::new(false)),
+            saving_first: Arc::new(AtomicBool::new(false)),
+            saves: Arc::new(AtomicU32::new(0)),
+        };
+        let hold = Arc::new(AtomicBool::new(false));
+        let waits = Arc::new(AtomicU32::new(0));
+        let (h, w) = (hold.clone(), waits.clone());
+        let account = GithubAccount::with(
+            Endpoints::local(&server.base),
+            "c",
+            Box::new(store.clone()),
+            None,
+            Box::new(|_| {}),
+            Box::new(move |_, cancel| {
+                w.fetch_add(1, Ordering::SeqCst);
+                while h.load(Ordering::SeqCst) {
+                    if cancel.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                !cancel.load(Ordering::SeqCst)
+            }),
+        );
+        assert!(account.status().connected);
+        let until = |what: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !what() {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        // The first connect is saving its token...
+        account.connect_start().unwrap();
+        until(&|| store.saving_first.load(Ordering::SeqCst));
+        // ...when a second connect replaces it, and waits for the person.
+        hold.store(true, Ordering::SeqCst);
+        account.connect_start().unwrap();
+        until(&|| waits.load(Ordering::SeqCst) >= 2);
+        // The first finds itself replaced and puts the old sign-in back; meanwhile the
+        // second is approved and finishes, if it can.
+        store.release_first.store(true, Ordering::SeqCst);
+        hold.store(false, Ordering::SeqCst);
+        let start = Instant::now();
+        while account.connect_status() != ConnectStatus::Connected
+            && start.elapsed() < Duration::from_millis(300)
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        store.release_old.store(true, Ordering::SeqCst);
+        assert_eq!(settled(&account), ConnectStatus::Connected);
+        // Every save done: the first, the old one put back, the newest.
+        until(&|| store.saves.load(Ordering::SeqCst) >= 3);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(
+            store.value.lock().unwrap().clone().unwrap(),
+            format!("memegit-github-v2\noctocat\nrepo\n{NEW_TOKEN}")
+        );
     }
 
     #[test]

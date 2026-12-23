@@ -139,6 +139,9 @@ export function RepoPicker({ onPick, onClose }: Props) {
   };
 
   function key(e: KeyboardEvent) {
+    // The picker is drawn in a layer of its own, but React passes its keys on to the
+    // dialog that opened it (Enter there would send that dialog): none goes past here.
+    e.stopPropagation();
     if (e.key === "ArrowDown") setChosen(Math.min(at + 1, Math.max(0, shown.length - 1)));
     else if (e.key === "ArrowUp") setChosen(Math.max(at - 1, 0));
     else if (e.key === "Enter") pick(shown[at]);
