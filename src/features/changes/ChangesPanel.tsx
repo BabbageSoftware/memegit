@@ -334,11 +334,11 @@ export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
   const current = shown && chosen.current && shown.path === chosen.current.path && shown.side === chosen.current.side ? shown : null;
   const diffPanel = current && (
     <section aria-label="Diff" className="flex h-full min-h-0 flex-col">
-      <div className="flex h-7 shrink-0 items-center justify-between border-b border-border bg-surface pr-1 pl-3 text-xs text-fg-muted">
+      <div className="flex h-7 shrink-0 items-center justify-between border-b border-line bg-surface pr-1 pl-3 text-xs text-fg-muted">
         <span>
           {current.side === "Unstaged" ? "Not staged: the working tree compared with the index" : "Staged: the index compared with the last commit"}
         </span>
-        <button aria-label="Close diff" data-diff-close="" className="rounded px-1.5 hover:bg-bg hover:text-fg" onClick={close}>
+        <button aria-label="Close diff" data-diff-close="" className="rounded px-1.5 hover:bg-raised hover:text-fg" onClick={close}>
           ×
         </button>
       </div>

@@ -52,7 +52,7 @@ export function ConflictBanner({ repoId }: Props) {
   if (!status || (!op && conflicted === 0)) {
     if (!afterAbort) return live(null);
     return live(
-      <div className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-3 py-1 text-sm">
+      <div className="flex shrink-0 items-center gap-2 border-b border-line bg-surface px-3 py-1 text-sm">
         <span className="min-w-0 flex-1">{afterAbort}</span>
         <button aria-label="Dismiss" className="rounded px-1.5 hover:bg-bg" onClick={() => setAfterAbort(repoId, null)}>
           ×
@@ -70,7 +70,7 @@ export function ConflictBanner({ repoId }: Props) {
   return live(
     <section
       aria-label="Operation in progress"
-      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-surface px-3 py-1.5 text-sm"
+      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-surface px-3 py-1.5 text-sm"
     >
       <span aria-hidden="true" className="text-accent">
         ⏸

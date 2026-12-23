@@ -114,7 +114,7 @@ export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
     >
       {items.map((item, i) =>
         item === "separator" ? (
-          <div key={i} role="separator" className="my-1 border-t border-border" />
+          <div key={i} role="separator" className="my-1 border-t border-line" />
         ) : (
           <button
             key={i}

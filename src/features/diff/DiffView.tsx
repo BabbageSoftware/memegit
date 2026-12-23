@@ -79,7 +79,7 @@ export function DiffView({ diff, mode = "view", onApply, busy = false }: Props) 
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="flex h-7 shrink-0 items-center gap-2 border-b border-border px-3 text-xs">
+      <header className="flex h-7 shrink-0 items-center gap-2 border-b border-line px-3 text-xs">
         {diff.old_path && diff.old_path !== diff.path && (
           <>
             <span className="truncate text-fg-muted">{diff.old_path}</span>
@@ -103,7 +103,7 @@ export function DiffView({ diff, mode = "view", onApply, busy = false }: Props) 
         {refusal && <span className="ml-auto shrink-0 text-fg-muted">{refusal}: use the whole file.</span>}
       </header>
       {notice && (
-        <p role="note" className="shrink-0 border-b border-border bg-surface px-3 py-1 text-xs text-fg-muted">
+        <p role="note" className="shrink-0 border-b border-line bg-surface px-3 py-1 text-xs text-fg-muted">
           {notice}
         </p>
       )}

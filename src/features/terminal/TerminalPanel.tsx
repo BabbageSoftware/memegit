@@ -57,7 +57,7 @@ export function TerminalPanel({ repoId }: Props) {
       aria-label="Terminal"
       className="flex h-full min-h-0 flex-col bg-bg outline-none"
     >
-      <header className="flex h-6 shrink-0 items-center gap-3 border-b border-border px-3 text-xs text-fg-muted">
+      <header className="flex h-6 shrink-0 items-center gap-3 border-b border-line px-3 text-xs text-fg-muted">
         {status === "exited" && <span role="status">The shell has exited.</span>}
         {status === "failed" && <span role="status">The terminal did not start.</span>}
         {ended && (

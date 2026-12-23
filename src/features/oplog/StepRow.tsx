@@ -28,7 +28,7 @@ export const EntryRow = memo(function EntryRow({ entry: e, expanded, marked, mar
     <li
       ref={marked ? markRef : undefined}
       aria-current={marked || undefined}
-      className={`mg-log-row border-b border-border ${marked ? "bg-surface outline-2 -outline-offset-2 outline-accent" : ""}`}
+      className={`mg-log-row border-b border-line ${marked ? "bg-surface outline-2 -outline-offset-2 outline-accent" : ""}`}
     >
       <button
         aria-expanded={expanded}
@@ -78,7 +78,7 @@ export function StepRow({ repoId, step, entries, undoLabel, finish, expanded, ma
     <li
       ref={marked ? markRef : undefined}
       aria-current={marked || undefined}
-      className={`border-b border-border ${marked ? "bg-surface outline-2 -outline-offset-2 outline-accent" : ""}`}
+      className={`border-b border-line ${marked ? "bg-surface outline-2 -outline-offset-2 outline-accent" : ""}`}
     >
       <div className="flex items-baseline">
         <button

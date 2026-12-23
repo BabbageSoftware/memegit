@@ -187,7 +187,7 @@ export function Notices() {
 /** An informational notice, with the core's reason if it gave one, until dismissed. */
 function StartupNotice({ reason, onDismiss, children }: { reason?: string; onDismiss: () => void; children: ReactNode }) {
   return (
-    <div role="status" className="flex shrink-0 items-start gap-2 border-b border-border bg-surface px-3 py-1 text-sm">
+    <div role="status" className="flex shrink-0 items-start gap-2 border-b border-line bg-surface px-3 py-1 text-sm">
       <div className="min-w-0 flex-1">
         <p>{children}</p>
         {reason !== undefined && (
@@ -221,7 +221,7 @@ function followLink(seq: number) {
 function ErrorList({ shown }: { shown: Notice[] }) {
   const { missing } = useBottomPanel();
   return (
-    <ul aria-label="Errors" className="flex shrink-0 flex-col gap-px border-b border-border text-sm">
+    <ul aria-label="Errors" className="flex shrink-0 flex-col gap-px border-b border-line text-sm">
       {shown.map(({ id, error, logEntry, action }) => (
         <li key={id} role="alert" className="flex items-start gap-2 bg-surface px-3 py-1">
           <div className="min-w-0 flex-1">

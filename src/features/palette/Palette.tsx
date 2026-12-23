@@ -234,7 +234,7 @@ function PaletteDialog() {
           aria-label="Command palette"
           className="mt-[12vh] flex max-h-[70vh] w-[40rem] max-w-full flex-col self-start overflow-hidden rounded-md border border-border bg-bg text-sm text-fg shadow-lg"
         >
-          {step && <p className="truncate border-b border-border px-3 py-1 text-xs text-fg-muted">{step.title}</p>}
+          {step && <p className="truncate border-b border-line px-3 py-1 text-xs text-fg-muted">{step.title}</p>}
           <input
             ref={input}
             role="combobox"
@@ -251,7 +251,7 @@ function PaletteDialog() {
             autoComplete="off"
             onChange={(e) => change(e.target.value)}
             onKeyDown={onKeyDown}
-            className="w-full shrink-0 border-b border-border bg-bg px-3 py-2 outline-none"
+            className="w-full shrink-0 border-b border-line bg-bg px-3 py-2 outline-none"
           />
           <div role="listbox" id={listId} aria-label="Results" className="min-h-0 overflow-x-hidden overflow-y-auto py-1">
             {sections.map((s, k) => (

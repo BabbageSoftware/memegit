@@ -348,14 +348,14 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       <Toolbar bench={bench} refs={refsShown} name={name} head={head} />
       <ConflictBanner repoId={repoId} />
       {cancel && (
-        <div className="relative flex shrink-0 items-center gap-2 overflow-hidden border-b border-border bg-surface px-3 py-0.5 text-xs text-fg-muted">
+        <div className="relative flex shrink-0 items-center gap-2 overflow-hidden border-b border-line bg-surface px-3 py-0.5 text-xs text-fg-muted">
           <div role="status" className="min-w-0 flex-1 truncate">
             {running}…
           </div>
           <button
             type="button"
             aria-label={cancel.label}
-            className="shrink-0 rounded border border-border px-2 text-fg hover:bg-bg disabled:opacity-50"
+            className="shrink-0 rounded border border-border px-2 text-fg hover:bg-raised disabled:opacity-50"
             disabled={cancel.disabled !== null}
             onClick={() => cancel.run()}
           >
@@ -424,7 +424,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
           {backOffered(selectedOid) ? (
             <>
               <button
-                className="shrink-0 border-b border-border px-3 py-1 text-left text-xs text-fg-muted hover:bg-bg hover:text-fg"
+                className="shrink-0 border-b border-line px-3 py-1 text-left text-xs text-fg-muted hover:bg-raised hover:text-fg"
                 onClick={() => back.run()}
               >
                 {back.short ?? back.label}

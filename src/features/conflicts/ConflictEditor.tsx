@@ -410,7 +410,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
 
   return (
     <section aria-label={`Resolve ${path}`} className="flex h-full min-h-0 flex-col">
-      <header className="flex h-7 shrink-0 items-center gap-2 border-b border-border bg-surface pr-1 pl-3 text-xs">
+      <header className="flex h-7 shrink-0 items-center gap-2 border-b border-line bg-surface pr-1 pl-3 text-xs">
         <span className="truncate font-medium" title={path}>
           {path}
         </span>
@@ -443,7 +443,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           </button>
         </span>
       </header>
-      <p role="note" className="shrink-0 border-b border-border px-3 py-1 text-xs text-fg-muted">
+      <p role="note" className="shrink-0 border-b border-line px-3 py-1 text-xs text-fg-muted">
         {phase.k === "unreadable" ? (
           <>
             {phase.reason} It cannot be edited here. {takeHelp} “Mark resolved as it is” stages what the working tree

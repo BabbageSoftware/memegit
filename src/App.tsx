@@ -317,7 +317,7 @@ type MessagesProps = {
 function Messages({ notices, onDismissNotice }: MessagesProps) {
   if (notices.length === 0) return null;
   return (
-    <ul role="status" className="border-b border-border bg-surface px-3 py-1 text-sm">
+    <ul role="status" className="border-b border-line bg-surface px-3 py-1 text-sm">
       {notices.map((text, i) => (
         <li key={i} className="flex justify-between gap-2">
           <span>{text}</span>
