@@ -329,6 +329,28 @@ export const commands = {
 	termAck: (term: number, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("term_ack", { term, bytes }, options),
 	/** Ends session `term` and everything its shell started. */
 	termClose: (term: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("term_close", { term }, options),
+	/** What the GitHub section shows. The first call reads the Keychain. */
+	githubStatus: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_status", undefined, options),
+	/**
+	 * Starts connecting; [`github_connect_status`] follows it. Refused when sign-in is not set
+	 * up in this build, or while a connect is running.
+	 */
+	githubConnectStart: (options?: InvokeOptions) => __TAURI_INVOKE<null>("github_connect_start", undefined, options),
+	/**
+	 * The running connect (asking for a code, or waiting with the code to enter), or how
+	 * the last one ended.
+	 */
+	githubConnectStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ConnectStatus>("github_connect_status", undefined, options),
+	/** Stops the running connect; nothing it got is kept. */
+	githubConnectCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("github_connect_cancel", undefined, options),
+	/** Opens `https://github.com/login/device` in the default browser; no other address. */
+	githubOpenDevicePage: (options?: InvokeOptions) => __TAURI_INVOKE<null>("github_open_device_page", undefined, options),
+	/** Makes the app's SSH key and adds it to the account; on failure no key is left. */
+	githubGenerateKey: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_generate_key", undefined, options),
+	/** Deletes the app's SSH key from this Mac; it stays listed on GitHub. */
+	githubRemoveKey: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_remove_key", undefined, options),
+	/** Forgets the sign-in; the key, if any, stays and keeps working. */
+	githubDisconnect: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_disconnect", undefined, options),
 };
 
 /** Events */
@@ -565,6 +587,23 @@ export type CommitDetails_Serialize = {
  *  being replayed). The interface relabels them for a rebase.
  */
 export type ConflictSide = "Ours" | "Theirs";
+
+/**  A connect, as the dialog shows it. */
+export type ConnectStatus = 
+/**  None running. */
+"Idle" | 
+/**  Asking GitHub for a code. */
+"Starting" | 
+/**  The person is to enter `user_code` on GitHub. */
+({ Waiting: {
+	user_code: string,
+} }) & { Failed?: never } | 
+/**  Approved; the section reads connected. */
+"Connected" | 
+/**  Ended without a sign-in, for this reason; nothing was kept. */
+({ Failed: {
+	message: string,
+} }) & { Waiting?: never };
 
 /**  An error the core reports to the interface. */
 export type CoreError = CoreError_Serialize | CoreError_Deserialize;
@@ -837,6 +876,35 @@ export type ForecastKind = "Merge" | "Rebase" | "CherryPick" | "Revert" | "Reset
 export type GithubRepo = {
 	owner: string,
 	repo: string,
+};
+
+/**  What the interface is told about the sign-in. */
+export type GithubStatus = GithubStatus_Serialize | GithubStatus_Deserialize;
+
+/**  What the interface is told about the sign-in. */
+export type GithubStatus_Deserialize = {
+	/**  False while the build has no client id: nothing else is offered. */
+	set_up: boolean,
+	connected: boolean,
+	/**  The account's login name; `None` when it does not have a GitHub login's shape. */
+	login?: string | null,
+	/**  The fingerprint (`SHA256:…`) of the app's own SSH key; `None` when it has none. */
+	key_fingerprint?: string | null,
+	/**  Why the sign-in was dropped (GitHub no longer accepted it), until the next connect. */
+	notice?: string | null,
+};
+
+/**  What the interface is told about the sign-in. */
+export type GithubStatus_Serialize = {
+	/**  False while the build has no client id: nothing else is offered. */
+	set_up: boolean,
+	connected: boolean,
+	/**  The account's login name; `None` when it does not have a GitHub login's shape. */
+	login: string | null,
+	/**  The fingerprint (`SHA256:…`) of the app's own SSH key; `None` when it has none. */
+	key_fingerprint: string | null,
+	/**  Why the sign-in was dropped (GitHub no longer accepted it), until the next connect. */
+	notice: string | null,
 };
 
 /**  Where a commit is in one generation of a repository's commit graph. */

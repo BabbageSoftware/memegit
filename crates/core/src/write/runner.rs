@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -81,6 +81,10 @@ pub struct GitCmd {
     /// environment (`GIT_CONFIG_COUNT`), so the command as logged does not change. Set by
     /// the write queue while a step that can be undone depends on unreachable objects.
     pub hold_gc: bool,
+    /// The addresses this command will contact (a clone's address, the remote's fetch and
+    /// push addresses), for choosing whether it gets the app's own SSH key (see
+    /// [`GitRunner::use_ssh_key`]). Empty for a command that contacts none.
+    pub remote_addresses: Vec<String>,
 }
 
 impl GitCmd {
@@ -97,6 +101,7 @@ impl GitCmd {
             on_stderr_line: None,
             extra_env: Vec::new(),
             hold_gc: false,
+            remote_addresses: Vec::new(),
         }
     }
 }
@@ -169,6 +174,9 @@ pub struct GitRunner {
     askpass: PathBuf,
     prompts: Option<Arc<PromptHub>>,
     fallback_logged: AtomicBool,
+    /// The app's own SSH key (the private key's path), once set; see
+    /// [`GitRunner::use_ssh_key`].
+    ssh_key: OnceLock<PathBuf>,
 }
 
 impl GitRunner {
@@ -193,7 +201,14 @@ impl GitRunner {
             askpass: askpass.unwrap_or_else(platform::no_answer_program),
             prompts,
             fallback_logged: AtomicBool::new(false),
+            ssh_key: OnceLock::new(),
         }
+    }
+
+    /// Lets commands that talk to a `github.com` SSH address use the private key at
+    /// `private_key` while it exists (see [`ssh_identity`]). Later calls change nothing.
+    pub fn use_ssh_key(&self, private_key: PathBuf) {
+        let _ = self.ssh_key.set(private_key);
     }
 
     /// Runs `git cmd.args` in `cwd` and logs it. A credential prompt it raises carries
@@ -224,8 +239,9 @@ impl GitRunner {
             stdin,
             ok_codes,
             on_stderr_line,
-            extra_env,
+            mut extra_env,
             hold_gc,
+            remote_addresses,
         } = cmd;
         let display = display_command(&args);
         let started_ms = epoch_ms();
@@ -259,6 +275,10 @@ impl GitRunner {
             ],
             _ => Vec::new(),
         };
+        // Ahead of the command's own variables, which win.
+        if let Some(identity) = self.ssh_identity(cwd, &env, &args, &remote_addresses).await {
+            extra_env.insert(0, identity);
+        }
         let mut command = tokio::process::Command::new(&self.git.path);
         command
             .args(&args)
@@ -358,6 +378,47 @@ impl GitRunner {
             message: self.oplog.redact(&failure_message(args, exit_code, &shown)),
             detail: Some(shown),
             log_entry,
+        }
+    }
+
+    /// `GIT_SSH_COMMAND` offering the app's own key, for a command that contacts
+    /// `addresses` from `cwd` with the environment `env`: only when the key exists, at
+    /// least one address is a `github.com` SSH address by [`GithubRemote::parse`], and the
+    /// person has chosen no SSH command of their own (`GIT_SSH_COMMAND` or `GIT_SSH` in the
+    /// environment, `core.sshCommand` in the configuration Git reads there or in `args`).
+    /// `None` otherwise: the environment is then exactly what it was without the key.
+    ///
+    /// [`GithubRemote::parse`]: crate::write::github_remote::GithubRemote::parse
+    async fn ssh_identity(
+        &self,
+        cwd: &Path,
+        env: &HashMap<String, String>,
+        args: &[String],
+        addresses: &[String],
+    ) -> Option<(String, String)> {
+        let key = self.ssh_key.get()?;
+        let value = identity_command(key)?;
+        if !wants_identity(env, args, addresses)
+            || !std::fs::symlink_metadata(key).is_ok_and(|m| m.is_file())
+        {
+            return None;
+        }
+        // Git's own answer, from the configuration it would read for this command.
+        let probe = tokio::process::Command::new(&self.git.path)
+            .args(["config", "--get", "core.sshCommand"])
+            .current_dir(cwd)
+            .env_clear()
+            .envs(child_env(env, &self.askpass, Vec::new(), Vec::new(), false))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status()
+            .await;
+        // 1: not set. Set, or any doubt: the person's setup stays as it is.
+        match probe.ok()?.code() {
+            Some(1) => Some(("GIT_SSH_COMMAND".to_string(), value)),
+            _ => None,
         }
     }
 
@@ -486,6 +547,40 @@ fn child_env(
     env.extend(prompt);
     env.extend(extra);
     env
+}
+
+/// Whether a command with `args` and `env`, contacting `addresses`, may get the app's key:
+/// some address is a `github.com` SSH address, and the person set no SSH command of
+/// their own in the environment or the command's `-c` options.
+fn wants_identity(env: &HashMap<String, String>, args: &[String], addresses: &[String]) -> bool {
+    let own_command = env.contains_key("GIT_SSH_COMMAND")
+        || env.contains_key("GIT_SSH")
+        || args
+            .iter()
+            .any(|a| a.to_ascii_lowercase().starts_with("core.sshcommand"));
+    !own_command && addresses.iter().any(|a| is_github_ssh(a))
+}
+
+/// Whether `address` is a `github.com` SSH address by the app's own parser.
+fn is_github_ssh(address: &str) -> bool {
+    crate::write::github_remote::GithubRemote::parse(address)
+        .is_ok_and(|remote| !remote.url.starts_with("https://"))
+}
+
+/// `ssh -o 'IdentityFile="<key>"'`: single quotes for the shell Git runs it with, double
+/// quotes for ssh's own reading of the option, so a path with spaces stays one path.
+/// `None` for a path neither quoting can carry as it is (a quote, a backslash, `%` or `$`,
+/// which ssh expands, a control character, or text that is not UTF-8).
+fn identity_command(key: &Path) -> Option<String> {
+    let path = key.to_str()?;
+    if !key.is_absolute()
+        || path
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\'' | '"' | '\\' | '%' | '$'))
+    {
+        return None;
+    }
+    Some(format!("ssh -o 'IdentityFile=\"{path}\"'"))
 }
 
 /// The child's pipes, driven together so none can fill up and stall the others.
@@ -1050,5 +1145,66 @@ mod tests {
             text.len(),
             STDERR_HEAD_BYTES + note.len() + STDERR_TAIL_BYTES
         );
+    }
+    #[test]
+    fn the_identity_survives_the_shell_and_ssh_with_a_space_in_its_path() {
+        let key =
+            Path::new("/Users/me/Library/Application Support/com.memegit.app/ssh/memegit_ed25519");
+        let command = identity_command(key).unwrap();
+        // As Git runs it: through `sh -c`, with ssh's own arguments after. `-G` prints the
+        // configuration and connects nowhere; `-F /dev/null` reads no configuration file.
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("{command} -G -F /dev/null github.com"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let printed = String::from_utf8_lossy(&out.stdout);
+        let files: Vec<&str> = printed
+            .lines()
+            .filter_map(|l| l.strip_prefix("identityfile "))
+            .collect();
+        assert_eq!(files, [key.to_str().unwrap()], "{printed}");
+    }
+
+    #[test]
+    fn a_path_the_quoting_cannot_carry_gets_no_identity() {
+        for bad in [
+            "/a'b/k",
+            "/a\"b/k",
+            "/a\\b/k",
+            "/a%d/k",
+            "/a$HOME/k",
+            "/a\nb/k",
+            "rel/k",
+        ] {
+            assert_eq!(identity_command(Path::new(bad)), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_github_ssh_addresses_without_an_own_ssh_command_want_the_identity() {
+        let none = HashMap::new();
+        let gh = vec!["git@github.com:o/r.git".to_string()];
+        assert!(wants_identity(&none, &[], &gh));
+        assert!(wants_identity(
+            &none,
+            &[],
+            &["ssh://git@github.com/o/r".into()]
+        ));
+        for other in [
+            "https://github.com/o/r.git",
+            "git@gitlab.com:o/r.git",
+            "github:o/r",
+            "file:///tmp/x",
+        ] {
+            assert!(!wants_identity(&none, &[], &[other.to_string()]), "{other}");
+        }
+        assert!(!wants_identity(&none, &[], &[]));
+        let own: HashMap<String, String> =
+            [("GIT_SSH_COMMAND".to_string(), "ssh".to_string())].into();
+        assert!(!wants_identity(&own, &[], &gh));
+        let args = strings(&["-c", "core.sshCommand=ssh -v", "fetch"]);
+        assert!(!wants_identity(&none, &args, &gh));
     }
 }

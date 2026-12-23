@@ -1,0 +1,182 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+const commands = vi.hoisted(() => ({
+  githubStatus: vi.fn(),
+  githubConnectStart: vi.fn(),
+  githubConnectStatus: vi.fn(),
+  githubConnectCancel: vi.fn(),
+  githubOpenDevicePage: vi.fn(),
+  githubGenerateKey: vi.fn(),
+  githubRemoveKey: vi.fn(),
+  githubDisconnect: vi.fn(),
+}));
+const notices = vi.hoisted(() => ({ errors: [] as unknown[] }));
+vi.mock("../../ipc/bindings", () => ({ commands }));
+vi.mock("../oplog/Notice", () => ({ notifyError: (e: unknown) => notices.errors.push(e) }));
+
+import { NOT_SET_UP, KEY_REMOVED, GithubSection } from "./GithubSection";
+import { POLL_MS } from "./ConnectDialog";
+
+const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+const status = (s: Partial<{ set_up: boolean; connected: boolean; login: string | null; key_fingerprint: string | null; notice: string | null }>) => ({
+  set_up: true,
+  connected: false,
+  login: null,
+  key_fingerprint: null,
+  notice: null,
+  ...s,
+});
+const FP = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  notices.errors = [];
+  commands.githubConnectStart.mockResolvedValue(null);
+  commands.githubConnectCancel.mockResolvedValue(null);
+  commands.githubOpenDevicePage.mockResolvedValue(null);
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+test("not set up in this build: one sentence, nothing offered", async () => {
+  commands.githubStatus.mockResolvedValue(status({ set_up: false }));
+  render(<GithubSection top />);
+  await settle();
+  expect(screen.getByText(NOT_SET_UP)).toBeTruthy();
+  expect(screen.queryAllByRole("button")).toHaveLength(0);
+});
+
+test("not connected: Connect to GitHub, and the notice of a dropped sign-in", async () => {
+  commands.githubStatus.mockResolvedValue(status({ notice: "GitHub no longer accepts this sign-in. Connect again." }));
+  render(<GithubSection top />);
+  await settle();
+  expect(screen.getByRole("button", { name: "Connect to GitHub" })).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toBe("GitHub no longer accepts this sign-in. Connect again.");
+  expect(screen.queryByText(/Generate an SSH key/)).toBeNull();
+});
+
+test("connected without a key: generate one, then its fingerprint shows", async () => {
+  commands.githubStatus.mockResolvedValue(status({ connected: true, login: "octocat" }));
+  commands.githubGenerateKey.mockResolvedValue(status({ connected: true, login: "octocat", key_fingerprint: FP }));
+  render(<GithubSection top />);
+  await settle();
+  expect(screen.getByText("Connected as octocat")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Generate an SSH key and add it to GitHub" }));
+  expect(commands.githubGenerateKey).toHaveBeenCalledTimes(1);
+  await settle();
+  expect(screen.getByText("SSH key added to GitHub")).toBeTruthy();
+  expect(screen.getByText(FP)).toBeTruthy();
+});
+
+test("a failed generate reports and re-reads the status", async () => {
+  commands.githubStatus
+    .mockResolvedValueOnce(status({ connected: true, login: "octocat" }))
+    .mockResolvedValueOnce(status({ notice: "GitHub no longer accepts this sign-in. Connect again." }));
+  commands.githubGenerateKey.mockRejectedValue({ kind: "Internal", message: "GitHub no longer accepts this sign-in. Connect again.", detail: null });
+  render(<GithubSection top />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Generate an SSH key and add it to GitHub" }));
+  await settle();
+  expect(notices.errors).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Connect to GitHub" })).toBeTruthy();
+});
+
+test("remove key says where it is still listed; disconnect keeps the key", async () => {
+  commands.githubStatus.mockResolvedValue(status({ connected: true, login: "octocat", key_fingerprint: FP }));
+  commands.githubDisconnect.mockResolvedValue(status({ key_fingerprint: FP }));
+  commands.githubRemoveKey.mockResolvedValue(status({}));
+  render(<GithubSection top />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+  await settle();
+  expect(screen.getByRole("button", { name: "Connect to GitHub" })).toBeTruthy();
+  expect(screen.getByText(FP)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Remove key" }));
+  await settle();
+  expect(screen.getByText(KEY_REMOVED)).toBeTruthy();
+  expect(screen.queryByText(FP)).toBeNull();
+});
+
+test("a login of no GitHub shape is never named; nothing else of the status is shown", async () => {
+  commands.githubStatus.mockResolvedValue({ ...status({ connected: true, login: null }), token: "gho_secret", device_code: "dev_secret" });
+  render(<GithubSection top />);
+  await settle();
+  expect(screen.getByText("Connected to GitHub")).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/gho_secret|dev_secret/);
+});
+
+/** Opens the dialog from a not-connected section. */
+async function openDialog() {
+  commands.githubStatus.mockResolvedValue(status({}));
+  render(<GithubSection top />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Connect to GitHub" }));
+}
+
+test("the dialog shows the code, copies it, opens GitHub, and closes by itself when approved", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const writeText = vi.fn(() => Promise.resolve());
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  commands.githubConnectStatus.mockResolvedValueOnce("Starting").mockResolvedValueOnce({ Waiting: { user_code: "WDJB-MJHT" } });
+  await openDialog();
+  expect(screen.getByRole("dialog", { name: "Connect to GitHub" })).toBeTruthy();
+  await settle();
+  expect(screen.getByText("Asking GitHub for a code…")).toBeTruthy();
+  await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS)));
+  expect(screen.getByTestId("github-user-code").textContent).toBe("WDJB-MJHT");
+  expect(screen.getByText("1. Copy this code:")).toBeTruthy();
+  expect(screen.getByText("2. Enter it on GitHub:")).toBeTruthy();
+  expect(screen.getByText("Waiting for GitHub…")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+  expect(writeText).toHaveBeenCalledWith("WDJB-MJHT");
+  await settle();
+  expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Open GitHub" }));
+  expect(commands.githubOpenDevicePage).toHaveBeenCalledTimes(1);
+
+  commands.githubConnectStatus.mockResolvedValue("Connected");
+  commands.githubStatus.mockResolvedValue(status({ connected: true, login: "octocat" }));
+  await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS)));
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("Connected as octocat")).toBeTruthy();
+  expect(commands.githubConnectCancel).not.toHaveBeenCalled();
+});
+
+test("an ending leaves one sentence and a Close button, and polling stops", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const sentence = "The code expired before it was entered on GitHub. Connect again to get a new one.";
+  commands.githubConnectStatus.mockResolvedValue({ Failed: { message: sentence } });
+  await openDialog();
+  await settle();
+  expect(screen.getByRole("alert").textContent).toBe(sentence);
+  expect(screen.queryByText("Waiting for GitHub…")).toBeNull();
+  const polls = commands.githubConnectStatus.mock.calls.length;
+  await act(async () => void (await vi.advanceTimersByTimeAsync(3 * POLL_MS)));
+  expect(commands.githubConnectStatus.mock.calls.length).toBe(polls);
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("Cancel stops the connect and closes the dialog", async () => {
+  commands.githubConnectStatus.mockResolvedValue({ Waiting: { user_code: "WDJB-MJHT" } });
+  await openDialog();
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(commands.githubConnectCancel).toHaveBeenCalledTimes(1);
+});
+
+test("a refused start says why in the dialog", async () => {
+  commands.githubConnectStart.mockRejectedValue({ kind: "Internal", message: NOT_SET_UP, detail: null });
+  await openDialog();
+  await settle();
+  expect(screen.getByRole("alert").textContent).toBe(NOT_SET_UP);
+  expect(commands.githubConnectStatus).not.toHaveBeenCalled();
+});
