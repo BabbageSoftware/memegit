@@ -1,0 +1,78 @@
+/**
+ * Whether a merge fast-forwards when it can (`merge_fast_forward` in the core's settings;
+ * off by default: every merge makes a merge commit).
+ *
+ * The core reads its own setting for every merge and every forecast; the interface never
+ * passes it with one. What is held here only picks which preview a merge shows, so it is
+ * changed only once the core has saved a choice, and a launch read answered after a choice
+ * never undoes it. Once a choice is saved, a merge's ghost on screen is asked for again.
+ */
+import { useSyncExternalStore } from "react";
+import { commands, type PreviewKey } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { askGhostsAgain } from "../ghost/ghostStore";
+
+let on = false;
+/** Increases with each choice, so a read answered late never undoes one. */
+let chosen = 0;
+const listeners = new Set<() => void>();
+
+function set(next: boolean) {
+  if (on === next) return;
+  on = next;
+  for (const l of [...listeners]) l();
+}
+
+/** Reads the saved setting at launch; a failure is reported and leaves it as it is. */
+export function startFastForward(report: (e: unknown) => void): void {
+  const since = fastForwardChoices();
+  commands.settingsGet().then(
+    (s) => readFastForward(s.merge_fast_forward, since),
+    (e) => report(toCoreError(e)),
+  );
+}
+
+/** How many choices have been made: a read of the settings notes it when it starts. */
+export function fastForwardChoices(): number {
+  return chosen;
+}
+
+/** Holds `value`, read from the settings by a read started at `since`, unless a choice came after. */
+export function readFastForward(value: boolean, since: number): void {
+  if (since === chosen) set(value);
+}
+
+/** Saves `next`; holds it and asks a merge's ghost again once saved. A failure changes nothing and is reported. */
+export function chooseFastForward(next: boolean, report: (e: unknown) => void): void {
+  const asked = ++chosen;
+  commands.settingsSetMergeFastForward(next).then(
+    () => {
+      if (asked !== chosen) return;
+      set(next);
+      askGhostsAgain("Merge");
+    },
+    (e) => report(toCoreError(e)),
+  );
+}
+
+/** The setting, as the core confirmed it, rendering on each change. */
+export function useFastForward(): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    () => on,
+  );
+}
+
+/** The preview of a merge as the core will run it. */
+export function mergePreview(): PreviewKey {
+  return on ? "MergeFastForward" : "Merge";
+}
+
+/** Tests only: off, no choice made. */
+export function resetFastForwardForTests(): void {
+  chosen = 0;
+  set(false);
+}

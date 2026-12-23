@@ -7,13 +7,14 @@
  * new request is answered, the ghost before it stays current (the row keeps what it
  * showed). `null` clears the ghost at once. While a request stands, a change of the
  * repository's references asks the core again with the same arguments; with no request,
- * nothing listens for changes.
+ * nothing listens for changes. A merge's request is asked again when the fast-forward
+ * setting changes (`askGhostsAgain`).
  *
  * A forecast that fails shows no ghost and is not reported (the one stated exception to
  * the interface's error pattern): the action's own error says more if it is chosen.
  */
 import { useCallback, useSyncExternalStore } from "react";
-import { commands, type Forecast, type RepoId } from "../../ipc/bindings";
+import { commands, type Forecast, type ForecastKind, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged } from "../../ipc/events";
 import type { GhostAsk } from "../actions/types";
 
@@ -77,6 +78,11 @@ export function showGhost(repoId: RepoId, ask: GhostAsk | null): void {
     if (e.ask !== null && scopes.includes("Refs")) request(repoId, e, e.ask);
   });
   request(repoId, e, ask);
+}
+
+/** Asks the core again for every standing request of `kind`, in every tab: its answer depends on a setting that changed. */
+export function askGhostsAgain(kind: ForecastKind): void {
+  for (const [repoId, e] of entries) if (e.ask?.kind === kind) request(repoId, e, e.ask);
 }
 
 /** The ghost of `repoId` now; null when there is none. */

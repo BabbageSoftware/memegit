@@ -2,7 +2,7 @@ import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ChangeScope, Forecast, ForecastKind } from "../../ipc/bindings";
 
-const commands = vi.hoisted(() => ({ forecast: vi.fn() }));
+const commands = vi.hoisted(() => ({ forecast: vi.fn(), settingsSetMergeFastForward: vi.fn() }));
 const changed = vi.hoisted(() => ({ listeners: [] as ((e: { payload: { id: number; scopes: ChangeScope[] } }) => void)[] }));
 vi.mock("../../ipc/bindings", () => ({
   commands,
@@ -20,6 +20,7 @@ vi.mock("../../ipc/bindings", () => ({
 }));
 
 import type { GhostAsk } from "../actions/types";
+import { chooseFastForward, resetFastForwardForTests } from "../settings/fastForward";
 import { currentGhost, showGhost, subscribeGhost, type Ghost } from "./ghostStore";
 import { ghostMarks, ghostSentence } from "./ghostText";
 
@@ -198,6 +199,28 @@ describe("the ghost store", () => {
     answers[1].resolve(moves(2, 0));
     await settle();
     expect(currentGhost(REPO)?.forecast).toEqual(moves(2, 0));
+  });
+
+  test("a merge's ghost is asked again once a new fast-forward setting is saved; another kind's is not", async () => {
+    commands.settingsSetMergeFastForward.mockResolvedValue(null);
+    showGhost(REPO, ask("Merge"));
+    answers[0].resolve(adds(2, [HEAD, TO]));
+    await settle();
+    chooseFastForward(true, vi.fn());
+    expect(commands.forecast).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(commands.settingsSetMergeFastForward).toHaveBeenCalledWith(true);
+    expect(commands.forecast).toHaveBeenCalledTimes(2);
+    expect(commands.forecast).toHaveBeenLastCalledWith(REPO, "Merge", "refs/heads/feature");
+    answers[1].resolve(moves(0, 2));
+    await settle();
+    expect(currentGhost(REPO)?.forecast).toEqual(moves(0, 2));
+
+    showGhost(REPO, ask("Rebase"));
+    chooseFastForward(false, vi.fn());
+    await settle();
+    expect(commands.forecast).toHaveBeenCalledTimes(3);
+    resetFastForwardForTests();
   });
 
   test("with no ghost requested, a change of the references asks nothing", async () => {

@@ -6,11 +6,15 @@ import "./styles/theme.css";
 import { toCoreError } from "./ipc/errors";
 import { notifyError } from "./features/oplog/Notice";
 import { startTheme } from "./features/settings/theme";
+import { startFastForward } from "./features/settings/fastForward";
 import { loadPreviews } from "./features/palette/previews";
 
 // The saved theme, following the system when it is System; the graph, the diff editor
 // and the terminal re-theme when `data-theme` changes.
 startTheme((e) => notifyError(toCoreError(e)));
+
+// Whether a merge fast-forwards, for the merge's preview; the core reads its own copy.
+startFastForward((e) => notifyError(toCoreError(e)));
 
 // The core's command templates, for the palette's action rows: asked for once, here.
 loadPreviews(notifyError);

@@ -27,6 +27,7 @@ import { RefMenu } from "../refs/RefMenu";
 import { TabBar } from "../tabs/TabBar";
 import { Palette } from "./Palette";
 import { loadPreviews, previewText, resetPreviewsForTests } from "./previews";
+import { chooseFastForward, resetFastForwardForTests } from "../settings/fastForward";
 import { fuzzyMatch, rankItems } from "./match";
 import { installPaletteShortcut, isPaletteShortcut } from "./shortcut";
 import { closePalette, openPalette } from "./store";
@@ -153,7 +154,8 @@ beforeEach(() => {
   clearNotices();
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   commands.previewTemplates.mockResolvedValue([
-    { key: "Merge", template: "git merge --no-edit --end-of-options <branch>" },
+    { key: "Merge", template: "git merge --no-ff --no-edit --end-of-options <branch>" },
+    { key: "MergeFastForward", template: "git merge --ff --no-edit --end-of-options <branch>" },
     { key: "Fetch", template: FETCH },
   ]);
   loadPreviews(() => {});
@@ -163,6 +165,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.useRealTimers();
+  resetFastForwardForTests();
   closePalette();
   cleanup();
   release?.();
@@ -418,7 +421,7 @@ test("a picker opens step two and runs the menu's item", async () => {
   expect(live()).toBe("Merge into main: choose a branch");
   expect((combobox() as HTMLInputElement).value).toBe("");
   expect(labels()).toEqual(["feat", "origin/main", "v1"]);
-  expect(optionNamed("feat")!.querySelector(".font-mono")!.textContent).toBe("git merge --no-edit --end-of-options <branch>");
+  expect(optionNamed("feat")!.querySelector(".font-mono")!.textContent).toBe("git merge --no-ff --no-edit --end-of-options <branch>");
   key("Backspace");
   expect(labels()[0]).toBe("Merge into main…");
   key("Enter");
@@ -440,6 +443,32 @@ test("a picker opens step two and runs the menu's item", async () => {
   await settle();
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(commands.merge).toHaveBeenCalledWith(1, "refs/heads/feat", expect.any(String));
+});
+
+test("a merge's preview shows the flag of the fast-forward setting", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  const mergePreview = () => {
+    pressK();
+    type("merge into");
+    const own = optionNamed("Merge into main…")!.querySelector(".font-mono")?.textContent ?? null;
+    key("Enter");
+    const step = optionNamed("feat")!.querySelector(".font-mono")!.textContent;
+    closePalette();
+    return [own, step];
+  };
+  const NO_FF = "git merge --no-ff --no-edit --end-of-options <branch>";
+  const FF = "git merge --ff --no-edit --end-of-options <branch>";
+  expect(mergePreview()).toEqual([NO_FF, NO_FF]);
+  chooseFastForward(true, () => {});
+  await settle();
+  expect(commands.settingsSetMergeFastForward).toHaveBeenCalledWith(true);
+  expect(mergePreview()).toEqual([FF, FF]);
+  // The merge itself carries no mode: the core reads its own setting.
+  expect(commands.merge).not.toHaveBeenCalled();
+  chooseFastForward(false, () => {});
+  await settle();
+  expect(mergePreview()).toEqual([NO_FF, NO_FF]);
 });
 
 test("Esc in step two goes back to step one; Esc in step one closes", async () => {
