@@ -94,3 +94,58 @@ test("the UI's 13 px comes from the type scale: text-sm is 13 px on a 20 px line
   expect(css).toMatch(/--text-sm--line-height:\s*calc\(1\.25 \/ 0\.8125\)\s*;/);
   expect(css).toMatch(/body\s*\{[^}]*font-size:\s*0\.8125rem\s*;/);
 });
+
+/** The `--mg-selection` of a theme: an 8-digit colour with its alpha. */
+function selection(name: "light" | "dark"): { rgb: [number, number, number]; alpha: number } {
+  const block = css.match(new RegExp(`:root\\[data-theme="${name}"\\]\\s*\\{([^}]*)\\}`))![1];
+  const hex = block.match(/--mg-selection:\s*#([0-9a-f]{8})\s*;/i)![1];
+  const byte = (i: number) => parseInt(hex.slice(i, i + 2), 16);
+  return { rgb: [byte(0), byte(2), byte(4)], alpha: byte(6) / 255 };
+}
+
+/** The selection painted over the background, as a selected row shows it. */
+function selectedRow(name: "light" | "dark"): string {
+  const { rgb, alpha } = selection(name);
+  const under = theme(name)["--mg-bg"];
+  return (
+    "#" +
+    rgb
+      .map((c, i) => {
+        const b = parseInt(under.slice(1 + i * 2, 3 + i * 2), 16);
+        return Math.round(c * alpha + b * (1 - alpha))
+          .toString(16)
+          .padStart(2, "0");
+      })
+      .join("")
+  );
+}
+
+test("the kind letters (ok, danger and warn: lanes 6, 5 and 2) read at 4.5:1 or more on the surface and the raised colour", () => {
+  for (const name of ["light", "dark"] as const) {
+    const t = theme(name);
+    for (const [kind, lane] of [["ok", 6], ["danger", 5], ["warn", 2]] as const) {
+      for (const bg of ["--mg-surface", "--mg-raised"]) {
+        expect(contrast(t[`--mg-lane-${lane}`], t[bg]), `${name} ${kind} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  }
+});
+
+test("text, secondary text and the accent read at 4.5:1 or more on a selected row (the selection over the background)", () => {
+  for (const name of ["light", "dark"] as const) {
+    const t = theme(name);
+    const row = selectedRow(name);
+    for (const fg of ["--mg-fg", "--mg-fg-muted", "--mg-accent"]) {
+      expect(contrast(t[fg], row), `${name} ${fg} on a selected row ${row}`).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+});
+
+test("the selection is the text colour at low opacity, a neutral tint", () => {
+  for (const name of ["light", "dark"] as const) {
+    const t = theme(name);
+    const { rgb, alpha } = selection(name);
+    expect("#" + rgb.map((c) => c.toString(16).padStart(2, "0")).join(""), name).toBe(t["--mg-fg"]);
+    expect(alpha, name).toBeLessThan(0.15);
+  }
+});

@@ -32,16 +32,16 @@
   --mg-border: #6e7684;
   --mg-fg: #1b1f26;
   --mg-fg-muted: #5b6472;
-  --mg-accent: #0b7285;
-  --mg-selection: #0b728524;
+  --mg-accent: #0b6f81;
+  --mg-selection: #1b1f2614;
   /* Graph lanes: colours are numbered by the core and taken modulo this list. */
   --mg-lane-0: #0b7285;
   --mg-lane-1: #6741d9;
-  --mg-lane-2: #9a5b00;
+  --mg-lane-2: #975900;
   --mg-lane-3: #7a6400;
   --mg-lane-4: #1864ab;
   --mg-lane-5: #c2255c;
-  --mg-lane-6: #2b7a3d;
+  --mg-lane-6: #2a763b;
   --mg-lane-7: #55606e;
 }
 
@@ -55,7 +55,7 @@
   --mg-fg: #e6e9ef;
   --mg-fg-muted: #a0a9b8;
   --mg-accent: #4fc1d9;
-  --mg-selection: #4fc1d933;
+  --mg-selection: #e6e9ef1f;
   --mg-lane-0: #45b8d6;
   --mg-lane-1: #b58cf5;
   --mg-lane-2: #f0a04b;
