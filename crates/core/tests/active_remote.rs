@@ -1018,3 +1018,67 @@ async fn several_merge_values_name_no_branch_on_both_sides() {
         .unwrap();
     assert!(last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"));
 }
+
+// ---- a plain `git pull` only where the core compared `.remote` ----
+
+const RAW_REMOTES: [&str; 3] = [
+    "gone",
+    "https://u:ghp_SECRETTOKEN123@127.0.0.1:9/r.git",
+    "ghp_SECRETTOKEN123",
+];
+
+/// The log, the steps and `shown` (an error's text) hold none of `raw` (nor its token).
+fn assert_nowhere(raw: &str, oplog: &OpLog, writer: &memegit_core::write::RepoWriter, shown: &str) {
+    let all = format!("{shown}\n{}\n{:?}", logged(oplog), writer.steps());
+    assert!(!all.contains(raw), "{raw:?} in {all}");
+    assert!(!all.contains("SECRETTOKEN"), "{raw:?}: token in {all}");
+    if raw == "gone" {
+        assert!(!all.contains("'gone'") && !all.contains(" gone"), "{all}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn with_no_remote_an_upstream_remote_that_is_not_dot_is_refused_and_never_read_by_git() {
+    for raw in RAW_REMOTES {
+        let repo = with_remotes(&[]);
+        repo.git(&["config", "branch.main.remote", raw]);
+        repo.git(&["config", "branch.main.merge", "refs/heads/main"]);
+        let (writer, oplog) = repo.writer();
+        let err = writer
+            .pull(None, ignore(), &CancelToken::new())
+            .await
+            .unwrap_err();
+        assert_refused(&err, "There is no remote to pull from. Add a remote first.");
+        assert!(
+            oplog.list().iter().all(|e| !e.command.contains(" pull")),
+            "{raw:?}: {}",
+            logged(&oplog)
+        );
+        assert_nowhere(
+            raw,
+            &oplog,
+            &writer,
+            &format!("{}\n{:?}", err.message, err.detail),
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn with_an_active_remote_an_upstream_remote_that_is_not_it_pulls_from_the_active_one() {
+    for raw in RAW_REMOTES {
+        let (origin, _fork, local) = two_remotes();
+        local.git(&["config", "branch.main.remote", raw]);
+        let new = advance(&origin, "main", "o.txt");
+        let (writer, oplog) = local.writer();
+        writer
+            .pull(None, ignore(), &CancelToken::new())
+            .await
+            .unwrap();
+        assert_eq!(rev(&local, "HEAD"), new, "{raw:?}");
+        assert!(
+            last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"),
+            "{raw:?}"
+        );
+        assert_nowhere(raw, &oplog, &writer, "");
+    }
+}

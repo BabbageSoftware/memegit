@@ -397,7 +397,9 @@ impl RepoWriter {
                     _ if unborn && named => None,
                     Some(active) if upstream_on(&gix, name, active).is_some() => None,
                     Some(active) => Some((active.clone(), format!("refs/heads/{branch}"))),
-                    None if has_remote && named => None,
+                    // No remote at all: only a local upstream (`.`), which Git reads without
+                    // contacting anything. Any other value is never handed to Git to read.
+                    None if settings.remote.as_deref() == Some(".") && named => None,
                     None => {
                         return Err(refused(
                             "There is no remote to pull from. Add a remote first.",
