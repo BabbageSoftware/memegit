@@ -406,3 +406,33 @@ The owner's words: "when file is opened, it has to be opened in main panel."
   hunk; the words of every action; the timing mark the diff gate reads.
 - My call, without the owner: the diff covers the search bar and heading line too, not
   only the rows. Cost: no search while a file is open (one key closes it).
+
+## Asked by the owner after seeing it: hovering shows what the branch column hides
+
+The owner's words, with a picture of a cut pill and `+1`: "mouse hover must display
+everything hidden".
+
+- **When.** The pointer rests on a row's part of the branch column and that row hides
+  something there: a name cut with `…`, or a `+N` count. A row whose labels all fit
+  shows nothing new.
+- **What.** A card over that row, starting where the row's first pill starts: every
+  label of the row in full, one pill per line, in the order and with the colours, shapes
+  and tick the graph draws them with (the current branch's ticked pill first; `HEAD`
+  left out when it is shown as the tick, as in the row). The first line sits on the row,
+  so the cut pill seems to grow in place; the card may run over the graph and the
+  message columns and stays inside the History section.
+- **How long.** It appears after 120 ms on the row and goes at once when the pointer
+  leaves the row's part of the column and the card, when the graph scrolls, on a key,
+  on a press outside the card, and when a drag starts.
+- **It can be used.** A press on a pill in the card does what a press on that pill drawn
+  in the row does (it drags that reference when it may be dragged), so a label hidden
+  behind `+N` can be reached. A secondary click on the card opens the row's menu, as on
+  the row.
+- **Speed.** This lifts, for this one listener, the rule that nothing listens to pointer
+  movement while no button is down: the graph's scroller listens, does arithmetic only
+  (a row index and a side of the column; no layout read, no allocation), does nothing
+  while a button is down, and touches state only when the hovered row changes.
+- Mouse only: every reference is in the left panel for the keyboard and for a screen
+  reader, as before.
+- My call, without the owner: only the branch column. A cut commit message is not shown
+  on hover; the full message is in the commit's details.
