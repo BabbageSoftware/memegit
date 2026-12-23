@@ -12,9 +12,11 @@
 //! none can be read as an option.
 //!
 //! The methods on [`RepoWriter`] hold one write turn for their checks, their command and
-//! the reading of the outcome. Configuration is read with `git` inside that turn, not
-//! from `gix`'s snapshot taken when the repository was opened, so a setting changed since
-//! is seen.
+//! the reading of the outcome. Inside that turn only the list of remotes is read with
+//! `git remote`; the rest of the configuration (the active remote, a branch's upstream,
+//! a remote's fetch refspecs) is read in-process from a handle opened anew in the turn
+//! ([`Repo::gix_for_read`](crate::Repo::gix_for_read)), not from the snapshot taken when
+//! the repository was opened, so a setting changed since is seen.
 
 use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};
