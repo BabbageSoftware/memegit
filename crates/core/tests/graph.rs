@@ -871,6 +871,7 @@ fn scoped_as(
         limit,
         scope,
         email: email.map(String::from),
+        priority: Vec::new(),
     };
     wait(if exact {
         GraphStore::start_exact(repo, options, |_| {})
@@ -1474,6 +1475,7 @@ fn a_mine_walk_with_no_rows_reports_once_complete() {
             limit: ALL,
             scope: GraphScope::Mine,
             email: Some(ADA.1.into()),
+            priority: Vec::new(),
         };
         let (tx, rx) = mpsc::channel();
         let report = move |len| {

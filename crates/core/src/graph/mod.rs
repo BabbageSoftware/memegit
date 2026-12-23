@@ -39,15 +39,19 @@ pub struct GraphOptions {
     pub scope: GraphScope,
     /// The person's e-mail, as `Repo::user_email` gives it. Only `Mine` uses it.
     pub email: Option<String>,
+    /// Priority branches: local branch short names, most significant first. A name that is
+    /// no local branch is ignored. The walk does not use it yet.
+    pub priority: Vec<String>,
 }
 
 impl GraphOptions {
-    /// Scope `All`, no e-mail.
+    /// Scope `All`, no e-mail, no priority branch.
     pub fn all(limit: u32) -> Self {
         GraphOptions {
             limit,
             scope: GraphScope::All,
             email: None,
+            priority: Vec::new(),
         }
     }
 }

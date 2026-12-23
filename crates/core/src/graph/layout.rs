@@ -8,6 +8,11 @@
 //! line in the leftmost free lane, with a new colour. Lanes are reused as soon as a line
 //! ends, so the number of lanes follows the number of branches alive at once.
 //!
+//! [`Lanes::reserve`] keeps the leftmost lanes for priority lines, lane `i` for line `i`.
+//! A commit on line `i` takes lane `i` when that lane is free or waits for it, and its first
+//! parent always continues there; any other lane waiting for it ends at it. Every other
+//! commit, and every new line, stays right of the reserved lanes.
+//!
 //! [`Log`] keeps only what each placement decided (a few 16-bit words per commit), plus the
 //! lane colours every [`CHECKPOINT`] rows. [`Log::layout`] replays from the nearest
 //! checkpoint to rebuild the edges of any range of rows.
@@ -323,6 +328,8 @@ pub(super) struct Lanes {
     slots: Vec<Option<(u32, u16)>>,
     next_color: u16,
     placed: usize,
+    /// Lanes `0..reserved` are kept for priority lines.
+    reserved: usize,
     ended: Vec<u16>,
     words: Vec<u16>,
     /// Lanes allowed, lowered by tests to reach the limit with a small history.
@@ -331,13 +338,27 @@ pub(super) struct Lanes {
 }
 
 impl Lanes {
+    /// Keeps lanes `0..lanes` for priority lines: lane `i` only ever holds line `i`, in
+    /// colour `i`. Called before the first [`Lanes::place`].
+    #[cfg_attr(not(test), allow(dead_code))] // the walk calls it from Task 2 on
+    pub fn reserve(&mut self, lanes: usize) {
+        self.reserved = lanes;
+        if self.slots.len() < lanes {
+            self.slots.resize(lanes, None);
+        }
+        self.next_color = lanes as u16;
+    }
+
     /// Places commit `node` in the next row, with lines to `parents` (walk node numbers,
-    /// none of them placed yet), and records the decisions in `log`.
+    /// none of them placed yet), and records the decisions in `log`. `line` is the
+    /// priority line the commit is on; it counts only when that line's lane is reserved
+    /// and free or waiting for `node`, else the commit is placed as on no line.
     pub fn place(
         &mut self,
         node: u32,
         parents: &[u32],
         is_merge: bool,
+        line: Option<u16>,
         log: &mut Log,
     ) -> Result<(), TooManyLanes> {
         if parents.len() >= usize::from(MERGE) {
@@ -350,22 +371,31 @@ impl Lanes {
             log.checkpoints.push(&self.words);
         }
 
+        let line = line.map(usize::from).filter(|&i| {
+            i < self.reserved && self.slots[i].is_none_or(|(waiting, _)| waiting == node)
+        });
         self.ended.clear();
         let mut mine = None;
         for (k, slot) in self.slots.iter_mut().enumerate() {
             if let Some((waiting, color)) = *slot
                 && waiting == node
             {
-                match mine {
-                    None => mine = Some((k, color)),
-                    Some(_) => self.ended.push(k as u16),
+                let takes = match line {
+                    Some(i) => k == i,
+                    None => k >= self.reserved && mine.is_none(),
+                };
+                if takes {
+                    mine = Some((k, color));
+                } else {
+                    self.ended.push(k as u16);
                 }
                 *slot = None;
             }
         }
-        let (lane, color) = match mine {
-            Some(found) => found,
-            None => (self.free_lane()?, self.new_color()),
+        let (lane, color) = match (mine, line) {
+            (Some(found), _) => found,
+            (None, Some(i)) => (i, i as u16),
+            (None, None) => (self.free_lane()?, self.new_color()),
         };
 
         let ops = &mut self.words;
@@ -374,10 +404,14 @@ impl Lanes {
         ops.extend(&self.ended);
         ops.push(parents.len() as u16 | if is_merge { MERGE } else { 0 });
         for (i, &parent) in parents.iter().enumerate() {
-            let waiting = self
-                .slots
-                .iter()
-                .position(|s| matches!(s, Some((n, _)) if *n == parent));
+            // A priority line's first parent stays in its lane even when another waits for it.
+            let waiting = match (i, line) {
+                (0, Some(_)) => None,
+                _ => self
+                    .slots
+                    .iter()
+                    .position(|s| matches!(s, Some((n, _)) if *n == parent)),
+            };
             if let Some(k) = waiting {
                 self.words.extend([JOIN, k as u16]);
             } else if i == 0 {
@@ -390,7 +424,7 @@ impl Lanes {
                 self.words.extend([NEW, k as u16, c]);
             }
         }
-        while matches!(self.slots.last(), Some(None)) {
+        while self.slots.len() > self.reserved && matches!(self.slots.last(), Some(None)) {
             self.slots.pop();
         }
         log.ops.push(&self.words);
@@ -402,10 +436,11 @@ impl Lanes {
         Ok(())
     }
 
-    /// The leftmost free lane, added on the right if every lane is busy.
+    /// The leftmost free lane right of the reserved ones, added on the right if every
+    /// such lane is busy.
     fn free_lane(&mut self) -> Result<usize, TooManyLanes> {
-        if let Some(k) = self.slots.iter().position(Option::is_none) {
-            return Ok(k);
+        if let Some(k) = self.slots[self.reserved..].iter().position(Option::is_none) {
+            return Ok(self.reserved + k);
         }
         #[cfg(test)]
         let max = self.limit.unwrap_or(usize::from(FREE));
@@ -429,12 +464,14 @@ impl Lanes {
 mod tests {
     use super::*;
 
-    fn layout(commits: &[(u32, &[u32])]) -> Vec<Placed> {
+    /// Places `commits` (node, parents, priority line) after keeping `reserved` lanes.
+    fn layout(reserved: usize, commits: &[(u32, &[u32], Option<u16>)]) -> Vec<Placed> {
         let mut lanes = Lanes::default();
+        lanes.reserve(reserved);
         let mut log = Log::default();
-        for &(node, parents) in commits {
+        for &(node, parents, line) in commits {
             lanes
-                .place(node, parents, parents.len() > 1, &mut log)
+                .place(node, parents, parents.len() > 1, line, &mut log)
                 .unwrap();
         }
         log.layout(0, log.len())
@@ -447,7 +484,15 @@ mod tests {
     #[test]
     fn a_merge_opens_a_lane_that_closes_at_the_merged_commit() {
         // 0 merges 1 and 2; 1 → 3; 2 → 3.
-        let rows = layout(&[(0, &[1, 2]), (1, &[3]), (2, &[3]), (3, &[])]);
+        let rows = layout(
+            0,
+            &[
+                (0, &[1, 2], None),
+                (1, &[3], None),
+                (2, &[3], None),
+                (3, &[], None),
+            ],
+        );
         assert_eq!(lines(&rows[0]), [(0, 0), (0, 1)]);
         assert_eq!(rows[1].lane, 0);
         assert_eq!(lines(&rows[1]), [(0, 0), (1, 1)]);
@@ -461,7 +506,7 @@ mod tests {
     #[test]
     fn lines_waiting_for_one_commit_converge_on_it() {
         // Two tips whose first parent is the same commit.
-        let rows = layout(&[(0, &[2]), (1, &[2]), (2, &[])]);
+        let rows = layout(0, &[(0, &[2], None), (1, &[2], None), (2, &[], None)]);
         assert_eq!(rows[1].lane, 1);
         assert_eq!(lines(&rows[1]), [(1, 0), (0, 0)]);
         assert_eq!(rows[2].lane, 0);
@@ -484,11 +529,105 @@ mod tests {
         for (node, parents) in &commits {
             let parents: Vec<u32> = parents.iter().copied().filter(|&p| p <= 1000).collect();
             lanes
-                .place(*node, &parents, parents.len() > 1, &mut log)
+                .place(*node, &parents, parents.len() > 1, None, &mut log)
                 .unwrap();
         }
         let whole = log.layout(0, log.len());
         let part = log.layout(600, 700);
+        for (a, b) in whole[600..700].iter().zip(&part) {
+            assert_eq!((a.lane, a.color, &a.edges), (b.lane, b.color, &b.edges));
+        }
+    }
+
+    #[test]
+    fn a_priority_commit_takes_its_lane_under_a_newer_ordinary_commit() {
+        // 0: a feature's tip, newer. 1: main's tip. Both have parent 2, on main's line.
+        let rows = layout(1, &[(0, &[2], None), (1, &[2], Some(0)), (2, &[], Some(0))]);
+        assert_eq!([rows[0].lane, rows[1].lane, rows[2].lane], [1, 0, 0]);
+        assert_eq!(lines(&rows[0]), [(1, 1)]);
+        // Main's line goes straight on; the feature's bends into lane 0 at commit 2.
+        assert_eq!(lines(&rows[1]), [(0, 0), (1, 0)]);
+        assert_eq!([rows[1].color, rows[2].color], [0, 0]);
+        assert_ne!(rows[0].color, 0);
+    }
+
+    #[test]
+    fn a_second_line_bends_into_the_first_where_they_meet() {
+        // 0: develop's tip (line 1). 1: main's tip (line 0). 2: on main's line, parent of both.
+        let rows = layout(
+            2,
+            &[(0, &[2], Some(1)), (1, &[2], Some(0)), (2, &[], Some(0))],
+        );
+        assert_eq!([rows[0].lane, rows[1].lane, rows[2].lane], [1, 0, 0]);
+        assert_eq!(lines(&rows[0]), [(1, 1)]);
+        assert_eq!(lines(&rows[1]), [(0, 0), (1, 0)]);
+        assert_eq!([rows[0].color, rows[1].color], [1, 0]);
+    }
+
+    #[test]
+    fn an_ordinary_line_never_takes_a_reserved_lane() {
+        // Nothing is on a priority line: both reserved lanes stay empty.
+        let rows = layout(
+            2,
+            &[
+                (0, &[1, 2], None),
+                (1, &[3], None),
+                (2, &[3], None),
+                (3, &[], None),
+            ],
+        );
+        assert!(rows.iter().all(|r| r.lane >= 2));
+        assert!(
+            rows.iter()
+                .flat_map(|r| &r.edges)
+                .all(|e| e.from >= 2 && e.to >= 2)
+        );
+        assert!(rows.iter().all(|r| r.color >= 2));
+    }
+
+    #[test]
+    fn a_merge_into_a_priority_line_opens_its_lane_right_of_the_reserved_ones() {
+        // 0: a merge on main's line of 1 (main) and 2 (a release's tip).
+        let rows = layout(
+            2,
+            &[(0, &[1, 2], Some(0)), (2, &[1], None), (1, &[], Some(0))],
+        );
+        assert_eq!([rows[0].lane, rows[1].lane, rows[2].lane], [0, 2, 0]);
+        assert_eq!(lines(&rows[0]), [(0, 0), (0, 2)]);
+    }
+
+    #[test]
+    fn a_line_whose_lane_is_taken_is_placed_as_an_ordinary_commit() {
+        // Lane 0 waits for 2; commit 1 claims line 0 too.
+        let rows = layout(
+            1,
+            &[(0, &[2], Some(0)), (1, &[], Some(0)), (2, &[], Some(0))],
+        );
+        assert_eq!([rows[0].lane, rows[1].lane, rows[2].lane], [0, 1, 0]);
+    }
+
+    #[test]
+    fn reserved_lanes_survive_a_checkpoint() {
+        // As `layout_from_a_checkpoint_matches_layout_from_the_start`, with 2 reserved lanes
+        // and every third commit on line 0.
+        let mut lanes = Lanes::default();
+        lanes.reserve(2);
+        let mut log = Log::default();
+        for i in 0..=1000u32 {
+            let parents: Vec<u32> = match i {
+                1000 => vec![],
+                _ if i % 7 == 0 => vec![i + 1, i + 3],
+                _ => vec![i + 1],
+            };
+            let parents: Vec<u32> = parents.into_iter().filter(|&p| p <= 1000).collect();
+            let line = i.is_multiple_of(3).then_some(0);
+            lanes
+                .place(i, &parents, parents.len() > 1, line, &mut log)
+                .unwrap();
+        }
+        let whole = log.layout(0, log.len());
+        let part = log.layout(600, 700);
+        assert_eq!(part.len(), 100);
         for (a, b) in whole[600..700].iter().zip(&part) {
             assert_eq!((a.lane, a.color, &a.edges), (b.lane, b.color, &b.edges));
         }

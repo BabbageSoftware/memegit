@@ -797,6 +797,7 @@ mod tests {
             limit: 2,
             scope: GraphScope::CurrentBranch,
             email: None,
+            priority: Vec::new(),
         };
         let (dir, graph, oids) = graph_in(1, &["one", "two", "three"], &["four"], options);
         let side = git(dir.path(), &["rev-parse", "side"]);
@@ -830,6 +831,7 @@ mod tests {
             limit: 1000,
             scope: GraphScope::CurrentBranch,
             email: None,
+            priority: Vec::new(),
         };
         let (_dir, graph, _) = graph_in(4, &["fix one", "add two"], &["fix three"], options);
         assert_eq!(

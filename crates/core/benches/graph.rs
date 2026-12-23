@@ -344,6 +344,7 @@ fn sample(exact: bool, scope: GraphScope) {
         limit: FIXTURE_COMMITS,
         scope,
         email: (scope == GraphScope::Mine).then(|| MINE_EMAIL.to_string()),
+        priority: Vec::new(),
     };
     let rss_before = resident_bytes();
     let start = Instant::now();

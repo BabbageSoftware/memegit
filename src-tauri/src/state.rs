@@ -934,6 +934,7 @@ impl AppState {
             limit: inputs.limit,
             scope,
             email: inputs.email.clone(),
+            priority: Vec::new(),
         };
         let (limit, email) = (inputs.limit, inputs.email.clone());
         let listener = self.graph_listener.clone();

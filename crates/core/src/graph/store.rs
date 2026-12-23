@@ -1189,7 +1189,7 @@ impl<'a> Walk<'a> {
             "no row is placed once the order is known to be wrong"
         );
         self.lanes
-            .place(node, &parents, commit.is_merge, &mut self.chunk.log)
+            .place(node, &parents, commit.is_merge, None, &mut self.chunk.log)
             .map_err(too_many_lanes)?;
         self.status[node as usize] = Status::Placed;
         let chunk = &mut self.chunk;
@@ -1292,7 +1292,7 @@ fn lay_out_exact(
         }
         let n = node as usize;
         let placed = match shown {
-            None => Some(lanes.place(node, parents.get(n), merges[n], &mut log)),
+            None => Some(lanes.place(node, parents.get(n), merges[n], None, &mut log)),
             Some(shown) if shown[n] => {
                 own_parents.clear();
                 own_parents.extend(
@@ -1301,7 +1301,7 @@ fn lay_out_exact(
                         .iter()
                         .filter(|&&p| shown.get(p as usize).is_none_or(|&own| own)),
                 );
-                Some(lanes.place(node, &own_parents, merges[n], &mut log))
+                Some(lanes.place(node, &own_parents, merges[n], None, &mut log))
             }
             Some(_) => None,
         };
