@@ -453,8 +453,11 @@ async fn fetch_fetches_only_the_active_remote_and_fetch_all_every_remote() {
         "-c protocol.ext.allow=never -c protocol.fd.allow=never fetch --all --prune \
              --progress"
     ));
-    let step = newest(&writer);
-    assert_eq!(step.kind, StepKind::Fetch);
+    let steps = writer.steps().steps;
+    assert_eq!(steps[0].kind, StepKind::Fetch);
+    assert_eq!(steps[0].title, "Fetch all remotes");
+    assert_eq!(steps[1].kind, StepKind::Fetch);
+    assert_eq!(steps[1].title, "Fetch");
 }
 
 #[tokio::test(flavor = "current_thread")]

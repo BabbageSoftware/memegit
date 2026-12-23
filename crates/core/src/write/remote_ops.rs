@@ -318,7 +318,7 @@ impl RepoWriter {
     ) -> Result<()> {
         let spec = StepSpec {
             kind: StepKind::Fetch,
-            args: StepArgs::None,
+            args: StepArgs::FetchAll,
         };
         self.step_cancellable(spec, cancel, async |turn| {
             if remote_names(turn, cancel).await?.is_empty() {
