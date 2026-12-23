@@ -721,9 +721,14 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
             kept.remaining = None;
         }
     }
+    let removed_worktree = match &t.spec.args {
+        crate::steps::spec::StepArgs::WorktreeAdd { folder, .. } => Some(folder.clone()),
+        _ => None,
+    };
     Ok(UndoDone {
         title: t.title,
         commit_message: prepared.commit_message,
+        removed_worktree,
     })
 }
 

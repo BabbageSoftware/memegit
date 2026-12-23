@@ -93,8 +93,13 @@ async fn add_with_an_existing_branch_checks_it_out_in_a_new_folder() {
     assert_eq!(step.kind, StepKind::WorktreeAdd);
     assert_eq!(step.title, "Add worktree repo feature-login");
 
-    // Undo removes the worktree; the branch was there before and stays.
-    undo_newest(&w).await.unwrap();
+    // Undo removes the worktree, and says which, so its tab can be closed; the branch was
+    // there before and stays.
+    let done = undo_newest(&w).await.unwrap();
+    assert_eq!(
+        done.removed_worktree.as_deref(),
+        Some(text(&folder).as_str())
+    );
     assert!(linked(&t).is_empty());
     assert!(!folder.exists());
     assert!(has_branch(&t, "feature/login"));

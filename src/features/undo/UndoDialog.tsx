@@ -26,6 +26,7 @@ import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { isComposing } from "../palette/shortcut";
 import { onUndoRequest, type UndoPlan } from "../steps/store";
+import { closeTabOf } from "../worktrees/worktrees";
 
 /** How many paths a line names before "and n more". */
 const PATHS_SHOWN = 5;
@@ -111,6 +112,8 @@ function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: ()
       if (done) {
         notifyInfo(`Undone: ${oneLine(done.title)}`);
         if (done.commit_message) askChanges(id, { kind: "undoneMessage", message: done.commit_message });
+        // An undone `Add worktree` removed that worktree: its tab goes, as after a removal.
+        if (done.removed_worktree) closeTabOf(done.removed_worktree);
       }
       onClose();
     });

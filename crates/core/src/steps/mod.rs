@@ -233,6 +233,9 @@ pub struct UndoDone {
     pub title: String,
     /// An undone commit's message, for the commit box.
     pub commit_message: Option<String>,
+    /// The worktree an undo of `Add worktree` removed, as listed when added: its tab is
+    /// closed, as after a removal.
+    pub removed_worktree: Option<String>,
 }
 
 /// A write a confirmation asks about before it runs.

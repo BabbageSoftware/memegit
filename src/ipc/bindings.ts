@@ -1925,6 +1925,11 @@ export type UndoDone_Deserialize = {
 	title: string,
 	/**  An undone commit's message, for the commit box. */
 	commit_message?: string | null,
+	/**
+	 *  The worktree an undo of `Add worktree` removed, as listed when added: its tab is
+	 *  closed, as after a removal.
+	 */
+	removed_worktree?: string | null,
 };
 
 /**  An undo that was done. */
@@ -1933,6 +1938,11 @@ export type UndoDone_Serialize = {
 	title: string,
 	/**  An undone commit's message, for the commit box. */
 	commit_message: string | null,
+	/**
+	 *  The worktree an undo of `Add worktree` removed, as listed when added: its tab is
+	 *  closed, as after a removal.
+	 */
+	removed_worktree: string | null,
 };
 
 /**  One line of what an undo puts back, with the paths it names. */
