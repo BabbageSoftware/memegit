@@ -11,10 +11,16 @@
  * which outlives the lines (they leave the document as the list scrolls), holds the
  * pointer while dragging. What is dragged is the reference as it was when pressed. Such a
  * press cancels its `mousedown`'s default, so no text selection scrolls the list.
+ *
+ * A filter field above the list keeps the lines whose name (a stash's message) contains
+ * its text, letter case ignored; the kept lists are made once per change of the text or
+ * the references, never per line drawn. While the field has text every section starts
+ * open, and its headings fold their sections; emptying it brings back the folds of before.
  */
 import {
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -25,10 +31,11 @@ import {
 } from "react";
 import { commands, type RepoId, type Refs_Serialize } from "../../ipc/bindings";
 import { watchPress } from "../drag/drag";
+import { ChevronDownIcon, ChevronRightIcon, LocalIcon, RemoteIcon, StashesIcon, TagIcon } from "../icons/icons";
 import type { RefTarget } from "./RefMenu";
 
 /** Height of one line of the panel; only the lines in view are in the document. */
-const LINE_HEIGHT = 22;
+const LINE_HEIGHT = 26;
 /** Lines kept in the document beyond each edge of the view. */
 const OVERSCAN = 12;
 /** Assumed view height until the panel has been measured. */
@@ -36,6 +43,12 @@ const DEFAULT_VIEW = 800;
 
 const SECTIONS = ["Local", "Remote", "Tags", "Stashes"] as const;
 type SectionName = (typeof SECTIONS)[number];
+const ICONS: Record<SectionName, (props: { className?: string }) => ReactNode> = {
+  Local: LocalIcon,
+  Remote: RemoteIcon,
+  Tags: TagIcon,
+  Stashes: StashesIcon,
+};
 
 /** One line's content, made only when the line is in view. */
 type Line = () => ReactNode;
@@ -75,6 +88,10 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
   const [scrollTop, setScrollTop] = useState(0);
   const [view, setView] = useState(DEFAULT_VIEW);
   const [closed, setClosed] = useState<ReadonlySet<SectionName>>(new Set());
+  const [text, setText] = useState("");
+  /** The sections folded while the field has text; those of before stay in `closed`. */
+  const [closedFiltered, setClosedFiltered] = useState<ReadonlySet<SectionName>>(new Set());
+  const kept = useMemo(() => (refs && text ? keep(refs, text) : refs), [refs, text]);
 
   function refresh() {
     // Only the newest read is shown: an older reply arriving late is dropped.
@@ -111,27 +128,39 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
     const list = scroller.current;
     if (list) watchPress(repoId, e.nativeEvent, list, () => ({ kind: "Ref", target }));
   };
-  const sections = refs ? lines(refs, onJump, press, onMenu) : null;
+  /** Sets the field's text; new text starts with every section open, and the list at its top. */
+  function filter(next: string) {
+    if (next === text) return;
+    if (!text) setClosedFiltered(new Set());
+    setText(next);
+    if (scroller.current) scroller.current.scrollTop = 0;
+    setScrollTop(0);
+  }
+  const folded = text ? closedFiltered : closed;
+  const setFolded = text ? setClosedFiltered : setClosed;
+  const sections = kept ? lines(kept, onJump, press, onMenu) : null;
   const first = Math.max(0, Math.floor(scrollTop / LINE_HEIGHT) - OVERSCAN);
   const last = Math.ceil((scrollTop + view) / LINE_HEIGHT) + OVERSCAN;
   let at = 0;
   const groups: ReactNode[] = [];
   for (const name of SECTIONS) {
     const items = sections?.[name] ?? [];
-    const open = !closed.has(name);
+    const open = !folded.has(name);
     const top = at;
     at += 1 + (open ? items.length : 0);
     if (!sections || at <= first || top >= last) continue;
     const shown: ReactNode[] = [];
     if (top >= first) {
+      const Icon = ICONS[name];
+      const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
       shown.push(
         <button
           key="header"
           aria-expanded={open}
           style={{ top: top * LINE_HEIGHT, height: LINE_HEIGHT }}
-          className="absolute inset-x-0 flex items-center gap-1 px-3 text-left text-xs font-semibold tracking-wider text-fg-muted uppercase"
+          className="absolute inset-x-0 flex items-center gap-1.5 border-b border-line bg-raised px-3 text-left text-xs font-semibold tracking-wider text-fg-muted uppercase"
           onClick={() =>
-            setClosed((c) => {
+            setFolded((c) => {
               const next = new Set(c);
               if (open) next.add(name);
               else next.delete(name);
@@ -139,8 +168,9 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
             })
           }
         >
-          <span aria-hidden="true">{open ? "▾" : "▸"}</span>
-          {name} <span className="font-normal tabular-nums">{items.length}</span>
+          <Chevron className="size-3 shrink-0" />
+          <Icon className="size-3.5 shrink-0" />
+          {name} <span className="ml-auto font-normal text-accent tabular-nums">{items.length}</span>
         </button>,
       );
     }
@@ -162,18 +192,65 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
     );
   }
 
+  const nothing = text !== "" && !!sections && SECTIONS.every((name) => sections[name].length === 0);
   return (
-    <nav
-      ref={scroller}
-      aria-label="References"
-      className="h-full overflow-y-auto text-sm select-none"
-      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-    >
-      <div className="relative" style={{ height: at * LINE_HEIGHT }}>
-        {groups}
+    <div className="flex h-full flex-col">
+      <div className="shrink-0 border-b border-line px-2 py-1.5">
+        <input
+          type="search"
+          aria-label="Filter references"
+          placeholder="Filter"
+          value={text}
+          spellCheck={false}
+          autoComplete="off"
+          style={{ height: LINE_HEIGHT }}
+          className="w-full rounded-sm border border-border bg-raised px-2 text-sm text-fg placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-accent"
+          onChange={(e) => filter(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape" || !text) return;
+            e.preventDefault();
+            filter("");
+          }}
+        />
       </div>
-    </nav>
+      <nav
+        ref={scroller}
+        aria-label="References"
+        className="min-h-0 flex-1 overflow-y-auto text-sm select-none"
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      >
+        <div className="relative" style={{ height: at * LINE_HEIGHT }}>
+          {groups}
+        </div>
+        {nothing && (
+          <p role="status" className="px-3 py-2 text-fg-muted">
+            No reference matches.
+          </p>
+        )}
+      </nav>
+    </div>
   );
+}
+
+/** The references whose name (a stash's message) contains `text`, letter case ignored. */
+function keep(refs: Refs_Serialize, text: string): Refs_Serialize {
+  const want = text.toLowerCase();
+  const has = (s: string) => s.toLowerCase().includes(want);
+  const head = refs.head;
+  return {
+    ...refs,
+    // HEAD's own line (detached or unborn) is kept by the words it shows; one not kept
+    // becomes a branch HEAD, which has no line of its own (`lines` draws none for it).
+    head:
+      ("Detached" in head && head.Detached !== undefined && !has(`detached at ${head.Detached.slice(0, 7)}`)) ||
+      ("Unborn" in head && head.Unborn !== undefined && !has(head.Unborn))
+        ? { Branch: "" }
+        : head,
+    locals: refs.locals.filter((b) => has(b.name)),
+    remotes: refs.remotes.filter((r) => has(r.name)),
+    tags: refs.tags.filter((t) => has(t.name)),
+    stashes: refs.stashes.filter((st) => has(st.message)),
+  };
 }
 
 /** Every line of every section, each drawn on demand. */
@@ -283,7 +360,7 @@ type ItemProps = {
 function Item({ current, onClick, onPress, onMenu, menuLabel, title, children }: ItemProps) {
   if (onClick && onMenu && menuLabel) {
     return (
-      <div className="group flex h-full w-full min-w-0 items-stretch hover:bg-bg">
+      <div className="group flex h-full w-full min-w-0 items-stretch hover:bg-raised">
         <Item current={current} onClick={onClick} onPress={onPress} onMenu={onMenu} title={title}>
           {children}
         </Item>
@@ -307,7 +384,7 @@ function Item({ current, onClick, onPress, onMenu, menuLabel, title, children }:
   }`;
   return onClick ? (
     <button
-      className={`${className} hover:bg-bg`}
+      className={`${className} hover:bg-raised`}
       aria-current={current ? "true" : undefined}
       title={title}
       onClick={onClick}

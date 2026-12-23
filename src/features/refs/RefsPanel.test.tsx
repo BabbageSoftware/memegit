@@ -109,7 +109,7 @@ test("a long list keeps only the lines in view in the document", async () => {
   expect(within(group).queryByText("tag-1500")).toBeNull();
   expect(group.childElementCount).toBeLessThan(100);
   const nav = screen.getByRole("navigation", { name: "References" });
-  nav.scrollTop = 1500 * 22;
+  nav.scrollTop = 1500 * 26;
   fireEvent.scroll(nav);
   expect(await screen.findByText("tag-1500")).toBeTruthy();
   expect(screen.queryByText("tag-0000")).toBeNull();
@@ -120,6 +120,110 @@ test("a section folds away", async () => {
   fireEvent.click(await screen.findByRole("button", { name: /Tags/, expanded: true }));
   expect(screen.queryByText("v1.0")).toBeNull();
   expect(screen.getByRole("button", { name: /Tags/, expanded: false })).toBeTruthy();
+});
+
+describe("the filter", () => {
+  const filterRefs: Refs_Serialize = {
+    ...refs,
+    remotes: [
+      { name: "origin/main", oid: oid("a") },
+      { name: "origin/Feat-y", oid: oid("d") },
+    ],
+    tags: [
+      { name: "v1.0", oid: oid("f") },
+      { name: "feature-freeze", oid: oid("e") },
+      { name: "on-a-blob", oid: null },
+    ],
+  };
+  const field = () => screen.getByRole("searchbox", { name: "Filter references" });
+  const type = (text: string) => fireEvent.change(field(), { target: { value: text } });
+
+  test("a filter keeps the lines whose name contains the text, whatever the case", async () => {
+    commands.refsList.mockResolvedValue(filterRefs);
+    render(<RefsPanel repoId={2} onJump={() => {}} />);
+    await screen.findByText("feat/x");
+    expect(field().getAttribute("placeholder")).toBe("Filter");
+    type("FEAT");
+    expect(within(screen.getByRole("group", { name: "Local (1)" })).getByText("feat/x")).toBeTruthy();
+    expect(within(screen.getByRole("group", { name: "Remote (1)" })).getByText("origin/Feat-y")).toBeTruthy();
+    expect(within(screen.getByRole("group", { name: "Tags (1)" })).getByText("feature-freeze")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Stashes (0)" })).toBeTruthy();
+    for (const gone of ["main", "origin/main", "v1.0", "on-a-blob", "WIP on main: tidy"]) expect(screen.queryByText(gone)).toBeNull();
+  });
+
+  test("a stash is kept by its message", async () => {
+    render(<RefsPanel repoId={2} onJump={() => {}} />);
+    await screen.findByText("feat/x");
+    type("tidy");
+    expect(within(screen.getByRole("group", { name: "Stashes (1)" })).getByText(/WIP on main: tidy/)).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Local (0)" })).toBeTruthy();
+  });
+
+  test("sections that keep a line show open while the field has text, and go back when it is emptied", async () => {
+    render(<RefsPanel repoId={2} onJump={() => {}} />);
+    await screen.findByText("feat/x");
+    fireEvent.click(screen.getByRole("button", { name: /Tags/, expanded: true }));
+    expect(screen.queryByText("v1.0")).toBeNull();
+    type("v1");
+    expect(screen.getByText("v1.0")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Tags/, expanded: true })).toBeTruthy();
+    // While the text stays, a heading still folds its section.
+    fireEvent.click(screen.getByRole("button", { name: /Tags/, expanded: true }));
+    expect(screen.queryByText("v1.0")).toBeNull();
+    type("");
+    expect(screen.queryByText("v1.0")).toBeNull();
+    expect(screen.getByRole("button", { name: /Tags/, expanded: false })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Local/, expanded: true })).toBeTruthy();
+    expect(screen.getByText("feat/x")).toBeTruthy();
+    // New text starts with every section open again.
+    type("v1");
+    expect(screen.getByText("v1.0")).toBeTruthy();
+  });
+
+  test("Escape in the field empties it", async () => {
+    render(<RefsPanel repoId={2} onJump={() => {}} />);
+    await screen.findByText("feat/x");
+    type("v1");
+    expect(screen.queryByText("feat/x")).toBeNull();
+    fireEvent.keyDown(field(), { key: "Escape" });
+    expect((field() as HTMLInputElement).value).toBe("");
+    expect(screen.getByText("feat/x")).toBeTruthy();
+  });
+
+  test("nothing kept", async () => {
+    render(<RefsPanel repoId={2} onJump={() => {}} />);
+    await screen.findByText("feat/x");
+    expect(screen.queryByText("No reference matches.")).toBeNull();
+    type("zzz");
+    expect(screen.getByRole("status").textContent).toBe("No reference matches.");
+    type("");
+    expect(screen.queryByText("No reference matches.")).toBeNull();
+  });
+
+  test("2,000 tags and a filter matching all of them render no more lines than the view holds", async () => {
+    const tags = Array.from({ length: 2000 }, (_, i) => ({ name: `tag-${String(i).padStart(4, "0")}`, oid: null }));
+    commands.refsList.mockResolvedValue({ ...refs, tags });
+    render(<RefsPanel repoId={2} onJump={() => {}} />);
+    await screen.findByRole("group", { name: "Tags (2000)" });
+    type("TAG-");
+    const group = screen.getByRole("group", { name: "Tags (2000)" });
+    expect(within(group).getByText("tag-0000")).toBeTruthy();
+    expect(within(group).queryByText("tag-1500")).toBeNull();
+    expect(group.childElementCount).toBeLessThan(100);
+  });
+});
+
+test("a section heading shows its icon and its count at the right", async () => {
+  render(<RefsPanel repoId={2} onJump={() => {}} />);
+  await screen.findByText("feat/x");
+  for (const [name, count] of [["Local", 2], ["Remote", 1], ["Tags", 2], ["Stashes", 1]] as const) {
+    const heading = screen.getByRole("button", { name: `${name} ${count}`, expanded: true });
+    // The chevron and the section's icon, both hidden: the words name the heading.
+    expect(heading.querySelectorAll("svg").length).toBe(2);
+    expect(heading.querySelectorAll("svg[aria-hidden]").length).toBe(2);
+    expect(heading.lastElementChild?.textContent).toBe(String(count));
+    expect(heading.lastElementChild?.className).toContain("ml-auto");
+  }
 });
 
 test("rows with a menu have a visible button that opens it; only that button says it opens a menu", async () => {
