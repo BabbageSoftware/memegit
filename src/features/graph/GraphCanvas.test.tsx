@@ -1758,28 +1758,28 @@ describe("dragging from the graph", () => {
   }
   const source = () => currentDrag()?.source ?? null;
 
-  async function showGraph(refs: () => Refs_Serialize | null = () => refsOf("main"), refsWidth = 160) {
+  async function showGraph(
+    refs: () => Refs_Serialize | null = () => refsOf("main"),
+    refsWidth = 160,
+    labels: RefLabel[] = [
+      { name: "HEAD", kind: "Head" },
+      { name: "feature", kind: "Local" },
+      { name: "main", kind: "Local" },
+      { name: "v1", kind: "Tag" },
+    ],
+  ) {
     recordCalls();
-    core.rowAt = (i) =>
-      i === 3
-        ? {
-            ...row(3),
-            refs: [
-              { name: "HEAD", kind: "Head" },
-              { name: "feature", kind: "Local" },
-              { name: "main", kind: "Local" },
-              { name: "v1", kind: "Tag" },
-            ],
-          }
-        : row(i);
-    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} refs={refs} refsWidth={refsWidth} />);
+    core.rowAt = (i) => (i === 3 ? { ...row(3), refs: labels } : row(i));
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onSwitch={onSwitch} refs={refs} refsWidth={refsWidth} />);
     await frame();
     await frame();
     await frame();
   }
   let onSelect: Mock<(oid: string | null) => void>;
+  let onSwitch: Mock;
   beforeEach(() => {
     onSelect = vi.fn();
+    onSwitch = vi.fn();
   });
 
   test("a press on a row moved 10 px drags its commit, by id", async () => {
@@ -1894,6 +1894,86 @@ describe("dragging from the graph", () => {
     fireEvent.pointerUp(scroller(), { clientX: 410, clientY: at(4), pointerId: 1 });
     fireEvent.click(scroller(), { clientX: 410, clientY: at(4) });
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  /** A double-click at (x, y) as WebKit sends it: two presses and clicks, then the `dblclick`. */
+  function doubleClick(x: number, y: number) {
+    for (let i = 0; i < 2; i++) {
+      fireEvent.pointerDown(scroller(), { button: 0, clientX: x, clientY: y, pointerId: 1 });
+      fireEvent.pointerUp(scroller(), { button: 0, clientX: x, clientY: y, pointerId: 1 });
+      fireEvent.click(scroller(), { clientX: x, clientY: y });
+    }
+    fireEvent.doubleClick(scroller(), { clientX: x, clientY: y });
+  }
+
+  test("a double-click on a local or a remote branch's pill asks to switch to it, the current one's too; each click still selects the row", async () => {
+    const labels: RefLabel[] = [
+      { name: "HEAD", kind: "Head" },
+      { name: "feature", kind: "Local" },
+      { name: "main", kind: "Local" },
+      { name: "origin/feature", kind: "Remote" },
+      { name: "v1", kind: "Tag" },
+    ];
+    await showGraph(() => refsOf("main"), 360, labels);
+    expect(textsOn(3).slice(0, 4)).toEqual(["✓ main", "feature", "origin/feature", "v1"]);
+    const [main, feature, remote] = pillsOn(3);
+    doubleClick(feature.x + 2, at(3));
+    expect(onSelect.mock.calls).toEqual([[row(3).oid], [row(3).oid]]);
+    expect(onSwitch.mock.calls).toEqual([[{ kind: "Local", name: "feature", oid: row(3).oid, isHead: false }]]);
+    expect(source()).toBeNull();
+    doubleClick(remote.x + remote.w - 1, at(3));
+    expect(onSwitch).toHaveBeenLastCalledWith({ kind: "Remote", name: "origin/feature", oid: row(3).oid });
+    // The ticked pill hands over the current branch; the menu's switch, which it has not, decides.
+    doubleClick(main.x + 2, at(3));
+    expect(onSwitch).toHaveBeenLastCalledWith({ kind: "Local", name: "main", oid: row(3).oid, isHead: true });
+    expect(onSwitch).toHaveBeenCalledTimes(3);
+  });
+
+  test("a double-click on a tag's pill, HEAD's, the count, the ghost's, a bare row or the scrollbar's column asks for nothing", async () => {
+    await showGraph(() => refsOf("main"), 360);
+    const [, , tag] = pillsOn(3);
+    // A tag, the gap after the pills, the row's message, a row with no labels, the scrollbar's column.
+    for (const [x, y] of [
+      [tag.x + 2, at(3)],
+      [tag.x + tag.w + 4, at(3)],
+      [500, at(3)],
+      [20, at(2)],
+      [800 - 16, at(3)],
+    ]) {
+      fireEvent.doubleClick(scroller(), { clientX: x, clientY: y });
+    }
+    await ghost({ Moves: { to: row(3).oid, leaves: 0, joins: 0 } });
+    const [ghostPill] = pillsOn(3);
+    fireEvent.doubleClick(scroller(), { clientX: ghostPill.x + 2, clientY: at(3) });
+    showGhost(3, null);
+    cleanup();
+    // HEAD detached: HEAD's pill and the count.
+    await showGraph(() => ({ ...refsOf("main"), head: { Detached: row(3).oid } }));
+    expect(textsOn(3).slice(0, 3)).toEqual(["HEAD", "feature", "+2"]);
+    const [head] = pillsOn(3);
+    const plus = calls.find((c) => c.name === "fillText" && c.args[0] === "+2")!;
+    fireEvent.doubleClick(scroller(), { clientX: head.x + 2, clientY: at(3) });
+    fireEvent.doubleClick(scroller(), { clientX: (plus.args[1] as number) + 2, clientY: at(3) });
+    expect(onSwitch).not.toHaveBeenCalled();
+  });
+
+  test("a drag, its release, then a double-click 400 ms later: the click after the drag is eaten, the double-click is not", async () => {
+    await showGraph();
+    const [, feature] = pillsOn(3);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      press(feature.x + 2, at(3), 10);
+      expect(source()).not.toBeNull();
+      fireEvent.pointerUp(scroller(), { clientX: feature.x + 12, clientY: at(3), pointerId: 1 });
+      fireEvent.click(scroller(), { clientX: feature.x + 12, clientY: at(3) });
+      expect(onSelect).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersByTime(400));
+      doubleClick(feature.x + 2, at(3));
+      expect(onSelect.mock.calls).toEqual([[row(3).oid], [row(3).oid]]);
+      expect(onSwitch.mock.calls).toEqual([[{ kind: "Local", name: "feature", oid: row(3).oid, isHead: false }]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   /** A press at (x, y) with its `mousedown`; true when that mousedown's default was cancelled. */
@@ -2123,6 +2203,7 @@ describe("hovering the branch column", () => {
   const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
   let onMenu: Mock;
   let onSelect: Mock;
+  let onSwitch: Mock;
 
   beforeEach(() => {
     vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
@@ -2130,6 +2211,7 @@ describe("hovering the branch column", () => {
     vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
     onMenu = vi.fn();
     onSelect = vi.fn();
+    onSwitch = vi.fn();
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -2145,7 +2227,7 @@ describe("hovering the branch column", () => {
       if (i === 5) return { ...row(5), refs: [{ name: "dev", kind: "Local" }] };
       return row(i);
     };
-    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onMenu={onMenu} refs={() => refsOf("main")} refsWidth={160} />);
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onMenu={onMenu} onSwitch={onSwitch} refs={() => refsOf("main")} refsWidth={160} />);
     await frame();
     await frame();
     await frame();
@@ -2326,6 +2408,67 @@ describe("hovering the branch column", () => {
     await wait(120);
     fireEvent.click(pills()[3]);
     expect(onSelect).toHaveBeenCalledWith(row(3).oid);
+  });
+
+  test("a double-click on a card's local or remote branch pill asks to switch to it and hides the card; each click still chooses the row", async () => {
+    await show();
+    move(40, at(3));
+    await wait(120);
+    const pill = pills()[1];
+    for (let i = 0; i < 2; i++) {
+      fireEvent.pointerDown(pill, { button: 0, clientX: 40, clientY: at(3), pointerId: 1 });
+      fireEvent.pointerUp(pill, { button: 0, clientX: 40, clientY: at(3), pointerId: 1 });
+      fireEvent.click(pill);
+    }
+    expect(card()).not.toBeNull();
+    fireEvent.doubleClick(pill);
+    expect(onSelect.mock.calls).toEqual([[row(3).oid], [row(3).oid]]);
+    expect(onSwitch.mock.calls).toEqual([[{ kind: "Local", name: LONG, oid: row(3).oid, isHead: false }]]);
+    expect(card()).toBeNull();
+    move(400, at(3));
+    move(40, at(3));
+    await wait(120);
+    fireEvent.doubleClick(pills()[2]);
+    expect(onSwitch).toHaveBeenLastCalledWith({ kind: "Remote", name: `origin/${LONG}`, oid: row(3).oid });
+    expect(card()).toBeNull();
+  });
+
+  test("a double-click whose first click on the card scrolled its row into view, hiding the card, does not land on the row under it", async () => {
+    core.rowAt = (i) => (i === 0 ? { ...row(0), refs: many } : row(i));
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onSwitch={onSwitch} refs={() => refsOf("main")} refsWidth={160} />);
+    await frame();
+    await frame();
+    await frame();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // Row 0 is partly scrolled out: a click on its card scrolls it into view.
+    scroller().scrollTop = 10;
+    fireEvent.scroll(scroller());
+    move(40, 5);
+    await wait(120);
+    fireEvent.click(pills()[1], { detail: 1 });
+    expect(scroller().scrollTop).toBe(0);
+    fireEvent.scroll(scroller());
+    expect(card()).toBeNull();
+    // The second click and the double-click land on the scroller, over row 0's `✓ main`.
+    fireEvent.click(scroller(), { clientX: 20, clientY: 15, detail: 2 });
+    fireEvent.doubleClick(scroller(), { clientX: 20, clientY: 15, detail: 2 });
+    expect(onSelect.mock.calls).toEqual([[row(0).oid], [row(0).oid]]);
+    expect(onSwitch).not.toHaveBeenCalled();
+    // A double-click begun on the row afterwards is the row's.
+    fireEvent.click(scroller(), { clientX: 20, clientY: 15, detail: 1 });
+    fireEvent.click(scroller(), { clientX: 20, clientY: 15, detail: 2 });
+    fireEvent.doubleClick(scroller(), { clientX: 20, clientY: 15, detail: 2 });
+    expect(onSwitch).toHaveBeenCalledWith({ kind: "Local", name: "main", oid: row(0).oid, isHead: true });
+  });
+
+  test("a double-click on a card's tag pill or its empty part asks for nothing and keeps the card", async () => {
+    await show();
+    move(40, at(3));
+    await wait(120);
+    fireEvent.doubleClick(pills()[3]);
+    fireEvent.doubleClick(card()!);
+    expect(onSwitch).not.toHaveBeenCalled();
+    expect(card()).not.toBeNull();
   });
 
   test("a press within the 120 ms cancels the card, and the press selects the row as on the row", async () => {

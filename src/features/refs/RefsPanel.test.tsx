@@ -87,6 +87,44 @@ test("remote branches and tags jump to their commit; a tag with none is plain te
   expect(screen.queryByRole("button", { name: "on-a-blob" })).toBeNull();
 });
 
+test("a double-click on a local or a remote branch's line asks to switch to it; each click of the pair still jumps", async () => {
+  const onJump = vi.fn();
+  const onSwitch = vi.fn();
+  render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={onJump} onSwitch={onSwitch} onMenu={() => {}} />);
+  const feat = await screen.findByRole("button", { name: /^feat\/x/ });
+  fireEvent.click(feat);
+  fireEvent.click(feat);
+  fireEvent.doubleClick(feat);
+  expect(onJump.mock.calls).toEqual([[oid("b")], [oid("b")]]);
+  expect(onSwitch.mock.calls).toEqual([[{ kind: "Local", name: "feat/x", oid: oid("b"), isHead: false }]]);
+  // The current branch's line hands itself over too: the menu's switch, which it has not, decides.
+  fireEvent.doubleClick(screen.getByRole("button", { name: /^main/ }));
+  expect(onSwitch).toHaveBeenLastCalledWith({ kind: "Local", name: "main", oid: oid("a"), isHead: true });
+  fireEvent.doubleClick(screen.getByRole("button", { name: "origin/main" }));
+  expect(onSwitch).toHaveBeenLastCalledWith({ kind: "Remote", name: "origin/main", oid: oid("a") });
+  expect(onSwitch).toHaveBeenCalledTimes(3);
+});
+
+test("a double-click on a tag, a stash, a line's menu button, a heading or the plus asks for nothing", async () => {
+  const onSwitch = vi.fn();
+  render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onSwitch={onSwitch} onMenu={() => {}} />);
+  fireEvent.doubleClick(await screen.findByRole("button", { name: "v1.0" }));
+  fireEvent.doubleClick(screen.getByRole("button", { name: /WIP on main: tidy/ }));
+  fireEvent.doubleClick(screen.getByRole("button", { name: "Actions for feat/x" }));
+  fireEvent.doubleClick(screen.getByRole("button", { name: /^Local/ }));
+  fireEvent.doubleClick(screen.getByRole("button", { name: "Add remote" }));
+  expect(onSwitch).not.toHaveBeenCalled();
+});
+
+test("a double-click on the detached HEAD's line or a remote's no-branches line asks for nothing", async () => {
+  commands.refsList.mockResolvedValue({ ...refs, head: { Detached: oid("e") }, remotes: [], remote_names: ["origin"] });
+  const onSwitch = vi.fn();
+  render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onSwitch={onSwitch} onMenu={() => {}} />);
+  fireEvent.doubleClick(await screen.findByRole("button", { name: /detached at eeeeeee/ }));
+  fireEvent.doubleClick(screen.getByText("no branches yet"));
+  expect(onSwitch).not.toHaveBeenCalled();
+});
+
 test("a detached HEAD is shown and marked", async () => {
   commands.refsList.mockResolvedValue({ ...refs, head: { Detached: oid("e") } });
   render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);

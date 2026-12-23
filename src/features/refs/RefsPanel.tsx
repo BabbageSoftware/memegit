@@ -4,7 +4,9 @@
  * from the repository and are rendered only as text.
  *
  * A reference's menu opens with a right click, the context-menu key or Shift+F10; the
- * owner is handed the reference as it is now, and shows the menu.
+ * owner is handed the reference as it is now, and shows the menu. A double-click on a local
+ * or a remote branch's line hands the owner that branch to switch to; each click of the
+ * pair still jumps.
  *
  * A local branch (the current one included), a remote branch and a tag that names a commit
  * can be dragged (`drag/drag.ts`): a press on its line is watched, and the list's own
@@ -84,6 +86,9 @@ const headLines = (sections: Record<SectionName, Line[]>, refs: Refs_Serialize) 
 /** Opens the menu of `target` at a point in the window. */
 type OpenMenu = (target: RefTarget, x: number, y: number) => void;
 
+/** A branch's line was double-clicked: switch to `target` if possible. */
+type OnSwitch = (target: RefTarget) => void;
+
 /** The press handler of a line that drags `target`. */
 type Press = (target: RefTarget) => (e: PointerEvent) => void;
 
@@ -104,10 +109,12 @@ type Props = {
   onMenu?: OpenMenu;
   /** The `Remote` heading's plus was pressed: add a remote. */
   onAddRemote: () => void;
+  /** A local or a remote branch's line was double-clicked. */
+  onSwitch?: OnSwitch;
   ref?: Ref<RefsHandle>;
 };
 
-export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote, ref }: Props) {
+export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote, onSwitch, ref }: Props) {
   const [refs, setRefs] = useState<Refs_Serialize | null>(null);
   const latest = useRef(0);
   const report = useRef(onError);
@@ -172,7 +179,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   }
   const folded = text ? closedFiltered : closed;
   const setFolded = text ? setClosedFiltered : setClosed;
-  const sections = kept ? lines(kept, onJump, press, onMenu) : null;
+  const sections = kept ? lines(kept, onJump, press, onMenu, onSwitch) : null;
   const { placed, total } = layout(sections, folded);
   // What the drop surface reads: the lines as drawn now.
   const drawn = useRef({ kept, sections, placed });
@@ -334,8 +341,9 @@ function keep(refs: Refs_Serialize, text: string): Refs_Serialize {
 }
 
 /** Every line of every section, each drawn on demand. */
-function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press, onMenu?: OpenMenu): Record<SectionName, Line[]> {
+function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press, onMenu?: OpenMenu, onSwitch?: OnSwitch): Record<SectionName, Line[]> {
   const menu = (target: RefTarget) => (onMenu ? (x: number, y: number) => onMenu(target, x, y) : undefined);
+  const switchTo = (target: RefTarget) => (onSwitch ? () => onSwitch(target) : undefined);
   const head = refs.head;
   const local: Line[] = [];
   if ("Detached" in head && head.Detached !== undefined) {
@@ -363,6 +371,7 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press
       <Item
         current={b.is_head}
         onClick={() => onJump(b.oid)}
+        onDoubleClick={switchTo(target)}
         onPress={press(target)}
         onMenu={menu(target)}
         menuLabel={`Actions for ${b.name}`}
@@ -385,7 +394,7 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press
   }
   return {
     Local: local,
-    Remote: remoteLines(refs, onJump, press, menu),
+    Remote: remoteLines(refs, onJump, press, menu, switchTo),
     Tags: refs.tags.map((t) => () => (
       <Item
         onClick={t.oid ? () => onJump(t.oid!) : undefined}
@@ -419,6 +428,7 @@ function remoteLines(
   onJump: (oid: string) => void,
   press: Press,
   menu: (target: RefTarget) => ((x: number, y: number) => void) | undefined,
+  switchTo: (target: RefTarget) => (() => void) | undefined,
 ): Line[] {
   const empty = branchless(refs);
   const out: Line[] = [];
@@ -435,6 +445,7 @@ function remoteLines(
     out.push(() => (
       <Item
         onClick={r.oid ? () => onJump(r.oid!) : undefined}
+        onDoubleClick={r.oid ? switchTo({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
         onPress={r.oid ? press({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
         onMenu={r.oid ? menu({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
         menuLabel={`Actions for ${r.name}`}
@@ -466,6 +477,8 @@ function branchless(refs: Refs_Serialize): string[] {
 type ItemProps = {
   current?: boolean;
   onClick?: () => void;
+  /** A double-click on the line (each of its clicks is a click too). */
+  onDoubleClick?: () => void;
   /** A press on the line, which may become a drag of it. */
   onPress?: (e: PointerEvent) => void;
   /** Opens the line's menu at a point. */
@@ -480,11 +493,11 @@ type ItemProps = {
  * One line; a button when choosing it does something. A line with a menu also has a
  * visible button that opens it (as a right-click or the context-menu key on the line do).
  */
-function Item({ current, onClick, onPress, onMenu, menuLabel, title, children }: ItemProps) {
+function Item({ current, onClick, onDoubleClick, onPress, onMenu, menuLabel, title, children }: ItemProps) {
   if (onClick && onMenu && menuLabel) {
     return (
       <div className="group flex h-full w-full min-w-0 items-stretch hover:bg-raised">
-        <Item current={current} onClick={onClick} onPress={onPress} onMenu={onMenu} title={title}>
+        <Item current={current} onClick={onClick} onDoubleClick={onDoubleClick} onPress={onPress} onMenu={onMenu} title={title}>
           {children}
         </Item>
         <button
@@ -511,6 +524,7 @@ function Item({ current, onClick, onPress, onMenu, menuLabel, title, children }:
       aria-current={current ? "true" : undefined}
       title={title}
       onClick={onClick}
+      onDoubleClick={onDoubleClick}
       onPointerDown={onPress}
       onContextMenu={
         onMenu &&
