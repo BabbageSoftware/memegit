@@ -8,8 +8,8 @@ column's least width, the light theme's colours). It takes about forty minutes. 
 box when you see what it describes. If something looks different, write down what you saw
 next to the step.
 
-Each step is one thing to do and one thing to see. Sections 1 to 17 are in the dark theme;
-section 18 repeats the ones named there in the light theme. Section 19 is the gates.
+Each step is one thing to do and one thing to see. Sections 1 to 18 are in the dark theme;
+section 19 repeats the ones named there in the light theme. Section 20 is the gates.
 
 You need:
 
@@ -17,7 +17,7 @@ You need:
   `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
-- The large fixture for section 19: in the project folder, `npm run fixtures` (it builds
+- The large fixture for section 20: in the project folder, `npm run fixtures` (it builds
   `target/fixtures/history`). Do not change anything in it.
 - A window 1440 x 900 for most sections, and 1280 x 800 for section 10. To set it, drag
   the window's corner; the size does not need to be exact to the pixel.
@@ -139,7 +139,7 @@ If Tab skips buttons, turn on **System Settings → Keyboard → Keyboard naviga
 ## 10. The right panel with a diff open
 
 1. [ ] Make the window 1280 x 800. Click a file line in `UNSTAGED`, so its diff opens in
-   the bottom panel. Count the file lines you can see in the right panel: write the
+   the centre, over the graph. Count the file lines you can see in the right panel: write the
    number down (more than three is the aim). Make the window 1440 x 900 again.
 2. [ ] In Terminal run `git reset -q && git clean -qf && git checkout -q a.txt && echo two >> a.txt`.
 
@@ -188,7 +188,29 @@ If Tab skips buttons, turn on **System Settings → Keyboard → Keyboard naviga
    top line says `… on main` from the first frame; the first row shows `✓ main` from the
    first frame; nothing jumps.
 
-## 18. The light theme
+## 18. A file opens in the main panel
+
+Go back to `look`'s tab. Close any diff that is open.
+
+1. [ ] Click the commit `Start` in the graph, then its file `a.txt` in the right panel.
+   The diff covers the whole centre: the search bar, the heading line, the working row
+   and the graph. Its bar, as tall as the search bar was, shows `a.txt`, then
+   `Compared with an empty tree: this is the first commit`, and `×` at the right. The
+   right panel stays as it was, with `a.txt` marked. The bottom strip does not change.
+2. [ ] Click the `×`. The graph is back as it was, `Start` still selected, nothing
+   reloaded or jumped. Focus is on the `a.txt` line in the right panel.
+3. [ ] Click `a.txt` again, click inside the diff, and press **Esc**. The diff closes
+   the same way, focus on the `a.txt` line.
+4. [ ] Click the working row, then the line `a.txt` in `UNSTAGED`. Its diff opens in the
+   centre, headed `a.txt` and `Not staged: the working tree compared with the index`.
+   Close it with **Esc** as in step 3.
+5. [ ] Open the diff of `a.txt` again. Press **Cmd+K**, type `Search commits` and press
+   **Return**. The diff closes and the cursor is in the search field above the graph.
+6. [ ] Look at the bottom strip: it has two buttons, **Terminal** and **Operation log**,
+   and no **Diff**. Unless you chose one of them in this tab, neither is pressed and
+   nothing shows above the strip.
+
+## 19. The light theme
 
 In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
 
@@ -202,7 +224,7 @@ In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
 
 Choose the theme you had in Settings.
 
-## 19. The gates
+## 20. The gates
 
 Quit memegit (Cmd+Q) and close every other app you can, so the machine is quiet. In
 Terminal, in the project folder, run each script below once and write its last lines next

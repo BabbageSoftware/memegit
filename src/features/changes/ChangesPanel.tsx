@@ -1,8 +1,9 @@
 /**
  * The working changes (§7.6): unstaged, staged and conflicted files, staging and
  * unstaging whole files or chosen lines, discarding (always confirmed), and the commit
- * box. Choosing a file shows its diff in `diffHost` (the workspace's bottom panel), or
- * below the lists when none is given.
+ * box. Choosing a file shows its diff in `diffHost` (the workspace's layer over the
+ * History section), or below the lists when none is given. `onDiffOpen` hears whether a
+ * diff (or the conflict editor) is shown there, with how to close it.
  *
  * The core owns all state; this panel only shows what it last read, except that the rows
  * of a whole-file stage or unstage move as soon as it succeeds, before the status read
@@ -35,8 +36,7 @@
  * is no longer the one the person was asked about (see `sameTarget`).
  */
 import { createPortal } from "react-dom";
-import { chooseMember } from "../layout/panelState";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { commands, type FileChange, type FileDiff, type HeadState, type LineSelection, type RepoId, type Status } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
@@ -46,6 +46,7 @@ import { confirm } from "../confirm/confirm";
 import { askCover } from "../confirm/cover";
 import { ConflictEditor } from "../conflicts/ConflictEditor";
 import { dropDraft, getDraft, storedDraftPaths, useStopNumber } from "../conflicts/drafts";
+import { closeOnEscape, DiffBar } from "../diff/DiffBar";
 import { DiffView } from "../diff/DiffView";
 import { FIRST_BAR, SECOND_BAR } from "../layout/bars";
 import { saveView, viewOf } from "../layout/viewState";
@@ -65,6 +66,11 @@ type Props = {
   repoId: RepoId;
   /** Where the diff is shown; below the lists when absent. */
   diffHost?: HTMLElement | null;
+  /**
+   * Told when a diff or the conflict editor comes into view, with a function that closes
+   * it, and told `null` when none is shown any more.
+   */
+  onDiffOpen?: (close: (() => void) | null) => void;
   /** HEAD as the workspace last read it, for the top line; null until it has. */
   head?: HeadState | null;
 };
@@ -80,7 +86,7 @@ type PendingDiscard = { file: FileChange; staged: boolean; withdraw: AbortContro
 /** An untracked folder entry: it has no diff of its own. */
 const isFolder = (path: string) => path.endsWith("/");
 
-export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
+export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Props) {
   const [status, setStatus] = useState<Status | null>(null);
   const [statusFailed, setStatusFailed] = useState(false);
   const running = useWriteInFlight(repoId);
@@ -170,13 +176,7 @@ export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
     return request;
   }
 
-  /** The person chose a file: its diff is read and the bottom panel shows the diff. */
-  function open(c: Chosen) {
-    chooseMember("diff", repoId);
-    show(c);
-  }
-
-  /** Reads and shows `c`'s diff, leaving the bottom panel's member as it is. */
+  /** Reads and shows `c`'s diff. */
   function show(c: Chosen) {
     setConflict(null);
     chosen.current = c;
@@ -197,9 +197,15 @@ export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
     setShown(null);
   }
 
+  /** The person closed the diff (its button or Escape): focus goes to the file's line. */
+  function closeByPerson() {
+    const line = scroller.current?.querySelector<HTMLElement>('button[aria-current="true"]') ?? null;
+    close();
+    line?.focus();
+  }
+
   /** Opens conflicted `path` in the conflict editor, closing any diff. */
   function openConflict(path: string) {
-    chooseMember("diff", repoId);
     close();
     setConflict(path);
   }
@@ -233,7 +239,7 @@ export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
       onRepoGone(repoId, end),
       // The palette asked for a file's diff: as if the person chose it here.
       onChangesRequest(repoId, ["showFile"], (r) => {
-        if (r.kind === "showFile" && alive.current) open({ side: r.side, path: r.path });
+        if (r.kind === "showFile" && alive.current) show({ side: r.side, path: r.path });
       }),
     ];
     return () => {
@@ -241,6 +247,24 @@ export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
       stops.forEach((stop) => stop());
     };
   }, [repoId]);
+
+  // Whether a diff or the conflict editor is shown: the workspace covers the graph with it.
+  const covering =
+    status !== null &&
+    (conflict !== null || (shown !== null && shown.path === chosen.current?.path && shown.side === chosen.current.side));
+  const closeShown = useRef(() => {});
+  closeShown.current = () => {
+    close();
+    setConflict(null);
+  };
+  const tellOpen = useRef(onDiffOpen);
+  tellOpen.current = onDiffOpen;
+  // Before paint, so the graph is never shown covered without being inert, or the reverse.
+  useLayoutEffect(() => {
+    if (!covering) return;
+    tellOpen.current?.(() => closeShown.current());
+    return () => tellOpen.current?.(null);
+  }, [covering]);
 
   // Once per status, not per render: the different paths in the three lists.
   const changed = useMemo(() => (status ? countPaths(status) : 0), [status]);
@@ -333,15 +357,12 @@ export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
 
   const current = shown && chosen.current && shown.path === chosen.current.path && shown.side === chosen.current.side ? shown : null;
   const diffPanel = current && (
-    <section aria-label="Diff" className="flex h-full min-h-0 flex-col">
-      <div className="flex h-7 shrink-0 items-center justify-between border-b border-line bg-surface pr-1 pl-3 text-xs text-fg-muted">
-        <span>
-          {current.side === "Unstaged" ? "Not staged: the working tree compared with the index" : "Staged: the index compared with the last commit"}
-        </span>
-        <button aria-label="Close diff" data-diff-close="" className="rounded px-1.5 hover:bg-raised hover:text-fg" onClick={close}>
-          ×
-        </button>
-      </div>
+    <section aria-label="Diff" className="flex h-full min-h-0 flex-col" onKeyDown={(e) => closeOnEscape(e, closeByPerson)}>
+      <DiffBar
+        path={current.path}
+        sentence={current.side === "Unstaged" ? "Not staged: the working tree compared with the index" : "Staged: the index compared with the last commit"}
+        onClose={closeByPerson}
+      />
       <div className="min-h-0 flex-1">
         {current.diff && (
           <DiffView
@@ -434,7 +455,7 @@ export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
               file={f}
               intentToAdd={f.kind === "Added"}
               chosen={current?.side === "Unstaged" && current.path === f.path}
-              onOpen={() => open({ side: "Unstaged", path: f.path })}
+              onOpen={() => show({ side: "Unstaged", path: f.path })}
             >
               <RowButton label={`Discard ${f.path}`} disabled={writing} onClick={() => discard(f)}>
                 ↺
@@ -462,7 +483,7 @@ export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
           scroller={scroller}
           rowClassName="group flex items-center hover:bg-raised"
           row={(f) => (
-            <FileRow file={f} chosen={current?.side === "Staged" && current.path === f.path} onOpen={() => open({ side: "Staged", path: f.path })}>
+            <FileRow file={f} chosen={current?.side === "Staged" && current.path === f.path} onOpen={() => show({ side: "Staged", path: f.path })}>
               <RowButton
                 label={`Unstage ${f.path}`}
                 disabled={writing}

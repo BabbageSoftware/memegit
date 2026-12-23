@@ -1,14 +1,10 @@
 /**
  * The collapsible panel along the bottom of the window (§7.8). A strip of buttons
  * chooses its member; {@link MEMBERS} is the one list of them. Choosing the member
- * already shown collapses the panel; choosing any member expands it.
+ * already shown collapses the panel; choosing any member expands it. Until a member is
+ * chosen in a tab (or a log link followed), the panel shows only its strip. A chosen
+ * file's diff is not here: it opens in the centre, over the History section (`Workspace`).
  *
- * - The diff: a host element the commit details and the working changes put the open
- *   file's diff into (through a portal). It is always mounted while the panel is, so a
- *   diff keeps its place when another member is shown; it takes no room while empty.
- *   Only the person's choosing a file (`chooseMember("diff", repoId)` in the commit
- *   details and the working changes) switches to it; a diff re-rendered by a refresh
- *   never does.
  * - The terminal: the tab's `TerminalPanel`, mounted only while shown. Its xterm.js
  *   instance, session and scrollback live outside it (see `terminal/XtermHost.tsx` and
  *   `terminal/sessions.ts`) and go on processing and acknowledging output while it is
@@ -18,19 +14,17 @@
  * - The operation log: the timeline of this tab's repository (with none, the commands
  *   of no step); mounted only while shown, so a hidden log holds nothing.
  *
- * Without `repoId` (no repository open) only the log is a member, and the panel shows
- * only its strip until it is chosen.
+ * Without `repoId` (no repository open) only the log is a member.
  */
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense } from "react";
 import type { RepoId } from "../../ipc/bindings";
 import { TerminalPanel } from "../terminal/TerminalPanel";
 import { chooseMember, memberOf, setCollapsed, useBottomPanel, type Member } from "./panelState";
 
 const OpLogPanel = lazy(() => import("../oplog/OpLogPanel").then((m) => ({ default: m.OpLogPanel })));
 
-/** Every member, in the order the strip shows them; the first two need a repository. */
+/** Every member, in the order the strip shows them; the first needs a repository. */
 export const MEMBERS: { id: Member; label: string; perRepo: boolean }[] = [
-  { id: "diff", label: "Diff", perRepo: true },
   { id: "terminal", label: "Terminal", perRepo: true },
   { id: "oplog", label: "Operation log", perRepo: false },
 ];
@@ -38,22 +32,15 @@ export const MEMBERS: { id: Member; label: string; perRepo: boolean }[] = [
 type Props = {
   /** The tab whose panel this is; absent when no repository is open. */
   repoId?: RepoId;
-  /** Receives the element a diff is put into. */
-  onDiffHost?: (host: HTMLElement | null) => void;
 };
 
-export function BottomPanel({ repoId, onDiffHost }: Props) {
+export function BottomPanel({ repoId }: Props) {
   const panel = useBottomPanel();
   const tab = repoId ?? null;
   const members = MEMBERS.filter((m) => !m.perRepo || repoId !== undefined);
   const member = memberOf(panel, tab);
   // The member shown, if any.
   const shown = !panel.collapsed && members.some((m) => m.id === member) ? member : null;
-  const [host, setHost] = useState<HTMLElement | null>(null);
-
-  useEffect(() => {
-    onDiffHost?.(host);
-  }, [host]);
 
   const open = !panel.collapsed;
   return (
@@ -81,9 +68,6 @@ export function BottomPanel({ repoId, onDiffHost }: Props) {
           {open ? "▾" : "▴"}
         </button>
       </div>
-      {repoId !== undefined && (
-        <div ref={setHost} hidden={shown !== "diff"} className="h-[38vh] min-h-32 empty:hidden" />
-      )}
       {repoId !== undefined && shown === "terminal" && (
         <div className="flex h-[38vh] min-h-32 flex-col">
           <TerminalPanel repoId={repoId} />

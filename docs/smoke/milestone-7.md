@@ -63,7 +63,7 @@ You need:
    list shows the same items as right-clicking `feat` in the references panel, titled
    "feat: choose an action". **Esc** goes back, **Esc** again closes.
 5. [ ] Type the name of the changed file and press **Enter**: its diff shows in the
-   bottom panel, as clicking it in the working changes does.
+   centre, over the graph, as clicking it in the working changes does.
 6. [ ] Start a fetch and open the palette while it runs: write actions are greyed, and
    hovering one says `Wait for “Fetching …” to finish`. When the fetch ends they are
    enabled again without reopening the palette.

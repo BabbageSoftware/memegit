@@ -1,19 +1,20 @@
 /**
  * The selected commit: its message, author, parents and changed files. Choosing a file
- * reads its diff and shows it, in `diffHost` when one is given (the workspace's bottom
- * panel), else below the files.
+ * reads its diff and shows it, in `diffHost` when one is given (the workspace's layer over
+ * the History section), else below the files; `onDiffOpen` hears whether one is shown, with
+ * how to close it.
  *
  * Answers can arrive after the selection has moved on. Each answer is kept with the
  * commit (and file) it was asked for and shown only while that is still the selection,
  * and an answer that a newer request has replaced is dropped, so a newer selection
  * never shows an older commit's files or diff. Only the diff on screen is held.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { chooseMember } from "../layout/panelState";
 import { saveView, viewOf } from "../layout/viewState";
 import { commands, type ChangeKind, type CommitDetails as Details, type FileDiff, type RepoId } from "../../ipc/bindings";
 import { FileList } from "../changes/FileList";
+import { closeOnEscape, DiffBar } from "../diff/DiffBar";
 import { DiffView } from "../diff/DiffView";
 
 type Props = {
@@ -22,6 +23,8 @@ type Props = {
   onError: (e: unknown) => void;
   /** Where the diff is shown; below the files when absent. */
   diffHost?: HTMLElement | null;
+  /** Told when a diff comes into view, with a function that closes it, and `null` when it goes. */
+  onDiffOpen?: (close: (() => void) | null) => void;
 };
 
 /** `details` is null when reading them failed. */
@@ -29,7 +32,7 @@ type Loaded = { oid: string; details: Details | null };
 /** `diff` is null while it is read; `failed` when reading it failed. */
 type Shown = { oid: string; path: string; diff: FileDiff | null; failed?: boolean };
 
-export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
+export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Props) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [shown, setShown] = useState<Shown | null>(null);
   // Increases with every diff request and every change of commit: an answer is used
@@ -37,6 +40,7 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
   const diffRequest = useRef(0);
   const report = useRef(onError);
   report.current = onError;
+  const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let current = true;
@@ -62,13 +66,7 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
     };
   }, [repoId, oid]);
 
-  /** The person chose `path`: its diff is read and the bottom panel shows the diff. */
-  function open(path: string) {
-    chooseMember("diff", repoId);
-    show(path);
-  }
-
-  /** Reads and shows `path`'s diff, leaving the bottom panel's member as it is. */
+  /** Reads and shows `path`'s diff. */
   function show(path: string) {
     saveView(repoId, { commitFile: { oid, path } });
     const request = ++diffRequest.current;
@@ -89,32 +87,46 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
     setShown(null);
   }
 
+  /** The person closed the diff (its button or Escape): focus goes to the file's line. */
+  function closeByPerson() {
+    const line = root.current?.querySelector<HTMLElement>('[data-diff-file][aria-current="true"]') ?? null;
+    close();
+    line?.focus();
+  }
+
   // Never another commit's: until this one's answer is in, nothing is shown.
   const ours = loaded?.oid === oid ? loaded : null;
   const details = ours?.details ?? null;
   const current = shown?.oid === oid ? shown : null;
 
+  const showing = current !== null;
+  const closeNow = useRef(close);
+  closeNow.current = close;
+  const tellOpen = useRef(onDiffOpen);
+  tellOpen.current = onDiffOpen;
+  // Before paint, so the graph is never shown covered without being inert, or the reverse.
+  useLayoutEffect(() => {
+    if (!showing) return;
+    tellOpen.current?.(() => closeNow.current());
+    return () => tellOpen.current?.(null);
+  }, [showing]);
+
   const diffPanel = current && (
-    <section aria-label="Diff" className="flex h-full min-h-0 flex-col">
-      <div className="flex h-7 shrink-0 items-center justify-between border-b border-line bg-surface pr-1 pl-3 text-xs text-fg-muted">
-        <span>
-          {current.failed
-            ? current.path
+    <section aria-label="Diff" className="flex h-full min-h-0 flex-col" onKeyDown={(e) => closeOnEscape(e, closeByPerson)}>
+      {/* A failed read names only the path, which the bar already shows. */}
+      <DiffBar
+        path={current.path}
+        sentence={
+          current.failed
+            ? undefined
             : !current.diff
               ? "Loading diff…"
               : details && details.parents.length === 0
                 ? "Compared with an empty tree: this is the first commit"
-                : "Compared with the first parent"}
-        </span>
-        <button
-          aria-label="Close diff"
-          data-diff-close=""
-          className="rounded px-1.5 hover:bg-bg hover:text-fg"
-          onClick={close}
-        >
-          ×
-        </button>
-      </div>
+                : "Compared with the first parent"
+        }
+        onClose={closeByPerson}
+      />
       <div className="min-h-0 flex-1">
         {current.diff && <DiffView diff={current.diff} />}
         {current.failed && (
@@ -127,7 +139,7 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col text-sm">
+    <div ref={root} className="flex h-full min-h-0 flex-col text-sm">
       {details ? (
         <>
           <Header details={details} />
@@ -145,7 +157,7 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
                 aria-current={current?.path === f.path ? "true" : undefined}
                 title={f.old_path ? `${f.old_path} → ${f.path}` : f.path}
                 className="flex h-full w-full items-center gap-2 px-3 text-left hover:bg-raised aria-[current=true]:bg-raised aria-[current=true]:text-accent"
-                onClick={() => open(f.path)}
+                onClick={() => show(f.path)}
               >
                 <span aria-label={f.kind} className={KIND_LETTER_CLASS[f.kind]}>
                   {KIND_LETTER[f.kind]}

@@ -51,8 +51,11 @@ vi.mock("../diff/DiffEditor", () => ({
   default: ({ text }: { text: string }) => <pre data-testid="diff-editor">{text}</pre>,
 }));
 
+import { viewActions } from "../actions/appActions";
+import { workspaceContext } from "../actions/context";
 import { ROW_HEIGHT } from "../graph/draw";
 import { gatedWrite } from "./gatedWrite";
+import { bottomPanelState, resetBottomPanel, setCollapsed } from "./panelState";
 import { resetViews, viewOf } from "./viewState";
 import { writeInFlight } from "./writeGate";
 import { Workspace } from "./Workspace";
@@ -132,6 +135,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetViews();
+  resetBottomPanel();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -228,7 +232,7 @@ test("with no commit selected the right pane shows the working changes, and retu
   expect(await within(screen.getByRole("complementary", { name: "Working changes" })).findByText("w.txt")).toBeTruthy();
 });
 
-test("the selected commit's details show on the right and its file's diff in the bottom panel", async () => {
+test("the selected commit's details show on the right and its file's diff over the History section", async () => {
   render(<Workspace repoId={5} onError={() => {}} />);
   expect(commands.commitDetails).not.toHaveBeenCalled();
   await frame();
@@ -242,7 +246,7 @@ test("the selected commit's details show on the right and its file's diff in the
   const editor = await screen.findByTestId("diff-editor");
   expect(editor.textContent).toBe("line of 9000");
   expect(details.contains(editor)).toBe(false);
-  expect(screen.getByRole("region", { name: "History" }).contains(editor)).toBe(false);
+  expect(screen.getByRole("region", { name: "History" }).contains(editor)).toBe(true);
 });
 
 test("RepoGone removes the details and diff and asks for nothing more", async () => {
@@ -697,4 +701,163 @@ test("before the first references read, the changes' top line and the graph's ti
   expect(words.nextElementSibling!.textContent).toBe("main");
   expect(seen.texts).toContain("✓ main");
   expect(seen.texts).not.toContain("HEAD");
+});
+
+const WORKTREE_DIFF = {
+  path: "w.txt",
+  old_path: null,
+  kind: "Modified",
+  body: { Text: [{ old_start: 1, old_lines: 0, new_start: 1, new_lines: 1, lines: [{ kind: "Add", old_no: null, new_no: 1, text: "worktree line", no_newline: false }] }] },
+  truncated: false,
+  crlf: false,
+  stamp: "s",
+};
+/** The bottom panel: its strip and what it shows. */
+const bottomPanel = () => screen.getByRole("button", { name: "Operation log" }).parentElement!.parentElement!;
+/** Whether the graph (and the search bar, heading line and working row with it) is inert. */
+const covered = () => graph().closest("[inert]") !== null;
+const diffRegion = () => screen.queryByRole("region", { name: "Diff" });
+
+test("a file chosen in the working changes opens over the History section, not in the bottom panel, with the graph inert under it", async () => {
+  commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  await frame();
+  const canvas = history().querySelector("canvas");
+  expect(canvas).toBeTruthy();
+  expect(covered()).toBe(false);
+  fireEvent.click(await within(screen.getByRole("list", { name: "Unstaged changes" })).findByText("w.txt"));
+  expect((await screen.findByTestId("diff-editor")).textContent).toBe("worktree line");
+  const diff = diffRegion()!;
+  expect(history().contains(diff)).toBe(true);
+  expect(bottomPanel().contains(diff)).toBe(false);
+  expect(covered()).toBe(true);
+  for (const name of ["Search commits"]) expect(screen.getByRole("searchbox", { name }).closest("[inert]")).not.toBeNull();
+  expect(screen.getByRole("separator", { name: "Resize branch column" }).closest("[inert]")).not.toBeNull();
+  expect(diff.closest("[inert]")).toBeNull();
+  // The side panels stay usable: the chosen line stays marked and the next file is one press away.
+  expect(screen.getByRole("complementary", { name: "Working changes" }).closest("[inert]")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Close diff" }));
+  expect(diffRegion()).toBeNull();
+  expect(covered()).toBe(false);
+  expect(history().querySelector("canvas")).toBe(canvas);
+  // Focus goes to the chosen file's line.
+  expect(document.activeElement).toBe(within(screen.getByRole("list", { name: "Unstaged changes" })).getByText("w.txt").closest("button"));
+});
+
+test("a file of the selected commit opens over the History section; closing it shows the graph as it was", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  fireEvent.click(await screen.findByRole("button", { name: "v2" }));
+  await frame();
+  await frame();
+  expect(await screen.findByText("message of 9000")).toBeTruthy();
+  const canvas = history().querySelector("canvas");
+  const top = graph().scrollTop;
+  expect(top).toBeGreaterThan(0);
+  const live = liveText();
+  fireEvent.click(screen.getByRole("button", { name: /f\.txt/ }));
+  expect((await screen.findByTestId("diff-editor")).textContent).toBe("line of 9000");
+  const diff = diffRegion()!;
+  expect(history().contains(diff)).toBe(true);
+  expect(bottomPanel().contains(diff)).toBe(false);
+  expect(screen.getByRole("complementary", { name: "Commit details" }).contains(diff)).toBe(false);
+  expect(covered()).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "Close diff" }));
+  await frame();
+  expect(diffRegion()).toBeNull();
+  expect(covered()).toBe(false);
+  expect(history().querySelector("canvas")).toBe(canvas);
+  expect(graph().scrollTop).toBe(top);
+  expect(liveText()).toBe(live);
+  expect(screen.getByText("message of 9000")).toBeTruthy();
+  expect(document.activeElement).toBe(document.querySelector('[data-diff-file="f.txt"]'));
+});
+
+test("Escape in the diff closes it unless the editor used the key", async () => {
+  commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  fireEvent.click(await within(await screen.findByRole("list", { name: "Unstaged changes" })).findByText("w.txt"));
+  const editor = await screen.findByTestId("diff-editor");
+  // Outside the diff, Escape is not the diff's.
+  fireEvent.keyDown(screen.getByRole("list", { name: "Unstaged changes" }), { key: "Escape" });
+  expect(diffRegion()).toBeTruthy();
+  editor.addEventListener("keydown", (e) => e.preventDefault(), { once: true });
+  fireEvent.keyDown(editor, { key: "Escape" });
+  expect(diffRegion()).toBeTruthy();
+  expect(covered()).toBe(true);
+  fireEvent.keyDown(editor, { key: "Escape" });
+  expect(diffRegion()).toBeNull();
+  expect(covered()).toBe(false);
+  expect(document.activeElement).toBe(within(screen.getByRole("list", { name: "Unstaged changes" })).getByText("w.txt").closest("button"));
+});
+
+test("Search commits with a diff open closes the diff and puts focus in the search", async () => {
+  commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  fireEvent.click(await within(await screen.findByRole("list", { name: "Unstaged changes" })).findByText("w.txt"));
+  await screen.findByTestId("diff-editor");
+  const search = viewActions(workspaceContext()!).find((a) => a.id === "view.search")!;
+  act(() => search.run());
+  expect(diffRegion()).toBeNull();
+  expect(covered()).toBe(false);
+  expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search commits" }));
+});
+
+test("the bottom panel has the terminal and the operation log, shows only its strip, and choosing a file never opens it", async () => {
+  commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("w.txt");
+  const strip = screen.getByRole("button", { name: "Operation log" }).parentElement!;
+  expect(within(strip).getAllByRole("button", { pressed: false }).map((b) => b.textContent)).toEqual(["Terminal", "Operation log"]);
+  expect(within(strip).queryByRole("button", { name: "Diff" })).toBeNull();
+  // Only the strip: nothing below it.
+  expect(bottomPanel().children).toHaveLength(1);
+
+  fireEvent.click(within(screen.getByRole("list", { name: "Unstaged changes" })).getByText("w.txt"));
+  await screen.findByTestId("diff-editor");
+  expect(bottomPanel().children).toHaveLength(1);
+  expect(within(strip).queryAllByRole("button", { pressed: true })).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Close diff" }));
+
+  act(() => setCollapsed(true));
+  fireEvent.click(within(screen.getByRole("list", { name: "Unstaged changes" })).getByText("w.txt"));
+  await screen.findByTestId("diff-editor");
+  expect(bottomPanelState().collapsed).toBe(true);
+  expect(bottomPanel().children).toHaveLength(1);
+});
+
+test("the diff's bar is a first bar with the file's path and what it compares, in both panels", async () => {
+  commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  fireEvent.click(await within(await screen.findByRole("list", { name: "Unstaged changes" })).findByText("w.txt"));
+  await screen.findByTestId("diff-editor");
+  const check = (path: string, sentence: string) => {
+    const close = screen.getByRole("button", { name: "Close diff" });
+    const bar = close.parentElement!;
+    expect(bar.style.height).toBe("30px");
+    expect(bar.className).toMatch(/\bbg-surface\b/);
+    expect(bar.className).toMatch(/\bborder-b\b/);
+    expect(bar.className).toMatch(/\bborder-line\b/);
+    const [pathEl, sentenceEl] = [...bar.children];
+    expect(pathEl.textContent).toBe(path);
+    expect(pathEl.getAttribute("title")).toBe(path);
+    expect(pathEl.className).toMatch(/\btext-fg\b/);
+    expect(pathEl.className).toMatch(/\btruncate\b/);
+    expect(sentenceEl.textContent).toBe(sentence);
+    expect(sentenceEl.className).toMatch(/\btext-fg-muted\b/);
+    expect(bar.lastElementChild).toBe(close);
+    expect(close.hasAttribute("data-diff-close")).toBe(true);
+    expect(close.className).toMatch(/\bhover:bg-raised\b/);
+  };
+  check("w.txt", "Not staged: the working tree compared with the index");
+
+  fireEvent.click(await screen.findByRole("button", { name: "v2" }));
+  await frame();
+  await frame();
+  fireEvent.click(await screen.findByRole("button", { name: /f\.txt/ }));
+  await screen.findByText("line of 9000");
+  check("f.txt", "Compared with an empty tree: this is the first commit");
 });

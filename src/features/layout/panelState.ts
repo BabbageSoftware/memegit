@@ -5,7 +5,8 @@
  * no longer keeps.
  *
  * The member is chosen per tab (`null` is the window with no repository open), so a
- * terminal shown in one tab never starts a shell in another. A followed log link shows
+ * terminal shown in one tab never starts a shell in another; a tab with no choice shows
+ * none, only the strip. A followed log link shows
  * the log in whichever tab is shown, until the person chooses again there: each choice
  * and each link is stamped from one counter, and the newer one wins.
  *
@@ -14,7 +15,7 @@
 import { useSyncExternalStore } from "react";
 import type { RepoId } from "../../ipc/bindings";
 
-export type Member = "diff" | "terminal" | "oplog";
+export type Member = "terminal" | "oplog";
 
 /** A tab, or `null` for the window with no repository open. */
 export type PanelTab = RepoId | null;
@@ -60,11 +61,11 @@ export function useBottomPanel(): PanelState {
   return useSyncExternalStore(subscribe, () => state);
 }
 
-/** The member tab `tab` shows (whether or not the panel is collapsed). */
-export function memberOf(s: PanelState, tab: PanelTab): Member {
+/** The member tab `tab` shows (whether or not the panel is collapsed); `null` while none is chosen. */
+export function memberOf(s: PanelState, tab: PanelTab): Member | null {
   const choice = s.choices.get(tab);
   if (s.linkAt > (choice?.at ?? 0)) return "oplog";
-  return choice?.member ?? "diff";
+  return choice?.member ?? null;
 }
 
 /** Shows `member` in tab `tab`, expanding the panel; a log entry marked before stays marked. */
@@ -115,7 +116,7 @@ export function forgetPanel(tab: RepoId): void {
   set({ choices });
 }
 
-/** Back to the start: the diff, expanded, nothing marked. For tests. */
+/** Back to the start: nothing chosen, expanded, nothing marked. For tests. */
 export function resetBottomPanel(): void {
   handled = 0;
   clock = 0;
