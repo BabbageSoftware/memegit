@@ -38,7 +38,7 @@ use crate::{CoreError, ErrorKind, HeadState, Repo, Result};
 use gix::bstr::ByteSlice;
 
 /// Placed before the subcommand of every command here.
-const NO_PROGRAM_TRANSPORTS: [&str; 4] = [
+pub(crate) const NO_PROGRAM_TRANSPORTS: [&str; 4] = [
     "-c",
     "protocol.ext.allow=never",
     "-c",
@@ -1334,7 +1334,7 @@ async fn remote_names(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<Vec<
 /// Every address the remotes `names` fetch from and push to, `url.<base>.insteadOf` and
 /// `pushInsteadOf` applied, read in-process; for choosing whether a command gets the app's
 /// own SSH key (see [`GitCmd::remote_addresses`]). Never shown or logged.
-fn remote_addresses(turn: &WriteTurn<'_>, names: &[String]) -> Result<Vec<String>> {
+pub(crate) fn remote_addresses(turn: &WriteTurn<'_>, names: &[String]) -> Result<Vec<String>> {
     let gix = turn.repo().gix_for_read()?;
     let mut out = Vec::new();
     for name in names {

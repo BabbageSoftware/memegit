@@ -186,6 +186,9 @@ type GraphListener = Box<dyn Fn(RepoId, u32, GraphLen, &GraphInputs) + Send + Sy
 /// Hears that a repository's timeline of steps changed.
 type StepsListener = Box<dyn Fn(RepoId) + Send + Sync>;
 
+/// Hears that the tabs, the active tab, or a tab's folder changed.
+type SessionListener = Box<dyn Fn() + Send + Sync>;
+
 /// Shared state behind every command.
 pub struct AppState {
     /// Where `settings.json` lives; `None` in measurement mode, which never reads
@@ -218,6 +221,8 @@ pub struct AppState {
     graph_listener: Arc<OnceLock<GraphListener>>,
     /// Set once by [`AppState::on_steps_changed`]; every writer calls it with its tab.
     steps_listener: Arc<OnceLock<StepsListener>>,
+    /// Set once by [`AppState::on_session_changed`]; called with no lock held.
+    session_listener: OnceLock<SessionListener>,
     /// Tests only: runs after a graph's store has started and before it is put in place,
     /// with no lock held, given the repository and the graph's generation.
     #[cfg(test)]
@@ -430,6 +435,7 @@ impl AppState {
             graphs: Mutex::new(Graphs::default()),
             graph_listener: Arc::new(OnceLock::new()),
             steps_listener: Arc::new(OnceLock::new()),
+            session_listener: OnceLock::new(),
             #[cfg(test)]
             before_install: OnceLock::new(),
         }
@@ -500,6 +506,7 @@ impl AppState {
             }
         }
         self.end_terminals(id);
+        self.session_changed();
     }
 
     /// Whether open tab `id`'s folder has disappeared (or could not be reached at
@@ -713,6 +720,27 @@ impl AppState {
         listener: impl Fn(RepoId, u32, GraphLen, &GraphInputs) + Send + Sync + 'static,
     ) {
         let _ = self.graph_listener.set(Box::new(listener));
+    }
+
+    /// Sets who hears that the tabs, the active tab or a tab's folder changed (the auto
+    /// fetch timer). Only the first call has an effect.
+    pub fn on_session_changed(&self, listener: impl Fn() + Send + Sync + 'static) {
+        let _ = self.session_listener.set(Box::new(listener));
+    }
+
+    fn session_changed(&self) {
+        if let Some(listener) = self.session_listener.get() {
+            listener();
+        }
+    }
+
+    /// The active tab, when it is an open repository whose folder is there.
+    pub fn active_repo(&self) -> Option<RepoId> {
+        let id = {
+            let session = self.lock();
+            session.tabs.get(session.active).map(|(id, _)| *id)?
+        };
+        self.repo(id).is_ok().then_some(id)
     }
 
     /// Sets who hears that a repository's steps changed, with its tab. Only the first
@@ -1168,6 +1196,29 @@ impl AppState {
         Ok(())
     }
 
+    /// Seconds between background fetches, from the settings; 0: off.
+    pub fn auto_fetch_seconds(&self) -> u32 {
+        self.lock().settings.auto_fetch_seconds
+    }
+
+    /// Saves `seconds` as the time between background fetches: 0 turns them off, anything
+    /// else is kept within [`settings::AUTO_FETCH_SECONDS`]. Returns the value saved.
+    /// Without a settings file (measurement mode) it is kept for this run only.
+    pub fn set_auto_fetch_seconds(&self, seconds: u32) -> Result<u32> {
+        let seconds = settings::auto_fetch_seconds(f64::from(seconds));
+        let mut session = self.lock();
+        if session.settings.auto_fetch_seconds == seconds {
+            return Ok(seconds);
+        }
+        let mut next = session.settings.clone();
+        next.auto_fetch_seconds = seconds;
+        if let Some(dir) = &self.config_dir {
+            settings::save(dir, &next, true)?;
+        }
+        session.settings = next;
+        Ok(seconds)
+    }
+
     /// The theme in the settings.
     pub fn theme(&self) -> Theme {
         self.lock().settings.theme
@@ -1488,6 +1539,7 @@ impl AppState {
         drop(session);
         self.sync_watchers();
         self.sync_graphs();
+        self.session_changed();
         Ok(out)
     }
 }
@@ -1976,6 +2028,46 @@ mod tests {
         state.set_merge_fast_forward(true).unwrap();
         drop(state);
         assert!(f.state().merge_fast_forward());
+    }
+
+    #[test]
+    fn the_auto_fetch_interval_is_saved_kept_in_range_and_0_is_off() {
+        let f = Fixture::new();
+        let state = f.state();
+        assert_eq!(state.auto_fetch_seconds(), 60);
+        assert_eq!(state.set_auto_fetch_seconds(0).unwrap(), 0);
+        assert_eq!(settings::load(&f.config()).auto_fetch_seconds, 0);
+        assert_eq!(state.set_auto_fetch_seconds(3).unwrap(), 10);
+        assert_eq!(state.set_auto_fetch_seconds(7200).unwrap(), 3600);
+        assert_eq!(state.set_auto_fetch_seconds(120).unwrap(), 120);
+        drop(state);
+        assert_eq!(f.state().auto_fetch_seconds(), 120);
+    }
+
+    #[test]
+    fn the_active_repository_and_every_session_change_are_told() {
+        let f = Fixture::new();
+        let state = f.state();
+        let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = heard.clone();
+        state.on_session_changed(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let count = || heard.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(state.active_repo(), None);
+        let a = state.open(&f.repo("a")).unwrap().id;
+        let b = state.open(&f.repo("b")).unwrap().id;
+        assert_eq!(state.active_repo(), Some(b));
+        assert_eq!(count(), 2);
+        state.activate(a).unwrap();
+        assert_eq!(state.active_repo(), Some(a));
+        assert_eq!(count(), 3);
+        state.mark_gone(a);
+        assert_eq!(count(), 4);
+        assert_eq!(state.active_repo(), None, "a gone tab is not fetched");
+        state.close(a).unwrap();
+        assert_eq!(count(), 5);
+        assert_eq!(state.active_repo(), Some(b));
     }
 
     #[test]

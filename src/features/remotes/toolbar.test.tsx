@@ -12,10 +12,23 @@ const commands = vi.hoisted(() => ({
   status: vi.fn(() => new Promise(() => {})),
   refsList: vi.fn(() => new Promise(() => {})),
   opCancel: vi.fn(() => new Promise(() => {})),
+  fetchStatus: vi.fn((_id: number): Promise<unknown> => Promise.resolve({ failing: false, last_fetched_ms: null })),
+  windowVisible: vi.fn(() => Promise.resolve(null)),
 }));
+type Listener = (e: { payload: unknown }) => void;
+const statusListeners = vi.hoisted(() => ({ list: [] as Listener[] }));
 vi.mock("../../ipc/bindings", () => {
   const quiet = { listen: () => Promise.resolve(() => {}) };
-  return { commands, events: { stepsChanged: quiet, repoChanged: quiet, repoGone: quiet, opProgress: quiet } };
+  const fetchStatusChanged = {
+    listen: (cb: Listener) => {
+      statusListeners.list.push(cb);
+      return Promise.resolve(() => {});
+    },
+  };
+  return {
+    commands,
+    events: { stepsChanged: quiet, repoChanged: quiet, repoGone: quiet, opProgress: quiet, fetchStatusChanged, autoFetchFailed: quiet },
+  };
 });
 
 import { bottomPanelState, memberOf, resetBottomPanel, setCollapsed } from "../layout/panelState";
@@ -23,6 +36,7 @@ import { runWrite } from "../layout/writeGate";
 import type { Workbench } from "../refs/actions";
 import { onUndoRequest, resetStepsForTests, useSteps, type StepList } from "../steps/store";
 import { Toolbar } from "./Toolbar";
+import { resetAutoFetchForTests, startAutoFetch } from "./autoFetch";
 
 const REFS: Refs_Serialize = {
   head: { Branch: "main" },
@@ -86,6 +100,7 @@ afterEach(async () => {
   release();
   await settle();
   resetStepsForTests();
+  resetAutoFetchForTests();
 });
 
 test("the toolbar holds the repository's name as the page's h1 and the head line as its p, inside a header", () => {
@@ -208,4 +223,20 @@ test("the repository's name is larger than its caption, and the chevron stands o
   const box = header.querySelector("svg")!.parentElement!;
   expect(box).not.toBe(header);
   expect(box.className.split(" ")).toEqual(expect.arrayContaining(["h-5", "items-center"]));
+});
+
+test("the Fetch button's tip gains Last fetched HH:MM, by hand or automatically", async () => {
+  startAutoFetch(() => {});
+  const at = new Date(2026, 11, 23, 14, 7).getTime();
+  commands.fetchStatus.mockResolvedValueOnce({ failing: false, last_fetched_ms: at });
+  const { toolbar } = show(REFS);
+  const fetch = button(toolbar, "Fetch");
+  expect(fetch.title).toBe("Fetch origin and remove remote branches that are gone from it");
+  await settle();
+  expect(fetch.title).toBe("Fetch origin and remove remote branches that are gone from it\nLast fetched 14:07");
+  const later = new Date(2026, 11, 23, 14, 8).getTime();
+  act(() => statusListeners.list.forEach((l) => l({ payload: { id: 1, status: { failing: true, last_fetched_ms: later } } })));
+  expect(fetch.title).toBe("Fetch origin and remove remote branches that are gone from it\nLast fetched 14:08");
+  // Auto fetch never disables a button.
+  expect(["Fetch", "Pull", "Push"].map((t) => button(toolbar, t).disabled)).toEqual([false, false, false]);
 });

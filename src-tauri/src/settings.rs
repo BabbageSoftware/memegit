@@ -1,5 +1,5 @@
 //! The settings file: theme, recent repositories, the open tabs, how many commits a
-//! graph loads, and whether a merge fast-forwards.
+//! graph loads, whether a merge fast-forwards, and how often to fetch in the background.
 //!
 //! Lives at `<app_config_dir>/settings.json`. Every function takes the directory,
 //! so the logic runs in tests without an app.
@@ -16,6 +16,11 @@ const FILE: &str = "settings.json";
 pub const DEFAULT_GRAPH_COMMIT_LIMIT: u32 = 1000;
 /// The commit limits allowed.
 pub const GRAPH_COMMIT_LIMITS: RangeInclusive<u32> = 100..=100_000;
+
+/// Seconds between background fetches unless the settings say otherwise.
+pub const DEFAULT_AUTO_FETCH_SECONDS: u32 = 60;
+/// The intervals allowed besides 0, which turns auto fetch off.
+pub const AUTO_FETCH_SECONDS: RangeInclusive<u32> = 10..=3600;
 
 /// The persisted settings. Unknown or missing fields fall back to defaults.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -37,6 +42,11 @@ pub struct Settings {
     /// off by default: every merge makes a merge commit.
     #[serde(deserialize_with = "true_or_false")]
     pub merge_fast_forward: bool,
+    /// Seconds between background fetches of the active tab's repository; 0 turns them
+    /// off, anything else is within [`AUTO_FETCH_SECONDS`]. [`DEFAULT_AUTO_FETCH_SECONDS`]
+    /// by default, and for a file written before the setting existed.
+    #[serde(deserialize_with = "auto_fetch_or_default")]
+    pub auto_fetch_seconds: u32,
 }
 
 impl Default for Settings {
@@ -48,6 +58,7 @@ impl Default for Settings {
             active_tab: 0,
             graph_commit_limit: DEFAULT_GRAPH_COMMIT_LIMIT,
             merge_fast_forward: false,
+            auto_fetch_seconds: DEFAULT_AUTO_FETCH_SECONDS,
         }
     }
 }
@@ -80,6 +91,27 @@ fn commit_limit_or_default<'de, D: serde::Deserializer<'de>>(
     Ok(match serde_json::Value::deserialize(d)?.as_f64() {
         Some(n) if n.is_finite() => n.round().clamp(f64::from(min), f64::from(max)) as u32,
         _ => DEFAULT_GRAPH_COMMIT_LIMIT,
+    })
+}
+
+/// `seconds` as an auto fetch interval: rounded; 0 stays 0 (off), anything else is
+/// brought into [`AUTO_FETCH_SECONDS`].
+pub fn auto_fetch_seconds(seconds: f64) -> u32 {
+    let (min, max) = (*AUTO_FETCH_SECONDS.start(), *AUTO_FETCH_SECONDS.end());
+    match seconds.round() {
+        0.0 => 0,
+        n => n.clamp(f64::from(min), f64::from(max)) as u32,
+    }
+}
+
+/// An auto fetch interval as saved: a number as [`auto_fetch_seconds`] keeps it,
+/// anything else the default, and the rest of the file is kept.
+fn auto_fetch_or_default<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<u32, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)?.as_f64() {
+        Some(n) if n.is_finite() => auto_fetch_seconds(n),
+        _ => DEFAULT_AUTO_FETCH_SECONDS,
     })
 }
 
@@ -201,6 +233,7 @@ mod tests {
             active_tab: 0,
             graph_commit_limit: 2500,
             merge_fast_forward: true,
+            auto_fetch_seconds: 300,
         };
         save(&dir.path().join("nested"), &s, true).unwrap();
         assert_eq!(load(&dir.path().join("nested")), s);
@@ -283,6 +316,43 @@ mod tests {
         assert!(needs_sync(&Settings::default(), &on));
         save(dir.path(), &on, true).unwrap();
         assert_eq!(load(dir.path()), on);
+    }
+
+    #[test]
+    fn auto_fetch_defaults_to_60_seconds_0_is_off_and_the_rest_is_kept_in_range() {
+        assert_eq!(Settings::default().auto_fetch_seconds, 60);
+        let dir = tempfile::tempdir().unwrap();
+        // A file written before the setting existed.
+        std::fs::write(dir.path().join(FILE), r#"{"theme": "Dark"}"#).unwrap();
+        assert_eq!(load(dir.path()).auto_fetch_seconds, 60, "missing field");
+        for (value, seconds) in [
+            ("0", 0),
+            ("10", 10),
+            ("90", 90),
+            ("3600", 3600),
+            ("1", 10),
+            ("9.4", 10),
+            ("0.4", 0),
+            ("-5", 10),
+            ("3601", 3600),
+            ("1e12", 3600),
+            ("120.6", 121),
+            (r#""30""#, 60),
+            ("null", 60),
+            ("[]", 60),
+        ] {
+            std::fs::write(
+                dir.path().join(FILE),
+                format!(r#"{{"auto_fetch_seconds": {value}, "recent": ["/a"]}}"#),
+            )
+            .unwrap();
+            let s = load(dir.path());
+            assert_eq!(s.auto_fetch_seconds, seconds, "{value}");
+            assert_eq!(s.recent, vec!["/a".to_string()], "{value}");
+        }
+        for (asked, kept) in [(0, 0), (5, 10), (10, 10), (600, 600), (9999, 3600)] {
+            assert_eq!(auto_fetch_seconds(f64::from(asked)), kept, "{asked}");
+        }
     }
 
     #[test]

@@ -64,7 +64,9 @@ fn classify_sorts_paths() {
     ] {
         assert_eq!(classify(refs), Some(ChangeScope::Refs), "{refs}");
     }
-    for ignored in [".git/objects/ab/cd", ".git/index.lock"] {
+    // Every fetch rewrites FETCH_HEAD, even one that brought nothing; memegit shows
+    // nothing from it, and a fetch that changed a reference changes `refs/` as well.
+    for ignored in [".git/objects/ab/cd", ".git/index.lock", ".git/FETCH_HEAD"] {
         assert_eq!(classify(ignored), None, "{ignored}");
     }
     assert_eq!(classify("src/a.rs"), Some(ChangeScope::Worktree));

@@ -52,6 +52,11 @@ export type Notification = {
   card: boolean;
   /** Whether its card leaves by itself (information, except the startup notices). */
   leaves: boolean;
+  /**
+   * Whether the status bar may show it in place of the last step's receipt; false for an
+   * auto fetch failure, which the status bar says in words of its own.
+   */
+  inStatusBar: boolean;
 };
 
 export type NewNotification = {
@@ -62,6 +67,8 @@ export type NewNotification = {
   action?: NoticeAction | null;
   /** Default: information leaves, an error stays. */
   leaves?: boolean;
+  /** Default: true. */
+  inStatusBar?: boolean;
 };
 
 let list: Notification[] = [];
@@ -126,6 +133,7 @@ export function addNotification(n: NewNotification): number {
     unread: true,
     card: true,
     leaves: n.leaves ?? n.kind === "info",
+    inStatusBar: n.inStatusBar ?? true,
   };
   set(bounded([added, ...list]));
   return added.id;

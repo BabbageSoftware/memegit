@@ -425,3 +425,28 @@ fn a_push_prompt_names_its_repository_and_the_push() {
         ErrorKind::PromptRefused
     );
 }
+
+/// A background fetch from a server that asks for a password never asks: it fails at
+/// once, and the prompt hub never hears of it.
+#[test]
+fn a_background_fetch_never_asks_and_fails_at_once() {
+    use memegit_core::write::background_fetch::BackgroundFetch;
+    let s = setup();
+    let local = TestRepo::new();
+    local.commit("base");
+    let url = format!("http://127.0.0.1:{}/team/repo.git", s.port);
+    local.git(&["remote", "add", "origin", &url]);
+    let writer = RepoWriter::new(local.repo(), s.runner.clone(), 8);
+    let started = std::time::Instant::now();
+    let outcome =
+        on_thread(async move { writer.background_fetch(None, &CancelToken::new()).await })
+            .join()
+            .unwrap();
+    let BackgroundFetch::Failed(err) = outcome else {
+        panic!("expected a failure, got {outcome:?}");
+    };
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert!(s.hub.pending().is_empty());
+    assert!(s.events.try_recv().is_err(), "the prompt hub heard nothing");
+}

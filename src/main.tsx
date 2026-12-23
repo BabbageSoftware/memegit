@@ -8,6 +8,7 @@ import { notifyError } from "./features/oplog/Notice";
 import { startTheme } from "./features/settings/theme";
 import { startFastForward } from "./features/settings/fastForward";
 import { loadPreviews } from "./features/palette/previews";
+import { startAutoFetch } from "./features/remotes/autoFetch";
 
 // The saved theme, following the system when it is System; the graph, the diff editor
 // and the terminal re-theme when `data-theme` changes.
@@ -18,6 +19,10 @@ startFastForward((e) => notifyError(toCoreError(e)));
 
 // The core's command templates, for the palette's action rows: asked for once, here.
 loadPreviews(notifyError);
+
+// Auto fetch runs in the core: here it hears each repository's fetch status and the one
+// failure of a streak, and tells the core when the window is hidden or shown.
+startAutoFetch((e) => notifyError(toCoreError(e)));
 
 /** Reports the first frame once the first render has committed and been presented. */
 function Root() {

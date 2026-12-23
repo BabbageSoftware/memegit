@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { OpLogEntry } from "../../ipc/bindings";
+import type { OpLogEntry, OpLogEntry_Serialize } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
@@ -35,7 +35,7 @@ import { OpLogPanel } from "./OpLogPanel";
 import { oneLine, visibleText } from "./text";
 import { timelineRows } from "./timeline";
 
-function entry(seq: number, over: Partial<OpLogEntry> = {}): OpLogEntry {
+function entry(seq: number, over: Partial<OpLogEntry_Serialize> = {}): OpLogEntry {
   return {
     seq,
     command: `git command-${seq}`,
@@ -100,6 +100,23 @@ test("OpLogPanel lists entries newest first and appends on OpLogAdded", async ()
   await act(async () => added.listeners.forEach((l) => l({ payload: entry(3) })));
   expect(listed()).toHaveLength(4);
   expect(screen.getByText("exit 1")).toBeTruthy();
+});
+
+test("a background fetch's line is marked automatic, and a failure streak's new line replaces the last", async () => {
+  commands.oplogList.mockResolvedValue([entry(1, { repo: 1 }), entry(2, { repo: 1, command: "git fetch -- origin", exit_code: 128, automatic: true })]);
+  render(<OpLogPanel repoId={1} />);
+  await settle();
+  expect(listed()).toEqual(["git fetch -- origin", "git command-1"]);
+  const row = () => screen.getAllByRole("listitem")[0];
+  expect(within(row()).getByText("automatic")).toBeTruthy();
+  expect(within(screen.getAllByRole("listitem")[1]).queryByText("automatic")).toBeNull();
+  await act(async () =>
+    added.listeners.forEach((l) =>
+      l({ payload: entry(3, { repo: 1, command: "git fetch -- origin", exit_code: 128, automatic: true, replaces: 2 }) }),
+    ),
+  );
+  expect(listed()).toEqual(["git fetch -- origin", "git command-1"]);
+  expect(screen.getAllByRole("listitem")[0].textContent).toContain(new Date(entry(3).started_ms).toLocaleTimeString());
 });
 
 test("an entry added while the list is still on its way is kept, once", async () => {
