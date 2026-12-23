@@ -9,9 +9,12 @@
  *   `Last fetched HH:MM`), read from the core once per repository and kept current by
  *   `FetchStatusChanged`;
  * - the one notification of a failure streak (`AutoFetchFailed`): `Auto fetch failed for
- *   REPOSITORY`, with Git's output and its operation log line. It stays out of the status
- *   bar, so the receipt of the person's last action stays there;
- * - whether the window is visible (`visibilitychange`), which the timer pauses on.
+ *   REPOSITORY`, with Git's output and its operation log line. Each later failure of the
+ *   streak replaces that line, and the status names the new one, so the notification's
+ *   link follows it. It stays out of the status bar, so the receipt of the person's last
+ *   action stays there;
+ * - whether the window is visible: once at the start (the timer fetches nothing before),
+ *   then on each `visibilitychange`; the timer pauses while it is hidden.
  *
  * Started once, from `main.tsx`; until then nothing is asked and every status is the
  * default.
@@ -19,7 +22,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { commands, events, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
-import { addNotification } from "../notify/store";
+import { addNotification, setLogEntry } from "../notify/store";
 
 export type FetchState = {
   failing: boolean;
@@ -32,13 +35,19 @@ const NONE: FetchState = { failing: false, lastFetchedMs: null };
 let statuses: ReadonlyMap<RepoId, FetchState> = new Map();
 /** The repositories whose status was asked for or told. */
 const known = new Set<RepoId>();
+/** Each repository's notification of its current failure streak. */
+const streakNotice = new Map<RepoId, number>();
 const listeners = new Set<() => void>();
 let started = false;
 let report: (e: unknown) => void = () => {};
 let onVisibility: (() => void) | null = null;
 
-function set(id: RepoId, status: { failing: boolean; last_fetched_ms?: number | null }) {
+function set(id: RepoId, status: { failing: boolean; last_fetched_ms?: number | null; log_entry?: number | null }) {
   known.add(id);
+  const notice = streakNotice.get(id);
+  if (status.failing && typeof status.log_entry === "number" && notice !== undefined) {
+    setLogEntry(notice, status.log_entry);
+  }
   statuses = new Map(statuses).set(id, { failing: status.failing, lastFetchedMs: status.last_fetched_ms ?? null });
   for (const l of [...listeners]) l();
 }
@@ -64,19 +73,22 @@ export function startAutoFetch(onError: (e: unknown) => void): void {
       (e) => onError(toCoreError(e)),
     );
   };
+  // The window is up: the timer may start.
+  onVisibility();
   document.addEventListener("visibilitychange", onVisibility);
 }
 
 /** The one notification of a failure streak: kept out of the status bar's receipt. */
-export function notifyAutoFetchFailed(_id: RepoId, error: unknown): void {
+export function notifyAutoFetchFailed(id: RepoId, error: unknown): void {
   const err = toCoreError(error);
-  addNotification({
+  const notice = addNotification({
     kind: "error",
     message: err.message,
     detail: err.detail ?? null,
     logEntry: typeof err.log_entry === "number" ? err.log_entry : null,
     inStatusBar: false,
   });
+  streakNotice.set(id, notice);
 }
 
 /** Repository `id`'s fetch status; asked of the core the first time it is shown. */
@@ -96,6 +108,7 @@ export function useFetchState(id: RepoId | null): FetchState {
 /** Tab `id` closed: its status is dropped. */
 export function forgetFetchState(id: RepoId): void {
   known.delete(id);
+  streakNotice.delete(id);
   if (!statuses.has(id)) return;
   const next = new Map(statuses);
   next.delete(id);
@@ -115,6 +128,7 @@ export function withLastFetched(title: string, lastFetchedMs: number | null): st
 export function resetAutoFetchForTests(): void {
   statuses = new Map();
   known.clear();
+  streakNotice.clear();
   started = false;
   report = () => {};
   if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);

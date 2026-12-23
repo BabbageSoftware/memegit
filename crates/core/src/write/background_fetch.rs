@@ -10,13 +10,18 @@
 //!   turn, and a write that asks for the turn while it runs stops it
 //!   ([`RepoWriter::try_background_turn`]).
 //! - It leaves a line in the operation log only when it changed a reference or failed,
-//!   marked automatic; a failure may replace the line of the failure before it.
+//!   marked automatic; a failure may replace the line of the failure before it. Every
+//!   failure has its line, one that happens before `git fetch` runs included.
+//! - It never runs for long: a fetch still running after [`LIMIT`] is stopped and fails.
+//! - It starts few processes: none for a repository whose configuration names no remote,
+//!   else `git remote`, the runner's `core.sshCommand` probe and `git fetch`.
 //!
 //! Whether a reference changed is told by reading every reference (name and target)
 //! in-process before and after the fetch: one pass over `packed-refs` and the loose
 //! reference files, no Git process. Pruned branches and new tags count.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::prompt::PromptOperation;
@@ -24,6 +29,11 @@ use crate::write::remote_ops::{NO_PROGRAM_TRANSPORTS, remote_addresses};
 use crate::write::runner::{Prompts, epoch_ms};
 use crate::write::{CancelToken, GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Result};
+
+/// How long a background fetch's `git fetch` may run before it is stopped; it then counts
+/// as a failure, in Git's last words or, when Git said nothing, `The remote did not
+/// answer within 30 seconds.`
+pub const LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How a background fetch ended.
 #[derive(Debug)]
@@ -36,7 +46,8 @@ pub enum BackgroundFetch {
     Unchanged,
     /// The fetch changed at least one reference; `log_entry` is its operation log line.
     Changed { log_entry: u64 },
-    /// The fetch failed; the error is redacted and carries its operation log line.
+    /// The fetch failed, or ran past [`LIMIT`]; the error is redacted and carries its
+    /// operation log line.
     Failed(CoreError),
     /// Stopped: a write asked for the turn, or the caller's token fired. Nothing was
     /// logged.
@@ -76,45 +87,23 @@ impl RepoWriter {
     }
 }
 
-/// The body of [`RepoWriter::background_fetch`], within its turn.
+/// The body of [`RepoWriter::background_fetch`], within its turn. Every failure leaves
+/// one automatic log line, replacing `replaces`.
 async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetch {
     let cancel = turn.cancel().clone();
-    let active = match active_remote(turn).await {
-        Ok(Some(active)) => active,
-        Ok(None) => return BackgroundFetch::NoRemote,
-        Err(e) if e.kind == ErrorKind::Cancelled => return BackgroundFetch::Cancelled,
-        Err(e) => return BackgroundFetch::Failed(e),
-    };
-    let addresses = match remote_addresses(turn, std::slice::from_ref(&active)) {
-        Ok(addresses) => addresses,
-        Err(e) => return BackgroundFetch::Failed(e),
-    };
-    let before = match snapshot(turn) {
-        Ok(refs) => refs,
-        Err(e) => return BackgroundFetch::Failed(e),
-    };
-
+    let started_ms = epoch_ms();
+    let clock = Instant::now();
+    let deadline = tokio::time::Instant::now() + LIMIT;
     let mut args: Vec<String> = NO_PROGRAM_TRANSPORTS
         .iter()
         .map(|a| a.to_string())
         .collect();
-    args.extend(["fetch", "--prune", "--progress", "--", active.as_str()].map(String::from));
-    let mut cmd = GitCmd::new(args.clone());
-    cmd.prompts = Prompts::Refuse;
-    cmd.remote_addresses = addresses;
-    cmd.unlogged = true;
-    // Every exit code comes back as output, so a failure is logged with its code.
-    cmd.ok_codes = (0..=255).collect();
-    let started_ms = epoch_ms();
-    let clock = Instant::now();
-    let result = turn
-        .run_as(cmd, PromptOperation::Fetch, None, &cancel)
-        .await;
-    let duration = u32::try_from(clock.elapsed().as_millis()).unwrap_or(u32::MAX);
-    let log = |exit_code: Option<i32>, output: &str| {
+    args.extend(["fetch", "--prune", "--progress"].map(String::from));
+    let log = |args: &[String], exit_code: Option<i32>, output: &str| {
+        let duration = u32::try_from(clock.elapsed().as_millis()).unwrap_or(u32::MAX);
         turn.runner().log_automatic(
             turn.repo_id(),
-            &args,
+            args,
             started_ms,
             duration,
             exit_code,
@@ -122,34 +111,134 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
             replaces,
         )
     };
+    // Failed before Git's fetch ran: logged under the fetch it was going to run.
+    let failed_early = |args: &[String], mut e: CoreError| {
+        let output = match &e.detail {
+            Some(detail) => format!("{}\n{detail}", e.message),
+            None => e.message.clone(),
+        };
+        e.log_entry = Some(log(args, None, &output));
+        BackgroundFetch::Failed(e)
+    };
+
+    let active = match active_remote(turn).await {
+        Ok(Some(active)) => active,
+        Ok(None) => return BackgroundFetch::NoRemote,
+        Err(e) if e.kind == ErrorKind::Cancelled => return BackgroundFetch::Cancelled,
+        Err(e) => return failed_early(&args, e),
+    };
+    args.extend(["--".to_string(), active.clone()]);
+    let addresses = match remote_addresses(turn, std::slice::from_ref(&active)) {
+        Ok(addresses) => addresses,
+        Err(e) => return failed_early(&args, e),
+    };
+    let before = match snapshot(turn) {
+        Ok(refs) => refs,
+        Err(e) => return failed_early(&args, e),
+    };
+
+    // Git's last lines, already redacted: the words of a fetch stopped at the limit.
+    let heard = Arc::new(Mutex::new(VecDeque::<String>::new()));
+    let mut cmd = GitCmd::new(args.clone());
+    cmd.prompts = Prompts::Refuse;
+    cmd.remote_addresses = addresses;
+    cmd.unlogged = true;
+    // Every exit code comes back as output, so a failure is logged with its code.
+    cmd.ok_codes = (0..=255).collect();
+    cmd.on_stderr_line = Some({
+        let heard = heard.clone();
+        Box::new(move |line: &str| {
+            let mut heard = heard.lock().unwrap_or_else(|e| e.into_inner());
+            heard.push_back(line.to_string());
+            if heard.len() > HEARD_LINES {
+                heard.pop_front();
+            }
+        })
+    });
+    // A token of the command's own: stopped by the turn's token or by the limit.
+    let stop = CancelToken::new();
+    let run = turn.run_as(cmd, PromptOperation::Fetch, None, &stop);
+    tokio::pin!(run);
+    let mut timed_out = false;
+    let result = tokio::select! {
+        result = &mut run => result,
+        _ = cancel.cancelled() => {
+            stop.cancel();
+            (&mut run).await
+        }
+        _ = tokio::time::sleep_until(deadline) => {
+            timed_out = true;
+            stop.cancel();
+            (&mut run).await
+        }
+    };
+    if timed_out && !cancel.is_cancelled() {
+        let heard = heard.lock().unwrap_or_else(|e| e.into_inner());
+        let said = heard
+            .iter()
+            .map(|l| l.trim_end())
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let words = if said.is_empty() {
+            timed_out_words()
+        } else {
+            said
+        };
+        let entry = log(&args, None, &words);
+        return BackgroundFetch::Failed(CoreError {
+            kind: ErrorKind::GitFailed,
+            message: timed_out_words(),
+            detail: Some(words),
+            log_entry: Some(entry),
+        });
+    }
     let out = match result {
         Ok(out) => out,
         Err(e) if e.kind == ErrorKind::Cancelled => return BackgroundFetch::Cancelled,
         // Ended by a signal, or Git could not start.
         Err(mut e) => {
             let output = e.detail.clone().unwrap_or_else(|| e.message.clone());
-            e.log_entry = Some(log(None, &output));
+            e.log_entry = Some(log(&args, None, &output));
             return BackgroundFetch::Failed(e);
         }
     };
     let output = format!("{}{}", String::from_utf8_lossy(&out.stdout), out.stderr);
     if out.code != 0 {
         let mut err = turn.failure(&out, &args);
-        err.log_entry = Some(log(Some(out.code), &output));
+        err.log_entry = Some(log(&args, Some(out.code), &output));
         return BackgroundFetch::Failed(err);
     }
     match snapshot(turn) {
         Ok(after) if after == before => BackgroundFetch::Unchanged,
         // Unreadable now: logged as a change, so the window reads the references again.
         _ => BackgroundFetch::Changed {
-            log_entry: log(Some(0), &output),
+            log_entry: log(&args, Some(0), &output),
         },
     }
 }
 
+/// How many of Git's last output lines a fetch stopped at [`LIMIT`] is told with.
+const HEARD_LINES: usize = 20;
+
+/// Why a fetch stopped at [`LIMIT`] failed, when Git printed nothing.
+fn timed_out_words() -> String {
+    format!(
+        "The remote did not answer within {} seconds.",
+        LIMIT.as_secs()
+    )
+}
+
 /// The active remote, chosen as the toolbar's Fetch chooses it: among the names `git
-/// remote` lists (run unlogged), by the in-process resolver. `None` with no usable remote.
+/// remote` lists (run unlogged), by the in-process resolver. `None` with no usable remote;
+/// a repository whose configuration names no remote, read in-process, starts no Git
+/// process at all.
 async fn active_remote(turn: &WriteTurn<'_>) -> Result<Option<String>> {
+    let gix = turn.repo().gix_for_read()?;
+    if gix.remote_names().is_empty() {
+        return Ok(None);
+    }
+    // A remote's name reaches Git only when Git itself lists it.
     let mut cmd = GitCmd::new(["remote"]);
     cmd.prompts = Prompts::Refuse;
     cmd.unlogged = true;
@@ -162,7 +251,6 @@ async fn active_remote(turn: &WriteTurn<'_>) -> Result<Option<String>> {
     if remotes.is_empty() {
         return Ok(None);
     }
-    let gix = turn.repo().gix_for_read()?;
     Ok(crate::read::refs::active_remote(&gix, &remotes))
 }
 

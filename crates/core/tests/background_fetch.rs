@@ -333,3 +333,151 @@ async fn a_pull_of_a_named_branch_stops_it_and_takes_the_turn() {
     assert!(matches!(outcome, BackgroundFetch::Cancelled), "{outcome:?}");
     assert_eq!(pull.unwrap_err().kind, ErrorKind::Cancelled);
 }
+
+/// A writer for `repo` whose Git is a stand-in that notes each run (its first argument
+/// that is not a `-c` option) in `log`, then runs the real Git.
+fn counting_writer(
+    repo: &TestRepo,
+    dir: &std::path::Path,
+) -> (memegit_core::write::RepoWriter, std::path::PathBuf) {
+    use std::sync::Arc;
+    let real = memegit_core::platform::locate_git().expect("locate git");
+    let log = dir.join("git-runs");
+    let wrapper = dir.join("git");
+    common::write_executable(
+        &wrapper,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            log.display(),
+            real.path.display()
+        ),
+    );
+    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    env.extend(repo.isolation_env());
+    let git = memegit_core::platform::GitLocation {
+        path: wrapper,
+        version: real.version,
+    };
+    let runner = memegit_core::write::GitRunner::new(
+        git,
+        memegit_core::write::EnvSource::fixed(env),
+        Arc::new(memegit_core::oplog::OpLog::new(|_| {})),
+        None,
+        None,
+    );
+    (
+        memegit_core::write::RepoWriter::new(repo.repo(), Arc::new(runner), 1),
+        log,
+    )
+}
+
+fn runs(log: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_repository_with_no_remote_starts_no_git_process() {
+    let repo = TestRepo::new();
+    repo.commit("base");
+    let dir = tempfile::tempdir().unwrap();
+    let (writer, log) = counting_writer(&repo, dir.path());
+    let outcome = writer.background_fetch(None, &CancelToken::new()).await;
+    assert!(matches!(outcome, BackgroundFetch::NoRemote), "{outcome:?}");
+    assert_eq!(runs(&log), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn nothing_new_starts_three_git_processes() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    let dir = tempfile::tempdir().unwrap();
+    let (writer, log) = counting_writer(&local, dir.path());
+    let outcome = writer.background_fetch(None, &CancelToken::new()).await;
+    assert!(matches!(outcome, BackgroundFetch::Unchanged), "{outcome:?}");
+    // `git remote` (a remote's name reaches Git only when Git lists it), the
+    // `core.sshCommand` probe (see the runner), and the fetch.
+    let runs = runs(&log);
+    assert_eq!(runs.len(), 3, "{runs:?}");
+    assert_eq!(runs[0], "remote");
+    assert_eq!(runs[1], "config --get core.sshCommand");
+    assert!(
+        runs[2].ends_with("fetch --prune --progress -- origin"),
+        "{runs:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_remote_that_never_answers_is_a_failure_after_30_seconds() {
+    use memegit_core::write::background_fetch::LIMIT;
+    assert_eq!(LIMIT, Duration::from_secs(30));
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    let port = silent_http_server();
+    local.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        &format!("http://127.0.0.1:{port}/x.git"),
+    ]);
+    let (writer, oplog) = local.writer();
+    let started = tokio::time::Instant::now();
+    let BackgroundFetch::Failed(err) = writer.background_fetch(Some(77), &CancelToken::new()).await
+    else {
+        panic!("expected a failure");
+    };
+    assert!(started.elapsed() >= LIMIT);
+    // Git printed nothing: the words say why it stopped.
+    assert_eq!(
+        err.detail.as_deref(),
+        Some("The remote did not answer within 30 seconds.")
+    );
+    let log = oplog.list();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(Some(log[0].seq), err.log_entry);
+    assert!(log[0].automatic);
+    assert_eq!(log[0].replaces, Some(77));
+    assert_eq!(
+        log[0].output,
+        "The remote did not answer within 30 seconds."
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failure_before_git_fetch_runs_is_one_line_of_the_streak() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    let (writer, oplog) = local.writer();
+    local.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "file:///nonexistent/memegit/x.git",
+    ]);
+    let BackgroundFetch::Failed(first) = writer.background_fetch(None, &CancelToken::new()).await
+    else {
+        panic!("expected a failure");
+    };
+    let first_seq = first.log_entry.unwrap();
+    // A configuration nobody can read: it fails before `git fetch` runs.
+    let config = local.path().join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("[unreadable\n");
+    std::fs::write(&config, text).unwrap();
+    let BackgroundFetch::Failed(second) = writer
+        .background_fetch(Some(first_seq), &CancelToken::new())
+        .await
+    else {
+        panic!("expected a failure");
+    };
+    let second_seq = second.log_entry.expect("logged");
+    let log = oplog.list();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(log[0].seq, second_seq);
+    assert_eq!(log[0].replaces, Some(first_seq));
+    assert!(log[0].automatic);
+    assert!(!log[0].output.is_empty());
+}

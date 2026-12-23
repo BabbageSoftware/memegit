@@ -69,11 +69,22 @@ You need:
   `Auto fetch failing` in red, and the receipt of your last step is still beside it.
 - [ ] Wait thirty seconds: no further notification; the operation log keeps one automatic
   failed line, its time moving forward (replaced, not repeated).
+- [ ] After the second failure, click the notification's `Show in operation log`: the
+  operation log opens on the streak's current line (not "no longer kept").
 - [ ] `git remote set-url origin ~/af-smoke/remote.git`. Within ten seconds `Auto fetch
   failing` goes.
+- [ ] Set it failing again, then press Fetch by hand once the address is fixed: `Auto fetch
+  failing` goes at once.
+- [ ] `git remote set-url origin http://10.255.255.1/x.git` (an address that never answers):
+  thirty seconds later the notification appears with `The remote did not answer within 30
+  seconds.` (or Git's own words); a second tab's background fetches go on meanwhile once
+  you switch to it.
 
 ## 6. Active tab, hidden window, by hand, off
 
+- [ ] Quit and relaunch: the window comes up first; the restored active tab, last fetched
+  more than ten seconds ago, is fetched just after (its tip's `Last fetched` shows the time
+  of the last fetch before the relaunch until then).
 - [ ] Open `~/af-smoke/lonely` (no remote): nothing is fetched and nothing is logged.
 - [ ] Switch back to `work` after more than ten seconds: the tip's `Last fetched` time jumps
   to now (a catch-up fetch at once).

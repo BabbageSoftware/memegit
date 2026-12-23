@@ -165,6 +165,15 @@ function update(pick: (n: Notification) => boolean, change: (n: Notification) =>
 }
 
 /** Its card goes; the notification stays in the inbox. */
+/**
+ * Points notification `id` at log line `logEntry`, quietly (not raised again): the line it
+ * pointed at was replaced, as a failure streak of auto fetch replaces its line.
+ */
+export function setLogEntry(id: number, logEntry: number): void {
+  if (!list.some((o) => o.id === id && o.logEntry !== logEntry)) return;
+  set(list.map((o) => (o.id === id ? { ...o, logEntry } : o)));
+}
+
 export function dismissCard(id: number): void {
   update((n) => n.id === id && n.card, (n) => ({ ...n, card: false }));
 }

@@ -15,6 +15,7 @@ use memegit_core::write::remote_ops::{self, CloneUrl, ForcedPush, GithubRemote, 
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
+use crate::auto_fetch::ByHand;
 use crate::events::{ClonePasswordIgnored, op_progress, repo_changed};
 use crate::state::{AppState, RepoId, RepoInfo};
 
@@ -119,7 +120,7 @@ pub async fn fetch(
         .fetch(Some(op.id()), op_progress(&app, &op_id), op.cancel_token())
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
-    crate::auto_fetch::by_hand(&app, id, result.is_ok());
+    crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()));
     result
 }
 
@@ -137,7 +138,7 @@ pub async fn fetch_all(
         .fetch_all(Some(op.id()), op_progress(&app, &op_id), op.cancel_token())
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
-    crate::auto_fetch::by_hand(&app, id, result.is_ok());
+    crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()));
     result
 }
 
@@ -160,7 +161,7 @@ pub async fn pull(
         id,
         vec![ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs],
     );
-    crate::auto_fetch::by_hand(&app, id, result.is_ok());
+    crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()));
     result
 }
 
@@ -192,7 +193,7 @@ pub async fn pull_branch(
         id,
         vec![ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs],
     );
-    crate::auto_fetch::by_hand(&app, id, result.is_ok());
+    crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()));
     result
 }
 
@@ -226,8 +227,9 @@ pub async fn push(
         )
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
-    // A push fetches nothing, but restarts the interval as the design asks.
-    crate::auto_fetch::by_hand(&app, id, false);
+    // A push fetches nothing, but restarts the interval as the design asks; one that
+    // reached the remote ends a failure streak.
+    crate::auto_fetch::by_hand(&app, id, ByHand::push(result.is_ok()));
     result
 }
 

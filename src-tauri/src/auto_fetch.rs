@@ -2,21 +2,28 @@
 //! background every `auto_fetch_seconds` (0: off), invisible until it has something to
 //! say. The interface does not run it; it only says whether the window is visible.
 //!
-//! - Only the active tab's repository is fetched. A tab's interval starts when it is
-//!   first active; a tab made active whose last fetch is older than the interval is
-//!   fetched at once.
-//! - Paused while the window is hidden; when it is shown again and a fetch is overdue,
-//!   one runs at once.
+//! - Only the active tab's repository is fetched. A tab's interval is measured from its
+//!   last fetch: `FETCH_HEAD`'s modification time the first time the timer sees the tab
+//!   (one `stat`, no Git process), then the timer's own. A tab made active whose last
+//!   fetch is older than the interval (or that was never fetched) is fetched at once.
+//! - Nothing runs until the window is first shown ([`AutoFetch::set_visible`]), so the
+//!   launch never waits for a fetch. Paused while the window is hidden; when it is shown
+//!   again and a fetch is overdue, one runs at once.
+//! - A fetch still running when its tab stops being the active tab, or when the window is
+//!   hidden, is stopped; that is no failure. The core stops one that runs past its limit
+//!   ([`memegit_core::write::background_fetch::LIMIT`]), which is a failure.
 //! - A fetch by hand (Fetch, Fetch all, Pull, Push) restarts the interval
-//!   ([`AutoFetch::by_hand`]). So does every background fetch, whatever its end; one
+//!   ([`AutoFetch::by_hand`]); one that succeeded (a push that reached the remote too)
+//!   ends a failure streak. So does every background fetch, whatever its end; one
 //!   skipped because a write held the turn is tried again after [`BUSY_RETRY`].
 //! - A new interval takes effect at once ([`AutoFetch::set_seconds`]); turned on from 0,
-//!   the interval starts then.
+//!   a tab whose last fetch is older than the interval is fetched at once.
 //! - A fetch that brought something in updates the window as a fetch by hand does
 //!   ([`Host::changed`]); one that brought nothing does nothing.
 //! - Failures: the first of a streak is reported ([`Host::failed`]) and the status says
-//!   failing; the rest of the streak is quiet, each one's log line replacing the last;
-//!   the first success clears the status.
+//!   failing; the rest of the streak is quiet, each one's log line replacing the last.
+//!   The status names the streak's current line, so the notification's link opens it.
+//!   The first success clears the status.
 //! - A tab closed or gone while its fetch runs has the fetch cancelled, and nothing is
 //!   reported for it.
 //!
@@ -25,8 +32,10 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::SystemTime;
 
 use memegit_core::CoreError;
 use memegit_core::write::CancelToken;
@@ -52,6 +61,8 @@ pub trait Host: Send + Sync + 'static {
     fn active(&self) -> Option<RepoId>;
     /// Whether tab `id` is open, and its folder there.
     fn is_open(&self, id: RepoId) -> bool;
+    /// How long ago `id` was last fetched, by anyone; `None` when never (or unknown).
+    fn since_fetched(&self, id: RepoId) -> Option<Duration>;
     /// A background fetch of `id`, replacing log line `replaces`; `cancel` stops it.
     fn fetch(&self, id: RepoId, replaces: Option<u64>, cancel: CancelToken) -> FetchFuture;
     /// `id`'s references changed: the window updates as after a fetch by hand.
@@ -71,14 +82,42 @@ pub struct FetchStatus {
     /// since the Unix epoch. A plain TypeScript `number`: never near 2^53.
     #[specta(type = Option<i32>)]
     pub last_fetched_ms: Option<i64>,
+    /// While failing: the operation log line of the streak's last failure, which the
+    /// streak's notification opens.
+    #[specta(type = Option<u32>)]
+    pub log_entry: Option<u64>,
+}
+
+/// A fetch or push by hand, as the timer counts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ByHand {
+    /// It failed: the interval restarts, the streak goes on.
+    Failed,
+    /// A push that reached the remote: the streak ends.
+    Pushed,
+    /// A fetch (Fetch, Fetch all, Pull) that succeeded: the streak ends, and this is the
+    /// last fetch.
+    Fetched,
+}
+
+impl ByHand {
+    /// A fetch by hand that succeeded (`ok`) or failed.
+    pub fn fetch(ok: bool) -> ByHand {
+        if ok { ByHand::Fetched } else { ByHand::Failed }
+    }
+
+    /// A push by hand that reached the remote (`ok`) or failed.
+    pub fn push(ok: bool) -> ByHand {
+        if ok { ByHand::Pushed } else { ByHand::Failed }
+    }
 }
 
 /// One repository's fetch status as the timer keeps it.
+/// Its `status.log_entry` is the log line of the streak's last failure, which the next
+/// one replaces.
 #[derive(Clone, Copy, Default)]
 struct Streak {
     status: FetchStatus,
-    /// The log line of the streak's last failure, which the next one replaces.
-    failed_entry: Option<u64>,
 }
 
 #[derive(Default)]
@@ -108,12 +147,12 @@ pub struct AutoFetch {
 }
 
 impl AutoFetch {
-    /// A timer fetching every `seconds` (0: off), the window visible.
+    /// A timer fetching every `seconds` (0: off), idle until the window says it is shown.
     pub fn new(seconds: u32) -> Self {
         AutoFetch {
             inner: Mutex::new(Inner {
                 seconds,
-                visible: true,
+                visible: false,
                 ..Inner::default()
             }),
             wake: Notify::new(),
@@ -122,14 +161,7 @@ impl AutoFetch {
 
     /// A new interval, in effect at once: a tab whose last fetch is older is fetched now.
     pub fn set_seconds(&self, seconds: u32) {
-        {
-            let mut inner = self.lock();
-            // Turned on: every interval starts now.
-            if inner.seconds == 0 {
-                inner.started.clear();
-            }
-            inner.seconds = seconds;
-        }
+        self.lock().seconds = seconds;
         self.poke();
     }
 
@@ -145,18 +177,24 @@ impl AutoFetch {
         self.wake.notify_one();
     }
 
-    /// Repository `id` was fetched by hand, or pushed to: its interval starts again.
-    /// `fetched`: a fetch that succeeded, which is now its last fetch. Returns the status
-    /// to tell the interface when it changed.
-    pub fn by_hand(&self, id: RepoId, fetched: bool) -> Option<FetchStatus> {
+    /// Repository `id` was fetched by hand, or pushed to: its interval starts again. A
+    /// success ends a failure streak; a fetch that succeeded is now its last fetch.
+    /// Returns the status to tell the interface when it changed.
+    pub fn by_hand(&self, id: RepoId, by_hand: ByHand) -> Option<FetchStatus> {
         let status = {
             let mut inner = self.lock();
             inner.started.insert(id, Instant::now());
             let streak = inner.streaks.entry(id).or_default();
-            fetched.then(|| {
+            let was_failing = streak.status.failing;
+            if by_hand != ByHand::Failed {
+                streak.status.failing = false;
+                streak.status.log_entry = None;
+            }
+            if by_hand == ByHand::Fetched {
                 streak.status.last_fetched_ms = Some(epoch_ms());
-                streak.status
-            })
+            }
+            (by_hand == ByHand::Fetched || (by_hand == ByHand::Pushed && was_failing))
+                .then_some(streak.status)
         };
         self.poke();
         status
@@ -175,7 +213,12 @@ impl AutoFetch {
     pub async fn run<H: Host>(self: Arc<Self>, host: Arc<H>) {
         loop {
             self.forget_closed(&*host);
-            match self.next(host.active(), Instant::now()) {
+            let active = host.active();
+            // A tab the timer has not seen yet: its last fetch, asked with no lock held.
+            let seed = active
+                .filter(|id| !self.lock().started.contains_key(id))
+                .map(|id| host.since_fetched(id));
+            match self.next(active, seed, Instant::now()) {
                 Next::Idle => self.wake.notified().await,
                 Next::At(due) => {
                     tokio::select! {
@@ -188,12 +231,23 @@ impl AutoFetch {
         }
     }
 
-    fn next(&self, active: Option<RepoId>, now: Instant) -> Next {
+    /// `seed`: for a tab not seen yet, how long ago it was last fetched (`Some(None)`:
+    /// never), which is when its interval started.
+    fn next(&self, active: Option<RepoId>, seed: Option<Option<Duration>>, now: Instant) -> Next {
         let mut inner = self.lock();
         let (Some(id), true, seconds @ 1..) = (active, inner.visible, inner.seconds) else {
             return Next::Idle;
         };
-        let due = *inner.started.entry(id).or_insert(now) + Duration::from_secs(seconds.into());
+        let interval = Duration::from_secs(seconds.into());
+        let start = match (inner.started.get(&id), seed) {
+            (Some(start), _) => *start,
+            (None, Some(Some(age))) if age < interval => now.checked_sub(age).unwrap_or(now),
+            // Never fetched, or not since the interval: at once.
+            (None, Some(_)) => return Next::Now(id),
+            // Not asked (it was seen a moment ago): the interval starts now.
+            (None, None) => now,
+        };
+        let due = *inner.started.entry(id).or_insert(start) + interval;
         if due <= now {
             Next::Now(id)
         } else {
@@ -203,15 +257,20 @@ impl AutoFetch {
 
     /// One background fetch of `id`, and what follows from it.
     async fn fetch(&self, host: &impl Host, id: RepoId) {
-        let replaces = self.lock().streaks.get(&id).and_then(|s| s.failed_entry);
+        let replaces = self
+            .lock()
+            .streaks
+            .get(&id)
+            .and_then(|s| s.status.log_entry);
         let cancel = CancelToken::new();
         let mut fetch = host.fetch(id, replaces, cancel.clone());
         let outcome = loop {
             tokio::select! {
                 outcome = &mut fetch => break outcome,
-                // Woken while it runs: its tab may have closed.
+                // Woken while it runs: its tab may have closed or be in the background, or
+                // the window hidden. Stopped then, which is no failure.
                 _ = self.wake.notified() => {
-                    if !host.is_open(id) {
+                    if !host.is_open(id) || host.active() != Some(id) || !self.lock().visible {
                         cancel.cancel();
                     }
                 }
@@ -240,8 +299,8 @@ impl AutoFetch {
                     streak.status = FetchStatus {
                         failing: false,
                         last_fetched_ms: Some(epoch_ms()),
+                        log_entry: None,
                     };
-                    streak.failed_entry = None;
                     Report::Fetched {
                         changed: matches!(outcome, BackgroundFetch::Changed { .. }),
                         status: streak.status,
@@ -250,11 +309,10 @@ impl AutoFetch {
                 BackgroundFetch::Failed(error) => {
                     let first = !streak.status.failing;
                     streak.status.failing = true;
-                    streak.failed_entry = error.log_entry;
-                    if first {
-                        Report::FirstFailure(error, streak.status)
-                    } else {
-                        Report::Nothing
+                    streak.status.log_entry = error.log_entry;
+                    Report::Failure {
+                        first: first.then_some(error),
+                        status: streak.status,
                     }
                 }
                 BackgroundFetch::Busy | BackgroundFetch::NoRemote | BackgroundFetch::Cancelled => {
@@ -269,8 +327,10 @@ impl AutoFetch {
                 }
                 host.status(id, status);
             }
-            Report::FirstFailure(error, status) => {
-                host.failed(id, error);
+            Report::Failure { first, status } => {
+                if let Some(error) = first {
+                    host.failed(id, error);
+                }
                 host.status(id, status);
             }
             Report::Nothing => {}
@@ -300,8 +360,30 @@ impl AutoFetch {
 /// What one background fetch has to tell, worked out under the lock and told after it.
 enum Report {
     Nothing,
-    Fetched { changed: bool, status: FetchStatus },
-    FirstFailure(CoreError, FetchStatus),
+    Fetched {
+        changed: bool,
+        status: FetchStatus,
+    },
+    /// A failure: `first` holds the error of a streak's first one, which is notified.
+    Failure {
+        first: Option<CoreError>,
+        status: FetchStatus,
+    },
+}
+
+/// When the repository whose Git directory is `git_dir` was last fetched, by anyone:
+/// `FETCH_HEAD`'s modification time (Git rewrites it on every fetch). One `stat`, no Git
+/// process. `None` when it was never fetched.
+pub fn fetch_head_modified(git_dir: &Path) -> Option<SystemTime> {
+    std::fs::metadata(git_dir.join("FETCH_HEAD"))
+        .and_then(|m| m.modified())
+        .ok()
+}
+
+/// `at` in milliseconds since the Unix epoch.
+pub fn epoch_ms_of(at: SystemTime) -> Option<i64> {
+    let since = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_millis()).ok()
 }
 
 fn epoch_ms() -> i64 {
@@ -328,13 +410,13 @@ pub struct AutoFetchFailed {
     pub error: CoreError,
 }
 
-/// Tells the timer of repository `id` fetched by hand or pushed to (`fetched`: a fetch
-/// that succeeded), and the interface of its new status.
-pub fn by_hand(app: &AppHandle, id: RepoId, fetched: bool) {
+/// Tells the timer of repository `id` fetched by hand or pushed to, and the interface of
+/// its new status.
+pub fn by_hand(app: &AppHandle, id: RepoId, by_hand: ByHand) {
     let Some(timer) = app.try_state::<Arc<AutoFetch>>() else {
         return;
     };
-    if let Some(status) = timer.by_hand(id, fetched)
+    if let Some(status) = timer.by_hand(id, by_hand)
         && let Err(e) = (FetchStatusChanged { id, status }).emit(app)
     {
         eprintln!("memegit: could not send FetchStatusChanged: {e}");
@@ -353,6 +435,13 @@ impl Host for AppHost {
         self.0
             .try_state::<AppState>()
             .is_some_and(|state| state.repo(id).is_ok())
+    }
+
+    fn since_fetched(&self, id: RepoId) -> Option<Duration> {
+        let repo = self.0.try_state::<AppState>()?.repo(id).ok()?;
+        let at = fetch_head_modified(repo.git_dir())?;
+        // A time in the future (a clock moved back): just now.
+        Some(SystemTime::now().duration_since(at).unwrap_or_default())
     }
 
     fn fetch(&self, id: RepoId, replaces: Option<u64>, cancel: CancelToken) -> FetchFuture {
@@ -409,7 +498,8 @@ mod tests {
     enum Seen {
         Fetch(RepoId, Option<u64>, u64),
         Changed(RepoId),
-        Status(RepoId, bool),
+        /// Failing, and the streak's current log line.
+        Status(RepoId, bool, Option<u64>),
         Failed(RepoId, Option<u64>),
     }
 
@@ -426,6 +516,8 @@ mod tests {
         open: Mutex<HashSet<RepoId>>,
         script: Mutex<VecDeque<Script>>,
         seen: Mutex<Vec<Seen>>,
+        /// When each repository was last fetched (`FETCH_HEAD`); absent: never.
+        fetched: Mutex<HashMap<RepoId, Instant>>,
     }
 
     impl Fake {
@@ -436,7 +528,16 @@ mod tests {
                 open: Mutex::new(open.iter().map(|id| RepoId(*id)).collect()),
                 script: Mutex::new(VecDeque::new()),
                 seen: Mutex::new(Vec::new()),
+                // Fetched just now, unless a test says otherwise.
+                fetched: Mutex::new(
+                    open.iter()
+                        .map(|id| (RepoId(*id), Instant::now()))
+                        .collect(),
+                ),
             })
+        }
+        fn never_fetched(&self, id: u32) {
+            self.fetched.lock().unwrap().remove(&RepoId(id));
         }
         fn then(&self, script: Script) {
             self.script.lock().unwrap().push_back(script);
@@ -470,6 +571,10 @@ mod tests {
         fn is_open(&self, id: RepoId) -> bool {
             self.open.lock().unwrap().contains(&id)
         }
+        fn since_fetched(&self, id: RepoId) -> Option<Duration> {
+            let at = self.fetched.lock().unwrap().get(&id).copied()?;
+            Some(Instant::now() - at)
+        }
         fn fetch(&self, id: RepoId, replaces: Option<u64>, cancel: CancelToken) -> FetchFuture {
             let at = (Instant::now() - self.start).as_secs();
             self.record(Seen::Fetch(id, replaces, at));
@@ -491,7 +596,7 @@ mod tests {
             self.record(Seen::Changed(id));
         }
         fn status(&self, id: RepoId, status: FetchStatus) {
-            self.record(Seen::Status(id, status.failing));
+            self.record(Seen::Status(id, status.failing, status.log_entry));
         }
         fn failed(&self, id: RepoId, error: CoreError) {
             self.record(Seen::Failed(id, error.log_entry));
@@ -502,6 +607,7 @@ mod tests {
     fn start(seconds: u32, host: &Arc<Fake>) -> Arc<AutoFetch> {
         let timer = Arc::new(AutoFetch::new(seconds));
         tokio::spawn(timer.clone().run(host.clone()));
+        timer.set_visible(true);
         timer
     }
 
@@ -545,19 +651,21 @@ mod tests {
         let timer = start(0, &host);
         pass(600).await;
         assert!(host.fetches().is_empty());
-        // Turned on: the interval starts now.
+        // Turned on: last fetched 600 s ago, so at once.
         timer.set_seconds(60);
+        settle().await;
+        assert_eq!(host.fetches(), [(1, 600)]);
         pass(30).await;
-        assert!(host.fetches().is_empty());
+        assert_eq!(host.fetches().len(), 1);
         // Shorter than the time since the interval started: a fetch at once.
         timer.set_seconds(10);
         settle().await;
-        assert_eq!(host.fetches(), [(1, 630)]);
+        assert_eq!(host.fetches(), [(1, 600), (1, 630)]);
         pass(11).await;
-        assert_eq!(host.fetches(), [(1, 630), (1, 640)]);
+        assert_eq!(host.fetches(), [(1, 600), (1, 630), (1, 640)]);
         timer.set_seconds(0);
         pass(600).await;
-        assert_eq!(host.fetches().len(), 2);
+        assert_eq!(host.fetches().len(), 3);
     }
 
     #[tokio::test(start_paused = true)]
@@ -583,7 +691,9 @@ mod tests {
         let timer = start(60, &host);
         pass(50).await;
         assert_eq!(
-            timer.by_hand(RepoId(1), true).map(|s| s.failing),
+            timer
+                .by_hand(RepoId(1), ByHand::fetch(true))
+                .map(|s| s.failing),
             Some(false)
         );
         assert!(timer.status(RepoId(1)).last_fetched_ms.is_some());
@@ -593,7 +703,7 @@ mod tests {
         assert_eq!(host.fetches(), [(1, 110)]);
         // A push restarts it too, but is no fetch.
         pass(30).await;
-        assert_eq!(timer.by_hand(RepoId(1), false), None);
+        assert_eq!(timer.by_hand(RepoId(1), ByHand::push(true)), None);
         pass(59).await;
         assert_eq!(host.fetches().len(), 1);
         pass(2).await;
@@ -602,23 +712,65 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_tab_made_active_is_fetched_at_once_when_overdue() {
-        let host = Fake::new(&[1, 2]);
+        let host = Fake::new(&[1, 2, 3]);
+        host.never_fetched(3);
         let timer = start(60, &host);
-        settle().await;
+        pass(30).await;
+        // Tab 2, fetched 30 s ago: it waits the rest of its interval.
         host.activate(2);
         timer.poke();
-        pass(1).await;
-        // Tab 2 was never active: its interval starts now, no fetch yet.
+        pass(29).await;
         assert!(host.fetches().is_empty());
+        pass(2).await;
+        assert_eq!(host.fetches(), [(2, 60)]);
+        // Tab 3, never fetched: at once.
+        host.activate(3);
+        timer.poke();
+        settle().await;
+        assert_eq!(host.fetches(), [(2, 60), (3, 61)]);
+        // Tab 1, whose last fetch is older than the interval: at once.
+        pass(10).await;
         host.activate(1);
         timer.poke();
-        pass(150).await;
-        // Only the active tab: 1 at 60 and 120.
-        assert_eq!(host.fetches(), [(1, 60), (1, 120)]);
+        settle().await;
+        assert_eq!(host.fetches(), [(2, 60), (3, 61), (1, 71)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_fetched_before_the_window_is_up() {
+        let host = Fake::new(&[1]);
+        host.never_fetched(1);
+        let timer = Arc::new(AutoFetch::new(60));
+        tokio::spawn(timer.clone().run(host.clone()));
+        pass(600).await;
+        assert!(host.fetches().is_empty());
+        timer.set_visible(true);
+        settle().await;
+        assert_eq!(host.fetches(), [(1, 600)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fetch_still_running_is_stopped_by_a_tab_switch_or_a_hide() {
+        let host = Fake::new(&[1, 2]);
+        host.then(Script::Hangs);
+        host.then(Script::Hangs);
+        let timer = start(60, &host);
+        pass(61).await;
+        assert_eq!(host.fetches(), [(1, 60)]);
+        // Tab 2 shown: tab 1's fetch stops, and tab 2 (fetched 61 s ago) is fetched.
         host.activate(2);
         timer.poke();
         settle().await;
-        assert_eq!(host.fetches(), [(1, 60), (1, 120), (2, 151)]);
+        assert_eq!(host.fetches(), [(1, 60), (2, 61)]);
+        // Hidden: tab 2's fetch stops, and nothing runs while hidden.
+        timer.set_visible(false);
+        settle().await;
+        pass(600).await;
+        assert_eq!(host.fetches().len(), 2);
+        // Neither counts as a failure.
+        assert!(!timer.status(RepoId(1)).failing);
+        assert!(!timer.status(RepoId(2)).failing);
+        assert!(host.seen().iter().all(|s| matches!(s, Seen::Fetch(..))));
     }
 
     #[tokio::test(start_paused = true)]
@@ -633,10 +785,10 @@ mod tests {
             host.seen(),
             [
                 Seen::Fetch(id, None, 60),
-                Seen::Status(id, false),
+                Seen::Status(id, false, None),
                 Seen::Fetch(id, None, 120),
                 Seen::Changed(id),
-                Seen::Status(id, false),
+                Seen::Status(id, false, None),
             ]
         );
     }
@@ -657,25 +809,61 @@ mod tests {
             [
                 Seen::Fetch(id, None, 60),
                 Seen::Failed(id, Some(7)),
-                Seen::Status(id, true),
-                // Quiet, each replacing the line before; no faster after a failure.
+                Seen::Status(id, true, Some(7)),
+                // Quiet, each replacing the line before; no faster after a failure. The
+                // status names the streak's current line, which the notification opens.
                 Seen::Fetch(id, Some(7), 120),
+                Seen::Status(id, true, Some(9)),
                 Seen::Fetch(id, Some(9), 180),
+                Seen::Status(id, true, Some(11)),
             ]
         );
         assert!(timer.status(id).failing);
         pass(120).await;
         assert_eq!(
-            host.seen()[5..],
+            host.seen()[7..],
             [
                 Seen::Fetch(id, Some(11), 240),
-                Seen::Status(id, false),
+                Seen::Status(id, false, None),
                 // A new streak: reported again, and its line replaces nothing.
                 Seen::Fetch(id, None, 300),
                 Seen::Failed(id, Some(20)),
-                Seen::Status(id, true),
+                Seen::Status(id, true, Some(20)),
             ]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_success_by_hand_ends_the_streak() {
+        let host = Fake::new(&[1]);
+        host.then(failure(7));
+        host.then(failure(9));
+        let timer = start(60, &host);
+        let id = RepoId(1);
+        pass(61).await;
+        assert!(timer.status(id).failing);
+        // A fetch that failed by hand changes nothing.
+        assert_eq!(timer.by_hand(id, ByHand::fetch(false)), None);
+        assert!(timer.status(id).failing);
+        // A push that reached the remote ends it, but is no fetch.
+        let status = timer.by_hand(id, ByHand::push(true)).unwrap();
+        assert!(!status.failing);
+        assert_eq!(status.log_entry, None);
+        assert_eq!(status.last_fetched_ms, None);
+        // The next failure starts a new streak: reported, replacing nothing.
+        pass(61).await;
+        assert_eq!(
+            host.seen()[3..],
+            [
+                Seen::Fetch(id, None, 121),
+                Seen::Failed(id, Some(9)),
+                Seen::Status(id, true, Some(9)),
+            ]
+        );
+        // A fetch that succeeded by hand ends it too, and is the last fetch.
+        let status = timer.by_hand(id, ByHand::fetch(true)).unwrap();
+        assert!(!status.failing);
+        assert!(status.last_fetched_ms.is_some());
     }
 
     #[tokio::test(start_paused = true)]
@@ -692,7 +880,7 @@ mod tests {
         assert!(
             host.seen()
                 .iter()
-                .all(|s| matches!(s, Seen::Fetch(..) | Seen::Status(_, false)))
+                .all(|s| matches!(s, Seen::Fetch(..) | Seen::Status(_, false, None)))
         );
     }
 
@@ -722,11 +910,17 @@ mod tests {
     fn every_remote_command_by_hand_restarts_the_interval() {
         let source = include_str!("commands/remote.rs");
         for (command, call) in [
-            ("fetch", "by_hand(&app, id, result.is_ok())"),
-            ("fetch_all", "by_hand(&app, id, result.is_ok())"),
-            ("pull", "by_hand(&app, id, result.is_ok())"),
-            ("pull_branch", "by_hand(&app, id, result.is_ok())"),
-            ("push", "by_hand(&app, id, false)"),
+            ("fetch", "by_hand(&app, id, ByHand::fetch(result.is_ok()))"),
+            (
+                "fetch_all",
+                "by_hand(&app, id, ByHand::fetch(result.is_ok()))",
+            ),
+            ("pull", "by_hand(&app, id, ByHand::fetch(result.is_ok()))"),
+            (
+                "pull_branch",
+                "by_hand(&app, id, ByHand::fetch(result.is_ok()))",
+            ),
+            ("push", "by_hand(&app, id, ByHand::push(result.is_ok()))"),
         ] {
             let start = source
                 .find(&format!("pub async fn {command}("))
@@ -738,6 +932,15 @@ mod tests {
                 "{command} does not restart the auto fetch interval"
             );
         }
+    }
+
+    #[test]
+    fn the_last_fetch_is_fetch_heads_modification_time() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(fetch_head_modified(dir.path()), None);
+        std::fs::write(dir.path().join("FETCH_HEAD"), "").unwrap();
+        let at = fetch_head_modified(dir.path()).unwrap();
+        assert!(at.elapsed().unwrap_or_default() < Duration::from_secs(60));
     }
 
     #[tokio::test(start_paused = true)]

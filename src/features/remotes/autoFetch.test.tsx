@@ -4,12 +4,13 @@
  * status bar's receipt), says when the window is hidden, and never sees a background
  * fetch as a write.
  */
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({
   fetchStatus: vi.fn((_id: number): Promise<unknown> => Promise.resolve({ failing: false, last_fetched_ms: null })),
   windowVisible: vi.fn((_visible: boolean) => Promise.resolve(null)),
+  oplogList: vi.fn((): Promise<{ seq: number }[]> => Promise.resolve([])),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const listeners = vi.hoisted(() => ({ map: new Map<string, Listener[]>() }));
@@ -24,6 +25,8 @@ vi.mock("../../ipc/bindings", () => {
 });
 
 import { notifications, clearAll } from "../notify/store";
+import { Card } from "../notify/Card";
+import { bottomPanelState, resetBottomPanel } from "../layout/panelState";
 import { useWriteInFlight, writeInFlight } from "../layout/writeGate";
 import { resetAutoFetchForTests, startAutoFetch, useFetchState, withLastFetched } from "./autoFetch";
 
@@ -50,6 +53,7 @@ beforeEach(() => {
   listeners.map.clear();
   resetAutoFetchForTests();
   clearAll();
+  resetBottomPanel();
 });
 afterEach(cleanup);
 
@@ -95,14 +99,38 @@ test("before it starts nothing is asked and every status is the default", async 
   expect(screen.getByText("false null null")).toBeTruthy();
 });
 
-test("the window's visibility reaches the core's timer", async () => {
-  startAutoFetch(() => {});
-  let state: DocumentVisibilityState = "hidden";
+test("the window's visibility reaches the core's timer, first once the interface is up", async () => {
+  let state: DocumentVisibilityState = "visible";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);
+  startAutoFetch(() => {});
+  // The timer fetches nothing until it hears this.
+  expect(commands.windowVisible.mock.calls).toEqual([[true]]);
+  state = "hidden";
   document.dispatchEvent(new Event("visibilitychange"));
   state = "visible";
   document.dispatchEvent(new Event("visibilitychange"));
-  expect(commands.windowVisible.mock.calls).toEqual([[false], [true]]);
+  expect(commands.windowVisible.mock.calls).toEqual([[true], [false], [true]]);
+});
+
+test("the streak's notification opens the streak's current line, after each failure replaced the last", async () => {
+  startAutoFetch(() => {});
+  await settle();
+  emit("failed", FAILED);
+  emit("status", { id: 1, status: { failing: true, last_fetched_ms: null, log_entry: 12 } });
+  // The second and third failures replace the line before; only the status says so.
+  emit("status", { id: 1, status: { failing: true, last_fetched_ms: null, log_entry: 13 } });
+  emit("status", { id: 1, status: { failing: true, last_fetched_ms: null, log_entry: 14 } });
+  expect(notifications()).toHaveLength(1);
+  expect(notifications()[0]).toMatchObject({ logEntry: 14, count: 1 });
+  commands.oplogList.mockResolvedValueOnce([{ seq: 14 }]);
+  render(<Card n={notifications()[0]} live={false} look="row" onDismiss={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Show in operation log" }));
+  await settle();
+  expect(bottomPanelState()).toMatchObject({ target: 14 });
+  expect(bottomPanelState().missing.size).toBe(0);
+  // A streak ended: the notification keeps its last line.
+  emit("status", { id: 1, status: { failing: false, last_fetched_ms: 9, log_entry: null } });
+  expect(notifications()[0].logEntry).toBe(14);
 });
 
 test("the tip gains Last fetched HH:MM on a line of its own", () => {
