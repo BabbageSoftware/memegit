@@ -1279,3 +1279,72 @@ test("a failed read of the commit's details uncovers a waiting cover", async () 
   expect(coverShown()).toBe(false);
   expect(covered()).toBe(false);
 });
+
+describe("right-clicking the workspace", () => {
+  /** Row 0 carries `feat/x`, drawn from x = 8; the graph sits at the window's origin. */
+  async function showWithPill() {
+    commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+      Promise.resolve({
+        generation: 0,
+        rows: Array.from({ length: end - start }, (_, i) => (start + i === 0 ? { ...row(0), refs: [{ name: "feat/x", kind: "Local" }] } : row(start + i))),
+      }),
+    );
+    textCanvas();
+    render(<Workspace repoId={5} onError={() => {}} />);
+    await screen.findByRole("button", { name: "feat/x" });
+    await frame();
+    await frame();
+  }
+  /** A right-click as WebKit sends it: the press (which closes an open menu), then `contextmenu`. */
+  function rightClick(target: Element, x: number, y: number) {
+    fireEvent.pointerDown(target, { button: 2, buttons: 2, clientX: x, clientY: y });
+    fireEvent.mouseDown(target, { button: 2, buttons: 2, clientX: x, clientY: y });
+    fireEvent.contextMenu(target, { button: 2, clientX: x, clientY: y });
+    fireEvent.pointerUp(target, { button: 2, clientX: x, clientY: y });
+  }
+
+  test("a branch's pill in the graph opens the branch's menu, with the left panel's entries; beside it, the commit's", async () => {
+    await showWithPill();
+    rightClick(screen.getByRole("button", { name: "feat/x" }), 20, 30);
+    const panelItems = within(screen.getByRole("menu", { name: "feat/x" })).getAllByRole("menuitem").map((i) => i.textContent);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    rightClick(graph(), 20, 5);
+    const menu = screen.getByRole("menu", { name: "feat/x" });
+    expect(within(menu).getAllByRole("menuitem").map((i) => i.textContent)).toEqual(panelItems);
+    expect(menu.style.left).toBe("20px");
+    fireEvent.keyDown(menu, { key: "Escape" });
+    rightClick(graph(), 500, 5);
+    expect(screen.getByRole("menu").getAttribute("aria-label")).toBe(`Commit ${oidOf(0).slice(0, 7)}`);
+  });
+
+  test("a second right-click with a menu open: the first closes, the new place's opens, never two; a place with none leaves none", async () => {
+    await showWithPill();
+    rightClick(screen.getByRole("button", { name: "feat/x" }), 20, 30);
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+    rightClick(graph(), 500, 5);
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+    expect(screen.getByRole("menu").getAttribute("aria-label")).toBe(`Commit ${oidOf(0).slice(0, 7)}`);
+    rightClick(graph(), 20, 5);
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+    expect(screen.getByRole("menu").getAttribute("aria-label")).toBe("feat/x");
+    // A heading has no menu.
+    rightClick(screen.getByRole("button", { name: /^Local/ }), 10, 10);
+    expect(screen.queryAllByRole("menu")).toHaveLength(0);
+  });
+
+  test("a secondary press on a divider resizes nothing", async () => {
+    render(<Workspace repoId={5} onError={() => {}} />);
+    await screen.findByText("feat/x");
+    await frame();
+    for (const name of ["Resize references", "Resize details", "Resize branch column"]) {
+      const divider = screen.getByRole("separator", { name });
+      const before = divider.getAttribute("aria-valuenow");
+      for (const press of [{ button: 2, buttons: 2 }, { button: 0, buttons: 1, ctrlKey: true }]) {
+        fireEvent.pointerDown(divider, { ...press, clientX: 300, pointerId: 1 });
+        fireEvent.pointerMove(divider, { buttons: press.buttons, clientX: 360, pointerId: 1 });
+        fireEvent.pointerUp(divider, { clientX: 360, pointerId: 1 });
+      }
+      expect(screen.getByRole("separator", { name }).getAttribute("aria-valuenow"), name).toBe(before);
+    }
+  });
+});

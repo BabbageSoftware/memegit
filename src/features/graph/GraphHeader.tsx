@@ -94,6 +94,8 @@ export function GraphHeader({ refsWidth, onRefsWidth }: Props) {
         style={{ left: refsWidth - (GRAB - 1) / 2, width: GRAB }}
         className="absolute top-0 bottom-0 cursor-col-resize bg-line bg-clip-content px-0.5 outline-none hover:bg-accent hover:bg-clip-border focus-visible:bg-accent focus-visible:bg-clip-border"
         onPointerDown={(e: PointerEvent<HTMLDivElement>) => {
+          // A right click (a Control-click included) resizes nothing.
+          if (e.button !== 0 || e.ctrlKey) return;
           e.currentTarget.setPointerCapture(e.pointerId);
           drag.current = { x: e.clientX, width: refsWidth };
         }}

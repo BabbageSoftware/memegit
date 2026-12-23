@@ -421,6 +421,35 @@ test("Tab on a reference row lists the same items as its context menu", async ()
   }
 });
 
+test("a right-click on a reference row opens its actions, as Tab does; on any other row or a heading, nothing", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("feat");
+  const refRow = optionNamed("feat")!;
+  const shown = fireEvent.contextMenu(refRow, { button: 2, clientX: 40, clientY: 50 });
+  expect(shown).toBe(false);
+  expect(live()).toBe("feat: choose an action");
+  const fromTab = labels();
+  key("Escape");
+  moveTo(optionNamed("feat")!);
+  fireEvent.keyDown(combobox(), { key: "Tab" });
+  expect(labels()).toEqual(fromTab);
+  // In the actions step a right-click runs and opens nothing.
+  const first = screen.getAllByRole("option")[0];
+  fireEvent.contextMenu(first, { button: 2 });
+  expect(labels()).toEqual(fromTab);
+  key("Escape");
+  key("Escape");
+  pressK();
+  type("merge into");
+  const before = labels();
+  fireEvent.contextMenu(screen.getAllByRole("option")[0], { button: 2 });
+  fireEvent.contextMenu(screen.getAllByRole("group")[0].firstElementChild!, { button: 2 });
+  expect(labels()).toEqual(before);
+  expect(screen.getByRole("combobox")).toBeTruthy();
+});
+
 test("Enter on a reference row: switch, reveal, or its actions", async () => {
   commands.branchSwitch.mockResolvedValue(null);
   render(<Harness app={makeApp()} ws={workspace()} />);

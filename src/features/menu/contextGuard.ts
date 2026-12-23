@@ -1,0 +1,72 @@
+/**
+ * The window's one guard on the right button: the browser's own menu (Reload, Inspect
+ * Element) never shows. A right-click gets the system's edit menu only in text entry and in
+ * the terminal; everywhere else its `contextmenu` is cancelled, whether or not a component
+ * opens a menu of its own there, so a place nobody thought of gets no menu at all.
+ *
+ * A secondary press (and a Control-press, which macOS turns into a right-click) outside
+ * text entry also has its `mousedown` default cancelled: it moves no focus and no text
+ * selection. The `contextmenu` that follows still comes (WebKit sends it whatever the
+ * press's default). A Control-click's `click` and `dblclick` are stopped there too, so the
+ * right-click it is selects, jumps and switches nothing.
+ *
+ * Text entry is `TEXT_ENTRY`, the selector of the cursor rule set's text cursor
+ * (`styles/theme.css`, `@layer base`); a test pins the two equal. As there, a button or a
+ * `contenteditable="false"` part inside text entry is not text entry. The terminal (xterm)
+ * handles the right button on its own element: it moves its hidden textarea under the
+ * pointer during the `contextmenu`, which then gives the textarea's Copy and Paste.
+ */
+
+/** Text entry: keep equal to the text cursor's rule in `styles/theme.css`'s `@layer base`. */
+export const TEXT_ENTRY =
+  'input:is(:not([type]), [type="text"], [type="search"], [type="email"], [type="url"], [type="tel"], [type="password"], [type="number"]), textarea, [contenteditable]:not([contenteditable="false"], [aria-readonly="true"])';
+
+/** What shows the arrow even inside text entry (the rule after it in `theme.css`). */
+const NOT_TEXT = 'button, [contenteditable="false"]';
+
+/** The terminal's root, which handles the right button itself. */
+const TERMINAL = ".xterm";
+
+function elementOf(target: EventTarget | null): Element | null {
+  if (target instanceof Element) return target;
+  return target instanceof Node ? target.parentElement : null;
+}
+
+/** Whether `target` is in text entry: inside a `TEXT_ENTRY` element and not in a button or a non-editable part of it. */
+export function isTextEntry(target: EventTarget | null): boolean {
+  const el = elementOf(target);
+  const entry = el?.closest(TEXT_ENTRY) ?? null;
+  if (el === null || entry === null) return false;
+  const arrow = el.closest(NOT_TEXT);
+  return arrow === null || !entry.contains(arrow);
+}
+
+/** Where a right-click keeps the system's menu: text entry and the terminal. */
+function keepsSystemMenu(target: EventTarget | null): boolean {
+  return isTextEntry(target) || (elementOf(target)?.closest(TERMINAL) ?? null) !== null;
+}
+
+/** Listens on the window (capture phase); returns the function that stops. */
+export function installContextGuard(): () => void {
+  const menu = (e: MouseEvent) => {
+    if (!keepsSystemMenu(e.target)) e.preventDefault();
+  };
+  const press = (e: MouseEvent) => {
+    if ((e.button !== 0 || e.ctrlKey) && !keepsSystemMenu(e.target)) e.preventDefault();
+  };
+  const click = (e: MouseEvent) => {
+    if (!e.ctrlKey || keepsSystemMenu(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  window.addEventListener("contextmenu", menu, true);
+  window.addEventListener("mousedown", press, true);
+  window.addEventListener("click", click, true);
+  window.addEventListener("dblclick", click, true);
+  return () => {
+    window.removeEventListener("contextmenu", menu, true);
+    window.removeEventListener("mousedown", press, true);
+    window.removeEventListener("click", click, true);
+    window.removeEventListener("dblclick", click, true);
+  };
+}

@@ -465,6 +465,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               onInfo={setGraphInfo}
               onError={onError}
               onMenu={(commit, x, y) => setMenu({ kind: "Commit", commit, x, y })}
+              onRefMenu={(target, x, y) => setMenu({ kind: "Ref", target, x, y })}
               onSwitch={(target) => switchOnDoubleClick(bench, target)}
               refs={bench.refs}
               head={head}
@@ -560,6 +561,8 @@ function Resizer({ label, value, onChange, invert }: ResizerProps) {
       tabIndex={0}
       className="relative z-10 -mx-0.5 w-[5px] shrink-0 cursor-col-resize bg-line bg-clip-content px-0.5 outline-none hover:bg-accent focus-visible:bg-accent focus-visible:bg-clip-border"
       onPointerDown={(e: PointerEvent<HTMLDivElement>) => {
+        // A right click (a Control-click included) resizes nothing.
+        if (e.button !== 0 || e.ctrlKey) return;
         e.currentTarget.setPointerCapture(e.pointerId);
         drag.current = { x: e.clientX, width: value };
       }}

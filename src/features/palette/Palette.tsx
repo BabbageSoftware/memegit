@@ -270,6 +270,7 @@ function PaletteDialog() {
                       disabled={disabledOf(row)}
                       onRun={() => run(row)}
                       onHover={() => setActive(i)}
+                      onMenu={row.type === "ref" ? () => openMenu(row) : undefined}
                     />
                   );
                 })}
@@ -286,9 +287,18 @@ function PaletteDialog() {
   );
 }
 
-type OptionProps = { row: Row; id: string; active: boolean; disabled: string | null; onRun: () => void; onHover: () => void };
+type OptionProps = {
+  row: Row;
+  id: string;
+  active: boolean;
+  disabled: string | null;
+  onRun: () => void;
+  onHover: () => void;
+  /** A right-click on the row: its actions, as Tab gives them (reference rows only). */
+  onMenu?: () => void;
+};
 
-function Option({ row, id, active, disabled, onRun, onHover }: OptionProps) {
+function Option({ row, id, active, disabled, onRun, onHover, onMenu }: OptionProps) {
   const action = row.type === "action" ? row.entry : row.type === "run" ? row.action : null;
   const danger = !disabled && action?.danger;
   const title = disabled ?? (action && "title" in action ? action.title : undefined);
@@ -303,6 +313,13 @@ function Option({ row, id, active, disabled, onRun, onHover }: OptionProps) {
       onMouseDown={(e) => e.preventDefault()}
       onMouseMove={() => !active && onHover()}
       onClick={onRun}
+      onContextMenu={
+        onMenu &&
+        ((e) => {
+          e.preventDefault();
+          onMenu();
+        })
+      }
     >
       <span className="min-w-0 truncate" title={row.text}>
         {marked(row.text, row.ranges)}

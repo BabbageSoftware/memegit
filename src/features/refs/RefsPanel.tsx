@@ -505,10 +505,11 @@ type ItemProps = {
 
 /**
  * One line; a button when choosing it does something. A line with a menu also has a
- * visible button that opens it (as a right-click or the context-menu key on the line do).
+ * visible button that opens it (as the context-menu key on the line does); a right-click
+ * anywhere on such a line, that button included, opens it at the pointer.
  */
 function Item({ current, onClick, onDoubleClick, onPress, onMenu, menuLabel, title, children }: ItemProps) {
-  if (onClick && onMenu && menuLabel) {
+  if (onMenu && menuLabel) {
     return (
       <div className="group flex h-full w-full min-w-0 items-stretch hover:bg-raised">
         <Item current={current} onClick={onClick} onDoubleClick={onDoubleClick} onPress={onPress} onMenu={onMenu} title={title}>
@@ -523,6 +524,7 @@ function Item({ current, onClick, onDoubleClick, onPress, onMenu, menuLabel, tit
             const box = e.currentTarget.getBoundingClientRect();
             onMenu(box.left, box.bottom);
           }}
+          onContextMenu={menuAtPointer(onMenu)}
         >
           ⋯
         </button>
@@ -561,10 +563,18 @@ function Item({ current, onClick, onDoubleClick, onPress, onMenu, menuLabel, tit
       {children}
     </button>
   ) : (
-    <div className={className} aria-current={current ? "true" : undefined} title={title}>
+    <div className={className} aria-current={current ? "true" : undefined} title={title} onContextMenu={onMenu && menuAtPointer(onMenu)}>
       {children}
     </div>
   );
+}
+
+/** A right-click's handler: the line's menu at the pointer, in place of the browser's. */
+function menuAtPointer(onMenu: (x: number, y: number) => void) {
+  return (e: MouseEvent) => {
+    e.preventDefault();
+    onMenu(e.clientX, e.clientY);
+  };
 }
 
 function HeadMark() {

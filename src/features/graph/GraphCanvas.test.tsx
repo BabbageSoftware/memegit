@@ -2247,6 +2247,7 @@ describe("hovering the branch column", () => {
     fireEvent.pointerMove(scroller(), { clientX: x, clientY: y, buttons: 0, pointerId: 1, ...over });
   const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
   let onMenu: Mock;
+  let onRefMenu: Mock;
   let onSelect: Mock;
   let onSwitch: Mock;
 
@@ -2255,6 +2256,7 @@ describe("hovering the branch column", () => {
     vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
     vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
     onMenu = vi.fn();
+    onRefMenu = vi.fn();
     onSelect = vi.fn();
     onSwitch = vi.fn();
   });
@@ -2272,7 +2274,7 @@ describe("hovering the branch column", () => {
       if (i === 5) return { ...row(5), refs: [{ name: "dev", kind: "Local" }] };
       return row(i);
     };
-    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onMenu={onMenu} onSwitch={onSwitch} refs={() => refsOf("main")} refsWidth={160} />);
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onMenu={onMenu} onRefMenu={onRefMenu} onSwitch={onSwitch} refs={() => refsOf("main")} refsWidth={160} />);
     await frame();
     await frame();
     await frame();
@@ -2408,14 +2410,39 @@ describe("hovering the branch column", () => {
     }
   });
 
-  test("a secondary click on the card opens the row's menu at the pointer and hides the card", async () => {
+  test("a secondary click on a card's pill opens that reference's menu at the pointer and hides the card; on its empty part, the row's", async () => {
     await show();
     move(40, at(3));
     await wait(120);
     const shown = fireEvent.contextMenu(pills()[2], { clientX: 70, clientY: 95 });
     expect(shown).toBe(false);
-    expect(onMenu).toHaveBeenCalledWith({ oid: row(3).oid, summary: "summary 3", isMerge: false }, 70, 95);
+    expect(onRefMenu).toHaveBeenCalledWith({ kind: "Remote", name: `origin/${LONG}`, oid: row(3).oid }, 70, 95);
+    expect(onMenu).not.toHaveBeenCalled();
     expect(card()).toBeNull();
+    // The ticked pill is the current branch's.
+    move(400, at(3));
+    move(40, at(3));
+    await wait(120);
+    fireEvent.contextMenu(pills()[0], { clientX: 30, clientY: 90 });
+    expect(onRefMenu).toHaveBeenLastCalledWith({ kind: "Local", name: "main", oid: row(3).oid, isHead: true }, 30, 90);
+    move(400, at(3));
+    move(40, at(3));
+    await wait(120);
+    fireEvent.contextMenu(card()!, { clientX: 150, clientY: 92 });
+    expect(onMenu).toHaveBeenCalledWith({ oid: row(3).oid, summary: "summary 3", isMerge: false }, 150, 92);
+    expect(card()).toBeNull();
+  });
+
+  test("a right press on the card or the row keeps the card and starts no click series on it", async () => {
+    await show();
+    move(40, at(3));
+    await wait(120);
+    const shown = card();
+    fireEvent.pointerDown(pills()[1], { button: 2, buttons: 2, clientX: 40, clientY: at(3), pointerId: 1 });
+    fireEvent.pointerDown(scroller(), { button: 2, buttons: 2, clientX: 400, clientY: at(3), pointerId: 1 });
+    fireEvent.pointerDown(scroller(), { button: 0, ctrlKey: true, buttons: 1, clientX: 400, clientY: at(3), pointerId: 1 });
+    expect(card()).toBe(shown);
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   test("a press outside the card hides it; a press on it does not", async () => {
@@ -2688,5 +2715,155 @@ describe("hovering the branch column, when the graph is resized", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("right-clicking the graph", () => {
+  const refsOf = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] });
+  const labels: RefLabel[] = [
+    { name: "HEAD", kind: "Head" },
+    { name: "feature", kind: "Local" },
+    { name: "main", kind: "Local" },
+    { name: "origin/feature", kind: "Remote" },
+    { name: "v1", kind: "Tag" },
+  ];
+  const scroller = () => screen.getByLabelText("Commit graph");
+  const at = (index: number) => index * ROW_HEIGHT + 5;
+  const commitOf = (i: number) => ({ oid: row(i).oid, summary: `summary ${i}`, isMerge: false });
+  let onSelect: Mock;
+  let onMenu: Mock;
+  let onRefMenu: Mock;
+  let onSwitch: Mock;
+
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+    onSelect = vi.fn();
+    onMenu = vi.fn();
+    onRefMenu = vi.fn();
+    onSwitch = vi.fn();
+  });
+  afterEach(() => {
+    fireEvent.blur(window);
+    fireEvent.pointerDown(document.body);
+  });
+
+  async function showGraph(refs: () => Refs_Serialize | null = () => refsOf("main"), refsWidth = 360) {
+    recordCalls();
+    core.rowAt = (i) => (i === 3 ? { ...row(3), refs: labels } : row(i));
+    render(
+      <GraphCanvas
+        repoId={3}
+        selectedOid={null}
+        onSelect={onSelect}
+        onMenu={onMenu}
+        onRefMenu={onRefMenu}
+        onSwitch={onSwitch}
+        refs={refs}
+        refsWidth={refsWidth}
+      />,
+    );
+    await frame();
+    await frame();
+    await frame();
+  }
+
+  /** A right-click at (x, y) as WebKit sends it: the press, its mousedown, then `contextmenu`; true when the browser's menu was cancelled. */
+  function rightClick(x: number, y: number, target: Element = scroller()) {
+    fireEvent.pointerDown(target, { button: 2, buttons: 2, clientX: x, clientY: y, pointerId: 1 });
+    fireEvent.mouseDown(target, { button: 2, buttons: 2, clientX: x, clientY: y });
+    const shown = fireEvent.contextMenu(target, { button: 2, clientX: x, clientY: y });
+    fireEvent.pointerUp(target, { button: 2, clientX: x, clientY: y, pointerId: 1 });
+    return !shown;
+  }
+
+  test("a branch's or a tag's pill opens that reference's menu at the pointer, the current branch's ticked pill included", async () => {
+    await showGraph();
+    expect(textsOn(3).slice(0, 4)).toEqual(["✓ main", "feature", "origin/feature", "v1"]);
+    const [main, feature, remote, tag] = pillsOn(3);
+    expect(rightClick(feature.x + 2, at(3))).toBe(true);
+    expect(onRefMenu).toHaveBeenLastCalledWith({ kind: "Local", name: "feature", oid: row(3).oid, isHead: false }, feature.x + 2, at(3));
+    rightClick(main.x + 2, at(3));
+    expect(onRefMenu).toHaveBeenLastCalledWith({ kind: "Local", name: "main", oid: row(3).oid, isHead: true }, main.x + 2, at(3));
+    rightClick(remote.x + remote.w - 1, at(3));
+    expect(onRefMenu).toHaveBeenLastCalledWith({ kind: "Remote", name: "origin/feature", oid: row(3).oid }, remote.x + remote.w - 1, at(3));
+    rightClick(tag.x + 2, at(3));
+    expect(onRefMenu).toHaveBeenLastCalledWith({ kind: "Tag", name: "v1", oid: row(3).oid }, tag.x + 2, at(3));
+    expect(onRefMenu).toHaveBeenCalledTimes(4);
+    expect(onMenu).not.toHaveBeenCalled();
+  });
+
+  test("beside the pills, the row's message and a row with no labels open the commit's menu at the pointer", async () => {
+    await showGraph();
+    const [, , , tag] = pillsOn(3);
+    rightClick(tag.x + tag.w + 2, at(3));
+    expect(onMenu).toHaveBeenLastCalledWith(commitOf(3), tag.x + tag.w + 2, at(3));
+    rightClick(500, at(3));
+    expect(onMenu).toHaveBeenLastCalledWith(commitOf(3), 500, at(3));
+    rightClick(20, at(2));
+    expect(onMenu).toHaveBeenLastCalledWith(commitOf(2), 20, at(2));
+    expect(onMenu).toHaveBeenCalledTimes(3);
+    expect(onRefMenu).not.toHaveBeenCalled();
+  });
+
+  test("HEAD's pill, the count, a ghost's pill, the scrollbar's column, a row not loaded and below the last row open nothing", async () => {
+    await showGraph(() => ({ ...refsOf("main"), head: { Detached: row(3).oid } }), 160);
+    expect(textsOn(3).slice(0, 3)).toEqual(["HEAD", "feature", "+3"]);
+    const [head] = pillsOn(3);
+    const plus = calls.find((c) => c.name === "fillText" && c.args[0] === "+3")!;
+    rightClick(head.x + 2, at(3));
+    rightClick((plus.args[1] as number) + 2, at(3));
+    rightClick(800 - 16, at(3));
+    await ghost({ Moves: { to: row(3).oid, leaves: 0, joins: 0 } });
+    const [ghostPill] = pillsOn(3);
+    rightClick(ghostPill.x + 2, at(3));
+    showGhost(3, null);
+    expect(onMenu).not.toHaveBeenCalled();
+    expect(onRefMenu).not.toHaveBeenCalled();
+    cleanup();
+    commands.graphLen.mockResolvedValue(len({ known: 5 }));
+    await showGraph();
+    rightClick(400, at(6));
+    cleanup();
+    commands.graphLen.mockResolvedValue(len());
+    await showGraph();
+    scroller().scrollTop = 50_000 * ROW_HEIGHT;
+    rightClick(400, at(10));
+    expect(onMenu).not.toHaveBeenCalled();
+    expect(onRefMenu).not.toHaveBeenCalled();
+  });
+
+  test("a right-click selects nothing, starts no drag, moves no focus and cancels no reveal", async () => {
+    await showGraph();
+    const [, feature] = pillsOn(3);
+    const before = document.activeElement;
+    // Held and moved past the drag's threshold.
+    fireEvent.pointerDown(scroller(), { button: 2, buttons: 2, clientX: feature.x + 2, clientY: at(3), pointerId: 1 });
+    fireEvent.pointerMove(scroller(), { clientX: feature.x + 20, clientY: at(3), pointerId: 1, buttons: 2 });
+    expect(currentDrag()).toBeNull();
+    fireEvent.contextMenu(scroller(), { button: 2, clientX: feature.x + 20, clientY: at(3) });
+    fireEvent.pointerUp(scroller(), { button: 2, pointerId: 1 });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(before);
+    // A Control-press (macOS's right-click) moved as far: no drag either.
+    fireEvent.pointerDown(scroller(), { button: 0, buttons: 1, ctrlKey: true, clientX: 400, clientY: at(4), pointerId: 1 });
+    fireEvent.pointerMove(scroller(), { clientX: 420, clientY: at(4), pointerId: 1, buttons: 1 });
+    expect(currentDrag()).toBeNull();
+    fireEvent.pointerUp(scroller(), { pointerId: 1 });
+    expect(document.activeElement).toBe(before);
+  });
+
+  test("a right-click starts no double-click series: a double-click after it still switches", async () => {
+    await showGraph();
+    const [, feature] = pillsOn(3);
+    rightClick(feature.x + 2, at(3));
+    for (let i = 0; i < 2; i++) {
+      fireEvent.pointerDown(scroller(), { button: 0, clientX: feature.x + 2, clientY: at(3), pointerId: 1 });
+      fireEvent.pointerUp(scroller(), { button: 0, clientX: feature.x + 2, clientY: at(3), pointerId: 1 });
+      fireEvent.click(scroller(), { clientX: feature.x + 2, clientY: at(3), detail: i + 1 });
+    }
+    fireEvent.doubleClick(scroller(), { clientX: feature.x + 2, clientY: at(3), detail: 2 });
+    expect(onSwitch).toHaveBeenCalledWith({ kind: "Local", name: "feature", oid: row(3).oid, isHead: false });
   });
 });

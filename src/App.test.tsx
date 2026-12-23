@@ -100,6 +100,14 @@ test("App renders the app name and version from app_version()", async () => {
   expect(screen.getByText("memegit")).toBeTruthy();
 });
 
+test("the window's right-click guard is on: no browser menu on the app's name, a Control-click on the Open button runs nothing", async () => {
+  render(<App />);
+  const name = await screen.findByText("memegit");
+  expect(fireEvent.contextMenu(name)).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Open…" }), { ctrlKey: true });
+  expect(commands.repoOpenDialog).not.toHaveBeenCalled();
+});
+
 test("a failed startup check fills the window and names Git 2.35", async () => {
   commands.startupCheck.mockRejectedValue({ kind: "GitTooOld", message: "found 2.30.1.", detail: null });
   render(<App />);
