@@ -436,3 +436,21 @@ everything hidden".
   reader, as before.
 - My call, without the owner: only the branch column. A cut commit message is not shown
   on hover; the full message is in the commit's details.
+
+## Asked by the owner after seeing it: a double-click on a branch checks it out
+
+The owner's words: "double click on branch must checkout that branch if possible".
+
+- **Where.** A local or remote branch's line in the left panel; its pill in the graph's
+  branch column; its pill in the hover card.
+- **What.** Exactly what `Switch to NAME` in that branch's menu does, through the same
+  action: a local branch is switched to; a remote branch `origin/x` switches to `x`, or
+  creates it tracking `origin/x`, as the menu's entry does. One step, one receipt, undoable.
+- **"If possible."** On the current branch, nothing. While another write runs, the usual
+  `… is still running` notice. If Git refuses (changes in the way), the usual notice with
+  Git's reason; nothing else changes.
+- **Not changed.** A single click (the left panel jumps to the branch's commit; the graph
+  selects the row), a drag, the menus. A double-click on a tag, a stash, a commit row, the
+  `HEAD` pill or a `+N` count does nothing new.
+- My call, without the owner: tags are left out (checking out a tag detaches HEAD, which
+  nobody should do by a slip of the finger); the menu has it.
