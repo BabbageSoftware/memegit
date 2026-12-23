@@ -8,8 +8,8 @@ column's least width, the light theme's colours). It takes about forty minutes. 
 box when you see what it describes. If something looks different, write down what you saw
 next to the step.
 
-Each step is one thing to do and one thing to see. Sections 1 to 18 are in the dark theme;
-section 19 repeats the ones named there in the light theme. Section 20 is the gates.
+Each step is one thing to do and one thing to see. Sections 1 to 19 are in the dark theme;
+section 20 repeats the ones named there in the light theme. Section 21 is the gates.
 
 You need:
 
@@ -17,7 +17,7 @@ You need:
   `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
-- The large fixture for section 20: in the project folder, `npm run fixtures` (it builds
+- The large fixture for section 21: in the project folder, `npm run fixtures` (it builds
   `target/fixtures/history`). Do not change anything in it.
 - A window 1440 x 900 for most sections, and 1280 x 800 for section 10. To set it, drag
   the window's corner; the size does not need to be exact to the pixel.
@@ -210,21 +210,54 @@ Go back to `look`'s tab. Close any diff that is open.
    and no **Diff**. Unless you chose one of them in this tab, neither is pressed and
    nothing shows above the strip.
 
-## 19. The light theme
+## 19. Hovering the branch column
+
+Close any diff that is open. Use the mouse for this section; the keyboard does not show
+the card.
+
+1. [ ] Drag the divider in the heading line (between `BRANCH / TAG` and `GRAPH`) as far
+   left as it goes. On the row Third, `✓ main` is cut with `…` and a `+N` follows it. Rest
+   the pointer on that pill and keep it still. After a moment too short to count, a card
+   appears over the row: `✓ main` first, where the cut pill was, then one pill per line
+   for every other label of Third (`origin/main`, `typo-for-play-gy`, `v1`), each whole,
+   each in the colour and shape its pill has in the row. There is no `HEAD` pill.
+2. [ ] Rest the pointer on the `+N` of Third instead. The same card appears.
+3. [ ] Drag the divider as far right as it goes, so every label of Third fits. Rest the
+   pointer on its pills, then on the row Second's branch column (no labels). No card
+   appears. Drag the divider back to the far left.
+4. [ ] Show Third's card, then move the pointer down onto the card's last pill, slowly.
+   The card stays. Move it off the card to the right, onto the commit message. The card
+   goes at once.
+5. [ ] Show Third's card again. Press on `typo-for-play-gy` in the card and drag it onto
+   the working row, holding the button. The card goes as the drag starts; the chip says
+   `typo-for-play-gy`, and the working row offers that branch's actions, as when you drag
+   its pill from the row. Press **Esc** and let go.
+6. [ ] Show Third's card again and turn the wheel (or scroll with two fingers) without
+   moving the pointer off it. The graph scrolls and the card goes. Show it again and press
+   any key: it goes. Show it again and right-click it: the commit's menu opens at the
+   pointer and the card goes. Press **Esc**.
+7. [ ] Show Third's card, then click the commit `Start` in the graph and its file `a.txt`
+   in the right panel. The diff covers the centre and no card shows over it. Close the
+   diff with **Esc**.
+8. [ ] Drag the divider back to where it was at the start of this section.
+
+## 20. The light theme
 
 In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
 
 1. [ ] Repeat section 1 (bars across the panes).
 2. [ ] Repeat section 5 (selection against bands).
 3. [ ] Repeat section 7 (focus).
-4. [ ] Repeat section 11 (kind letters). Also move the pointer over an added file's line:
+4. [ ] Repeat section 19, steps 1 and 8 (the hover card): its pills are as easy to read
+   as the row's.
+5. [ ] Repeat section 11 (kind letters). Also move the pointer over an added file's line:
    its `A` stays easy to read.
-5. [ ] Click the working row. Its sentence (or `No changes`) is easy to read on the
+6. [ ] Click the working row. Its sentence (or `No changes`) is easy to read on the
    selected row.
 
 Choose the theme you had in Settings.
 
-## 20. The gates
+## 21. The gates
 
 Quit memegit (Cmd+Q) and close every other app you can, so the machine is quiet. In
 Terminal, in the project folder, run each script below once and write its last lines next

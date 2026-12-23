@@ -45,7 +45,7 @@ const SUBJECT_MIN = 120;
 const COUNTS = Array.from({ length: 100 }, (_, n) => `+${n}`);
 const countText = (n: number) => COUNTS[Math.min(n, 99)];
 /** A pill's height in the row; round ends, a tag's corners square. */
-const PILL_HEIGHT = 18;
+export const PILL_HEIGHT = 18;
 /** A ghost's marks: dashed, 4 on and 3 off. */
 const GHOST_DASH = [4, 3];
 const NO_DASH: number[] = [];
@@ -160,6 +160,22 @@ const GHOST = -1;
 const COUNT = -2;
 
 /**
+ * The index of the current branch's local label in `refs` when HEAD's label is there too
+ * (then its pill is ticked and HEAD's is left out); -1 otherwise. Allocates nothing.
+ */
+function tickIndex(refs: RefLabel[], current: CurrentBranch | null): number {
+  if (current === null) return -1;
+  let tick = -1;
+  let head = false;
+  for (let k = 0; k < refs.length; k++) {
+    const kind = refs[k].kind;
+    if (kind === "Head") head = true;
+    else if (kind === "Local" && refs[k].name === current.name) tick = k;
+  }
+  return head ? tick : -1;
+}
+
+/**
  * The layout of a row's labels in the branch column, shared by the draw loop and
  * `labelAt`. From `PAD` up to `end`, 4 px apart, each its text's width plus 8:
  * 1. a ghost's pill (when `ghost` is not null);
@@ -173,16 +189,7 @@ const COUNT = -2;
  * Returns the x after the last thing placed, or `PAD` when nothing was. Allocates nothing.
  */
 function placeLabels(refs: RefLabel[], ghost: string | null, current: CurrentBranch | null, end: number, text: TextFitter, place: Place): number {
-  let tick = -1;
-  if (current !== null) {
-    let head = false;
-    for (let k = 0; k < refs.length; k++) {
-      const kind = refs[k].kind;
-      if (kind === "Head") head = true;
-      else if (kind === "Local" && refs[k].name === current.name) tick = k;
-    }
-    if (!head) tick = -1;
-  }
+  const tick = tickIndex(refs, current);
   // Labels not placed yet; HEAD's is not shown when the current branch's pill is.
   let left = tick < 0 ? refs.length : refs.length - 1;
   let x = PAD;
@@ -250,6 +257,33 @@ export function labelAt(
     if (k >= 0 && x >= left && x < left + w) hit = row.refs[k];
   });
   return hit;
+}
+
+/**
+ * Whether the branch column hides something of `row`: a name cut to fit, or a count of
+ * labels left out. Lays the row out as the draw loop does, without a ghost's pill.
+ */
+export function hiddenLabels(row: GraphRow, refsWidth: number, current: CurrentBranch | null, text: TextFitter): boolean {
+  let hidden = false;
+  placeLabels(row.refs, null, current, refsWidth - PAD, text, (k, shown, _x, _w, ticked) => {
+    if (k === COUNT || (k >= 0 && shown !== (ticked ? current!.text : row.refs[k].name))) hidden = true;
+  });
+  return hidden;
+}
+
+/**
+ * Every label of `row` in the order the branch column places them: the current branch's
+ * ticked label first when the row has it with HEAD's (and then no HEAD), then the others.
+ */
+export function fullLabels(row: GraphRow, current: CurrentBranch | null): { label: RefLabel; ticked: boolean }[] {
+  const tick = tickIndex(row.refs, current);
+  const out: { label: RefLabel; ticked: boolean }[] = [];
+  if (tick >= 0) out.push({ label: row.refs[tick], ticked: true });
+  for (let k = 0; k < row.refs.length; k++) {
+    if (tick >= 0 && (k === tick || row.refs[k].kind === "Head")) continue;
+    out.push({ label: row.refs[k], ticked: false });
+  }
+  return out;
 }
 
 export function drawGraph(input: DrawInput): DrawResult {
@@ -479,25 +513,38 @@ function drawGhostLabel(ctx: CanvasRenderingContext2D, theme: Theme, shown: stri
   ctx.fillText(shown, x + 4, cy);
 }
 
+/** A theme colour a pill is painted with, or `lane`: its row's lane colour. */
+export type Paint = "bg" | "fg" | "muted" | "accent" | "lane";
+/** How a pill of a kind is painted: filled or outlined (1 px), its text's colour, its corners' radius. */
+export type PillStyle = { fill: Paint | null; stroke: Paint | null; text: Paint; radius: number };
+/** The one table of pill looks, for the canvas and the hover card. The current branch's ticked pill is drawn as `Head`. */
+export const PILL_STYLES: Record<RefKind, PillStyle> = {
+  Head: { fill: "accent", stroke: null, text: "bg", radius: PILL_HEIGHT / 2 },
+  Local: { fill: "lane", stroke: null, text: "bg", radius: PILL_HEIGHT / 2 },
+  Remote: { fill: null, stroke: "lane", text: "muted", radius: PILL_HEIGHT / 2 },
+  Tag: { fill: null, stroke: "fg", text: "fg", radius: 1 },
+};
+
+/** The colour `paint` stands for in `theme`, on a row whose lane colour is `laneColour`. */
+export function paintColour(paint: Paint, theme: Theme, laneColour: string): string {
+  return paint === "lane" ? laneColour : theme[paint];
+}
+
 /** A reference label, `w` wide at `x`. */
 function drawLabel(ctx: CanvasRenderingContext2D, theme: Theme, shown: string, kind: RefKind, laneColour: string, x: number, w: number, cy: number) {
-  const top = cy - PILL_HEIGHT / 2;
+  const style = PILL_STYLES[kind];
   ctx.beginPath();
-  ctx.roundRect(x, top, w, PILL_HEIGHT, kind === "Tag" ? 1 : PILL_HEIGHT / 2);
-  if (kind === "Head") {
-    ctx.fillStyle = theme.accent;
+  ctx.roundRect(x, cy - PILL_HEIGHT / 2, w, PILL_HEIGHT, style.radius);
+  if (style.fill !== null) {
+    ctx.fillStyle = paintColour(style.fill, theme, laneColour);
     ctx.fill();
-    ctx.fillStyle = theme.bg;
-  } else if (kind === "Local") {
-    ctx.fillStyle = laneColour;
-    ctx.fill();
-    ctx.fillStyle = theme.bg;
-  } else {
-    ctx.strokeStyle = kind === "Tag" ? theme.fg : laneColour;
+  }
+  if (style.stroke !== null) {
+    ctx.strokeStyle = paintColour(style.stroke, theme, laneColour);
     ctx.lineWidth = 1;
     ctx.stroke();
-    ctx.fillStyle = kind === "Tag" ? theme.fg : theme.muted;
   }
+  ctx.fillStyle = paintColour(style.text, theme, laneColour);
   ctx.fillText(shown, x + 4, cy);
 }
 

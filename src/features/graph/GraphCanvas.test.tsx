@@ -1981,3 +1981,234 @@ test("pills are 18 px tall in the 28 px row: round, a tag's square, a ghost's ro
   // Drawn in order: the ghost's, the local branch's, the tag's.
   expect(pills.map((p) => p.args[4])).toEqual([9, 9, 1]);
 });
+
+describe("hovering the branch column", () => {
+  const refsOf = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [] });
+  const LONG = "2026-12-21-memegit-look";
+  /** Row 3 (and 20, near the bottom): the ticked `main`, then more than 160 px holds. */
+  const many: RefLabel[] = [
+    { name: "HEAD", kind: "Head" },
+    { name: "main", kind: "Local" },
+    { name: LONG, kind: "Local" },
+    { name: `origin/${LONG}`, kind: "Remote" },
+    { name: "v1", kind: "Tag" },
+  ];
+  const scroller = () => screen.getByLabelText("Commit graph");
+  const card = () => document.querySelector<HTMLElement>("[data-hover-card]");
+  const pills = () => [...card()!.querySelectorAll<HTMLElement>("[data-label-index]")];
+  /** The y of row `index`, inside it. */
+  const at = (index: number) => index * ROW_HEIGHT + 10;
+  const move = (x: number, y: number, over: Partial<PointerEventInit> = {}) =>
+    fireEvent.pointerMove(scroller(), { clientX: x, clientY: y, buttons: 0, pointerId: 1, ...over });
+  const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+  let onMenu: Mock;
+  let onSelect: Mock;
+
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+    onMenu = vi.fn();
+    onSelect = vi.fn();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    fireEvent.blur(window);
+    fireEvent.pointerDown(document.body);
+  });
+
+  /** Shows the graph at 160 px with `main` current, then fakes the timers. */
+  async function show() {
+    core.rowAt = (i) => {
+      if (i === 3 || i === 20) return { ...row(i), refs: many };
+      if (i === 4) return { ...row(4), refs: [{ name: `${LONG}-hover`, kind: "Local" }] };
+      if (i === 5) return { ...row(5), refs: [{ name: "dev", kind: "Local" }] };
+      return row(i);
+    };
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onMenu={onMenu} refs={() => refsOf("main")} refsWidth={160} />);
+    await frame();
+    await frame();
+    await frame();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  }
+
+  test("a row with a cut pill or a count shows every label in full after 120 ms, and not before", async () => {
+    await show();
+    move(40, at(3));
+    await wait(119);
+    expect(card()).toBeNull();
+    await wait(1);
+    expect(pills().map((p) => p.textContent)).toEqual(["✓ main", LONG, `origin/${LONG}`, "v1"]);
+    expect(card()!.getAttribute("aria-hidden")).toBe("true");
+    // Its first pill sits where the row's first pill is drawn: 8 px in, 5 px down the row.
+    expect(card()!.style.left).toBe("3px");
+    expect(card()!.style.top).toBe(`${3 * ROW_HEIGHT}px`);
+    // A row whose only pill is cut.
+    move(40, at(4));
+    expect(card()).toBeNull();
+    await wait(120);
+    expect(pills().map((p) => p.textContent)).toEqual([`${LONG}-hover`]);
+  });
+
+  test("a row whose labels all fit, and a row with none, never show a card", async () => {
+    await show();
+    move(40, at(5));
+    await wait(500);
+    expect(card()).toBeNull();
+    move(40, at(6));
+    await wait(500);
+    expect(card()).toBeNull();
+  });
+
+  test("moving to the graph side, scrolling and a key hide it", async () => {
+    await show();
+    move(40, at(3));
+    await wait(120);
+    expect(card()).not.toBeNull();
+    move(400, at(3));
+    expect(card()).toBeNull();
+    move(40, at(3));
+    await wait(120);
+    expect(card()).not.toBeNull();
+    fireEvent.scroll(scroller());
+    expect(card()).toBeNull();
+    move(40, at(3));
+    await wait(120);
+    expect(card()).not.toBeNull();
+    fireEvent.keyDown(window, { key: "a" });
+    expect(card()).toBeNull();
+    // A move on the graph side clears the timer of a row left before 120 ms.
+    move(40, at(4));
+    await wait(60);
+    move(400, at(4));
+    await wait(200);
+    expect(card()).toBeNull();
+  });
+
+  test("with a button down nothing shows", async () => {
+    await show();
+    move(40, at(3), { buttons: 1 });
+    await wait(500);
+    expect(card()).toBeNull();
+  });
+
+  test("moving from the row onto the card keeps it; leaving the card hides it, unless back onto the row's part of the column", async () => {
+    await show();
+    move(40, at(3));
+    await wait(120);
+    const shown = card()!;
+    fireEvent.pointerLeave(scroller(), { relatedTarget: pills()[1], clientX: 40, clientY: at(3) });
+    expect(card()).toBe(shown);
+    // Back onto the same row's part of the column: kept.
+    fireEvent.pointerLeave(shown, { relatedTarget: scroller(), clientX: 150, clientY: at(3) });
+    expect(card()).toBe(shown);
+    // Out of the graph: gone.
+    fireEvent.pointerLeave(shown, { relatedTarget: document.body, clientX: 40, clientY: -40 });
+    expect(card()).toBeNull();
+    // Onto another row: gone too.
+    move(40, at(4));
+    await wait(120);
+    fireEvent.pointerLeave(card()!, { relatedTarget: scroller(), clientX: 40, clientY: at(6) });
+    expect(card()).toBeNull();
+    // Leaving the graph for anything but the card hides it.
+    move(40, at(3));
+    await wait(120);
+    fireEvent.pointerLeave(scroller(), { relatedTarget: document.body, clientX: 40, clientY: -40 });
+    expect(card()).toBeNull();
+  });
+
+  test("a second move on the same row changes nothing: no restarted timer, the same card", async () => {
+    await show();
+    move(40, at(3));
+    await wait(100);
+    move(60, at(3) + 5);
+    await wait(20);
+    const shown = card();
+    expect(shown).not.toBeNull();
+    const timers = vi.getTimerCount();
+    move(80, at(3));
+    expect(card()).toBe(shown);
+    expect(vi.getTimerCount()).toBe(timers);
+  });
+
+  test("a press on a card pill drags that reference; on the current branch's pill or the card's empty part, the row's commit", async () => {
+    await show();
+    const commit = { kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } };
+    const drag = (target: Element) => {
+      fireEvent.pointerDown(target, { button: 0, clientX: 40, clientY: at(3), pointerId: 1 });
+      fireEvent.pointerMove(scroller(), { clientX: 50, clientY: at(3), pointerId: 1, buttons: 1 });
+    };
+    move(40, at(3));
+    await wait(120);
+    drag(pills()[1]);
+    expect(currentDrag()?.source).toEqual({ kind: "Ref", target: { kind: "Local", name: LONG, oid: row(3).oid, isHead: false } });
+    // The card hides when the drag starts.
+    expect(card()).toBeNull();
+    fireEvent.pointerUp(scroller(), { pointerId: 1 });
+    for (const which of [0, 2, 3, -1]) {
+      move(400, at(3));
+      move(40, at(3));
+      await wait(120);
+      drag(which < 0 ? card()! : pills()[which]);
+      const expected = [commit, null, { kind: "Ref", target: { kind: "Remote", name: `origin/${LONG}`, oid: row(3).oid } }, { kind: "Ref", target: { kind: "Tag", name: "v1", oid: row(3).oid } }];
+      expect(currentDrag()?.source, `pill ${which}`).toEqual(which < 0 ? commit : expected[which]);
+      fireEvent.pointerUp(scroller(), { pointerId: 1 });
+    }
+  });
+
+  test("a secondary click on the card opens the row's menu at the pointer and hides the card", async () => {
+    await show();
+    move(40, at(3));
+    await wait(120);
+    const shown = fireEvent.contextMenu(pills()[2], { clientX: 70, clientY: 95 });
+    expect(shown).toBe(false);
+    expect(onMenu).toHaveBeenCalledWith({ oid: row(3).oid, summary: "summary 3", isMerge: false }, 70, 95);
+    expect(card()).toBeNull();
+  });
+
+  test("a press outside the card hides it; a press on it does not", async () => {
+    await show();
+    move(40, at(4));
+    await wait(120);
+    fireEvent.pointerDown(card()!, { button: 2 });
+    expect(card()).not.toBeNull();
+    fireEvent.pointerDown(document.body, { button: 0 });
+    expect(card()).toBeNull();
+  });
+
+  test("near the bottom edge the card grows upward from the row", async () => {
+    await show();
+    // Row 20's top is 560 px in a 600 px view; four pills take 6 + 4 * 22 = 94 px.
+    move(40, at(20));
+    await wait(120);
+    expect(pills()).toHaveLength(4);
+    expect(card()!.style.top).toBe(`${21 * ROW_HEIGHT - 94}px`);
+  });
+
+  test("a wheel over the card scrolls the graph, which hides the card", async () => {
+    await show();
+    move(40, at(3));
+    await wait(120);
+    fireEvent.wheel(card()!, { deltaY: 84, deltaMode: 0 });
+    expect(scroller().scrollTop).toBe(84);
+    fireEvent.scroll(scroller());
+    expect(card()).toBeNull();
+  });
+
+  test("a click on the card chooses its row", async () => {
+    await show();
+    move(40, at(3));
+    await wait(120);
+    fireEvent.click(pills()[3]);
+    expect(onSelect).toHaveBeenCalledWith(row(3).oid);
+  });
+
+  test("a new graph under the card hides it", async () => {
+    await show();
+    move(40, at(3));
+    await wait(120);
+    expect(card()).not.toBeNull();
+    await replaceGraph(1);
+    expect(card()).toBeNull();
+  });
+});
