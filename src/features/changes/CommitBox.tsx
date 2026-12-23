@@ -23,7 +23,12 @@ import { onChangesRequest } from "./requests";
 /** The summary's length Git's tools show in full; past it the counter turns red. */
 const SUMMARY_LIMIT = 72;
 
-type Draft = { summary: string; description: string };
+/**
+ * The two fields, and the whole message last put into them (amend's, an undone
+ * commit's) with how it was split: while the fields still hold exactly that split, the
+ * message is sent as it was, so an amend that changes nothing changes nothing.
+ */
+type Draft = { summary: string; description: string; original?: { message: string; summary: string; description: string } };
 const EMPTY: Draft = { summary: "", description: "" };
 
 const drafts = new Map<RepoId, Draft>();
@@ -73,7 +78,7 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
   useEffect(
     () =>
       onChangesRequest(repoId, ["undoneMessage"], (r) => {
-        if (r.kind === "undoneMessage" && isEmpty(draftNow.current)) setDraft(splitMessage(r.message));
+        if (r.kind === "undoneMessage" && isEmpty(draftNow.current)) putMessage(r.message);
       }),
     [repoId],
   );
@@ -82,6 +87,12 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
     drafts.set(repoId, next);
     draftNow.current = next;
     setDraftState(next);
+  }
+
+  /** Puts whole message `message` into the box, split, and remembers it as it was. */
+  function putMessage(message: string) {
+    const split = splitMessage(message);
+    setDraft({ ...split, original: { message, ...split } });
   }
 
   function toggleAmend(on: boolean) {
@@ -106,7 +117,7 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
           return;
         }
         return commands.commitDetails(repoId, oid).then((details) => {
-          if (!stale() && isEmpty(draftNow.current)) setDraft(splitMessage(details.message));
+          if (!stale() && isEmpty(draftNow.current)) putMessage(details.message);
         });
       },
     ).then(undefined, (e) => notifyError(toCoreError(e)));
@@ -114,7 +125,10 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
 
   function commit() {
     const sent = draft;
-    write((opId) => commands.commit(repoId, joinMessage(sent.summary, sent.description), amend, opId)).then((ok) => {
+    const o = sent.original;
+    const message =
+      o && o.summary === sent.summary && o.description === sent.description ? o.message : joinMessage(sent.summary, sent.description);
+    write((opId) => commands.commit(repoId, message, amend, opId)).then((ok) => {
       if (!ok) return;
       const now = draftNow.current;
       if (now.summary === sent.summary && now.description === sent.description) setDraft(EMPTY);
