@@ -3,7 +3,8 @@
  * window (a portal, so nothing in the app moves). Notification cards are on top, newest
  * first, at most {@link MAX_CARDS}; with more, a line under them says `+N more` and opens
  * the inbox. Under that is the progress toast's place (`corner.ts`), so running operations
- * keep their corner and the cards stack above them.
+ * keep their corner and the cards stack above them. The column never runs past the window:
+ * it is bounded by the window's height, and the cards scroll inside it.
  *
  * An error's card stays until dismissed. Information's leaves by itself after
  * {@link INFO_LEAVES_MS}; the wait starts again while the pointer is over the card or
@@ -90,9 +91,9 @@ export function Toasts() {
       data-mg-above-layers=""
       // While a dialog is open a press here keeps the focus in the dialog.
       onMouseDown={(e) => topLayer() !== null && e.preventDefault()}
-      className="pointer-events-none fixed right-3 bottom-9 z-[70] flex w-80 flex-col gap-2 text-sm text-fg"
+      className="pointer-events-none fixed right-3 bottom-9 z-[70] flex max-h-[calc(100vh-3rem)] w-80 flex-col gap-2 text-sm text-fg"
     >
-      <ul ref={list} aria-label="Notifications" className="pointer-events-auto flex flex-col gap-2 empty:hidden">
+      <ul ref={list} aria-label="Notifications" className="pointer-events-auto flex min-h-0 flex-col gap-2 overflow-y-auto empty:hidden">
         {visible.map((n) => (
           <Toast key={n.id} n={n} onDismiss={() => dismiss(n.id)} />
         ))}
@@ -101,13 +102,13 @@ export function Toasts() {
         <button
           type="button"
           data-mg-more=""
-          className="pointer-events-auto self-end rounded border border-border bg-surface px-2 py-0.5 text-xs text-accent shadow hover:underline"
+          className="pointer-events-auto shrink-0 self-end rounded border border-border bg-surface px-2 py-0.5 text-xs text-accent shadow hover:underline"
           onClick={() => openInbox()}
         >
           +{rest} more
         </button>
       )}
-      <div ref={setCornerSlot} className="pointer-events-auto empty:hidden" />
+      <div ref={setCornerSlot} className="pointer-events-auto shrink-0 empty:hidden" />
     </div>,
     document.body,
   );

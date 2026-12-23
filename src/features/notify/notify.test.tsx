@@ -78,6 +78,18 @@ test("the stack is a portal outside the app: mounting and showing cards moves no
   expect(dock.hasAttribute("data-mg-above-layers")).toBe(true);
 });
 
+test("the column never runs past the window: it is bounded and its cards scroll inside it", () => {
+  render(<Toasts />);
+  fail("disk full");
+  const dock = stack().closest("[data-mg-corner]") as HTMLElement;
+  // The window's height minus the status bar's 36 px from the bottom and a 12 px margin at the top.
+  expect(dock.className).toContain("max-h-[calc(100vh-3rem)]");
+  expect(stack().className).toMatch(/\bmin-h-0\b/);
+  expect(stack().className).toMatch(/\boverflow-y-auto\b/);
+  // What is under the cards keeps its height.
+  expect((dock.lastElementChild as HTMLElement).className).toMatch(/\bshrink-0\b/);
+});
+
 test("an error is announced once on its card; information politely", () => {
   render(<Toasts />);
   fail("disk full");
