@@ -1681,6 +1681,16 @@ fn with_priority(repo: &Repo, scope: GraphScope, names: &[&str]) -> Vec<GraphRow
     all_rows(&prioritised(repo, scope, None, names, false))
 }
 
+/// Every row of a store in `scope` with priority branches `names`, streaming or exact.
+fn rows_with_priority(
+    repo: &Repo,
+    scope: GraphScope,
+    names: &[&str],
+    exact: bool,
+) -> Vec<GraphRow> {
+    all_rows(&prioritised(repo, scope, None, names, exact))
+}
+
 /// The lane of commit `oid` among `rows`.
 fn lane_of(rows: &[GraphRow], oid: &str) -> u16 {
     rows.iter()
@@ -1769,11 +1779,42 @@ fn two_priority_branches_at_one_commit_give_it_to_the_first() {
     t.commit_at("A", T + 1);
     t.commit_at("B", T + 2);
     t.git(&["branch", "develop"]);
-    let rows = with_priority(&t.repo(), GraphScope::All, &["main", "develop"]);
-    assert_eq!(rows.len(), 2);
-    for row in &rows {
-        assert_eq!(row.lane, 0, "{}", row.summary);
-        assert!(row.edges.iter().all(|e| e.from == 0 && e.to == 0));
+    for exact in [false, true] {
+        let rows = rows_with_priority(&t.repo(), GraphScope::All, &["main", "develop"], exact);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!(row.lane, 0, "{} exact: {exact}", row.summary);
+            assert!(row.edges.iter().all(|e| e.from == 0 && e.to == 0));
+        }
+    }
+}
+
+#[test]
+fn a_name_given_again_is_ignored() {
+    let t = TestRepo::new();
+    git_flow_history(&t);
+    let repo = t.repo();
+    for exact in [false, true] {
+        let once = rows_with_priority(&repo, GraphScope::All, &["main", "develop"], exact);
+        let again = ["main", "main", "develop", "main"];
+        assert!(rows_with_priority(&repo, GraphScope::All, &again, exact) == once);
+    }
+}
+
+#[test]
+fn a_name_past_the_sixteenth_is_ignored() {
+    // Fifteen names with no branch, then develop (the 16th: it takes a line) and main.
+    let t = TestRepo::new();
+    let f = git_flow_history(&t);
+    let repo = t.repo();
+    let missing: Vec<String> = (1..=15).map(|i| format!("nope{i}")).collect();
+    let mut names: Vec<&str> = missing.iter().map(String::as_str).collect();
+    names.extend(["develop", "main"]);
+    for exact in [false, true] {
+        let rows = rows_with_priority(&repo, GraphScope::All, &names, exact);
+        assert!(rows == rows_with_priority(&repo, GraphScope::All, &["develop"], exact));
+        assert_eq!(lane_of(&rows, &f.d2), 0, "exact: {exact}");
+        assert!(lane_of(&rows, &f.m) >= 1, "exact: {exact}");
     }
 }
 
@@ -1801,11 +1842,13 @@ fn commits_fetched_on_the_upstream_are_on_the_branchs_line() {
     ]);
     t.git(&["config", "branch.main.remote", "origin"]);
     t.git(&["config", "branch.main.merge", "refs/heads/main"]);
-    let rows = with_priority(&t.repo(), GraphScope::All, &["main"]);
-    for oid in [&b, &c, &d] {
-        assert_eq!(lane_of(&rows, oid), 0);
+    for exact in [false, true] {
+        let rows = rows_with_priority(&t.repo(), GraphScope::All, &["main"], exact);
+        for oid in [&b, &c, &d] {
+            assert_eq!(lane_of(&rows, oid), 0, "exact: {exact}");
+        }
+        assert!(lane_of(&rows, &e) >= 1, "exact: {exact}");
     }
-    assert!(lane_of(&rows, &e) >= 1);
 }
 
 #[test]
@@ -1829,9 +1872,15 @@ fn a_diverged_upstream_keeps_its_own_commits_out_of_the_lane() {
     ]);
     t.git(&["config", "branch.main.remote", "origin"]);
     t.git(&["config", "branch.main.merge", "refs/heads/main"]);
-    let rows = with_priority(&t.repo(), GraphScope::All, &["main"]);
-    assert_eq!((lane_of(&rows, &l), lane_of(&rows, &b)), (0, 0));
-    assert!(lane_of(&rows, &u) >= 1);
+    for exact in [false, true] {
+        let rows = rows_with_priority(&t.repo(), GraphScope::All, &["main"], exact);
+        assert_eq!(
+            (lane_of(&rows, &l), lane_of(&rows, &b)),
+            (0, 0),
+            "exact: {exact}"
+        );
+        assert!(lane_of(&rows, &u) >= 1, "exact: {exact}");
+    }
 }
 
 #[test]
@@ -1867,11 +1916,13 @@ fn an_upstream_too_far_ahead_to_compare_quickly_leaves_the_line_at_the_tip() {
     ]);
     t.git(&["config", "branch.main.remote", "origin"]);
     t.git(&["config", "branch.main.merge", "refs/heads/main"]);
-    let rows = with_priority(&t.repo(), GraphScope::All, &["main"]);
-    assert_eq!(rows.len(), 1002);
-    assert_eq!(lane_of(&rows, &b), 0);
-    // The fetched commits are ordinary: right of main's lane.
-    assert!(rows[0].lane >= 1, "lane {}", rows[0].lane);
+    for exact in [false, true] {
+        let rows = rows_with_priority(&t.repo(), GraphScope::All, &["main"], exact);
+        assert_eq!(rows.len(), 1002);
+        assert_eq!(lane_of(&rows, &b), 0, "exact: {exact}");
+        // The fetched commits are ordinary: right of main's lane.
+        assert!(rows[0].lane >= 1, "lane {} exact: {exact}", rows[0].lane);
+    }
 }
 
 #[test]
