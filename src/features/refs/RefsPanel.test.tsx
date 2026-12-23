@@ -970,3 +970,133 @@ describe("a line per remote", () => {
     expect(screen.getByText("up", { exact: true }).parentElement!.className).toContain("pl-6");
   });
 });
+
+describe("priority branches", () => {
+  const TOP = 100;
+  const lineY = (index: number) => TOP + index * 26 + 5;
+  const nav = () => screen.getByRole("navigation", { name: "References" });
+  const local = (name: string, isHead = false): Refs_Serialize["locals"][number] => ({
+    name,
+    oid: oid(name === "main" ? "a" : "b"),
+    upstream: null,
+    upstream_configured: false,
+    upstream_remote: null,
+    upstream_branch: null,
+    ahead: 0,
+    behind: 0,
+    is_head: isHead,
+    worktree: null,
+  });
+  /** The names of the lines under LOCAL, top to bottom. */
+  const localNames = () => [...screen.getByRole("group", { name: /^Local/ }).querySelectorAll("span.truncate")].map((s) => s.textContent);
+  /** The positioned box of the line that shows `name`. */
+  const boxOf = (name: string) => screen.getByText(name, { selector: "span.truncate" }).closest<HTMLElement>("div.absolute")!;
+
+  /** The references as last shown, for the drop target's workbench. */
+  let shown: Refs_Serialize = refs;
+  async function show(r: Refs_Serialize, priority: readonly string[]) {
+    shown = r;
+    commands.refsList.mockResolvedValue(r);
+    const view = render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onMenu={() => {}} priority={priority} />);
+    await screen.findByRole("group", { name: /Local/ });
+    nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 400);
+    return view;
+  }
+
+  test("priority branches come first under LOCAL with their numbers", async () => {
+    await show({ ...refs, locals: [local("a"), local("develop"), local("main", true)] }, ["main", "develop"]);
+    expect(localNames()).toEqual(["main", "develop", "a"]);
+    expect(within(boxOf("main")).getByLabelText("Priority 1").textContent).toBe("1");
+    expect(within(boxOf("develop")).getByLabelText("Priority 2").textContent).toBe("2");
+    expect(within(boxOf("a")).queryByLabelText(/^Priority/)).toBeNull();
+    // The other lines keep a slot of the same width, so the names line up; it says nothing.
+    const slot = (name: string) => boxOf(name).querySelector<HTMLElement>("span.w-4")!;
+    expect(slot("a")).toBeTruthy();
+    expect(slot("a").getAttribute("aria-hidden")).toBe("true");
+    expect(slot("a").textContent).toBe("");
+    expect(slot("main").className).toBe(slot("a").className.replace("text-fg-muted", "text-fg"));
+    // On the current branch's tint the number is fg; elsewhere fg-muted.
+    expect(slot("main").classList.contains("text-fg")).toBe(true);
+    expect(slot("develop").classList.contains("text-fg-muted")).toBe(true);
+    // The current branch's line is still the one highlighted, wherever it moved.
+    expect(lit(boxOf("main"))).toBe(true);
+    expect(lit(boxOf("a"))).toBe(false);
+  });
+
+  test("with no branch ranked the lines are today's: by name, no slot", async () => {
+    await show({ ...refs, locals: [local("a"), local("develop"), local("main", true)] }, ["staging"]);
+    expect(localNames()).toEqual(["a", "develop", "main"]);
+    expect(screen.getByRole("group", { name: /^Local/ }).querySelector("span.w-4")).toBeNull();
+    // A number is a place among the branches that exist: a missing name takes none.
+    cleanup();
+    await show({ ...refs, locals: [local("a"), local("develop"), local("main", true)] }, ["staging", "develop"]);
+    expect(within(boxOf("develop")).getByLabelText("Priority 1")).toBeTruthy();
+  });
+
+  test("a detached HEAD's line stays above the priority branches", async () => {
+    await show({ ...refs, head: { Detached: oid("e") }, locals: [local("a"), local("main")] }, ["main"]);
+    expect(localNames()).toEqual(["detached at eeeeeee", "main", "a"]);
+    expect(dropAt(2, 50, lineY(1))).toBeNull();
+    expect(dropAt(2, 50, lineY(2))).toEqual({ kind: "Branch", name: "main", current: false });
+  });
+
+  test("the filter keeps priority order among the lines it keeps", async () => {
+    await show({ ...refs, locals: [local("a"), local("develop"), local("feature"), local("main", true), local("release")] }, ["release", "develop"]);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter references" }), { target: { value: "e" } });
+    expect(localNames()).toEqual(["release", "develop", "feature"]);
+    // The numbers are the branches' places, not the lines'.
+    expect(within(boxOf("release")).getByLabelText("Priority 1")).toBeTruthy();
+    expect(within(boxOf("develop")).getByLabelText("Priority 2")).toBeTruthy();
+  });
+
+  test("a drop on the second line lands on the second priority branch", async () => {
+    // By name the second line would be b; with the filter, release.
+    await show({ ...refs, locals: [local("a"), local("b"), local("develop"), local("release", true)] }, ["release", "develop"]);
+    expect(dropAt(2, 50, lineY(2))).toEqual({ kind: "Branch", name: "develop", current: false });
+    expect(dropAt(2, 50, lineY(1))).toEqual({ kind: "Branch", name: "release", current: true });
+    expect(dropAt(2, 50, lineY(3))).toEqual({ kind: "Branch", name: "a", current: false });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter references" }), { target: { value: "e" } });
+    nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 400);
+    expect(localNames()).toEqual(["release", "develop"]);
+    expect(dropAt(2, 50, lineY(2))).toEqual({ kind: "Branch", name: "develop", current: false });
+  });
+
+  test("a change of the list reorders the lines and moves what the drop finds", async () => {
+    const r = { ...refs, locals: [local("a"), local("develop"), local("main", true)] };
+    const { rerender } = await show(r, ["main"]);
+    expect(localNames()).toEqual(["main", "a", "develop"]);
+    rerender(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onMenu={() => {}} priority={["develop"]} />);
+    expect(localNames()).toEqual(["develop", "a", "main"]);
+    expect(dropAt(2, 50, lineY(1))).toEqual({ kind: "Branch", name: "develop", current: false });
+    expect(lit(boxOf("main"))).toBe(true);
+  });
+
+  describe("while dragging", () => {
+    let stop: () => void;
+    beforeEach(() => {
+      vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+      vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+      vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+      const bench = { repoId: 2, refs: () => shown, watch: () => ({ signal: new AbortController().signal, stop() {} }), openDialog() {} };
+      stop = setDropTarget(2, { bench, row: () => null, drop: vi.fn() });
+    });
+    afterEach(() => {
+      fireEvent.blur(window);
+      fireEvent.pointerDown(document.body);
+      stop();
+      vi.restoreAllMocks();
+    });
+
+    test("the drag mark is on the priority branch under the pointer", async () => {
+      await show({ ...refs, locals: [local("a"), local("b"), local("develop"), local("release", true)] }, ["release", "develop"]);
+      const MARK = "outline-accent";
+      fireEvent.pointerDown(screen.getByRole("button", { name: /^a$/ }), { button: 0, clientX: 50, clientY: lineY(3), pointerId: 1 });
+      fireEvent.pointerMove(nav(), { clientX: 50, clientY: lineY(3) + 10, pointerId: 1, buttons: 1 });
+      fireEvent.pointerMove(nav(), { clientX: 50, clientY: lineY(2), pointerId: 1, buttons: 1 });
+      expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "develop", current: false });
+      expect(boxOf("develop").classList.contains(MARK)).toBe(true);
+      expect(boxOf("b").classList.contains(MARK)).toBe(false);
+      fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(2), pointerId: 1 });
+    });
+  });
+});

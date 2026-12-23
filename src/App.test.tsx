@@ -5,6 +5,8 @@ import { resetViews } from "./features/layout/viewState";
 const commands = vi.hoisted(() => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
   stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  // The workspace reads the priority branches: none.
+  priorityBranches: vi.fn(() => Promise.resolve([])),
   undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
   undoRun: vi.fn(() => Promise.resolve(null)),
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),

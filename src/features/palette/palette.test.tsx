@@ -281,6 +281,24 @@ test("Add a remote… opens the add-remote dialog", async () => {
   expect(bench.openDialog).toHaveBeenLastCalledWith({ kind: "AddRemote" });
 });
 
+test("Priority branches… is in the palette and opens the dialog", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("priority branches");
+  const row = optionNamed("Priority branches…")!;
+  expect(row).toBeTruthy();
+  expect(row.getAttribute("aria-disabled")).toBe("false");
+  const entry = paletteActions(makeApp(), workspace()).find((a) => a.id === "branch.priority")!;
+  expect(entry).toMatchObject({ kind: "run", label: "Priority branches…", disabled: null, preview: null });
+  // After New worktree…, before the reference pickers.
+  const ids = paletteActions(makeApp(), workspace()).map((a) => a.id);
+  expect(ids.indexOf("branch.priority")).toBe(ids.indexOf("worktree.add") + 1);
+  fireEvent.click(row);
+  await settle();
+  expect(bench.openDialog).toHaveBeenLastCalledWith({ kind: "PriorityBranches" });
+});
+
 test("Add a remote… is not disabled while a write runs: the dialog says so itself", async () => {
   let release: (() => void) | null = null;
   render(<Harness app={makeApp()} ws={workspace()} />);
@@ -568,7 +586,7 @@ test("Enter on a reference row: switch, reveal, or its actions", async () => {
 
   enterOn("main", "main");
   expect(live()).toBe("main: choose an action");
-  expect(labels()).toEqual(["Pull main", "Push main", "New branch from main…", "Rename main…"]);
+  expect(labels()).toEqual(["Pull main", "Push main", "New branch from main…", "Rename main…", "Make main a priority branch", "Priority branches…"]);
   key("Escape");
   key("Escape");
 

@@ -24,6 +24,7 @@ import {
 import { fullName, type RefTarget } from "../refs/RefMenu";
 import { checkedOutAt, goneText, HERE, lockedText, mainBranchText, openWorktree, worktreeAt, type WorktreeTarget } from "../worktrees/worktrees";
 import { oneLine } from "../oplog/text";
+import { MAX_PRIORITY, priorityOf, setPriority } from "../priority/priority";
 import { mergePreview } from "../settings/fastForward";
 import type { WorkspaceContext } from "./context";
 import { branchRemoteActions, remoteDisabled } from "./repoActions";
@@ -109,7 +110,8 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
   if (target.kind === "Local") {
     // Pull NAME and Push NAME, on the current branch too.
     const remote = branchRemoteActions(bench, name, busy);
-    if (target.isHead) return [...remote, "separator", newBranch, rename()];
+    const priority = priorityEntries(bench, name);
+    if (target.isHead) return [...remote, "separator", newBranch, rename(), ...priority];
     // Checked out in another worktree, as the references read says: known before Git runs.
     const elsewhere = refs?.locals.find((b) => b.name === name)?.worktree ?? null;
     const there = elsewhere === null ? null : worktreeAt(refs, elsewhere);
@@ -143,6 +145,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
         newBranch,
         rename(),
         deleteEntry,
+        ...priority,
       ];
     }
     return [
@@ -160,6 +163,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       }),
       rename(),
       w({ id: "ref.delete", label: `Delete ${name}`, danger: true, preview: "BranchDelete", run: () => deleteBranch(bench, name, oid) }),
+      ...priority,
     ];
   }
   if (target.kind === "Remote") {
@@ -192,6 +196,47 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       run: () => checkout(bench, oid, name),
     }),
   ];
+}
+
+/**
+ * The end of a local branch's menu: `Make NAME a priority branch` (at the end of the list;
+ * refused when the list is full) or `Remove NAME from the priority branches`, then
+ * `Priority branches…`. The list is the app's setting, not a write: no running write
+ * disables them. Each reads the list as it is when chosen.
+ */
+function priorityEntries(bench: Workbench, name: string): Entry[] {
+  const { repoId } = bench;
+  const list = priorityOf(repoId);
+  const toggle: Action = list.includes(name)
+    ? {
+        kind: "run",
+        id: "branch.priority.remove",
+        label: `Remove ${name} from the priority branches`,
+        disabled: null,
+        preview: null,
+        run: () => void setPriority(repoId, priorityOf(repoId).filter((n) => n !== name)),
+      }
+    : {
+        kind: "run",
+        id: "branch.priority.add",
+        label: `Make ${name} a priority branch`,
+        disabled: list.length >= MAX_PRIORITY ? `The priority list is full (${MAX_PRIORITY} branches).` : null,
+        preview: null,
+        run: () => void setPriority(repoId, [...priorityOf(repoId).filter((n) => n !== name), name]),
+      };
+  return ["separator", toggle, priorityDialogAction(bench)];
+}
+
+/** Priority branches…: opens the dialog that chooses and orders them. Not a write: never disabled. */
+export function priorityDialogAction(bench: Workbench): Action {
+  return {
+    kind: "run",
+    id: "branch.priority",
+    label: "Priority branches…",
+    disabled: null,
+    preview: null,
+    run: () => bench.openDialog({ kind: "PriorityBranches" }),
+  };
 }
 
 /**

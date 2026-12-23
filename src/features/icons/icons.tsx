@@ -194,6 +194,26 @@ export function ChevronDownIcon({ className }: IconProps) {
   );
 }
 
+/** An arrow pointing up: one place higher. */
+export function ArrowUpIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M8 13V3" />
+      <path d="M4 7l4-4 4 4" />
+    </Svg>
+  );
+}
+
+/** An arrow pointing down: one place lower. */
+export function ArrowDownIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M8 3v10" />
+      <path d="M4 9l4 4 4-4" />
+    </Svg>
+  );
+}
+
 export function CheckIcon({ className }: IconProps) {
   return (
     <Svg className={className}>

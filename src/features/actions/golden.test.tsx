@@ -23,6 +23,8 @@ const commands = vi.hoisted(() => ({
   opCancel: vi.fn(),
   // A menu asks for the forecast of the item with the focus.
   forecast: vi.fn(() => Promise.resolve("Unknown")),
+  // The workspace reads the priority branches: none.
+  priorityBranches: vi.fn(() => Promise.resolve([])),
 }));
 vi.mock("../../ipc/bindings", () => {
   const quiet = { listen: () => Promise.resolve(() => {}) };
@@ -181,6 +183,18 @@ test("reference menus, idle", () => {
           "text": "Rename main…",
           "title": null,
         },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Make main a priority branch",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Priority branches…",
+          "title": null,
+        },
       ],
       "hereWorktree": [
         {
@@ -257,6 +271,18 @@ test("reference menus, idle", () => {
           "danger": true,
           "disabled": false,
           "text": "Delete feat",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Make feat a priority branch",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Priority branches…",
           "title": null,
         },
       ],
@@ -389,6 +415,18 @@ test("reference menus, while a write runs", async () => {
           "text": "Rename main…",
           "title": "Wait for “Merging feat” to finish",
         },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Make main a priority branch",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Priority branches…",
+          "title": null,
+        },
       ],
       "hereWorktree": [
         {
@@ -466,6 +504,18 @@ test("reference menus, while a write runs", async () => {
           "disabled": true,
           "text": "Delete feat",
           "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Make feat a priority branch",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Priority branches…",
+          "title": null,
         },
       ],
       "mainWorktree": [
@@ -597,6 +647,18 @@ test("reference menus, on an unborn branch", () => {
           "text": "Rename main…",
           "title": null,
         },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Make main a priority branch",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Priority branches…",
+          "title": null,
+        },
       ],
       "hereWorktree": [
         {
@@ -661,6 +723,18 @@ test("reference menus, on an unborn branch", () => {
           "danger": true,
           "disabled": false,
           "text": "Delete feat",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Make feat a priority branch",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Priority branches…",
           "title": null,
         },
       ],

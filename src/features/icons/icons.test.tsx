@@ -27,6 +27,8 @@ const NAMES = [
   "ErrorMarkIcon",
   "InfoMarkIcon",
   "WorktreeIcon",
+  "ArrowUpIcon",
+  "ArrowDownIcon",
 ] as const;
 
 test("the icon set exports exactly the icons other parts import", () => {

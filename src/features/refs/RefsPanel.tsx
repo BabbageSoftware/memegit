@@ -25,6 +25,12 @@
  * drawn with (`layout`: folds and filter included); headings, the other sections and
  * HEAD's own line do not. The line the drag is over is marked.
  *
+ * Under LOCAL the priority branches that exist come first, in the list's order, each with
+ * its number (its place among them, so also its lane in the graph); the other branches
+ * follow by name. The branches are put in that order once, where the panel takes the
+ * references it draws, so the lines, the drop hit test, the current branch's line and the
+ * drag mark all count in the same order. HEAD's own line stays first.
+ *
  * Under WORKTREES each worktree of the repository has a line: the main one first, then the
  * linked ones by folder name (the core's order). It shows the folder's name and the branch
  * checked out there (the short commit id when there is none), with chips: `here` on the
@@ -57,6 +63,7 @@ import { addDropSurface, useDrag, watchPress, type DropAt } from "../drag/drag";
 import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
 import { ChevronDownIcon, ChevronRightIcon, LocalIcon, PlusIcon, RemoteIcon, StashesIcon, TagIcon, WorktreeIcon } from "../icons/icons";
 import { oneLine, visibleText } from "../oplog/text";
+import { byPriority, ranked } from "../priority/priority";
 import { checkedOutAt, worktreeTarget } from "../worktrees/worktrees";
 import type { RefTarget } from "./RefMenu";
 import { remoteOf } from "./remoteOf";
@@ -91,6 +98,16 @@ const DROP_MARK = "outline-2 -outline-offset-2 outline-accent bg-(--mg-selection
  */
 const CURRENT_TINT = "bg-accent/15";
 const CURRENT_BAR = "before:pointer-events-none before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-accent";
+
+/** No priority branches. */
+const NO_PRIORITY: readonly string[] = [];
+
+/**
+ * The slot at the start of a local line that holds a priority branch's number: fixed
+ * width, so the names line up. On the current branch's tint its text is fg: fg-muted
+ * would not keep 4.5:1.
+ */
+const slotClass = (current: boolean) => `w-4 shrink-0 text-right text-xs tabular-nums ${current ? "text-fg" : "text-fg-muted"}`;
 
 /** A section as laid out: its heading's line, whether it is open, and how many lines it has. */
 type Placed = { name: SectionName; top: number; open: boolean; count: number };
@@ -141,10 +158,12 @@ type Props = {
   onAddWorktree?: () => void;
   /** A local or a remote branch's line, a remote's own line, or a worktree's line was double-clicked. */
   onSwitch?: OnSwitch;
+  /** The repository's priority branches, most significant first; none when absent. */
+  priority?: readonly string[];
   ref?: Ref<RefsHandle>;
 };
 
-export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote, onAddWorktree, onSwitch, ref }: Props) {
+export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote, onAddWorktree, onSwitch, priority = NO_PRIORITY, ref }: Props) {
   const [refs, setRefs] = useState<Refs_Serialize | null>(null);
   const latest = useRef(0);
   const report = useRef(onError);
@@ -158,7 +177,11 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   const [text, setText] = useState("");
   /** The sections folded while the field has text; those of before stay in `closed`. */
   const [closedFiltered, setClosedFiltered] = useState<ReadonlySet<SectionName>>(new Set());
-  const kept = useMemo(() => (refs && text ? keep(refs, text) : refs), [refs, text]);
+  // The references as drawn: the local branches in priority order, here and nowhere else.
+  const ordered = useMemo(() => (refs ? { ...refs, locals: byPriority(refs.locals, priority) } : null), [refs, priority]);
+  // Each priority branch's number, by its place among those that exist (the filter changes none).
+  const numbers = useMemo(() => new Map(refs ? ranked(priority, refs.locals).map((n, i) => [n, i + 1] as const) : []), [refs, priority]);
+  const kept = useMemo(() => (ordered && text ? keep(ordered, text) : ordered), [ordered, text]);
 
   function refresh() {
     // Only the newest read is shown: an older reply arriving late is dropped.
@@ -209,7 +232,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   }
   const folded = text ? closedFiltered : closed;
   const setFolded = text ? setClosedFiltered : setClosed;
-  const sections = kept ? lines(kept, onJump, press, onMenu, onSwitch) : null;
+  const sections = kept ? lines(kept, numbers, onJump, press, onMenu, onSwitch) : null;
   const { placed, total } = layout(sections, folded);
   // What the drop surface reads: the lines as drawn now.
   const drawn = useRef({ kept, sections, placed });
@@ -389,16 +412,36 @@ function keep(refs: Refs_Serialize, text: string): Refs_Serialize {
   };
 }
 
-/** Every line of every section, each drawn on demand. */
-function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press, onMenu?: OpenMenu, onSwitch?: OnSwitch): Record<SectionName, Line[]> {
+/**
+ * Every line of every section, each drawn on demand. `numbers` holds each priority
+ * branch's number; when it holds any, every local line starts with the number's slot,
+ * empty on a line that has none.
+ */
+function lines(
+  refs: Refs_Serialize,
+  numbers: ReadonlyMap<string, number>,
+  onJump: (oid: string) => void,
+  press: Press,
+  onMenu?: OpenMenu,
+  onSwitch?: OnSwitch,
+): Record<SectionName, Line[]> {
   const menu = (target: RefTarget) => (onMenu ? (x: number, y: number) => onMenu(target, x, y) : undefined);
   const switchTo = (target: RefTarget) => (onSwitch ? () => onSwitch(target) : undefined);
+  const slot = (n: number | undefined, current: boolean) =>
+    numbers.size === 0 ? null : n === undefined ? (
+      <span aria-hidden="true" className={slotClass(current)} />
+    ) : (
+      <span aria-label={`Priority ${n}`} className={slotClass(current)}>
+        {n}
+      </span>
+    );
   const head = refs.head;
   const local: Line[] = [];
   if ("Detached" in head && head.Detached !== undefined) {
     const oid = head.Detached;
     local.push(() => (
       <Item current onClick={() => onJump(oid)}>
+        {slot(undefined, true)}
         <span className="truncate">detached at {oid.slice(0, 7)}</span>
         <HeadMark />
       </Item>
@@ -408,6 +451,7 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press
     const name = head.Unborn;
     local.push(() => (
       <Item current>
+        {slot(undefined, true)}
         <span className="truncate">{name}</span>
         <span className="shrink-0 text-xs text-fg-muted">no commits</span>
         <HeadMark />
@@ -426,6 +470,7 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press
         menuLabel={`Actions for ${b.name}`}
         title={[b.upstream, b.worktree == null ? null : checkedOutAt(b.worktree)].filter((t) => t != null).join("\n") || undefined}
       >
+        {slot(numbers.get(b.name), b.is_head)}
         <span className="truncate">{b.name}</span>
         {b.worktree != null && <WorktreeMark />}
         {(b.ahead > 0 || b.behind > 0) && (

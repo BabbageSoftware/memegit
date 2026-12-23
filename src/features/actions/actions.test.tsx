@@ -293,6 +293,7 @@ test("every action names the preview key of what it runs", () => {
     ["remote.add", "RemoteAdd"],
     ["remote.fetchAll", "FetchAll"],
     ["worktree.add", "WorktreeAdd"],
+    ["branch.priority", null],
     ["remote.setActive", "RemoteSetActive"],
     ["ref.switch", "SwitchLocal"],
     ["ref.merge", "Merge"],
@@ -354,12 +355,16 @@ test("every action names the preview key of what it runs", () => {
     ["ref.newWorktree", "WorktreeAdd"],
     ["ref.rename", "BranchRename"],
     ["ref.delete", "BranchDelete"],
+    ["branch.priority.add", null],
+    ["branch.priority", null],
   ]);
   expect(menu(TARGETS[1])).toEqual([
     ["ref.pull", "Pull"],
     ["ref.push", "Push"],
     ["ref.branch", "BranchCreateSwitch"],
     ["ref.rename", "BranchRename"],
+    ["branch.priority.add", null],
+    ["branch.priority", null],
   ]);
   for (const [name, key] of [
     ["origin/y", "SwitchTrack"],
