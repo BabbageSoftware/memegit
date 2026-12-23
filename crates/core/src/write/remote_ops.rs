@@ -26,7 +26,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::platform::{self, DirIdentity};
 use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
-use crate::read::refs::upstream_settings;
+use crate::read::refs::{upstream_branch, upstream_on, upstream_settings};
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
 pub use crate::write::github_remote::GithubRemote;
 use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_as};
@@ -374,29 +374,31 @@ impl RepoWriter {
                     ));
                 }
             };
-            let from_active = if unborn {
-                // As before the active remote: Git cannot resolve the upstream of a branch
-                // with no commits, so its settings decide, and it pulls them as configured.
+            let from_active = {
                 let gix = turn.repo().gix_for_read()?;
-                let settings = upstream_settings(&gix, branch.as_bytes().as_bstr());
-                if settings.remote.is_none_or(|r| r.is_empty())
-                    || settings.merge.is_none_or(|m| m.is_empty())
-                {
+                let name = branch.as_bytes().as_bstr();
+                let settings = upstream_settings(&gix, name);
+                // A valid upstream branch, `refs/heads/NAME`: Git's own `pull` reads the same
+                // settings, so a plain `git pull` takes it.
+                let named = upstream_branch(&gix, name).is_some();
+                let has_remote = settings.remote.as_deref().is_some_and(|r| !r.is_empty());
+                if unborn && !(has_remote && settings.merge.is_some()) {
+                    // As before the active remote: a branch with no commits and no upstream.
                     return Err(refused(format!(
                         "The branch {branch:?} has no upstream branch to pull from. Push it \
                          first, or set its upstream."
                     )));
                 }
-                None
-            } else {
                 let remotes = remote_names(turn, cancel).await?;
                 let active = active_remote(turn, &remotes)?;
-                let upstream = upstream_of(turn, &branch, cancel).await?;
-                match (&active, &upstream) {
-                    (Some(active), Some(up)) if up.remote == *active => None,
-                    (Some(active), _) => Some((active.clone(), format!("refs/heads/{branch}"))),
-                    (None, Some(_)) => None,
-                    (None, None) => {
+                match &active {
+                    // As before the active remote, a branch with no commits pulls its valid
+                    // upstream as configured, wherever it is.
+                    _ if unborn && named => None,
+                    Some(active) if upstream_on(&gix, name, active).is_some() => None,
+                    Some(active) => Some((active.clone(), format!("refs/heads/{branch}"))),
+                    None if has_remote && named => None,
+                    None => {
                         return Err(refused(
                             "There is no remote to pull from. Add a remote first.",
                         ));
@@ -798,16 +800,31 @@ async fn push_plan(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<PushPla
     let remotes = remote_names(turn, cancel).await?;
     let remote = active_remote(turn, &remotes)?
         .ok_or_else(|| refused("There is no remote to push to. Add a remote first."))?;
-    let upstream = upstream_of(turn, &branch, cancel).await?;
-    // Configured is decided from the settings, not from whether Git resolves them: an
-    // upstream on a remote that is gone, given as an address, or outside the remote's
-    // fetch refspec is still the person's, and `--set-upstream` would rewrite it.
+    // Decided from the settings alone, not from whether Git resolves them: an upstream on a
+    // remote that is gone, given as an address, or outside the remote's fetch refspec is
+    // still the person's, and `--set-upstream` would rewrite it.
     let gix = turn.repo().gix_for_read()?;
-    let configured = upstream_settings(&gix, branch.as_bytes().as_bstr()).configured();
+    let name = branch.as_bytes().as_bstr();
+    let configured = upstream_settings(&gix, name).configured();
     let source = format!("refs/heads/{branch}");
-    let (target, tracking) = match &upstream {
-        Some(up) if up.remote == remote => (up.merge.clone(), up.tracking.clone()),
-        _ => (source.clone(), format!("refs/remotes/{remote}/{branch}")),
+    let (target, tracking) = match upstream_on(&gix, name, &remote) {
+        // Only a validated NAME reaches Git; the tracking reference is where the remote's
+        // fetch refspec keeps it (in-process), or the usual place when it keeps none.
+        Some(up) => {
+            let mapped = gix::refs::FullName::try_from(source.as_str())
+                .ok()
+                .and_then(|full| {
+                    gix.branch_remote_tracking_ref_name(
+                        full.as_ref(),
+                        gix::remote::Direction::Fetch,
+                    )
+                })
+                .and_then(|r| r.ok())
+                .map(|r| r.as_bstr().to_string());
+            let tracking = mapped.unwrap_or_else(|| format!("refs/remotes/{remote}/{up}"));
+            (format!("refs/heads/{up}"), tracking)
+        }
+        None => (source.clone(), format!("refs/remotes/{remote}/{branch}")),
     };
     Ok(PushPlan {
         remote,
@@ -890,51 +907,6 @@ fn push_status(stdout: &[u8], source: &str, target: &str) -> Option<PushStatus> 
 /// A full commit id in hex: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits.
 fn is_object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// A local branch's upstream, from its configuration.
-struct Upstream {
-    /// `branch.<name>.remote`; `.` for a local upstream.
-    remote: String,
-    /// `branch.<name>.merge`: the branch on the remote, e.g. `refs/heads/main`.
-    merge: String,
-    /// Where this repository keeps its copy, e.g. `refs/remotes/origin/main`; empty when
-    /// the remote's fetch refspecs keep none.
-    tracking: String,
-}
-
-/// The upstream configured for local branch `branch`, read with `git for-each-ref`;
-/// `None` when it has none.
-async fn upstream_of(
-    turn: &WriteTurn<'_>,
-    branch: &str,
-    cancel: &CancelToken,
-) -> Result<Option<Upstream>> {
-    let full = format!("refs/heads/{branch}");
-    let out = turn
-        .run_cancellable(
-            GitCmd::new([
-                "for-each-ref",
-                "--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
-                full.as_str(),
-            ]),
-            cancel,
-        )
-        .await?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    // The pattern also matches names below it (`x/y` for `x`): take the exact one.
-    let found = text.lines().find_map(|line| {
-        let fields: Vec<&str> = line.split('\0').collect();
-        match fields.as_slice() {
-            [name, remote, merge, tracking] if *name == full => Some(Upstream {
-                remote: remote.to_string(),
-                merge: merge.to_string(),
-                tracking: tracking.to_string(),
-            }),
-            _ => None,
-        }
-    });
-    Ok(found.filter(|u| !u.remote.is_empty() && !u.merge.is_empty()))
 }
 
 /// The names of the configured remotes, from `git remote`.

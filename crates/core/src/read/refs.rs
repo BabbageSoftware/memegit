@@ -57,8 +57,9 @@ pub struct BranchInfo {
     /// settings the push and the pull decide from ([`upstream_settings`]); a value written
     /// by hand that is none of these is never carried (it could hold a token).
     pub upstream_remote: Option<String>,
-    /// `branch.<name>.merge` without its `refs/heads/`, when it has that prefix and the rest
-    /// is a valid branch name; `None` otherwise.
+    /// The branch on the upstream's remote: see [`upstream_branch`], the function the push
+    /// and the pull decide from too. `None` when `branch.<name>.merge` is unset, set more
+    /// than once, or not `refs/heads/` and a valid branch name.
     pub upstream_branch: Option<String>,
     /// Commits on this branch that are not on its upstream.
     pub ahead: u32,
@@ -126,7 +127,7 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         let upstream_remote = settings
             .remote
             .filter(|r| r == "." || remote_names.contains(r));
-        let upstream_branch = settings.merge.as_deref().and_then(branch_of_merge);
+        let upstream_branch = upstream_branch(&gix, reference.name().shorten());
         let (upstream, ahead, behind) = match tracking.and_then(|t| upstream_at(&gix, &t)) {
             Some((upstream_name, upstream_id)) => {
                 // A commit that cannot be read leaves this one branch uncounted.
@@ -241,6 +242,39 @@ fn branch_of_merge(merge: &str) -> Option<String> {
     }
     gix::validate::reference::branch_name(merge.into()).ok()?;
     Some(short.to_string())
+}
+
+/// The branch local branch `name`'s upstream names on its remote: `branch.<name>.merge`
+/// when it is set exactly once, as `refs/heads/NAME` with NAME a valid branch name
+/// ([`branch_of_merge`]); `None` otherwise. Several values are none (Git's `pull` would
+/// merge every one). Read from the configuration alone, never from how a fetch refspec
+/// maps it, so it holds in single-branch and shallow clones. The references read, the
+/// push and the pull all decide from this one function; a raw value that fails it is
+/// never carried, placed in an argument or logged.
+pub(crate) fn upstream_branch(gix: &gix::Repository, name: &BStr) -> Option<String> {
+    let config = gix.config_snapshot();
+    let values = config
+        .plumbing()
+        .strings_by("branch", Some(name), "merge")?;
+    let [one] = values.as_slice() else {
+        return None;
+    };
+    let value = gix::config::value::normalize(AsRef::<BStr>::as_ref(one));
+    branch_of_merge(std::str::from_utf8(value.as_ref()).ok()?)
+}
+
+/// The branch on `active` (the active remote's name) that local branch `name`'s upstream
+/// names: `Some(NAME)` exactly when `branch.<name>.remote` is `active`, byte for byte, and
+/// [`upstream_branch`] gives NAME. Anything else is "otherwise" for the push and the pull.
+pub(crate) fn upstream_on(gix: &gix::Repository, name: &BStr, active: &str) -> Option<String> {
+    let remote = gix
+        .config_snapshot()
+        .plumbing()
+        .string_by("branch", Some(name), "remote")?;
+    if remote.as_slice() != active.as_bytes() {
+        return None;
+    }
+    upstream_branch(gix, name)
 }
 
 /// A local branch's upstream as its configuration states it, whether or not Git can

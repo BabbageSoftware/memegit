@@ -836,3 +836,82 @@ async fn a_branch_with_no_commits_yet_pulls_its_configured_upstream_as_before() 
     );
     assert!(oplog.list().iter().all(|e| !e.command.contains(" pull")));
 }
+
+// ---- one decision for the read and the writes, from the configuration ----
+
+/// The references read's view of local branch `branch`: (upstream_remote,
+/// upstream_branch).
+fn read_upstream(repo: &TestRepo, branch: &str) -> (Option<String>, Option<String>) {
+    let refs = refs::list(&repo.repo()).unwrap();
+    let info = refs.locals.into_iter().find(|b| b.name == branch).unwrap();
+    (info.upstream_remote, info.upstream_branch)
+}
+
+/// A clone of a remote with `main` and `trunk` whose fetch refspec covers only `main`, as
+/// a single-branch clone has, with `main` tracking `origin`'s `trunk`.
+#[tokio::test(flavor = "current_thread")]
+async fn an_upstream_the_fetch_refspec_does_not_map_is_still_pushed_to_and_pulled() {
+    let origin = TestRepo::new_bare();
+    let seed = TestRepo::clone_from(&origin);
+    seed.write("a.txt", b"base\n");
+    seed.commit("base");
+    seed.git(&["push", "-q", "origin", "main", "main:trunk"]);
+    let local = TestRepo::clone_from(&origin);
+    local.git(&[
+        "config",
+        "--replace-all",
+        "remote.origin.fetch",
+        "+refs/heads/main:refs/remotes/origin/main",
+    ]);
+    local.git(&["config", "branch.main.merge", "refs/heads/trunk"]);
+    let before = main_settings(&local);
+    assert_eq!(
+        read_upstream(&local, "main"),
+        (Some("origin".into()), Some("trunk".into()))
+    );
+
+    // Pull merges `trunk`, with Git's own settings.
+    let new = advance(&origin, "trunk", "t.txt");
+    let (writer, oplog) = local.writer();
+    let outcome = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
+    assert_eq!(rev(&local, "HEAD"), new);
+    assert!(
+        last_command(&oplog, " pull").ends_with(" pull --progress"),
+        "{}",
+        logged(&oplog)
+    );
+
+    // Push goes to `trunk`, the preview says so, and the settings stay as they were.
+    local.write("m.txt", b"m\n");
+    let tip = local.commit("mine");
+    let main_was = rev(&origin, "refs/heads/main");
+    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    assert_eq!(
+        (target.remote.as_str(), target.branch.as_str()),
+        ("origin", "trunk")
+    );
+    assert!(!target.sets_upstream);
+    writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&origin, "refs/heads/trunk"), tip);
+    assert_eq!(rev(&origin, "refs/heads/main"), main_was);
+    assert!(
+        last_command(&oplog, " push ").ends_with(
+            " push --progress --porcelain --no-follow-tags -- origin \
+             refs/heads/main:refs/heads/trunk"
+        ),
+        "{}",
+        logged(&oplog)
+    );
+    assert_eq!(main_settings(&local), before);
+    assert_eq!(
+        read_upstream(&local, "main"),
+        (Some("origin".into()), Some("trunk".into()))
+    );
+}
