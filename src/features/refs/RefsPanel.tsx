@@ -56,7 +56,7 @@ import { commands, type RepoId, type Refs_Serialize } from "../../ipc/bindings";
 import { addDropSurface, useDrag, watchPress, type DropAt } from "../drag/drag";
 import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
 import { ChevronDownIcon, ChevronRightIcon, LocalIcon, PlusIcon, RemoteIcon, StashesIcon, TagIcon, WorktreeIcon } from "../icons/icons";
-import { visibleText } from "../oplog/text";
+import { oneLine, visibleText } from "../oplog/text";
 import { checkedOutAt, worktreeTarget } from "../worktrees/worktrees";
 import type { RefTarget } from "./RefMenu";
 import { remoteOf } from "./remoteOf";
@@ -460,9 +460,9 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press
       const target = worktreeTarget(w);
       const chips = [w.is_current && "here", w.locked && "locked", w.missing && "missing"].filter((c): c is string => c !== false);
       return () => (
-        <Item onDoubleClick={switchTo(target)} onMenu={menu(target)} menuLabel={`Actions for worktree ${w.name}`} title={visibleText(w.path)}>
-          <span className="truncate">{w.name}</span>
-          <span className="truncate text-xs text-fg-muted">{w.branch ?? w.head?.slice(0, 7) ?? ""}</span>
+        <Item onDoubleClick={switchTo(target)} onMenu={menu(target)} menuLabel={`Actions for worktree ${oneLine(w.name)}`} title={visibleText(w.path)}>
+          <span className="truncate">{oneLine(w.name)}</span>
+          <span className="truncate text-xs text-fg-muted">{w.branch === null ? (w.head?.slice(0, 7) ?? "") : oneLine(w.branch)}</span>
           {chips.map((c, i) => (
             <Chip key={c} text={c} first={i === 0} />
           ))}

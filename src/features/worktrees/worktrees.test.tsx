@@ -19,7 +19,7 @@ import { drawGraph, hiddenLabels, labelText, ROW_HEIGHT, TextFitter } from "../g
 import type { Workbench } from "../refs/actions";
 import { RefsPanel } from "../refs/RefsPanel";
 import { NewWorktreeDialog } from "./NewWorktreeDialog";
-import { commitsLine, filesLine, RemoveWorktreeDialog, removeButton } from "./RemoveWorktreeDialog";
+import { commitsLine, detachedLine, filesLine, RemoveWorktreeDialog, removeButton, submodulesLine } from "./RemoveWorktreeDialog";
 import { insideRepository, suggestedFolder, worktreeTarget } from "./worktrees";
 
 const oid = (c: string) => c.repeat(40);
@@ -274,7 +274,7 @@ test("loss lines and button words", () => {
 });
 
 test("Remove worktree: what goes and what is lost, Cancel first, the tick, then removal with the look and the tab closed", async () => {
-  const look = { changed: 3, commits: 2, commits_more: false, head: oid("b") };
+  const look = { changed: 3, commits: 2, commits_more: false, head: oid("b"), branch: "feat", changes: "3:x", submodules: 0 };
   commands.worktreeLook.mockResolvedValue(look);
   commands.worktreeRemove.mockResolvedValue(null);
   app.tabs = [{ id: 5, path: "/r/app-feat" }];
@@ -301,7 +301,7 @@ test("Remove worktree: what goes and what is lost, Cancel first, the tick, then 
 });
 
 test("Delete NAME from the branch's side: its own words, no tick, the branch always goes", async () => {
-  commands.worktreeLook.mockResolvedValue({ changed: 0, commits: 0, commits_more: false, head: oid("b") });
+  commands.worktreeLook.mockResolvedValue({ changed: 0, commits: 0, commits_more: false, head: oid("b"), branch: "feat", changes: "", submodules: 0 });
   render(<RemoveWorktreeDialog bench={bench} path="/r/app-feat" from="Branch" onClose={() => {}} />);
   await settle();
   const dialog = screen.getByRole("alertdialog", { name: "Delete the branch feat?" });
@@ -359,4 +359,64 @@ test("a worktree's pill shows its folder's name and makes room for its mark", ()
   });
   expect(texts.map((t) => t.s)).toContain("app-feat");
   expect(hiddenLabels(row, 360, null, new TextFitter())).toBe(false);
+});
+
+// ----- fix round 1 -----
+
+const LOOK = { changed: 0, commits: 0, commits_more: false, head: oid("b"), branch: "feat", changes: "", submodules: 0 };
+
+test("singular words: 1 file, 1 commit, 1 submodule", () => {
+  expect(removeButton("Worktree", 1, true)).toBe("Remove and discard 1 file");
+  expect(removeButton("Branch", 1, true)).toBe("Delete and discard 1 file");
+  expect(filesLine(1)).toBe("1 file in it has changes that are not committed. It is lost.");
+  expect(commitsLine(1, false, "feat")).toBe("1 commit on feat is on no other branch. It will no longer be on any branch.");
+  expect(detachedLine(1, false)).toBe("1 commit in it is on no branch. It will no longer be reachable.");
+  expect(detachedLine(3, false)).toBe("3 commits in it are on no branch. They will no longer be reachable.");
+  expect(submodulesLine(1)).toBe("1 submodule checked out in it is deleted with it.");
+  expect(submodulesLine(2)).toBe("2 submodules checked out in it are deleted with it.");
+});
+
+test("a detached worktree's dialog names the commits only its HEAD reaches, and its submodules", async () => {
+  const detached = wt({ path: "/r/app-det", name: "app-det", branch: null, head: oid("d"), is_main: false, is_current: false });
+  refsNow = { ...REFS, worktrees: [MAIN, detached] };
+  commands.worktreeLook.mockResolvedValue({ ...LOOK, branch: null, head: oid("d"), commits: 2, submodules: 1 });
+  render(<RemoveWorktreeDialog bench={bench} path="/r/app-det" from="Worktree" onClose={() => {}} />);
+  await settle();
+  const lost = screen.getByRole("list", { name: "What is lost" });
+  expect(within(lost).getAllByRole("listitem").map((l) => l.textContent)).toEqual([
+    "2 commits in it are on no branch. They will no longer be reachable.",
+    "1 submodule checked out in it is deleted with it.",
+  ]);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+test("the removal sends back the look it showed, branch included", async () => {
+  const look = { ...LOOK, changes: "1:abc", changed: 1 };
+  commands.worktreeLook.mockResolvedValue(look);
+  render(<RemoveWorktreeDialog bench={bench} path="/r/app-feat" from="Worktree" onClose={() => {}} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Remove and discard 1 file" }));
+  await settle();
+  expect(commands.worktreeRemove).toHaveBeenCalledWith(1, "/r/app-feat", true, look, expect.any(String));
+});
+
+test("a folder name with direction or control characters is shown as code points on the line and on the pill", async () => {
+  const odd = wt({ path: "/r/a\u202eb", name: "a\u202eb", branch: "b", is_main: false, is_current: false });
+  commands.refsList.mockResolvedValue({ ...REFS, worktrees: [MAIN, odd] });
+  render(<RefsPanel repoId={1} onJump={() => {}} onAddRemote={() => {}} />);
+  const group = await screen.findByRole("group", { name: "Worktrees (2)" });
+  expect(within(group).getByText("a[U+202E]b")).toBeTruthy();
+  expect(labelText({ name: "/r/a\u202eb", kind: "Worktree" })).toBe("a[U+202E]b");
+});
+
+test("a .. in a folder is decided on the normalised path", () => {
+  expect(insideRepository(REFS, "/r/elsewhere/../app/sub")).toBe(true);
+  expect(insideRepository(REFS, "/r/app/../app-new")).toBe(false);
+  expect(insideRepository(REFS, "/r/./app")).toBe(true);
+});
+
+test("Open its worktree is disabled for a missing worktree, as Open in a tab is", () => {
+  refsNow = { ...REFS, locals: [local("gone", { worktree: "/r/app-old" }), local("main", { is_head: true })] };
+  const entries = actions(refMenuEntries(bench, { kind: "Local", name: "gone", oid: oid("a"), isHead: false }, null));
+  expect(entries.find((a) => a.id === "ref.openWorktree")!.disabled).toBe("The folder /r/app-old is gone");
 });

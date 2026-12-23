@@ -13,6 +13,7 @@
  */
 import type { GraphRow, RefKind, RefLabel } from "../../ipc/bindings";
 import type { GhostMarks } from "../ghost/ghostText";
+import { oneLine } from "../oplog/text";
 
 /** Height of one row, in CSS pixels. */
 export const ROW_HEIGHT = 28;
@@ -172,7 +173,8 @@ export function labelText(label: RefLabel): string {
   let name = folderNames.get(label.name);
   if (name === undefined) {
     if (folderNames.size > 1000) folderNames.clear();
-    name = label.name.slice(label.name.lastIndexOf("/") + 1) || label.name;
+    // Shown as text with its invisible and direction characters as code points.
+    name = oneLine(label.name.slice(label.name.lastIndexOf("/") + 1) || label.name);
     folderNames.set(label.name, name);
   }
   return name;

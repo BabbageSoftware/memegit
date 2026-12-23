@@ -111,7 +111,7 @@ You need:
    `1 file in it has changes that are not committed. It is lost.` and `1 commit on outside
    is on no other branch. It will no longer be on any branch.`
 3. [ ] The focus is on Cancel. Pressing Enter cancels; nothing was removed.
-4. [ ] Open it again. The danger button reads `Remove and discard 1 files`. Untick
+4. [ ] Open it again. The danger button reads `Remove and discard 1 file`. Untick
    `Delete the branch too`: the line reads `The branch outside is kept.` and the commit
    line goes away.
 5. [ ] Tick it again. In Terminal: `echo four > c.txt` (one more changed file). Press the

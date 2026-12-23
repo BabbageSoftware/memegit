@@ -37,6 +37,9 @@ export function worktreeAt(refs: Refs_Serialize | null, path: string): WorktreeI
 /** The tip of a branch checked out in the worktree at `path`, and why it cannot be switched to. */
 export const checkedOutAt = (path: string) => `Checked out in the worktree at ${oneLine(path)}`;
 
+/** Why a worktree whose folder is gone does not open in a tab. */
+export const goneText = (path: string) => `The folder ${oneLine(path)} is gone`;
+
 /** Why the `here` line's removal is disabled. */
 export const HERE = "This tab shows this worktree. Remove it from another tab.";
 
@@ -83,11 +86,22 @@ export function suggestedFolder(refs: Refs_Serialize | null, branch: string): st
   return `${parent}/${name}${suffix ? `-${suffix}` : ""}`;
 }
 
+/** `path` without `.` and `..` parts and trailing slashes, by its text, as the core decides on it. */
+function normalised(path: string): string {
+  const parts: string[] = [];
+  for (const part of path.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") parts.pop();
+    else parts.push(part);
+  }
+  return `/${parts.join("/")}`;
+}
+
 /**
  * Whether `folder` is one of the worktrees' folders or inside one: a new worktree's folder
  * must be outside the repository. By text: the core checks the folder as it resolves too.
  */
 export function insideRepository(refs: Refs_Serialize | null, folder: string): boolean {
-  const f = folder.replace(/\/+$/, "");
+  const f = normalised(folder);
   return (refs?.worktrees ?? []).some((w) => f === w.path || f.startsWith(`${w.path}/`));
 }

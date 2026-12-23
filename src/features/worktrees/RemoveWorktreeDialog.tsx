@@ -44,10 +44,23 @@ export function commitsLine(n: number, more: boolean, branch: string): string {
     : `${n} commits on ${name} are on no other branch. They will no longer be on any branch.`;
 }
 
+/** `2 commits in it are on no branch. They will no longer be reachable.` (a worktree with no branch) */
+export function detachedLine(n: number, more: boolean): string {
+  if (more) return `More than ${n} commits in it are on no branch. They will no longer be reachable.`;
+  return n === 1 ? "1 commit in it is on no branch. It will no longer be reachable." : `${n} commits in it are on no branch. They will no longer be reachable.`;
+}
+
+/** `2 submodules checked out in it are deleted with it.` */
+export function submodulesLine(n: number): string {
+  return n === 1 ? "1 submodule checked out in it is deleted with it." : `${n} submodules checked out in it are deleted with it.`;
+}
+
+const files = (n: number) => (n === 1 ? "1 file" : `${n} files`);
+
 /** The danger button's words. */
 export function removeButton(from: "Worktree" | "Branch", changed: number, deleteBranch: boolean): string {
-  if (from === "Branch") return changed > 0 ? `Delete and discard ${changed} files` : "Delete branch and worktree";
-  if (changed > 0) return `Remove and discard ${changed} files`;
+  if (from === "Branch") return changed > 0 ? `Delete and discard ${files(changed)}` : "Delete branch and worktree";
+  if (changed > 0) return `Remove and discard ${files(changed)}`;
   return deleteBranch ? "Remove worktree and branch" : "Remove worktree";
 }
 
@@ -89,7 +102,8 @@ export function RemoveWorktreeDialog({ bench, path, from, onClose }: Props) {
 
   const name = oneLine(worktree.name);
   const shownPath = oneLine(worktree.path);
-  const branch = worktree.branch;
+  // The branch the look saw once it has come: the only one the removal may delete.
+  const branch = look !== null ? look.branch : worktree.branch;
   const deleteBranch = branch !== null && (from === "Branch" || tick);
   const changed = look?.changed ?? 0;
   // Everything in the folder goes, ignored files included (`git worktree remove --force`).
@@ -110,6 +124,8 @@ export function RemoveWorktreeDialog({ bench, path, from, onClose }: Props) {
   const losses: string[] = [];
   if (look !== null && look.changed > 0) losses.push(filesLine(look.changed));
   if (look !== null && deleteBranch && branch !== null && look.commits > 0) losses.push(commitsLine(look.commits, look.commits_more, branch));
+  if (look !== null && branch === null && look.commits > 0) losses.push(detachedLine(look.commits, look.commits_more));
+  if (look !== null && look.submodules > 0) losses.push(submodulesLine(look.submodules));
 
   return (
     <Modal rank="dialog" initialFocus={() => cancel.current} onEscape={onClose}>

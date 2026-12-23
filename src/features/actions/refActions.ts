@@ -22,7 +22,7 @@ import {
   type Workbench,
 } from "../refs/actions";
 import { fullName, type RefTarget } from "../refs/RefMenu";
-import { checkedOutAt, HERE, lockedText, mainBranchText, openWorktree, worktreeAt, type WorktreeTarget } from "../worktrees/worktrees";
+import { checkedOutAt, goneText, HERE, lockedText, mainBranchText, openWorktree, worktreeAt, type WorktreeTarget } from "../worktrees/worktrees";
 import { oneLine } from "../oplog/text";
 import { mergePreview } from "../settings/fastForward";
 import type { WorkspaceContext } from "./context";
@@ -130,7 +130,11 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       const [pull, push] = remote;
       return [
         { ...w({ id: "ref.switch", label: `Switch to ${name}`, preview: "SwitchLocal", run: () => {} }), disabled: checkedOutAt(elsewhere) },
-        w({ id: "ref.openWorktree", label: "Open its worktree", preview: null, run: () => openWorktree(bench.repoId, elsewhere) }),
+        {
+          ...w({ id: "ref.openWorktree", label: "Open its worktree", preview: null, run: () => openWorktree(bench.repoId, elsewhere) }),
+          // As the worktree's own Open in a tab: not for a folder that is gone.
+          disabled: there?.missing ? goneText(elsewhere) : null,
+        },
         ...bringIn,
         "separator",
         { ...pull, disabled: checkedOutAt(elsewhere) },
@@ -210,7 +214,7 @@ function worktreeEntries(bench: Workbench, target: WorktreeTarget, busy: string 
     kind: "run",
     id: "worktree.open",
     label: "Open in a tab",
-    disabled: target.missing ? `The folder ${oneLine(target.path)} is gone` : null,
+    disabled: target.missing ? goneText(target.path) : null,
     preview: null,
     run: () => openWorktree(bench.repoId, target.path),
   };
