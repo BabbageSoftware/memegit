@@ -91,6 +91,21 @@ pub struct Refs {
     /// [`choose_active_remote`](crate::write::remote_ops::choose_active_remote). `None`
     /// when there is no remote.
     pub active_remote: Option<String>,
+    /// With HEAD on a branch that has no commits yet (it is then not in `locals`), its
+    /// upstream when it has one the pull accepts ([`unborn_has_upstream`]); `None` on any
+    /// other HEAD, and when the pull refuses the branch for having none.
+    pub unborn_upstream: Option<UnbornUpstream>,
+}
+
+/// The upstream of the branch HEAD is on when it has no commits yet: see
+/// [`Refs::unborn_upstream`].
+#[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
+pub struct UnbornUpstream {
+    /// As [`BranchInfo::upstream_remote`]: the configured remote's name or `.`, `None`
+    /// for a value naming no configured remote (never carried; it could hold a token).
+    pub remote: Option<String>,
+    /// As [`BranchInfo::upstream_branch`]; always known here.
+    pub branch: String,
 }
 
 /// Reads HEAD, the local branches with their upstream counts, remote branches, tags and stashes.
@@ -175,8 +190,22 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         });
     }
 
+    let unborn_upstream = match &head {
+        HeadState::Unborn(name) if unborn_has_upstream(&gix, name.as_str().into()) => {
+            let settings = upstream_settings(&gix, name.as_str().into());
+            upstream_branch(&gix, name.as_str().into()).map(|branch| UnbornUpstream {
+                remote: settings
+                    .remote
+                    .filter(|r| r == "." || remote_names.contains(r)),
+                branch,
+            })
+        }
+        _ => None,
+    };
+
     Ok(Refs {
         head,
+        unborn_upstream,
         locals,
         remotes,
         tags,
@@ -275,6 +304,16 @@ pub(crate) fn upstream_on(gix: &gix::Repository, name: &BStr, active: &str) -> O
         return None;
     }
     upstream_branch(gix, name)
+}
+
+/// Whether a branch with no commits yet has an upstream to pull: `branch.<name>.remote` set
+/// and non-empty, and [`upstream_branch`] known. The pull refuses one without, and the
+/// references read reports one with ([`Refs::unborn_upstream`]), from this one function.
+pub(crate) fn unborn_has_upstream(gix: &gix::Repository, name: &BStr) -> bool {
+    upstream_settings(gix, name)
+        .remote
+        .is_some_and(|r| !r.is_empty())
+        && upstream_branch(gix, name).is_some()
 }
 
 /// A local branch's upstream as its configuration states it, whether or not Git can

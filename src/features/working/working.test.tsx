@@ -201,7 +201,7 @@ describe("WorkingRow with a ghost", () => {
 
 describe("WorkingRow as a drop target", () => {
   const oid = (c: string) => c.repeat(40);
-  const refsOf = (head: Refs_Serialize["head"]): Refs_Serialize => ({ head, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null });
+  const refsOf = (head: Refs_Serialize["head"]): Refs_Serialize => ({ head, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null });
   let stopTarget: () => void;
   let from: HTMLElement;
 

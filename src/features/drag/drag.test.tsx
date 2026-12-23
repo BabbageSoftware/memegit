@@ -56,6 +56,7 @@ const refs: Refs_Serialize = {
   stashes: [],
   remote_names: [],
   active_remote: null,
+  unborn_upstream: null,
 };
 const unborn: Refs_Serialize = { ...refs, head: { Unborn: "main" } };
 

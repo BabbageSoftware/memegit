@@ -788,20 +788,43 @@ async fn half_an_upstream_counts_as_configured() {
 
 // ---- a branch with no commits yet ----
 
-#[tokio::test(flavor = "current_thread")]
-async fn a_branch_with_no_commits_yet_pulls_its_configured_upstream_as_before() {
+/// A bare remote with `main` (one commit) and `other` (one more); their ids.
+fn remote_with_main_and_other() -> (TestRepo, String, String) {
     let remote = TestRepo::new_bare();
     let theirs = TestRepo::clone_from(&remote);
     theirs.write("a.txt", b"first\n");
-    theirs.commit("first");
+    let first = theirs.commit("first");
     theirs.git(&["push", "-q", "origin", "main"]);
     theirs.git(&["switch", "-q", "-c", "other"]);
     theirs.write("b.txt", b"other\n");
     let other = theirs.commit("other");
     theirs.git(&["push", "-q", "origin", "other"]);
+    (remote, first, other)
+}
 
-    // A branch with no commits whose upstream is `origin/other`, while `fork` is active:
-    // `git pull` as configured, as before this feature.
+/// A branch with no commits follows the rule of any other once it has an upstream: a plain
+/// `git pull` only when its valid upstream is on the active remote; otherwise its own name
+/// from the active remote.
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_with_no_commits_yet_pulls_as_any_other_once_it_has_an_upstream() {
+    let (remote, first, other) = remote_with_main_and_other();
+
+    // A valid upstream on the active remote: `git pull` as configured.
+    let ours = TestRepo::new();
+    ours.git(&["remote", "add", "origin", &remote.url()]);
+    ours.git(&["config", "branch.main.remote", "origin"]);
+    ours.git(&["config", "branch.main.merge", "refs/heads/other"]);
+    let (writer, oplog) = ours.writer();
+    writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&ours, "main"), other);
+    assert!(last_command(&oplog, " pull").ends_with(" pull --progress"));
+
+    // Changed on purpose (fix round 3 ruling, replacing round 1's "as before"): a valid
+    // upstream on a remote that is not the active one pulls the branch's own name from the
+    // active remote. Before: `git pull` of `origin/other`.
     let ours = TestRepo::new();
     ours.git(&["remote", "add", "origin", &remote.url()]);
     ours.git(&["remote", "add", "fork", &remote.url()]);
@@ -809,17 +832,27 @@ async fn a_branch_with_no_commits_yet_pulls_its_configured_upstream_as_before() 
     ours.git(&["config", "branch.main.remote", "origin"]);
     ours.git(&["config", "branch.main.merge", "refs/heads/other"]);
     let (writer, oplog) = ours.writer();
-    let outcome = writer
+    writer
         .pull(None, ignore(), &CancelToken::new())
         .await
         .unwrap();
-    assert_eq!(outcome, OpOutcome::Done);
-    assert_eq!(rev(&ours, "main"), other);
-    assert!(
-        last_command(&oplog, " pull").ends_with(" pull --progress"),
-        "{}",
-        logged(&oplog)
-    );
+    assert_eq!(rev(&ours, "main"), first);
+    assert!(last_command(&oplog, " pull").ends_with(" pull --progress -- fork refs/heads/main"));
+
+    // A removed remote's name with a valid `.merge`: from the active remote; the name
+    // reaches nothing.
+    let ours = TestRepo::new();
+    ours.git(&["remote", "add", "origin", &remote.url()]);
+    ours.git(&["config", "branch.main.remote", "gone-remote-x"]);
+    ours.git(&["config", "branch.main.merge", "refs/heads/other"]);
+    let (writer, oplog) = ours.writer();
+    writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&ours, "main"), first);
+    assert!(last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"));
+    assert_nowhere("gone-remote-x", &oplog, &writer, "");
 
     // Without an upstream it is refused, as before.
     let bare = TestRepo::new();
@@ -1017,4 +1050,164 @@ async fn several_merge_values_name_no_branch_on_both_sides() {
         .await
         .unwrap();
     assert!(last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"));
+}
+
+// ---- a plain `git pull` only where the core compared `.remote` ----
+
+const RAW_REMOTES: [&str; 3] = [
+    "gone",
+    "https://u:ghp_SECRETTOKEN123@127.0.0.1:9/r.git",
+    "ghp_SECRETTOKEN123",
+];
+
+/// The log, the steps and `shown` (an error's text) hold none of `raw` (nor its token).
+fn assert_nowhere(raw: &str, oplog: &OpLog, writer: &memegit_core::write::RepoWriter, shown: &str) {
+    let all = format!("{shown}\n{}\n{:?}", logged(oplog), writer.steps());
+    assert!(!all.contains(raw), "{raw:?} in {all}");
+    assert!(!all.contains("SECRETTOKEN"), "{raw:?}: token in {all}");
+    if raw == "gone" {
+        assert!(!all.contains("'gone'") && !all.contains(" gone"), "{all}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn with_no_remote_an_upstream_remote_that_is_not_dot_is_refused_and_never_read_by_git() {
+    for raw in RAW_REMOTES {
+        let repo = with_remotes(&[]);
+        repo.git(&["config", "branch.main.remote", raw]);
+        repo.git(&["config", "branch.main.merge", "refs/heads/main"]);
+        let (writer, oplog) = repo.writer();
+        let err = writer
+            .pull(None, ignore(), &CancelToken::new())
+            .await
+            .unwrap_err();
+        assert_refused(&err, "There is no remote to pull from. Add a remote first.");
+        assert!(
+            oplog.list().iter().all(|e| !e.command.contains(" pull")),
+            "{raw:?}: {}",
+            logged(&oplog)
+        );
+        assert_nowhere(
+            raw,
+            &oplog,
+            &writer,
+            &format!("{}\n{:?}", err.message, err.detail),
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn with_an_active_remote_an_upstream_remote_that_is_not_it_pulls_from_the_active_one() {
+    for raw in RAW_REMOTES {
+        let (origin, _fork, local) = two_remotes();
+        local.git(&["config", "branch.main.remote", raw]);
+        let new = advance(&origin, "main", "o.txt");
+        let (writer, oplog) = local.writer();
+        writer
+            .pull(None, ignore(), &CancelToken::new())
+            .await
+            .unwrap();
+        assert_eq!(rev(&local, "HEAD"), new, "{raw:?}");
+        assert!(
+            last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"),
+            "{raw:?}"
+        );
+        assert_nowhere(raw, &oplog, &writer, "");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_with_no_commits_and_an_empty_or_invalid_merge_has_no_upstream() {
+    let (remote, _, _) = remote_with_main_and_other();
+    for merge in ["", "refs/heads/-x", "main"] {
+        let ours = TestRepo::new();
+        ours.git(&["remote", "add", "origin", &remote.url()]);
+        ours.git(&["config", "branch.main.remote", "origin"]);
+        ours.git(&["config", "branch.main.merge", merge]);
+        let (writer, oplog) = ours.writer();
+        let err = writer
+            .pull(None, ignore(), &CancelToken::new())
+            .await
+            .unwrap_err();
+        assert_refused(
+            &err,
+            "The branch \"main\" has no upstream branch to pull from. Push it first, or set \
+             its upstream.",
+        );
+        assert!(
+            oplog.list().iter().all(|e| !e.command.contains(" pull")),
+            "{merge:?}"
+        );
+    }
+}
+
+/// The references read reports a branch with no commits yet's upstream from the decision the
+/// pull refuses by: `Some` exactly when the pull would not refuse it for having none, its
+/// remote carried only when it is a configured remote's name or `.`.
+#[test]
+fn the_references_read_reports_an_unborn_branchs_upstream_as_the_pull_decides() {
+    use memegit_core::read::refs::UnbornUpstream;
+    let read = |remote: Option<&str>, merge: Option<&str>| {
+        let ours = TestRepo::new();
+        ours.git(&["remote", "add", "origin", "https://github.com/acme/r.git"]);
+        if let Some(r) = remote {
+            ours.git(&["config", "branch.main.remote", r]);
+        }
+        if let Some(m) = merge {
+            ours.git(&["config", "branch.main.merge", m]);
+        }
+        refs::list(&ours.repo()).unwrap().unborn_upstream
+    };
+    let up = |remote: Option<&str>, branch: &str| {
+        Some(UnbornUpstream {
+            remote: remote.map(str::to_string),
+            branch: branch.to_string(),
+        })
+    };
+    assert_eq!(
+        read(Some("origin"), Some("refs/heads/other")),
+        up(Some("origin"), "other")
+    );
+    assert_eq!(
+        read(Some("."), Some("refs/heads/side")),
+        up(Some("."), "side")
+    );
+    // Set and valid, but naming no configured remote: not carried, and the pull goes to the
+    // active remote.
+    for raw in RAW_REMOTES {
+        assert_eq!(
+            read(Some(raw), Some("refs/heads/main")),
+            up(None, "main"),
+            "{raw:?}"
+        );
+    }
+    // What the pull refuses.
+    assert_eq!(read(None, None), None);
+    assert_eq!(read(None, Some("refs/heads/main")), None);
+    assert_eq!(read(Some(""), Some("refs/heads/main")), None);
+    assert_eq!(read(Some("origin"), Some("")), None);
+    assert_eq!(read(Some("origin"), None), None);
+    // A branch with commits is in `locals`, not here.
+    let born = with_remotes(&["origin"]);
+    born.git(&["config", "branch.main.remote", "origin"]);
+    born.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    assert_eq!(refs::list(&born.repo()).unwrap().unborn_upstream, None);
+}
+
+/// With no remote, a branch whose upstream is configured but resolves to no reference (a
+/// local upstream whose branch was deleted, or a removed remote's name): no active remote,
+/// the upstream configured, no tracking name. The toolbar's Push tip then says "its
+/// configured upstream".
+#[test]
+fn with_no_remote_a_configured_upstream_with_no_reference_is_read_as_configured_only() {
+    for remote in [".", "gone"] {
+        let repo = with_remotes(&[]);
+        repo.git(&["config", "branch.main.remote", remote]);
+        repo.git(&["config", "branch.main.merge", "refs/heads/deleted"]);
+        let refs = refs::list(&repo.repo()).unwrap();
+        assert_eq!(refs.active_remote, None, "{remote}");
+        let main = refs.locals.iter().find(|b| b.name == "main").unwrap();
+        assert!(main.upstream_configured, "{remote}");
+        assert_eq!(main.upstream, None, "{remote}");
+    }
 }

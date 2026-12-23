@@ -26,7 +26,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::platform::{self, DirIdentity};
 use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
-use crate::read::refs::{upstream_branch, upstream_on, upstream_settings};
+use crate::read::refs::{unborn_has_upstream, upstream_branch, upstream_on, upstream_settings};
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
 pub use crate::write::github_remote::GithubRemote;
 use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_as};
@@ -336,12 +336,13 @@ impl RepoWriter {
         .await
     }
 
-    /// Pulls into the current branch. A branch whose upstream is on the active remote
-    /// (see [`choose_active_remote`]) runs `git pull --progress`, as configured; any other
-    /// branch (no upstream, an upstream on another remote, a local upstream) pulls the
-    /// branch of its own name from the active remote (`git pull --progress -- <active>
-    /// refs/heads/<branch>`), its upstream setting untouched. With no remote at all, a
-    /// branch with an upstream (a local one) pulls it as configured.
+    /// Pulls into the current branch. A plain `git pull --progress` (Git reading the
+    /// branch's settings itself) runs only when the upstream is on the active remote (see
+    /// [`choose_active_remote`] and [`upstream_on`]), or when there is no remote and the
+    /// upstream is local (`branch.<name>.remote` is `.`, with a valid `.merge`). Any other
+    /// branch pulls the branch of its own name from the active remote (`git pull --progress
+    /// -- <active> refs/heads/<branch>`), its upstream setting untouched; with no remote it
+    /// is refused. So Git never reads a `.remote` value the core has not compared.
     ///
     /// The person's configuration (`pull.rebase`, `pull.ff`) decides between merge,
     /// rebase and fast-forward only; with none set and diverged histories, Git's own
@@ -350,8 +351,9 @@ impl RepoWriter {
     ///
     /// Refused before Git runs on a detached HEAD, on a branch with no upstream when there
     /// is no remote, and while a merge, rebase, cherry-pick or revert is in progress. A
-    /// branch with no commits yet (a clone of an empty repository) pulls as before the
-    /// active remote: its configured upstream (`git pull`), refused when it has none.
+    /// branch with no commits yet (a clone of an empty repository) is refused unless its
+    /// upstream is set (`.remote` non-empty, `.merge` a valid branch); then it pulls as any
+    /// other.
     pub async fn pull(
         &self,
         op_id: Option<&str>,
@@ -381,9 +383,9 @@ impl RepoWriter {
                 // A valid upstream branch, `refs/heads/NAME`: Git's own `pull` reads the same
                 // settings, so a plain `git pull` takes it.
                 let named = upstream_branch(&gix, name).is_some();
-                let has_remote = settings.remote.as_deref().is_some_and(|r| !r.is_empty());
-                if unborn && !(has_remote && settings.merge.is_some()) {
+                if unborn && !unborn_has_upstream(&gix, name) {
                     // As before the active remote: a branch with no commits and no upstream.
+                    // With one, it follows the rule of any other branch below.
                     return Err(refused(format!(
                         "The branch {branch:?} has no upstream branch to pull from. Push it \
                          first, or set its upstream."
@@ -392,12 +394,11 @@ impl RepoWriter {
                 let remotes = remote_names(turn, cancel).await?;
                 let active = active_remote(turn, &remotes)?;
                 match &active {
-                    // As before the active remote, a branch with no commits pulls its valid
-                    // upstream as configured, wherever it is.
-                    _ if unborn && named => None,
                     Some(active) if upstream_on(&gix, name, active).is_some() => None,
                     Some(active) => Some((active.clone(), format!("refs/heads/{branch}"))),
-                    None if has_remote && named => None,
+                    // No remote at all: only a local upstream (`.`), which Git reads without
+                    // contacting anything. Any other value is never handed to Git to read.
+                    None if settings.remote.as_deref() == Some(".") && named => None,
                     None => {
                         return Err(refused(
                             "There is no remote to pull from. Add a remote first.",

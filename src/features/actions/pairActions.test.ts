@@ -40,6 +40,7 @@ const REFS: Refs_Serialize = {
   stashes: [{ index: 0, message: "WIP", oid: oid("e") }],
   remote_names: ["origin"],
   active_remote: "origin",
+  unborn_upstream: null,
 };
 const bench: Workbench = {
   repoId: 9,

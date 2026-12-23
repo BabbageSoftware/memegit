@@ -32,6 +32,7 @@ const REFS: Refs_Serialize = {
   stashes: [],
   remote_names: ["origin"],
   active_remote: "origin",
+  unborn_upstream: null,
 };
 const STASHED: Refs_Serialize = {
   ...REFS,

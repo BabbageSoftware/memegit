@@ -77,12 +77,13 @@ const withUpstream: Refs_Serialize = {
   stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
   remote_names: ["origin"],
   active_remote: "origin",
+  unborn_upstream: null,
 };
 const noUpstream: Refs_Serialize = {
   ...withUpstream,
   locals: withUpstream.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null })),
 };
-const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null };
+const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null };
 /** An unborn branch in a repository with remotes (a clone of an empty repository, then a second remote). */
 const unbornWithRemotes: Refs_Serialize = { ...unborn, remote_names: ["fork", "origin"], active_remote: "origin" };
 

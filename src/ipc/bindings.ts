@@ -1438,6 +1438,12 @@ export type Refs_Deserialize = {
 	 *  when there is no remote.
 	 */
 	active_remote?: string | null,
+	/**
+	 *  With HEAD on a branch that has no commits yet (it is then not in `locals`), its
+	 *  upstream when it has one the pull accepts ([`unborn_has_upstream`]); `None` on any
+	 *  other HEAD, and when the pull refuses the branch for having none.
+	 */
+	unborn_upstream?: UnbornUpstream_Deserialize | null,
 };
 
 /**  Every reference the sidebar shows. Lists are sorted by name; stashes newest first. */
@@ -1458,6 +1464,12 @@ export type Refs_Serialize = {
 	 *  when there is no remote.
 	 */
 	active_remote: string | null,
+	/**
+	 *  With HEAD on a branch that has no commits yet (it is then not in `locals`), its
+	 *  upstream when it has one the pull accepts ([`unborn_has_upstream`]); `None` on any
+	 *  other HEAD, and when the pull refuses the branch for having none.
+	 */
+	unborn_upstream: UnbornUpstream_Serialize | null,
 };
 
 /**  Something in repository `id` changed; the interface refetches the views `scopes` affect. */
@@ -1704,6 +1716,40 @@ export type StepsChanged = {
 
 /**  The interface's colours: light, dark, or following the system. */
 export type Theme = "System" | "Light" | "Dark";
+
+/**
+ *  The upstream of the branch HEAD is on when it has no commits yet: see
+ *  [`Refs::unborn_upstream`].
+ */
+export type UnbornUpstream = UnbornUpstream_Serialize | UnbornUpstream_Deserialize;
+
+/**
+ *  The upstream of the branch HEAD is on when it has no commits yet: see
+ *  [`Refs::unborn_upstream`].
+ */
+export type UnbornUpstream_Deserialize = {
+	/**
+	 *  As [`BranchInfo::upstream_remote`]: the configured remote's name or `.`, `None`
+	 *  for a value naming no configured remote (never carried; it could hold a token).
+	 */
+	remote?: string | null,
+	/**  As [`BranchInfo::upstream_branch`]; always known here. */
+	branch: string,
+};
+
+/**
+ *  The upstream of the branch HEAD is on when it has no commits yet: see
+ *  [`Refs::unborn_upstream`].
+ */
+export type UnbornUpstream_Serialize = {
+	/**
+	 *  As [`BranchInfo::upstream_remote`]: the configured remote's name or `.`, `None`
+	 *  for a value naming no configured remote (never carried; it could hold a token).
+	 */
+	remote: string | null,
+	/**  As [`BranchInfo::upstream_branch`]; always known here. */
+	branch: string,
+};
 
 /**  An undo that was done. */
 export type UndoDone = UndoDone_Serialize | UndoDone_Deserialize;

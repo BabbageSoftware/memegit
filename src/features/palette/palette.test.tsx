@@ -50,6 +50,7 @@ const REFS: Refs_Serialize = {
   stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
   remote_names: ["origin"],
   active_remote: "origin",
+  unborn_upstream: null,
 };
 const STATUS: Status = {
   staged: [{ path: "src/s.ts", old_path: null, kind: "Modified" }],
