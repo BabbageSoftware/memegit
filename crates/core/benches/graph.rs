@@ -21,6 +21,10 @@
 //! streaming (first rows, complete, memory). A `Mine` sample must end with at least
 //! 2,000 rows: one with none would measure nothing.
 //!
+//! So are two priority branches ([`priority_branches`]: `main` and the feature branch
+//! with the newest commit), in fresh-process samples at the same limit: `All` and
+//! `CurrentBranch`, streaming (first rows, complete, memory).
+//!
 //! It also prints every sample, each sample's resident memory before `start` and after
 //! completion, the store's own memory, the number of lanes used, and how long
 //! `start_exact` takes to complete (3 fresh-process samples, not gated).
@@ -71,7 +75,12 @@ fn main() {
         } else {
             GraphScope::All
         };
-        sample(args.iter().any(|a| a == "--exact"), scope);
+        let priority = args
+            .iter()
+            .find_map(|a| a.strip_prefix("--priority="))
+            .map(|names| names.split(',').map(String::from).collect())
+            .unwrap_or_default();
+        sample(args.iter().any(|a| a == "--exact"), scope, priority);
         return;
     }
     let gate = args.iter().any(|a| a == "--gate");
@@ -87,7 +96,7 @@ fn main() {
     let mut resident = 0;
     let mut exact_resident = 0;
     for i in 0..SAMPLES {
-        let s = run_sample(false, GraphScope::All);
+        let s = run_sample(false, GraphScope::All, &[]);
         assert!(!s.needs_exact, "the fixture needs no exact order");
         assert_eq!(s.known, 100_000);
         println!(
@@ -106,7 +115,7 @@ fn main() {
         resident = resident.max(s.rss_after.saturating_sub(s.rss_before));
     }
     for i in 0..EXACT_SAMPLES {
-        let s = run_sample(true, GraphScope::All);
+        let s = run_sample(true, GraphScope::All, &[]);
         assert!(!s.needs_exact);
         assert_eq!(s.known, 100_000);
         let added = s.rss_after.saturating_sub(s.rss_before);
@@ -123,9 +132,31 @@ fn main() {
         );
     }
 
-    let mine = scope_samples("Mine", GraphScope::Mine, false, SAMPLES);
-    let mine_exact = scope_samples("Mine start_exact", GraphScope::Mine, true, EXACT_SAMPLES);
-    let current = scope_samples("Current branch", GraphScope::CurrentBranch, false, SAMPLES);
+    let mine = scope_samples("Mine", GraphScope::Mine, false, &[], SAMPLES);
+    let mine_exact = scope_samples(
+        "Mine start_exact",
+        GraphScope::Mine,
+        true,
+        &[],
+        EXACT_SAMPLES,
+    );
+    let current = scope_samples(
+        "Current branch",
+        GraphScope::CurrentBranch,
+        false,
+        &[],
+        SAMPLES,
+    );
+    let priority = priority_branches();
+    println!("priority branches: {}", priority.join(", "));
+    let prioritised = scope_samples("Priority All", GraphScope::All, false, &priority, SAMPLES);
+    let prioritised_current = scope_samples(
+        "Priority Current branch",
+        GraphScope::CurrentBranch,
+        false,
+        &priority,
+        SAMPLES,
+    );
 
     // Reads on one complete store.
     let store = GraphStore::start(&open(), GraphOptions::all(FIXTURE_COMMITS), |_| {});
@@ -202,6 +233,26 @@ fn main() {
             current.complete_ms,
             COMPLETE_MS,
         ),
+        (
+            "Priority All streaming: first 2,000 rows (median of samples)",
+            prioritised.first_ms,
+            FIRST_ROWS_MS,
+        ),
+        (
+            "Priority All streaming: complete layout (median of samples)",
+            prioritised.complete_ms,
+            COMPLETE_MS,
+        ),
+        (
+            "Priority Current branch streaming: first 2,000 rows (median of samples)",
+            prioritised_current.first_ms,
+            FIRST_ROWS_MS,
+        ),
+        (
+            "Priority Current branch streaming: complete layout (median of samples)",
+            prioritised_current.complete_ms,
+            COMPLETE_MS,
+        ),
     ];
     let memory = [
         ("streaming: resident (largest sample)", resident),
@@ -211,6 +262,14 @@ fn main() {
         (
             "Current branch streaming: resident (largest sample)",
             current.resident,
+        ),
+        (
+            "Priority All streaming: resident (largest sample)",
+            prioritised.resident,
+        ),
+        (
+            "Priority Current branch streaming: resident (largest sample)",
+            prioritised_current.resident,
         ),
     ];
     let mut failed = false;
@@ -247,15 +306,21 @@ struct ScopeResult {
     resident: usize,
 }
 
-/// Runs `count` fresh-process samples of a store in `scope` at the fixture's size,
-/// printing each. Every sample must hold at least 2,000 rows and, streaming, need no
-/// exact order.
-fn scope_samples(name: &str, scope: GraphScope, exact: bool, count: usize) -> ScopeResult {
+/// Runs `count` fresh-process samples of a store in `scope` with priority branches
+/// `priority` at the fixture's size, printing each. Every sample must hold at least 2,000
+/// rows and, streaming, need no exact order.
+fn scope_samples(
+    name: &str,
+    scope: GraphScope,
+    exact: bool,
+    priority: &[String],
+    count: usize,
+) -> ScopeResult {
     let mut first = Vec::new();
     let mut complete = Vec::new();
     let mut resident = 0;
     for i in 0..count {
-        let s = run_sample(exact, scope);
+        let s = run_sample(exact, scope, priority);
         assert!(!s.needs_exact, "{name}: the fixture needs no exact order");
         assert!(
             s.known >= FIRST_ROWS,
@@ -297,11 +362,35 @@ struct Sample {
     known: u32,
 }
 
-/// Runs this benchmark again as a child that measures one store in `scope` and prints
-/// one line.
-fn run_sample(exact: bool, scope: GraphScope) -> Sample {
+/// The priority branches of the priority samples: `main`, then the fixture's feature
+/// branch with the newest commit (its line starts among the first rows, and in
+/// `CurrentBranch` on `main` it is a line the walk only passes).
+fn priority_branches() -> Vec<String> {
+    let out = Command::new("git")
+        .args([
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--count=1",
+            "--format=%(refname:short)",
+            "refs/heads/feature",
+        ])
+        .current_dir(fixture())
+        .output()
+        .expect("run git for-each-ref");
+    assert!(out.status.success(), "git for-each-ref failed");
+    let feature = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(!feature.is_empty(), "the fixture has a feature branch");
+    vec!["main".into(), feature]
+}
+
+/// Runs this benchmark again as a child that measures one store in `scope` with priority
+/// branches `priority` and prints one line.
+fn run_sample(exact: bool, scope: GraphScope, priority: &[String]) -> Sample {
     let mut command = Command::new(std::env::current_exe().expect("own path"));
     command.arg("--sample");
+    if !priority.is_empty() {
+        command.arg(format!("--priority={}", priority.join(",")));
+    }
     if exact {
         command.arg("--exact");
     }
@@ -337,14 +426,15 @@ fn run_sample(exact: bool, scope: GraphScope) -> Sample {
     }
 }
 
-/// The child's side: the first store in this process, in `scope`, timed from `start`.
-fn sample(exact: bool, scope: GraphScope) {
+/// The child's side: the first store in this process, in `scope` with priority branches
+/// `priority`, timed from `start`.
+fn sample(exact: bool, scope: GraphScope, priority: Vec<String>) {
     let repo = open();
     let options = GraphOptions {
         limit: FIXTURE_COMMITS,
         scope,
         email: (scope == GraphScope::Mine).then(|| MINE_EMAIL.to_string()),
-        priority: Vec::new(),
+        priority,
     };
     let rss_before = resident_bytes();
     let start = Instant::now();

@@ -1653,3 +1653,353 @@ fn every_other_worktree_has_a_label_on_its_head_and_a_detached_one_is_a_tip() {
         ]
     );
 }
+
+/// A store of every commit in `scope` with priority branches `names`, streaming or
+/// exact, for the person `email`, once its walk is complete.
+fn prioritised(
+    repo: &Repo,
+    scope: GraphScope,
+    email: Option<&str>,
+    names: &[&str],
+    exact: bool,
+) -> GraphStore {
+    let options = GraphOptions {
+        limit: ALL,
+        scope,
+        email: email.map(String::from),
+        priority: names.iter().map(|n| n.to_string()).collect(),
+    };
+    wait(if exact {
+        GraphStore::start_exact(repo, options, |_| {})
+    } else {
+        GraphStore::start(repo, options, |_| {})
+    })
+}
+
+/// Every row of a streaming store in `scope` with priority branches `names`.
+fn with_priority(repo: &Repo, scope: GraphScope, names: &[&str]) -> Vec<GraphRow> {
+    all_rows(&prioritised(repo, scope, None, names, false))
+}
+
+/// The lane of commit `oid` among `rows`.
+fn lane_of(rows: &[GraphRow], oid: &str) -> u16 {
+    rows.iter()
+        .find(|r| r.oid == oid)
+        .unwrap_or_else(|| panic!("{oid} has a row"))
+        .lane
+}
+
+#[test]
+fn main_keeps_the_left_lane_under_a_newer_feature() {
+    let t = TestRepo::new();
+    let a = t.commit_at("A", T + 1);
+    let b = t.commit_at("B", T + 2);
+    t.git(&["checkout", "-q", "-b", "feature"]);
+    let f = t.commit_at("F", T + 3);
+    let rows = with_priority(&t.repo(), GraphScope::All, &["main"]);
+    assert_eq!(rows[0].oid, f);
+    assert_eq!((lane_of(&rows, &a), lane_of(&rows, &b)), (0, 0));
+    assert_eq!(lane_of(&rows, &f), 1);
+    for row in rows.iter().filter(|r| r.oid != f) {
+        assert_eq!(row.color, 0, "{}", row.summary);
+    }
+    let today = with_priority(&t.repo(), GraphScope::All, &[]);
+    assert_eq!(lane_of(&today, &f), 0);
+}
+
+/// The commits of [`git_flow_history`].
+struct Flow {
+    a: String,
+    m: String,
+    d1: String,
+    d2: String,
+    r: String,
+}
+
+/// `main`: A ← M, M merging `release` (--no-ff); `develop`: A ← D1 ← D2; `release`:
+/// D1 ← R. Commit times rise in the order A, D1, D2, R, M.
+fn git_flow_history(t: &TestRepo) -> Flow {
+    let a = t.commit_at("A", T + 1);
+    t.git(&["checkout", "-q", "-b", "develop"]);
+    let d1 = t.commit_at("D1", T + 2);
+    let d2 = t.commit_at("D2", T + 3);
+    t.git(&["checkout", "-q", "-b", "release", &d1]);
+    let r = t.commit_at("R", T + 4);
+    t.git(&["checkout", "-q", "main"]);
+    t.git(&["merge", "-q", "--no-ff", "-m", "M", "release"]);
+    let m = t.git(&["rev-parse", "HEAD"]);
+    Flow { a, m, d1, d2, r }
+}
+
+#[test]
+fn a_git_flow_history_reads_main_then_develop() {
+    let t = TestRepo::new();
+    let f = git_flow_history(&t);
+    let rows = with_priority(&t.repo(), GraphScope::All, &["main", "develop"]);
+    let lanes = |rows: &[GraphRow]| [&f.a, &f.m, &f.d1, &f.d2, &f.r].map(|oid| lane_of(rows, oid));
+    let [a, m, d1, d2, r] = lanes(&rows);
+    assert_eq!([a, m, d1, d2], [0, 0, 1, 1]);
+    assert!(r >= 2, "R is in lane {r}");
+    let rows = with_priority(&t.repo(), GraphScope::All, &["develop", "main"]);
+    let [a, m, d1, d2, r] = lanes(&rows);
+    assert_eq!([d2, d1, a, m], [0, 0, 0, 1]);
+    assert!(r >= 2, "R is in lane {r}");
+}
+
+#[test]
+fn a_name_with_no_branch_takes_no_lane() {
+    let t = TestRepo::new();
+    git_flow_history(&t);
+    t.git(&["checkout", "-q", "-b", "feature", "develop"]);
+    t.commit_at("F", T + 9);
+    let repo = t.repo();
+    assert!(
+        with_priority(&repo, GraphScope::All, &["nope", "main"])
+            == with_priority(&repo, GraphScope::All, &["main"])
+    );
+    assert!(
+        with_priority(&repo, GraphScope::All, &["nope"])
+            == with_priority(&repo, GraphScope::All, &[])
+    );
+}
+
+#[test]
+fn two_priority_branches_at_one_commit_give_it_to_the_first() {
+    let t = TestRepo::new();
+    t.commit_at("A", T + 1);
+    t.commit_at("B", T + 2);
+    t.git(&["branch", "develop"]);
+    let rows = with_priority(&t.repo(), GraphScope::All, &["main", "develop"]);
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(row.lane, 0, "{}", row.summary);
+        assert!(row.edges.iter().all(|e| e.from == 0 && e.to == 0));
+    }
+}
+
+#[test]
+fn commits_fetched_on_the_upstream_are_on_the_branchs_line() {
+    let t = TestRepo::new();
+    t.commit_at("A", T + 1);
+    let b = t.commit_at("B", T + 2);
+    t.git(&["checkout", "-q", "--detach", &b]);
+    let c = t.commit_at("C", T + 3);
+    let d = t.commit_at("D", T + 4);
+    // Newer than the fetched commits: without priority it would take lane 0.
+    t.git(&["checkout", "-q", "-b", "elsewhere", &b]);
+    let e = t.commit_at("E", T + 5);
+    t.git(&["update-ref", "refs/remotes/origin/main", &d]);
+    t.git(&[
+        "config",
+        "remote.origin.url",
+        "https://example.invalid/repo.git",
+    ]);
+    t.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    t.git(&["config", "branch.main.remote", "origin"]);
+    t.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    let rows = with_priority(&t.repo(), GraphScope::All, &["main"]);
+    for oid in [&b, &c, &d] {
+        assert_eq!(lane_of(&rows, oid), 0);
+    }
+    assert!(lane_of(&rows, &e) >= 1);
+}
+
+#[test]
+fn a_diverged_upstream_keeps_its_own_commits_out_of_the_lane() {
+    let t = TestRepo::new();
+    let b = t.commit_at("B", T + 1);
+    let l = t.commit_at("L", T + 2);
+    t.git(&["checkout", "-q", "--detach", &b]);
+    let u = t.commit_at("U", T + 3);
+    t.git(&["checkout", "-q", "main"]);
+    t.git(&["update-ref", "refs/remotes/origin/main", &u]);
+    t.git(&[
+        "config",
+        "remote.origin.url",
+        "https://example.invalid/repo.git",
+    ]);
+    t.git(&["config", "branch.main.remote", "origin"]);
+    t.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    let rows = with_priority(&t.repo(), GraphScope::All, &["main"]);
+    assert_eq!((lane_of(&rows, &l), lane_of(&rows, &b)), (0, 0));
+    assert!(lane_of(&rows, &u) >= 1);
+}
+
+#[test]
+fn current_branch_keeps_priority_lanes_for_lines_it_only_passes() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let a = t.commit_at("A", T + 1);
+        t.git(&["checkout", "-q", "-b", "develop"]);
+        let d1 = t.commit_at("D1", T + 2);
+        t.commit_at("D2", T + 3);
+        t.commit_at("D3", T + 4);
+        t.git(&["checkout", "-q", "-b", "feature", &d1]);
+        let f = t.commit_at("F", T + 5);
+        let store = prioritised(
+            &t.repo(),
+            GraphScope::CurrentBranch,
+            None,
+            &["main", "develop"],
+            exact,
+        );
+        let rows = all_rows(&store);
+        let shown: Vec<&str> = rows.iter().map(|r| r.oid.as_str()).collect();
+        assert_eq!(shown, [&f, &d1, &a], "exact: {exact}");
+        let lanes: Vec<u16> = rows.iter().map(|r| r.lane).collect();
+        assert_eq!(lanes, [2, 1, 0], "exact: {exact}");
+    }
+}
+
+/// `main`: A; `develop`: A ← D1 ← … ← D`n`; `feature`: D1 ← F, checked out. Returns
+/// A, D1, F and the develop commits from D1 up.
+fn passed_develop(t: &TestRepo, n: i64) -> (String, String, String, Vec<String>) {
+    let a = t.commit_at("A", T + 1);
+    t.git(&["checkout", "-q", "-b", "develop"]);
+    let develop: Vec<String> = (1..=n)
+        .map(|i| t.commit_at(&format!("D{i}"), T + 1 + i))
+        .collect();
+    t.git(&["checkout", "-q", "-b", "feature", &develop[0]]);
+    let f = t.commit_at("F", T + 100);
+    (a, develop[0].clone(), f, develop)
+}
+
+#[test]
+fn a_line_whose_way_down_cannot_be_read_ends_there() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let (a, d1, f, develop) = passed_develop(&t, 3);
+        make_unreadable(&t, &develop[1]);
+        let store = prioritised(
+            &t.repo(),
+            GraphScope::CurrentBranch,
+            None,
+            &["main", "develop"],
+            exact,
+        );
+        assert!(store.error().is_none(), "exact: {exact}");
+        let rows = all_rows(&store);
+        let shown: Vec<(&str, u16)> = rows.iter().map(|r| (r.oid.as_str(), r.lane)).collect();
+        // D1 is not known to be on develop's line: an ordinary commit, under F.
+        let expected = [(f.as_str(), 2), (d1.as_str(), 2), (a.as_str(), 0)];
+        assert_eq!(shown, expected, "exact: {exact}");
+    }
+}
+
+#[test]
+fn a_commit_further_than_the_limit_below_its_tip_is_ordinary() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let (a, d1, f, _) = passed_develop(&t, 5);
+        let options = GraphOptions {
+            limit: 3,
+            scope: GraphScope::CurrentBranch,
+            email: None,
+            priority: vec!["main".into(), "develop".into()],
+        };
+        let store = wait(if exact {
+            GraphStore::start_exact(&t.repo(), options, |_| {})
+        } else {
+            GraphStore::start(&t.repo(), options, |_| {})
+        });
+        let rows = all_rows(&store);
+        let shown: Vec<(&str, u16)> = rows.iter().map(|r| (r.oid.as_str(), r.lane)).collect();
+        // D1 is four first-parent steps below develop's tip, past the limit of 3.
+        let expected = [(f.as_str(), 2), (d1.as_str(), 2), (a.as_str(), 0)];
+        assert_eq!(shown, expected, "exact: {exact}");
+    }
+}
+
+#[test]
+fn mine_carries_a_line_through_other_peoples_commits() {
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        let a = commit_by(&t, ADA, "A", T + 1);
+        commit_by(&t, BOB, "B", T + 2);
+        let c = commit_by(&t, ADA, "C", T + 3);
+        // A newer branch of mine off A: without priority it would take lane 0.
+        t.git(&["checkout", "-q", "-b", "feature", &a]);
+        let g = commit_by(&t, ADA, "G", T + 4);
+        let store = prioritised(&t.repo(), GraphScope::Mine, Some(ADA.1), &["main"], exact);
+        let rows = all_rows(&store);
+        let shown: Vec<(&str, u16)> = rows.iter().map(|r| (r.oid.as_str(), r.lane)).collect();
+        let expected = [(g.as_str(), 1), (c.as_str(), 0), (a.as_str(), 0)];
+        assert_eq!(shown, expected, "exact: {exact}");
+    }
+}
+
+#[test]
+fn the_exact_walk_gives_the_same_priority_rows() {
+    let t = TestRepo::new();
+    git_flow_history(&t);
+    let names = ["main", "develop"];
+    let streaming = all_rows(&prioritised(
+        &t.repo(),
+        GraphScope::All,
+        None,
+        &names,
+        false,
+    ));
+    let exact = all_rows(&prioritised(&t.repo(), GraphScope::All, None, &names, true));
+    assert_eq!(streaming.len(), 5);
+    assert!(streaming == exact);
+}
+
+/// The two local branches of `dir` with the most first-parent commits, the most first.
+fn longest_branches(dir: &Path) -> [String; 2] {
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("run git");
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let names = git(&["for-each-ref", "--format=%(refname:short)", "refs/heads"]);
+    let mut counted: Vec<(u32, String)> = names
+        .lines()
+        .map(|name| {
+            let count = git(&["rev-list", "--first-parent", "--count", name]);
+            (count.trim().parse().unwrap(), name.to_string())
+        })
+        .collect();
+    counted.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    [counted[0].1.clone(), counted[1].1.clone()]
+}
+
+#[test]
+fn every_line_still_ends_at_its_parent_with_priority_branches() {
+    let dir = history();
+    let [first, second] = longest_branches(dir);
+    let names = [first.as_str(), second.as_str()];
+    for exact in [false, true] {
+        let store = prioritised(
+            &Repo::open(dir).unwrap(),
+            GraphScope::All,
+            None,
+            &names,
+            exact,
+        );
+        assert!(!store.needs_exact());
+        assert!(store.error().is_none());
+        assert_lines_reach_parents(&store, dir);
+        let rows = all_rows(&store);
+        let tip = git_rev(dir, &first);
+        assert_eq!(lane_of(&rows, &tip), 0, "exact: {exact}");
+    }
+}
+
+/// The commit `name` points at in `dir`.
+fn git_rev(dir: &Path, name: &str) -> String {
+    let out = Command::new("git")
+        .args(["rev-parse", name])
+        .current_dir(dir)
+        .output()
+        .expect("run git");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}

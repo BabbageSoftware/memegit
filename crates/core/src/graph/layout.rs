@@ -340,8 +340,11 @@ pub(super) struct Lanes {
 impl Lanes {
     /// Keeps lanes `0..lanes` for priority lines: lane `i` only ever holds line `i`, in
     /// colour `i`. Called before the first [`Lanes::place`].
-    #[cfg_attr(not(test), allow(dead_code))] // the walk calls it from Task 2 on
     pub fn reserve(&mut self, lanes: usize) {
+        debug_assert_eq!(
+            self.placed, 0,
+            "lanes are reserved before any row is placed"
+        );
         self.reserved = lanes;
         if self.slots.len() < lanes {
             self.slots.resize(lanes, None);
@@ -604,6 +607,16 @@ mod tests {
             &[(0, &[2], Some(0)), (1, &[], Some(0)), (2, &[], Some(0))],
         );
         assert_eq!([rows[0].lane, rows[1].lane, rows[2].lane], [0, 1, 0]);
+    }
+
+    #[test]
+    fn an_ordinary_commit_only_a_reserved_lane_waits_for_moves_right_of_it() {
+        // 0: on line 0, parent 1. 1: placed as on no line (its line ran out).
+        let rows = layout(1, &[(0, &[1], Some(0)), (1, &[], None)]);
+        assert_eq!(rows[0].lane, 0);
+        assert!(rows[1].lane >= 1, "lane {}", rows[1].lane);
+        // The reserved lane ends at 1: its line bends into 1's lane.
+        assert_eq!(lines(&rows[0]), [(0, rows[1].lane)]);
     }
 
     #[test]
