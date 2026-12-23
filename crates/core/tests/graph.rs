@@ -1978,6 +1978,28 @@ fn mine_carries_a_line_through_other_peoples_commits() {
 }
 
 #[test]
+fn mine_keeps_a_line_commit_in_its_lane_under_a_merge_whose_first_parent_is_hidden() {
+    for exact in [false, true] {
+        // main: A0 ← A ← B (Bob) ← M, M merging feature: A0 ← F. Only B is not Ada's.
+        let t = TestRepo::new();
+        let a0 = commit_by(&t, ADA, "A0", T + 1);
+        t.git(&["checkout", "-q", "-b", "feature"]);
+        let f = commit_by(&t, ADA, "F", T + 2);
+        t.git(&["checkout", "-q", "main"]);
+        let a = commit_by(&t, ADA, "A", T + 3);
+        commit_by(&t, BOB, "B", T + 4);
+        t.git(&["merge", "-q", "--no-ff", "--no-commit", "feature"]);
+        let m = commit_by(&t, ADA, "M", T + 5);
+        let store = prioritised(&t.repo(), GraphScope::Mine, Some(ADA.1), &["main"], exact);
+        let rows = all_rows(&store);
+        let lanes = [&m, &a, &a0].map(|oid| lane_of(&rows, oid));
+        assert_eq!(lanes, [0, 0, 0], "exact: {exact}");
+        assert!(lane_of(&rows, &f) >= 1, "exact: {exact}");
+        assert_lines_join_only_parents(&store, t.path(), ADA.1);
+    }
+}
+
+#[test]
 fn the_exact_walk_gives_the_same_priority_rows() {
     let t = TestRepo::new();
     git_flow_history(&t);

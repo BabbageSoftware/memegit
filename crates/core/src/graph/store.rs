@@ -788,19 +788,11 @@ impl<'a> Walk<'a> {
             }
         }
         // Walk node numbers become row numbers in `reached`; a parent not taken gets a
-        // number from `count` up, which no row has. In `Mine` such a parent keeps its line
-        // only when it is the person's (it is still pending); a taken parent stays linked
-        // for the order, and `lay_out_exact` drops the lines to the others.
+        // number from `count` up, which no row has. Every parent stays linked, in order,
+        // so `lay_out_exact` knows a row's first parent; in `Mine` it drops the lines to
+        // those not the person's.
         let count = taken.len() as u32;
         let mine = self.scope == GraphScope::Mine;
-        let pending = &self.pending;
-        let shown = &self.shown;
-        let open = |p: u32| {
-            !mine
-                || pending
-                    .get(&p)
-                    .is_some_and(|parent| shown[parent.author as usize])
-        };
         let mut index = vec![None; self.times.len()];
         for (i, &node) in taken.iter().enumerate() {
             index[node as usize] = Some(i as u32);
@@ -813,17 +805,21 @@ impl<'a> Walk<'a> {
                 parents
                     .get(row)
                     .iter()
-                    .filter_map(|&p| match index[p as usize] {
-                        Some(i) => Some(i),
-                        None => open(p).then_some(count + p),
-                    }),
+                    .map(|&p| index[p as usize].unwrap_or(count + p)),
             );
             linked.push(&list);
         }
-        // Per row, in `Mine`: whether it is the person's.
+        // In `Mine`, per number `linked` uses: whether it is the person's. A parent not
+        // taken is when it is still pending and theirs.
         let rows_shown: Option<Vec<bool>> = mine.then(|| {
+            let (pending, shown) = (&self.pending, &self.shown);
             (0..taken.len())
-                .map(|row| self.shown[reached.authors[row] as usize])
+                .map(|row| shown[reached.authors[row] as usize])
+                .chain((0..self.times.len() as u32).map(|p| {
+                    pending
+                        .get(&p)
+                        .is_some_and(|parent| shown[parent.author as usize])
+                }))
                 .collect()
         });
         if let Some(rows_shown) = &rows_shown {
@@ -1214,7 +1210,8 @@ impl<'a> Walk<'a> {
         let Some(commit) = self.pending.remove(&node) else {
             return Ok(());
         };
-        let line = self.lines.line(node, commit.parent_nodes.first().copied());
+        let first_parent = commit.parent_nodes.first().copied();
+        let line = self.lines.line(node, first_parent);
         if !self.shown[commit.author as usize] {
             self.status[node as usize] = Status::Placed;
             self.hidden.push(commit.oid);
@@ -1237,8 +1234,16 @@ impl<'a> Walk<'a> {
             !self.inexact,
             "no row is placed once the order is known to be wrong"
         );
+        let first = parents.first().copied() == first_parent;
         self.lanes
-            .place(node, &parents, commit.is_merge, line, &mut self.chunk.log)
+            .place(
+                node,
+                &parents,
+                first,
+                commit.is_merge,
+                line,
+                &mut self.chunk.log,
+            )
             .map_err(too_many_lanes)?;
         self.status[node as usize] = Status::Placed;
         let chunk = &mut self.chunk;
@@ -1310,8 +1315,9 @@ struct Reached {
 /// time first, then the lowest node. A parent numbered past the last node is not loaded:
 /// it is never placed, and its line stays open below the last row. Places each in
 /// `lanes`, writing `Log` rows, and returns them with the node of each row. With `shown`,
-/// every node is ordered but only those it marks get rows, with lines only to loaded
-/// parents it marks (and to every parent not loaded). Stops at the first commit it cannot
+/// every node is ordered but only those it marks get rows, with lines only to the parents
+/// it marks, loaded or not (a number it does not reach counts as marked); a row whose
+/// first parent is left out is placed as such. Stops at the first commit it cannot
 /// place; the rows before it are returned. `None` if `stop` asked it to stop.
 fn lay_out_exact(
     parents: &Packed<u32>,
@@ -1346,7 +1352,7 @@ fn lay_out_exact(
         let n = node as usize;
         let line = lines.row_line(node);
         let placed = match shown {
-            None => Some(lanes.place(node, parents.get(n), merges[n], line, &mut log)),
+            None => Some(lanes.place(node, parents.get(n), true, merges[n], line, &mut log)),
             Some(shown) if shown[n] => {
                 own_parents.clear();
                 own_parents.extend(
@@ -1355,7 +1361,8 @@ fn lay_out_exact(
                         .iter()
                         .filter(|&&p| shown.get(p as usize).is_none_or(|&own| own)),
                 );
-                Some(lanes.place(node, &own_parents, merges[n], line, &mut log))
+                let first = own_parents.first() == parents.get(n).first();
+                Some(lanes.place(node, &own_parents, first, merges[n], line, &mut log))
             }
             Some(_) => None,
         };
