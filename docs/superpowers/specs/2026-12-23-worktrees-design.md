@@ -16,17 +16,17 @@ A fifth section, after Stashes, with one line per worktree of the repository: th
 
 ```
 WORKTREES                         +
-  memegit            main        here
+  memegit            main        main worktree  here
   memegit-login      feature/login
   memegit-hotfix     3f9c2ab     locked
   memegit-old        old-idea    missing
 ```
 
 - A line shows the folder's name, then the branch checked out there (the short commit id when it has none).
-- Chips: `here` on the worktree this tab shows; `locked`; `missing` when its folder is gone. The line's tip is the full path.
+- Chips: `main worktree` on the main one; `here` on the worktree this tab shows; `locked`; `missing` when its folder is gone. The line's tip is the full path; the main worktree's adds `The main worktree cannot be removed.`
 - The filter keeps a line by folder name or by branch name. The heading counts the lines.
 - Double-click: opens that worktree in a tab (goes to the tab when it is already open). A single click does nothing. A worktree line is neither dragged nor a drop target.
-- Menu (the `⋯` button, right-click, the context-menu key): `Open in a tab`, `Remove worktree…`. On the `here` line: only a disabled `Remove worktree…` with the reason `This tab shows this worktree. Remove it from another tab.` The main worktree has no `Remove worktree…`: it cannot be removed.
+- Menu (the `⋯` button, right-click, the context-menu key): `Open in a tab`, `Remove worktree…`. On the `here` line of a linked worktree: only a disabled `Remove worktree…` with the reason `This tab shows this worktree. Remove it from another tab.` The main worktree has no `Remove worktree…` in any tab: it cannot be removed; in its own tab its menu is a disabled `Open in a tab` (`This tab shows this worktree.`).
 - The heading's `+` opens `New worktree…`.
 
 ### New worktree
@@ -67,7 +67,7 @@ The branch feature/login is deleted.            [x] Delete the branch too
 
 ### Removing a branch removes its worktree
 
-- `Delete NAME` on a branch that is checked out in a linked worktree opens the same dialog, worded from the branch's side: `Delete the branch NAME?`, `NAME is checked out in the worktree at PATH. That worktree is removed too.`, the same loss lines, button `Delete branch and worktree` (`Delete and discard N files`). There is no tick box: the branch is what the person asked to delete.
+- `Delete NAME` on a branch that is checked out in a linked worktree opens the same dialog, worded from the branch's side: `Delete the branch NAME?`, `NAME is checked out in the worktree at PATH. That worktree is removed too.`, the same loss lines, button `Delete branch and worktree` (`Delete and discard N files`). There is no tick box: the branch is what the person asked to delete. If the look finds another branch or none in that worktree, the heading is `NAME is no longer checked out in that worktree.`, with no question, and the only button is `Close`: the dialog deletes NAME or nothing.
 - It is the same operation and the same step as above.
 - A branch checked out in the main worktree (seen from a linked worktree's tab) is refused: `NAME is checked out in the main worktree at PATH. Switch that worktree to another branch first.`
 - A branch checked out nowhere is deleted as today.
@@ -83,7 +83,7 @@ Known before Git runs, never by reading Git's error text:
 
 ### The graph
 
-- Every worktree other than the one this tab shows has a label on the commit its HEAD is at: a pill of a kind of its own, with a worktree mark and the folder's name. It is placed, hit-tested, shown in the hover card (`Worktree at PATH`, and its branch) and counted in `+N` like any other label, after the branch labels.
+- Every worktree other than the one this tab shows has a label on the commit its HEAD is at: a pill of a kind of its own, with a worktree mark and the folder's name. It is placed, hit-tested, shown in the hover card (`Worktree at PATH`, `Main worktree at PATH` for the main one, and its branch) and counted in `+N` like any other label, after the branch labels.
 - Right-click on it opens the worktree line's menu; double-click opens its tab.
 - A worktree with no branch still shows its commits: its HEAD is one of the graph's tips.
 - No working-changes row per worktree, and no count of changes on the pill: that would cost a full status read per worktree on every change.

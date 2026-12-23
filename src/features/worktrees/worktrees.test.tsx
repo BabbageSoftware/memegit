@@ -94,7 +94,7 @@ test("WORKTREES is the fifth section: each worktree's folder, branch and chips, 
   const groups = screen.getAllByRole("group").map((g) => g.getAttribute("aria-label")!.replace(/ \(\d+\)$/, ""));
   expect(groups).toEqual(["Local", "Remote", "Tags", "Stashes", "Worktrees"]);
   const line = (name: string) => within(group).getByText(name).closest<HTMLElement>("[title]")!;
-  expect(line("app").getAttribute("title")).toBe("/r/app");
+  expect(line("app").getAttribute("title")).toBe("/r/app\nThe main worktree cannot be removed.");
   expect(line("app").textContent).toContain("here");
   expect(line("app-feat").textContent).toContain("feat");
   expect(line("app-feat").textContent).not.toContain("here");
@@ -109,6 +109,22 @@ test("WORKTREES is the fifth section: each worktree's folder, branch and chips, 
   expect(onSwitch).toHaveBeenCalledWith(worktreeTarget(FEAT));
   fireEvent.click(screen.getByRole("button", { name: "New worktree…" }));
   expect(onAdd).toHaveBeenCalledOnce();
+});
+
+test("the main worktree's line shows the chip main worktree before the others, and its tip says it cannot be removed", async () => {
+  refsNow = { ...REFS, worktrees: [wt({ locked: true, missing: true }), FEAT, LOCKED] };
+  commands.refsList.mockResolvedValue(refsNow);
+  render(<RefsPanel repoId={1} onJump={() => {}} onAddRemote={() => {}} />);
+  const group = await screen.findByRole("group", { name: "Worktrees (3)" });
+  const line = (name: string) => within(group).getByText(name).closest<HTMLElement>("[title]")!;
+  const chips = (name: string) => [...line(name).querySelectorAll("span.rounded-sm")].map((c) => c.textContent);
+  expect(chips("app")).toEqual(["main worktree", "here", "locked", "missing"]);
+  expect(line("app").getAttribute("title")).toBe("/r/app\nThe main worktree cannot be removed.");
+  // Screen readers hear it as text, like the other chips.
+  expect(within(line("app")).getByText("main worktree").getAttribute("aria-hidden")).toBeNull();
+  expect(chips("app-feat")).toEqual([]);
+  expect(line("app-feat").getAttribute("title")).toBe("/r/app-feat");
+  expect(chips("app-old")).toEqual(["locked", "missing"]);
 });
 
 test("the filter keeps a worktree by its folder's name or its branch's", async () => {
@@ -139,10 +155,13 @@ test("a path with control or direction characters is shown as code points, never
   expect(within(group).getAllByTitle("/r/<b>x[U+202E]")).toHaveLength(1);
 });
 
-test("worktree menus: Open in a tab and Remove worktree…; the main one cannot be removed; this tab's is removed from another", () => {
+test("worktree menus: Open in a tab and Remove worktree…; the main one cannot be removed, from any tab; this tab's is removed from another", () => {
   const view = (t: WorktreeInfo_Serialize) => actions(refMenuEntries(bench, worktreeTarget(t), null)).map((a) => [a.label, a.disabled]);
-  expect(view(MAIN)).toEqual([["Remove worktree…", "This tab shows this worktree. Remove it from another tab."]]);
+  // The main worktree in its own tab: no Remove worktree…, only Open in a tab, disabled (this tab shows it).
+  expect(view(MAIN)).toEqual([["Open in a tab", "This tab shows this worktree."]]);
   expect(view({ ...MAIN, is_current: false })).toEqual([["Open in a tab", null]]);
+  // A linked worktree in its own tab: removed from another.
+  expect(view({ ...FEAT, is_current: true })).toEqual([["Remove worktree…", "This tab shows this worktree. Remove it from another tab."]]);
   expect(view(FEAT)).toEqual([
     ["Open in a tab", null],
     ["Remove worktree…", null],
@@ -164,7 +183,7 @@ test("a branch checked out elsewhere: Switch disabled with the reason, Open its 
   expect(by("ref.rename").disabled).toBeNull();
   expect(entries.some((a) => a.id === "ref.newWorktree")).toBe(false);
   by("ref.delete").run();
-  expect(bench.openDialog).toHaveBeenCalledWith({ kind: "RemoveWorktree", path: "/r/app-feat", from: "Branch" });
+  expect(bench.openDialog).toHaveBeenCalledWith({ kind: "RemoveWorktree", path: "/r/app-feat", from: "Branch", branch: "feat" });
   commands.worktreeOpen.mockResolvedValue({ id: 7 });
   by("ref.openWorktree").run();
   await settle();
@@ -419,4 +438,42 @@ test("Open its worktree is disabled for a missing worktree, as Open in a tab is"
   refsNow = { ...REFS, locals: [local("gone", { worktree: "/r/app-old" }), local("main", { is_head: true })] };
   const entries = actions(refMenuEntries(bench, { kind: "Local", name: "gone", oid: oid("a"), isHead: false }, null));
   expect(entries.find((a) => a.id === "ref.openWorktree")!.disabled).toBe("The folder /r/app-old is gone");
+});
+
+// ----- final fix wave -----
+
+test("Delete NAME deletes NAME or nothing: another branch or none there by the look says so, with only Close", async () => {
+  for (const seen of ["other", null]) {
+    commands.worktreeLook.mockResolvedValue({ ...LOOK, branch: seen });
+    render(<RemoveWorktreeDialog bench={bench} path="/r/app-feat" from="Branch" branch="feat" onClose={() => {}} />);
+    await settle();
+    // No question is asked: the sentence is the heading.
+    const dialog = screen.getByRole("alertdialog", { name: "feat is no longer checked out in that worktree." });
+    expect(within(dialog).getAllByText("feat is no longer checked out in that worktree.")).toHaveLength(1);
+    expect(dialog.textContent).not.toContain("?");
+    expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close"]);
+    expect(dialog.textContent).not.toContain("other");
+    cleanup();
+  }
+  expect(commands.worktreeRemove).not.toHaveBeenCalled();
+});
+
+test("Delete NAME sends NAME as the confirmed branch, and the menu asks about NAME", async () => {
+  commands.worktreeLook.mockResolvedValue(LOOK);
+  render(<RemoveWorktreeDialog bench={bench} path="/r/app-feat" from="Branch" branch="feat" onClose={() => {}} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Delete branch and worktree" }));
+  await settle();
+  expect(commands.worktreeRemove).toHaveBeenCalledWith(1, "/r/app-feat", true, { ...LOOK, branch: "feat" }, expect.any(String));
+  const entries = actions(refMenuEntries(bench, { kind: "Local", name: "feat", oid: oid("b"), isHead: false }, null));
+  entries.find((a) => a.id === "ref.delete")!.run();
+  expect(bench.openDialog).toHaveBeenLastCalledWith({ kind: "RemoveWorktree", path: "/r/app-feat", from: "Branch", branch: "feat" });
+});
+
+test("a double-click on a branch whose worktree's folder is gone opens nothing", async () => {
+  refsNow = { ...REFS, locals: [local("gone", { worktree: "/r/app-old" }), local("main", { is_head: true })] };
+  switchOnDoubleClick(bench, { kind: "Local", name: "gone", oid: oid("a"), isHead: false });
+  await settle();
+  expect(commands.worktreeOpen).not.toHaveBeenCalled();
+  expect(commands.branchSwitch).not.toHaveBeenCalled();
 });

@@ -22,7 +22,7 @@ import {
   type Workbench,
 } from "../refs/actions";
 import { fullName, type RefTarget } from "../refs/RefMenu";
-import { checkedOutAt, goneText, HERE, lockedText, mainBranchText, openWorktree, worktreeAt, type WorktreeTarget } from "../worktrees/worktrees";
+import { checkedOutAt, goneText, HERE, lockedText, mainBranchText, openWorktree, SHOWN_HERE, worktreeAt, type WorktreeTarget } from "../worktrees/worktrees";
 import { oneLine } from "../oplog/text";
 import { MAX_PRIORITY, priorityOf, setPriority } from "../priority/priority";
 import { mergePreview } from "../settings/fastForward";
@@ -126,7 +126,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
             label: `Delete ${name}`,
             danger: true,
             preview: "WorktreeRemove",
-            run: () => bench.openDialog({ kind: "RemoveWorktree", path: elsewhere, from: "Branch" }),
+            run: () => bench.openDialog({ kind: "RemoveWorktree", path: elsewhere, from: "Branch", branch: name }),
           });
       // Pull NAME would move the branch under that worktree's files: pulled there instead.
       const [pull, push] = remote;
@@ -241,8 +241,9 @@ export function priorityDialogAction(bench: Workbench): Action {
 
 /**
  * A worktree's menu (its line under WORKTREES, its pill in the graph): `Open in a tab` and
- * `Remove worktree…`. The main worktree cannot be removed; the one this tab shows is removed
- * from another tab; a locked one is refused in the words the core would use.
+ * `Remove worktree…`. The main worktree cannot be removed, from any tab: its menu is only
+ * `Open in a tab` (disabled in its own tab). A linked one this tab shows is removed from
+ * another tab; a locked one is refused in the words the core would use.
  */
 function worktreeEntries(bench: Workbench, target: WorktreeTarget, busy: string | null): Entry[] {
   const remove: Action = {
@@ -254,12 +255,12 @@ function worktreeEntries(bench: Workbench, target: WorktreeTarget, busy: string 
     preview: "WorktreeRemove",
     run: () => bench.openDialog({ kind: "RemoveWorktree", path: target.path, from: "Worktree" }),
   };
-  if (target.isCurrent) return [remove];
+  if (target.isCurrent && !target.isMain) return [remove];
   const open: Action = {
     kind: "run",
     id: "worktree.open",
     label: "Open in a tab",
-    disabled: target.missing ? goneText(target.path) : null,
+    disabled: target.isCurrent ? SHOWN_HERE : target.missing ? goneText(target.path) : null,
     preview: null,
     run: () => openWorktree(bench.repoId, target.path),
   };
@@ -286,8 +287,13 @@ export function switchOnDoubleClick(bench: Workbench, target: RefTarget): void {
   }
   // A branch checked out in another worktree: its worktree's tab, in place of a checkout.
   if (target.kind === "Local" && !target.isHead) {
-    const elsewhere = bench.refs()?.locals.find((b) => b.name === target.name)?.worktree ?? null;
-    if (elsewhere !== null) return openWorktree(bench.repoId, elsewhere);
+    const refs = bench.refs();
+    const elsewhere = refs?.locals.find((b) => b.name === target.name)?.worktree ?? null;
+    if (elsewhere !== null) {
+      // As its menu's Open its worktree: not for a folder that is gone.
+      if (!worktreeAt(refs, elsewhere)?.missing) openWorktree(bench.repoId, elsewhere);
+      return;
+    }
   }
   // The local branch a remote branch switches to is the part after the remote's name; on
   // an unborn branch the switch is not a no-op (it makes the branch), so only a branch counts.

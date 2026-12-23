@@ -37,7 +37,7 @@ export type DialogRequest =
    * Removing the linked worktree at `path` and (by default) its branch: asked from the
    * worktree's side (`Remove worktree…`) or from its branch's (`Delete NAME`).
    */
-  | { kind: "RemoveWorktree"; path: string; from: "Worktree" | "Branch" }
+  | { kind: "RemoveWorktree"; path: string; from: "Worktree" | "Branch"; branch?: string }
   /** Choosing and ordering the priority branches. */
   | { kind: "PriorityBranches" };
 

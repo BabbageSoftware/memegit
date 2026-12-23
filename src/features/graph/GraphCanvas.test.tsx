@@ -2443,6 +2443,19 @@ describe("hovering the branch column", () => {
     expect(pills().map((p) => p.textContent)).toEqual([`Worktree at /r/${LONG}, on feature`, "dev"]);
   });
 
+  test("the main worktree's pill in the card says Main worktree at PATH, seen from a linked worktree's tab", async () => {
+    const main = { path: `/r/${LONG}`, name: LONG, branch: "main", head: row(3).oid, is_main: true, is_current: false, locked: false, missing: false };
+    core.rowAt = (i) => (i === 3 ? { ...row(3), refs: [{ name: `/r/${LONG}`, kind: "Worktree" }, { name: "dev", kind: "Local" }] } : row(i));
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onRefMenu={onRefMenu} refs={() => ({ ...refsOf("main"), worktrees: [main] })} refsWidth={160} />);
+    await frame();
+    await frame();
+    await frame();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    move(40, at(3));
+    await wait(120);
+    expect(pills().map((p) => p.textContent)).toEqual([`Main worktree at /r/${LONG}, on main`, "dev"]);
+  });
+
   test("a secondary click on a card's pill opens that reference's menu at the pointer and hides the card; on its empty part, the row's", async () => {
     await show();
     move(40, at(3));

@@ -43,6 +43,9 @@ export const goneText = (path: string) => `The folder ${oneLine(path)} is gone`;
 /** Why the `here` line's removal is disabled. */
 export const HERE = "This tab shows this worktree. Remove it from another tab.";
 
+/** Why `Open in a tab` is disabled on the main worktree in its own tab. */
+export const SHOWN_HERE = "This tab shows this worktree.";
+
 /** Why a locked worktree is not removed. */
 export const lockedText = (name: string) => `${oneLine(name)} is locked. Unlock it with git worktree unlock, then remove it.`;
 
