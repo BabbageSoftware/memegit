@@ -60,6 +60,8 @@ pub(crate) enum StepArgs {
         name: String,
         url: String,
     },
+    /// A fetch of every remote (`fetch_all`), not only the active one.
+    FetchAll,
     /// The remote made active, as given; empty when outside the remote-name rule.
     RemoteSetActive {
         name: String,
@@ -129,7 +131,10 @@ pub(crate) fn title(
         K::Continue => format!("Continue the {op}"),
         K::Skip => format!("Skip this commit of the {op}"),
         K::Abort => format!("Abort the {op}"),
-        K::Fetch => "Fetch".into(),
+        K::Fetch => match spec.args {
+            StepArgs::FetchAll => "Fetch all remotes".into(),
+            _ => "Fetch".into(),
+        },
         K::Push => format!("Push {b}"),
         K::RemoteAdd => match &spec.args {
             // A name outside the rule is kept empty: see `RepoWriter::remote_add`.
@@ -396,6 +401,7 @@ mod tests {
         assert_eq!(during(K::Abort, OpKind::Merge), "Abort the merge");
         assert_eq!(t(K::Continue, StepArgs::None), "Continue the operation");
         assert_eq!(t(K::Fetch, StepArgs::None), "Fetch");
+        assert_eq!(t(K::Fetch, StepArgs::FetchAll), "Fetch all remotes");
         assert_eq!(t(K::Push, StepArgs::None), "Push main");
         assert_eq!(
             t(

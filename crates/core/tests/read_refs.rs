@@ -701,9 +701,12 @@ fn a_branch_whose_upstream_is_a_local_branch_counts_as_configured() {
             .upstream_configured
     };
     assert!(configured("feat"), "an upstream of `remote = .` counts");
+    // Changed on purpose (active remote, fix round 1): "has no upstream configured"
+    // means neither `branch.<b>.remote` nor `.merge` is set, the one definition the push
+    // decides `--set-upstream` from; a push to `x` must not rewrite its `remote`.
     assert!(
-        !configured("x"),
-        "a remote without a merge branch is no upstream"
+        configured("x"),
+        "a remote without a merge branch is still a configured upstream"
     );
     assert!(!configured("main"));
 }

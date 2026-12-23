@@ -377,8 +377,9 @@ export type BranchInfo_Deserialize = {
 	 */
 	upstream?: string | null,
 	/**
-	 *  True when an upstream is configured, whether or not its reference exists. A push
-	 *  sets the upstream exactly when this is false (`RepoWriter::push_target`).
+	 *  True when an upstream is configured (`branch.<name>.remote` or `.merge` is set),
+	 *  whether or not Git can resolve it to a reference. A push sets the upstream exactly
+	 *  when this is false (`RepoWriter::push_target`): see [`upstream_settings`].
 	 */
 	upstream_configured: boolean,
 	/**  Commits on this branch that are not on its upstream. */
@@ -399,8 +400,9 @@ export type BranchInfo_Serialize = {
 	 */
 	upstream: string | null,
 	/**
-	 *  True when an upstream is configured, whether or not its reference exists. A push
-	 *  sets the upstream exactly when this is false (`RepoWriter::push_target`).
+	 *  True when an upstream is configured (`branch.<name>.remote` or `.merge` is set),
+	 *  whether or not Git can resolve it to a reference. A push sets the upstream exactly
+	 *  when this is false (`RepoWriter::push_target`): see [`upstream_settings`].
 	 */
 	upstream_configured: boolean,
 	/**  Commits on this branch that are not on its upstream. */
@@ -1325,7 +1327,10 @@ export type PushTarget_Deserialize = {
 	 *  possible.
 	 */
 	tracking_oid?: string | null,
-	/**  True when the push also sets the branch's upstream (it has none). */
+	/**
+	 *  True when the push also sets the branch's upstream: it has none configured (neither
+	 *  `branch.<name>.remote` nor `.merge`).
+	 */
 	sets_upstream: boolean,
 };
 
@@ -1343,7 +1348,10 @@ export type PushTarget_Serialize = {
 	 *  possible.
 	 */
 	tracking_oid: string | null,
-	/**  True when the push also sets the branch's upstream (it has none). */
+	/**
+	 *  True when the push also sets the branch's upstream: it has none configured (neither
+	 *  `branch.<name>.remote` nor `.merge`).
+	 */
 	sets_upstream: boolean,
 };
 

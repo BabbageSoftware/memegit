@@ -219,7 +219,11 @@ async fn a_name_that_is_not_a_remote_is_refused_and_nothing_changes() {
     let long = "a".repeat(41);
     let cases: Vec<(&str, String)> = vec![
         ("nope", r#"There is no remote named "nope"."#.into()),
-        ("-x", r#"There is no remote named "-x"."#.into()),
+        (
+            "-x",
+            r#"The remote "-x" cannot be used: its name starts with "-"."#.into(),
+        ),
+        ("-y", r#"There is no remote named "-y"."#.into()),
         ("", r#"There is no remote named ""."#.into()),
         ("upstream", r#"There is no remote named "upstream"."#.into()),
         ("origin ", "There is no remote with that name.".into()),
@@ -449,8 +453,11 @@ async fn fetch_fetches_only_the_active_remote_and_fetch_all_every_remote() {
         "-c protocol.ext.allow=never -c protocol.fd.allow=never fetch --all --prune \
              --progress"
     ));
-    let step = newest(&writer);
-    assert_eq!(step.kind, StepKind::Fetch);
+    let steps = writer.steps().steps;
+    assert_eq!(steps[0].kind, StepKind::Fetch);
+    assert_eq!(steps[0].title, "Fetch all remotes");
+    assert_eq!(steps[1].kind, StepKind::Fetch);
+    assert_eq!(steps[1].title, "Fetch");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -655,4 +662,177 @@ async fn with_no_remote_a_branch_without_upstream_is_refused_and_a_local_upstrea
     assert_eq!(outcome, OpOutcome::Done);
     assert_eq!(rev(&repo, "HEAD"), side);
     assert!(last_command(&oplog, " pull").ends_with(" pull --progress"));
+}
+
+// ---- a token in the key ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_token_in_the_key_reaches_no_log_line_no_step_and_no_error() {
+    const TOKEN: &str = "ghp_SECRETTOKEN123";
+    let (_origin, _fork, local) = two_remotes();
+    let (writer, oplog) = local.writer();
+    let mut shown = String::new();
+    let mut note = |r: Result<(), CoreError>| {
+        if let Err(e) = r {
+            shown.push_str(&format!("{}\n{:?}\n", e.message, e.detail));
+        }
+    };
+    set_key(&local, TOKEN);
+    note(writer.fetch(None, ignore(), &CancelToken::new()).await);
+    note(writer.fetch_all(None, ignore(), &CancelToken::new()).await);
+    note(
+        writer
+            .pull(None, ignore(), &CancelToken::new())
+            .await
+            .map(|_| ()),
+    );
+    note(writer.push_target(&CancelToken::new()).await.map(|_| ()));
+    note(writer.push(None, None, ignore(), &CancelToken::new()).await);
+    // A choice made over the token, its undo refused (the token was not kept), and a
+    // choice made over that undone with the token back by hand.
+    note(writer.remote_set_active("fork").await);
+    let plan = writer.undo_plan().await.unwrap();
+    note(undo_newest(&writer).await.map(|_| ()));
+    writer.remote_set_active("origin").await.unwrap();
+    set_key(&local, TOKEN);
+    let plan_after_hand_change = writer.undo_plan().await.unwrap();
+    note(undo_newest(&writer).await.map(|_| ()));
+    let all = format!(
+        "{shown}\n{}\n{:?}\n{plan:?}\n{plan_after_hand_change:?}",
+        logged(&oplog),
+        writer.steps()
+    );
+    assert!(!all.contains(TOKEN), "{all}");
+    assert!(!all.contains("SECRET"), "{all}");
+}
+
+// ---- an upstream that is configured but does not resolve ----
+
+/// The repository's own `branch.main.*` settings, as Git lists them.
+fn main_settings(repo: &TestRepo) -> String {
+    repo.git(&["config", "--local", "--get-regexp", r"^branch\.main\."])
+}
+
+/// Pushes `main` with `branch.main.*` set by `configure`: it goes to `main` on the active
+/// remote (`origin`) without `--set-upstream`, the preview and the references read say
+/// the same, and the settings are unchanged, byte for byte.
+async fn push_keeps_the_upstream(configure: impl Fn(&TestRepo, &TestRepo)) {
+    let (origin, fork, local) = two_remotes();
+    configure(&local, &fork);
+    local.write("m.txt", b"m\n");
+    let tip = local.commit("mine");
+    let before = main_settings(&local);
+    let (writer, oplog) = local.writer();
+
+    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    assert_eq!(target.remote, "origin", "{before}");
+    assert_eq!(target.branch, "main");
+    assert!(!target.sets_upstream, "{before}");
+    let refs = refs::list(&local.repo()).unwrap();
+    let main = refs.locals.iter().find(|b| b.name == "main").unwrap();
+    assert!(main.upstream_configured, "{before}");
+
+    writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&origin, "refs/heads/main"), tip);
+    let push = last_command(&oplog, " push ");
+    assert!(
+        push.ends_with(
+            " push --progress --porcelain --no-follow-tags -- origin \
+             refs/heads/main:refs/heads/main"
+        ),
+        "{push}"
+    );
+    assert_eq!(main_settings(&local), before);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_upstream_on_a_remote_that_is_gone_is_kept() {
+    push_keeps_the_upstream(|local, _| {
+        local.git(&["config", "branch.main.remote", "gone"]);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_upstream_given_as_an_address_is_kept() {
+    push_keeps_the_upstream(|local, fork| {
+        local.git(&["config", "branch.main.remote", &fork.url()]);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_upstream_the_fetch_refspec_does_not_cover_is_kept() {
+    push_keeps_the_upstream(|local, fork| {
+        local.git(&["remote", "add", "-t", "other", "narrow", &fork.url()]);
+        local.git(&["config", "branch.main.remote", "narrow"]);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn half_an_upstream_counts_as_configured() {
+    // Only `merge`, or only `remote`: a push sets neither (it would rewrite the other).
+    push_keeps_the_upstream(|local, _| {
+        local.git(&["config", "--unset", "branch.main.remote"]);
+    })
+    .await;
+    push_keeps_the_upstream(|local, _| {
+        local.git(&["config", "--unset", "branch.main.merge"]);
+    })
+    .await;
+}
+
+// ---- a branch with no commits yet ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_with_no_commits_yet_pulls_its_configured_upstream_as_before() {
+    let remote = TestRepo::new_bare();
+    let theirs = TestRepo::clone_from(&remote);
+    theirs.write("a.txt", b"first\n");
+    theirs.commit("first");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    theirs.git(&["switch", "-q", "-c", "other"]);
+    theirs.write("b.txt", b"other\n");
+    let other = theirs.commit("other");
+    theirs.git(&["push", "-q", "origin", "other"]);
+
+    // A branch with no commits whose upstream is `origin/other`, while `fork` is active:
+    // `git pull` as configured, as before this feature.
+    let ours = TestRepo::new();
+    ours.git(&["remote", "add", "origin", &remote.url()]);
+    ours.git(&["remote", "add", "fork", &remote.url()]);
+    ours.git(&["config", "memegit.activeRemote", "fork"]);
+    ours.git(&["config", "branch.main.remote", "origin"]);
+    ours.git(&["config", "branch.main.merge", "refs/heads/other"]);
+    let (writer, oplog) = ours.writer();
+    let outcome = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
+    assert_eq!(rev(&ours, "main"), other);
+    assert!(
+        last_command(&oplog, " pull").ends_with(" pull --progress"),
+        "{}",
+        logged(&oplog)
+    );
+
+    // Without an upstream it is refused, as before.
+    let bare = TestRepo::new();
+    bare.git(&["remote", "add", "origin", &remote.url()]);
+    let (writer, oplog) = bare.writer();
+    let err = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_refused(
+        &err,
+        "The branch \"main\" has no upstream branch to pull from. Push it first, or set its \
+         upstream.",
+    );
+    assert!(oplog.list().iter().all(|e| !e.command.contains(" pull")));
 }
