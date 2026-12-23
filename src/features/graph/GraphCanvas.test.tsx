@@ -2203,6 +2203,68 @@ describe("hovering the branch column", () => {
     expect(onSelect).toHaveBeenCalledWith(row(3).oid);
   });
 
+  test("a press within the 120 ms cancels the card, and the press selects the row as on the row", async () => {
+    await show();
+    move(40, at(3));
+    await wait(60);
+    fireEvent.pointerDown(scroller(), { button: 0, clientX: 40, clientY: at(3), pointerId: 1 });
+    await wait(200);
+    expect(card()).toBeNull();
+    fireEvent.pointerUp(scroller(), { button: 0, clientX: 40, clientY: at(3), pointerId: 1 });
+    fireEvent.click(scroller(), { clientX: 40, clientY: at(3) });
+    expect(onSelect).toHaveBeenCalledWith(row(3).oid);
+    expect(card()).toBeNull();
+  });
+
+  test("a key within the 120 ms cancels the card", async () => {
+    await show();
+    move(40, at(3));
+    await wait(60);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    await wait(200);
+    expect(card()).toBeNull();
+  });
+
+  test("a drag started within the 120 ms never shows the card", async () => {
+    await show();
+    move(40, at(3));
+    await wait(20);
+    fireEvent.pointerDown(scroller(), { button: 0, clientX: 40, clientY: at(3), pointerId: 1 });
+    await wait(20);
+    fireEvent.pointerMove(scroller(), { clientX: 50, clientY: at(3), pointerId: 1, buttons: 1 });
+    expect(currentDrag()).not.toBeNull();
+    // Any card mounted during the drag, even one hidden again in the same render pass.
+    let mounted = 0;
+    const watch = new MutationObserver((records) => {
+      for (const r of records) for (const n of r.addedNodes) if (n instanceof HTMLElement && n.matches("[data-hover-card]")) mounted++;
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    for (let t = 0; t < 10; t++) {
+      await wait(30);
+      expect(card(), `at ${40 + 30 * (t + 1)} ms`).toBeNull();
+    }
+    await act(async () => {});
+    watch.disconnect();
+    expect(mounted).toBe(0);
+    fireEvent.pointerUp(scroller(), { pointerId: 1 });
+    expect(card()).toBeNull();
+  });
+
+  test("a card above the top of the view is kept inside the section", async () => {
+    core.rowAt = (i) => (i === 0 ? { ...row(0), refs: many } : row(i));
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} refs={() => refsOf("main")} refsWidth={160} />);
+    await frame();
+    await frame();
+    await frame();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // Row 0 is partly scrolled out: its top is 10 px above the view's.
+    scroller().scrollTop = 10;
+    fireEvent.scroll(scroller());
+    move(40, 5);
+    await wait(120);
+    expect(card()!.style.top).toBe("0px");
+  });
+
   test("a new graph under the card hides it", async () => {
     await show();
     move(40, at(3));
@@ -2210,5 +2272,47 @@ describe("hovering the branch column", () => {
     expect(card()).not.toBeNull();
     await replaceGraph(1);
     expect(card()).toBeNull();
+  });
+});
+
+describe("hovering the branch column, when the graph is resized", () => {
+  test("a resize hides a shown card and cancels a pending one", async () => {
+    const watchers: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: () => void) {
+          watchers.push(cb);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const refs: Refs_Serialize = { head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [] };
+    core.rowAt = (i) => (i === 3 ? { ...row(3), refs: [{ name: "2026-12-21-memegit-look-hover", kind: "Local" }] } : row(i));
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={() => refs} refsWidth={160} />);
+    await frame();
+    await frame();
+    await frame();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const scroller = screen.getByLabelText("Commit graph");
+      const card = () => document.querySelector("[data-hover-card]");
+      const resize = () => act(() => watchers.forEach((w) => w()));
+      fireEvent.pointerMove(scroller, { clientX: 40, clientY: 3 * ROW_HEIGHT + 10, buttons: 0 });
+      await act(() => vi.advanceTimersByTime(120));
+      expect(card()).not.toBeNull();
+      await resize();
+      expect(card()).toBeNull();
+      // Pending: a resize at 60 ms cancels it.
+      fireEvent.pointerMove(scroller, { clientX: 400, clientY: 3 * ROW_HEIGHT + 10, buttons: 0 });
+      fireEvent.pointerMove(scroller, { clientX: 40, clientY: 3 * ROW_HEIGHT + 10, buttons: 0 });
+      await act(() => vi.advanceTimersByTime(60));
+      await resize();
+      await act(() => vi.advanceTimersByTime(200));
+      expect(card()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

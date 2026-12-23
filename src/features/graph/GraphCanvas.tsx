@@ -477,6 +477,8 @@ class GraphView {
   private hoverIndex = -1;
   private hoverColumn = false;
   private hoverTimer = 0;
+  /** A press on the scroller is held: set by `press`, cleared by a move with no button down. */
+  private pressHeld = false;
   /** The row whose card shows; null when none does. */
   private shown: HoverTarget | null = null;
   private cardElement: HTMLElement | null = null;
@@ -519,6 +521,8 @@ class GraphView {
     if (typeof ResizeObserver !== "undefined") {
       const sizeWatch = new ResizeObserver(() => {
         this.boxStale = true;
+        // A card placed from the old box would be in the wrong place.
+        this.endHover();
         this.schedule();
       });
       sizeWatch.observe(scroller);
@@ -860,6 +864,9 @@ class GraphView {
 
   /** A press on the scroller: watched, in case it becomes a drag; a watched press focuses the scroller itself. */
   press(e: globalThis.PointerEvent) {
+    // A card pending or shown goes: the press is on the row, not on a card.
+    this.pressHeld = true;
+    this.hideCard();
     if (watchPress(this.id, e, this.scroller, () => this.dragAt(e.clientX, e.clientY))) this.scroller.focus();
   }
 
@@ -873,6 +880,7 @@ class GraphView {
   /** The hover listener: with no button down and no drag, a changed row or side of the column, and nothing else, does work. */
   private readonly hoverMove = (e: globalThis.PointerEvent) => {
     if (e.buttons !== 0 || currentDrag() !== null) return;
+    this.pressHeld = false;
     this.hoverAt(e.clientX, e.clientY);
   };
 
@@ -900,6 +908,9 @@ class GraphView {
     const row = this.cache.get(index);
     if (!row || row.refs.length === 0 || !hiddenLabels(row, this.refsWidth, this.current, this.text)) return;
     this.hoverTimer = window.setTimeout(() => this.showCard(index), HOVER_MS);
+    // From now on a key or a press anywhere cancels it, as they hide a card shown.
+    window.addEventListener("keydown", this.hideCard, true);
+    window.addEventListener("pointerdown", this.pressOutside, true);
   }
 
   private readBox() {
@@ -917,10 +928,9 @@ class GraphView {
   private showCard(index: number) {
     this.hoverTimer = 0;
     const row = this.cache.get(index);
-    if (this.disposed || !row) return;
+    // Never under a held button or a drag: the press's release must land where it began.
+    if (this.disposed || !row || this.pressHeld || currentDrag() !== null) return this.hideCard();
     this.shown = { index, oid: row.oid };
-    window.addEventListener("keydown", this.hideCard, true);
-    window.addEventListener("pointerdown", this.pressOutside, true);
     this.hooks.current.onCard(this.shown);
   }
 
@@ -930,10 +940,11 @@ class GraphView {
       clearTimeout(this.hoverTimer);
       this.hoverTimer = 0;
     }
-    if (this.shown === null) return;
-    this.shown = null;
+    // Listened for while a card is pending or shown; removing them is cheap when they are not.
     window.removeEventListener("keydown", this.hideCard, true);
     window.removeEventListener("pointerdown", this.pressOutside, true);
+    if (this.shown === null) return;
+    this.shown = null;
     this.hooks.current.onCard(null);
   };
 
@@ -969,8 +980,9 @@ class GraphView {
     const height = 2 * CARD_EDGE + lines * PILL_HEIGHT + (lines - 1) * CARD_GAP;
     const rowTop = target.index * ROW_HEIGHT - this.boxScroll;
     let top = rowTop;
-    // Past the bottom edge: it grows upward from the row, never above the History section.
-    if (top + height > this.boxHeight) top = Math.max(rowTop + ROW_HEIGHT - height, -this.boxAbove);
+    // Past the bottom edge: it grows upward from the row. Either way, never above the History section.
+    if (top + height > this.boxHeight) top = rowTop + ROW_HEIGHT - height;
+    top = Math.max(top, -this.boxAbove);
     return {
       labels,
       tick: this.current?.text ?? "",
