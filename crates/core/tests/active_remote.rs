@@ -929,7 +929,10 @@ async fn a_new_repository_with_a_remote_added_pulls_its_branch_from_it() {
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
     let said = format!("{}\n{:?}", err.message, err.detail);
-    assert!(said.contains("couldn't find remote ref refs/heads/nowhere"), "{said}");
+    assert!(
+        said.contains("couldn't find remote ref refs/heads/nowhere"),
+        "{said}"
+    );
     assert!(
         last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/nowhere")
     );
@@ -1206,7 +1209,11 @@ async fn a_branch_with_no_commits_and_an_empty_or_invalid_merge_has_no_upstream(
             last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"),
             "{merge:?}"
         );
-        assert_eq!(ours.git(&["config", "branch.main.merge"]), merge, "{merge:?}");
+        assert_eq!(
+            ours.git(&["config", "branch.main.merge"]),
+            merge,
+            "{merge:?}"
+        );
     }
 }
 
@@ -1414,8 +1421,9 @@ async fn a_remote_named_like_the_lossy_copy_is_not_matched_by_the_raw_bytes() {
         .await
         .unwrap();
     assert!(
-        last_command(&oplog, " pull")
-            .ends_with(&format!(" pull --progress -- '{LOOKALIKE}' refs/heads/main")),
+        last_command(&oplog, " pull").ends_with(&format!(
+            " pull --progress -- '{LOOKALIKE}' refs/heads/main"
+        )),
         "{}",
         logged(&oplog)
     );
@@ -1457,7 +1465,10 @@ async fn adding_keeps_the_active_remote(existing: &str, added: &str) {
     let plan = writer.undo_plan().await.unwrap();
     assert_eq!(plan.refusal, None, "{plan:?}");
     assert_eq!(
-        plan.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+        plan.lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
         [
             format!("Removes the remote {added}."),
             format!("{existing} stays the active remote."),
@@ -1508,7 +1519,10 @@ async fn adding_a_remote_writes_the_key_only_when_the_add_would_move_the_active_
 
     // A choice that names a configured remote is never moved by an add.
     set_key(&repo, "zed");
-    writer.remote_add("origin", &github("origin")).await.unwrap();
+    writer
+        .remote_add("origin", &github("origin"))
+        .await
+        .unwrap();
     assert_eq!(key(&repo).as_deref(), Some("zed"));
     assert_eq!(active(&repo).as_deref(), Some("zed"));
 }
@@ -1612,7 +1626,12 @@ async fn the_tracking_copy_on_the_active_remote_follows_its_fetch_refspec() {
     assert_eq!(err.kind, ErrorKind::PushRejected, "{err:?}");
 
     writer
-        .push(None, Some(&confirmed(&target)), ignore(), &CancelToken::new())
+        .push(
+            None,
+            Some(&confirmed(&target)),
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(rev(&fork, "refs/heads/main"), rev(&local, "HEAD"));
@@ -1694,10 +1713,7 @@ async fn rewritten(prepare: impl Fn(&TestRepo)) -> (TestRepo, TestRepo, TestRepo
 /// The push is refused, nothing is pushed (no `push` command runs), and every remote
 /// branch is where it was.
 async fn assert_not_pushed(local: &TestRepo, remotes: &[&TestRepo], forced: &ForcedPush) {
-    let before: Vec<String> = remotes
-        .iter()
-        .map(|r| r.git(&["for-each-ref"]))
-        .collect();
+    let before: Vec<String> = remotes.iter().map(|r| r.git(&["for-each-ref"])).collect();
     let (writer, oplog) = local.writer();
     let err = writer
         .push(None, Some(forced), ignore(), &CancelToken::new())
@@ -1709,10 +1725,7 @@ async fn assert_not_pushed(local: &TestRepo, remotes: &[&TestRepo], forced: &For
         "{}",
         logged(&oplog)
     );
-    let after: Vec<String> = remotes
-        .iter()
-        .map(|r| r.git(&["for-each-ref"]))
-        .collect();
+    let after: Vec<String> = remotes.iter().map(|r| r.git(&["for-each-ref"])).collect();
     assert_eq!(after, before);
 }
 
@@ -1721,8 +1734,14 @@ async fn assert_not_pushed(local: &TestRepo, remotes: &[&TestRepo], forced: &For
 #[tokio::test(flavor = "current_thread")]
 async fn a_forced_push_is_refused_once_the_active_remote_changed() {
     let (origin, fork, local, forced) = rewritten(|local| set_key(local, "fork")).await;
-    assert_eq!((forced.remote.as_str(), forced.branch.as_str()), ("fork", "main"));
-    assert_eq!(rev(&origin, "refs/heads/main"), rev(&fork, "refs/heads/main"));
+    assert_eq!(
+        (forced.remote.as_str(), forced.branch.as_str()),
+        ("fork", "main")
+    );
+    assert_eq!(
+        rev(&origin, "refs/heads/main"),
+        rev(&fork, "refs/heads/main")
+    );
     set_key(&local, "origin");
     assert_not_pushed(&local, &[&origin, &fork], &forced).await;
 }
@@ -1737,7 +1756,10 @@ async fn a_forced_push_is_refused_once_the_upstream_settings_changed() {
     };
     // `.merge` changed: `origin/trunk` confirmed, `origin/main` now.
     let (origin, fork, local, forced) = rewritten(trunk).await;
-    assert_eq!((forced.remote.as_str(), forced.branch.as_str()), ("origin", "trunk"));
+    assert_eq!(
+        (forced.remote.as_str(), forced.branch.as_str()),
+        ("origin", "trunk")
+    );
     local.git(&["config", "branch.main.merge", "refs/heads/main"]);
     assert_not_pushed(&local, &[&origin, &fork], &forced).await;
 

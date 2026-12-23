@@ -1469,7 +1469,10 @@ fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     let mut lines = vec![line(format!("Removes the remote {name}."))];
     let mut actions = Vec::new();
     // What the add wrote: the key changed, to one remote's name that is not the one added.
-    let (before, after) = (&ctx.before.refs.active_remote, &ctx.after.refs.active_remote);
+    let (before, after) = (
+        &ctx.before.refs.active_remote,
+        &ctx.after.refs.active_remote,
+    );
     let kept = match after.as_slice() {
         [Some(kept)] if before != after && kept != name => Some(kept.clone()),
         _ => None,

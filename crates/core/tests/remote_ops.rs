@@ -1274,7 +1274,10 @@ async fn force_push_leases_on_the_commit_the_person_saw_and_a_stale_lease_is_not
     theirs.git(&["push", "-q", "origin", "main"]);
     ours.git(&["fetch", "-q"]);
     let err = writer
-        .push(None, Some(&confirmed(&target)), ignore(),
+        .push(
+            None,
+            Some(&confirmed(&target)),
+            ignore(),
             &CancelToken::new(),
         )
         .await
@@ -1297,7 +1300,10 @@ async fn force_push_leases_on_the_commit_the_person_saw_and_a_stale_lease_is_not
     let target = writer.push_target(&CancelToken::new()).await.unwrap();
     assert_eq!(target.tracking_oid.as_deref(), Some(theirs_tip.as_str()));
     writer
-        .push(None, Some(&confirmed(&target)), ignore(),
+        .push(
+            None,
+            Some(&confirmed(&target)),
+            ignore(),
             &CancelToken::new(),
         )
         .await

@@ -602,7 +602,8 @@ impl RepoWriter {
                     let mut after = remotes.clone();
                     after.push(name.to_string());
                     let gix = turn.repo().gix_for_read()?;
-                    let moved = crate::read::refs::active_remote(&gix, &after) != Some(before.clone());
+                    let moved =
+                        crate::read::refs::active_remote(&gix, &after) != Some(before.clone());
                     moved.then_some(before)
                 }
                 None => None,
