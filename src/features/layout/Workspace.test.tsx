@@ -98,7 +98,7 @@ beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   commands.refsList.mockResolvedValue({
     head: { Branch: "main" },
-    locals: [{ name: "feat/x", oid: oidOf(300), upstream: null, ahead: 0, behind: 0, is_head: false }],
+    locals: [{ name: "feat/x", oid: oidOf(300), upstream: null, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false }],
     remotes: [],
     tags: [
       { name: "v2", oid: oidOf(9_000) },
@@ -350,6 +350,26 @@ test("a remote's line in the left panel: its menu and a double-click make it the
   expect(commands.branchSwitch).not.toHaveBeenCalled();
 });
 
+test("the active chip moves only when the references are read again, never on the write's own answer", async () => {
+  const two = { head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: ["fork", "origin"], active_remote: "origin" };
+  commands.refsList.mockResolvedValue(two);
+  commands.remoteSetActive.mockResolvedValue(null);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByRole("button", { name: "Actions for remote fork" });
+  /** The remote whose line carries the chip. */
+  const chipOn = () => screen.getByText("active", { exact: true }).closest("div.absolute")!.querySelector("span")!.textContent;
+  expect(chipOn()).toBe("origin");
+  fireEvent.click(screen.getByRole("button", { name: "Actions for remote fork" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Make fork the active remote" }));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(commands.remoteSetActive).toHaveBeenCalledExactlyOnceWith(5, "fork", expect.any(String));
+  expect(chipOn()).toBe("origin");
+  commands.refsList.mockResolvedValue({ ...two, active_remote: "fork" });
+  await emit("changed", { id: 5, scopes: ["Refs"] });
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(chipOn()).toBe("fork");
+});
+
 test("a remote's menu is withdrawn when a references read no longer lists the remote", async () => {
   commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: ["fork", "origin"], active_remote: "origin" });
   render(<Workspace repoId={5} onError={() => {}} />);
@@ -597,7 +617,7 @@ test("with a diff open the working row under it takes no drop: no forecast, no m
 });
 
 describe("dropping on a branch", () => {
-  const local =(name: string, i: number, head = false) => ({ name, oid: oidOf(i), upstream: null, ahead: 0, behind: 0, is_head: head });
+  const local =(name: string, i: number, head = false) => ({ name, oid: oidOf(i), upstream: null, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: head });
   beforeEach(() => {
     vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
     vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});

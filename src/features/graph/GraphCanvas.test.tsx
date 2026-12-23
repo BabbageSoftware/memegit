@@ -2129,8 +2129,8 @@ describe("dragging from the graph", () => {
       refs: () => ({
         ...refsOf("main"),
         locals: [
-          { name: "feature", oid: row(3).oid, upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
-          { name: "main", oid: row(3).oid, upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: true },
+          { name: "feature", oid: row(3).oid, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
+          { name: "main", oid: row(3).oid, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true },
         ],
       }),
       watch: () => ({ signal: new AbortController().signal, stop() {} }),

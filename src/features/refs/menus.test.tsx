@@ -48,8 +48,8 @@ const oid = (c: string) => c.repeat(40);
 const refs: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: true },
+    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true },
   ],
   remotes: [{ name: "origin/main", oid: oid("a") }],
   tags: [],
@@ -383,11 +383,19 @@ describe("a remote's line", () => {
 
   test("the core's refusal is shown as the usual notice", async () => {
     current = two;
+    // As the core sends it: `refused(format!("There is no remote named {name:?}."))` is
+    // `CoreError::new(GitFailed, …)`, no detail, and no log entry (refused before Git runs),
+    // so `log_entry` is left out of the JSON.
     commands.remoteSetActive.mockRejectedValue({ kind: "GitFailed", message: 'There is no remote named "fork".', detail: null });
     showRefMenu(fork);
     fireEvent.click(screen.getByRole("menuitem", { name: "Make fork the active remote" }));
     await settle();
-    expect(screen.getByRole("alert").textContent).toContain('There is no remote named "fork".');
+    // What a person sees: the sentence alone, with no detail and no link to a log entry.
+    const alert = screen.getByRole("alert");
+    expect(alert.querySelector("p")!.textContent).toBe('There is no remote named "fork".');
+    expect(alert.querySelector("pre")).toBeNull();
+    expect(within(alert).queryByRole("button", { name: /log/i })).toBeNull();
+    expect(within(alert).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Dismiss"]);
   });
 
   test("a double-click makes it the active remote; on the active one it does nothing", async () => {

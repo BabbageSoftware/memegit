@@ -26,8 +26,8 @@ const oid = (c: string) => c.repeat(40);
 const refs: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat/x", oid: oid("b"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, ahead: 2, behind: 1, is_head: true },
+    { name: "feat/x", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 2, behind: 1, is_head: true },
   ],
   remotes: [{ name: "origin/main", oid: oid("a") }],
   tags: [
@@ -64,7 +64,7 @@ test("RefsPanel groups Local, Remote, Tags, Stashes and marks HEAD", async () =>
 test("ref names render as text", async () => {
   commands.refsList.mockResolvedValue({
     ...refs,
-    locals: [{ name: "<img src=x>", oid: oid("d"), upstream: null, ahead: 0, behind: 0, is_head: false }],
+    locals: [{ name: "<img src=x>", oid: oid("d"), upstream: null, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false }],
   });
   const { container } = render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
   expect(await screen.findByText("<img src=x>")).toBeTruthy();
@@ -914,6 +914,50 @@ describe("a line per remote", () => {
     // `stale`: a branch of no configured remote, with no remote's line.
     type("stale");
     expect(screen.getByRole("group", { name: "Remote (1)" }).textContent).toBe("Remote 1stale/old");
+  });
+
+  test("folded, the Remote section draws no remote line and the lines below move up; the hit test follows", async () => {
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Remote 4" }));
+    for (const name of ["empty", "up", "upstream", "up/main", "stale/old"]) expect(screen.queryByText(name, { exact: true }), name).toBeNull();
+    expect(screen.queryByText("active", { exact: true })).toBeNull();
+    // 0 Local, 1 feat/x, 2 main, 3 Remote (folded), 4 Tags, 5 v1.0.
+    expect(top("v1.0")).toBe(`${5 * 26}px`);
+    expect(dropAt(2, 50, lineY(1))).toEqual({ kind: "Branch", name: "feat/x", current: false });
+    expect(dropAt(2, 50, lineY(2))).toEqual({ kind: "Branch", name: "main", current: true });
+    for (const i of [3, 4, 5]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remote 4" }));
+    expect(top("up")).toBe(`${5 * 26}px`);
+    expect(top("v1.0")).toBe(`${12 * 26}px`);
+  });
+
+  test("with many remotes only the lines in view are drawn; a remote's line scrolled into view has its chip and its place", async () => {
+    const names = Array.from({ length: 100 }, (_, i) => `r${String(i).padStart(3, "0")}`);
+    commands.refsList.mockResolvedValue({
+      ...refs,
+      remotes: names.flatMap((n) => [
+        { name: `${n}/a`, oid: oid("a") },
+        { name: `${n}/b`, oid: oid("b") },
+      ]),
+      remote_names: names,
+      active_remote: "r050",
+    });
+    render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
+    const group = await screen.findByRole("group", { name: "Remote (200)" });
+    // 0 Local, 1 feat/x, 2 main, 3 Remote, then r<k> at 4 + 3k, its branches after it.
+    expect(screen.getByText("r000", { exact: true })).toBeTruthy();
+    expect(screen.queryByText("r050", { exact: true })).toBeNull();
+    expect(group.childElementCount).toBeLessThan(100);
+    const nav = screen.getByRole("navigation", { name: "References" });
+    nav.scrollTop = (4 + 3 * 50) * 26;
+    fireEvent.scroll(nav);
+    const r050 = await screen.findByText("r050", { exact: true });
+    expect(r050.closest<HTMLElement>("div.absolute")!.style.top).toBe(`${(4 + 3 * 50) * 26}px`);
+    expect(top("r050/a")).toBe(`${(5 + 3 * 50) * 26}px`);
+    expect(r050.parentElement!.textContent).toBe("r050active");
+    expect(screen.getAllByText("active", { exact: true })).toHaveLength(1);
+    expect(screen.queryByText("r000", { exact: true })).toBeNull();
+    expect(screen.getByRole("group", { name: "Remote (200)" }).childElementCount).toBeLessThan(100);
   });
 
   test("a branch under a remote is indented under its line; a branch of no remote is not", async () => {

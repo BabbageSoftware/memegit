@@ -99,7 +99,7 @@ beforeEach(() => {
   commands.status.mockResolvedValue(status());
   commands.refsList.mockResolvedValue({
     head: { Branch: "main" },
-    locals: [{ name: "main", oid: "a".repeat(40), upstream: null, ahead: 0, behind: 0, is_head: true }],
+    locals: [{ name: "main", oid: "a".repeat(40), upstream: null, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true }],
     remotes: [],
     tags: [],
     stashes: [],
