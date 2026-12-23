@@ -1,8 +1,10 @@
 /**
- * Draws the visible rows of the commit graph on one canvas: lanes, commit dots,
- * reference labels, summary, author and date. Every colour comes from the theme's CSS
- * variables; every piece of repository text is drawn with `fillText` and cut to fit
- * by measuring, never by markup.
+ * Draws the visible rows of the commit graph on one canvas, in columns from the left: the
+ * branch column (the row's reference labels, joined to its dot by a line in its lane's
+ * colour), the graph column (lanes, a band per row from its dot to the column's edge,
+ * commit dots), then a bar in the lane's colour where the message starts, the summary, the
+ * author and the date. Every colour comes from the theme's CSS variables; every piece of
+ * repository text is drawn with `fillText` and cut to fit by measuring, never by markup.
  *
  * A ghost (what an action about to be chosen would do) adds dashed marks in the accent
  * colour on rows in view: a pill before one row's own labels, and a ring around each
@@ -13,18 +15,28 @@ import type { GraphRow, RefKind, RefLabel } from "../../ipc/bindings";
 import type { GhostMarks } from "../ghost/ghostText";
 
 /** Height of one row, in CSS pixels. */
-export const ROW_HEIGHT = 24;
+export const ROW_HEIGHT = 28;
 /** Horizontal distance between lanes. */
-export const LANE_WIDTH = 10;
-/** The graph column never takes more than this share of the canvas. */
+export const LANE_WIDTH = 14;
+/** The graph column never takes more than this share of what the branch column leaves. */
 const MAX_GRAPH_SHARE = 0.4;
-const DOT_RADIUS = 3.5;
-const AUTHOR_WIDTH = 140;
-const DATE_WIDTH = 84;
-const LABEL_MAX_WIDTH = 140;
-const PAD = 8;
-/** The x of lane 0's dots; the working row's ring stands there too. */
+export const DOT_RADIUS = 4.5;
+export const AUTHOR_WIDTH = 140;
+export const DATE_WIDTH = 84;
+export const PAD = 8;
+/** The x of lane 0's dots from the graph column's left edge; the working row's ring stands there too. */
 export const LANE_0_X = PAD + LANE_WIDTH / 2;
+/** The branch column's width: its least, its most, and a new tab's. */
+export const REFS_MIN = 80;
+export const REFS_MAX = 360;
+export const REFS_DEFAULT = 160;
+/** A row's band, from its dot to the graph column's edge, is its lane's colour at this opacity. */
+const BAND_ALPHA = 0.16;
+/** The bar in the lane's colour where the message column starts. */
+const BAR_WIDTH = 2;
+/** `+0`…`+99`, built once: the count of labels left out of the branch column. */
+const COUNTS = Array.from({ length: 100 }, (_, n) => `+${n}`);
+const countText = (n: number) => COUNTS[Math.min(n, 99)];
 /** A ghost's marks: dashed, 4 on and 3 off. */
 const GHOST_DASH = [4, 3];
 const NO_DASH: number[] = [];
@@ -81,7 +93,18 @@ export type DrawInput = {
   text: TextFitter;
   /** What a ghost marks; null when there is none. */
   ghost: GhostMarks | null;
+  /** The branch column's width. */
+  refsWidth: number;
+  /** The current local branch; null when HEAD is detached or unborn. */
+  current: CurrentBranch | null;
 };
+
+/** The current local branch and the text of its pill, `✓ name`: built when the branch changes, never per frame. */
+export type CurrentBranch = { name: string; text: string };
+
+export function currentBranch(name: string): CurrentBranch {
+  return { name, text: `✓ ${name}` };
+}
 
 export type DrawResult = {
   /** Visible rows drawn with their data. */
@@ -90,6 +113,8 @@ export type DrawResult = {
   blank: number;
   /** The highest lane any drawn row uses, plus one. */
   lanesUsed: number;
+  /** The graph column's width in this frame. */
+  graphWidth: number;
 };
 
 /** The visible rows `[first, last)` at this scroll position. */
@@ -99,9 +124,12 @@ export function visibleRange(scrollTop: number, height: number, rowCount: number
   return [first, Math.max(first, last)];
 }
 
-/** The width of the graph column for `lanes` lanes in a canvas `width` wide. */
-export function graphColumnWidth(lanes: number, width: number): number {
-  return Math.min(PAD + lanes * LANE_WIDTH, Math.floor(width * MAX_GRAPH_SHARE));
+/**
+ * The width of the graph column for `lanes` lanes in a canvas `width` wide whose branch
+ * column is `refsWidth` wide; never below 0 (a window narrower than the branch column).
+ */
+export function graphColumnWidth(lanes: number, width: number, refsWidth: number): number {
+  return Math.max(0, Math.min(PAD + lanes * LANE_WIDTH, Math.floor((width - refsWidth) * MAX_GRAPH_SHARE)));
 }
 
 /** Where the author's column starts in a canvas `width` wide. */
@@ -110,41 +138,102 @@ function authorColumn(width: number): number {
 }
 
 /**
- * Called for each label placed: `index` is its index in the row's labels, or -1 for a
- * ghost's pill; `shown` is its text cut to fit; it is drawn at `x`, `w` wide.
+ * Called for each thing placed: `index` is its index in the row's labels, -1 for a
+ * ghost's pill, or -2 for the count of labels left out; `shown` is its text cut to fit;
+ * it is drawn at `x`, `w` wide; `ticked` marks the current branch's pill.
  */
-type Place = (index: number, shown: string, x: number, w: number) => void;
+type Place = (index: number, shown: string, x: number, w: number, ticked: boolean) => void;
+const GHOST = -1;
+const COUNT = -2;
 
 /**
- * The layout of a row's labels, shared by the draw loop and `labelAt`: a ghost's pill
- * (when `ghost` is not null), then the row's own labels, from `x`, each placed only while
- * it starts before `end`. Returns the x where the summary starts.
+ * The layout of a row's labels in the branch column, shared by the draw loop and
+ * `labelAt`. From `PAD` up to `end`, 4 px apart, each its text's width plus 8:
+ * 1. a ghost's pill (when `ghost` is not null);
+ * 2. the row's labels in the core's order, except that when HEAD is on the row with the
+ *    current branch's local label, HEAD's is left out and the current branch's comes first,
+ *    with the ticked text;
+ * 3. the first pill is always placed, cut to the room (less the count's, when labels
+ *    remain after it); each later one only if it fits whole, with the count after it when
+ *    labels remain;
+ * 4. when labels remain, the count `+N`.
+ * Returns the x after the last thing placed, or `PAD` when nothing was. Allocates nothing.
  */
-function placeLabels(refs: RefLabel[], ghost: string | null, x: number, end: number, text: TextFitter, place: Place): number {
-  for (let k = ghost === null ? 0 : -1; k < refs.length; k++) {
-    if (x > end) break;
-    const shown = text.fit(k < 0 ? ghost! : refs[k].name, Math.min(LABEL_MAX_WIDTH, end - x - 8));
-    const w = text.width(shown) + 8;
-    place(k, shown, x, w);
-    x += w + 4;
+function placeLabels(refs: RefLabel[], ghost: string | null, current: CurrentBranch | null, end: number, text: TextFitter, place: Place): number {
+  let tick = -1;
+  if (current !== null) {
+    let head = false;
+    for (let k = 0; k < refs.length; k++) {
+      const kind = refs[k].kind;
+      if (kind === "Head") head = true;
+      else if (kind === "Local" && refs[k].name === current.name) tick = k;
+    }
+    if (!head) tick = -1;
   }
-  return x;
+  // Labels not placed yet; HEAD's is not shown when the current branch's pill is.
+  let left = tick < 0 ? refs.length : refs.length - 1;
+  let x = PAD;
+  let last = PAD;
+  let first = true;
+  // j = -2: the ghost's pill; j = -1: the current branch's; then the labels in order.
+  for (let j = -2; j < refs.length; j++) {
+    let k = j;
+    let name: string;
+    if (j === -2) {
+      if (ghost === null) continue;
+      k = GHOST;
+      name = ghost;
+    } else if (j === -1) {
+      if (tick < 0) continue;
+      k = tick;
+      name = current!.text;
+    } else {
+      if (tick >= 0 && (j === tick || refs[j].kind === "Head")) continue;
+      name = refs[j].name;
+    }
+    const rest = k >= 0 ? left - 1 : left;
+    let shown = name;
+    let w: number;
+    if (first) {
+      const room = end - x - 8 - (rest > 0 ? 4 + text.width(countText(rest)) : 0);
+      shown = text.fit(name, room);
+      w = text.width(shown) + 8;
+    } else {
+      w = text.width(name) + 8;
+      if (x + w > end || (rest > 0 && x + w + 4 + text.width(countText(rest)) > end)) break;
+    }
+    first = false;
+    left = rest;
+    place(k, shown, x, w, j === -1);
+    last = x + w;
+    x = last + 4;
+  }
+  if (left > 0) {
+    const shown = countText(left);
+    const w = text.width(shown);
+    place(COUNT, shown, x, w, false);
+    last = x + w;
+  }
+  return last;
 }
 
 /**
- * The label of `row` drawn under canvas x, or null. Shares the label layout with the draw
- * loop; a ghost's pill on the row is not counted.
+ * The label of `row` drawn under canvas x, or null: null on the count, between pills and
+ * anywhere outside the branch column. Shares the label layout with the draw loop, with
+ * the current branch (`current`, null when HEAD is not on a branch); a ghost's pill on
+ * the row is not counted.
  */
-export function labelAt(row: GraphRow, x: number, graphWidth: number, width: number, text: TextFitter): RefLabel | null {
+export function labelAt(row: GraphRow, x: number, refsWidth: number, current: string | null, text: TextFitter): RefLabel | null {
+  if (x >= refsWidth) return null;
   let hit: RefLabel | null = null;
-  placeLabels(row.refs, null, graphWidth + PAD, authorColumn(width) - 40, text, (k, _shown, left, w) => {
-    if (x >= left && x < left + w) hit = row.refs[k];
+  placeLabels(row.refs, null, current === null ? null : currentBranch(current), refsWidth - PAD, text, (k, _shown, left, w) => {
+    if (k >= 0 && x >= left && x < left + w) hit = row.refs[k];
   });
   return hit;
 }
 
 export function drawGraph(input: DrawInput): DrawResult {
-  const { ctx, width, height, dpr, scrollTop, rowCount, row, selectedOid, theme, now, text, ghost } = input;
+  const { ctx, width, height, dpr, scrollTop, rowCount, row, selectedOid, theme, now, text, ghost, refsWidth, current } = input;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
   ctx.font = theme.font;
@@ -153,8 +242,10 @@ export function drawGraph(input: DrawInput): DrawResult {
 
   const [first, last] = visibleRange(scrollTop, height, rowCount);
   const y = (index: number) => index * ROW_HEIGHT - scrollTop;
-  const graphWidth = graphColumnWidth(input.lanes, width);
-  const laneX = (lane: number) => PAD + lane * LANE_WIDTH + LANE_WIDTH / 2;
+  const graphWidth = graphColumnWidth(input.lanes, width, refsWidth);
+  // The graph column's right edge, where the message column's bar stands.
+  const edge = refsWidth + graphWidth;
+  const laneX = (lane: number) => refsWidth + LANE_0_X + lane * LANE_WIDTH;
   const colour = (n: number) => theme.lanes[n % theme.lanes.length];
 
   let drawn = 0;
@@ -170,17 +261,34 @@ export function drawGraph(input: DrawInput): DrawResult {
     }
   }
 
-  // Lines, batched by colour. The row above the first visible one reaches into it.
+  // The graph column: bands, lines, dots, clipped to it.
   ctx.save();
   ctx.beginPath();
-  ctx.rect(0, 0, graphWidth, height);
+  ctx.rect(refsWidth, 0, graphWidth, height);
   ctx.clip();
-  ctx.lineWidth = 1.5;
   const lined: [number, GraphRow][] = [];
   for (let i = Math.max(0, first - 1); i < last; i++) {
     const r = row(i);
     if (r) lined.push([i, r]);
   }
+  // Bands, batched by colour like the lines: from each row's dot to the column's edge.
+  ctx.globalAlpha = BAND_ALPHA;
+  for (let p = 0; p < theme.lanes.length; p++) {
+    let any = false;
+    ctx.beginPath();
+    for (const [i, r] of lined) {
+      if (i < first || r.color % theme.lanes.length !== p) continue;
+      const cx = laneX(r.lane);
+      ctx.rect(cx, y(i) + 1, edge - cx, ROW_HEIGHT - 2);
+      any = true;
+    }
+    if (!any) continue;
+    ctx.fillStyle = theme.lanes[p];
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  // Lines, batched by colour. The row above the first visible one reaches into it.
+  ctx.lineWidth = 1.5;
   // One path per palette colour: a handful of strokes per frame, whatever the row count.
   for (let p = 0; p < theme.lanes.length; p++) {
     ctx.strokeStyle = theme.lanes[p];
@@ -221,19 +329,38 @@ export function drawGraph(input: DrawInput): DrawResult {
   }
   // The ghost's rows: its pill's row, and its parents' rings and lines inside the clip.
   let ghostRow = -1;
-  if (ghost !== null) ghostRow = drawGhostParents(ctx, ghost, theme, row, first, last, y, laneX);
+  if (ghost !== null) ghostRow = drawGhostParents(ctx, ghost, theme, row, first, last, y, laneX(0), laneX);
   ctx.restore();
 
-  // Text.
+  // Bars where the message column starts, batched by colour.
+  for (let p = 0; p < theme.lanes.length; p++) {
+    let any = false;
+    ctx.beginPath();
+    for (const [i, r] of lined) {
+      if (i < first || r.color % theme.lanes.length !== p) continue;
+      ctx.rect(edge, y(i) + 1, BAR_WIDTH, ROW_HEIGHT - 2);
+      any = true;
+    }
+    if (!any) continue;
+    ctx.fillStyle = theme.lanes[p];
+    ctx.fill();
+  }
+
+  // Text, and each labelled row's line from its labels to its dot.
   const dateX = width - PAD - DATE_WIDTH;
   const authorX = authorColumn(width);
+  const summaryX = edge + BAR_WIDTH + PAD;
+  const labelEnd = refsWidth - PAD;
   // What the label callback draws for the row in hand.
   let cy = 0;
   let labels: RefLabel[] = [];
   let laneColour = "";
-  const place: Place = (k, shown, x, w) => {
-    if (k < 0) drawGhostLabel(ctx, theme, shown, x, w, cy);
-    else drawLabel(ctx, theme, shown, labels[k].kind, laneColour, x, w, cy);
+  const place: Place = (k, shown, x, w, ticked) => {
+    if (k === GHOST) drawGhostLabel(ctx, theme, shown, x, w, cy);
+    else if (k === COUNT) {
+      ctx.fillStyle = theme.muted;
+      ctx.fillText(shown, x, cy);
+    } else drawLabel(ctx, theme, shown, ticked ? "Head" : labels[k].kind, laneColour, x, w, cy);
   };
   for (let i = first; i < last; i++) {
     const r = row(i);
@@ -247,19 +374,29 @@ export function drawGraph(input: DrawInput): DrawResult {
     cy = y(i) + ROW_HEIGHT / 2;
     labels = r.refs;
     laneColour = colour(r.color);
-    const x = placeLabels(r.refs, i === ghostRow ? ghost!.label!.text : null, graphWidth + PAD, authorX - 40, text, place);
+    const x = placeLabels(r.refs, i === ghostRow ? ghost!.label!.text : null, current, labelEnd, text, place);
+    if (x > PAD) {
+      // To the dot's left edge (a merge's ring is wider), never into the message column.
+      const to = Math.min(laneX(r.lane) - (r.is_merge ? DOT_RADIUS + 1.5 : DOT_RADIUS), edge);
+      ctx.strokeStyle = laneColour;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x, cy);
+      ctx.lineTo(to, cy);
+      ctx.stroke();
+    }
     ctx.fillStyle = theme.fg;
-    ctx.fillText(text.fit(r.summary, authorX - PAD - x), x, cy);
+    ctx.fillText(text.fit(r.summary, authorX - PAD - summaryX), summaryX, cy);
     ctx.fillStyle = theme.muted;
     ctx.fillText(text.fit(r.author, AUTHOR_WIDTH), authorX, cy);
     ctx.fillText(relativeTime(r.time, now), dateX, cy);
   }
-  return { drawn, blank, lanesUsed };
+  return { drawn, blank, lanesUsed, graphWidth };
 }
 
 /**
- * Draws the rings and lines of `ghost`'s parents that are in view (the lane clip is in
- * force), and returns the row of its pill in view, or -1.
+ * Draws the rings and lines of `ghost`'s parents that are in view (the graph column's
+ * clip is in force), each line from lane 0's top at `x0`, and returns the row of its pill in view, or -1.
  */
 function drawGhostParents(
   ctx: CanvasRenderingContext2D,
@@ -269,6 +406,7 @@ function drawGhostParents(
   first: number,
   last: number,
   y: (index: number) => number,
+  x0: number,
   laneX: (lane: number) => number,
 ): number {
   let labelRow = -1;
@@ -287,8 +425,7 @@ function drawGhostParents(
     const cx = laneX(r.lane);
     const cy = y(i) + ROW_HEIGHT / 2;
     const ring = DOT_RADIUS + 3;
-    // From the top of lane 0, under the working row's ring, leaving and arriving upright.
-    const x0 = LANE_0_X;
+    // From the top of lane 0 (`x0`), under the working row's ring, leaving and arriving upright.
     const end = cy - ring;
     ctx.beginPath();
     ctx.moveTo(x0, 0);

@@ -142,7 +142,8 @@ test("an open repository shows its references, graph and the working changes", a
   render(<App />);
   expect(await screen.findByRole("navigation", { name: "References" })).toBeTruthy();
   expect(screen.getByLabelText("Commit graph")).toBeTruthy();
-  expect(screen.getAllByRole("separator")).toHaveLength(2);
+  // The references pane's, the branch column's, the details pane's.
+  expect(screen.getAllByRole("separator")).toHaveLength(3);
   expect(screen.getByRole("complementary", { name: "Working changes" })).toBeTruthy();
   expect(commands.status).toHaveBeenCalledWith(4);
   expect(commands.refsList).toHaveBeenCalledWith(4);

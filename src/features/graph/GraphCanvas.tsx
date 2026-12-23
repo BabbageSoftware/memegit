@@ -24,9 +24,15 @@
  * The view follows its repository's ghost itself (no React render): a changed ghost
  * schedules a frame, which draws its marks on the rows in view.
  *
+ * The rows are drawn in columns (`draw.ts`); the branch column's width comes from the owner
+ * (`refsWidth`), and the graph column's, which grows with the lanes seen, is told to the
+ * owner when it changes (`onGraphWidth`), never per frame. Which branch is current is
+ * read from `refs` on each render: a change (a switch between two branches at one
+ * commit changes no row) or a new branch column width schedules one frame.
+ *
  * A press on a row may become a drag (`drag/drag.ts`) of that row's commit, or of the
  * reference whose pill is under the press when it is another branch than the current one,
- * a remote branch or a tag. Nothing starts from the rightmost 16 px (the scrollbar), from
+ * a remote branch or a tag; the current branch's ticked pill, HEAD's and the count drag the commit. Nothing starts from the rightmost 16 px (the scrollbar), from
  * a row whose data is not loaded, or below the last row. The scroller holds the pointer
  * while dragging. What is dragged is held by name and commit id, never by row. Such a
  * press cancels its `mousedown`'s default (no text selection to scroll the graph by
@@ -41,7 +47,7 @@ import { currentGhost, subscribeGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
 import { notifyInfo } from "../oplog/Notice";
 import type { CommitTarget } from "../refs/actions";
-import { drawGraph, graphColumnWidth, labelAt, readTheme, ROW_HEIGHT, TextFitter, type Theme, visibleRange } from "./draw";
+import { currentBranch, drawGraph, labelAt, readTheme, REFS_DEFAULT, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme, visibleRange } from "./draw";
 import { endLine, NO_EMAIL, noneMine, olderThanLoaded, SHOWING_ALL } from "./limitText";
 import { createRowCache, type RowCache } from "./rowCache";
 
@@ -99,15 +105,25 @@ type Props = {
   onInfo?: (info: GraphInfo) => void;
   /** Up was pressed with the first row selected or with no commit selected. Without it, Up behaves as before. */
   onLeaveTop?: () => void;
-  /** The references as last read: which local branch is current (its pill drags the commit). */
+  /** The references as last read: which local branch is current (its pill is ticked and drags the commit). */
   refs?: () => Refs_Serialize | null;
+  /** The branch column's width, in CSS pixels (`REFS_DEFAULT` when not given). */
+  refsWidth?: number;
+  /** The graph column's width changed (first: after the first frame); never called per frame otherwise. */
+  onGraphWidth?: (width: number) => void;
   ref?: Ref<GraphHandle>;
 };
+
+/** The current local branch in `refs`; null when HEAD is detached or unborn, or nothing is read yet. */
+function headBranch(refs: Refs_Serialize | null | undefined): string | null {
+  const head = refs?.head;
+  return head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
+}
 
 /** The rightmost px of the scroller, where the scrollbar is drawn: no drag starts there. */
 const SCROLLBAR = 16;
 
-type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs"> & {
+type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs" | "onGraphWidth"> & {
   onLive: (text: string) => void;
   /**
    * The line below the last row, and its row; `null` when the graph is not cut and is
@@ -116,22 +132,39 @@ type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onI
   onEnd: (end: { row: number; text: string } | null) => void;
 };
 
-export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, scrollTop = 0, onScrolled, onInfo, onLeaveTop, refs, ref }: Props) {
+export function GraphCanvas({
+  repoId,
+  selectedOid,
+  onSelect,
+  onError,
+  onMenu,
+  scrollTop = 0,
+  onScrolled,
+  onInfo,
+  onLeaveTop,
+  refs,
+  refsWidth = REFS_DEFAULT,
+  onGraphWidth,
+  ref,
+}: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const spacerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<GraphView | null>(null);
   const [live, setLive] = useState("");
   const [end, setEnd] = useState<{ row: number; text: string } | null>(null);
-  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, onLive: setLive, onEnd: setEnd });
-  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, onLive: setLive, onEnd: setEnd };
+  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, onGraphWidth, onLive: setLive, onEnd: setEnd });
+  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, onGraphWidth, onLive: setLive, onEnd: setEnd };
   const selected = useRef(selectedOid);
   selected.current = selectedOid;
   const restoreTop = useRef(scrollTop);
+  const refsWidthNow = useRef(refsWidth);
+  refsWidthNow.current = refsWidth;
 
   useEffect(() => {
     const view = new GraphView(repoId, scrollerRef.current!, spacerRef.current!, canvasRef.current!, hooks, restoreTop.current);
     viewRef.current = view;
+    view.setRefsWidth(refsWidthNow.current);
     view.select(selected.current);
     return () => {
       view.dispose();
@@ -144,6 +177,16 @@ export function GraphCanvas({ repoId, selectedOid, onSelect, onError, onMenu, sc
   useEffect(() => {
     viewRef.current?.select(selectedOid);
   }, [selectedOid]);
+
+  useEffect(() => {
+    viewRef.current?.setRefsWidth(refsWidth);
+  }, [refsWidth]);
+
+  // On every render: the references may have been read again (the owner renders then).
+  // One compare when the current branch is unchanged.
+  useEffect(() => {
+    viewRef.current?.setCurrent(headBranch(refs?.()));
+  });
 
   useImperativeHandle(
     ref,
@@ -268,6 +311,12 @@ class GraphView {
   private toldTop = 0;
   /** What the repository's ghost marks; null when there is none. */
   private ghost: GhostMarks | null = null;
+  /** The branch column's width. */
+  private refsWidth = REFS_DEFAULT;
+  /** The current local branch and its pill's text; null when HEAD is not on a branch. */
+  private current: CurrentBranch | null = null;
+  /** The graph column's width as last told to the owner; -1 before the first frame. */
+  private graphWidth = -1;
 
   constructor(
     private readonly id: RepoId,
@@ -309,6 +358,19 @@ class GraphView {
     cancelAnimationFrame(this.frame);
     this.cache.dispose();
     for (const stop of this.stops) stop();
+  }
+
+  setRefsWidth(width: number) {
+    if (width === this.refsWidth) return;
+    this.refsWidth = width;
+    this.schedule();
+  }
+
+  /** The current branch is `name` (null: none); a change schedules a frame, since it may change no row. */
+  setCurrent(name: string | null) {
+    if (name === (this.current?.name ?? null)) return;
+    this.current = name === null ? null : currentBranch(name);
+    this.schedule();
   }
 
   private setGhost(ghost: Ghost | null) {
@@ -630,7 +692,7 @@ class GraphView {
     const index = Math.floor((clientY - box.top + s.scrollTop) / ROW_HEIGHT);
     const row = index >= 0 && index < this.known ? this.cache.get(index) : undefined;
     if (!row) return null;
-    const label = labelAt(row, x, graphColumnWidth(this.lanes, width), width, this.text);
+    const label = labelAt(row, x, this.refsWidth, this.current?.name ?? null, this.text);
     if (label && this.draggable(label)) {
       const { name, kind } = label;
       const oid = row.oid;
@@ -667,7 +729,7 @@ class GraphView {
     this.scrollIntoView(index);
     const box = this.scroller.getBoundingClientRect();
     const y = box.top + (index + 1) * ROW_HEIGHT - this.scroller.scrollTop;
-    this.hooks.current.onMenu({ oid: row.oid, summary: row.summary, isMerge: row.is_merge }, box.left + 48, y);
+    this.hooks.current.onMenu({ oid: row.oid, summary: row.summary, isMerge: row.is_merge }, box.left + this.refsWidth + 48, y);
   }
 
   /** Handles a key; true when it was used. */
@@ -826,7 +888,13 @@ class GraphView {
       now: Date.now() / 1000,
       text: this.text,
       ghost: this.ghost,
+      refsWidth: this.refsWidth,
+      current: this.current,
     });
+    if (result.graphWidth !== this.graphWidth) {
+      this.graphWidth = result.graphWidth;
+      this.hooks.current.onGraphWidth?.(result.graphWidth);
+    }
     if (result.blank > 0) {
       this.blankTotal += result.blank;
       s.dataset.blankRowsTotal = String(this.blankTotal);
