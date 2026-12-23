@@ -11,9 +11,19 @@
 //! line on to its first parent (the lower line wins when two hand on to one commit). A
 //! start the walk does not begin from (in `CurrentBranch`, a branch the checked-out one
 //! only passes) gets a cursor that follows first parents just ahead of the walk, by
-//! committer time, claiming the commits it passes until it meets a walk node that is not
-//! placed yet, a commit claimed by a more significant line, the end of the chain or the
-//! commit limit. A commit no line reaches within those limits is an ordinary commit.
+//! committer time, claiming the commits it passes. It skips a walk node already placed
+//! and goes on below it. It ends when it meets a walk node not placed yet (placing that
+//! node hands the line on), a commit claimed by a more significant line, a commit with no
+//! parent, a commit it cannot read, or the commit limit of first-parent steps. A commit no
+//! line reaches within those limits is an ordinary commit.
+//!
+//! The cursor waits for the walk at each commit's own committer time. When first-parent
+//! times are out of order, the walk can place a line commit while the cursor waits above
+//! it at an older-dated one: that commit is then ordinary in the streaming walk, and the
+//! line goes on below it. The exact walk moves every cursor to its end before it places a
+//! row, so there the same commit is on its line. The streaming walk does not need the
+//! exact one for this (its own commits are in order), so the streaming rows are the ones
+//! shown.
 //!
 //! With no priority branch nothing here does any work.
 

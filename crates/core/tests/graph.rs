@@ -1960,6 +1960,45 @@ fn a_commit_further_than_the_limit_below_its_tip_is_ordinary() {
 }
 
 #[test]
+fn a_line_commit_placed_before_its_cursor_reaches_it_is_ordinary_in_the_streaming_walk_only() {
+    // main: A0 ← A; develop: A ← D1 ← D2 ← D3, D2 dated older than D1 and A; feature:
+    // D1 ← F, checked out. In `CurrentBranch` develop's cursor waits at D2 for the walk to
+    // reach its time, and the walk places D1 (and takes A) first; the cursor then skips D1
+    // and hands its line on to A. So the streaming walk shows D1 as ordinary, under F. The
+    // exact walk follows every line before it places a row, so D1 is in develop's lane.
+    // The walk's own commits are in time order, so the app shows the streaming rows.
+    let t = TestRepo::new();
+    let a0 = t.commit_at("A0", T + 1);
+    let a = t.commit_at("A", T + 3);
+    t.git(&["checkout", "-q", "-b", "develop"]);
+    let d1 = t.commit_at("D1", T + 5);
+    t.commit_at("D2", T + 2);
+    t.commit_at("D3", T + 10);
+    t.git(&["checkout", "-q", "-b", "feature", &d1]);
+    let f = t.commit_at("F", T + 20);
+    let names = &["main", "develop"];
+    let streaming = prioritised(&t.repo(), GraphScope::CurrentBranch, None, names, false);
+    assert!(!streaming.needs_exact());
+    let exact = prioritised(&t.repo(), GraphScope::CurrentBranch, None, names, true);
+    let shown = |store: &GraphStore| -> Vec<(String, u16)> {
+        all_rows(store)
+            .into_iter()
+            .map(|r| (r.oid, r.lane))
+            .collect()
+    };
+    let rows = |lane_of_d1: u16| {
+        vec![
+            (f.clone(), 2),
+            (d1.clone(), lane_of_d1),
+            (a.clone(), 0),
+            (a0.clone(), 0),
+        ]
+    };
+    assert_eq!(shown(&streaming), rows(2));
+    assert_eq!(shown(&exact), rows(1));
+}
+
+#[test]
 fn mine_carries_a_line_through_other_peoples_commits() {
     for exact in [false, true] {
         let t = TestRepo::new();
