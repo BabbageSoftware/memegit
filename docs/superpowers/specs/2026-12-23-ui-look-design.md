@@ -85,7 +85,7 @@ the theme the reference shows; light is retuned to the same family.
 | `--mg-line` (new) | `#2f3541` | `#d5d9e0` | dividers between regions and rows |
 | `--mg-border` | `#6f7888` | `#6e7684` | outlines of controls (keeps its 3:1 rule) |
 | `--mg-fg` | `#e6e9ef` | `#1b1f26` | text |
-| `--mg-fg-muted` | `#98a1b0` | `#5b6472` | secondary text |
+| `--mg-fg-muted` | `#a0a9b8` | `#5b6472` | secondary text |
 | `--mg-accent` | `#4fc1d9` | `#0b7285` | the one accent |
 | `--mg-selection` | `#4fc1d933` | `#0b728524` | the selected row |
 | `--mg-lane-0..7` | `#45b8d6` `#b58cf5` `#f0a04b` `#e3c84f` `#6fa0f7` `#f06a9b` `#5fd08a` `#a3b1c2` | `#0b7285` `#6741d9` `#9a5b00` `#7a6400` `#1864ab` `#c2255c` `#2b7a3d` `#55606e` | graph lanes |
@@ -157,8 +157,9 @@ Left to right: **branch / tag**, **graph**, **commit message**, **author**, **da
 
 - **Heading line** above the working row, 24 px, `raised`, small capitals, muted:
   `BRANCH / TAG`, `GRAPH`, `COMMIT MESSAGE`, `AUTHOR`, `DATE`, each starting where its
-  column starts. It is not inside the graph's scroller. It is decoration for sighted
-  use: `aria-hidden`, since the graph is one application element that names its rows.
+  column starts. It is not inside the graph's scroller. Its captions are decoration
+  for sighted use and are `aria-hidden`, since the graph is one application element that
+  names its rows; the divider below is not hidden.
 - **The branch / tag column** is 160 px wide by default, between 80 and 360. A divider
   at its right edge in the heading line is dragged to change it (Left and Right arrows
   too, 16 px a step, with `role="separator"` and the name `Resize branch column`); the
@@ -195,12 +196,14 @@ Left to right: **branch / tag**, **graph**, **commit message**, **author**, **da
 
 Working changes:
 
-- A top line, 28 px, `raised`: `N changed files on` and the branch as a pill (`1 changed
+- A top line, 28 px, `raised`: `N changed files on` and the branch as a pill, N being
+  the number of different paths in the conflicted, unstaged and staged lists (`1 changed
   file on`; with HEAD detached or unborn, `describeHead`'s words in place of the pill;
   with nothing changed, `No changes on`).
 - Headings `Unstaged` and `Staged` keep their words, counts and buttons; they become
   26 px `raised` bars that stay at the top of the scroller while their list scrolls
-  under them. `Stage all` is filled in the `ok` colour with `bg`-coloured text;
+  under them; the `Conflicted` heading does the same, and a later heading covers an
+  earlier one. `Stage all` is filled in the `ok` colour with `bg`-coloured text;
   `Unstage all` is an outlined button.
 - File lines are 26 px. The kind letter keeps its letter and gains a colour: added and
   untracked `ok`, deleted and conflicted `danger`, modified, renamed and type-changed
@@ -215,8 +218,11 @@ Working changes:
     line and the description. A message that is put into the box (amend's previous
     message, a message kept from a failed commit) is split at its first blank line; with
     no blank line, the first line is the summary and the rest the description.
-  - Enter in the summary moves to the description. The key that commits today commits
-    from either field. Whatever focused the message box today focuses the summary.
+  - The draft is kept as the two fields, per repository, as the one message is today;
+    it is empty when both are blank. Commit needs a summary: with a blank summary the
+    button is disabled with today's reason, whatever the description holds.
+  - Enter in the summary moves to the description. There is no key that commits today
+    and none is added. Whatever focused the message box today focuses the summary.
 
 Commit details: the same information in the same order, with the header on `raised`,
 `line` dividers, 26 px file lines with coloured kind letters, and `← Working changes`
@@ -237,12 +243,16 @@ muted. The status bar stays 24 px.
   origin stays the section's left edge, so lane 0 is at `branch column + LANE_0_X`.
 - **The branch column's width** lives in the tab's view state. The workspace sets it as
   a CSS variable on the History section; the heading line and the working row place
-  themselves from that variable, so dragging the divider renders neither React tree per
-  pointer move beyond the one that owns the width. The graph is told the new width and
-  schedules one frame.
+  themselves from that variable. The width is workspace state, as the pane widths are,
+  so dragging its divider renders the workspace as dragging a pane divider does today.
+  The graph is told the new width and schedules one frame.
 - **The graph column's width** is known only to the canvas (it grows with lanes seen).
-  The canvas reports it when it changes, never per frame, and the heading line places
-  `COMMIT MESSAGE` from it.
+  The canvas reports it when its value changes (while the window is resized that can be
+  every frame; a scroll that changes nothing reports nothing) by setting a CSS variable,
+  with no React state, and the heading line places `COMMIT MESSAGE` from it.
+- **Which branch is current** reaches the canvas as a property; when it changes the
+  canvas schedules one frame, since a switch between two branches at one commit changes
+  no row.
 - **Per frame, the graph adds:** one filled rectangle per row in view for the band and
   one for the bar, batched by colour like the lines are; for rows with labels, one line.
   Nothing else. No per-row allocation that today's frame does not make.
@@ -251,8 +261,8 @@ muted. The status bar stays 24 px.
   state.
 - **Filter:** in `RefsPanel`, over the lines it already holds; the list stays
   virtualised.
-- **Commit box:** two fields over the one message the store keeps; split and join are
-  pure functions.
+- **Commit box:** the draft becomes two fields; a whole message that arrives (amend's,
+  an undone commit's) is split, and what is sent is joined; both are pure functions.
 
 ## Approaches
 
@@ -310,3 +320,18 @@ modified letter in the light theme if lane 2 fails contrast on `surface`.
 9. **Rows 28 px, lists 26 px, text 13 px.**
 10. **The label overflow is a count.** With no pointer tracking there is no hover; the
     column can be widened to see more.
+
+## Settled after the builder check
+
+- The divider of the branch column is not inside anything hidden; only the captions are.
+  The window then has three separators, the references pane's still first.
+- The commit box keeps two fields, not one joined string (a joined string would split
+  differently on every keystroke). A blank summary disables Commit.
+- No key commits today; none is added.
+- Dragging the branch column's divider renders the workspace, as the pane dividers do.
+- The current branch reaches the canvas as a property that schedules a frame.
+- Before the first references read the toolbar shows the tab's own head, as the header
+  did. The toolbar's Undo shows the caption `Undo` and carries the action's label as its
+  title; it follows the steps the palette's Undo follows.
+- N in the top line counts different paths.
+- Dark muted text is `#a0a9b8` so it keeps 4.5:1 on a selected row.
