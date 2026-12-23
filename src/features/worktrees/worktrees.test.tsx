@@ -428,8 +428,10 @@ test("Delete NAME deletes NAME or nothing: another branch or none there by the l
     commands.worktreeLook.mockResolvedValue({ ...LOOK, branch: seen });
     render(<RemoveWorktreeDialog bench={bench} path="/r/app-feat" from="Branch" branch="feat" onClose={() => {}} />);
     await settle();
-    const dialog = screen.getByRole("alertdialog", { name: "Delete the branch feat?" });
-    expect(within(dialog).getByText("feat is no longer checked out in that worktree.")).toBeTruthy();
+    // No question is asked: the sentence is the heading.
+    const dialog = screen.getByRole("alertdialog", { name: "feat is no longer checked out in that worktree." });
+    expect(within(dialog).getAllByText("feat is no longer checked out in that worktree.")).toHaveLength(1);
+    expect(dialog.textContent).not.toContain("?");
     expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close"]);
     expect(dialog.textContent).not.toContain("other");
     cleanup();
