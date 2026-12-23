@@ -44,6 +44,8 @@ const SUBJECT_MIN = 120;
 /** `+0`…`+99`, built once: the count of labels left out of the branch column. */
 const COUNTS = Array.from({ length: 100 }, (_, n) => `+${n}`);
 const countText = (n: number) => COUNTS[Math.min(n, 99)];
+/** A pill's height in the row; round ends, a tag's corners square. */
+const PILL_HEIGHT = 18;
 /** A ghost's marks: dashed, 4 on and 3 off. */
 const GHOST_DASH = [4, 3];
 const NO_DASH: number[] = [];
@@ -467,7 +469,7 @@ function drawGhostParents(
 /** A ghost's pill: dashed, stroked only, its text in the accent colour. */
 function drawGhostLabel(ctx: CanvasRenderingContext2D, theme: Theme, shown: string, x: number, w: number, cy: number) {
   ctx.beginPath();
-  ctx.roundRect(x, cy - 8, w, 16, 8);
+  ctx.roundRect(x, cy - PILL_HEIGHT / 2, w, PILL_HEIGHT, PILL_HEIGHT / 2);
   ctx.setLineDash(GHOST_DASH);
   ctx.strokeStyle = theme.accent;
   ctx.lineWidth = 1.5;
@@ -479,9 +481,9 @@ function drawGhostLabel(ctx: CanvasRenderingContext2D, theme: Theme, shown: stri
 
 /** A reference label, `w` wide at `x`. */
 function drawLabel(ctx: CanvasRenderingContext2D, theme: Theme, shown: string, kind: RefKind, laneColour: string, x: number, w: number, cy: number) {
-  const top = cy - 8;
+  const top = cy - PILL_HEIGHT / 2;
   ctx.beginPath();
-  ctx.roundRect(x, top, w, 16, kind === "Tag" ? 1 : 8);
+  ctx.roundRect(x, top, w, PILL_HEIGHT, kind === "Tag" ? 1 : PILL_HEIGHT / 2);
   if (kind === "Head") {
     ctx.fillStyle = theme.accent;
     ctx.fill();

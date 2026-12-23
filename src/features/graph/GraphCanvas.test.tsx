@@ -1289,7 +1289,7 @@ test("with no ghost nothing is dashed, and a frame draws as much as one whose ma
 
 /** The pills drawn in the last frame on row `index`: their x and width, in drawing order. */
 function pillsOn(index: number): { x: number; w: number }[] {
-  const top = index * ROW_HEIGHT + ROW_HEIGHT / 2 - 8;
+  const top = index * ROW_HEIGHT + ROW_HEIGHT / 2 - 9;
   return calls.filter((c) => c.name === "roundRect" && c.args[1] === top).map((c) => ({ x: c.args[0] as number, w: c.args[2] as number }));
 }
 
@@ -1967,4 +1967,17 @@ test("the scroller's scrollbar width joins the graph column's report, made when 
   fireEvent.scroll(screen.getByLabelText("Commit graph"));
   await frame();
   expect(onGraphWidth).toHaveBeenCalledTimes(2);
+});
+
+test("pills are 18 px tall in the 28 px row: round, a tag's square, a ghost's round too", () => {
+  const r = withRefs([local("ma"), { name: "v1", kind: "Tag" }]);
+  drawRows([r], { refsWidth: 360, ghost: { label: { oid: r.oid, text: "gy" }, parents: [] } });
+  const pills = calls.filter((c) => c.name === "roundRect");
+  expect(pills).toHaveLength(3);
+  for (const p of pills) {
+    expect(p.args[1]).toBe(cyOf(0) - 9);
+    expect(p.args[3]).toBe(18);
+  }
+  // Drawn in order: the ghost's, the local branch's, the tag's.
+  expect(pills.map((p) => p.args[4])).toEqual([9, 9, 1]);
 });
