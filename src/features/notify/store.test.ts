@@ -1,0 +1,139 @@
+/**
+ * The one store of notifications: what is added, the same failure again, the limit,
+ * unread and read, a dismissed card against a removed notification, and an action
+ * withdrawn or forgotten with its repository.
+ */
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  addNotification,
+  clearAll,
+  dismissCard,
+  forgetRepo,
+  hasAction,
+  markAllRead,
+  MAX_NOTIFICATIONS,
+  notifications,
+  removeNotification,
+  setRepoNames,
+  takeAction,
+  withdrawAction,
+} from "./store";
+import type { NoticeAction } from "./store";
+
+beforeEach(() => {
+  clearAll();
+  setRepoNames(new Map());
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+});
+afterEach(() => vi.useRealTimers());
+
+const error = (message: string, over: Partial<Parameters<typeof addNotification>[0]> = {}) =>
+  addNotification({ kind: "error", message, detail: null, ...over });
+
+test("a notification is kept with its kind, words, time, log entry and repository; newest first", () => {
+  setRepoNames(new Map([[3, "app"]]));
+  const offer: NoticeAction = { label: "Force push…", repoId: 3, run: () => {} };
+  error("push refused", { detail: "! [rejected]", logEntry: 12, action: offer });
+  vi.setSystemTime(2_000);
+  addNotification({ kind: "info", message: "Undone: Stage a", detail: null });
+  const [info, failure] = notifications();
+  expect(info).toMatchObject({ kind: "info", message: "Undone: Stage a", at: 2_000, count: 1, unread: true, card: true, leaves: true, repoId: null, repoName: null });
+  expect(failure).toMatchObject({
+    kind: "error",
+    message: "push refused",
+    detail: "! [rejected]",
+    logEntry: 12,
+    action: offer,
+    repoId: 3,
+    repoName: "app",
+    at: 1_000,
+    count: 1,
+    unread: true,
+    card: true,
+    leaves: false,
+  });
+  // Information may be told not to leave by itself (the startup notices).
+  addNotification({ kind: "info", message: "shell", detail: "why", leaves: false });
+  expect(notifications()[0].leaves).toBe(false);
+});
+
+test("the same failure while unread is counted, moves to the top and raises its card again", () => {
+  const first = error("disk full", { detail: "ENOSPC" });
+  error("other");
+  dismissCard(first);
+  vi.setSystemTime(5_000);
+  const offer: NoticeAction = { label: "Retry", repoId: null, run: () => {} };
+  const again = error("disk full", { detail: "ENOSPC", logEntry: 7, action: offer });
+  expect(again).toBe(first);
+  expect(notifications().map((n) => n.message)).toEqual(["disk full", "other"]);
+  expect(notifications()[0]).toMatchObject({ count: 2, card: true, at: 5_000, logEntry: 7, action: offer });
+  // Another detail is another failure.
+  error("disk full", { detail: "EIO" });
+  expect(notifications()).toHaveLength(3);
+  // Once read, the same failure is a new notification.
+  markAllRead();
+  error("other");
+  expect(notifications().map((n) => [n.message, n.count])).toEqual([
+    ["other", 1],
+    ["disk full", 1],
+    ["disk full", 2],
+    ["other", 1],
+  ]);
+  // Information follows the same rule, and is never merged with an error.
+  addNotification({ kind: "info", message: "other", detail: null });
+  expect(notifications()).toHaveLength(5);
+});
+
+test("only the newest 50 are kept", () => {
+  expect(MAX_NOTIFICATIONS).toBe(50);
+  for (let i = 1; i <= 53; i++) error(`failure ${i}`);
+  expect(notifications()).toHaveLength(50);
+  expect(notifications()[0].message).toBe("failure 53");
+  expect(notifications()[49].message).toBe("failure 4");
+});
+
+test("everything is unread until the inbox marks it read", () => {
+  error("a");
+  addNotification({ kind: "info", message: "b", detail: null });
+  expect(notifications().every((n) => n.unread)).toBe(true);
+  markAllRead();
+  expect(notifications().some((n) => n.unread)).toBe(false);
+});
+
+test("dismissing a card keeps the notification; removing it deletes it", () => {
+  const a = error("a");
+  const b = error("b");
+  dismissCard(a);
+  expect(notifications().map((n) => [n.message, n.card])).toEqual([
+    ["b", true],
+    ["a", false],
+  ]);
+  removeNotification(b);
+  expect(notifications().map((n) => n.message)).toEqual(["a"]);
+  clearAll();
+  expect(notifications()).toEqual([]);
+});
+
+test("an action withdrawn, taken, or whose repository is forgotten loses its button everywhere", () => {
+  const offer: NoticeAction = { label: "Force push…", repoId: 3, run: () => {} };
+  const other: NoticeAction = { label: "Force push…", repoId: 4, run: () => {} };
+  const a = error("a", { action: offer });
+  error("b", { action: other });
+  expect(hasAction(offer)).toBe(true);
+  withdrawAction(offer);
+  expect(hasAction(offer)).toBe(false);
+  // The notification stays, with its card: only the offer went.
+  expect(notifications().find((n) => n.id === a)).toMatchObject({ action: null, card: true });
+
+  forgetRepo(4);
+  expect(hasAction(other)).toBe(false);
+  expect(notifications()).toHaveLength(2);
+
+  // Taking an action (its run's `dismiss`) drops the button and the card, and keeps the entry.
+  const retry: NoticeAction = { label: "Retry", repoId: null, run: () => {} };
+  const c = error("c", { action: retry });
+  takeAction(c);
+  expect(notifications().find((n) => n.id === c)).toMatchObject({ action: null, card: false });
+  expect(hasAction(retry)).toBe(false);
+});
