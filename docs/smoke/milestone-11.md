@@ -280,10 +280,10 @@ it goes, so every pill of Third shows.
    **Switch to target, then merge main into it**. Rest the pointer on the first: its
    tooltip reads `Two steps: the switch and the action. Each can be undone on its own.`
    In Terminal, `git branch --show-current` prints `main`: the drop ran nothing.
-4. [ ] Choose **Switch to target, then merge topic into it**. Two receipts follow, one for
-   the switch to `target` and one for the merge of `topic`, and the operation log shows
-   both. `git branch --show-current` prints `target`; `git log --oneline -1` prints
-   `Topic 1`.
+4. [ ] Choose **Switch to target, then merge topic into it**. The status bar's receipt
+   ends on the merge; the operation log lists both steps, the switch to `target` first,
+   then the merge of `topic`. `git branch --show-current` prints `target`;
+   `git log --oneline -1` prints `Topic 1`.
 5. [ ] Press **Cmd+Z** and confirm the undo. `git log --oneline -1 target` prints `Third`
    again. Press **Cmd+Z** again and confirm. `git branch --show-current` prints `main`.
 6. [ ] **A switch that is refused.** In Terminal run `echo dirty >> a.txt`. Drag `topic`
@@ -306,8 +306,9 @@ it goes, so every pill of Third shows.
 10. [ ] **Merging the current branch into the target.** In Terminal run
    `git commit -q --allow-empty -m "Main 1"`, so `main` is one commit past `target`. Drag
    `topic` onto `target` in the left panel and let go: three items, the third
-   **Switch to target, then merge main into it**. Choose it. Two receipts follow, one for
-   the switch to `target` and one for the merge of `main`. `git branch --show-current`
+   **Switch to target, then merge main into it**. Choose it. The status bar's receipt
+   ends on the merge; the operation log lists both steps, the switch to `target` first,
+   then the merge of `main`. `git branch --show-current`
    prints `target`; `git log --oneline -1` prints `Main 1`; `git log --oneline -1 topic`
    still prints `Topic 1`. Press **Cmd+Z** twice, confirming each undo:
    `git branch --show-current` prints `main`. Drag `main` itself onto `target` and let go:
@@ -349,7 +350,8 @@ Open `fresh` in memegit (**Open…**).
    GitHub` in grey, and `Add remote` is no longer dimmed.
 7. [ ] Click `Add remote`. The dialog closes. Under `REMOTE` a line reads `origin`, then
    `no branches yet` in grey; the heading's count is still `0`. The status bar's receipt
-   reads `Add remote origin`. `Fetch`, `Pull` and `Push` are no longer dimmed.
+   reads `git remote add -- origin https://github.com/OWNER/REPO.git`. `Fetch`, `Pull`
+   and `Push` are no longer dimmed.
 8. [ ] Open the operation log (**Operation log** in the bottom strip): the `git remote add` entry
    shows the address without any token.
 9. [ ] Press **Undo** in the toolbar (confirm if it asks). The `origin` line goes, and `Fetch`, `Pull` and
@@ -359,11 +361,16 @@ Open `fresh` in memegit (**Open…**).
 11. [ ] Open the dialog once more, type `origin` as the name and the same address,
     then click `Add remote`. Under `Name` the dialog says that a remote named "origin"
     already exists; it stays open, and no notice appears. Click `Cancel`.
-12. [ ] Press **Push**. When it has finished, the `no branches yet` line is gone and
-    `origin/main` is listed under `REMOTE` (count `1`); `main` has `origin/main` as its
-    upstream.
-13. [ ] Press **Undo** in the toolbar: it is refused with a sentence saying why, and `origin` and
-    `origin/main` are still there (`git remote -v` in Terminal still lists `origin`).
+12. [ ] In Terminal, in `fresh`, run `git push -q -u origin main`. In the window the
+    `no branches yet` line goes and `origin/main` is listed under `REMOTE` (count `1`).
+    Press **Undo** in the toolbar: the undo dialog says
+    `The remote origin has branches now (origin/main); removing the remote would delete them.`
+    and offers only **Close**. Click it: `origin` and `origin/main` are still there
+    (`git remote -v` in Terminal still lists `origin`).
+13. [ ] In Terminal run `git commit -q --allow-empty -m "Second"`, then press **Push** in
+    the window. When it has finished, `git log --oneline -1 origin/main` prints `Second`.
+    **Undo** in the toolbar is dimmed, and its tip reads
+    `Everything before the push is published; undo stops here.`
 
 Close `fresh`'s tab. You may delete the GitHub repository afterwards.
 
