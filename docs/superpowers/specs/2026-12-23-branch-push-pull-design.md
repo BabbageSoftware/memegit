@@ -22,7 +22,7 @@ Every local branch gets `Push NAME` and `Pull NAME`: in the branch line's menu (
 - On the current branch: today's Pull, unchanged.
 - On another branch: a fast-forward only. The branch on the remote is fetched and the local branch moves forward to it, without a checkout. When the two have diverged, or the local branch has commits the remote lacks, nothing moves and the person is told: `NAME cannot be pulled without switching to it: it and REMOTE/BRANCH have each got commits the other lacks. Switch to NAME, then pull.` (when only the local side is ahead: `NAME is already ahead of REMOTE/BRANCH: there is nothing to pull.`).
 - Where it pulls from follows the same rule as Push's destination: the branch's upstream when it is on the active remote, otherwise the branch of the same name on the active remote.
-- A branch checked out in another worktree is not moved from here: `NAME is checked out in the worktree at PATH. Pull it there.`
+- A branch checked out in another worktree is not moved from here. Git refuses it; the failure is shown like any other. (The worktrees design disables the entry with a reason once the app knows worktrees.)
 - It is a step, titled `Pull NAME`. Its undo puts the branch back where it was (only if the branch is still where the pull left it); what was fetched stays.
 
 ### What the person is told before it runs
