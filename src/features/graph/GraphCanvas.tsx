@@ -324,8 +324,11 @@ function HoverCard({ view, target, repoId }: { view: GraphView; target: HoverTar
   useEffect(() => {
     if (dragging) view.hideCard();
   }, [dragging, view]);
+  // Not rendered when its row is gone; the view hides it then.
+  const shown = card !== null;
   useEffect(() => {
-    const el = ref.current!;
+    const el = ref.current;
+    if (el === null) return;
     view.setCardElement(el);
     const leave = (e: globalThis.PointerEvent) => view.leftCard(e);
     el.addEventListener("pointerleave", leave);
@@ -333,10 +336,10 @@ function HoverCard({ view, target, repoId }: { view: GraphView; target: HoverTar
       el.removeEventListener("pointerleave", leave);
       view.setCardElement(null);
     };
-  }, [view]);
+  }, [view, shown]);
   // A name cut by the section's width carries the whole name as its title.
   useLayoutEffect(() => {
-    for (const pill of ref.current!.querySelectorAll<HTMLElement>("[data-label-index]")) {
+    for (const pill of ref.current?.querySelectorAll<HTMLElement>("[data-label-index]") ?? []) {
       if (pill.scrollWidth > pill.clientWidth) pill.title = pill.dataset.name!;
     }
   }, [target]);
