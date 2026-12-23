@@ -260,10 +260,7 @@ async fn the_look_counts_changed_files_and_commits_on_no_other_branch() {
 async fn the_look_at_a_path_that_is_not_a_linked_worktree_is_refused() {
     let t = based();
     let err = worktree_ops::look(&t.repo(), &status_reader(), &text(t.path())).unwrap_err();
-    assert_eq!(
-        err.message,
-        format!("There is no linked worktree at {} now.", text(t.path()))
-    );
+    assert_eq!(err.message, "That worktree is no longer listed.");
 }
 
 // ----- remove -----
@@ -436,15 +433,42 @@ async fn only_a_linked_worktree_just_listed_is_removed() {
             .unwrap_err()
             .message
     };
-    assert_eq!(
-        refused(&text(t.path())).await,
-        format!("There is no linked worktree at {} now.", text(t.path()))
-    );
+    // A path that is not listed is never echoed: not in the sentence, a step or the log.
+    const NOT_LISTED: &str = "That worktree is no longer listed.";
+    assert_eq!(refused(&text(t.path())).await, NOT_LISTED);
     // Byte for byte: a trailing slash or another spelling is not the listed path.
     let slash = format!("{}/", text(&folder));
+    assert_eq!(refused(&slash).await, NOT_LISTED);
+    assert_eq!(refused("/nowhere/odd-name-xyz").await, NOT_LISTED);
+    assert!(
+        w.steps()
+            .steps
+            .iter()
+            .all(|s| !s.title.contains("odd-name-xyz")
+                && !s
+                    .title
+                    .contains(t.path().file_name().unwrap().to_str().unwrap())),
+        "{:?}",
+        w.steps().steps
+    );
+    let err = worktree_ops::look(&t.repo(), &status_reader(), "/nowhere/odd-name-xyz").unwrap_err();
+    assert_eq!(err.message, NOT_LISTED);
+    // A branch the listed worktree does not have is not recorded either.
+    let other = WorktreeLook {
+        branch: Some("odd-branch-xyz".into()),
+        ..seen.clone()
+    };
     assert_eq!(
-        refused(&slash).await,
-        format!("There is no linked worktree at {slash} now.")
+        w.worktree_remove(&text(&folder), true, &other)
+            .await
+            .unwrap_err()
+            .message,
+        STALE
+    );
+    assert!(
+        w.steps().steps.iter().all(|s| !s.title.contains("odd")),
+        "{:?}",
+        w.steps().steps
     );
     assert_eq!(linked(&t), [text(&folder)]);
 
@@ -503,10 +527,7 @@ async fn removing_from_a_linked_tab_never_offers_the_main_worktree() {
     let main = refs.worktrees.iter().find(|w| w.is_main).unwrap();
     let err = worktree_ops::look(&Repo::open(&folder).unwrap(), &status_reader(), &main.path)
         .unwrap_err();
-    assert_eq!(
-        err.message,
-        format!("There is no linked worktree at {} now.", main.path)
-    );
+    assert_eq!(err.message, "That worktree is no longer listed.");
 }
 
 // ----- the branch refusals -----

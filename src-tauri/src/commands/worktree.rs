@@ -85,7 +85,7 @@ pub async fn worktree_open(
         if !listed {
             return Err(CoreError::new(
                 ErrorKind::GitFailed,
-                format!("There is no worktree at {path} now."),
+                worktree_ops::NOT_LISTED,
             ));
         }
         state.open(Path::new(&path))
