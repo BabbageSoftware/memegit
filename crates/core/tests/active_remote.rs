@@ -219,7 +219,11 @@ async fn a_name_that_is_not_a_remote_is_refused_and_nothing_changes() {
     let long = "a".repeat(41);
     let cases: Vec<(&str, String)> = vec![
         ("nope", r#"There is no remote named "nope"."#.into()),
-        ("-x", r#"There is no remote named "-x"."#.into()),
+        (
+            "-x",
+            r#"The remote "-x" cannot be used: its name starts with "-"."#.into(),
+        ),
+        ("-y", r#"There is no remote named "-y"."#.into()),
         ("", r#"There is no remote named ""."#.into()),
         ("upstream", r#"There is no remote named "upstream"."#.into()),
         ("origin ", "There is no remote with that name.".into()),

@@ -594,7 +594,8 @@ impl RepoWriter {
     /// Makes remote `name` the active remote: writes it to `memegit.activeRemote` in the
     /// repository's own configuration (every earlier value of the key replaced). Refused
     /// before Git writes anything unless `name` is, byte for byte, one of the names `git
-    /// remote` lists, and when it starts with `-`. A name outside [`is_remote_name`] is not
+    /// remote` lists (`There is no remote named "NAME".`), and when it starts with `-`
+    /// (`The remote "NAME" cannot be used: its name starts with "-".`). A name outside [`is_remote_name`] is not
     /// kept in the step (whose title is then `Change the active remote`) and, when it
     /// could hold a secret ([`may_hold_a_secret`]), not quoted in the refusal.
     pub async fn remote_set_active(&self, name: &str) -> Result<()> {
@@ -611,11 +612,19 @@ impl RepoWriter {
         };
         self.step(spec, async |turn| {
             let remotes = remote_names(turn, &CancelToken::new()).await?;
-            if name.starts_with('-') || !remotes.iter().any(|r| r == name) {
+            if !remotes.iter().any(|r| r == name) {
                 return Err(refused(if may_hold_a_secret(name) {
                     "There is no remote with that name.".into()
                 } else {
                     format!("There is no remote named {name:?}.")
+                }));
+            }
+            // Configured, but Git could read the name as an option.
+            if name.starts_with('-') {
+                return Err(refused(if may_hold_a_secret(name) {
+                    "That remote cannot be used: its name starts with \"-\".".into()
+                } else {
+                    format!("The remote {name:?} cannot be used: its name starts with \"-\".")
                 }));
             }
             turn.run(GitCmd::new([
