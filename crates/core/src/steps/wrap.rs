@@ -227,6 +227,7 @@ impl RepoWriter {
         let undo = first_state(
             spec.kind,
             ok,
+            scope.main().is_some(),
             Recorders {
                 cannot,
                 unsupported,
@@ -396,9 +397,11 @@ struct Recorders {
 }
 
 /// The state a step is filed with (the "filed" rows of the state table, in order).
+/// `ran_main`: the step logged a command of its own kind's (see `main_keys`).
 fn first_state(
     kind: StepKind,
     ok: bool,
+    ran_main: bool,
     before: Recorders,
     before_record: &Record,
     after: &Record,
@@ -408,8 +411,10 @@ fn first_state(
         StepKind::Push if ok => return cannot(CannotUndo::LeftThisMachine),
         StepKind::Push | StepKind::Fetch => return cannot(CannotUndo::NothingToUndo),
         StepKind::Undo => return cannot(CannotUndo::UndoOfUndo),
-        // Its settings are changed again in the Git flow settings dialog.
-        StepKind::FlowSetup => return cannot(CannotUndo::ChangedInSettings),
+        // Once a `git config` ran (failed part-way or not), its settings are changed
+        // again in the Git flow settings dialog. Refused before Git ran: it changed nothing.
+        StepKind::FlowSetup if ran_main => return cannot(CannotUndo::ChangedInSettings),
+        StepKind::FlowSetup => return cannot(CannotUndo::NothingToUndo),
         // Not joined: no open step of this operation.
         StepKind::Continue | StepKind::Skip | StepKind::Abort => {
             return cannot(match before_record.in_progress {

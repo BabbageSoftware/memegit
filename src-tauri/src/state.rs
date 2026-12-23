@@ -1247,12 +1247,7 @@ impl AppState {
     /// nothing and returns no tabs. Without a settings file (measurement mode) it is kept
     /// for this run only.
     pub fn set_priority_branches(&self, id: RepoId, names: Vec<String>) -> Result<Vec<RepoId>> {
-        if let Some(bad) = names.iter().find(|name| !is_branch_name(name)) {
-            return Err(CoreError::new(
-                ErrorKind::Internal,
-                format!("“{bad}” is not a branch name."),
-            ));
-        }
+        check_priority_names(&names)?;
         if names.len() > settings::MAX_PRIORITY_BRANCHES {
             return Err(CoreError::new(
                 ErrorKind::Internal,
@@ -1302,8 +1297,9 @@ impl AppState {
 
     /// Saves the priority list `next` makes of open repository `id`'s current one, unless
     /// it returns `None` or the same list. Returns every open tab of the repository after
-    /// a save, none otherwise.
-    fn change_priority(
+    /// a save, none otherwise. The list is read and saved under one hold of the session
+    /// lock, so no other change of it falls between.
+    pub(crate) fn change_priority(
         &self,
         id: RepoId,
         next: impl FnOnce(&[String]) -> Option<Vec<String>>,
@@ -1752,6 +1748,17 @@ fn closed() -> CoreError {
 
 fn term_closed() -> CoreError {
     CoreError::new(ErrorKind::Io, "That terminal is no longer open.")
+}
+
+/// Refuses `names` for the priority list when one is not a branch name.
+pub(crate) fn check_priority_names<S: AsRef<str>>(names: &[S]) -> Result<()> {
+    match names.iter().find(|name| !is_branch_name(name.as_ref())) {
+        Some(bad) => Err(CoreError::new(
+            ErrorKind::Internal,
+            format!("“{}” is not a branch name.", bad.as_ref()),
+        )),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

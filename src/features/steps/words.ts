@@ -30,8 +30,8 @@ export function cannotText(reason: CannotUndo): string {
         // The design's sentence, verbatim.
         return "The old address held a password. It was not kept.";
       case "ChangedInSettings":
-        // The core's sentence, verbatim.
-        return "Cannot be undone here: change it in Git flow settings.";
+        // Set up git flow: the core's refusal is the whole sentence; here a phrase.
+        return "change it in Git flow settings";
     }
   }
   const { PartOfFinished, Aborted, EndedBy, MadeDuringOperation, NotStartedHere, TooManyFiles, TooLarge } = reason;

@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::process::Command;
+
 use common::{TestRepo, newest, undo_newest};
 use memegit_core::ErrorKind;
 use memegit_core::read::flow::FlowState;
@@ -60,10 +62,51 @@ fn no_flow_keys(repo: &TestRepo) -> bool {
     !repo.try_git(&["config", "--get-regexp", "^gitflow"])
 }
 
+/// Set in the isolated child of [`in_isolated_child`].
+const ISOLATED: &str = "MEMEGIT_TEST_FLOW_OPS_ISOLATED";
+
+/// Runs the ignored test `child` in a child of this test binary that reads no system
+/// configuration and, as its global configuration, a file holding `global`. Set up reads
+/// whether the bugfix and support keys are set in this process, from every scope, so
+/// these tests must not see the machine's own configuration; setting the variables here
+/// would change every other test running beside this one. Panics if the child's check
+/// fails.
+fn in_isolated_child(child: &str, global: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gitconfig");
+    std::fs::write(&file, global).unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([child, "--exact", "--ignored"])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &file)
+        .env(ISOLATED, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    // A name that matches no test also exits 0: the child must have run the check.
+    assert!(stdout.contains("1 passed"), "{stdout}");
+}
+
+/// Whether this process is the isolated child. Outside one, an ignored test run by hand
+/// runs its parent instead, so it never passes having checked nothing.
+fn isolated() -> bool {
+    std::env::var_os(ISOLATED).is_some()
+}
+
+#[test]
+fn set_up_writes_the_keys_and_is_one_step() {
+    in_isolated_child("writes_the_keys_in_isolation", "");
+}
+
 #[tokio::test(flavor = "current_thread")]
-async fn set_up_writes_the_keys_and_is_one_step() {
+#[ignore = "run by set_up_writes_the_keys_and_is_one_step in an isolated child"]
+async fn writes_the_keys_in_isolation() {
+    if !isolated() {
+        return set_up_writes_the_keys_and_is_one_step();
+    }
     let repo = main_and_develop();
-    let (writer, _) = repo.writer();
+    let (writer, oplog) = repo.writer();
     writer.flow_setup(&defaults()).await.unwrap();
 
     let values = ["main", "develop", "feature/", "release/", "hotfix/", ""];
@@ -72,6 +115,22 @@ async fn set_up_writes_the_keys_and_is_one_step() {
     }
     assert_eq!(local(&repo, "gitflow.prefix.bugfix"), "bugfix/");
     assert_eq!(local(&repo, "gitflow.prefix.support"), "support/");
+    // One `git config` per key, in this order, and no other Git command.
+    let set = "git config --local --replace-all --";
+    let commands: Vec<String> = oplog.list().into_iter().map(|e| e.command).collect();
+    assert_eq!(
+        commands,
+        [
+            format!("{set} gitflow.branch.master main"),
+            format!("{set} gitflow.branch.develop develop"),
+            format!("{set} gitflow.prefix.feature feature/"),
+            format!("{set} gitflow.prefix.release release/"),
+            format!("{set} gitflow.prefix.hotfix hotfix/"),
+            format!("{set} gitflow.prefix.versiontag ''"),
+            format!("{set} gitflow.prefix.bugfix bugfix/"),
+            format!("{set} gitflow.prefix.support support/"),
+        ]
+    );
 
     let steps = writer.steps().steps;
     assert_eq!(steps.len(), 1);
@@ -79,17 +138,23 @@ async fn set_up_writes_the_keys_and_is_one_step() {
     assert_eq!(steps[0].title, "Set up git flow");
     assert!(steps[0].ok);
     let main = steps[0].main_command.as_deref().unwrap();
-    assert_eq!(
-        main,
-        "git config --local --replace-all -- gitflow.branch.master main"
-    );
+    assert_eq!(main, commands[0]);
 
     let flow = refs::list(&repo.repo()).unwrap().flow.unwrap();
     assert_eq!(flow.state, FlowState::Ready);
 }
 
+#[test]
+fn set_up_leaves_a_bugfix_prefix_that_is_set() {
+    in_isolated_child("leaves_a_bugfix_prefix_in_isolation", "");
+}
+
 #[tokio::test(flavor = "current_thread")]
-async fn set_up_leaves_a_bugfix_prefix_that_is_set() {
+#[ignore = "run by set_up_leaves_a_bugfix_prefix_that_is_set in an isolated child"]
+async fn leaves_a_bugfix_prefix_in_isolation() {
+    if !isolated() {
+        return set_up_leaves_a_bugfix_prefix_that_is_set();
+    }
     let repo = main_and_develop();
     repo.git(&["config", "gitflow.prefix.bugfix", "bf/"]);
     let (writer, _) = repo.writer();
@@ -98,8 +163,40 @@ async fn set_up_leaves_a_bugfix_prefix_that_is_set() {
     assert_eq!(local(&repo, "gitflow.prefix.support"), "support/");
 }
 
+/// A bugfix prefix set only in the global configuration counts as set: set up does not
+/// write one into the repository's own.
+#[test]
+fn set_up_leaves_a_bugfix_prefix_set_globally() {
+    in_isolated_child(
+        "leaves_a_global_bugfix_prefix_in_isolation",
+        "[gitflow \"prefix\"]\n\tbugfix = bf/\n",
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
-async fn set_up_again_replaces_the_values() {
+#[ignore = "run by set_up_leaves_a_bugfix_prefix_set_globally in an isolated child"]
+async fn leaves_a_global_bugfix_prefix_in_isolation() {
+    if !isolated() {
+        return set_up_leaves_a_bugfix_prefix_set_globally();
+    }
+    let repo = main_and_develop();
+    let (writer, _) = repo.writer();
+    writer.flow_setup(&defaults()).await.unwrap();
+    assert!(!repo.try_git(&["config", "--local", "--get", "gitflow.prefix.bugfix"]));
+    assert_eq!(local(&repo, "gitflow.prefix.support"), "support/");
+}
+
+#[test]
+fn set_up_again_replaces_the_values() {
+    in_isolated_child("replaces_the_values_in_isolation", "");
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "run by set_up_again_replaces_the_values in an isolated child"]
+async fn replaces_the_values_in_isolation() {
+    if !isolated() {
+        return set_up_again_replaces_the_values();
+    }
     let repo = main_and_develop();
     let (writer, _) = repo.writer();
     writer.flow_setup(&defaults()).await.unwrap();
@@ -186,6 +283,15 @@ async fn set_up_refuses_names_and_prefixes_that_are_not_reference_names() {
         assert_eq!(e.kind, ErrorKind::GitFailed, "{settings:?}");
         assert_eq!(e.log_entry, None, "{settings:?}");
         assert!(no_flow_keys(&repo), "{settings:?}");
+        // Filed as a failed step that changed nothing, as every refused write is.
+        let step = newest(&writer);
+        assert_eq!(step.kind, StepKind::FlowSetup);
+        assert!(!step.ok, "{settings:?}");
+        assert_eq!(
+            step.undo,
+            UndoState::Cannot(CannotUndo::NothingToUndo),
+            "{settings:?}"
+        );
     }
     assert!(oplog.list().is_empty(), "no Git command ran");
 

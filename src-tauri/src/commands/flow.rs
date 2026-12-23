@@ -10,7 +10,7 @@ use tauri::{AppHandle, State};
 use super::repo::off_main;
 use crate::events::repo_changed;
 use crate::settings::MAX_PRIORITY_BRANCHES;
-use crate::state::{AppState, RepoId};
+use crate::state::{AppState, RepoId, check_priority_names};
 
 /// Sets up git flow in repository `id` with `settings`, as one step that cannot be
 /// undone; refused before anything is written when a branch or prefix will not do. Then
@@ -63,7 +63,9 @@ pub async fn flow_setup(
 /// Adds `after` (the production branch, then the development branch, as just set up) at
 /// the end of repository `id`'s priority list, each only when it is not on the list and
 /// is not in `before` (the branches the settings named before), and only while the list
-/// holds fewer than [`MAX_PRIORITY_BRANCHES`]. Returns the tabs to tell, as
+/// holds fewer than [`MAX_PRIORITY_BRANCHES`]. A name that is not a branch name is
+/// refused, as [`AppState::set_priority_branches`] refuses it. The list is read and saved
+/// under one hold of the state's lock. Returns the tabs to tell, as
 /// [`AppState::set_priority_branches`] does.
 pub(crate) fn add_to_priority(
     state: &AppState,
@@ -71,16 +73,19 @@ pub(crate) fn add_to_priority(
     before: &[String],
     after: [&str; 2],
 ) -> Result<Vec<RepoId>, CoreError> {
-    let mut list = state.priority_branches(id)?;
-    for name in after {
-        if list.len() >= MAX_PRIORITY_BRANCHES {
-            break;
+    check_priority_names(&after)?;
+    state.change_priority(id, |current| {
+        let mut list = current.to_vec();
+        for name in after {
+            if list.len() >= MAX_PRIORITY_BRANCHES {
+                break;
+            }
+            if !list.iter().any(|n| n == name) && !before.iter().any(|n| n == name) {
+                list.push(name.to_string());
+            }
         }
-        if !list.iter().any(|n| n == name) && !before.iter().any(|n| n == name) {
-            list.push(name.to_string());
-        }
-    }
-    state.set_priority_branches(id, list)
+        Some(list)
+    })
 }
 
 #[cfg(test)]
@@ -127,6 +132,19 @@ mod tests {
         let before = names(&["main", "develop"]);
         add_to_priority(&state, id, &before, ["main", "dev"]).unwrap();
         assert_eq!(state.priority_branches(id).unwrap(), ["develop", "dev"]);
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_branch_name_is_refused_and_changes_nothing() {
+        let f = Fixture::new();
+        let state = f.state();
+        let id = state.open(&f.repo("a")).unwrap().id;
+        state
+            .set_priority_branches(id, names(&["develop"]))
+            .unwrap();
+        let e = add_to_priority(&state, id, &[], ["main", "a..b"]).unwrap_err();
+        assert_eq!(e.message, "“a..b” is not a branch name.");
+        assert_eq!(state.priority_branches(id).unwrap(), ["develop"]);
     }
 
     #[test]
