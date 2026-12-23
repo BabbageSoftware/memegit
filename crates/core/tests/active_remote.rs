@@ -1115,3 +1115,28 @@ async fn with_an_active_remote_an_upstream_remote_that_is_not_it_pulls_from_the_
         assert_nowhere(raw, &oplog, &writer, "");
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_with_no_commits_and_an_empty_or_invalid_merge_has_no_upstream() {
+    let (remote, _, _) = remote_with_main_and_other();
+    for merge in ["", "refs/heads/-x", "main"] {
+        let ours = TestRepo::new();
+        ours.git(&["remote", "add", "origin", &remote.url()]);
+        ours.git(&["config", "branch.main.remote", "origin"]);
+        ours.git(&["config", "branch.main.merge", merge]);
+        let (writer, oplog) = ours.writer();
+        let err = writer
+            .pull(None, ignore(), &CancelToken::new())
+            .await
+            .unwrap_err();
+        assert_refused(
+            &err,
+            "The branch \"main\" has no upstream branch to pull from. Push it first, or set \
+             its upstream.",
+        );
+        assert!(
+            oplog.list().iter().all(|e| !e.command.contains(" pull")),
+            "{merge:?}"
+        );
+    }
+}

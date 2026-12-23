@@ -384,7 +384,7 @@ impl RepoWriter {
                 // settings, so a plain `git pull` takes it.
                 let named = upstream_branch(&gix, name).is_some();
                 let has_remote = settings.remote.as_deref().is_some_and(|r| !r.is_empty());
-                if unborn && !(has_remote && settings.merge.is_some()) {
+                if unborn && !(has_remote && named) {
                     // As before the active remote: a branch with no commits and no upstream.
                     // With one, it follows the rule of any other branch below.
                     return Err(refused(format!(
