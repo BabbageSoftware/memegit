@@ -131,7 +131,7 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
       {details ? (
         <>
           <Header details={details} />
-          <h2 className="flex h-[26px] shrink-0 items-center border-b border-line px-3 text-xs font-semibold tracking-wider text-fg-muted uppercase">
+          <h2 className="flex h-[26px] shrink-0 items-center border-b border-line bg-raised px-3 text-xs font-semibold tracking-wider text-fg-muted uppercase">
             Changed files <span className="font-normal tabular-nums">{details.files.length}</span>
           </h2>
           <FileList

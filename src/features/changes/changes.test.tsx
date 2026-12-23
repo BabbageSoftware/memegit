@@ -371,7 +371,8 @@ test("Amend prefills the last message", async () => {
   expect(commit.disabled).toBe(false);
   fireEvent.click(commit);
   await settle();
-  expect(commands.commit).toHaveBeenCalledWith(1, "Fix the thing\n\nIt was broken.", true, expect.any(String));
+  // Nothing changed: the last message is sent as it was.
+  expect(commands.commit).toHaveBeenCalledWith(1, "Fix the thing\n\nIt was broken.\n", true, expect.any(String));
 });
 
 test("a failed commit shows Git's output", async () => {
@@ -954,4 +955,75 @@ test("the headings stay at the top of the scroller, and the rows in view are mea
   expect(shown[0].textContent).toContain("u/00488.txt");
   expect(shown[shown.length - 1].textContent).toContain("u/00542.txt");
   expect(shown[0].style.top).toBe(`${488 * 26}px`);
+});
+
+/** Repository 1's last commit has message `message`. */
+function lastMessage(message: string) {
+  commands.commitDetails.mockResolvedValue({
+    oid: HEAD,
+    message,
+    author: { name: "A", email: "a@example.com" },
+    committer: { name: "A", email: "a@example.com" },
+    time: 0,
+    parents: [],
+    files: [],
+  });
+}
+
+async function amendAndCommit() {
+  fireEvent.click(screen.getByRole("button", { name: "Amend" }));
+  await settle();
+}
+
+test("an amend that changes nothing sends the last message as it was", async () => {
+  lastMessage("A\nB");
+  await show();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Amend last commit" }));
+  await settle();
+  expect(summary().value).toBe("A");
+  expect(description().value).toBe("B");
+  // A character typed and deleted again changes nothing.
+  fireEvent.change(summary(), { target: { value: "Ax" } });
+  fireEvent.change(summary(), { target: { value: "A" } });
+  await amendAndCommit();
+  expect(commands.commit).toHaveBeenLastCalledWith(1, "A\nB", true, expect.any(String));
+});
+
+test("an amend whose summary changed sends the summary, a blank line and the description", async () => {
+  lastMessage("A\nB");
+  await show();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Amend last commit" }));
+  await settle();
+  fireEvent.change(summary(), { target: { value: "A2" } });
+  await amendAndCommit();
+  expect(commands.commit).toHaveBeenLastCalledWith(1, "A2\n\nB", true, expect.any(String));
+});
+
+test("an unchanged amend keeps the last message's blank lines and trailing spaces", async () => {
+  lastMessage("A\n\n\nB \n");
+  await show();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Amend last commit" }));
+  await settle();
+  await amendAndCommit();
+  expect(commands.commit).toHaveBeenLastCalledWith(1, "A\n\n\nB \n", true, expect.any(String));
+});
+
+test("an undone commit's message committed unchanged is sent as it was", async () => {
+  await show();
+  act(() => askChanges(1, { kind: "undoneMessage", message: "fix typo\nIn the README.\n" }));
+  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  await settle();
+  expect(commands.commit).toHaveBeenLastCalledWith(1, "fix typo\nIn the README.\n", false, expect.any(String));
+  // Cleared after the commit: the original is gone with the fields.
+  fireEvent.change(summary(), { target: { value: "fix typo" } });
+  fireEvent.change(description(), { target: { value: "In the README." } });
+  fireEvent.click(screen.getByRole("button", { name: "Commit" }));
+  await settle();
+  expect(commands.commit).toHaveBeenLastCalledWith(1, "fix typo\n\nIn the README.", false, expect.any(String));
+});
+
+test("a focused row is not hidden under a sticky heading", async () => {
+  await show();
+  const scroller = screen.getByRole("list", { name: "Unstaged changes" }).closest("[data-file-scroller]") as HTMLElement;
+  expect(scroller.className).toContain("scroll-pt-[26px]");
 });

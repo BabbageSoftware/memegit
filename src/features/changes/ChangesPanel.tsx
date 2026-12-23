@@ -386,7 +386,7 @@ export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
   return (
     <div className="flex h-full min-h-0 flex-col text-sm">
       <TopLine changed={changed} head={head} />
-      <div ref={scroller} data-file-scroller="" className="min-h-0 flex-1 overflow-y-auto pb-2">
+      <div ref={scroller} data-file-scroller="" className={`min-h-0 flex-1 overflow-y-auto pb-2 ${HEADING.scrollPadding}`}>
         {status.conflicted.length > 0 && (
           <>
             <ListHeading title="Conflicted" count={status.conflicted.length} />
@@ -598,13 +598,19 @@ function HeadingButton({ action, filled = false }: { action: Action; filled?: bo
 }
 
 /**
+ * The headings' height, named once: the bar's own, and the scroller's top scroll padding,
+ * so a row brought into view (by focus) is never left under a sticky heading.
+ */
+const HEADING = { height: "h-[26px]", scrollPadding: "scroll-pt-[26px]" } as const;
+
+/**
  * A 26 px bar that stays at the top of the scroller while its list scrolls under it; a
  * later heading covers an earlier one. It is a sibling of its list, and a sticky element
  * keeps its place in the flow, so the lists' offsets (`FileList`) are not changed by it.
  */
 function ListHeading({ title, count, action }: { title: string; count: number; action?: React.ReactNode }) {
   return (
-    <div className="sticky top-0 z-10 flex h-[26px] items-center justify-between border-b border-line bg-raised px-3">
+    <div className={`sticky top-0 z-10 flex ${HEADING.height} items-center justify-between border-b border-line bg-raised px-3`}>
       <h2 className="text-xs font-semibold tracking-wider text-fg-muted uppercase">
         {title} <span className="font-normal tabular-nums">{count}</span>
       </h2>
