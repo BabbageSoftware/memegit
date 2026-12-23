@@ -25,7 +25,7 @@
  * A branch, tag or commit dragged from the list or the graph onto the working row opens
  * the drop menu there (`drag/`); the drag itself renders only the row and its chip.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { commands, type HeadState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
@@ -54,6 +54,7 @@ import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 import { StashDialog, Toolbar, ToolbarShell } from "../remotes/Toolbar";
 import { BottomPanel } from "./BottomPanel";
+import { FIRST_BAR } from "./bars";
 import { saveView, viewOf } from "./viewState";
 import { cancelOp, useRepoOp } from "../remotes/ops";
 import { cancelWrite, useRunningWrite } from "./writeGate";
@@ -140,14 +141,33 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const [goneAsk, setGoneAsk] = useState(0);
   // The layer over the History section that the commit details and the working changes
   // put a diff (or the conflict editor) into; shown only while one is there, and the graph
-  // under it inert. They say when one is shown, with how to close it.
+  // under it inert. They say when one is shown, with how to close it, and that none is
+  // once they have read what they show. A tab left with a file open is covered from its
+  // first paint ("waiting", with an empty first bar) until its panel says.
   const [diffHost, setDiffHost] = useState<HTMLElement | null>(null);
-  const [diffOpen, setDiffOpen] = useState(false);
+  const hostNow = useRef(diffHost);
+  hostNow.current = diffHost;
+  const [cover, setCover] = useState<"none" | "waiting" | "open">(() =>
+    (initial.selectedOid !== null ? initial.commitFile?.oid === initial.selectedOid : initial.changesFile !== null) ? "waiting" : "none",
+  );
+  const diffOpen = cover !== "none";
   const closeDiff = useRef<(() => void) | null>(null);
+  // The graph, its bars and the working row: what the cover makes inert.
+  const covered = useRef<HTMLDivElement>(null);
+  // Focus was under the cover when it came: it goes into the diff once the cover is shown,
+  // rather than being lost to the page.
+  const focusIntoDiff = useRef(false);
   const onDiffOpen = useCallback((close: (() => void) | null) => {
     closeDiff.current = close;
-    setDiffOpen(close !== null);
+    focusIntoDiff.current = close !== null && (covered.current?.contains(document.activeElement) ?? false);
+    setCover(close ? "open" : "none");
   }, []);
+  useLayoutEffect(() => {
+    if (cover !== "open" || !focusIntoDiff.current) return;
+    focusIntoDiff.current = false;
+    // The diff's region, or the conflict editor's: the one thing the panels put in the host.
+    (hostNow.current?.firstElementChild as HTMLElement | null)?.focus();
+  }, [cover]);
   const [refsShown, setRefsShown] = useState<Refs_Serialize | null>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [dialog, setDialog] = useState<DialogRequest | null>(null);
@@ -224,13 +244,11 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       // The search acts on the graph: an open diff closes first, so the search is no longer inert.
       focusCommitSearch: () => {
         const close = closeDiff.current;
-        if (close) {
-          closeDiff.current = null;
-          flushSync(() => {
-            close();
-            setDiffOpen(false);
-          });
-        }
+        closeDiff.current = null;
+        flushSync(() => {
+          close?.();
+          setCover("none");
+        });
         searchInput.current?.focus();
       },
       backToWorkingChanges: selectNone,
@@ -408,7 +426,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
           className="relative isolate flex min-w-0 flex-1 flex-col"
         >
           {/* The graph and its bars: under an open diff, laid out as ever and inert. */}
-          <div inert={diffOpen} className="flex min-h-0 flex-1 flex-col">
+          <div ref={covered} inert={diffOpen} className="flex min-h-0 flex-1 flex-col">
             <SearchBox
               repoId={repoId}
               graph={graph}
@@ -444,7 +462,10 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
             />
           </div>
           {/* Filled by the commit details or the working changes. */}
-          <div ref={setDiffHost} hidden={!diffOpen} className="absolute inset-0 z-10 flex flex-col bg-bg" />
+          <div hidden={!diffOpen} className="absolute inset-0 z-10 flex flex-col bg-bg">
+            {cover === "waiting" && <div style={{ height: FIRST_BAR }} className="shrink-0 border-b border-line bg-surface" />}
+            <div ref={setDiffHost} className="flex min-h-0 flex-1 flex-col" />
+          </div>
         </section>
         <Resizer label="Resize details" value={right} onChange={setRight} invert />
         <aside

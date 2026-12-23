@@ -643,3 +643,17 @@ test("marks that ask for attention without being failures are in the warn colour
   const mark = within(screen.getByTitle("Resolve b.txt")).getByText("unsaved edits");
   expect(mark.className).toContain("text-warn");
 });
+
+test("the conflict editor's header is a first bar: 30 px on surface over a line, its close button raised on hover", async () => {
+  await showEditor("x\n");
+  const close = screen.getByRole("button", { name: "Close editor" });
+  const header = close.closest("header")!;
+  expect(header.style.height).toBe("30px");
+  expect(header.className).toMatch(/\bbg-surface\b/);
+  expect(header.className).toMatch(/\bborder-b\b/);
+  expect(header.className).toMatch(/\bborder-line\b/);
+  expect(header.className).not.toMatch(/\bh-7\b/);
+  expect(close.className).toMatch(/\bhover:bg-raised\b/);
+  expect(close.className).not.toMatch(/\bhover:bg-bg\b/);
+  expect(close.textContent).toBe("×");
+});

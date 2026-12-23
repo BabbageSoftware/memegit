@@ -115,23 +115,31 @@ A second paragraph, with <i>tags</i> that stay as text.'
 
 ## Selecting quickly
 
-- [ ] 15. In the large repository, click a commit, click one of its files so its
-  diff shows, then press Esc to close it, click in the graph and hold the Down arrow key for a few
-  seconds, then release it. While the selection moves, the right-hand pane never
-  shows the files of a commit other than the one highlighted, and no diff from
-  an earlier commit appears. After you release the key, the pane shows the
+- [ ] 15. In the large repository, click a tag in the left panel, then one of its
+  commit's files in the right panel so its diff shows. Click the same tag again, so the
+  keyboard's focus is on it (the commit and the diff stay). Now drive the selection
+  from the keyboard, quickly, about ten times: press **Tab** to reach the next
+  reference (a reference with a menu has its `⋯` button in between, so it may take
+  two presses), then **Enter** to select its commit. While the selection moves, the
+  right-hand pane never shows the files of a commit other than the one highlighted,
+  and no diff from an earlier commit appears. When you stop, the pane shows the
   highlighted commit's details. Click one of its files: its own diff appears.
 - [ ] 16. In the large repository, select a commit that changes a big file (in
   the history fixture, the commit tagged `fixture/diff-2000` and its file
   `data/big.txt`; elsewhere, any commit with a file of thousands of changed
   lines). Click the file and, immediately, before its diff appears, click a branch
-  or tag in the left panel that is on another commit.
-  No diff appears for the newly selected commit (its files are listed and none
-  is chosen), and the previous commit's diff is never shown under it, not even
-  for an instant. Repeat three times.
+  or tag in the left panel that is on another commit (no key reaches another commit
+  from the file line while the diff covers the graph). No diff appears for the newly
+  selected commit (its files are listed and none is chosen), and the previous
+  commit's diff is never shown under it, not even for an instant. Repeat three times.
+  On a fast machine the diff may appear before you can click: the guard against this
+  race (`diffRequest` in `CommitDetails`, unchanged) is also covered by the unit tests
+  "a newer selection never shows an older commit's files or diff" and "a late
+  rejection of an older request changes nothing on screen" in
+  `src/features/commit/CommitDetails.test.tsx`.
 - [ ] 17. With a diff open, click two branches or tags in the left panel quickly,
-  alternating, about ten times. The panel ends showing nothing stale: either no diff, or the diff of
-  a file you clicked in the commit now highlighted.
+  alternating, about ten times. The panel ends showing nothing stale: either no diff,
+  or the diff of a file you clicked in the commit now highlighted.
 
 ## A repository folder that disappears
 

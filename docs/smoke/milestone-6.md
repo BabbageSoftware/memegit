@@ -231,10 +231,12 @@ that was force-quit) may already be there. You may remove old ones with
    (no `abc`). Do the same while a confirmation is open (for example **↺** on a changed
    file, then Escape). Click in the terminal and press Ctrl-C to end `cat`.
 21. [ ] Show the terminal and start a long build or output, for example
-   `for i in $(seq 1 10); do seq 1 20000; sleep 1; done`. While it runs, click a file
-   so the diff shows, and wait until it would have finished (about fifteen seconds).
-   Click **Terminal**: the prompt is back and the last line before it is `20000`;
-   scroll up: no part of the output is missing.
+   `for i in $(seq 1 10); do seq 1 20000; sleep 1; done`. While it runs, click
+   **Operation log** in the strip so the terminal is hidden, and wait until the output
+   would have finished (about fifteen seconds). Click **Terminal**: the prompt is back
+   and the last line before it is `20000`; scroll up: no part of the output is missing.
+   Repeat once hiding it with the collapse button at the right of the strip instead,
+   then clicking **Terminal**.
 
 ## 9. Search
 

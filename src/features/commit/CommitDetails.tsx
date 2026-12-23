@@ -40,6 +40,8 @@ export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Pr
   const diffRequest = useRef(0);
   const report = useRef(onError);
   report.current = onError;
+  const tellOpen = useRef(onDiffOpen);
+  tellOpen.current = onDiffOpen;
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -53,9 +55,12 @@ export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Pr
         // The file whose diff was open when this tab was last shown.
         const kept = viewOf(repoId).commitFile;
         if (kept?.oid === oid && details.files.some((f) => f.path === kept.path)) show(kept.path);
+        // Read, and nothing to open: the workspace's cover, if it waited for one, goes.
+        else tellOpen.current?.(null);
       },
       (e) => {
         if (!current) return;
+        tellOpen.current?.(null);
         setLoaded({ oid, details: null });
         report.current(e);
       },
@@ -102,8 +107,6 @@ export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Pr
   const showing = current !== null;
   const closeNow = useRef(close);
   closeNow.current = close;
-  const tellOpen = useRef(onDiffOpen);
-  tellOpen.current = onDiffOpen;
   // Before paint, so the graph is never shown covered without being inert, or the reverse.
   useLayoutEffect(() => {
     if (!showing) return;
@@ -112,7 +115,12 @@ export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Pr
   }, [showing]);
 
   const diffPanel = current && (
-    <section aria-label="Diff" className="flex h-full min-h-0 flex-col" onKeyDown={(e) => closeOnEscape(e, closeByPerson)}>
+    <section
+      aria-label="Diff"
+      tabIndex={-1}
+      className="flex h-full min-h-0 flex-col outline-none"
+      onKeyDown={(e) => closeOnEscape(e, closeByPerson)}
+    >
       {/* A failed read names only the path, which the bar already shows. */}
       <DiffBar
         path={current.path}

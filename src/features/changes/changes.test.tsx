@@ -534,15 +534,17 @@ test("choosing a file shows its diff in the host and leaves the bottom panel as 
 test("the workspace is told when a diff comes into view and goes, with how to close it", async () => {
   told.mockClear();
   await showWithPanel();
-  expect(told).not.toHaveBeenCalled();
+  // The first status is in and nothing is open: said once, so a waiting cover goes.
+  expect(told.mock.calls).toEqual([[null]]);
   fireEvent.click(screen.getByText("b.txt"));
   await settle();
-  expect(told).toHaveBeenCalledTimes(1);
-  const close = told.mock.calls[0][0] as () => void;
+  expect(told).toHaveBeenCalledTimes(2);
+  const close = told.mock.calls[1][0] as () => void;
+  expect(close).toBeTypeOf("function");
   // Another file: still shown, nothing new to say.
   fireEvent.click(within(screen.getByRole("list", { name: "Staged changes" })).getByText("a.txt"));
   await settle();
-  expect(told).toHaveBeenCalledTimes(1);
+  expect(told).toHaveBeenCalledTimes(2);
   act(() => close());
   expect(screen.queryByRole("region", { name: "Diff" })).toBeNull();
   expect(told).toHaveBeenLastCalledWith(null);

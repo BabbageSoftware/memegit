@@ -101,6 +101,10 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
   const scroller = useRef<HTMLDivElement>(null);
   // The file whose diff was open when this tab was last shown: opened again once listed.
   const restore = useRef(viewOf(repoId).changesFile);
+  const tellOpen = useRef(onDiffOpen);
+  tellOpen.current = onDiffOpen;
+  // Whether the first status (or its failure) is in: then the workspace hears if nothing is open.
+  const firstRead = useRef(true);
 
   const alive = useRef(true);
   // Aborted when the panel closes or the repository goes away: withdraws its confirmations.
@@ -134,6 +138,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
     const kept = restore.current;
     restore.current = null;
     if (kept && !c && listed(s, kept)) show(kept);
+    else nothingOpenOnFirstRead();
     setConflict((open) => (open && !s.conflicted.includes(open) ? null : open));
     // Drafts of files no longer conflicted (resolved or ended elsewhere) cannot be used.
     for (const path of storedDraftPaths(repoId)) {
@@ -145,6 +150,13 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
         detail: null,
       });
     }
+  }
+
+  /** After the first read, with nothing chosen: the workspace's cover, if it waited for a diff, goes. */
+  function nothingOpenOnFirstRead() {
+    if (!firstRead.current) return;
+    firstRead.current = false;
+    if (!chosen.current) tellOpen.current?.(null);
   }
 
   /** Reads `c`'s diff; returns the request's number. */
@@ -230,7 +242,11 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
     const stops = [
       subscribeStatus(repoId, {
         status: applyStatus,
-        failed: () => alive.current && setStatusFailed(true),
+        failed: () => {
+          if (!alive.current) return;
+          setStatusFailed(true);
+          nothingOpenOnFirstRead();
+        },
       }),
       onRepoChanged(repoId, (scopes) => {
         const c = chosen.current;
@@ -257,8 +273,6 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
     close();
     setConflict(null);
   };
-  const tellOpen = useRef(onDiffOpen);
-  tellOpen.current = onDiffOpen;
   // Before paint, so the graph is never shown covered without being inert, or the reverse.
   useLayoutEffect(() => {
     if (!covering) return;
@@ -357,7 +371,12 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
 
   const current = shown && chosen.current && shown.path === chosen.current.path && shown.side === chosen.current.side ? shown : null;
   const diffPanel = current && (
-    <section aria-label="Diff" className="flex h-full min-h-0 flex-col" onKeyDown={(e) => closeOnEscape(e, closeByPerson)}>
+    <section
+      aria-label="Diff"
+      tabIndex={-1}
+      className="flex h-full min-h-0 flex-col outline-none"
+      onKeyDown={(e) => closeOnEscape(e, closeByPerson)}
+    >
       <DiffBar
         path={current.path}
         sentence={current.side === "Unstaged" ? "Not staged: the working tree compared with the index" : "Staged: the index compared with the last commit"}
