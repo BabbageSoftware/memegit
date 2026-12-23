@@ -67,14 +67,16 @@ place under its new name, and gets its old name back on the list when that renam
   The first is the most significant: on top in the list, leftmost in the graph.
 
    1  main                        ↑  ↓  ✕
+      staging   no such branch    ↑  ↓  ✕
    2  develop                     ↑  ↓  ✕
-   3  staging   no such branch    ↑  ↓  ✕
 
    Add a branch: [ choose a local branch      v ]
 
                                          [Done]
   ```
 
+  A name with no branch has no number. The others are numbered by their place among the
+  branches that exist: the number the left panel and the graph use.
   `↑` and `↓` move a name one place, `✕` takes it off the list; each has a spoken label naming the
   branch (`Move develop up`). The picker lists the local branches not on the list. Every press
   takes effect at once: the left panel and the graph behind the dialog follow. There is no Cancel.
@@ -106,7 +108,11 @@ so on. Call them the priority lanes; with `k` such branches they are the `k` lef
 - **A branch's line** is what its lane holds: the commits reached from the branch's tip by
   following first parents. When the branch's upstream is ahead of it and the branch has nothing of
   its own (`↓N`, no `↑`), the line starts at the upstream's tip instead, so commits just fetched
-  on `main` appear in `main`'s lane.
+  on `main` appear in `main`'s lane. Telling this reads at most 1,000 commits (or the commit
+  limit, if smaller); when that is not enough, the line starts at the branch's own tip until the
+  branch is updated. The bound counts commits read, not first-parent steps, so a history with
+  many merges reaches it sooner. The panel's `↓` count can then be larger than 1,000 while the
+  graph treats the branch as not behind.
 - **A commit on more than one line** belongs to the first of those branches in list order. So
   `main`'s line runs the whole way down; `develop`'s line runs from its tip to the commit where it
   meets `main`'s line, and bends into `main`'s lane there.
@@ -133,7 +139,10 @@ so on. Call them the priority lanes; with `k` such branches they are the `k` lef
   line may read at most the commit limit of commits per branch, and no more than the walk needs
   for the rows it is placing. The graph's bench and launch gates hold. Where the two rules
   disagree the speed rule wins: a commit further than the commit limit of first-parent steps
-  below its branch's tip (possible in `Current branch`) is placed as an ordinary commit.
+  below its branch's tip (possible in `Current branch`) is placed as an ordinary commit. That
+  counts only the reads a line makes of its own: a line goes on through commits the walk has
+  read anyway, at no extra read, however far below its tip. Only a line that would need reads
+  of its own past the limit stops there.
 - The compact layout record and its replay from checkpoints stay; a row's lines mean what they
   mean today, so the drawing code changes only where it counts lanes.
 - Both walks (the usual one, and the exact one used when commit times are out of order) follow
@@ -427,6 +436,13 @@ A reviewer read this design against the code before the owner saw it. My calls o
   result has to say which branch got which name back.
 - A later `Save` of the git flow settings does not put back a branch taken off the priority list.
 - The speed rule wins over "always in its lane" past the commit limit.
+- Settled during the build: in the priority dialog a name with no branch shows no number; the
+  others are numbered by their place among the branches that exist, as in the panel and graph.
+- Settled during the build: the comparison of a branch with its upstream reads at most 1,000
+  commits (or the commit limit, if smaller); past that the line starts at the branch's tip
+  until the branch is updated, and the panel's `↓` count may exceed 1,000 meanwhile.
+- Settled during the build: past the commit limit a line goes on through commits the walk has
+  read anyway; only a line that would need reads of its own past the limit stops.
 
 ## Left to the builder
 
