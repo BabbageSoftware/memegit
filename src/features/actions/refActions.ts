@@ -26,7 +26,7 @@ import { checkedOutAt, HERE, lockedText, mainBranchText, openWorktree, worktreeA
 import { oneLine } from "../oplog/text";
 import { mergePreview } from "../settings/fastForward";
 import type { WorkspaceContext } from "./context";
-import { remoteDisabled } from "./repoActions";
+import { branchRemoteActions, remoteDisabled } from "./repoActions";
 import type { Action, Entry, RefPicker } from "./types";
 
 type Item = Omit<Action, "kind" | "disabled">;
@@ -107,7 +107,9 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
     w({ id: "ref.rename", label: `Rename ${name}…`, preview: "BranchRename", run: () => bench.openDialog({ kind: "RenameBranch", name, oid }) });
 
   if (target.kind === "Local") {
-    if (target.isHead) return [newBranch, rename()];
+    // Pull NAME and Push NAME, on the current branch too.
+    const remote = branchRemoteActions(bench, name, busy);
+    if (target.isHead) return [...remote, "separator", newBranch, rename()];
     // Checked out in another worktree, as the references read says: known before Git runs.
     const elsewhere = refs?.locals.find((b) => b.name === name)?.worktree ?? null;
     const there = elsewhere === null ? null : worktreeAt(refs, elsewhere);
@@ -129,6 +131,8 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
         w({ id: "ref.openWorktree", label: "Open its worktree", preview: null, run: () => openWorktree(bench.repoId, elsewhere) }),
         ...bringIn,
         "separator",
+        ...remote,
+        "separator",
         newBranch,
         rename(),
         deleteEntry,
@@ -137,6 +141,8 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
     return [
       w({ id: "ref.switch", label: `Switch to ${name}`, preview: "SwitchLocal", run: () => switchTo(bench, name) }),
       ...bringIn,
+      "separator",
+      ...remote,
       "separator",
       newBranch,
       w({
@@ -292,6 +298,14 @@ export function refPickers(ws: WorkspaceContext, busy: string | null): RefPicker
           picker("ref.merge", `Merge into ${current}…`, `Merge into ${current}: choose a branch`, mergePreview(), branchLike),
           picker("ref.rebase", `Rebase ${current} onto…`, `Rebase ${current} onto: choose a branch`, "Rebase", branchLike),
         ]),
+    {
+      ...picker("ref.pull", "Pull a branch…", "Pull: choose a branch", "PullBranchFetch", (t) => t.kind === "Local"),
+      disabled: remoteDisabled(bench.refs(), busy),
+    },
+    {
+      ...picker("ref.push", "Push a branch…", "Push: choose a branch", "Push", (t) => t.kind === "Local"),
+      disabled: remoteDisabled(bench.refs(), busy),
+    },
     picker("ref.branch", "New branch from…", "New branch from: choose a reference", "BranchCreateSwitch", (t) => t.kind !== "Stash" && t.kind !== "RemoteRepo" && t.kind !== "Worktree"),
     picker("ref.rename", "Rename a branch…", "Rename: choose a branch", "BranchRename", (t) => t.kind === "Local"),
     picker("ref.delete", "Delete a branch…", "Delete: choose a branch", "BranchDelete", (t) => t.kind === "Local" && !isCurrent(t), true),

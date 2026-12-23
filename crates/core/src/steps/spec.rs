@@ -82,6 +82,9 @@ pub(crate) enum StepArgs {
         delete_branch: bool,
         changed: u32,
     },
+    /// The branch a push or a pull of a named branch acts on, as given; empty when there
+    /// was no such branch when the step started.
+    Branch(String),
 }
 
 /// The step's title. `head`: where HEAD was when the step started; `op`: the operation in
@@ -131,6 +134,10 @@ pub(crate) fn title(
         K::BranchDelete => format!("Delete branch {}", text(&spec.args)),
         K::Merge => format!("Merge {} into {b}", rev(&text(&spec.args))),
         K::Pull => format!("Pull {b}"),
+        K::PullBranch => match &spec.args {
+            StepArgs::Branch(name) if !name.is_empty() => format!("Pull {name}"),
+            _ => "Pull a branch".into(),
+        },
         K::Rebase => format!("Rebase {b} onto {}", rev(&text(&spec.args))),
         K::CherryPick => format!("Cherry-pick {}", rev(&text(&spec.args))),
         K::Revert => format!("Revert {}", rev(&text(&spec.args))),
@@ -151,7 +158,12 @@ pub(crate) fn title(
             StepArgs::FetchAll => "Fetch all remotes".into(),
             _ => "Fetch".into(),
         },
-        K::Push => format!("Push {b}"),
+        K::Push => match &spec.args {
+            // A named branch: the branch pushed, not HEAD's.
+            StepArgs::Branch(name) if !name.is_empty() => format!("Push {name}"),
+            StepArgs::Branch(_) => "Push a branch".into(),
+            _ => format!("Push {b}"),
+        },
         K::RemoteAdd => match &spec.args {
             // A name outside the rule is kept empty: see `RepoWriter::remote_add`.
             StepArgs::RemoteAdd { name, .. } if !name.is_empty() => format!("Add remote {name}"),
@@ -249,6 +261,7 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("fetch", &[StepKind::Fetch]),
     ("fetch_all", &[StepKind::Fetch]),
     ("pull", &[StepKind::Pull]),
+    ("pull_branch", &[StepKind::PullBranch]),
     ("push", &[StepKind::Push]),
     ("remote_add", &[StepKind::RemoteAdd]),
     ("remote_set_active", &[StepKind::RemoteSetActive]),
@@ -433,6 +446,16 @@ mod tests {
         assert_eq!(t(K::Fetch, StepArgs::None), "Fetch");
         assert_eq!(t(K::Fetch, StepArgs::FetchAll), "Fetch all remotes");
         assert_eq!(t(K::Push, StepArgs::None), "Push main");
+        assert_eq!(t(K::Push, StepArgs::Branch("feat".into())), "Push feat");
+        assert_eq!(t(K::Push, StepArgs::Branch(String::new())), "Push a branch");
+        assert_eq!(
+            t(K::PullBranch, StepArgs::Branch("feat".into())),
+            "Pull feat"
+        );
+        assert_eq!(
+            t(K::PullBranch, StepArgs::Branch(String::new())),
+            "Pull a branch"
+        );
         assert_eq!(
             t(
                 K::RemoteAdd,

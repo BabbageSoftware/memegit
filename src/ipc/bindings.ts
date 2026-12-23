@@ -225,7 +225,17 @@ export const commands = {
 	 */
 	pull: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull", { id, opId }, options),
 	/**
-	 * Pushes the current branch of repository `id`, setting its upstream when it has none.
+	 * Pulls local branch `branch` of repository `id` from the active remote: the current
+	 * branch as `pull` does; any other by a fast-forward only, as a step that can be undone,
+	 * with no checkout. The name is untrusted: the core finds `refs/heads/<branch>` before any
+	 * Git command sees it, and refuses in words otherwise (no such branch, checked out in
+	 * another worktree, diverged, already ahead).
+	 */
+	pullBranch: (id: RepoId, branch: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull_branch", { id, branch, opId }, options),
+	/**
+	 * Pushes `branch` of repository `id` (`None`: the current branch), setting its upstream
+	 * when it has none. A named branch need not be checked out; the name is untrusted: the
+	 * core finds `refs/heads/<branch>` before any Git command sees it.
 	 * `forced`: force the push with `--force-with-lease`, replacing the remote branch only if
 	 * it is still at the lease, the `tracking_oid` of `push_target` the person saw, and only
 	 * to the remote and branch of that `push_target`, from its `source` at its `source_oid`
@@ -233,12 +243,13 @@ export const commands = {
 	 * confirms first. `PushRejected` when a push that is not forced is refused because the
 	 * remote branch has commits this one does not.
 	 */
-	push: (id: RepoId, forced: ForcedPush | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push", { id, forced, opId }, options),
+	push: (id: RepoId, branch: string | null, forced: ForcedPush | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push", { id, branch, forced, opId }, options),
 	/**
-	 * Where a push of repository `id`'s current branch would go, and where its remote
-	 * branch was at the last fetch: what a force push confirmation shows and leases on.
+	 * Where a push of `branch` of repository `id` (`None`: the current branch) would go, and
+	 * where its remote branch was at the last fetch: what a force push confirmation shows and
+	 * leases on.
 	 */
-	pushTarget: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PushTarget_Serialize>("push_target", { id }, options),
+	pushTarget: (id: RepoId, branch: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PushTarget_Serialize>("push_target", { id, branch }, options),
 	/**
 	 * Adds remote `name` to repository `id` with the GitHub address `url`, as a step that
 	 * can be undone; nothing is fetched. A refused address or name runs no `git remote add`.
@@ -340,6 +351,28 @@ export const commands = {
 	worktreeOpen: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo_Serialize>("worktree_open", { id, path }, options),
 	/** Asks for a new worktree's folder with the native dialog. `None` when cancelled. */
 	worktreePickFolder: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("worktree_pick_folder", undefined, options),
+	/** What the GitHub section shows. The first call reads the Keychain. */
+	githubStatus: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_status", undefined, options),
+	/**
+	 * Starts connecting; [`github_connect_status`] follows it. Refused when sign-in is not set
+	 * up in this build, or while a connect is running.
+	 */
+	githubConnectStart: (options?: InvokeOptions) => __TAURI_INVOKE<null>("github_connect_start", undefined, options),
+	/**
+	 * The running connect (asking for a code, or waiting with the code to enter), or how
+	 * the last one ended.
+	 */
+	githubConnectStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ConnectStatus>("github_connect_status", undefined, options),
+	/** Stops the running connect; nothing it got is kept. */
+	githubConnectCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("github_connect_cancel", undefined, options),
+	/** Opens `https://github.com/login/device` in the default browser; no other address. */
+	githubOpenDevicePage: (options?: InvokeOptions) => __TAURI_INVOKE<null>("github_open_device_page", undefined, options),
+	/** Makes the app's SSH key and adds it to the account; on failure no key is left. */
+	githubGenerateKey: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_generate_key", undefined, options),
+	/** Deletes the app's SSH key from this Mac; it stays listed on GitHub. */
+	githubRemoveKey: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_remove_key", undefined, options),
+	/** Forgets the sign-in; the key, if any, stays and keeps working. */
+	githubDisconnect: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_disconnect", undefined, options),
 };
 
 /** Events */
@@ -586,6 +619,23 @@ export type CommitDetails_Serialize = {
  *  being replayed). The interface relabels them for a rebase.
  */
 export type ConflictSide = "Ours" | "Theirs";
+
+/**  A connect, as the dialog shows it. */
+export type ConnectStatus = 
+/**  None running. */
+"Idle" | 
+/**  Asking GitHub for a code. */
+"Starting" | 
+/**  The person is to enter `user_code` on GitHub. */
+({ Waiting: {
+	user_code: string,
+} }) & { Failed?: never } | 
+/**  Approved; the section reads connected. */
+"Connected" | 
+/**  Ended without a sign-in, for this reason; nothing was kept. */
+({ Failed: {
+	message: string,
+} }) & { Waiting?: never };
 
 /**  An error the core reports to the interface. */
 export type CoreError = CoreError_Serialize | CoreError_Deserialize;
@@ -858,6 +908,35 @@ export type ForecastKind = "Merge" | "Rebase" | "CherryPick" | "Revert" | "Reset
 export type GithubRepo = {
 	owner: string,
 	repo: string,
+};
+
+/**  What the interface is told about the sign-in. */
+export type GithubStatus = GithubStatus_Serialize | GithubStatus_Deserialize;
+
+/**  What the interface is told about the sign-in. */
+export type GithubStatus_Deserialize = {
+	/**  False while the build has no client id: nothing else is offered. */
+	set_up: boolean,
+	connected: boolean,
+	/**  The account's login name; `None` when it does not have a GitHub login's shape. */
+	login?: string | null,
+	/**  The fingerprint (`SHA256:…`) of the app's own SSH key; `None` when it has none. */
+	key_fingerprint?: string | null,
+	/**  Why the sign-in was dropped (GitHub no longer accepted it), until the next connect. */
+	notice?: string | null,
+};
+
+/**  What the interface is told about the sign-in. */
+export type GithubStatus_Serialize = {
+	/**  False while the build has no client id: nothing else is offered. */
+	set_up: boolean,
+	connected: boolean,
+	/**  The account's login name; `None` when it does not have a GitHub login's shape. */
+	login: string | null,
+	/**  The fingerprint (`SHA256:…`) of the app's own SSH key; `None` when it has none. */
+	key_fingerprint: string | null,
+	/**  Why the sign-in was dropped (GitHub no longer accepted it), until the next connect. */
+	notice: string | null,
 };
 
 /**  Where a commit is in one generation of a repository's commit graph. */
@@ -1263,7 +1342,7 @@ export type Person = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach";
+export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {
@@ -1395,12 +1474,18 @@ export type PromptWithdrawn = {
 	prompt_id: number,
 };
 
-/**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
+/**
+ *  Where a push of a branch (the current one when none is named) goes: see
+ *  [`RepoWriter::push_target`].
+ */
 export type PushTarget = PushTarget_Serialize | PushTarget_Deserialize;
 
-/**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
+/**
+ *  Where a push of a branch (the current one when none is named) goes: see
+ *  [`RepoWriter::push_target`].
+ */
 export type PushTarget_Deserialize = {
-	/**  The local branch pushed: the current branch, e.g. `main`. */
+	/**  The local branch pushed, e.g. `main`: the one named, else the current branch. */
 	source: string,
 	/**  The commit `source` is at: what the push sends. */
 	source_oid: string,
@@ -1423,9 +1508,12 @@ export type PushTarget_Deserialize = {
 	sets_upstream: boolean,
 };
 
-/**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
+/**
+ *  Where a push of a branch (the current one when none is named) goes: see
+ *  [`RepoWriter::push_target`].
+ */
 export type PushTarget_Serialize = {
-	/**  The local branch pushed: the current branch, e.g. `main`. */
+	/**  The local branch pushed, e.g. `main`: the one named, else the current branch. */
 	source: string,
 	/**  The commit `source` is at: what the push sends. */
 	source_oid: string,
@@ -1769,7 +1857,7 @@ export type StepInfo_Serialize = {
 };
 
 /**  What kind of write a step is. */
-export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "WorktreeAdd" | "WorktreeRemove" | "Undo";
+export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "WorktreeAdd" | "WorktreeRemove" | "Undo";
 
 /**  A repository's steps, newest first, and what Cmd+Z means. */
 export type StepList = StepList_Serialize | StepList_Deserialize;

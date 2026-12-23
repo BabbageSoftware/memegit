@@ -25,7 +25,9 @@ use crate::steps::spec::{StepArgs, StepSpec, rev};
 use crate::steps::{CannotUndo, StepKind, UndoLine};
 use crate::write::branch_ops::local_name_for_remote;
 use crate::write::preview::PreviewKey;
-use crate::write::remote_ops::{ACTIVE_REMOTE_KEY, choose_active_remote, is_remote_name};
+use crate::write::remote_ops::{
+    ACTIVE_REMOTE_KEY, CheckedOut, checked_out, choose_active_remote, is_remote_name,
+};
 use crate::write::stash_ops::stash_ids;
 use crate::{Repo, Result};
 
@@ -140,6 +142,9 @@ pub(crate) fn record(
             let gix = repo.gix_for_read()?;
             record.refs = local_branches(&gix)?;
             opened = Some(gix);
+        }
+        (K::PullBranch, StepArgs::Branch(name)) if !name.is_empty() => {
+            names.push(format!("refs/heads/{name}"));
         }
         (K::BranchCreate, StepArgs::Create { name, .. }) => {
             names.push(format!("refs/heads/{name}"));
@@ -1252,6 +1257,7 @@ pub(crate) fn plan(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         K::RemoteSetActive => undo_remote_set_active(ctx),
         K::WorktreeAdd => super::worktrees::undo_add(ctx),
         K::WorktreeRemove => super::worktrees::undo_remove(ctx),
+        K::PullBranch => undo_pull_branch(ctx),
         _ => not_supported(),
     }
 }
@@ -1345,6 +1351,66 @@ fn undo_operation(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         lines.push(line("What the pull fetched stays."));
     }
     Ok(planned(lines, actions))
+}
+
+/// Pull of a branch that is not checked out: the branch back with `update-ref`, once it is
+/// still where the pull left it and is checked out in no worktree (moving it back would
+/// move it under that worktree's files). What the pull fetched stays.
+fn undo_pull_branch(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    let StepArgs::Branch(name) = &ctx.spec.args else {
+        return not_supported();
+    };
+    let full = format!("refs/heads/{name}");
+    let (Some(was), Some(now)) = (ctx.before.refs.value(&full), ctx.after.refs.value(&full)) else {
+        return not_supported();
+    };
+    if was == now {
+        return not_supported();
+    }
+    let run = git(
+        PreviewKey::UndoMoveBranch,
+        &[
+            "update-ref",
+            "-m",
+            &reason(ctx),
+            &full,
+            &was.to_string(),
+            &now.to_string(),
+        ],
+    );
+    let check = all(vec![
+        ref_at(full.clone(), Some(now)),
+        data(vec![was]),
+        not_checked_out(full),
+    ]);
+    Ok(planned(
+        vec![
+            line(format!(
+                "Moves {name} back to {}, where it was before the pull.",
+                short(&was)
+            )),
+            line("What the pull fetched stays."),
+        ],
+        vec![action(run, check)],
+    ))
+}
+
+/// Branch `full` is checked out in no worktree, this one included.
+fn not_checked_out(full: String) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        let name = rev(&full);
+        match checked_out(&gix, &full) {
+            None => Ok(()),
+            Some(CheckedOut::Here) => Err(Refusal::Moved(format!(
+                "{name} is checked out now; switch to another branch to undo the pull."
+            ))),
+            Some(CheckedOut::Elsewhere) => Err(Refusal::Moved(format!(
+                "{name} is checked out in another worktree now; switch it there to another \
+                 branch to undo the pull."
+            ))),
+        }
+    })
 }
 
 /// Back to where HEAD was before the step, with `switch --no-overwrite-ignore`.

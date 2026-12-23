@@ -75,7 +75,8 @@ test("a push held in one tab, a prompt answered in another, then refused: the pe
   fireEvent.click(screen.getByRole("button", { name: "Push" }));
   await settle();
   expect(commands.push).toHaveBeenCalledTimes(1);
-  const [, lease, opId] = commands.push.mock.calls[0];
+  const [, branch, lease, opId] = commands.push.mock.calls[0];
+  expect(branch).toBeNull();
   expect(lease).toBeNull();
   expect(runningWrite(alpha.id)?.opId).toBe(opId);
 

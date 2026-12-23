@@ -40,7 +40,7 @@ fn active(repo: &TestRepo) -> Option<String> {
 async fn active_both(repo: &TestRepo) -> Option<String> {
     let read = active(repo);
     let (writer, _) = repo.writer();
-    match writer.push_target(&CancelToken::new()).await {
+    match writer.push_target(None, &CancelToken::new()).await {
         Ok(target) => assert_eq!(Some(target.remote), read, "push target and read"),
         Err(err) => {
             assert_eq!(read, None, "{err:?}");
@@ -181,7 +181,7 @@ async fn a_bad_value_falls_back_and_nothing_of_it_reaches_git() {
             logged(&oplog)
         );
         writer
-            .push(None, None, ignore(), &CancelToken::new())
+            .push(None, None, None, ignore(), &CancelToken::new())
             .await
             .unwrap();
         assert!(
@@ -495,14 +495,14 @@ async fn a_branch_tracking_another_remote_pushes_to_its_name_on_the_active_one()
     let tip = local.commit("mine");
     let origin_main = rev(&origin, "refs/heads/main");
 
-    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    let target = writer.push_target(None, &CancelToken::new()).await.unwrap();
     assert_eq!(target.remote, "fork");
     assert_eq!(target.branch, "main");
     assert_eq!(target.tracking, "fork/main");
     assert!(!target.sets_upstream);
 
     writer
-        .push(None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(rev(&fork, "refs/heads/main"), tip);
@@ -533,7 +533,7 @@ async fn with_two_remotes_and_no_origin_the_first_by_name_is_pushed_to() {
     local.git(&["remote", "add", "a", &a.url()]);
     let (writer, _) = local.writer();
     writer
-        .push(None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(rev(&a, "refs/heads/main"), tip);
@@ -559,14 +559,14 @@ async fn gits_push_default_and_push_remote_are_not_read() {
     let (writer, _) = local.writer();
     assert_eq!(
         writer
-            .push_target(&CancelToken::new())
+            .push_target(None, &CancelToken::new())
             .await
             .unwrap()
             .remote,
         "a"
     );
     writer
-        .push(None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(rev(&a, "refs/heads/main"), tip);
@@ -700,8 +700,17 @@ async fn a_token_in_the_key_reaches_no_log_line_no_step_and_no_error() {
                 .await
                 .map(|_| ()),
         );
-        note(writer.push_target(&CancelToken::new()).await.map(|_| ()));
-        note(writer.push(None, None, ignore(), &CancelToken::new()).await);
+        note(
+            writer
+                .push_target(None, &CancelToken::new())
+                .await
+                .map(|_| ()),
+        );
+        note(
+            writer
+                .push(None, None, None, ignore(), &CancelToken::new())
+                .await,
+        );
         // A choice made over the token, its undo refused (the token was not kept), and a
         // choice made over that undone with the token back by hand.
         note(writer.remote_set_active("fork").await);
@@ -746,7 +755,7 @@ async fn push_keeps_the_upstream(configure: impl Fn(&TestRepo, &TestRepo)) {
     let before = main_settings(&local);
     let (writer, oplog) = local.writer();
 
-    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    let target = writer.push_target(None, &CancelToken::new()).await.unwrap();
     assert_eq!(target.remote, "origin", "{before}");
     assert_eq!(target.branch, "main");
     assert!(!target.sets_upstream, "{before}");
@@ -755,7 +764,7 @@ async fn push_keeps_the_upstream(configure: impl Fn(&TestRepo, &TestRepo)) {
     assert!(main.upstream_configured, "{before}");
 
     writer
-        .push(None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(rev(&origin, "refs/heads/main"), tip);
@@ -996,14 +1005,14 @@ async fn an_upstream_the_fetch_refspec_does_not_map_is_still_pushed_to_and_pulle
     local.write("m.txt", b"m\n");
     let tip = local.commit("mine");
     let main_was = rev(&origin, "refs/heads/main");
-    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    let target = writer.push_target(None, &CancelToken::new()).await.unwrap();
     assert_eq!(
         (target.remote.as_str(), target.branch.as_str()),
         ("origin", "trunk")
     );
     assert!(!target.sets_upstream);
     writer
-        .push(None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(rev(&origin, "refs/heads/trunk"), tip);
@@ -1068,10 +1077,13 @@ async fn an_invalid_merge_is_otherwise_and_never_reaches_git_or_the_log() {
 
         local.write("m.txt", merge.as_bytes());
         let tip = local.commit("mine");
-        let target = writer.push_target(&CancelToken::new()).await.unwrap();
+        let target = writer.push_target(None, &CancelToken::new()).await.unwrap();
         assert_eq!(target.branch, "main", "{merge:?}");
         assert!(!target.sets_upstream, "{merge:?}");
-        match writer.push(None, None, ignore(), &CancelToken::new()).await {
+        match writer
+            .push(None, None, None, ignore(), &CancelToken::new())
+            .await
+        {
             Ok(()) => assert_eq!(rev(&origin, "refs/heads/main"), tip, "{merge:?}"),
             Err(e) => panic!("{merge:?}: {e:?}"),
         }
@@ -1110,11 +1122,11 @@ async fn several_merge_values_name_no_branch_on_both_sides() {
     let tip = local.commit("mine");
     let trunk_was = rev(&origin, "refs/heads/trunk");
     let (writer, oplog) = local.writer();
-    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    let target = writer.push_target(None, &CancelToken::new()).await.unwrap();
     assert_eq!(target.branch, "main");
     assert!(!target.sets_upstream);
     writer
-        .push(None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(rev(&origin, "refs/heads/main"), tip);
@@ -1348,7 +1360,7 @@ async fn a_branch_remote_that_is_not_utf8_is_unset_for_the_read_and_otherwise_fo
     local.write("m.txt", b"m\n");
     let tip = local.commit("mine");
     let before = local.read(".git/config");
-    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    let target = writer.push_target(None, &CancelToken::new()).await.unwrap();
     assert_eq!(
         (target.remote.as_str(), target.branch.as_str()),
         ("origin", "main")
@@ -1356,7 +1368,7 @@ async fn a_branch_remote_that_is_not_utf8_is_unset_for_the_read_and_otherwise_fo
     assert_eq!(target.tracking, "origin/main");
     assert!(!target.sets_upstream);
     writer
-        .push(None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(rev(&origin, "refs/heads/main"), tip);
@@ -1416,7 +1428,7 @@ async fn a_remote_named_like_the_lossy_copy_is_not_matched_by_the_raw_bytes() {
     assert_eq!(main.upstream_remote, None);
 
     let (writer, oplog) = local.writer();
-    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    let target = writer.push_target(None, &CancelToken::new()).await.unwrap();
     assert_eq!(target.remote, LOOKALIKE);
     assert!(!target.sets_upstream);
     writer
@@ -1615,7 +1627,7 @@ async fn the_tracking_copy_on_the_active_remote_follows_its_fetch_refspec() {
     let origin_main = rev(&origin, "refs/heads/main");
     let (writer, oplog) = local.writer();
 
-    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    let target = writer.push_target(None, &CancelToken::new()).await.unwrap();
     assert_eq!(
         (target.remote.as_str(), target.branch.as_str()),
         ("fork", "main")
@@ -1623,13 +1635,14 @@ async fn the_tracking_copy_on_the_active_remote_follows_its_fetch_refspec() {
     assert_eq!(target.tracking, "mirror/main");
     assert_eq!(target.tracking_oid.as_deref(), Some(seen.as_str()));
     let err = writer
-        .push(None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::PushRejected, "{err:?}");
 
     writer
         .push(
+            None,
             None,
             Some(&confirmed(&target)),
             ignore(),
@@ -1709,7 +1722,7 @@ async fn rewritten(prepare: impl Fn(&TestRepo)) -> (TestRepo, TestRepo, TestRepo
     prepare(&local);
     local.git(&["commit", "-q", "--amend", "-m", "rewritten"]);
     let (writer, _) = local.writer();
-    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    let target = writer.push_target(None, &CancelToken::new()).await.unwrap();
     (origin, fork, local, confirmed(&target))
 }
 
@@ -1719,7 +1732,7 @@ async fn assert_not_pushed(local: &TestRepo, remotes: &[&TestRepo], forced: &For
     let before: Vec<String> = remotes.iter().map(|r| r.git(&["for-each-ref"])).collect();
     let (writer, oplog) = local.writer();
     let err = writer
-        .push(None, Some(forced), ignore(), &CancelToken::new())
+        .push(None, None, Some(forced), ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert_refused(&err, PUSH_CHANGED);
@@ -1790,6 +1803,7 @@ async fn a_confirmed_destination_is_only_compared() {
     let _ = writer
         .push(
             None,
+            None,
             Some(&ForcedPush {
                 remote: TOKEN.into(),
                 ..forced
@@ -1812,7 +1826,7 @@ async fn a_forced_push_to_an_active_remote_that_is_not_the_upstreams() {
     let origin_main = rev(&origin, "refs/heads/main");
     let (writer, oplog) = local.writer();
     writer
-        .push(None, Some(&forced), ignore(), &CancelToken::new())
+        .push(None, None, Some(&forced), ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(rev(&fork, "refs/heads/main"), rev(&local, "HEAD"));
@@ -1848,7 +1862,7 @@ async fn a_forced_push_is_refused_once_the_current_branch_changed() {
     local.write("o.txt", b"other\n");
     local.commit("other");
     let (writer, _) = local.writer();
-    let now = writer.push_target(&CancelToken::new()).await.unwrap();
+    let now = writer.push_target(None, &CancelToken::new()).await.unwrap();
     assert_eq!(
         (
             now.source.as_str(),
@@ -1886,7 +1900,7 @@ async fn a_confirmed_source_is_only_compared() {
         assert_not_pushed(&local, &[&origin, &fork], &forced).await;
         let (writer, oplog) = local.writer();
         let err = writer
-            .push(None, Some(&forced), ignore(), &CancelToken::new())
+            .push(None, None, Some(&forced), ignore(), &CancelToken::new())
             .await
             .unwrap_err();
         let shown = format!("{}\n{:?}", err.message, err.detail);
@@ -1896,6 +1910,7 @@ async fn a_confirmed_source_is_only_compared() {
     let (writer, oplog) = local.writer();
     let _ = writer
         .push(
+            None,
             None,
             Some(&ForcedPush {
                 source: TOKEN.into(),
@@ -1917,6 +1932,7 @@ async fn a_confirmed_source_commit_is_validated_then_only_compared() {
         let (writer, oplog) = local.writer();
         let err = writer
             .push(
+                None,
                 None,
                 Some(&ForcedPush {
                     source_oid: oid.into(),
@@ -1941,7 +1957,7 @@ async fn a_confirmed_source_commit_is_validated_then_only_compared() {
     assert_not_pushed(&local, &[&origin, &fork], &forced).await;
     let (writer, oplog) = local.writer();
     let _ = writer
-        .push(None, Some(&forced), ignore(), &CancelToken::new())
+        .push(None, None, Some(&forced), ignore(), &CancelToken::new())
         .await;
     assert_nowhere(other, &oplog, &writer, PUSH_CHANGED);
 }
@@ -1954,7 +1970,7 @@ async fn a_forced_push_with_the_source_confirmed_still_goes() {
     let seen = forced.lease.clone();
     let (writer, oplog) = local.writer();
     writer
-        .push(None, Some(&forced), ignore(), &CancelToken::new())
+        .push(None, None, Some(&forced), ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(rev(&origin, "refs/heads/main"), forced.source_oid);
@@ -1969,7 +1985,7 @@ async fn a_forced_push_with_the_source_confirmed_still_goes() {
     local.write("n.txt", b"next\n");
     local.commit("next");
     writer
-        .push(None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert!(

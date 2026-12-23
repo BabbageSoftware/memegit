@@ -107,6 +107,9 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::WorktreeRemove,
     PreviewKey::WorktreeRemoveForce,
     PreviewKey::UndoWorktreeAddDetach,
+    // pull_branch_runs_its_templates
+    PreviewKey::PullBranchFetch,
+    PreviewKey::PullBranchMove,
 ];
 
 thread_local! {
@@ -223,12 +226,18 @@ async fn remote_operations_run_their_templates() {
     // `main` has an upstream.
     ours.write("b.txt", b"b\n");
     ours.commit("b");
-    writer.push(None, None, ignore(), &never).await.unwrap();
+    writer
+        .push(None, None, None, ignore(), &never)
+        .await
+        .unwrap();
     assert_logged(&oplog, PreviewKey::Push);
 
     // A new branch has none.
     ours.git(&["switch", "-q", "-c", "feature"]);
-    writer.push(None, None, ignore(), &never).await.unwrap();
+    writer
+        .push(None, None, None, ignore(), &never)
+        .await
+        .unwrap();
     assert_logged(&oplog, PreviewKey::PushSetUpstream);
 
     // Rejected, then forced with the remote-tracking id as the lease.
@@ -239,7 +248,10 @@ async fn remote_operations_run_their_templates() {
     theirs.git(&["push", "-q", "origin", "main"]);
     ours.write("d.txt", b"d\n");
     ours.commit("d");
-    let err = writer.push(None, None, ignore(), &never).await.unwrap_err();
+    let err = writer
+        .push(None, None, None, ignore(), &never)
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, ErrorKind::PushRejected, "{err:?}");
     writer.fetch(None, ignore(), &never).await.unwrap();
     let lease = ours.git(&["rev-parse", "refs/remotes/origin/main"]);
@@ -251,7 +263,7 @@ async fn remote_operations_run_their_templates() {
         source_oid: ours.git(&["rev-parse", "HEAD"]),
     };
     writer
-        .push(None, Some(&forced(lease, "main")), ignore(), &never)
+        .push(None, None, Some(&forced(lease, "main")), ignore(), &never)
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::PushForce);
@@ -260,7 +272,7 @@ async fn remote_operations_run_their_templates() {
     ours.git(&["switch", "-q", "-c", "solo", "main"]);
     let lease = ours.git(&["rev-parse", "refs/remotes/origin/solo"]);
     writer
-        .push(None, Some(&forced(lease, "solo")), ignore(), &never)
+        .push(None, None, Some(&forced(lease, "solo")), ignore(), &never)
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::PushForceSetUpstream);
@@ -272,6 +284,31 @@ async fn remote_operations_run_their_templates() {
         .await
         .unwrap();
     assert_logged(&clone_log, PreviewKey::Clone);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pull_branch_runs_its_templates() {
+    let never = CancelToken::new();
+    let remote = remote_with_commit();
+    let theirs = TestRepo::clone_from(&remote);
+    let ours = TestRepo::clone_from(&remote);
+    ours.git(&["branch", "-q", "other"]);
+    theirs.write("t.txt", b"t\n");
+    theirs.commit("t");
+    theirs.git(&["push", "-q", "origin", "main:other"]);
+    let (writer, oplog) = ours.writer();
+    // A fast-forward: the fetch, then the move.
+    writer
+        .pull_branch(None, "other", ignore(), &never)
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::PullBranchMove);
+    // Already there: the fetch alone.
+    writer
+        .pull_branch(None, "other", ignore(), &never)
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::PullBranchFetch);
 }
 
 #[tokio::test(flavor = "current_thread")]

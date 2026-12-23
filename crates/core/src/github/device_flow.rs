@@ -1,0 +1,403 @@
+//! GitHub's device flow: `POST /login/device/code` gives a code for the person to enter
+//! on GitHub; `POST /login/oauth/access_token` is then asked, no more often than GitHub's
+//! interval (5 seconds longer after each `slow_down`), until GitHub answers with a token,
+//! a refusal, or the code's expiry.
+//!
+//! Every ending is one plain sentence (the constants below). None holds the device code,
+//! the token, or anything of the request.
+
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use super::http::{Endpoints, Failure};
+use super::{SCOPE, Secret, shown_text};
+use crate::{CoreError, ErrorKind, Result};
+
+/// The grant type of the device flow's token request.
+const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
+/// What GitHub adds to the interval after `slow_down`, in seconds.
+const SLOW_DOWN_STEP: u64 = 5;
+
+/// The longest a code is waited for, whatever GitHub says: 30 minutes.
+const MAX_EXPIRY: u64 = 30 * 60;
+
+/// The longest interval accepted from GitHub, in seconds.
+const MAX_INTERVAL: u64 = 120;
+
+pub const NETWORK: &str = "Could not reach GitHub. Check the connection and try again.";
+pub const EXPIRED: &str =
+    "The code expired before it was entered on GitHub. Connect again to get a new one.";
+pub const DENIED: &str = "Access was not granted on GitHub, so memegit is not connected.";
+pub const DISABLED: &str =
+    "GitHub refused the sign-in: device flow is not enabled for memegit's GitHub app.";
+pub const UNEXPECTED: &str = "GitHub gave an answer memegit does not understand. Try again later.";
+pub const CANCELLED: &str = "Connecting to GitHub was cancelled.";
+
+/// The code GitHub gave: the user code is shown to the person; the device code is a
+/// secret, used only in the token requests.
+pub struct DeviceCode {
+    /// What the person types on GitHub, as `XXXX-XXXX`.
+    pub user_code: String,
+    pub(crate) device_code: Secret,
+    pub(crate) interval: Duration,
+    pub(crate) expires_in: Duration,
+}
+
+impl std::fmt::Debug for DeviceCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceCode")
+            .field("user_code", &self.user_code)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The fields of either answer memegit reads; the rest is ignored.
+#[derive(Deserialize, Default)]
+struct Reply {
+    device_code: Option<String>,
+    user_code: Option<String>,
+    expires_in: Option<u64>,
+    interval: Option<u64>,
+    access_token: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+fn failed(kind: ErrorKind, message: &str) -> CoreError {
+    CoreError::new(kind, message)
+}
+
+fn http_failure(f: Failure) -> CoreError {
+    match f {
+        Failure::Network => failed(ErrorKind::Io, NETWORK),
+        Failure::Redirect | Failure::TooLarge => failed(ErrorKind::Internal, UNEXPECTED),
+    }
+}
+
+/// The ending for GitHub's `error` code, `None` for the codes that mean "keep waiting".
+fn ending(error: &str, description: Option<&str>) -> CoreError {
+    match error {
+        "expired_token" => failed(ErrorKind::Cancelled, EXPIRED),
+        "access_denied" => failed(ErrorKind::Cancelled, DENIED),
+        "device_flow_disabled" => failed(ErrorKind::Internal, DISABLED),
+        _ => CoreError {
+            kind: ErrorKind::Internal,
+            message: UNEXPECTED.into(),
+            // GitHub's own words, as plain text; its code is shown only if it is a plain
+            // word, never something else of the answer.
+            detail: Some(match description {
+                Some(d) => shown_text(d),
+                None if error.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') => {
+                    shown_text(error)
+                }
+                None => String::new(),
+            }),
+            log_entry: None,
+        },
+    }
+}
+
+/// The answer's JSON; `UNEXPECTED` when it is not the object expected.
+fn parse(body: &[u8]) -> Result<Reply> {
+    serde_json::from_slice(body).map_err(|_| failed(ErrorKind::Internal, UNEXPECTED))
+}
+
+/// Whether `code` looks like a user code: 4 to 16 capital letters, digits and `-`.
+fn is_user_code(code: &str) -> bool {
+    (4..=16).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether `text` can be a token or a device code: 1 to 255 visible ASCII characters.
+fn is_opaque(text: &str) -> bool {
+    (1..=255).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Asks GitHub for a code for `client_id`, with the scope [`SCOPE`].
+pub(crate) fn request_code(endpoints: &Endpoints, client_id: &str) -> Result<DeviceCode> {
+    let url = format!("{}/login/device/code", endpoints.login);
+    let answer = endpoints
+        .post_form(&url, &[("client_id", client_id), ("scope", SCOPE)])
+        .map_err(http_failure)?;
+    let reply = parse(&answer.body)?;
+    if let Some(error) = &reply.error {
+        return Err(ending(error, reply.error_description.as_deref()));
+    }
+    let (Some(device_code), Some(user_code), true) =
+        (reply.device_code, reply.user_code, answer.status == 200)
+    else {
+        return Err(failed(ErrorKind::Internal, UNEXPECTED));
+    };
+    let device_code = Secret::new(device_code);
+    if !is_opaque(device_code.expose()) || !is_user_code(&user_code) {
+        return Err(failed(ErrorKind::Internal, UNEXPECTED));
+    }
+    Ok(DeviceCode {
+        user_code,
+        device_code,
+        interval: Duration::from_secs(reply.interval.unwrap_or(5).clamp(1, MAX_INTERVAL)),
+        expires_in: Duration::from_secs(reply.expires_in.unwrap_or(900).min(MAX_EXPIRY)),
+    })
+}
+
+/// Asks for the token until GitHub gives it or the flow ends. `wait(d)` waits `d` before
+/// each request and returns false when the person cancelled; the time it is asked to wait
+/// counts towards the code's expiry.
+pub(crate) fn wait_for_token(
+    endpoints: &Endpoints,
+    client_id: &str,
+    code: &DeviceCode,
+    wait: &mut dyn FnMut(Duration) -> bool,
+) -> Result<Secret> {
+    let url = format!("{}/login/oauth/access_token", endpoints.login);
+    let mut interval = code.interval;
+    let mut waited = Duration::ZERO;
+    loop {
+        if waited >= code.expires_in {
+            return Err(failed(ErrorKind::Cancelled, EXPIRED));
+        }
+        if !wait(interval) {
+            return Err(failed(ErrorKind::Cancelled, CANCELLED));
+        }
+        waited += interval;
+        let answer = endpoints
+            .post_form(
+                &url,
+                &[
+                    ("client_id", client_id),
+                    ("device_code", code.device_code.expose()),
+                    ("grant_type", GRANT_TYPE),
+                ],
+            )
+            .map_err(http_failure)?;
+        let reply = parse(&answer.body)?;
+        match (reply.access_token, reply.error.as_deref()) {
+            (Some(token), None) if answer.status == 200 => {
+                let token = Secret::new(token);
+                if !is_opaque(token.expose()) {
+                    return Err(failed(ErrorKind::Internal, UNEXPECTED));
+                }
+                return Ok(token);
+            }
+            (_, Some("authorization_pending")) => {}
+            (_, Some("slow_down")) => {
+                let longer = interval.as_secs() + SLOW_DOWN_STEP;
+                let given = reply.interval.unwrap_or(0);
+                interval = Duration::from_secs(longer.max(given).min(MAX_INTERVAL));
+            }
+            (_, Some(error)) => return Err(ending(error, reply.error_description.as_deref())),
+            (_, None) => return Err(failed(ErrorKind::Internal, UNEXPECTED)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::test_server::{Reply as R, TestServer, closed_base};
+
+    const DEVICE: &str = "3584d83530557fdd1f46af8289938c8ef79f9dc5";
+    const TOKEN: &str = "gho_16C7e42F292c6912E7710c838347Ae178B4a";
+
+    fn code_reply() -> R {
+        R::json(
+            200,
+            &format!(
+                r#"{{"device_code":"{DEVICE}","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}}"#
+            ),
+        )
+    }
+
+    fn error(code: &str) -> R {
+        R::json(
+            200,
+            &format!(r#"{{"error":"{code}","error_description":"x"}}"#),
+        )
+    }
+
+    fn token_reply() -> R {
+        R::json(
+            200,
+            &format!(
+                r#"{{"access_token":"{TOKEN}","token_type":"bearer","scope":"write:public_key"}}"#
+            ),
+        )
+    }
+
+    /// Runs the whole flow against `replies`, recording each wait.
+    fn flow(replies: Vec<R>) -> (Result<String>, Vec<Duration>, TestServer) {
+        let server = TestServer::start(replies);
+        let endpoints = Endpoints::local(&server.base);
+        let mut waits = Vec::new();
+        let result = request_code(&endpoints, "client123").and_then(|code| {
+            assert_eq!(code.user_code, "WDJB-MJHT");
+            wait_for_token(&endpoints, "client123", &code, &mut |d| {
+                waits.push(d);
+                true
+            })
+            .map(|t| t.expose().to_string())
+        });
+        (result, waits, server)
+    }
+
+    fn assert_no_secret(err: &CoreError) {
+        let all = format!("{} {:?} {:?}", err.message, err.detail, err);
+        assert!(!all.contains(DEVICE) && !all.contains(TOKEN), "{all}");
+    }
+
+    #[test]
+    fn success_sends_the_documented_requests() {
+        let (result, waits, server) = flow(vec![code_reply(), token_reply()]);
+        assert_eq!(result.unwrap(), TOKEN);
+        assert_eq!(waits, [Duration::from_secs(5)]);
+        let seen = server.seen();
+        assert_eq!(seen[0].method, "POST");
+        assert_eq!(seen[0].path, "/login/device/code");
+        assert_eq!(seen[0].body, "client_id=client123&scope=write%3Apublic_key");
+        assert_eq!(seen[0].header("accept"), Some("application/json"));
+        assert_eq!(seen[1].path, "/login/oauth/access_token");
+        assert_eq!(
+            seen[1].body,
+            format!(
+                "client_id=client123&device_code={DEVICE}&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"
+            )
+        );
+    }
+
+    #[test]
+    fn pending_then_success() {
+        let (result, waits, _) = flow(vec![
+            code_reply(),
+            error("authorization_pending"),
+            error("authorization_pending"),
+            token_reply(),
+        ]);
+        assert_eq!(result.unwrap(), TOKEN);
+        assert_eq!(waits.len(), 3);
+    }
+
+    #[test]
+    fn slow_down_lengthens_the_interval_by_five_seconds() {
+        let (result, waits, _) = flow(vec![
+            code_reply(),
+            error("slow_down"),
+            error("authorization_pending"),
+            error("slow_down"),
+            token_reply(),
+        ]);
+        assert_eq!(result.unwrap(), TOKEN);
+        let secs: Vec<u64> = waits.iter().map(Duration::as_secs).collect();
+        assert_eq!(secs, [5, 10, 10, 15]);
+    }
+
+    #[test]
+    fn expiry_from_github_and_from_the_clock() {
+        let (result, _, _) = flow(vec![code_reply(), error("expired_token")]);
+        let err = result.unwrap_err();
+        assert_eq!(err.message, EXPIRED);
+        assert_no_secret(&err);
+
+        // A code that expires after 12 seconds, interval 5: asked twice, then expired.
+        let short = R::json(
+            200,
+            &format!(
+                r#"{{"device_code":"{DEVICE}","user_code":"WDJB-MJHT","expires_in":12,"interval":5}}"#
+            ),
+        );
+        let pending = error("authorization_pending");
+        let (result, waits, server) = flow(vec![short, pending.clone(), pending.clone(), pending]);
+        assert_eq!(result.unwrap_err().message, EXPIRED);
+        assert_eq!(waits.len(), 3);
+        assert_eq!(server.seen().len(), 4);
+    }
+
+    #[test]
+    fn refusal_ends_the_flow() {
+        let (result, _, _) = flow(vec![code_reply(), error("access_denied")]);
+        let err = result.unwrap_err();
+        assert_eq!(err.message, DENIED);
+        assert_no_secret(&err);
+    }
+
+    #[test]
+    fn cancel_stops_before_the_next_request() {
+        let server = TestServer::start(vec![code_reply(), error("authorization_pending")]);
+        let endpoints = Endpoints::local(&server.base);
+        let code = request_code(&endpoints, "c").unwrap();
+        let mut calls = 0;
+        let err = wait_for_token(&endpoints, "c", &code, &mut |_| {
+            calls += 1;
+            calls < 2
+        })
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        assert_eq!(err.message, CANCELLED);
+        assert_eq!(server.seen().len(), 2);
+    }
+
+    #[test]
+    fn device_flow_disabled_on_either_request() {
+        let (result, _, _) = flow(vec![error("device_flow_disabled")]);
+        assert_eq!(result.unwrap_err().message, DISABLED);
+        let (result, _, _) = flow(vec![code_reply(), error("device_flow_disabled")]);
+        assert_eq!(result.unwrap_err().message, DISABLED);
+    }
+
+    #[test]
+    fn network_failure() {
+        let endpoints = Endpoints::local(&closed_base());
+        let err = request_code(&endpoints, "c").unwrap_err();
+        assert_eq!(err.message, NETWORK);
+        assert_eq!(err.kind, ErrorKind::Io);
+    }
+
+    #[test]
+    fn unknown_errors_malformed_and_oversized_answers_leak_nothing() {
+        let mut big = format!(r#"{{"error":"x","error_description":"{TOKEN}{DEVICE}"#).into_bytes();
+        big.extend(vec![b'a'; 70 * 1024]);
+        big.extend(b"\"}");
+        for bad in [
+            R::json(200, &format!("not json {TOKEN} {DEVICE}")),
+            R {
+                status: 200,
+                body: big,
+                headers: vec![],
+            },
+            R {
+                status: 302,
+                body: Vec::new(),
+                headers: vec![("Location".into(), "https://elsewhere.example/".into())],
+            },
+            R::json(
+                400,
+                r#"{"error":"incorrect_device_code","error_description":"The device_code provided is not valid."}"#,
+            ),
+        ] {
+            let (result, _, _) = flow(vec![code_reply(), bad]);
+            let err = result.unwrap_err();
+            assert_no_secret(&err);
+            assert!(
+                [UNEXPECTED].contains(&err.message.as_str()),
+                "{}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn a_strange_user_code_is_refused() {
+        let reply = R::json(
+            200,
+            &format!(
+                r#"{{"device_code":"{DEVICE}","user_code":"<b>x</b>","expires_in":900,"interval":5}}"#
+            ),
+        );
+        let server = TestServer::start(vec![reply]);
+        let err = request_code(&Endpoints::local(&server.base), "c").unwrap_err();
+        assert_eq!(err.message, UNEXPECTED);
+    }
+}

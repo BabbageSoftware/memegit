@@ -85,6 +85,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::remote::fetch,
             commands::remote::fetch_all,
             commands::remote::pull,
+            commands::remote::pull_branch,
             commands::remote::push,
             commands::remote::push_target,
             commands::remote::remote_add,
@@ -108,6 +109,14 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::worktree::worktree_remove,
             commands::worktree::worktree_open,
             commands::worktree::worktree_pick_folder,
+            commands::github::github_status,
+            commands::github::github_connect_start,
+            commands::github::github_connect_status,
+            commands::github::github_connect_cancel,
+            commands::github::github_open_device_page,
+            commands::github::github_generate_key,
+            commands::github::github_remove_key,
+            commands::github::github_disconnect,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()

@@ -176,7 +176,7 @@ test("Fetch, Pull and Push each create an op_id, show progress, and clear on com
   const cases = [
     { label: "Fetch", command: commands.fetch, result: null, opIdAt: 1 },
     { label: "Pull", command: commands.pull, result: "Done", opIdAt: 1 },
-    { label: "Push", command: commands.push, result: null, opIdAt: 2 },
+    { label: "Push", command: commands.push, result: null, opIdAt: 3 },
   ];
   const seen: string[] = [];
   for (const c of cases) {
@@ -553,9 +553,11 @@ test("Push offers force only after a rejection, as a button on its notice, and a
   await settle();
   const forced = commands.push.mock.calls[3];
   expect(forced[0]).toBe(1);
+  // The toolbar's push: the current branch.
+  expect(forced[1]).toBeNull();
   // The lease, with the remote, branch and source confirmed (the core refuses any other).
-  expect(forced[1]).toEqual({ lease: TRACKING, remote: "origin", branch: "main", source: "main", source_oid: LOCAL });
-  expect(forced[2]).toMatch(UUID);
+  expect(forced[2]).toEqual({ lease: TRACKING, remote: "origin", branch: "main", source: "main", source_oid: LOCAL });
+  expect(forced[3]).toMatch(UUID);
   // A refused forced push is shown, and force is not offered again.
   expect(screen.getByRole("alert").textContent).toContain("no longer at");
   expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
@@ -620,7 +622,7 @@ test("the force confirmation is withdrawn when HEAD, the branch or the remote-tr
   }
   // Only the four rejected pushes were sent; nothing was forced.
   expect(commands.push).toHaveBeenCalledTimes(4);
-  expect(commands.push.mock.calls.every((c) => c[1] === null)).toBe(true);
+  expect(commands.push.mock.calls.every((c) => c[2] === null)).toBe(true);
 });
 
 test("the force confirmation names and sends the source the push target gives, and is withdrawn when the current branch is no longer it", async () => {
@@ -648,7 +650,7 @@ test("the force confirmation names and sends the source the push target gives, a
   fireEvent.click(within(rejection()).getByRole("button", { name: "Force push…" }));
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
-  expect(commands.push.mock.calls.every((c) => c[1] === null)).toBe(true);
+  expect(commands.push.mock.calls.every((c) => c[2] === null)).toBe(true);
 });
 
 /** `REFS` with `fork` configured too, and `over` applied. */
@@ -671,7 +673,7 @@ test("the force confirmation is withdrawn when the active remote or the head bra
     clearNotices();
   }
   // Nothing was forced.
-  expect(commands.push.mock.calls.every((c) => c[1] === null)).toBe(true);
+  expect(commands.push.mock.calls.every((c) => c[2] === null)).toBe(true);
 });
 
 test("the Force push… notice is withdrawn once the push would go elsewhere than where it was refused", async () => {
@@ -696,7 +698,7 @@ test("the Force push… notice is withdrawn once the push would go elsewhere tha
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
-  expect(commands.push.mock.calls.every((c) => c[1] === null)).toBe(true);
+  expect(commands.push.mock.calls.every((c) => c[2] === null)).toBe(true);
 });
 
 test("a push rejected while its toolbar is gone (another tab shown) is still told, and force can still be asked for", async () => {
@@ -1014,7 +1016,7 @@ describe("the active remote", () => {
     ]);
     fireEvent.click(button("Push"));
     await settle();
-    expect(commands.push).toHaveBeenCalledExactlyOnceWith(1, null, expect.stringMatching(UUID));
+    expect(commands.push).toHaveBeenCalledExactlyOnceWith(1, null, null, expect.stringMatching(UUID));
   });
 
   test("Fetch all remotes runs fetch_all as the repository's write, with its progress shown", async () => {

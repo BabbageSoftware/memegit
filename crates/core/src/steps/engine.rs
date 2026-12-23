@@ -138,6 +138,7 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
         | K::BranchDelete
         | K::Merge
         | K::Pull
+        | K::PullBranch
         | K::Rebase
         | K::CherryPick
         | K::Revert
@@ -161,7 +162,7 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
 }
 
 /// Every kind, in declaration order.
-const ALL_KINDS: [StepKind; 37] = {
+const ALL_KINDS: [StepKind; 38] = {
     use StepKind as K;
     [
         K::Stage,
@@ -177,6 +178,7 @@ const ALL_KINDS: [StepKind; 37] = {
         K::BranchDelete,
         K::Merge,
         K::Pull,
+        K::PullBranch,
         K::Rebase,
         K::CherryPick,
         K::Revert,
