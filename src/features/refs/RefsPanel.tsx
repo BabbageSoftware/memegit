@@ -102,8 +102,8 @@ type Props = {
   onRefs?: (refs: Refs_Serialize) => void;
   /** A reference's menu was asked for. */
   onMenu?: OpenMenu;
-  /** The `Remote` heading's plus was pressed: add a remote. No plus without it. */
-  onAddRemote?: () => void;
+  /** The `Remote` heading's plus was pressed: add a remote. */
+  onAddRemote: () => void;
   ref?: Ref<RefsHandle>;
 };
 
@@ -236,7 +236,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
             </span>{" "}
             <span className="col-start-3 ml-auto font-normal text-accent tabular-nums">{count}</span>
           </button>
-          {name === "Remote" && onAddRemote && (
+          {name === "Remote" && (
             <button
               aria-label="Add remote"
               title="Add remote"
