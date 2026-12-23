@@ -8,6 +8,7 @@ use gix::refs::FullNameRef;
 use gix::revwalk::graph::Commit;
 use serde::Serialize;
 
+use super::worktrees::{self, WorktreeInfo};
 use super::{lossy, read_error};
 use crate::write::remote_ops::{ACTIVE_REMOTE_KEY, choose_active_remote};
 use crate::{HeadState, Repo, Result};
@@ -20,6 +21,8 @@ pub enum RefKind {
     Local,
     Remote,
     Tag,
+    /// Another worktree's HEAD; the label's name is that worktree's path.
+    Worktree,
 }
 
 /// A reference by its short name, e.g. "main", "origin/main", "v1.0".
@@ -66,6 +69,9 @@ pub struct BranchInfo {
     /// Commits on the upstream that are not on this branch.
     pub behind: u32,
     pub is_head: bool,
+    /// The path of the other worktree this branch is checked out in; `None` when it is
+    /// checked out nowhere or in the worktree this tab shows.
+    pub worktree: Option<String>,
 }
 
 /// One entry of the stash, `stash@{index}`.
@@ -96,6 +102,8 @@ pub struct Refs {
     /// any other HEAD, and when it names none. The pull decides from the same settings
     /// ([`upstream_on`]): a plain `git pull` only when the remote is the active one.
     pub unborn_upstream: Option<UnbornUpstream>,
+    /// Every worktree of the repository, the main one first: see [`worktrees::list`].
+    pub worktrees: Vec<WorktreeInfo>,
 }
 
 /// The upstream of the branch HEAD is on when it has no commits yet: see
@@ -121,6 +129,13 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         _ => None,
     };
 
+    let worktrees = worktrees::list(&gix);
+    let elsewhere = |branch: &str| {
+        worktrees
+            .iter()
+            .find(|w| !w.is_current && w.branch.as_deref() == Some(branch))
+            .map(|w| w.path.clone())
+    };
     let remote_names = remote_names(&gix);
     let cache = gix.commit_graph_if_enabled().ok().flatten();
     let mut graph = gix.revision_graph::<Commit<u8>>(cache.as_ref());
@@ -156,6 +171,7 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         };
         locals.push(BranchInfo {
             is_head: head_branch == Some(name.as_str()),
+            worktree: elsewhere(&name),
             name,
             oid: id.to_string(),
             upstream,
@@ -213,6 +229,7 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         stashes: stashes(&gix)?,
         active_remote: active_remote(&gix, &remote_names),
         remote_names,
+        worktrees,
     })
 }
 

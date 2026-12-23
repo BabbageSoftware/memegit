@@ -566,6 +566,7 @@ export const PILL_STYLES: Record<RefKind, PillStyle> = {
   Local: { fill: "lane", stroke: null, text: "bg", radius: PILL_HEIGHT / 2 },
   Remote: { fill: null, stroke: "lane", text: "muted", radius: PILL_HEIGHT / 2 },
   Tag: { fill: null, stroke: "fg", text: "fg", radius: 1 },
+  Worktree: { fill: null, stroke: "muted", text: "fg", radius: 3 },
 };
 
 /** The colour `paint` stands for in `theme`, on a row whose lane colour is `laneColour`. */

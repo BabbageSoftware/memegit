@@ -13,6 +13,11 @@
 //! git directory (the common directory), so that is watched as well; only `refs/`,
 //! `packed-refs` and `config` there count, decided from the first path component.
 //!
+//! The records of the repository's worktrees (`worktrees/` in the common directory) count
+//! as references: a worktree added, removed, locked, or its HEAD moved. The files of
+//! another worktree that lies inside this one's working folder are not this one's
+//! working tree, and are not reported.
+//!
 //! A burst of events produces one callback after [`QUIET`] without events, and a
 //! continuous storm at most one every [`MAX_WAIT`].
 
@@ -145,6 +150,7 @@ fn report(
     // Kept while watching. Ignore rules come from files only, so it never maps a pack.
     let gix = repo.gix_for_read().ok();
     let mut ignores = Ignores::new(gix.as_ref());
+    let mut nested = nested_worktrees(gix.as_ref(), repo);
     let mut pending: Vec<ChangeScope> = Vec::new();
     // When the current burst started and when its last event arrived.
     let mut burst: Option<(Instant, Instant)> = None;
@@ -164,8 +170,15 @@ fn report(
                 for path in &paths {
                     let scope = classify(repo.git_dir(), repo.workdir(), path)
                         .or_else(|| common.and_then(|common| classify_common(common, path)));
+                    // A worktree was added or removed: one may now sit inside this one.
+                    if scope == Some(ChangeScope::Refs) && is_worktree_record(repo, common, path) {
+                        nested = nested_worktrees(gix.as_ref(), repo);
+                    }
                     let scope = match scope {
-                        Some(ChangeScope::Worktree) if ignores.is_ignored(repo.workdir(), path) => {
+                        Some(ChangeScope::Worktree)
+                            if nested.iter().any(|folder| path.starts_with(folder))
+                                || ignores.is_ignored(repo.workdir(), path) =>
+                        {
                             None
                         }
                         scope => scope,
@@ -199,6 +212,13 @@ fn report(
             Ok(Message::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+/// Whether `path` is in the common git directory's `worktrees` folder.
+fn is_worktree_record(repo: &Repo, common: Option<&Path>, path: &Path) -> bool {
+    let common = common.unwrap_or(repo.git_dir());
+    path.strip_prefix(common)
+        .is_ok_and(|rel| rel.starts_with("worktrees"))
 }
 
 /// Sorts a changed path into the view it affects; `None` for paths that affect none
@@ -237,9 +257,41 @@ fn classify_common(common: &Path, changed: &Path) -> Option<ChangeScope> {
     }
     let mut parts = rel.components();
     let first = parts.next()?.as_os_str();
+    if first == "worktrees" {
+        return worktree_record(rel);
+    }
     let only = parts.next().is_none();
     (first == "refs" || only && (first == "packed-refs" || first == "config"))
         .then_some(ChangeScope::Refs)
+}
+
+/// `rel` (relative to the common git directory) starts with `worktrees`: the list of
+/// worktrees (a record added or removed) and each one's `HEAD`, `locked` and `gitdir` are
+/// the references read's business; another worktree's index and logs are not.
+fn worktree_record(rel: &Path) -> Option<ChangeScope> {
+    if rel.extension().is_some_and(|e| e == "lock") {
+        return None;
+    }
+    let parts: Vec<_> = rel.components().map(Component::as_os_str).collect();
+    match parts.as_slice() {
+        [_] | [_, _] => Some(ChangeScope::Refs),
+        [_, _, file] if *file == "HEAD" || *file == "locked" || *file == "gitdir" => {
+            Some(ChangeScope::Refs)
+        }
+        _ => None,
+    }
+}
+
+/// The folders of the repository's other worktrees that lie inside `repo`'s working
+/// folder (made outside the app): their files are not this tab's working tree.
+fn nested_worktrees(gix: Option<&gix::Repository>, repo: &Repo) -> Vec<PathBuf> {
+    let Some(gix) = gix else { return Vec::new() };
+    crate::read::worktrees::list(gix)
+        .into_iter()
+        .filter(|w| !w.is_current)
+        .map(|w| PathBuf::from(w.path))
+        .filter(|folder| folder.starts_with(repo.workdir()) && folder != repo.workdir())
+        .collect()
 }
 
 /// `rel` is relative to the git directory.
@@ -261,6 +313,7 @@ fn classify_git(rel: &Path) -> Option<ChangeScope> {
         name if only && name.ends_with("HEAD") => Some(ChangeScope::Refs),
         "packed-refs" | "config" if only => Some(ChangeScope::Refs),
         "refs" | "rebase-merge" | "rebase-apply" | "sequencer" => Some(ChangeScope::Refs),
+        "worktrees" => worktree_record(rel),
         "info" if rel.ends_with("info/exclude") => Some(ChangeScope::Worktree),
         _ => None,
     }

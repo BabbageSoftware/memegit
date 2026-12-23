@@ -410,6 +410,11 @@ export type BranchInfo_Deserialize = {
 	/**  Commits on the upstream that are not on this branch. */
 	behind: number,
 	is_head: boolean,
+	/**
+	 *  The path of the other worktree this branch is checked out in; `None` when it is
+	 *  checked out nowhere or in the worktree this tab shows.
+	 */
+	worktree?: string | null,
 };
 
 /**  A local branch and where it stands against its upstream. */
@@ -446,6 +451,11 @@ export type BranchInfo_Serialize = {
 	/**  Commits on the upstream that are not on this branch. */
 	behind: number,
 	is_head: boolean,
+	/**
+	 *  The path of the other worktree this branch is checked out in; `None` when it is
+	 *  checked out nowhere or in the worktree this tab shows.
+	 */
+	worktree: string | null,
 };
 
 /**  Why a step cannot be undone. */
@@ -1419,7 +1429,9 @@ export type PushTarget_Serialize = {
 /**  What a reference label stands for. */
 export type RefKind = 
 /**  The commit HEAD points at. A detached HEAD has this label and no `Local` one. */
-"Head" | "Local" | "Remote" | "Tag";
+"Head" | "Local" | "Remote" | "Tag" | 
+/**  Another worktree's HEAD; the label's name is that worktree's path. */
+"Worktree";
 
 /**  A reference by its short name, e.g. "main", "origin/main", "v1.0". */
 export type RefLabel = {
@@ -1480,6 +1492,8 @@ export type Refs_Deserialize = {
 	 *  ([`upstream_on`]): a plain `git pull` only when the remote is the active one.
 	 */
 	unborn_upstream?: UnbornUpstream_Deserialize | null,
+	/**  Every worktree of the repository, the main one first: see [`worktrees::list`]. */
+	worktrees: WorktreeInfo_Deserialize[],
 };
 
 /**  Every reference the sidebar shows. Lists are sorted by name; stashes newest first. */
@@ -1507,6 +1521,8 @@ export type Refs_Serialize = {
 	 *  ([`upstream_on`]): a plain `git pull` only when the remote is the active one.
 	 */
 	unborn_upstream: UnbornUpstream_Serialize | null,
+	/**  Every worktree of the repository, the main one first: see [`worktrees::list`]. */
+	worktrees: WorktreeInfo_Serialize[],
 };
 
 /**  Something in repository `id` changed; the interface refetches the views `scopes` affect. */
@@ -1896,6 +1912,61 @@ export type Wait =
 "Push" | 
 /**  An operation in progress above it. */
 { Operation: OpKind };
+
+/**  One worktree of the repository: the main one or a linked one. */
+export type WorktreeInfo = WorktreeInfo_Serialize | WorktreeInfo_Deserialize;
+
+/**  One worktree of the repository: the main one or a linked one. */
+export type WorktreeInfo_Deserialize = {
+	/**
+	 *  The absolute path of its folder. Not UTF-8 bytes are replaced: such a worktree is
+	 *  listed but no operation acts on it.
+	 */
+	path: string,
+	/**  The folder's name. */
+	name: string,
+	/**  The branch checked out there; `None` when its HEAD is detached. */
+	branch?: string | null,
+	/**
+	 *  The commit its HEAD is at; `None` on a branch with no commits yet or when it cannot
+	 *  be read.
+	 */
+	head?: string | null,
+	/**  The main worktree, which can never be removed. */
+	is_main: boolean,
+	/**  The worktree the tab that read this shows. */
+	is_current: boolean,
+	/**  Locked with `git worktree lock`. */
+	locked: boolean,
+	/**  Its folder is gone. */
+	missing: boolean,
+};
+
+/**  One worktree of the repository: the main one or a linked one. */
+export type WorktreeInfo_Serialize = {
+	/**
+	 *  The absolute path of its folder. Not UTF-8 bytes are replaced: such a worktree is
+	 *  listed but no operation acts on it.
+	 */
+	path: string,
+	/**  The folder's name. */
+	name: string,
+	/**  The branch checked out there; `None` when its HEAD is detached. */
+	branch: string | null,
+	/**
+	 *  The commit its HEAD is at; `None` on a branch with no commits yet or when it cannot
+	 *  be read.
+	 */
+	head: string | null,
+	/**  The main worktree, which can never be removed. */
+	is_main: boolean,
+	/**  The worktree the tab that read this shows. */
+	is_current: boolean,
+	/**  Locked with `git worktree lock`. */
+	locked: boolean,
+	/**  Its folder is gone. */
+	missing: boolean,
+};
 
 /**  Which pair a working-tree diff compares. */
 export type WorktreeSide = 

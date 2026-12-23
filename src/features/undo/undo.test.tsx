@@ -408,7 +408,7 @@ test("undoing a commit puts its message in an empty commit box and leaves a writ
 
 const bench: Workbench = {
   repoId: 1,
-  refs: () => ({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null }),
+  refs: () => ({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null, worktrees: [] }),
   watch: () => ({ signal: new AbortController().signal, stop: () => {} }),
   openDialog: vi.fn(),
 };

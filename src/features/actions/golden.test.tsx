@@ -66,8 +66,8 @@ const oid = (c: string) => c.repeat(40);
 const withUpstream: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 0, behind: 0, is_head: true },
+    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null },
+    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 0, behind: 0, is_head: true, worktree: null },
   ],
   remotes: [
     { name: "origin/main", oid: oid("a") },
@@ -78,12 +78,13 @@ const withUpstream: Refs_Serialize = {
   remote_names: ["origin"],
   active_remote: "origin",
   unborn_upstream: null,
+  worktrees: [],
 };
 const noUpstream: Refs_Serialize = {
   ...withUpstream,
   locals: withUpstream.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null })),
 };
-const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null };
+const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null, worktrees: [] };
 /** An unborn branch in a repository with remotes (a clone of an empty repository, then a second remote). */
 const unbornWithRemotes: Refs_Serialize = { ...unborn, remote_names: ["fork", "origin"], active_remote: "origin" };
 

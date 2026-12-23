@@ -48,8 +48,8 @@ const oid = (c: string) => c.repeat(40);
 const refs: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true },
+    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null },
+    { name: "main", oid: oid("a"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true, worktree: null },
   ],
   remotes: [{ name: "origin/main", oid: oid("a") }],
   tags: [],
@@ -57,6 +57,7 @@ const refs: Refs_Serialize = {
   remote_names: [],
   active_remote: null,
   unborn_upstream: null,
+  worktrees: [],
 };
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));

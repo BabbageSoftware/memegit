@@ -26,8 +26,8 @@ const oid = (c: string) => c.repeat(40);
 const refs: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat/x", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 2, behind: 1, is_head: true },
+    { name: "feat/x", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null },
+    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 2, behind: 1, is_head: true, worktree: null },
   ],
   remotes: [{ name: "origin/main", oid: oid("a") }],
   tags: [
@@ -38,6 +38,7 @@ const refs: Refs_Serialize = {
   remote_names: ["origin"],
   active_remote: "origin",
   unborn_upstream: null,
+  worktrees: [],
 };
 
 beforeEach(() => {
@@ -65,7 +66,7 @@ test("RefsPanel groups Local, Remote, Tags, Stashes and marks HEAD", async () =>
 test("ref names render as text", async () => {
   commands.refsList.mockResolvedValue({
     ...refs,
-    locals: [{ name: "<img src=x>", oid: oid("d"), upstream: null, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false }],
+    locals: [{ name: "<img src=x>", oid: oid("d"), upstream: null, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null }],
   });
   const { container } = render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
   expect(await screen.findByText("<img src=x>")).toBeTruthy();
@@ -174,7 +175,7 @@ test("on the current branch's line the counts and the menu button are fg; on ano
 });
 
 test("with HEAD detached no line is highlighted", async () => {
-  commands.refsList.mockResolvedValue({ ...refs, head: { Detached: oid("e") }, locals: refs.locals.map((b) => ({ ...b, is_head: false })) });
+  commands.refsList.mockResolvedValue({ ...refs, head: { Detached: oid("e") }, locals: refs.locals.map((b) => ({ ...b, is_head: false, worktree: null })) });
   render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
   await screen.findByText("feat/x");
   for (const name of [/detached at eeeeeee/, /^main/, /^feat\/x/]) expect(lit(lineBox(name)), String(name)).toBe(false);
@@ -628,7 +629,7 @@ describe("the list as a place to drop", () => {
   });
 
   test("with HEAD detached its line answers nothing and the branches follow it", async () => {
-    await show({ ...refs, head: { Detached: oid("e") }, locals: refs.locals.map((b) => ({ ...b, is_head: false })) });
+    await show({ ...refs, head: { Detached: oid("e") }, locals: refs.locals.map((b) => ({ ...b, is_head: false, worktree: null })) });
     expect(dropAt(2, 50, lineY(1))).toBeNull();
     expect(dropAt(2, 50, lineY(2))).toEqual(branch("feat/x"));
     expect(dropAt(2, 50, lineY(3))).toEqual(branch("main"));

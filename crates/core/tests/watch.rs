@@ -279,3 +279,108 @@ fn renaming_the_workdir_away_reports_gone() {
     drop(watcher);
     std::fs::rename(&moved, t.path()).unwrap();
 }
+
+#[test]
+fn classify_counts_the_worktree_records_as_references() {
+    let workdir = Path::new("/work/repo");
+    let git_dir = Path::new("/work/repo/.git");
+    let classify = |rel: &str| watch::classify(git_dir, workdir, &workdir.join(rel));
+    for refs in [
+        ".git/worktrees",
+        ".git/worktrees/login",
+        ".git/worktrees/login/HEAD",
+        ".git/worktrees/login/locked",
+        ".git/worktrees/login/gitdir",
+    ] {
+        assert_eq!(classify(refs), Some(ChangeScope::Refs), "{refs}");
+    }
+    // Another worktree's index and logs are its own tab's business.
+    for ignored in [
+        ".git/worktrees/login/index",
+        ".git/worktrees/login/logs/HEAD",
+        ".git/worktrees/login/HEAD.lock",
+    ] {
+        assert_eq!(classify(ignored), None, "{ignored}");
+    }
+}
+
+#[test]
+fn a_worktree_added_or_removed_outside_the_app_is_a_references_change() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    let calls = Calls::default();
+    let _watcher = calls.watch(&t);
+    let linked = t.path().parent().unwrap().join("linked");
+    // Detached: no branch is made, so only the worktree record changes in the main tab.
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        linked.to_str().unwrap(),
+    ]);
+    assert!(calls.wait_for(ChangeScope::Refs), "{:?}", calls.all());
+    calls.0.lock().unwrap().clear();
+    t.git(&["worktree", "remove", linked.to_str().unwrap()]);
+    assert!(calls.wait_for(ChangeScope::Refs), "{:?}", calls.all());
+}
+
+#[test]
+fn another_worktree_moving_its_detached_head_is_a_references_change() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    let linked = t.path().parent().unwrap().join("linked");
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        linked.to_str().unwrap(),
+    ]);
+    let calls = Calls::default();
+    let _watcher = calls.watch(&t);
+    t.git(&[
+        "-C",
+        linked.to_str().unwrap(),
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "x",
+    ]);
+    assert!(calls.wait_for(ChangeScope::Refs), "{:?}", calls.all());
+}
+
+#[test]
+fn a_worktree_nested_in_the_working_folder_causes_no_status_reads() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    let nested = t.path().join("nested/wt");
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        nested.to_str().unwrap(),
+    ]);
+    let calls = Calls::default();
+    let _watcher = calls.watch(&t);
+    for i in 0..20 {
+        std::fs::write(nested.join(format!("f{i}.txt")), b"x\n").unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(
+        calls
+            .all()
+            .iter()
+            .all(|s| !s.contains(&ChangeScope::Worktree)),
+        "{:?}",
+        calls.all()
+    );
+    // The main working folder is still watched.
+    t.write("b.txt", b"b\n");
+    assert!(calls.wait_for(ChangeScope::Worktree), "{:?}", calls.all());
+}
