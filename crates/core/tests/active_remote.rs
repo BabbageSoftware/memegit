@@ -698,3 +698,83 @@ async fn a_token_in_the_key_reaches_no_log_line_no_step_and_no_error() {
     assert!(!all.contains(TOKEN), "{all}");
     assert!(!all.contains("SECRET"), "{all}");
 }
+
+// ---- an upstream that is configured but does not resolve ----
+
+/// The repository's own `branch.main.*` settings, as Git lists them.
+fn main_settings(repo: &TestRepo) -> String {
+    repo.git(&["config", "--local", "--get-regexp", r"^branch\.main\."])
+}
+
+/// Pushes `main` with `branch.main.*` set by `configure`: it goes to `main` on the active
+/// remote (`origin`) without `--set-upstream`, the preview and the references read say
+/// the same, and the settings are unchanged, byte for byte.
+async fn push_keeps_the_upstream(configure: impl Fn(&TestRepo, &TestRepo)) {
+    let (origin, fork, local) = two_remotes();
+    configure(&local, &fork);
+    local.write("m.txt", b"m\n");
+    let tip = local.commit("mine");
+    let before = main_settings(&local);
+    let (writer, oplog) = local.writer();
+
+    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    assert_eq!(target.remote, "origin", "{before}");
+    assert_eq!(target.branch, "main");
+    assert!(!target.sets_upstream, "{before}");
+    let refs = refs::list(&local.repo()).unwrap();
+    let main = refs.locals.iter().find(|b| b.name == "main").unwrap();
+    assert!(main.upstream_configured, "{before}");
+
+    writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&origin, "refs/heads/main"), tip);
+    let push = last_command(&oplog, " push ");
+    assert!(
+        push.ends_with(
+            " push --progress --porcelain --no-follow-tags -- origin \
+             refs/heads/main:refs/heads/main"
+        ),
+        "{push}"
+    );
+    assert_eq!(main_settings(&local), before);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_upstream_on_a_remote_that_is_gone_is_kept() {
+    push_keeps_the_upstream(|local, _| {
+        local.git(&["config", "branch.main.remote", "gone"]);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_upstream_given_as_an_address_is_kept() {
+    push_keeps_the_upstream(|local, fork| {
+        local.git(&["config", "branch.main.remote", &fork.url()]);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_upstream_the_fetch_refspec_does_not_cover_is_kept() {
+    push_keeps_the_upstream(|local, fork| {
+        local.git(&["remote", "add", "-t", "other", "narrow", &fork.url()]);
+        local.git(&["config", "branch.main.remote", "narrow"]);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn half_an_upstream_counts_as_configured() {
+    // Only `merge`, or only `remote`: a push sets neither (it would rewrite the other).
+    push_keeps_the_upstream(|local, _| {
+        local.git(&["config", "--unset", "branch.main.remote"]);
+    })
+    .await;
+    push_keeps_the_upstream(|local, _| {
+        local.git(&["config", "--unset", "branch.main.merge"]);
+    })
+    .await;
+}

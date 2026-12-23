@@ -2,6 +2,7 @@
 
 use std::collections::BinaryHeap;
 
+use gix::bstr::BStr;
 use gix::hash::ObjectId;
 use gix::refs::FullNameRef;
 use gix::revwalk::graph::Commit;
@@ -47,8 +48,9 @@ pub struct BranchInfo {
     /// is configured or the configured upstream reference does not exist; `ahead` and
     /// `behind` are then 0.
     pub upstream: Option<String>,
-    /// True when an upstream is configured, whether or not its reference exists. A push
-    /// sets the upstream exactly when this is false (`RepoWriter::push_target`).
+    /// True when an upstream is configured (`branch.<name>.remote` or `.merge` is set),
+    /// whether or not Git can resolve it to a reference. A push sets the upstream exactly
+    /// when this is false (`RepoWriter::push_target`): see [`upstream_settings`].
     pub upstream_configured: bool,
     /// Commits on this branch that are not on its upstream.
     pub ahead: u32,
@@ -217,15 +219,42 @@ fn tracking_name(gix: &gix::Repository, branch: &FullNameRef) -> Option<gix::ref
 /// Whether the configuration sets both `branch.<name>.remote` and `branch.<name>.merge`
 /// for `branch`: an upstream is configured, a local one (`remote = .`) included.
 fn upstream_configured(gix: &gix::Repository, branch: &FullNameRef) -> bool {
+    upstream_settings(gix, branch.shorten()).configured()
+}
+
+/// A local branch's upstream as its configuration states it, whether or not Git can
+/// resolve it to a reference (it cannot when the remote is gone, is an address, or its
+/// fetch refspec does not cover the branch).
+pub(crate) struct UpstreamSettings {
+    /// `branch.<name>.remote`; `.` for a local upstream.
+    pub remote: Option<String>,
+    /// `branch.<name>.merge`.
+    pub merge: Option<String>,
+}
+
+impl UpstreamSettings {
+    /// Either setting is there: the branch has an upstream configured, and a push must not
+    /// set one (`--set-upstream` would rewrite both). The references read and the push
+    /// decide from this one definition.
+    pub fn configured(&self) -> bool {
+        self.remote.is_some() || self.merge.is_some()
+    }
+}
+
+/// `branch.<name>.remote` and `.merge`, from the configuration (every file Git reads, as
+/// Git's own upstream lookup does).
+pub(crate) fn upstream_settings(gix: &gix::Repository, name: &BStr) -> UpstreamSettings {
     let config = gix.config_snapshot();
-    let name = branch.shorten();
-    let set = |key: &str| {
+    let value = |key: &str| {
         config
             .plumbing()
             .string_by("branch", Some(name), key)
-            .is_some()
+            .map(|v| lossy(v.as_ref()))
     };
-    set("remote") && set("merge")
+    UpstreamSettings {
+        remote: value("remote"),
+        merge: value("merge"),
+    }
 }
 
 /// The upstream `tracking`, if it exists: its short name and the commit it points at.

@@ -26,12 +26,14 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::platform::{self, DirIdentity};
 use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
+use crate::read::refs::upstream_settings;
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
 pub use crate::write::github_remote::GithubRemote;
 use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_as};
 use crate::write::progress::{Progress, Throttle, parse_line};
 use crate::write::{CancelToken, GitCmd, GitRunner, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, HeadState, Repo, Result};
+use gix::bstr::ByteSlice;
 
 /// Placed before the subcommand of every command here.
 const NO_PROGRAM_TRANSPORTS: [&str; 4] = [
@@ -400,8 +402,9 @@ impl RepoWriter {
     /// Pushes the current branch to the active remote (see [`choose_active_remote`]);
     /// never tags. With no remote it fails with "no remote to push to". A branch whose
     /// upstream is on the active remote goes to the upstream branch; any other, to the
-    /// branch of the same name. With no upstream, the push also sets one (`-u`); an
-    /// upstream elsewhere is left as it is. `remote.pushDefault` and
+    /// branch of the same name. With no upstream configured (neither `branch.<name>.remote`
+    /// nor `.merge`), the push also sets one (`-u`); any other upstream, resolvable or not,
+    /// is left as it is. `remote.pushDefault` and
     /// `branch.<name>.pushRemote` are not read. [`RepoWriter::push_target`] says which.
     ///
     /// `lease`: force the push, replacing the remote branch only if it is still at that
@@ -731,7 +734,8 @@ pub struct PushTarget {
     /// `None` when there is no such copy (never fetched): a forced push is then not
     /// possible.
     pub tracking_oid: Option<String>,
-    /// True when the push also sets the branch's upstream (it has none).
+    /// True when the push also sets the branch's upstream: it has none configured (neither
+    /// `branch.<name>.remote` nor `.merge`).
     pub sets_upstream: bool,
 }
 
@@ -768,6 +772,11 @@ async fn push_plan(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<PushPla
     let remote = active_remote(turn, &remotes)?
         .ok_or_else(|| refused("There is no remote to push to. Add a remote first."))?;
     let upstream = upstream_of(turn, &branch, cancel).await?;
+    // Configured is decided from the settings, not from whether Git resolves them: an
+    // upstream on a remote that is gone, given as an address, or outside the remote's
+    // fetch refspec is still the person's, and `--set-upstream` would rewrite it.
+    let gix = turn.repo().gix_for_read()?;
+    let configured = upstream_settings(&gix, branch.as_bytes().as_bstr()).configured();
     let source = format!("refs/heads/{branch}");
     let (target, tracking) = match &upstream {
         Some(up) if up.remote == remote => (up.merge.clone(), up.tracking.clone()),
@@ -778,7 +787,7 @@ async fn push_plan(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<PushPla
         source,
         target,
         tracking,
-        sets_upstream: upstream.is_none(),
+        sets_upstream: !configured,
     })
 }
 
