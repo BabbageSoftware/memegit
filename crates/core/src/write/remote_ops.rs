@@ -336,12 +336,13 @@ impl RepoWriter {
         .await
     }
 
-    /// Pulls into the current branch. A branch whose upstream is on the active remote
-    /// (see [`choose_active_remote`]) runs `git pull --progress`, as configured; any other
-    /// branch (no upstream, an upstream on another remote, a local upstream) pulls the
-    /// branch of its own name from the active remote (`git pull --progress -- <active>
-    /// refs/heads/<branch>`), its upstream setting untouched. With no remote at all, a
-    /// branch with an upstream (a local one) pulls it as configured.
+    /// Pulls into the current branch. A plain `git pull --progress` (Git reading the
+    /// branch's settings itself) runs only when the upstream is on the active remote (see
+    /// [`choose_active_remote`] and [`upstream_on`]), or when there is no remote and the
+    /// upstream is local (`branch.<name>.remote` is `.`, with a valid `.merge`). Any other
+    /// branch pulls the branch of its own name from the active remote (`git pull --progress
+    /// -- <active> refs/heads/<branch>`), its upstream setting untouched; with no remote it
+    /// is refused. So Git never reads a `.remote` value the core has not compared.
     ///
     /// The person's configuration (`pull.rebase`, `pull.ff`) decides between merge,
     /// rebase and fast-forward only; with none set and diverged histories, Git's own
@@ -350,8 +351,9 @@ impl RepoWriter {
     ///
     /// Refused before Git runs on a detached HEAD, on a branch with no upstream when there
     /// is no remote, and while a merge, rebase, cherry-pick or revert is in progress. A
-    /// branch with no commits yet (a clone of an empty repository) pulls as before the
-    /// active remote: its configured upstream (`git pull`), refused when it has none.
+    /// branch with no commits yet (a clone of an empty repository) is refused unless its
+    /// upstream is set (`.remote` non-empty, `.merge` a valid branch); then it pulls as any
+    /// other.
     pub async fn pull(
         &self,
         op_id: Option<&str>,
@@ -384,6 +386,7 @@ impl RepoWriter {
                 let has_remote = settings.remote.as_deref().is_some_and(|r| !r.is_empty());
                 if unborn && !(has_remote && settings.merge.is_some()) {
                     // As before the active remote: a branch with no commits and no upstream.
+                    // With one, it follows the rule of any other branch below.
                     return Err(refused(format!(
                         "The branch {branch:?} has no upstream branch to pull from. Push it \
                          first, or set its upstream."
@@ -392,9 +395,6 @@ impl RepoWriter {
                 let remotes = remote_names(turn, cancel).await?;
                 let active = active_remote(turn, &remotes)?;
                 match &active {
-                    // As before the active remote, a branch with no commits pulls its valid
-                    // upstream as configured, wherever it is.
-                    _ if unborn && named => None,
                     Some(active) if upstream_on(&gix, name, active).is_some() => None,
                     Some(active) => Some((active.clone(), format!("refs/heads/{branch}"))),
                     // No remote at all: only a local upstream (`.`), which Git reads without
