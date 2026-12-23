@@ -12,6 +12,20 @@ const commands = vi.hoisted(() => ({
   merge: vi.fn(),
   // A menu asks for the forecast of the item with the focus.
   forecast: vi.fn(() => Promise.resolve("Unknown")),
+  // The core's own templates of the remote commands (`preview.rs`), as it gives them.
+  previewTemplates: vi.fn(() =>
+    Promise.resolve(
+      (
+        [
+          ["Fetch", "fetch --prune --progress -- <remote>"],
+          ["Pull", "pull --progress"],
+          ["PullFrom", "pull --progress -- <remote> <refspec>"],
+          ["Push", "push --progress --porcelain --no-follow-tags -- <remote> <refspec>"],
+          ["PushSetUpstream", "push --progress --porcelain --no-follow-tags --set-upstream -- <remote> <refspec>"],
+        ] as const
+      ).map(([key, rest]) => ({ key, template: `git -c protocol.ext.allow=never -c protocol.fd.allow=never ${rest}` })),
+    ),
+  ),
 }));
 vi.mock("../../ipc/bindings", () => {
   const quiet = { listen: () => Promise.resolve(() => {}) };
@@ -30,6 +44,7 @@ import { paletteActions } from "./paletteActions";
 import { refMenuEntries, refPickers } from "./refActions";
 import { viewActions } from "./appActions";
 import { toolbarActions } from "./repoActions";
+import { loadPreviews, resetPreviewsForTests } from "../palette/previews";
 import { busyText, type Action, type Entry, type PaletteEntry } from "./types";
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
@@ -540,6 +555,41 @@ describe("the active remote", () => {
     const detached = tips(withActive("origin", { head: { Detached: oid("a") } }));
     expect(detached[0]).toEqual([FETCH("origin"), "Fetch"]);
     expect(detached[1]).toEqual(before[1]);
+  });
+
+  test("the palette's commands for Fetch, Pull and Push are the core's templates filled with what it runs", async () => {
+    loadPreviews(() => {});
+    await settle();
+    const commandsOf = (refs: Refs_Serialize | null) =>
+      toolbarActions({ ...bench, refs: () => refs }, refs, "alpha", null)
+        .slice(0, 3)
+        .map((a) => a.command);
+    const up = (upstream: string | null, remote: string | null, branch: string | null, configured = true) => ({
+      upstream,
+      upstream_configured: configured,
+      upstream_remote: remote,
+      upstream_branch: branch,
+    });
+    const with_ = (active: string, u: ReturnType<typeof up>) => withActive(active, { locals: REFS.locals.map((b) => (b.is_head ? { ...b, ...u } : b)) });
+    // What the core logs for the same state (`crates/core/tests/active_remote.rs`).
+    const GIT = "git -c protocol.ext.allow=never -c protocol.fd.allow=never";
+    const fetch = (r: string) => `${GIT} fetch --prune --progress -- ${r}`;
+    const pullFrom = (r: string, b: string) => `${GIT} pull --progress -- ${r} refs/heads/${b}`;
+    const push = (r: string, to: string) => `${GIT} push --progress --porcelain --no-follow-tags -- ${r} refs/heads/main:refs/heads/${to}`;
+    const cases: [string, Refs_Serialize | null, (string | null)[]][] = [
+      ["no upstream, fork", with_("fork", up(null, null, null, false)), [fetch("fork"), pullFrom("fork", "main"), `${GIT} push --progress --porcelain --no-follow-tags --set-upstream -- fork refs/heads/main:refs/heads/main`]],
+      ["origin/main, origin", with_("origin", up("origin/main", "origin", "main")), [fetch("origin"), `${GIT} pull --progress`, push("origin", "main")]],
+      ["origin/main, fork", with_("fork", up("origin/main", "origin", "main")), [fetch("fork"), pullFrom("fork", "main"), push("fork", "main")]],
+      ["origin/trunk, origin", with_("origin", up("origin/trunk", "origin", "trunk")), [fetch("origin"), `${GIT} pull --progress`, push("origin", "trunk")]],
+      // A branch with no commits: Pull takes its own name; the core refuses Push.
+      ["unborn, origin", withActive("origin", { head: { Unborn: "main" }, locals: [] }), [fetch("origin"), pullFrom("origin", "main"), null]],
+      // Detached: Fetch still knows where it goes; Pull and Push have no branch.
+      ["detached, origin", withActive("origin", { head: { Detached: oid("a") } }), [fetch("origin"), null, null]],
+      ["no remote", withActive(null, { remote_names: [] }), [null, null, null]],
+      ["before the read", null, [null, null, null]],
+    ];
+    for (const [name, refs, expected] of cases) expect(commandsOf(refs), name).toEqual(expected);
+    resetPreviewsForTests();
   });
 
   test("names in the tips are shown with their marks", () => {

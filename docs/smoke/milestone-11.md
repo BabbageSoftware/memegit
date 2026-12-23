@@ -595,6 +595,17 @@ Open `act` in memegit (**Open…**). Keep a Terminal open in `~/Desktop/memegit-
 12. [ ] **The filter.** Type `main` in the left panel's `Filter`. Under `REMOTE`: `fork`,
     then `fork/main` under it; `origin` with its chip, then `origin/main` under it.
     `origin/from-elsewhere` is not shown. Press **Esc** in the field.
+13. [ ] **The palette names where they go.** Open the palette (⌘K) with an empty input and
+    move to the `Fetch`, `Pull` and `Push` rows in turn, holding the pointer on each row's
+    command: the tooltips read
+    `git -c protocol.ext.allow=never -c protocol.fd.allow=never fetch --prune --progress -- origin`,
+    `git -c protocol.ext.allow=never -c protocol.fd.allow=never pull --progress` and
+    `git -c protocol.ext.allow=never -c protocol.fd.allow=never push --progress --porcelain --no-follow-tags -- origin refs/heads/main:refs/heads/main`;
+    none holds `<remote>` or `<refspec>`. Press **Esc**. Double-click the `fork` line and
+    open the palette again: the three read `… fetch --prune --progress -- fork`,
+    `… pull --progress -- fork refs/heads/main` and
+    `… push --progress --porcelain --no-follow-tags -- fork refs/heads/main:refs/heads/main`.
+    Press **Esc**, and double-click the `origin` line.
 
 Close `act`'s tab.
 

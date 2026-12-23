@@ -17,6 +17,7 @@ import type { WriteResult } from "../layout/writeGate";
 import { headName, headOid, short, stashPop, type Workbench } from "../refs/actions";
 import { fetchAllRepo, fetchRepo, pullRepo } from "../remotes/ops";
 import { pushWithForceOffer } from "../remotes/push";
+import { previewText } from "../palette/previews";
 import type { PreviewKey } from "./previewKey";
 import type { Action } from "./types";
 
@@ -86,6 +87,33 @@ function pullFrom(refs: Refs_Serialize | null): { remote: string; branch: string
     : { remote: to.remote, branch: to.name, fromActive: true };
 }
 
+/**
+ * The command a remote action runs, filled in: the core's own template for `key` with its
+ * `<remote>` and `<refspec>` replaced by the values the core will use (the interface adds
+ * no argument of its own). Null before the templates are in.
+ */
+function filled(key: PreviewKey, remote: string, refspec: string | null): string | null {
+  const template = previewText(key);
+  if (template === null) return null;
+  // Replaced by function, so a `$` in a name is taken as it is.
+  const withRemote = template.replace("<remote>", () => remote);
+  return refspec === null ? withRemote : withRemote.replace("<refspec>", () => refspec);
+}
+
+/** What Push runs, filled in, where `destination` knows it for a branch with commits; null otherwise. */
+function pushCommand(refs: Refs_Serialize | null, key: PreviewKey): string | null {
+  const head = refs?.head;
+  const to = destination(refs);
+  if (!to || !head || !("Branch" in head) || head.Branch === undefined) return null;
+  return filled(key, to.remote, `refs/heads/${to.name}:refs/heads/${to.upstreamBranch ?? to.name}`);
+}
+
+/** What Pull runs, filled in: `git pull` as configured, or the branch of its own name from the active remote. */
+function pullCommand(pull: ReturnType<typeof pullFrom>): string | null {
+  if (!pull) return null;
+  return pull.fromActive ? filled("PullFrom", pull.remote, `refs/heads/${pull.branch}`) : previewText("Pull");
+}
+
 /** Push's variant: one that sets the upstream when the head branch has none configured, as the core decides. */
 function pushPreview(refs: Refs_Serialize | null): PreviewKey {
   const head = refs?.head;
@@ -113,6 +141,7 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
   const needsRemote = remoteDisabled(refs, busy);
   const active = refs?.active_remote ?? null;
   const pull = pullFrom(refs);
+  const push = pushPreview(refs);
   // Stashes come newest first.
   const newest = refs?.stashes[0];
   return [
@@ -123,6 +152,8 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       title: active !== null ? `Fetch ${oneLine(active)} and remove remote branches that are gone from it` : FETCH_EVERY,
       disabled: needsRemote,
       preview: "Fetch",
+      // The active remote is all Fetch needs, on any HEAD.
+      command: active !== null ? filled("Fetch", active, null) : null,
       run: () => fetchRepo(bench.repoId, name),
     },
     {
@@ -134,6 +165,7 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
         : "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)",
       disabled: needsRemote,
       preview: pull?.fromActive ? "PullFrom" : "Pull",
+      command: pullCommand(pull),
       run: () => pullRepo(bench.repoId, name),
     },
     {
@@ -142,7 +174,8 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       label: "Push",
       title: pushTitle(refs),
       disabled: needsRemote,
-      preview: pushPreview(refs),
+      preview: push,
+      command: pushCommand(refs, push),
       run: () => pushWithForceOffer(bench, name),
     },
     {
