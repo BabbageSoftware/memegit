@@ -1397,3 +1397,115 @@ async fn a_remote_named_like_the_lossy_copy_is_not_matched_by_the_raw_bytes() {
         logged(&oplog)
     );
 }
+
+// ---- adding a remote never moves the active remote ----
+
+/// The address `remote_add` takes for `name`.
+fn github(name: &str) -> String {
+    format!("https://github.com/o/{name}.git")
+}
+
+/// `git remote`'s list.
+fn remote_list(repo: &TestRepo) -> Vec<String> {
+    repo.git(&["remote"]).lines().map(str::to_string).collect()
+}
+
+/// Adds `added` beside `existing` (nothing chosen): the remote active before stays active,
+/// written into the key in the same step; its undo plan says so; the undo removes the key
+/// again, then the remote.
+async fn adding_keeps_the_active_remote(existing: &str, added: &str) {
+    let repo = with_remotes(&[existing]);
+    let (writer, oplog) = repo.writer();
+    assert_eq!(active(&repo).as_deref(), Some(existing));
+    writer.remote_add(added, &github(added)).await.unwrap();
+    assert_eq!(active_both(&repo).await.as_deref(), Some(existing));
+    assert_eq!(key(&repo).as_deref(), Some(existing));
+    assert!(
+        last_command(&oplog, " config ").ends_with(&format!(
+            "config --local --replace-all -- memegit.activeRemote {existing}"
+        )),
+        "{}",
+        logged(&oplog)
+    );
+    let step = newest(&writer);
+    assert_eq!(step.kind, StepKind::RemoteAdd);
+    assert_eq!(step.title, format!("Add remote {added}"));
+
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    assert_eq!(
+        plan.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+        [
+            format!("Removes the remote {added}."),
+            format!("{existing} stays the active remote."),
+        ]
+    );
+    assert_eq!(
+        plan.commands,
+        [
+            "git config --local --unset-all -- memegit.activeRemote".to_string(),
+            format!("git remote remove -- {added}"),
+        ]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(key(&repo), None);
+    assert_eq!(remote_list(&repo), [existing]);
+    assert_eq!(active(&repo).as_deref(), Some(existing));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn adding_a_remote_that_sorts_first_keeps_the_active_remote() {
+    adding_keeps_the_active_remote("upstream", "fork").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn adding_origin_keeps_the_active_remote() {
+    adding_keeps_the_active_remote("fork", "origin").await;
+}
+
+/// With no remote before, the new one is active by the default: nothing is written, and the
+/// undo only removes it. An add that would not move the active remote writes nothing either.
+#[tokio::test(flavor = "current_thread")]
+async fn adding_a_remote_writes_the_key_only_when_the_add_would_move_the_active_remote() {
+    let repo = with_remotes(&[]);
+    let (writer, oplog) = repo.writer();
+    writer.remote_add("fork", &github("fork")).await.unwrap();
+    assert_eq!(active(&repo).as_deref(), Some("fork"));
+    assert_eq!(key(&repo), None);
+    writer.remote_add("zed", &github("zed")).await.unwrap();
+    assert_eq!(active(&repo).as_deref(), Some("fork"));
+    assert_eq!(key(&repo), None);
+    assert!(
+        oplog.list().iter().all(|e| !e.command.contains(" config ")),
+        "{}",
+        logged(&oplog)
+    );
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.commands, ["git remote remove -- zed"]);
+
+    // A choice that names a configured remote is never moved by an add.
+    set_key(&repo, "zed");
+    writer.remote_add("origin", &github("origin")).await.unwrap();
+    assert_eq!(key(&repo).as_deref(), Some("zed"));
+    assert_eq!(active(&repo).as_deref(), Some("zed"));
+}
+
+/// The key changed since the add: the undo is refused and changes nothing, the key
+/// included.
+#[tokio::test(flavor = "current_thread")]
+async fn the_undo_of_an_add_that_kept_the_active_remote_is_refused_once_the_key_changed() {
+    let repo = with_remotes(&["upstream"]);
+    let (writer, _) = repo.writer();
+    writer.remote_add("fork", &github("fork")).await.unwrap();
+    set_key(&repo, "fork");
+    let sentence = "The active remote was changed since this step (memegit.activeRemote in this \
+                    repository's settings); undoing it would lose that change.";
+    assert_eq!(
+        writer.undo_plan().await.unwrap().refusal.as_deref(),
+        Some(sentence)
+    );
+    let err = undo_newest(&writer).await.unwrap_err();
+    assert_refused(&err, sentence);
+    assert_eq!(key(&repo).as_deref(), Some("fork"));
+    assert_eq!(remote_list(&repo), ["fork", "upstream"]);
+}

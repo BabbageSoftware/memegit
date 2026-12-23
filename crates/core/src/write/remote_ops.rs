@@ -559,6 +559,13 @@ impl RepoWriter {
     /// [`check_remote_name`]. A name outside [`is_remote_name`] may be an address pasted
     /// into the wrong field, with a token in it: it is not kept in the step either (whose
     /// title is then `Add remote`). Both go to Git after `--`.
+    ///
+    /// Adding a remote never moves the active remote: when there were remotes before and
+    /// the one active then would not be active after the add (the new remote is `origin`,
+    /// or sorts first, and nothing chosen names a configured remote), the same step also
+    /// writes the remote active before into [`ACTIVE_REMOTE_KEY`] (`git config --local`),
+    /// a name `git remote` listed before the add. With no remote before, nothing is
+    /// written: the new remote is active by the default.
     pub async fn remote_add(&self, name: &str, url: &str) -> Result<()> {
         let remote = GithubRemote::parse(url);
         let spec = StepSpec {
@@ -577,9 +584,32 @@ impl RepoWriter {
         self.step(spec, async |turn| {
             let remote = remote?;
             check_remote_name(turn, name).await?;
+            let remotes = remote_names(turn, &CancelToken::new()).await?;
+            // The active remote before the add, kept when the add alone would move it.
+            let kept = match active_remote(turn, &remotes)? {
+                Some(before) => {
+                    let mut after = remotes.clone();
+                    after.push(name.to_string());
+                    let gix = turn.repo().gix_for_read()?;
+                    let moved = crate::read::refs::active_remote(&gix, &after) != Some(before.clone());
+                    moved.then_some(before)
+                }
+                None => None,
+            };
             turn.run(GitCmd::new(["remote", "add", "--", name, &remote.url]))
-                .await
-                .map(|_| ())
+                .await?;
+            if let Some(before) = kept {
+                turn.run(GitCmd::new([
+                    "config",
+                    "--local",
+                    "--replace-all",
+                    "--",
+                    ACTIVE_REMOTE_KEY,
+                    before.as_str(),
+                ]))
+                .await?;
+            }
+            Ok(())
         })
         .await
     }

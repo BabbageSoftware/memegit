@@ -47,8 +47,8 @@ pub(crate) struct RefsRecord {
     /// `RemoteAdd`: the `remote.<name>.<var>` entries of the repository's config file, in
     /// file order; `None` for a setting written without a value.
     pub remote_config: Vec<(String, Option<String>)>,
-    /// `RemoteSetActive`: the values of `memegit.activeRemote` in the repository's config
-    /// file, in file order. A value is kept only when it is inside the remote-name rule and
+    /// `RemoteSetActive` and `RemoteAdd`: the values of `memegit.activeRemote` in the
+    /// repository's config file, in file order. A value is kept only when it is inside the remote-name rule and
     /// names a configured remote; any other (which could be a password or a token, even one
     /// shaped like a name) is kept as `None`, as is a setting written without a value.
     pub active_remote: Vec<Option<String>>,
@@ -153,6 +153,8 @@ pub(crate) fn record(
         (K::RemoteAdd, StepArgs::RemoteAdd { name, .. }) => {
             let gix = repo.gix_for_read()?;
             record.remote_config = section_config(&gix, "remote", name)?;
+            // The add may also keep the active remote where it was, in the key.
+            record.active_remote = active_remote_values(&gix)?;
             opened = Some(gix);
         }
         (K::RemoteSetActive, _) => {
@@ -1454,7 +1456,9 @@ fn undo_delete(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
 
 /// Add remote: `git remote remove -- <name>`, which also deletes the remote's branches and
 /// every setting that names it; refused when any of those exist now, or when the remote's
-/// own settings are no longer the ones the add wrote.
+/// own settings are no longer the ones the add wrote. When the add also kept the active
+/// remote where it was (it wrote `memegit.activeRemote`), that key is removed first, once
+/// it still holds what the add wrote; the remote active before the add is active again.
 fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     let StepArgs::RemoteAdd { name, .. } = &ctx.spec.args else {
         return not_supported();
@@ -1462,19 +1466,33 @@ fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     if ctx.after.refs.remote_config.is_empty() {
         return not_supported();
     }
-    let check = all(vec![
-        remote_settings_at(name.clone(), ctx.after.refs.remote_config.clone()),
-        no_remote_branches(name.clone()),
-        not_an_upstream(name.clone()),
-    ]);
-    let run = git(
+    let mut lines = vec![line(format!("Removes the remote {name}."))];
+    let mut actions = Vec::new();
+    // What the add wrote: the key changed, to one remote's name that is not the one added.
+    let (before, after) = (&ctx.before.refs.active_remote, &ctx.after.refs.active_remote);
+    let kept = match after.as_slice() {
+        [Some(kept)] if before != after && kept != name => Some(kept.clone()),
+        _ => None,
+    };
+    let remove = git(
         PreviewKey::UndoRemoteRemove,
         &["remote", "remove", "--", name],
     );
-    Ok(planned(
-        vec![line(format!("Removes the remote {name}."))],
-        vec![action(run, check)],
-    ))
+    let remove_checks = vec![
+        remote_settings_at(name.clone(), ctx.after.refs.remote_config.clone()),
+        no_remote_branches(name.clone()),
+        not_an_upstream(name.clone()),
+    ];
+    if let Some(kept) = kept {
+        let unset = git(
+            PreviewKey::UndoActiveRemoteUnset,
+            &["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY],
+        );
+        actions.push(action(unset, active_remote_at(after.clone())));
+        lines.push(line(format!("{kept} stays the active remote.")));
+    }
+    actions.push(action(remove, all(remove_checks)));
+    Ok(planned(lines, actions))
 }
 
 /// Make a remote active: `memegit.activeRemote` back to what it was before (unset, or its
