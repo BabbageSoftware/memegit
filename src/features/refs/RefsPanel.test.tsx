@@ -153,6 +153,22 @@ test("the current branch's line is highlighted along its whole width; another li
   expect(within(main).getByText("HEAD")).toBeTruthy();
 });
 
+test("on the current branch's line the counts and the menu button are fg; on another line they stay fg-muted", async () => {
+  commands.refsList.mockResolvedValue({ ...refs, locals: refs.locals.map((b) => ({ ...b, ahead: 1, behind: 1 })) });
+  render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onMenu={() => {}} />);
+  await screen.findByText("feat/x");
+  const counts = (name: RegExp) => within(lineBox(name)).getByText("↑1 ↓1");
+  const menu = (label: string) => screen.getByRole("button", { name: label });
+  expect(counts(/^main/).classList.contains("text-fg")).toBe(true);
+  expect(counts(/^main/).classList.contains("text-fg-muted")).toBe(false);
+  expect(menu("Actions for main").classList.contains("text-fg")).toBe(true);
+  expect(menu("Actions for main").classList.contains("text-fg-muted")).toBe(false);
+  expect(counts(/^feat\/x/).classList.contains("text-fg-muted")).toBe(true);
+  expect(counts(/^feat\/x/).classList.contains("text-fg")).toBe(false);
+  expect(menu("Actions for feat/x").classList.contains("text-fg-muted")).toBe(true);
+  expect(menu("Actions for feat/x").classList.contains("text-fg")).toBe(false);
+});
+
 test("with HEAD detached no line is highlighted", async () => {
   commands.refsList.mockResolvedValue({ ...refs, head: { Detached: oid("e") }, locals: refs.locals.map((b) => ({ ...b, is_head: false })) });
   render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);

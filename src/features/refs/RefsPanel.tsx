@@ -393,7 +393,8 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press
         <span className="truncate">{b.name}</span>
         {(b.ahead > 0 || b.behind > 0) && (
           <span
-            className="shrink-0 text-xs text-fg-muted tabular-nums"
+            // On the current branch's tint secondary text is fg: fg-muted would not keep 4.5:1.
+            className={`shrink-0 text-xs tabular-nums ${b.is_head ? "text-fg" : "text-fg-muted"}`}
             title={`${b.ahead} ahead of and ${b.behind} behind ${b.upstream ?? "its upstream"}`}
           >
             {b.ahead > 0 && `↑${b.ahead}`}
@@ -517,7 +518,7 @@ function Item({ current, onClick, onDoubleClick, onPress, onMenu, menuLabel, tit
           aria-label={menuLabel}
           aria-haspopup="menu"
           title={menuLabel}
-          className="shrink-0 px-2 text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+          className={`shrink-0 px-2 ${current ? "text-fg" : "text-fg-muted"} hover:text-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent`}
           onClick={(e: MouseEvent) => {
             const box = e.currentTarget.getBoundingClientRect();
             onMenu(box.left, box.bottom);

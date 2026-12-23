@@ -110,6 +110,14 @@ body {
   [contenteditable]:not([contenteditable="false"], [aria-readonly="true"]) {
     cursor: text;
   }
+  /* A button, and a part of an editable region that is not editable (a widget), show
+     the arrow even inside text entry. */
+  button,
+  button *,
+  [contenteditable="false"],
+  [contenteditable="false"] * {
+    cursor: default;
+  }
 }
 
 /* Operation log rows: off-screen rows skip layout and painting, for up to the 500
