@@ -1374,12 +1374,18 @@ export type PromptWithdrawn = {
 	prompt_id: number,
 };
 
-/**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
+/**
+ *  Where a push of a branch (the current one when none is named) goes: see
+ *  [`RepoWriter::push_target`].
+ */
 export type PushTarget = PushTarget_Serialize | PushTarget_Deserialize;
 
-/**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
+/**
+ *  Where a push of a branch (the current one when none is named) goes: see
+ *  [`RepoWriter::push_target`].
+ */
 export type PushTarget_Deserialize = {
-	/**  The local branch pushed: the current branch, e.g. `main`. */
+	/**  The local branch pushed, e.g. `main`: the one named, else the current branch. */
 	source: string,
 	/**  The commit `source` is at: what the push sends. */
 	source_oid: string,
@@ -1402,9 +1408,12 @@ export type PushTarget_Deserialize = {
 	sets_upstream: boolean,
 };
 
-/**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
+/**
+ *  Where a push of a branch (the current one when none is named) goes: see
+ *  [`RepoWriter::push_target`].
+ */
 export type PushTarget_Serialize = {
-	/**  The local branch pushed: the current branch, e.g. `main`. */
+	/**  The local branch pushed, e.g. `main`: the one named, else the current branch. */
 	source: string,
 	/**  The commit `source` is at: what the push sends. */
 	source_oid: string,

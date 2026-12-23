@@ -922,10 +922,11 @@ async fn check_remote_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Where a push of the current branch goes: see [`RepoWriter::push_target`].
+/// Where a push of a branch (the current one when none is named) goes: see
+/// [`RepoWriter::push_target`].
 #[derive(serde::Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub struct PushTarget {
-    /// The local branch pushed: the current branch, e.g. `main`.
+    /// The local branch pushed, e.g. `main`: the one named, else the current branch.
     pub source: String,
     /// The commit `source` is at: what the push sends.
     pub source_oid: String,
