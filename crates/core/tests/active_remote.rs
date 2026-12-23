@@ -834,10 +834,11 @@ async fn a_branch_with_no_commits_yet_pulls_as_any_other_once_it_has_an_upstream
     ours.git(&["config", "branch.main.remote", "origin"]);
     ours.git(&["config", "branch.main.merge", "refs/heads/other"]);
     let (writer, oplog) = ours.writer();
-    writer
+    let outcome = writer
         .pull(None, ignore(), &CancelToken::new())
         .await
         .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
     assert_eq!(rev(&ours, "main"), other);
     assert!(last_command(&oplog, " pull").ends_with(" pull --progress"));
 
@@ -851,10 +852,11 @@ async fn a_branch_with_no_commits_yet_pulls_as_any_other_once_it_has_an_upstream
     ours.git(&["config", "branch.main.remote", "origin"]);
     ours.git(&["config", "branch.main.merge", "refs/heads/other"]);
     let (writer, oplog) = ours.writer();
-    writer
+    let outcome = writer
         .pull(None, ignore(), &CancelToken::new())
         .await
         .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
     assert_eq!(rev(&ours, "main"), first);
     assert!(last_command(&oplog, " pull").ends_with(" pull --progress -- fork refs/heads/main"));
 
@@ -865,10 +867,11 @@ async fn a_branch_with_no_commits_yet_pulls_as_any_other_once_it_has_an_upstream
     ours.git(&["config", "branch.main.remote", "gone-remote-x"]);
     ours.git(&["config", "branch.main.merge", "refs/heads/other"]);
     let (writer, oplog) = ours.writer();
-    writer
+    let outcome = writer
         .pull(None, ignore(), &CancelToken::new())
         .await
         .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
     assert_eq!(rev(&ours, "main"), first);
     assert!(last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"));
     assert_nowhere("gone-remote-x", &oplog, &writer, "");
@@ -880,10 +883,11 @@ async fn a_branch_with_no_commits_yet_pulls_as_any_other_once_it_has_an_upstream
     let bare = TestRepo::new();
     bare.git(&["remote", "add", "origin", &remote.url()]);
     let (writer, oplog) = bare.writer();
-    writer
+    let outcome = writer
         .pull(None, ignore(), &CancelToken::new())
         .await
         .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
     assert_eq!(rev(&bare, "main"), first);
     assert!(last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"));
 }
