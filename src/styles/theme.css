@@ -153,3 +153,34 @@ body {
     opacity: 0.4;
   }
 }
+
+/* A failure arriving in the status bar flashes once: for 600 ms its background is the
+   danger colour behind surface-coloured text (the pair keeps 4.5:1), then it is back,
+   with no frames in between. Two names for one animation, so switching the class
+   restarts it. None under reduced motion: the mark and the colour stay. */
+.mg-flash-a {
+  animation: mg-flash-a 600ms 1;
+}
+.mg-flash-b {
+  animation: mg-flash-b 600ms 1;
+}
+@keyframes mg-flash-a {
+  from,
+  to {
+    background-color: var(--mg-danger);
+    color: var(--mg-surface);
+  }
+}
+@keyframes mg-flash-b {
+  from,
+  to {
+    background-color: var(--mg-danger);
+    color: var(--mg-surface);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mg-flash-a,
+  .mg-flash-b {
+    animation: none;
+  }
+}
