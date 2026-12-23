@@ -1187,7 +1187,7 @@ test("tab bar with settings", () => {
       {
         "danger": false,
         "disabled": false,
-        "text": "⚙",
+        "text": "",
         "title": "Settings",
       },
     ]

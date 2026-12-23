@@ -119,6 +119,41 @@ test("each tab shows the repository icon before its name; the active one has the
   expect(screen.getByRole("navigation").className).toMatch(/\bborder-line\b/);
 });
 
+test("the palette and settings buttons show 18 px icons; their names are unchanged", () => {
+  render(
+    <TabBar
+      tabs={[tab(1, "alpha")]}
+      activeId={1}
+      onActivate={() => {}}
+      onClose={() => {}}
+      onOpen={() => {}}
+      onInit={() => {}}
+      onClone={() => {}}
+      onSettings={() => {}}
+      onPalette={() => {}}
+    />,
+  );
+  const palette = screen.getByRole("button", { name: "Command palette" });
+  expect(palette.querySelectorAll("svg")).toHaveLength(1);
+  expect(palette.querySelector("svg")!.getAttribute("class")).toMatch(/\bsize-\[18px\]/);
+  expect(palette.textContent).toBe("⌘K");
+  // The key text sits in a kbd-like box at text-sm.
+  const key = within(palette).getByText("⌘K");
+  for (const c of ["text-sm", "rounded-sm", "border", "border-border", "px-1", "leading-none"]) expect(key.className.split(" ")).toContain(c);
+
+  const settings = screen.getByRole("button", { name: "Settings" });
+  expect(settings.querySelectorAll("svg")).toHaveLength(1);
+  expect(settings.querySelector("svg")!.getAttribute("class")).toMatch(/\bsize-\[18px\]/);
+  expect(settings.textContent).toBe("");
+  expect(settings.getAttribute("title")).toBe("Settings");
+
+  for (const b of [palette, settings]) {
+    for (const c of ["text-fg-muted", "hover:text-fg", "hover:bg-raised", "focus-visible:outline-2", "focus-visible:-outline-offset-2", "focus-visible:outline-accent"]) {
+      expect(b.className.split(" ")).toContain(c);
+    }
+  }
+});
+
 test("the tab list holds only tabs; arrows move between them and Delete closes one", () => {
   const onActivate = vi.fn();
   const onClose = vi.fn();
