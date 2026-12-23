@@ -46,7 +46,7 @@ import { confirm } from "../confirm/confirm";
 import { askCover } from "../confirm/cover";
 import { ConflictEditor } from "../conflicts/ConflictEditor";
 import { dropDraft, getDraft, storedDraftPaths, useStopNumber } from "../conflicts/drafts";
-import { closeOnEscape, DiffBar } from "../diff/DiffBar";
+import { closeOnEscape, DiffBar, type CentreShown } from "../diff/DiffBar";
 import { DiffView } from "../diff/DiffView";
 import { FIRST_BAR, SECOND_BAR } from "../layout/bars";
 import { saveView, viewOf } from "../layout/viewState";
@@ -66,11 +66,8 @@ type Props = {
   repoId: RepoId;
   /** Where the diff is shown; below the lists when absent. */
   diffHost?: HTMLElement | null;
-  /**
-   * Told when a diff or the conflict editor comes into view, with a function that closes
-   * it, and told `null` when none is shown any more.
-   */
-  onDiffOpen?: (close: (() => void) | null) => void;
+  /** Told what the centre shows whenever that changes (see `CentreShown`). */
+  onDiffOpen?: (shown: CentreShown) => void;
   /** HEAD as the workspace last read it, for the top line; null until it has. */
   head?: HeadState | null;
 };
@@ -101,10 +98,10 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
   const scroller = useRef<HTMLDivElement>(null);
   // The file whose diff was open when this tab was last shown: opened again once listed.
   const restore = useRef(viewOf(repoId).changesFile);
+  // Its path until the first status (or its failure) is in, or the restore is given up.
+  const [restoring, setRestoring] = useState<string | null>(() => restore.current?.path ?? null);
   const tellOpen = useRef(onDiffOpen);
   tellOpen.current = onDiffOpen;
-  // Whether the first status (or its failure) is in: then the workspace hears if nothing is open.
-  const firstRead = useRef(true);
 
   const alive = useRef(true);
   // Aborted when the panel closes or the repository goes away: withdraws its confirmations.
@@ -138,7 +135,7 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
     const kept = restore.current;
     restore.current = null;
     if (kept && !c && listed(s, kept)) show(kept);
-    else nothingOpenOnFirstRead();
+    setRestoring(null);
     setConflict((open) => (open && !s.conflicted.includes(open) ? null : open));
     // Drafts of files no longer conflicted (resolved or ended elsewhere) cannot be used.
     for (const path of storedDraftPaths(repoId)) {
@@ -150,13 +147,6 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
         detail: null,
       });
     }
-  }
-
-  /** After the first read, with nothing chosen: the workspace's cover, if it waited for a diff, goes. */
-  function nothingOpenOnFirstRead() {
-    if (!firstRead.current) return;
-    firstRead.current = false;
-    if (!chosen.current) tellOpen.current?.(null);
   }
 
   /** Reads `c`'s diff; returns the request's number. */
@@ -245,7 +235,9 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
         failed: () => {
           if (!alive.current) return;
           setStatusFailed(true);
-          nothingOpenOnFirstRead();
+          // Nothing to restore into: given up, so the centre is not left waiting.
+          restore.current = null;
+          setRestoring(null);
         },
       }),
       onRepoChanged(repoId, (scopes) => {
@@ -272,13 +264,16 @@ export function ChangesPanel({ repoId, diffHost, onDiffOpen, head = null }: Prop
   closeShown.current = () => {
     close();
     setConflict(null);
+    // A restore not yet done is given up, and the file forgotten (`close` forgets it).
+    restore.current = null;
+    setRestoring(null);
   };
-  // Before paint, so the graph is never shown covered without being inert, or the reverse.
+  // The one place the workspace hears what the centre shows, so no status can contradict
+  // it. Before paint, so the graph is never shown covered without being inert, or the reverse.
   useLayoutEffect(() => {
-    if (!covering) return;
-    tellOpen.current?.(() => closeShown.current());
-    return () => tellOpen.current?.(null);
-  }, [covering]);
+    tellOpen.current?.(covering || restoring !== null ? { close: () => closeShown.current(), waiting: covering ? null : restoring } : null);
+  }, [covering, restoring]);
+  useLayoutEffect(() => () => tellOpen.current?.(null), []);
 
   // Once per status, not per render: the different paths in the three lists.
   const changed = useMemo(() => (status ? countPaths(status) : 0), [status]);

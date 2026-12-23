@@ -23,6 +23,7 @@ const commands = vi.hoisted(() => ({
   commit: vi.fn(),
   opCancel: vi.fn(),
   forecast: vi.fn(),
+  fileRead: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -49,6 +50,7 @@ vi.mock("../../measure/measure", () => ({
 }));
 vi.mock("../diff/DiffEditor", () => ({
   default: ({ text }: { text: string }) => <pre data-testid="diff-editor">{text}</pre>,
+  TextEditor: () => <div data-testid="text-editor" />,
 }));
 
 import { viewActions } from "../actions/appActions";
@@ -882,11 +884,13 @@ test("back on a tab whose changes' file was open, the graph is covered from the 
   render(<Workspace repoId={5} onError={() => {}} />);
   await screen.findByRole("region", { name: "History" });
   // Nothing is read yet, and the graph is already covered.
-  expect(screen.queryByText("w.txt")).toBeNull();
+  expect(screen.queryByRole("list", { name: "Unstaged changes" })).toBeNull();
   expect(coverShown()).toBe(true);
   expect(covered()).toBe(true);
-  // A first bar stands in until the diff is there.
-  expect((cover().firstElementChild as HTMLElement).style.height).toBe("30px");
+  // A first bar stands in until the diff is there: the file, Loading diff…, Close diff.
+  const bar = within(cover()).getByRole("button", { name: "Close diff" }).parentElement!;
+  expect(bar.style.height).toBe("30px");
+  expect([...bar.children].map((c) => c.textContent)).toEqual(["w.txt", "Loading diff…", "×"]);
   await act(async () => status.resolve(STATUS));
   expect((await screen.findByTestId("diff-editor")).textContent).toBe("worktree line");
   expect(coverShown()).toBe(true);
@@ -962,4 +966,106 @@ test("a diff that opens while the focus is in the graph takes the focus; one ope
   fireEvent.click(line);
   await screen.findByTestId("diff-editor");
   expect(document.activeElement).toBe(line);
+});
+
+test("a conflicted file opened after a restored diff stays in the centre when the status is read again", async () => {
+  commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+  commands.fileRead.mockResolvedValue("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> feat\n");
+  // Each read says something new (the store passes on only a status that changed): one more file.
+  let reads = 0;
+  commands.status.mockImplementation(() =>
+    Promise.resolve({
+      ...STATUS,
+      unstaged: [...STATUS.unstaged, ...Array.from({ length: reads++ }, (_, i) => ({ path: `n${i}.txt`, old_path: null, kind: "Modified" }))],
+      conflicted: ["c.txt"],
+      in_progress: "Merge",
+    }),
+  );
+  saveView(5, { changesFile: { side: "Unstaged", path: "w.txt" } });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  expect((await screen.findByTestId("diff-editor")).textContent).toBe("worktree line");
+  fireEvent.click(screen.getByTitle("Resolve c.txt"));
+  const editor = await screen.findByRole("region", { name: "Resolve c.txt" });
+  expect(history().contains(editor)).toBe(true);
+  expect(coverShown()).toBe(true);
+  // Another status (a watcher event, a Save, a Take): nothing it says closes the centre.
+  await emit("changed", { id: 5, scopes: ["Worktree", "Index"] });
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(await screen.findByText("n0.txt")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Resolve c.txt" })).toBeTruthy();
+  expect(coverShown()).toBe(true);
+  expect(covered()).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "Close editor" }));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(coverShown()).toBe(false);
+  fireEvent.click(within(screen.getByRole("list", { name: "Unstaged changes" })).getByText("w.txt"));
+  await screen.findByTestId("diff-editor");
+  expect(coverShown()).toBe(true);
+  expect(covered()).toBe(true);
+});
+
+test("Search commits while a restore is pending forgets it: the graph stays shown and the search keeps the focus", async () => {
+  commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+  const status = held<typeof STATUS>();
+  commands.status.mockReturnValue(status.promise);
+  saveView(5, { changesFile: { side: "Unstaged", path: "w.txt" } });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByRole("region", { name: "History" });
+  expect(coverShown()).toBe(true);
+  act(() => viewActions(workspaceContext()!).find((a) => a.id === "view.search")!.run());
+  const search = screen.getByRole("searchbox", { name: "Search commits" });
+  expect(coverShown()).toBe(false);
+  expect(document.activeElement).toBe(search);
+  expect(viewOf(5).changesFile).toBeNull();
+  await act(async () => status.resolve(STATUS));
+  await screen.findByText("w.txt");
+  await frame();
+  expect(coverShown()).toBe(false);
+  expect(covered()).toBe(false);
+  expect(screen.queryByTestId("diff-editor")).toBeNull();
+  expect(document.activeElement).toBe(search);
+});
+
+test("the waiting cover's Close diff and Escape drop the restore, and the later status does not cover again", async () => {
+  commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+  for (const how of ["button", "Escape"] as const) {
+    const status = held<typeof STATUS>();
+    commands.status.mockReturnValue(status.promise);
+    saveView(5, { changesFile: { side: "Unstaged", path: "w.txt" } });
+    render(<Workspace repoId={5} onError={() => {}} />);
+    await screen.findByRole("region", { name: "History" });
+    expect(coverShown()).toBe(true);
+    if (how === "button") fireEvent.click(within(cover()).getByRole("button", { name: "Close diff" }));
+    else fireEvent.keyDown(within(cover()).getByRole("region", { name: "Diff" }), { key: "Escape" });
+    expect(coverShown(), how).toBe(false);
+    expect(covered(), how).toBe(false);
+    await act(async () => status.resolve(STATUS));
+    await screen.findByText("w.txt");
+    await frame();
+    expect(coverShown(), how).toBe(false);
+    expect(screen.queryByTestId("diff-editor"), how).toBeNull();
+    cleanup();
+    resetViews();
+  }
+});
+
+test("a failed status read uncovers a waiting cover", async () => {
+  commands.status.mockRejectedValue({ kind: "Io", message: "no", detail: null });
+  saveView(5, { changesFile: { side: "Unstaged", path: "w.txt" } });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByRole("region", { name: "History" });
+  await screen.findByText("Could not read the working changes.");
+  expect(coverShown()).toBe(false);
+  expect(covered()).toBe(false);
+});
+
+test("a failed read of the commit's details uncovers a waiting cover", async () => {
+  commands.commitDetails.mockRejectedValue({ kind: "Io", message: "no such commit", detail: null });
+  saveView(5, { selectedOid: oidOf(9_000), commitFile: { oid: oidOf(9_000), path: "f.txt" } });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByRole("region", { name: "History" });
+  await screen.findByText("Could not read this commit.");
+  expect(coverShown()).toBe(false);
+  expect(covered()).toBe(false);
 });

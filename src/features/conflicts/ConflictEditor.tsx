@@ -396,7 +396,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
 
   const busy = running !== null;
   const busyTitle = busy ? `Wait for “${running}” to finish` : undefined;
-  const button = "rounded border border-border px-2 py-px hover:bg-surface disabled:opacity-50 disabled:hover:bg-transparent";
+  const button = "rounded border border-border px-2 py-px hover:bg-raised disabled:opacity-50 disabled:hover:bg-transparent";
   const takeButtons = (
     <>
       <button className={button} disabled={busy} title={busyTitle} onClick={() => take("Ours")}>

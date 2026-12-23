@@ -7,6 +7,14 @@ import type { KeyboardEvent } from "react";
 import { FIRST_BAR } from "../layout/bars";
 import { topLayer } from "../layout/layers";
 
+/**
+ * What a panel tells the workspace the centre shows, from one place in the panel: a diff
+ * or the conflict editor (`waiting: null`), or a remembered file still being restored
+ * (`waiting`: its path), with `close`, which closes it or gives up the restore; or
+ * `null` for nothing.
+ */
+export type CentreShown = { close: () => void; waiting: string | null } | null;
+
 type Props = {
   path: string;
   /** What is compared, or that it is loading; absent when there is nothing to say. */
