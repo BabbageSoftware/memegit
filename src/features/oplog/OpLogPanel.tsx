@@ -7,7 +7,8 @@
  * while the bottom panel shows it, so a hidden log holds no entries.
  *
  * On mount it listens for `OpLogAdded` first, then reads the kept entries; an entry heard
- * both ways is listed once (by `seq`). The core keeps at most 500 entries, each output
+ * both ways is listed once (by `seq`). A background fetch's line (auto fetch) is marked
+ * `automatic`; one that `replaces` another takes its place. The core keeps at most 500 entries, each output
  * capped at 64 KiB and already redacted; the panel keeps no more than the core does
  * ({@link MAX_ENTRIES}, the newest), renders one line per entry and per step, and the
  * output of the entries opened only, in a bounded region that scrolls. The steps come
@@ -34,10 +35,14 @@ import { timelineRows } from "./timeline";
 /** As many entries as the core keeps (`oplog::MAX_ENTRIES`). */
 export const MAX_ENTRIES = 500;
 
-/** `list` plus `added`, each `seq` once, oldest first, at most {@link MAX_ENTRIES}. */
+/**
+ * `list` plus `added`, each `seq` once, oldest first, at most {@link MAX_ENTRIES}; an entry
+ * another one replaces (a background fetch's failure streak keeps one line) is left out.
+ */
 function merge(list: OpLogEntry[], added: OpLogEntry[]): OpLogEntry[] {
   const bySeq = new Map<number, OpLogEntry>();
   for (const e of [...list, ...added]) bySeq.set(e.seq, e);
+  for (const e of [...bySeq.values()]) if (typeof e.replaces === "number") bySeq.delete(e.replaces);
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq).slice(-MAX_ENTRIES);
 }
 

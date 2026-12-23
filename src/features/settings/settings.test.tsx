@@ -12,6 +12,7 @@ const commands = vi.hoisted(() => ({
   settingsSetTheme: vi.fn(),
   settingsSetGraphCommitLimit: vi.fn(),
   settingsSetMergeFastForward: vi.fn(),
+  settingsSetAutoFetchSeconds: vi.fn((seconds: number) => Promise.resolve(seconds === 0 ? 0 : Math.min(Math.max(seconds, 10), 3600))),
   promptCurrent: vi.fn(() => Promise.resolve([])),
   promptAnswer: vi.fn(() => Promise.resolve(null)),
 }));
@@ -150,6 +151,7 @@ test("the settings dialog traps Tab, closes on Escape, restores focus and is ine
   const close = screen.getByRole("button", { name: "Close" });
   const limit = screen.getByRole("textbox", { name: "Commits loaded per repository" });
   const apply = screen.getByRole("button", { name: "Apply" });
+  const autoFetch = screen.getByRole("textbox", { name: "Fetch automatically every seconds" });
   const fastForward = screen.getByRole("checkbox", { name: "Fast-forward merges when possible" });
   expect(document.activeElement).toBe(system);
   fireEvent.keyDown(system, { key: "Tab" });
@@ -157,6 +159,8 @@ test("the settings dialog traps Tab, closes on Escape, restores focus and is ine
   fireEvent.keyDown(limit, { key: "Tab" });
   expect(document.activeElement).toBe(apply);
   fireEvent.keyDown(apply, { key: "Tab" });
+  expect(document.activeElement).toBe(autoFetch);
+  fireEvent.keyDown(autoFetch, { key: "Tab" });
   expect(document.activeElement).toBe(fastForward);
   fireEvent.keyDown(fastForward, { key: "Tab" });
   expect(document.activeElement).toBe(close);
@@ -365,4 +369,51 @@ test("the fast-forward setting read at launch is held; a choice made before the 
   await act(async () => answer({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: true }));
   await settle();
   expect(seen.at(-1)).toBe(false);
+});
+
+const AUTO_FETCH_HELP = "0 turns it off. A background fetch never asks for a password and never interrupts what you are doing.";
+
+test("the auto fetch field reads Fetch automatically every N seconds, with its help, and saves what the core keeps", async () => {
+  commands.settingsGet.mockResolvedValue({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: false, auto_fetch_seconds: 60 });
+  const report = vi.fn();
+  render(<SettingsDialog onClose={() => {}} onError={report} />);
+  await settle();
+  const field = screen.getByRole("textbox", { name: "Fetch automatically every seconds" }) as HTMLInputElement;
+  expect(field.value).toBe("60");
+  expect(field.closest("form")!.textContent).toContain("Fetch automatically every");
+  expect(field.closest("form")!.textContent).toContain("seconds");
+  expect(document.getElementById(field.getAttribute("aria-describedby")!.split(" ")[0])!.textContent).toBe(AUTO_FETCH_HELP);
+
+  fireEvent.change(field, { target: { value: "0" } });
+  fireEvent.submit(field.form!);
+  await settle();
+  expect(commands.settingsSetAutoFetchSeconds).toHaveBeenLastCalledWith(0);
+  expect(field.value).toBe("0");
+
+  // Kept between 10 and 3600: the field shows what the core saved.
+  fireEvent.change(field, { target: { value: "5" } });
+  fireEvent.blur(field);
+  await settle();
+  expect(commands.settingsSetAutoFetchSeconds).toHaveBeenLastCalledWith(5);
+  expect(field.value).toBe("10");
+  fireEvent.change(field, { target: { value: "99999999999" } });
+  fireEvent.submit(field.form!);
+  await settle();
+  expect(commands.settingsSetAutoFetchSeconds).toHaveBeenLastCalledWith(3600);
+  expect(field.value).toBe("3600");
+
+  // Not a whole number: refused in words, left as typed, nothing saved.
+  const calls = commands.settingsSetAutoFetchSeconds.mock.calls.length;
+  fireEvent.change(field, { target: { value: "soon" } });
+  fireEvent.submit(field.form!);
+  await settle();
+  expect(screen.getByRole("alert").textContent).toBe("Enter a whole number of seconds: 0, or from 10 to 3600.");
+  expect(field.value).toBe("soon");
+  expect(commands.settingsSetAutoFetchSeconds.mock.calls.length).toBe(calls);
+
+  commands.settingsSetAutoFetchSeconds.mockRejectedValueOnce({ kind: "Io", message: "Could not save settings.", detail: null });
+  fireEvent.change(field, { target: { value: "120" } });
+  fireEvent.submit(field.form!);
+  await settle();
+  expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: "Could not save settings." }));
 });

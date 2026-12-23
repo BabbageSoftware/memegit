@@ -39,6 +39,7 @@ export const EntryRow = memo(function EntryRow({ entry: e, expanded, marked, mar
         <bdi data-command="" className="min-w-0 flex-1 truncate">
           {visibleText(e.command)}
         </bdi>
+        {e.automatic && <span className="shrink-0 text-fg-muted">automatic</span>}
         <span className={`shrink-0 ${e.exit_code === 0 ? "text-fg-muted" : "text-danger"}`}>{entryStatus(e)}</span>
       </button>
       {expanded && (

@@ -39,6 +39,7 @@ import { NameDialog } from "../refs/BranchDialog";
 import { useBusyTitle } from "../refs/RefMenu";
 import { describeHead } from "../status/head";
 import { stepsOf, subscribeSteps } from "../steps/store";
+import { useFetchState, withLastFetched } from "./autoFetch";
 
 export { pushWithForceOffer } from "./push";
 
@@ -64,13 +65,17 @@ const button =
  * status bar); until then Undo shows `Undo…`, and the dialog reads the plan when opened.
  * The head line follows the workspace's references read, so it may lead or lag the
  * status bar by one read. Terminal shows the bottom panel's terminal; it is not a write and never waits.
+ * Fetch's tip ends with `Last fetched HH:MM` once the repository has been fetched in this
+ * run, by hand or automatically (`autoFetch.ts`).
  */
 export function Toolbar({ bench, refs, name, head }: Props) {
   const repoId = bench.repoId;
   const busy = useBusyTitle(repoId);
   const steps = useSyncExternalStore(subscribeSteps, () => stepsOf(repoId));
   const undo = undoAction(repoId, steps, busy);
-  const [fetch, pull, push, branch, stash, pop] = toolbarActions(bench, refs, name, busy);
+  const [fetchAction, pull, push, branch, stash, pop] = toolbarActions(bench, refs, name, busy);
+  const lastFetched = useFetchState(repoId).lastFetchedMs;
+  const fetch = fetchAction.title ? { ...fetchAction, title: withLastFetched(fetchAction.title, lastFetched) } : fetchAction;
   const terminal: Action = {
     kind: "run",
     id: "panel.terminal",

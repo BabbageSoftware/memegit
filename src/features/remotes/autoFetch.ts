@@ -1,0 +1,122 @@
+/**
+ * Auto fetch as the interface sees it. The timer runs in the core; the interface never
+ * runs it, never passes the interval, and never takes part in a background fetch's write
+ * (the write gate does not see it: no button is disabled, no write refused, no progress
+ * toast). Here:
+ *
+ * - each repository's fetch status: whether its background fetches are failing (the
+ *   status bar's `Auto fetch failing`) and when it was last fetched (the Fetch button's
+ *   `Last fetched HH:MM`), read from the core once per repository and kept current by
+ *   `FetchStatusChanged`;
+ * - the one notification of a failure streak (`AutoFetchFailed`): `Auto fetch failed for
+ *   REPOSITORY`, with Git's output and its operation log line. It stays out of the status
+ *   bar, so the receipt of the person's last action stays there;
+ * - whether the window is visible (`visibilitychange`), which the timer pauses on.
+ *
+ * Started once, from `main.tsx`; until then nothing is asked and every status is the
+ * default.
+ */
+import { useEffect, useSyncExternalStore } from "react";
+import { commands, events, type RepoId } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { addNotification } from "../notify/store";
+
+export type FetchState = {
+  failing: boolean;
+  /** Milliseconds since the Unix epoch, or null before the first fetch of the run. */
+  lastFetchedMs: number | null;
+};
+
+const NONE: FetchState = { failing: false, lastFetchedMs: null };
+
+let statuses: ReadonlyMap<RepoId, FetchState> = new Map();
+/** The repositories whose status was asked for or told. */
+const known = new Set<RepoId>();
+const listeners = new Set<() => void>();
+let started = false;
+let report: (e: unknown) => void = () => {};
+let onVisibility: (() => void) | null = null;
+
+function set(id: RepoId, status: { failing: boolean; last_fetched_ms?: number | null }) {
+  known.add(id);
+  statuses = new Map(statuses).set(id, { failing: status.failing, lastFetchedMs: status.last_fetched_ms ?? null });
+  for (const l of [...listeners]) l();
+}
+
+function subscribe(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+}
+
+/**
+ * Listens for the core's fetch status and failures, and tells it when the window is
+ * shown or hidden. Once per run; `onError` hears a command that failed.
+ */
+export function startAutoFetch(onError: (e: unknown) => void): void {
+  if (started) return;
+  started = true;
+  report = onError;
+  events.fetchStatusChanged.listen(({ payload }) => set(payload.id, payload.status)).catch(onError);
+  events.autoFetchFailed.listen(({ payload }) => notifyAutoFetchFailed(payload.id, payload.error)).catch(onError);
+  onVisibility = () => {
+    commands.windowVisible(document.visibilityState !== "hidden").then(
+      () => {},
+      (e) => onError(toCoreError(e)),
+    );
+  };
+  document.addEventListener("visibilitychange", onVisibility);
+}
+
+/** The one notification of a failure streak: kept out of the status bar's receipt. */
+export function notifyAutoFetchFailed(_id: RepoId, error: unknown): void {
+  const err = toCoreError(error);
+  addNotification({
+    kind: "error",
+    message: err.message,
+    detail: err.detail ?? null,
+    logEntry: typeof err.log_entry === "number" ? err.log_entry : null,
+    inStatusBar: false,
+  });
+}
+
+/** Repository `id`'s fetch status; asked of the core the first time it is shown. */
+export function useFetchState(id: RepoId | null): FetchState {
+  const all = useSyncExternalStore(subscribe, () => statuses);
+  useEffect(() => {
+    if (!started || id === null || known.has(id)) return;
+    known.add(id);
+    commands.fetchStatus(id).then(
+      (status) => set(id, status),
+      (e) => report(toCoreError(e)),
+    );
+  }, [id]);
+  return (id !== null && all.get(id)) || NONE;
+}
+
+/** Tab `id` closed: its status is dropped. */
+export function forgetFetchState(id: RepoId): void {
+  known.delete(id);
+  if (!statuses.has(id)) return;
+  const next = new Map(statuses);
+  next.delete(id);
+  statuses = next;
+  for (const l of [...listeners]) l();
+}
+
+/** `title` with `Last fetched HH:MM` on a line of its own, when a fetch is known. */
+export function withLastFetched(title: string, lastFetchedMs: number | null): string {
+  if (lastFetchedMs === null) return title;
+  const at = new Date(lastFetchedMs);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${title}\nLast fetched ${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
+/** Tests only: forgets every status and whether it started. */
+export function resetAutoFetchForTests(): void {
+  statuses = new Map();
+  known.clear();
+  started = false;
+  report = () => {};
+  if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
+  onVisibility = null;
+}
