@@ -9,6 +9,7 @@
 //! tests and benchmark.
 
 pub mod commits;
+mod conflict_sides;
 pub mod diff;
 mod file;
 pub mod forecast;
@@ -17,6 +18,7 @@ pub mod renames;
 pub mod status;
 pub mod worktrees;
 
+pub use conflict_sides::{ConflictSides, SideText, conflict_sides};
 pub use file::file_text;
 
 use gix::bstr::BStr;

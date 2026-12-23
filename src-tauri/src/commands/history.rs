@@ -378,6 +378,27 @@ pub async fn file_read(
         })?
 }
 
+/// The conflicted file `path` (repo-relative) as each side has it, read from the index
+/// for the conflict editor's side-by-side view. Read only when `path` is byte for byte a
+/// path the index lists as conflicted now. Reads only, so it tells the interface nothing
+/// changed.
+#[tauri::command]
+pub async fn conflict_sides(
+    state: State<'_, AppState>,
+    id: RepoId,
+    path: String,
+) -> Result<memegit_core::read::ConflictSides, CoreError> {
+    let repo = state.repo(id)?;
+    tauri::async_runtime::spawn_blocking(move || memegit_core::read::conflict_sides(&repo, &path))
+        .await
+        .map_err(|e| CoreError {
+            kind: ErrorKind::Internal,
+            message: "Reading the two sides stopped unexpectedly.".into(),
+            detail: Some(e.to_string()),
+            log_entry: None,
+        })?
+}
+
 /// Saves `contents` as the existing working-tree file `path` (repo-relative).
 /// `expected`: the text `file_read` returned; when given and the file on disk is no
 /// longer exactly that, nothing is written and the save fails as `FileChanged`.

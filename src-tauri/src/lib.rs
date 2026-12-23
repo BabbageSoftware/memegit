@@ -83,6 +83,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::conflict_mark_resolved,
             commands::history::file_read,
             commands::history::file_write,
+            commands::history::conflict_sides,
             commands::remote::prompt_answer,
             commands::remote::prompt_current,
             commands::remote::clone,
