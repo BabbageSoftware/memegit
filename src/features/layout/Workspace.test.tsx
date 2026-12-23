@@ -283,6 +283,15 @@ test("a branch's menu is withdrawn when a references read no longer lists the br
   expect(screen.queryByRole("menu")).toBeNull();
 });
 
+test("a double-click on a branch in the left panel switches to it, through its menu's switch", async () => {
+  commands.branchSwitch.mockResolvedValue(null);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  fireEvent.doubleClick(await screen.findByRole("button", { name: "feat/x" }));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(commands.branchSwitch).toHaveBeenCalledTimes(1);
+  expect(commands.branchSwitch).toHaveBeenCalledWith(5, "feat/x", expect.any(String));
+});
+
 test("the plus beside REMOTE opens Add a remote with the remotes' names taken; a successful add closes it", async () => {
   commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: ["origin"] });
   commands.githubRemoteCheck.mockResolvedValue({ owner: "o", repo: "r" });

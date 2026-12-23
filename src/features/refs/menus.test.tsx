@@ -34,12 +34,12 @@ vi.mock("../../ipc/bindings", () => ({
 import { passArming } from "../../test/clock";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { commitMenuEntries } from "../actions/commitActions";
-import { refMenuEntries } from "../actions/refActions";
+import { refMenuEntries, switchOnDoubleClick } from "../actions/refActions";
 import type { Action } from "../actions/types";
 import { currentGhost } from "../ghost/ghostStore";
 import { CommitMenu } from "../graph/CommitMenu";
 import { clearNotices, Notices } from "../oplog/Notice";
-import type { Workbench } from "./actions";
+import { write, type Workbench } from "./actions";
 import { RefMenu, type RefTarget } from "./RefMenu";
 
 const oid = (c: string) => c.repeat(40);
@@ -304,4 +304,36 @@ test("the pointer gives an enabled item the focus, and never a disabled one", as
   fireEvent.pointerEnter(screen.getByRole("menuitem", { name: "Check out ddddddd" }));
   expect(document.activeElement?.textContent).toBe("Check out ddddddd");
   expect(currentGhost(1)).toBeNull();
+});
+
+test("a double-click on a branch runs its menu's switch: a local branch, and a remote one by its own name", async () => {
+  commands.branchSwitch.mockResolvedValue("Done");
+  switchOnDoubleClick(bench, { kind: "Local", name: "feat", oid: oid("b"), isHead: false });
+  await settle();
+  expect(commands.branchSwitch).toHaveBeenLastCalledWith(1, "feat", expect.any(String));
+  switchOnDoubleClick(bench, { kind: "Remote", name: "origin/main", oid: oid("a") });
+  await settle();
+  expect(commands.branchSwitch).toHaveBeenLastCalledWith(1, "origin/main", expect.any(String));
+  expect(commands.branchSwitch).toHaveBeenCalledTimes(2);
+});
+
+test("a double-click on the current branch, a tag or a stash does nothing", async () => {
+  switchOnDoubleClick(bench, { kind: "Local", name: "main", oid: oid("a"), isHead: true });
+  switchOnDoubleClick(bench, { kind: "Tag", name: "v1", oid: oid("a") });
+  switchOnDoubleClick(bench, { kind: "Stash", index: 0, oid: oid("c"), message: "WIP on main: tidy" });
+  await settle();
+  for (const c of Object.values(commands)) if (c !== commands.status) expect(c).not.toHaveBeenCalled();
+  expect(bench.openDialog).not.toHaveBeenCalled();
+});
+
+test("a double-click on a branch while another write runs says which one, as the menu's switch does, and sends nothing", async () => {
+  render(<Notices />);
+  let finish!: () => void;
+  const first = write(bench, "Fetching origin", () => new Promise<null>((r) => (finish = () => r(null))));
+  switchOnDoubleClick(bench, { kind: "Local", name: "feat", oid: oid("b"), isHead: false });
+  await settle();
+  expect(commands.branchSwitch).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toContain("Fetching origin is still running");
+  finish();
+  await first;
 });

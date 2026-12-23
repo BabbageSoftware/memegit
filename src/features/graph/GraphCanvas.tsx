@@ -52,6 +52,11 @@
  * the side of the column under the pointer changes. A press on the card does what a press
  * on the row does; leaving the row and the card, a scroll, a key, a press elsewhere, a drag
  * and new rows hide it.
+ *
+ * A double-click on a local or a remote branch's pill, in the row or in the card, hands the
+ * owner that branch to switch to (`onSwitch`; the card hides); each click of the pair still
+ * selects the row. It is found as a press finds it (`labelAt`), once, on the `dblclick`
+ * alone: nothing is added to the frame or to the pointer's other events.
  */
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
 import { commands, type GraphLength, type GraphRow, type GraphScope, type HeadState, type RefLabel, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
@@ -62,6 +67,7 @@ import { currentGhost, subscribeGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
 import { notifyInfo } from "../oplog/Notice";
 import type { CommitTarget } from "../refs/actions";
+import type { RefTarget } from "../refs/RefMenu";
 import {
   BAR_WIDTH,
   currentBranch,
@@ -151,6 +157,8 @@ type Props = {
    * (first: after the first frame); never called per frame otherwise.
    */
   onGraphWidth?: (width: number, meta: boolean, scrollbar: number) => void;
+  /** A local or a remote branch's pill was double-clicked: switch to it if possible. */
+  onSwitch?: (target: RefTarget) => void;
   ref?: Ref<GraphHandle>;
 };
 
@@ -182,7 +190,7 @@ const CARD_GAP = 4;
 /** The row whose card is shown. */
 type HoverTarget = { index: number; oid: string };
 
-type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs" | "head" | "onGraphWidth"> & {
+type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs" | "head" | "onGraphWidth" | "onSwitch"> & {
   onLive: (text: string) => void;
   /**
    * The line below the last row, and its row; `null` when the graph is not cut and is
@@ -207,6 +215,7 @@ export function GraphCanvas({
   head,
   refsWidth = REFS_DEFAULT,
   onGraphWidth,
+  onSwitch,
   ref,
 }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -216,8 +225,8 @@ export function GraphCanvas({
   const [live, setLive] = useState("");
   const [end, setEnd] = useState<{ row: number; text: string } | null>(null);
   const [card, setCard] = useState<HoverTarget | null>(null);
-  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onLive: setLive, onEnd: setEnd, onCard: setCard });
-  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onLive: setLive, onEnd: setEnd, onCard: setCard };
+  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onSwitch, onLive: setLive, onEnd: setEnd, onCard: setCard });
+  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onSwitch, onLive: setLive, onEnd: setEnd, onCard: setCard };
   const selected = useRef(selectedOid);
   selected.current = selectedOid;
   const restoreTop = useRef(scrollTop);
@@ -285,7 +294,8 @@ export function GraphCanvas({
           viewRef.current?.cancelReveal();
           viewRef.current?.press(e.nativeEvent);
         }}
-        onClick={(e: MouseEvent) => viewRef.current?.click(e.clientY)}
+        onClick={(e: MouseEvent) => viewRef.current?.click(e.clientY, e.detail)}
+        onDoubleClick={(e: MouseEvent) => viewRef.current?.doubleClick(e.clientX, e.clientY)}
         onContextMenu={(e: MouseEvent) => {
           if (viewRef.current?.menuAt(e.clientX, e.clientY)) e.preventDefault();
         }}
@@ -363,6 +373,10 @@ function HoverCard({ view, target, repoId }: { view: GraphView; target: HoverTar
         view.pressCard(e.nativeEvent, target, pill === null ? null : labels[Number(pill.dataset.labelIndex)]);
       }}
       onClick={() => view.chooseCard(target)}
+      onDoubleClick={(e: MouseEvent) => {
+        const pill = (e.target as Element).closest<HTMLElement>("[data-label-index]");
+        if (pill !== null) view.switchCard(target, labels[Number(pill.dataset.labelIndex)].label);
+      }}
       // The card is not inside the scroller: a wheel on it scrolls the graph, which hides it.
       onWheel={(e) => view.wheelCard(e.deltaY, e.deltaMode)}
       onContextMenu={(e: MouseEvent) => {
@@ -489,6 +503,8 @@ class GraphView {
   private pressHeld = false;
   /** The row whose card shows; null when none does. */
   private shown: HoverTarget | null = null;
+  /** The click series under way began on the card (see `doubleClick`). */
+  private seriesOnCard = false;
   private cardElement: HTMLElement | null = null;
 
   constructor(
@@ -874,7 +890,12 @@ class GraphView {
     this.hooks.current.onSelect(row.oid);
   }
 
-  click(clientY: number) {
+  /**
+   * A click on the scroller selects its row. `detail` is the click's count in its series: a
+   * first click (1, or 0 where it is not counted) starts a series on the row.
+   */
+  click(clientY: number, detail = 0) {
+    if (detail <= 1) this.seriesOnCard = false;
     const top = this.scroller.getBoundingClientRect().top;
     const index = Math.floor((clientY - top + this.scroller.scrollTop) / ROW_HEIGHT);
     const row = index < this.known ? this.cache.get(index) : undefined;
@@ -1022,8 +1043,37 @@ class GraphView {
 
   /** A click on the card chooses its row, as a click on the row does. */
   chooseCard(target: HoverTarget) {
+    this.seriesOnCard = true;
     const row = this.cache.get(target.index);
     if (row && row.oid === target.oid) this.choose(target.index, row);
+  }
+
+  /** A double-click on a card's pill: as on that pill in the row; the card hides when a branch is handed over. */
+  switchCard(target: HoverTarget, label: RefLabel) {
+    const row = this.cache.get(target.index);
+    if (row && row.oid === target.oid && this.switchTo(row, label)) this.hideCard();
+  }
+
+  /**
+   * A double-click on the scroller: a local or a remote branch's pill there is handed over to
+   * switch to. Not when its first click was on the card: choosing the card's row may scroll
+   * it into view, which hides the card, and the rest of the pair lands on whatever row lies
+   * under the card's pill.
+   */
+  doubleClick(clientX: number, clientY: number) {
+    if (this.seriesOnCard) return;
+    const at = this.pointAt(clientX, clientY);
+    if (at?.label) this.switchTo(at.row, at.label);
+  }
+
+  /** Hands `label`'s branch on `row` to the owner to switch to; true for a local or a remote branch. */
+  private switchTo(row: GraphRow, label: RefLabel): boolean {
+    const { name, kind } = label;
+    const oid = row.oid;
+    if (kind === "Local") this.hooks.current.onSwitch?.({ kind, name, oid, isHead: name === this.headBranch() });
+    else if (kind === "Remote") this.hooks.current.onSwitch?.({ kind, name, oid });
+    else return false;
+    return true;
   }
 
   /** A wheel turned over the card scrolls the graph by as much (lines are rows). */

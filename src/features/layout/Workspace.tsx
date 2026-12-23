@@ -32,6 +32,7 @@ import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { onScrollMeasured, runDiffScript } from "../../measure/measure";
 import { backAction, backOffered } from "../actions/appActions";
 import { useProvideWorkspace, type WorkspaceContext } from "../actions/context";
+import { switchOnDoubleClick } from "../actions/refActions";
 import { cancelAction } from "../actions/repoActions";
 import { askChanges, dropChanges } from "../changes/requests";
 import { currentStatus } from "../changes/statusStore";
@@ -428,6 +429,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
             onRefs={takeRefs}
             onMenu={(target, x, y) => setMenu({ kind: "Ref", target, x, y })}
             onAddRemote={() => setDialog({ kind: "AddRemote" })}
+            onSwitch={(target) => switchOnDoubleClick(bench, target)}
           />
         </aside>
         <Resizer label="Resize references" value={left} onChange={setLeft} />
@@ -463,6 +465,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               onInfo={setGraphInfo}
               onError={onError}
               onMenu={(commit, x, y) => setMenu({ kind: "Commit", commit, x, y })}
+              onSwitch={(target) => switchOnDoubleClick(bench, target)}
               refs={bench.refs}
               head={head}
               refsWidth={refsCol}

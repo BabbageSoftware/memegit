@@ -8,8 +8,8 @@ column's least width, the light theme's colours). It takes about forty minutes. 
 box when you see what it describes. If something looks different, write down what you saw
 next to the step.
 
-Each step is one thing to do and one thing to see. Sections 1 to 21 are in the dark theme;
-section 22 repeats the ones named there in the light theme. Section 23 is the gates.
+Each step is one thing to do and one thing to see. Sections 1 to 22 are in the dark theme;
+section 23 repeats the ones named there in the light theme. Section 24 is the gates.
 
 You need:
 
@@ -17,7 +17,7 @@ You need:
   `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
-- The large fixture for section 23: in the project folder, `npm run fixtures` (it builds
+- The large fixture for section 24: in the project folder, `npm run fixtures` (it builds
   `target/fixtures/history`). Do not change anything in it.
 - A window 1440 x 900 for most sections, and 1280 x 800 for section 10. To set it, drag
   the window's corner; the size does not need to be exact to the pixel.
@@ -348,7 +348,49 @@ Open `fresh` in memegit (**Open…**).
 
 Close `fresh`'s tab. You may delete the GitHub repository afterwards.
 
-## 22. The light theme
+## 22. Double-clicking a branch
+
+Go back to `look`'s tab and close any diff that is open. In Terminal, in `look`, run these
+lines as they are. They make `origin/solo`, a remote branch with no local branch, and
+`other`, whose `a.txt` differs from `main`'s.
+
+```sh
+git checkout -q a.txt
+git push -q origin main:solo
+git switch -q -c other && echo other > a.txt && git commit -qam "Other" && git switch -q main
+```
+
+Drag the divider in the heading line (between `BRANCH / TAG` and `GRAPH`) as far right as
+it goes, so every pill of Third shows.
+
+1. [ ] **In the left panel.** Double-click `typo-for-play-gy` under `LOCAL`. The graph
+   shows Third, as one click does, and the switch runs once: one receipt, and
+   `typo-for-play-gy` carries the `HEAD` mark. In Terminal, `git branch --show-current`
+   prints `typo-for-play-gy`.
+2. [ ] **In the graph.** Double-click the `main` pill on the row Third. Third is selected,
+   as one click does, and the switch runs once: the pill reads `✓ main` again, and
+   `git branch --show-current` prints `main`.
+3. [ ] **A remote branch with no local one.** Double-click `origin/solo` under `REMOTE`. A
+   local `solo` appears under `LOCAL` with the `HEAD` mark. In Terminal,
+   `git rev-parse --abbrev-ref solo@{upstream}` prints `origin/solo`. Run
+   `git switch -q main && git branch -q -D solo`.
+4. [ ] **The current branch.** Double-click `main` under `LOCAL`, then the `✓ main` pill.
+   Nothing runs: no receipt, no notice, and `git branch --show-current` prints `main`.
+5. [ ] **Changes in the way.** In Terminal run `echo dirty >> a.txt`. Double-click `other`
+   under `LOCAL`. A notice says the switch was refused (your changes to `a.txt` are in the
+   way), and `git branch --show-current` prints `main`: nothing else changed. Run
+   `git checkout -q a.txt`.
+6. [ ] **A tag does nothing.** Double-click `v1` under `TAGS`, then the `v1` pill in the
+   graph. Nothing runs: no receipt, no notice, and `git status` starts `On branch main`
+   (HEAD is not detached).
+7. [ ] **In the hover card.** Drag the divider as far left as it goes and show Third's card
+   (section 19, step 1). Double-click `typo-for-play-gy` in the card. The card goes and the
+   switch runs once, as in step 1. Run `git switch -q main`.
+
+Drag the divider back to where it was. In Terminal run
+`git branch -q -D other && git push -q origin --delete solo && echo two >> a.txt`.
+
+## 23. The light theme
 
 In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
 
@@ -364,7 +406,7 @@ In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
 
 Choose the theme you had in Settings.
 
-## 23. The gates
+## 24. The gates
 
 Quit memegit (Cmd+Q) and close every other app you can, so the machine is quiet. In
 Terminal, in the project folder, run each script below once and write its last lines next
