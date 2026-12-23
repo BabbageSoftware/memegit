@@ -309,7 +309,11 @@ fn classify_git(rel: &Path) -> Option<ChangeScope> {
     let only = parts.next().is_none();
     match first {
         "index" if only => Some(ChangeScope::Index),
-        // HEAD, ORIG_HEAD, MERGE_HEAD, CHERRY_PICK_HEAD, REVERT_HEAD, FETCH_HEAD.
+        // Rewritten by every fetch, even one that brought nothing (a background fetch
+        // every minute); nothing memegit shows reads it, and a fetch that changed a
+        // reference changes `refs/` or `packed-refs` too.
+        "FETCH_HEAD" if only => None,
+        // HEAD, ORIG_HEAD, MERGE_HEAD, CHERRY_PICK_HEAD, REVERT_HEAD.
         name if only && name.ends_with("HEAD") => Some(ChangeScope::Refs),
         "packed-refs" | "config" if only => Some(ChangeScope::Refs),
         "refs" | "rebase-merge" | "rebase-apply" | "sequencer" => Some(ChangeScope::Refs),

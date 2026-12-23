@@ -72,8 +72,9 @@ struct State {
     session: Option<Session>,
     notice: Option<String>,
     connect: ConnectStatus,
-    /// Counts connects; a connect's thread changes the state only while it is current.
-    generation: u64,
+    /// Counts connects (the connect id the interface gets); a connect's thread changes
+    /// the state only while it is current.
+    generation: u32,
     /// The running connect's cancel flag.
     cancel: Option<Arc<AtomicBool>>,
     /// The key's fingerprint, once read: `Some(None)` when there is no key.
@@ -90,7 +91,11 @@ pub struct GithubAccount {
     /// Registers a secret with the operation log's redactions.
     redact: Box<dyn Fn(&str) + Send + Sync>,
     wait: Wait,
+    /// Never held by a command the window's main thread runs. Lock order: taken alone;
+    /// no store call (the Keychain) or network request is made while it is held.
     state: Mutex<State>,
+    /// Held while the store is first read, so it is read once; `state` is not held then.
+    load: Mutex<()>,
     /// Held while a key is made and added, so two cannot overlap.
     generating: AtomicBool,
 }
@@ -140,6 +145,7 @@ impl GithubAccount {
                 cancel: None,
                 fingerprint: None,
             }),
+            load: Mutex::new(()),
             generating: AtomicBool::new(false),
         })
     }
@@ -152,20 +158,29 @@ impl GithubAccount {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The state with the store read, once.
+    /// The state with the store read, once. The store (the Keychain, which may ask the
+    /// person) is read with `state` released, so the connect commands never wait for it.
     fn loaded(&self) -> MutexGuard<'_, State> {
-        let mut state = self.lock();
-        if !state.loaded {
-            state.loaded = true;
-            // A store that cannot be read counts as not connected; nothing is deleted.
-            if let Ok(Some(value)) = self.store.load()
-                && let Some(session) = parse_stored(&value)
-            {
-                (self.redact)(session.token.expose());
-                state.session = Some(session);
+        if !self.lock().loaded {
+            let _once = self.load.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.lock().loaded {
+                // A store that cannot be read counts as not connected; nothing is deleted.
+                let session = match self.store.load() {
+                    Ok(Some(value)) => parse_stored(&value),
+                    _ => None,
+                };
+                if let Some(session) = &session {
+                    (self.redact)(session.token.expose());
+                }
+                let mut state = self.lock();
+                state.loaded = true;
+                // A connect that finished meanwhile is newer than what was read.
+                if state.session.is_none() {
+                    state.session = session;
+                }
             }
         }
-        state
+        self.lock()
     }
 
     /// The folder of the app's key, for the runner; `None` without one.
@@ -215,24 +230,20 @@ impl GithubAccount {
     }
 
     /// Starts connecting: asks GitHub for a code, then waits for the person, in a thread
-    /// of its own; [`GithubAccount::connect_status`] follows it. Refused when not set up
-    /// or while a connect is running.
-    pub fn connect_start(self: &Arc<Self>) -> Result<()> {
+    /// of its own; [`GithubAccount::connect_status`] follows it. Returns the connect's id,
+    /// for [`GithubAccount::connect_cancel`]. A connect still running is cancelled first,
+    /// so two never poll GitHub at once. Refused when not set up. Reads no store and
+    /// makes no request itself, so it may run on the main thread.
+    pub fn connect_start(self: &Arc<Self>) -> Result<u32> {
         if !self.set_up() {
             return Err(CoreError::new(ErrorKind::Internal, NOT_SET_UP));
         }
         let (generation, cancel) = {
-            let mut state = self.loaded();
-            if matches!(
-                state.connect,
-                ConnectStatus::Starting | ConnectStatus::Waiting { .. }
-            ) {
-                return Err(CoreError::new(
-                    ErrorKind::Busy,
-                    "Connecting to GitHub is already under way.",
-                ));
+            let mut state = self.lock();
+            if let Some(old) = state.cancel.take() {
+                old.store(true, Ordering::SeqCst);
             }
-            state.generation += 1;
+            state.generation = state.generation.wrapping_add(1);
             state.connect = ConnectStatus::Starting;
             let cancel = Arc::new(AtomicBool::new(false));
             state.cancel = Some(cancel.clone());
@@ -248,11 +259,11 @@ impl GithubAccount {
                 detail: Some(e.to_string()),
                 log_entry: None,
             })?;
-        Ok(())
+        Ok(generation)
     }
 
     /// Sets the connect's status while `generation` is still the current connect.
-    fn update(&self, generation: u64, f: impl FnOnce(&mut State)) -> bool {
+    fn update(&self, generation: u32, f: impl FnOnce(&mut State)) -> bool {
         let mut state = self.lock();
         if state.generation != generation {
             return false;
@@ -261,7 +272,7 @@ impl GithubAccount {
         true
     }
 
-    fn connect_run(&self, generation: u64, cancel: &AtomicBool) {
+    fn connect_run(&self, generation: u32, cancel: &AtomicBool) {
         let mut secrets: Vec<String> = Vec::new();
         let result = self.connect_steps(generation, cancel, &mut secrets);
         if let Err(e) = result {
@@ -280,7 +291,7 @@ impl GithubAccount {
 
     fn connect_steps(
         &self,
-        generation: u64,
+        generation: u32,
         cancel: &AtomicBool,
         secrets: &mut Vec<String>,
     ) -> Result<()> {
@@ -324,19 +335,24 @@ impl GithubAccount {
         Ok(())
     }
 
-    /// Stops the running connect, if any; nothing it got is kept.
-    pub fn connect_cancel(&self) {
+    /// Stops connect `connect` (the id [`GithubAccount::connect_start`] gave) if it is
+    /// the current one, or with `None` whatever connect is current; nothing it got is
+    /// kept. A newer connect is never stopped by an older one's cancel.
+    pub fn connect_cancel(&self, connect: Option<u32>) {
         let mut state = self.lock();
+        if connect.is_some_and(|id| id != state.generation) {
+            return;
+        }
         if let Some(cancel) = state.cancel.take() {
             cancel.store(true, Ordering::SeqCst);
         }
-        state.generation += 1;
+        state.generation = state.generation.wrapping_add(1);
         state.connect = ConnectStatus::Idle;
     }
 
     /// Forgets the sign-in: the store's value and the memory's. The key, if any, stays.
     pub fn disconnect(&self) -> Result<()> {
-        self.connect_cancel();
+        self.connect_cancel(None);
         self.store.delete().map_err(|_| {
             CoreError::new(
                 ErrorKind::Io,
@@ -392,12 +408,15 @@ impl GithubAccount {
         Ok(self.status())
     }
 
+    /// Makes a pending pair, adds it, and only then puts it in place as the key (see
+    /// [`key::commit`]): the runner never offers a key GitHub has not accepted. A `201`
+    /// is acceptance, whatever its body.
     fn generate_with(&self, dir: &Path, token: &Secret) -> Result<()> {
         let line = key::generate(dir)?;
         match api::add_key(&self.endpoints, token, &key::title(), &line) {
-            Ok(()) => Ok(()),
+            Ok(()) => key::commit(dir),
             Err(e) => {
-                let _ = key::remove(dir);
+                let _ = key::discard(dir);
                 if matches!(e, ApiError::Unauthorized) {
                     self.drop_session();
                 }
@@ -691,7 +710,6 @@ mod tests {
                 user_code: "WDJB-MJHT".into()
             }
         );
-        assert!(f.account.connect_start().is_err());
         f.hold.store(false, Ordering::SeqCst);
         assert_eq!(settled(&f.account), ConnectStatus::Connected);
     }
@@ -763,7 +781,7 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(5));
         }
-        f.account.connect_cancel();
+        f.account.connect_cancel(None);
         assert_eq!(f.account.connect_status(), ConnectStatus::Idle);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(f.account.connect_status(), ConnectStatus::Idle);
@@ -800,7 +818,7 @@ mod tests {
             ),
             Reply::json(500, TOKEN),
             Reply {
-                status: 201,
+                status: 422,
                 body: vec![b'x'; 100 * 1024],
                 headers: vec![],
             },
@@ -809,10 +827,142 @@ mod tests {
             let err = f.account.generate_key().unwrap_err();
             let dir = f.config.join("ssh");
             assert!(!key::private_path(&dir).exists() && !key::public_path(&dir).exists());
+            assert!(!key::pending_private_path(&dir).exists());
             assert!(f.account.status().connected);
             assert_eq!(f.account.status().key_fingerprint, None);
             assert_nothing_leaked(&f, &[format!("{err:?}")]);
         }
+    }
+
+    #[test]
+    fn a_201_keeps_the_key_whatever_its_body() {
+        let f = connected(vec![Reply {
+            status: 201,
+            body: vec![b'x'; 100 * 1024],
+            headers: vec![],
+        }]);
+        let status = f.account.generate_key().unwrap();
+        assert!(status.key_fingerprint.is_some());
+        assert!(key::exists(&f.config.join("ssh")));
+    }
+
+    /// Waits until the running connect has asked for its first wait.
+    fn until_waiting(f: &Fixture, waits: u32) {
+        let start = Instant::now();
+        while f.waits.load(Ordering::SeqCst) < waits {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn starting_again_replaces_the_running_connect() {
+        let f = fixture(None, vec![code(), code(), token(), user()], "c");
+        f.hold.store(true, Ordering::SeqCst);
+        let first = f.account.connect_start().unwrap();
+        until_waiting(&f, 1);
+        let second = f.account.connect_start().unwrap();
+        assert_ne!(first, second);
+        until_waiting(&f, 2);
+        f.hold.store(false, Ordering::SeqCst);
+        assert_eq!(settled(&f.account), ConnectStatus::Connected);
+        std::thread::sleep(Duration::from_millis(50));
+        // Two codes asked for; only the second connect ever asked for the token.
+        let paths: Vec<String> = f
+            .server
+            .as_ref()
+            .unwrap()
+            .seen()
+            .into_iter()
+            .map(|s| s.path)
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/login/device/code",
+                "/login/device/code",
+                "/login/oauth/access_token",
+                "/user"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cancel_names_its_connect_and_spares_a_newer_one() {
+        let f = fixture(None, vec![code(), code(), token(), user()], "c");
+        f.hold.store(true, Ordering::SeqCst);
+        let first = f.account.connect_start().unwrap();
+        until_waiting(&f, 1);
+        let second = f.account.connect_start().unwrap();
+        until_waiting(&f, 2);
+        f.account.connect_cancel(Some(first));
+        assert!(matches!(
+            f.account.connect_status(),
+            ConnectStatus::Waiting { .. }
+        ));
+        f.account.connect_cancel(Some(second));
+        assert_eq!(f.account.connect_status(), ConnectStatus::Idle);
+        f.hold.store(false, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(f.account.connect_status(), ConnectStatus::Idle);
+        assert_eq!(f.store.value(), None);
+    }
+
+    /// A store whose first read blocks until released, as a Keychain prompt would.
+    struct SlowStore {
+        release: Arc<AtomicBool>,
+        reading: Arc<AtomicBool>,
+    }
+    impl SecretStore for SlowStore {
+        fn load(&self) -> Result<Option<String>> {
+            self.reading.store(true, Ordering::SeqCst);
+            while !self.release.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(Some(format!("memegit-github-v1\noctocat\n{TOKEN}")))
+        }
+        fn save(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn delete(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_slow_keychain_never_holds_up_the_connect_commands() {
+        let (release, reading) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let account = GithubAccount::with(
+            Endpoints::local(&closed_base()),
+            "c",
+            Box::new(SlowStore {
+                release: release.clone(),
+                reading: reading.clone(),
+            }),
+            None,
+            Box::new(|_| {}),
+            Box::new(|_, _| false),
+        );
+        let reader = account.clone();
+        let status = std::thread::spawn(move || reader.status());
+        while !reading.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // What the window's main thread calls: answered while the store is still read.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let main = account.clone();
+        std::thread::spawn(move || {
+            let s = main.connect_status();
+            main.connect_cancel(None);
+            tx.send(s).unwrap();
+        });
+        let answered = rx.recv_timeout(Duration::from_secs(2));
+        release.store(true, Ordering::SeqCst);
+        assert_eq!(answered.unwrap(), ConnectStatus::Idle);
+        assert!(status.join().unwrap().connected);
     }
 
     #[test]

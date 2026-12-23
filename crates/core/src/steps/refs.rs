@@ -1353,8 +1353,9 @@ fn undo_operation(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     Ok(planned(lines, actions))
 }
 
-/// Pull of a branch that is not checked out: the branch back with `update-ref`, once it is
-/// still where the pull left it and is checked out in no worktree (moving it back would
+/// Pull of a branch that is not checked out: the branch back with `update-ref --no-deref`,
+/// once it is still a branch of its own (not a symbolic reference), still where the pull
+/// left it, and checked out in no worktree (moving it back would
 /// move it under that worktree's files). What the pull fetched stays.
 fn undo_pull_branch(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     let StepArgs::Branch(name) = &ctx.spec.args else {
@@ -1367,10 +1368,12 @@ fn undo_pull_branch(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> 
     if was == now {
         return not_supported();
     }
+    // `--no-deref`: never the branch a symbolic reference names.
     let run = git(
-        PreviewKey::UndoMoveBranch,
+        PreviewKey::PullBranchMove,
         &[
             "update-ref",
+            "--no-deref",
             "-m",
             &reason(ctx),
             &full,
@@ -1379,6 +1382,7 @@ fn undo_pull_branch(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> 
         ],
     );
     let check = all(vec![
+        not_symbolic(full.clone()),
         ref_at(full.clone(), Some(now)),
         data(vec![was]),
         not_checked_out(full),
@@ -1393,6 +1397,25 @@ fn undo_pull_branch(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> 
         ],
         vec![action(run, check)],
     ))
+}
+
+/// Branch `full` is not a symbolic reference (a link to another branch): moving it back
+/// would replace the link, and Git would otherwise read the branch it names.
+fn not_symbolic(full: String) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        let symbolic = gix
+            .try_find_reference(full.as_str())
+            .map_err(unreadable)?
+            .is_some_and(|r| r.target().try_id().is_none());
+        if !symbolic {
+            return Ok(());
+        }
+        Err(Refusal::Moved(format!(
+            "{} is now a link to another branch (a symbolic reference); it is not moved back.",
+            rev(&full)
+        )))
+    })
 }
 
 /// Branch `full` is checked out in no worktree, this one included.

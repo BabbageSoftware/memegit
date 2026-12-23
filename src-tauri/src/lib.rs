@@ -1,5 +1,6 @@
 //! Tauri shell: registers typed commands and starts the window.
 
+mod auto_fetch;
 mod commands;
 mod events;
 mod measure;
@@ -51,6 +52,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::misc::settings_set_theme,
             commands::misc::settings_set_graph_commit_limit,
             commands::misc::settings_set_merge_fast_forward,
+            commands::misc::settings_set_auto_fetch_seconds,
             commands::misc::shell_env_fallback,
             commands::misc::prompt_helper_missing,
             commands::misc::preview_templates,
@@ -109,6 +111,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::worktree::worktree_remove,
             commands::worktree::worktree_open,
             commands::worktree::worktree_pick_folder,
+            commands::auto_fetch::window_visible,
+            commands::auto_fetch::fetch_status,
             commands::github::github_status,
             commands::github::github_connect_start,
             commands::github::github_connect_status,
@@ -204,6 +208,19 @@ pub fn run() {
                     eprintln!("memegit: could not send StepsChanged: {e}");
                 }
             });
+            // One timer for the app; off in measurement mode, which must measure only
+            // what it asks for.
+            let seconds = match &measurement {
+                Some(_) => 0,
+                None => state.auto_fetch_seconds(),
+            };
+            let timer = Arc::new(auto_fetch::AutoFetch::new(seconds));
+            let poke = timer.clone();
+            state.on_session_changed(move || poke.poke());
+            app.manage(timer.clone());
+            tauri::async_runtime::spawn(
+                timer.run(Arc::new(auto_fetch::AppHost(app.handle().clone()))),
+            );
             // Managed before any repository opens, so a graph's progress can reach it.
             app.manage(state);
             let state = app.state::<state::AppState>();
@@ -229,6 +246,8 @@ pub fn run() {
                 if let Some(state) = app.try_state::<state::AppState>() {
                     state.cancel_all_ops();
                     state.end_all_terminals();
+                    // A connect still polling GitHub stops with the app.
+                    state.end_github_connect();
                 }
                 if let Some(prompts) = app.try_state::<Option<prompts::PromptService>>()
                     && let Some(service) = prompts.inner()

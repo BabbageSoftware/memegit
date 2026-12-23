@@ -101,6 +101,12 @@ export const commands = {
 	 */
 	settingsSetMergeFastForward: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_merge_fast_forward", { on }, options),
 	/**
+	 * Saves `seconds` as the time between background fetches (0: off; anything else is kept
+	 * from 10 to 3600) and returns the value saved. The timer uses it at once; the interface
+	 * never passes it with any other command.
+	 */
+	settingsSetAutoFetchSeconds: (seconds: number, options?: InvokeOptions) => __TAURI_INVOKE<number>("settings_set_auto_fetch_seconds", { seconds }, options),
+	/**
 	 * Waits for the login shell's environment lookup to finish, then says why Git runs
 	 * with the environment memegit was started with instead, or `None` when it does not.
 	 * The reason names the shell and what went wrong; it never holds a variable's value.
@@ -351,20 +357,38 @@ export const commands = {
 	worktreeOpen: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo_Serialize>("worktree_open", { id, path }, options),
 	/** Asks for a new worktree's folder with the native dialog. `None` when cancelled. */
 	worktreePickFolder: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("worktree_pick_folder", undefined, options),
+	/**
+	 * The window was shown (`true`) or hidden or minimised (`false`): background fetches
+	 * pause while it is hidden, and one that fell due meanwhile runs once it is shown.
+	 */
+	windowVisible: (visible: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("window_visible", { visible }, options),
+	/**
+	 * Whether repository `id`'s background fetches are failing, and when it was last
+	 * fetched; changes arrive as `FetchStatusChanged`.
+	 */
+	fetchStatus: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<FetchStatus_Serialize>("fetch_status", { id }, options),
 	/** What the GitHub section shows. The first call reads the Keychain. */
 	githubStatus: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_status", undefined, options),
 	/**
-	 * Starts connecting; [`github_connect_status`] follows it. Refused when sign-in is not set
-	 * up in this build, or while a connect is running.
+	 * Starts connecting; [`github_connect_status`] follows it. Returns the connect's id, for
+	 * [`github_connect_cancel`]. A connect still running is cancelled first, so two never
+	 * poll GitHub at once. Refused when sign-in is not set up in this build.
+	 * 
+	 * Synchronous on purpose: starts and cancels then run in the order the interface sent
+	 * them (a dialog mounted twice in development sends start, start, cancel of the first).
+	 * It reads no Keychain and makes no request; the connect runs in a thread of its own.
 	 */
-	githubConnectStart: (options?: InvokeOptions) => __TAURI_INVOKE<null>("github_connect_start", undefined, options),
+	githubConnectStart: (options?: InvokeOptions) => __TAURI_INVOKE<number>("github_connect_start", undefined, options),
 	/**
 	 * The running connect (asking for a code, or waiting with the code to enter), or how
-	 * the last one ended.
+	 * the last one ended. Reads memory only; never waits for the Keychain.
 	 */
 	githubConnectStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ConnectStatus>("github_connect_status", undefined, options),
-	/** Stops the running connect; nothing it got is kept. */
-	githubConnectCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("github_connect_cancel", undefined, options),
+	/**
+	 * Stops connect `connect` if it is still the current one; nothing it got is kept. A
+	 * newer connect is not touched.
+	 */
+	githubConnectCancel: (connect: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("github_connect_cancel", { connect }, options),
 	/** Opens `https://github.com/login/device` in the default browser; no other address. */
 	githubOpenDevicePage: (options?: InvokeOptions) => __TAURI_INVOKE<null>("github_open_device_page", undefined, options),
 	/** Makes the app's SSH key and adds it to the account; on failure no key is left. */
@@ -377,7 +401,9 @@ export const commands = {
 
 /** Events */
 export const events = {
+	autoFetchFailed: makeEvent<AutoFetchFailed_Serialize, AutoFetchFailed_Deserialize>("auto-fetch-failed"),
 	clonePasswordIgnored: makeEvent<ClonePasswordIgnored, ClonePasswordIgnored>("clone-password-ignored"),
+	fetchStatusChanged: makeEvent<FetchStatusChanged_Serialize, FetchStatusChanged_Deserialize>("fetch-status-changed"),
 	graphProgress: makeEvent<GraphProgress_Serialize, GraphProgress_Deserialize>("graph-progress"),
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
 	opProgress: makeEvent<OpProgress_Serialize, OpProgress_Deserialize>("op-progress"),
@@ -425,6 +451,33 @@ export const tauriEvents = {
 };
 
 /* Types */
+/**
+ *  A background fetch of repository `id` failed after one that succeeded (or after none):
+ *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
+ *  line). Later failures in the same streak send nothing.
+ */
+export type AutoFetchFailed = AutoFetchFailed_Serialize | AutoFetchFailed_Deserialize;
+
+/**
+ *  A background fetch of repository `id` failed after one that succeeded (or after none):
+ *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
+ *  line). Later failures in the same streak send nothing.
+ */
+export type AutoFetchFailed_Deserialize = {
+	id: RepoId,
+	error: CoreError_Deserialize,
+};
+
+/**
+ *  A background fetch of repository `id` failed after one that succeeded (or after none):
+ *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
+ *  line). Later failures in the same streak send nothing.
+ */
+export type AutoFetchFailed_Serialize = {
+	id: RepoId,
+	error: CoreError_Serialize,
+};
+
 /**  What stops Cmd+Z. */
 export type Block = "Push" | { Operation: OpKind };
 
@@ -781,6 +834,55 @@ export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "
  *  conflict editor's `expected` text): nothing was written.
  */
 "FileChanged";
+
+/**  What the interface shows of a repository's fetches. */
+export type FetchStatus = FetchStatus_Serialize | FetchStatus_Deserialize;
+
+/**
+ *  Repository `id`'s fetch status changed: re-show the Fetch button's tip and the status
+ *  bar's words.
+ */
+export type FetchStatusChanged = FetchStatusChanged_Serialize | FetchStatusChanged_Deserialize;
+
+/**
+ *  Repository `id`'s fetch status changed: re-show the Fetch button's tip and the status
+ *  bar's words.
+ */
+export type FetchStatusChanged_Deserialize = {
+	id: RepoId,
+	status: FetchStatus_Deserialize,
+};
+
+/**
+ *  Repository `id`'s fetch status changed: re-show the Fetch button's tip and the status
+ *  bar's words.
+ */
+export type FetchStatusChanged_Serialize = {
+	id: RepoId,
+	status: FetchStatus_Serialize,
+};
+
+/**  What the interface shows of a repository's fetches. */
+export type FetchStatus_Deserialize = {
+	/**  The last background fetch failed (and so did every one since the first failure). */
+	failing: boolean,
+	/**
+	 *  When the last fetch that succeeded ended, by hand or automatically: milliseconds
+	 *  since the Unix epoch. A plain TypeScript `number`: never near 2^53.
+	 */
+	last_fetched_ms?: number | null,
+};
+
+/**  What the interface shows of a repository's fetches. */
+export type FetchStatus_Serialize = {
+	/**  The last background fetch failed (and so did every one since the first failure). */
+	failing: boolean,
+	/**
+	 *  When the last fetch that succeeded ended, by hand or automatically: milliseconds
+	 *  since the Unix epoch. A plain TypeScript `number`: never near 2^53.
+	 */
+	last_fetched_ms: number | null,
+};
 
 /**
  *  One changed file. `path` is repo-relative with `/` separators; a path that is not valid
@@ -1266,6 +1368,17 @@ export type OpLogEntry_Deserialize = {
 	 *  kind's preview templates (for an undo, its first action).
 	 */
 	main: boolean,
+	/**
+	 *  True for a background fetch (auto fetch), which the log keeps only when it changed
+	 *  something or failed; absent otherwise.
+	 */
+	automatic: boolean,
+	/**
+	 *  The `seq` of the entry this one replaced: a background fetch that failed again
+	 *  replaces its streak's line, which the log then no longer keeps. A plain
+	 *  TypeScript `number`: never near 2^53.
+	 */
+	replaces?: number | null,
 };
 
 /**  One command in the log. */
@@ -1296,6 +1409,17 @@ export type OpLogEntry_Serialize = {
 	 *  kind's preview templates (for an undo, its first action).
 	 */
 	main: boolean,
+	/**
+	 *  True for a background fetch (auto fetch), which the log keeps only when it changed
+	 *  something or failed; absent otherwise.
+	 */
+	automatic?: boolean,
+	/**
+	 *  The `seq` of the entry this one replaced: a background fetch that failed again
+	 *  replaces its streak's line, which the log then no longer keeps. A plain
+	 *  TypeScript `number`: never near 2^53.
+	 */
+	replaces?: number,
 };
 
 /**  How an operation that can stop part way ended. */
@@ -1764,6 +1888,11 @@ export type Settings = {
 	graph_commit_limit: number,
 	/**  Whether a merge fast-forwards when it can; off: every merge makes a merge commit. */
 	merge_fast_forward: boolean,
+	/**
+	 *  Seconds between background fetches of the active tab's repository (10 to 3600);
+	 *  0: off.
+	 */
+	auto_fetch_seconds: number,
 };
 
 /**  One entry of the stash, `stash@{index}`. */

@@ -296,3 +296,68 @@ async fn pulling_another_branch_from_elsewhere_adds_nothing() {
         .unwrap_err();
     assert!(!w.offered_key());
 }
+
+/// A background fetch, which fails at the stand-in `ssh`.
+async fn background_fetch(w: &World) {
+    use memegit_core::write::background_fetch::BackgroundFetch;
+    match w.writer().background_fetch(None, &CancelToken::new()).await {
+        BackgroundFetch::Failed(e) => assert!(e.message.contains("stand-in ssh"), "{e:?}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Whether ssh was started in batch mode.
+fn batch_mode(w: &World) -> bool {
+    w.ssh_args().contains(&"BatchMode=yes".to_string())
+}
+
+#[tokio::test]
+async fn a_background_fetch_from_github_with_a_key_carries_batch_mode_and_the_key() {
+    let w = World::new().with_key();
+    w.repo
+        .git(&["remote", "add", "origin", "git@github.com:octo/repo.git"]);
+    background_fetch(&w).await;
+    assert!(batch_mode(&w));
+    assert!(w.offered_key());
+    let args = w.ssh_args();
+    let at = args.iter().position(|a| *a == w.identity_arg()).unwrap();
+    assert_eq!(args[at - 1], "-o");
+}
+
+#[tokio::test]
+async fn a_background_fetch_without_a_key_carries_batch_mode_only() {
+    let w = World::new();
+    w.repo
+        .git(&["remote", "add", "origin", "git@github.com:octo/repo.git"]);
+    background_fetch(&w).await;
+    assert!(batch_mode(&w));
+    assert!(!w.offered_key());
+}
+
+#[tokio::test]
+async fn a_background_fetch_leaves_the_persons_ssh_command_untouched() {
+    for var in ["GIT_SSH_COMMAND", "core.sshCommand"] {
+        let mut w = World::new().with_key();
+        w.repo
+            .git(&["remote", "add", "origin", "git@github.com:octo/repo.git"]);
+        if var == "GIT_SSH_COMMAND" {
+            w.env.insert(var.into(), "ssh -o User=mine".into());
+        } else {
+            w.repo.git(&["config", var, "ssh -o User=mine"]);
+        }
+        background_fetch(&w).await;
+        assert!(w.ssh_args().contains(&"User=mine".to_string()), "{var}");
+        assert!(!batch_mode(&w), "{var}");
+        assert!(!w.offered_key(), "{var}");
+    }
+}
+
+#[tokio::test]
+async fn a_background_fetch_from_elsewhere_carries_batch_mode_only() {
+    let w = World::new().with_key();
+    w.repo
+        .git(&["remote", "add", "origin", "git@gitlab.com:octo/repo.git"]);
+    background_fetch(&w).await;
+    assert!(batch_mode(&w));
+    assert!(!w.offered_key());
+}

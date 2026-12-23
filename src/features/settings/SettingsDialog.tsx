@@ -1,12 +1,17 @@
 /**
  * The settings dialog: the theme (Light, Dark or System), how many commits each
- * repository's graph loads, whether a merge fast-forwards, and the GitHub sign-in (see
- * `github/GithubSection`). Mounted only while open; a
- * choice takes effect once the core has saved it.
+ * repository's graph loads, whether a merge fast-forwards, how often the core fetches in
+ * the background, and the GitHub sign-in (see `github/GithubSection`). Mounted only while
+ * open; a choice takes effect once the core has saved it.
  *
  * The commit limit is typed in a field and applied with Enter or Apply. A value that is
  * not a whole number from 100 to 100,000 is refused with a message and left as typed;
  * the core saves a valid one and restarts every open tab's graph with it.
+ *
+ * The auto fetch interval reads `Fetch automatically every [60] seconds` and is applied
+ * with Enter or when the field is left. A whole number is sent (at most 3600) and the
+ * field then shows what the core kept: 0 is off, anything else is kept from 10 to 3600.
+ * Anything else is refused with a message and left as typed.
  *
  * Focus starts on the checked theme; Tab and Shift+Tab stay inside the dialog; Escape
  * closes it, and focus goes back to the control that had it before.
@@ -28,6 +33,15 @@ import { chooseTheme, useThemeChoice } from "./theme";
 const MIN_COMMITS = 100;
 const MAX_COMMITS = 100_000;
 const RANGE = `${MIN_COMMITS.toLocaleString()} to ${MAX_COMMITS.toLocaleString()}`;
+
+/** The longest auto fetch interval the core keeps, in seconds. */
+const MAX_AUTO_FETCH = 3600;
+
+/** The interval typed, if it is a whole number, brought down to {@link MAX_AUTO_FETCH}. */
+function parseSeconds(text: string): number | null {
+  if (!/^\d+$/.test(text.trim())) return null;
+  return Math.min(Number(text.trim()), MAX_AUTO_FETCH);
+}
 
 /** The limit typed, if it is a whole number in range. */
 function parseLimit(text: string): number | null {
@@ -55,9 +69,14 @@ export function SettingsDialog({ onClose, onError }: Props) {
   const name = useId();
   const limitId = useId();
   const fastForwardHelp = useId();
+  const autoFetchId = useId();
   const fastForward = useFastForward();
   const [limit, setLimit] = useState<string | null>(null);
   const [limitError, setLimitError] = useState(false);
+  const [seconds, setSeconds] = useState<string | null>(null);
+  const [secondsError, setSecondsError] = useState(false);
+  // The interval last saved or read, so leaving an unchanged field saves nothing.
+  const savedSeconds = useRef<string | null>(null);
   const fail = onError ?? report;
 
   useEffect(() => {
@@ -68,6 +87,10 @@ export function SettingsDialog({ onClose, onError }: Props) {
         readFastForward(s.merge_fast_forward, since);
         // Not over what the person has started typing.
         if (alive) setLimit((typed) => typed ?? String(s.graph_commit_limit));
+        if (alive && typeof s.auto_fetch_seconds === "number") {
+          savedSeconds.current = String(s.auto_fetch_seconds);
+          setSeconds((typed) => typed ?? String(s.auto_fetch_seconds));
+        }
       },
       (e) => alive && fail(toCoreError(e)),
     );
@@ -81,6 +104,20 @@ export function SettingsDialog({ onClose, onError }: Props) {
     if (n === null) return;
     commands.settingsSetGraphCommitLimit(n).then(
       () => {},
+      (err) => fail(toCoreError(err)),
+    );
+  }
+
+  function applySeconds() {
+    if (seconds === null || seconds === savedSeconds.current) return;
+    const n = parseSeconds(seconds);
+    setSecondsError(n === null);
+    if (n === null) return;
+    commands.settingsSetAutoFetchSeconds(n).then(
+      (kept) => {
+        savedSeconds.current = String(kept);
+        setSeconds(String(kept));
+      },
       (err) => fail(toCoreError(err)),
     );
   }
@@ -144,6 +181,39 @@ export function SettingsDialog({ onClose, onError }: Props) {
           {limitError && (
             <p id={`${limitId}-error`} role="alert" className="text-xs text-danger">
               Enter a whole number from {RANGE}.
+            </p>
+          )}
+        </form>
+        <form
+          className="flex flex-col gap-1"
+          onSubmit={(e) => {
+            e.preventDefault();
+            // Enter applies even what equals the saved value, so a refusal is said again.
+            if (top) savedSeconds.current = null;
+            if (top) applySeconds();
+          }}
+        >
+          <div className="flex items-center gap-2">
+            <span id={`${autoFetchId}-before`}>Fetch automatically every</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={seconds ?? ""}
+              onChange={(e) => setSeconds(e.target.value)}
+              onBlur={() => top && applySeconds()}
+              aria-labelledby={`${autoFetchId}-before ${autoFetchId}-after`}
+              aria-describedby={`${autoFetchId}-help${secondsError ? ` ${autoFetchId}-error` : ""}`}
+              aria-invalid={secondsError}
+              className="w-16 rounded border border-border bg-bg px-2 py-0.5 outline-none focus:border-accent"
+            />
+            <span id={`${autoFetchId}-after`}>seconds</span>
+          </div>
+          <p id={`${autoFetchId}-help`} className="text-xs text-fg-muted">
+            0 turns it off. A background fetch never asks for a password and never interrupts what you are doing.
+          </p>
+          {secondsError && (
+            <p id={`${autoFetchId}-error`} role="alert" className="text-xs text-danger">
+              Enter a whole number of seconds: 0, or from 10 to 3600.
             </p>
           )}
         </form>

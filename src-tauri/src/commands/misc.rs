@@ -5,7 +5,7 @@ use memegit_core::CoreError;
 use memegit_core::oplog::OpLogEntry;
 use memegit_core::write::preview::{self, PreviewTemplate};
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use super::repo::off_main;
 use crate::settings::Theme;
@@ -25,6 +25,9 @@ pub struct Settings {
     pub graph_commit_limit: u32,
     /// Whether a merge fast-forwards when it can; off: every merge makes a merge commit.
     pub merge_fast_forward: bool,
+    /// Seconds between background fetches of the active tab's repository (10 to 3600);
+    /// 0: off.
+    pub auto_fetch_seconds: u32,
 }
 
 /// The current settings.
@@ -34,6 +37,7 @@ pub fn settings_get(state: State<'_, AppState>) -> Settings {
         theme: state.theme(),
         graph_commit_limit: state.graph_commit_limit(),
         merge_fast_forward: state.merge_fast_forward(),
+        auto_fetch_seconds: state.auto_fetch_seconds(),
     }
 }
 
@@ -49,6 +53,24 @@ pub async fn settings_set_graph_commit_limit(app: AppHandle, limit: u32) -> Resu
 #[tauri::command]
 pub async fn settings_set_merge_fast_forward(app: AppHandle, on: bool) -> Result<(), CoreError> {
     off_main(app, move |state| state.set_merge_fast_forward(on)).await
+}
+
+/// Saves `seconds` as the time between background fetches (0: off; anything else is kept
+/// from 10 to 3600) and returns the value saved. The timer uses it at once; the interface
+/// never passes it with any other command.
+#[tauri::command]
+pub async fn settings_set_auto_fetch_seconds(
+    app: AppHandle,
+    seconds: u32,
+) -> Result<u32, CoreError> {
+    let saved = off_main(app.clone(), move |state| {
+        state.set_auto_fetch_seconds(seconds)
+    })
+    .await?;
+    if let Some(timer) = app.try_state::<std::sync::Arc<crate::auto_fetch::AutoFetch>>() {
+        timer.set_seconds(saved);
+    }
+    Ok(saved)
 }
 
 /// Saves `theme` and gives the window's own appearance the same theme, so the web

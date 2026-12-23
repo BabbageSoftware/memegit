@@ -152,8 +152,8 @@ test("tips and commands name the remote and the branch each entry uses, by the t
   const push = (from: string, to: string, upstream = false) =>
     `${GIT} push --progress --porcelain --no-follow-tags${upstream ? " --set-upstream" : ""} -- origin refs/heads/${from}:refs/heads/${to}`;
 
-  // The current branch: what the toolbar's Pull and Push do.
-  expect(tipAndCommand("main", "ref.pull")).toEqual(["Pull main from origin into main, as your Git settings say (merge or rebase)", "Pull", `${GIT} pull --progress`]);
+  // The current branch: what the toolbar's Pull and Push do, in the toolbar's words.
+  expect(tipAndCommand("main", "ref.pull")).toEqual(["Pull main from origin into the current branch, as your Git settings say (merge or rebase)", "Pull", `${GIT} pull --progress`]);
   expect(tipAndCommand("main", "ref.push")).toEqual(["Push main to origin/main", "Push", push("main", "main")]);
   // Upstream on the active remote under another name.
   expect(tipAndCommand("mine", "ref.pull")).toEqual(["Pull main from origin into mine (fast-forward only)", "PullBranchFetch", fetch("main")]);

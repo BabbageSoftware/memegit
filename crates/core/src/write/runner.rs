@@ -81,10 +81,31 @@ pub struct GitCmd {
     /// environment (`GIT_CONFIG_COUNT`), so the command as logged does not change. Set by
     /// the write queue while a step that can be undone depends on unreachable objects.
     pub hold_gc: bool,
+    /// Who answers a credential prompt the command raises: the person, by default.
+    pub prompts: Prompts,
+    /// The runner records nothing in the operation log (not even a cancellation or a
+    /// failure to start); the caller records the command itself, if at all (see
+    /// [`GitRunner::log_automatic`]). [`GitOutput::log_entry`] is then 0, and an error
+    /// carries no `log_entry`.
+    pub unlogged: bool,
     /// The addresses this command will contact (a clone's address, the remote's fetch and
     /// push addresses), for choosing whether it gets the app's own SSH key (see
     /// [`GitRunner::use_ssh_key`]). Empty for a command that contacts none.
     pub remote_addresses: Vec<String>,
+}
+
+/// Who answers the credential prompts of one command.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Prompts {
+    /// The prompt hub, which asks the person.
+    #[default]
+    Ask,
+    /// Nobody: every prompt is refused at once. Git and SSH get the program that
+    /// answers nothing as their askpass, the hub is never told, and SSH runs in batch
+    /// mode (`-o BatchMode=yes`) unless the person has an SSH command of their own,
+    /// which is kept as it is (see [`GitRunner::ssh_command`]); its prompts still go to
+    /// the program that answers nothing.
+    Refuse,
 }
 
 impl GitCmd {
@@ -101,6 +122,8 @@ impl GitCmd {
             on_stderr_line: None,
             extra_env: Vec::new(),
             hold_gc: false,
+            prompts: Prompts::Ask,
+            unlogged: false,
             remote_addresses: Vec::new(),
         }
     }
@@ -206,7 +229,7 @@ impl GitRunner {
     }
 
     /// Lets commands that talk to a `github.com` SSH address use the private key at
-    /// `private_key` while it exists (see [`ssh_identity`]). Later calls change nothing.
+    /// `private_key` while it exists (see [`ssh_command`](Self::ssh_command)). Later calls change nothing.
     pub fn use_ssh_key(&self, private_key: PathBuf) {
         let _ = self.ssh_key.set(private_key);
     }
@@ -241,6 +264,8 @@ impl GitRunner {
             on_stderr_line,
             mut extra_env,
             hold_gc,
+            prompts,
+            unlogged,
             remote_addresses,
         } = cmd;
         let display = display_command(&args);
@@ -250,7 +275,10 @@ impl GitRunner {
             PromptAsker::Repository { id, .. } => Some(*id),
             PromptAsker::Clone { .. } => None,
         };
-        let log = |exit_code: Option<i32>, output: &str| -> u64 {
+        let log = |exit_code: Option<i32>, output: &str| -> Option<u64> {
+            if unlogged {
+                return None;
+            }
             let duration = u32::try_from(clock.elapsed().as_millis()).unwrap_or(u32::MAX);
             let tag = scope::tag_command(repo, &display);
             let seq = self
@@ -259,12 +287,23 @@ impl GitRunner {
             if tag.main {
                 scope::note_main(seq, self.oplog.redact(&display), exit_code);
             }
-            seq
+            Some(seq)
         };
 
         // Valid while this command runs; dropped on every return below, which
-        // withdraws any prompt it still has pending.
-        let token = self.prompts.as_ref().map(|hub| hub.issue_token(context));
+        // withdraws any prompt it still has pending. None when nobody may be asked.
+        let token = match prompts {
+            Prompts::Ask => self.prompts.as_ref().map(|hub| hub.issue_token(context)),
+            Prompts::Refuse => None,
+        };
+        let no_answer;
+        let askpass = match prompts {
+            Prompts::Ask => &self.askpass,
+            Prompts::Refuse => {
+                no_answer = platform::no_answer_program();
+                &no_answer
+            }
+        };
         let prompt_env = match (&self.prompts, &token) {
             (Some(hub), Some(token)) => vec![
                 (
@@ -276,21 +315,19 @@ impl GitRunner {
             _ => Vec::new(),
         };
         // Ahead of the command's own variables, which win.
-        if let Some(identity) = self.ssh_identity(cwd, &env, &args, &remote_addresses).await {
-            extra_env.insert(0, identity);
+        let batch = prompts == Prompts::Refuse;
+        if let Some(ssh) = self
+            .ssh_command(cwd, &env, &args, &remote_addresses, batch)
+            .await
+        {
+            extra_env.insert(0, ssh);
         }
         let mut command = tokio::process::Command::new(&self.git.path);
         command
             .args(&args)
             .current_dir(cwd)
             .env_clear()
-            .envs(child_env(
-                &env,
-                &self.askpass,
-                prompt_env,
-                extra_env,
-                hold_gc,
-            ))
+            .envs(child_env(&env, askpass, prompt_env, extra_env, hold_gc))
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -303,7 +340,7 @@ impl GitRunner {
             Ok(child) => child,
             Err(e) => {
                 let mut err = spawn_error(cwd, &self.git.path, e);
-                err.log_entry = Some(log(None, err.message.as_str()));
+                err.log_entry = log(None, err.message.as_str());
                 return Err(err);
             }
         };
@@ -326,7 +363,7 @@ impl GitRunner {
                 "[cancelled: the command and everything it started were ended]",
             );
             return Err(CoreError {
-                log_entry: Some(entry),
+                log_entry: entry,
                 ..cancelled()
             });
         };
@@ -340,11 +377,11 @@ impl GitRunner {
                 stdout,
                 stderr,
                 prompt_refused: token.as_ref().is_some_and(|t| t.refused()),
-                log_entry: entry,
+                log_entry: entry.unwrap_or(0),
             });
         }
         let refused = token.as_ref().is_some_and(|t| t.refused());
-        Err(self.failure(&args, exit_code, &stderr, refused, Some(entry)))
+        Err(self.failure(&args, exit_code, &stderr, refused, entry))
     }
 
     /// The error a command `git args` that ended with `exit_code` and printed `stderr`
@@ -381,26 +418,34 @@ impl GitRunner {
         }
     }
 
-    /// `GIT_SSH_COMMAND` offering the app's own key, for a command that contacts
-    /// `addresses` from `cwd` with the environment `env`: only when the key exists, at
-    /// least one address is a `github.com` SSH address by [`GithubRemote::parse`], and the
-    /// person has chosen no SSH command of their own (`GIT_SSH_COMMAND` or `GIT_SSH` in the
-    /// environment, `core.sshCommand` in the configuration Git reads there or in `args`).
-    /// `None` otherwise: the environment is then exactly what it was without the key.
+    /// The one `GIT_SSH_COMMAND` the app sets, for a command that contacts `addresses`
+    /// from `cwd` with the environment `env`: `ssh`, then `-o BatchMode=yes` when `batch`
+    /// (its prompts are refused, see [`Prompts::Refuse`]), then the app's own key when the
+    /// key exists and at least one address is a `github.com` SSH address by
+    /// [`GithubRemote::parse`]. `None` when neither applies, or when the person has chosen
+    /// an SSH command of their own (`GIT_SSH_COMMAND` or `GIT_SSH` in the environment,
+    /// `core.sshCommand` in the configuration Git reads there or in `args`): the
+    /// environment is then exactly what it was without the app.
     ///
     /// [`GithubRemote::parse`]: crate::write::github_remote::GithubRemote::parse
-    async fn ssh_identity(
+    async fn ssh_command(
         &self,
         cwd: &Path,
         env: &HashMap<String, String>,
         args: &[String],
         addresses: &[String],
+        batch: bool,
     ) -> Option<(String, String)> {
-        let key = self.ssh_key.get()?;
-        let value = identity_command(key)?;
-        if !wants_identity(env, args, addresses)
-            || !std::fs::symlink_metadata(key).is_ok_and(|m| m.is_file())
-        {
+        if own_ssh_command(env, args) {
+            return None;
+        }
+        let identity = self
+            .ssh_key
+            .get()
+            .filter(|key| std::fs::symlink_metadata(key).is_ok_and(|m| m.is_file()))
+            .and_then(|key| identity_option(key))
+            .filter(|_| addresses.iter().any(|a| is_github_ssh(a)));
+        if !batch && identity.is_none() {
             return None;
         }
         // Git's own answer, from the configuration it would read for this command.
@@ -416,10 +461,13 @@ impl GitRunner {
             .status()
             .await;
         // 1: not set. Set, or any doubt: the person's setup stays as it is.
-        match probe.ok()?.code() {
-            Some(1) => Some(("GIT_SSH_COMMAND".to_string(), value)),
-            _ => None,
+        if probe.ok()?.code() != Some(1) {
+            return None;
         }
+        Some((
+            "GIT_SSH_COMMAND".to_string(),
+            ssh_command_value(batch, identity.as_deref()),
+        ))
     }
 
     /// Waits for the login shell's environment, then says why it is not in use, if it
@@ -462,6 +510,33 @@ impl GitRunner {
             scope::note_main(seq, self.oplog.redact(words), exit_code);
         }
         seq
+    }
+
+    /// Records `git args`, a background fetch of repository `repo` run
+    /// [`unlogged`](GitCmd::unlogged), in the log as an automatic entry of no step,
+    /// redacted as any command is; `replaces`: the `seq` of the entry it replaces. Returns
+    /// its `seq`.
+    // The fields of an entry, plus the entry it replaces.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn log_automatic(
+        &self,
+        repo: u32,
+        args: &[String],
+        started_ms: i64,
+        duration_ms: u32,
+        exit_code: Option<i32>,
+        output: &str,
+        replaces: Option<u64>,
+    ) -> u64 {
+        self.oplog.record_automatic(
+            &display_command(args),
+            started_ms,
+            duration_ms,
+            exit_code,
+            output,
+            repo,
+            replaces,
+        )
     }
 
     /// Says once in the log that the login shell's environment is not in use.
@@ -549,16 +624,14 @@ fn child_env(
     env
 }
 
-/// Whether a command with `args` and `env`, contacting `addresses`, may get the app's key:
-/// some address is a `github.com` SSH address, and the person set no SSH command of
-/// their own in the environment or the command's `-c` options.
-fn wants_identity(env: &HashMap<String, String>, args: &[String], addresses: &[String]) -> bool {
-    let own_command = env.contains_key("GIT_SSH_COMMAND")
+/// Whether the person set an SSH command of their own in the environment or the
+/// command's `-c` options.
+fn own_ssh_command(env: &HashMap<String, String>, args: &[String]) -> bool {
+    env.contains_key("GIT_SSH_COMMAND")
         || env.contains_key("GIT_SSH")
         || args
             .iter()
-            .any(|a| a.to_ascii_lowercase().starts_with("core.sshcommand"));
-    !own_command && addresses.iter().any(|a| is_github_ssh(a))
+            .any(|a| a.to_ascii_lowercase().starts_with("core.sshcommand"))
 }
 
 /// Whether `address` is a `github.com` SSH address by the app's own parser.
@@ -567,11 +640,11 @@ fn is_github_ssh(address: &str) -> bool {
         .is_ok_and(|remote| !remote.url.starts_with("https://"))
 }
 
-/// `ssh -o 'IdentityFile="<key>"'`: single quotes for the shell Git runs it with, double
-/// quotes for ssh's own reading of the option, so a path with spaces stays one path.
-/// `None` for a path neither quoting can carry as it is (a quote, a backslash, `%` or `$`,
-/// which ssh expands, a control character, or text that is not UTF-8).
-fn identity_command(key: &Path) -> Option<String> {
+/// `-o 'IdentityFile="<key>"'`: single quotes for the shell Git runs the command with,
+/// double quotes for ssh's own reading of the option, so a path with spaces stays one
+/// path. `None` for a path neither quoting can carry as it is (a quote, a backslash, `%`
+/// or `$`, which ssh expands, a control character, or text that is not UTF-8).
+fn identity_option(key: &Path) -> Option<String> {
     let path = key.to_str()?;
     if !key.is_absolute()
         || path
@@ -580,7 +653,20 @@ fn identity_command(key: &Path) -> Option<String> {
     {
         return None;
     }
-    Some(format!("ssh -o 'IdentityFile=\"{path}\"'"))
+    Some(format!("-o 'IdentityFile=\"{path}\"'"))
+}
+
+/// `ssh`, with batch mode and then the identity option, each when given.
+fn ssh_command_value(batch: bool, identity: Option<&str>) -> String {
+    let mut command = String::from("ssh");
+    if batch {
+        command.push_str(" -o BatchMode=yes");
+    }
+    if let Some(identity) = identity {
+        command.push(' ');
+        command.push_str(identity);
+    }
+    command
 }
 
 /// The child's pipes, driven together so none can fill up and stall the others.
@@ -1021,6 +1107,17 @@ mod tests {
         assert!(!env.contains_key(ASKPASS_SOCK) && !env.contains_key(ASKPASS_TOKEN));
     }
 
+    #[test]
+    fn one_ssh_command_carries_batch_mode_and_the_identity_each_when_given() {
+        let id = "-o 'IdentityFile=\"/k\"'";
+        assert_eq!(ssh_command_value(true, None), "ssh -o BatchMode=yes");
+        assert_eq!(ssh_command_value(false, Some(id)), format!("ssh {id}"));
+        assert_eq!(
+            ssh_command_value(true, Some(id)),
+            format!("ssh -o BatchMode=yes {id}")
+        );
+    }
+
     #[tokio::test]
     async fn held_gc_reaches_git_through_the_environment() {
         let base: HashMap<String, String> = [
@@ -1150,21 +1247,31 @@ mod tests {
     fn the_identity_survives_the_shell_and_ssh_with_a_space_in_its_path() {
         let key =
             Path::new("/Users/me/Library/Application Support/com.memegit.app/ssh/memegit_ed25519");
-        let command = identity_command(key).unwrap();
-        // As Git runs it: through `sh -c`, with ssh's own arguments after. `-G` prints the
-        // configuration and connects nowhere; `-F /dev/null` reads no configuration file.
-        let out = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!("{command} -G -F /dev/null github.com"))
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        let printed = String::from_utf8_lossy(&out.stdout);
-        let files: Vec<&str> = printed
-            .lines()
-            .filter_map(|l| l.strip_prefix("identityfile "))
-            .collect();
-        assert_eq!(files, [key.to_str().unwrap()], "{printed}");
+        let identity = identity_option(key).unwrap();
+        for batch in [false, true] {
+            let command = ssh_command_value(batch, Some(&identity));
+            // As Git runs it: through `sh -c`, with ssh's own arguments after. `-G` prints
+            // the configuration and connects nowhere; `-F /dev/null` reads no configuration.
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("{command} -G -F /dev/null github.com"))
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            let printed = String::from_utf8_lossy(&out.stdout);
+            let files: Vec<&str> = printed
+                .lines()
+                .filter_map(|l| l.strip_prefix("identityfile "))
+                .collect();
+            assert_eq!(files, [key.to_str().unwrap()], "{printed}");
+            let batch_mode = if batch { "yes" } else { "no" };
+            assert!(
+                printed
+                    .lines()
+                    .any(|l| l == format!("batchmode {batch_mode}")),
+                "{printed}"
+            );
+        }
     }
 
     #[test]
@@ -1178,33 +1285,29 @@ mod tests {
             "/a\nb/k",
             "rel/k",
         ] {
-            assert_eq!(identity_command(Path::new(bad)), None, "{bad}");
+            assert_eq!(identity_option(Path::new(bad)), None, "{bad}");
         }
     }
 
     #[test]
-    fn only_github_ssh_addresses_without_an_own_ssh_command_want_the_identity() {
+    fn only_github_ssh_addresses_count_and_an_own_ssh_command_is_seen() {
         let none = HashMap::new();
-        let gh = vec!["git@github.com:o/r.git".to_string()];
-        assert!(wants_identity(&none, &[], &gh));
-        assert!(wants_identity(
-            &none,
-            &[],
-            &["ssh://git@github.com/o/r".into()]
-        ));
+        assert!(is_github_ssh("git@github.com:o/r.git"));
+        assert!(is_github_ssh("ssh://git@github.com/o/r"));
         for other in [
             "https://github.com/o/r.git",
             "git@gitlab.com:o/r.git",
             "github:o/r",
             "file:///tmp/x",
         ] {
-            assert!(!wants_identity(&none, &[], &[other.to_string()]), "{other}");
+            assert!(!is_github_ssh(other), "{other}");
         }
-        assert!(!wants_identity(&none, &[], &[]));
-        let own: HashMap<String, String> =
-            [("GIT_SSH_COMMAND".to_string(), "ssh".to_string())].into();
-        assert!(!wants_identity(&own, &[], &gh));
+        assert!(!own_ssh_command(&none, &[]));
+        for var in ["GIT_SSH_COMMAND", "GIT_SSH"] {
+            let own: HashMap<String, String> = [(var.to_string(), "ssh".to_string())].into();
+            assert!(own_ssh_command(&own, &[]), "{var}");
+        }
         let args = strings(&["-c", "core.sshCommand=ssh -v", "fetch"]);
-        assert!(!wants_identity(&none, &args, &gh));
+        assert!(own_ssh_command(&none, &args));
     }
 }

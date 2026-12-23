@@ -1,6 +1,7 @@
 //! Everything that changes a repository runs the real `git` through here: one
 //! [`RepoWriter`] queue per repository over a shared [`GitRunner`].
 
+pub mod background_fetch;
 pub mod branch_ops;
 pub mod clone_url;
 mod commit_ops;

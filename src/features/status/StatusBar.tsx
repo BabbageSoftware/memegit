@@ -11,12 +11,18 @@
  * background flashes once when it arrives (not under reduced motion: `theme.css`), and
  * pressing it opens its card upward (`notify/Popover.tsx`). A failed step's card is the
  * error that names its main command's log entry; with none, it opens the log as before.
+ *
+ * While the active repository's background fetches are failing, `Auto fetch failing`
+ * stands before the result, in the danger colour. The notification of that failure is
+ * never shown in place of the receipt: background fetches leave the receipt of the
+ * person's last action where it is.
  */
 import { useLayoutEffect, useRef, useState } from "react";
 import { ErrorMarkIcon } from "../icons/icons";
 import { showStep } from "../layout/panelState";
 import { FailurePopover, POPOVER_TOGGLE } from "../notify/Popover";
 import { useNotifications, type Notification } from "../notify/store";
+import { useFetchState } from "../remotes/autoFetch";
 import { oneLine, shortCommand, visibleText } from "../oplog/text";
 import type { HeadState, RepoId, Refs_Serialize } from "../../ipc/bindings";
 import { useSteps, type StepInfo } from "../steps/store";
@@ -34,11 +40,12 @@ function failureOf(all: readonly Notification[], step: StepInfo): Notification |
 export function StatusBar({ repoId, head, refs }: { repoId: RepoId | null; head: HeadState | null | undefined; refs: Refs_Serialize | null }) {
   const steps = useSteps(repoId);
   const all = useNotifications();
+  const autoFetch = useFetchState(repoId);
   const newest = repoId === null ? null : (steps?.steps[0] ?? null);
   const r = repoId === null ? null : stepReceipt(steps);
   const stepEnd = newest ? newest.started_ms + newest.duration_ms : -Infinity;
   // The list is newest first: the first unread error (of this repository, or of none).
-  const unread = all.find((n) => n.kind === "error" && n.unread && (n.repoId === null || n.repoId === repoId)) ?? null;
+  const unread = all.find((n) => n.kind === "error" && n.unread && n.inStatusBar && (n.repoId === null || n.repoId === repoId)) ?? null;
   const error = unread !== null && unread.at > stepEnd ? unread : null;
   const failure = error ?? (newest && r?.failed ? failureOf(all, newest) : null);
   // What is shown as a failure, for the flash: a new one flashes.
@@ -71,12 +78,13 @@ export function StatusBar({ repoId, head, refs }: { repoId: RepoId | null; head:
           </>
         )}
       </span>
+      {autoFetch.failing && <span className="ml-auto shrink-0 text-danger">Auto fetch failing</span>}
       {(error || (r && repoId !== null)) && (
         <button
           ref={button}
           type="button"
           {...(failure ? { [POPOVER_TOGGLE]: "", "aria-haspopup": "dialog" as const, "aria-expanded": openId === failure.id } : {})}
-          className={`ml-auto flex min-w-0 items-center gap-1 rounded-sm px-1 ${error ? "" : "font-mono "}${error || r?.failed ? "text-danger" : "text-fg-muted"}${flash}`}
+          className={`${autoFetch.failing ? "" : "ml-auto "}flex min-w-0 items-center gap-1 rounded-sm px-1 ${error ? "" : "font-mono "}${error || r?.failed ? "text-danger" : "text-fg-muted"}${flash}`}
           title={error ? oneLine(error.message) : `${shown} · ${r!.status}`}
           aria-label={
             error

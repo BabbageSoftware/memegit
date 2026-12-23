@@ -123,7 +123,7 @@ pub(crate) fn request_code(endpoints: &Endpoints, client_id: &str) -> Result<Dev
     let answer = endpoints
         .post_form(&url, &[("client_id", client_id), ("scope", SCOPE)])
         .map_err(http_failure)?;
-    let reply = parse(&answer.body)?;
+    let reply = parse(&answer.body.map_err(http_failure)?)?;
     if let Some(error) = &reply.error {
         return Err(ending(error, reply.error_description.as_deref()));
     }
@@ -157,7 +157,8 @@ pub(crate) fn wait_for_token(
     let mut interval = code.interval;
     let mut waited = Duration::ZERO;
     loop {
-        if waited >= code.expires_in {
+        // The next request would come after the code expired: it is not sent.
+        if waited + interval > code.expires_in {
             return Err(failed(ErrorKind::Cancelled, EXPIRED));
         }
         if !wait(interval) {
@@ -174,7 +175,7 @@ pub(crate) fn wait_for_token(
                 ],
             )
             .map_err(http_failure)?;
-        let reply = parse(&answer.body)?;
+        let reply = parse(&answer.body.map_err(http_failure)?)?;
         match (reply.access_token, reply.error.as_deref()) {
             (Some(token), None) if answer.status == 200 => {
                 let token = Secret::new(token);
@@ -301,7 +302,8 @@ mod tests {
         assert_eq!(err.message, EXPIRED);
         assert_no_secret(&err);
 
-        // A code that expires after 12 seconds, interval 5: asked twice, then expired.
+        // A code that expires after 12 seconds, interval 5: asked at 5 s and 10 s; the next
+        // request would be at 15 s, after the expiry, so it is not sent.
         let short = R::json(
             200,
             &format!(
@@ -311,8 +313,21 @@ mod tests {
         let pending = error("authorization_pending");
         let (result, waits, server) = flow(vec![short, pending.clone(), pending.clone(), pending]);
         assert_eq!(result.unwrap_err().message, EXPIRED);
-        assert_eq!(waits.len(), 3);
-        assert_eq!(server.seen().len(), 4);
+        assert_eq!(waits.len(), 2);
+        // The code request and two token requests.
+        assert_eq!(server.seen().len(), 3);
+
+        // An interval longer than the code's life: no token request at all.
+        let shorter = R::json(
+            200,
+            &format!(
+                r#"{{"device_code":"{DEVICE}","user_code":"WDJB-MJHT","expires_in":4,"interval":5}}"#
+            ),
+        );
+        let (result, waits, server) = flow(vec![shorter]);
+        assert_eq!(result.unwrap_err().message, EXPIRED);
+        assert!(waits.is_empty());
+        assert_eq!(server.seen().len(), 1);
     }
 
     #[test]

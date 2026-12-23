@@ -1,5 +1,6 @@
 //! Typed commands the interface calls, grouped by area.
 
+pub mod auto_fetch;
 pub mod github;
 pub mod history;
 pub mod index;

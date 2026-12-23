@@ -47,6 +47,10 @@ pub struct RepoWriter {
     /// The task holding the turn, when it is a tokio task: lets debug builds catch a
     /// task that waits for a turn it already holds, which would wait forever.
     holder: std::sync::Mutex<Option<tokio::task::Id>>,
+    /// Who waits for the turn, and the background fetch holding it, if one does: a write
+    /// asking for the turn stops that fetch, and a background fetch never takes the turn
+    /// while a write waits for it (see [`RepoWriter::try_background_turn`]).
+    background: std::sync::Mutex<Background>,
     /// The repository's timeline of steps, the folder for undo's copies, and the
     /// listener told when the timeline changes. Lives exactly as long as the tab.
     pub(crate) steps: Steps,
@@ -64,6 +68,27 @@ pub struct WriteTurn<'a> {
     /// Stops the commands [`WriteTurn::run`] runs: the token the turn was taken with.
     cancel: CancelToken,
     _turn: tokio::sync::MutexGuard<'a, ()>,
+    /// Taken by [`RepoWriter::try_background_turn`]: dropping it clears
+    /// [`Background::running`].
+    background: bool,
+}
+
+/// See [`RepoWriter::background`].
+#[derive(Default)]
+struct Background {
+    /// How many writes are waiting for the turn now.
+    wanting: usize,
+    /// The token of the background fetch holding the turn.
+    running: Option<CancelToken>,
+}
+
+/// A write's place in [`Background::wanting`] while it waits for the turn.
+struct Wanting<'a>(&'a RepoWriter);
+
+impl Drop for Wanting<'_> {
+    fn drop(&mut self) {
+        self.0.background().wanting -= 1;
+    }
 }
 
 impl RepoWriter {
@@ -80,6 +105,7 @@ impl RepoWriter {
             repo_id,
             turn: tokio::sync::Mutex::new(()),
             holder: std::sync::Mutex::new(None),
+            background: std::sync::Mutex::new(Background::default()),
             steps,
         }
     }
@@ -106,8 +132,11 @@ impl RepoWriter {
 
     /// [`RepoWriter::turn`] that `cancel` can stop while it waits; the turn's commands
     /// run with `cancel` too.
+    ///
+    /// A background fetch holding the turn is stopped as soon as this asks for it.
     pub async fn turn_cancellable(&self, cancel: &CancelToken) -> Result<WriteTurn<'_>> {
         self.assert_not_holding();
+        let _wanting = self.want();
         let guard = tokio::select! {
             guard = self.turn.lock() => guard,
             _ = cancel.cancelled() => {
@@ -117,19 +146,52 @@ impl RepoWriter {
                 ));
             }
         };
-        Ok(self.take(guard, cancel.clone()))
+        Ok(self.take(guard, cancel.clone(), false))
+    }
+
+    /// The turn for a background fetch, run with `cancel`: only when no write holds it or
+    /// waits for it now; `None` otherwise. Until the turn is dropped, a write that asks
+    /// for it cancels `cancel`, so the fetch ends and the write goes ahead.
+    pub(crate) fn try_background_turn(&self, cancel: &CancelToken) -> Option<WriteTurn<'_>> {
+        let guard = self.turn.try_lock().ok()?;
+        // Decided under the same lock a write takes to count itself as waiting, so a
+        // write either is counted here or finds this fetch's token to cancel.
+        let mut background = self.background();
+        if background.wanting > 0 {
+            return None;
+        }
+        background.running = Some(cancel.clone());
+        drop(background);
+        Some(self.take(guard, cancel.clone(), true))
+    }
+
+    /// Counts a write as waiting until the result is dropped, and stops the background
+    /// fetch holding the turn, if one does.
+    fn want(&self) -> Wanting<'_> {
+        let mut background = self.background();
+        background.wanting += 1;
+        if let Some(running) = &background.running {
+            running.cancel();
+        }
+        Wanting(self)
+    }
+
+    fn background(&self) -> std::sync::MutexGuard<'_, Background> {
+        self.background.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn take<'a>(
         &'a self,
         guard: tokio::sync::MutexGuard<'a, ()>,
         cancel: CancelToken,
+        background: bool,
     ) -> WriteTurn<'a> {
         *self.holder.lock().unwrap_or_else(|e| e.into_inner()) = tokio::task::try_id();
         WriteTurn {
             writer: self,
             cancel,
             _turn: guard,
+            background,
         }
     }
 
@@ -232,6 +294,16 @@ impl WriteTurn<'_> {
             .log_line(Some(self.writer.repo_id), words, exit_code, output, action)
     }
 
+    /// The runner this turn's commands run with.
+    pub(crate) fn runner(&self) -> &GitRunner {
+        &self.writer.runner
+    }
+
+    /// The id of the tab this repository is open in.
+    pub(crate) fn repo_id(&self) -> u32 {
+        self.writer.repo_id
+    }
+
     /// How a status read in this turn runs `git status`; see
     /// [`GitRunner::git_status`].
     pub fn git_status(&self) -> crate::read::status::GitStatus {
@@ -260,5 +332,8 @@ impl Drop for WriteTurn<'_> {
         // Runs before the guard field is dropped, so the turn is never free while
         // still marked as held.
         *self.writer.holder.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if self.background {
+            self.writer.background().running = None;
+        }
     }
 }

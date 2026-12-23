@@ -12,6 +12,8 @@ const commands = vi.hoisted(() => ({
   undoRun: vi.fn(() => Promise.resolve(null)),
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   clone: vi.fn(),
+  fetchStatus: vi.fn((_id: number): Promise<unknown> => Promise.resolve({ failing: false, last_fetched_ms: null })),
+  windowVisible: vi.fn(() => Promise.resolve(null)),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const listeners = vi.hoisted(() => ({ map: new Map<string, Listener[]>() }));
@@ -37,6 +39,8 @@ vi.mock("../../ipc/bindings", () => {
       opProgress: event("progress"),
       clonePasswordIgnored: event("passwordIgnored"),
       repoGone: event("repoGone"),
+      fetchStatusChanged: event("fetchStatusChanged"),
+      autoFetchFailed: event("autoFetchFailed"),
     },
   };
 });
@@ -57,6 +61,7 @@ import { readFileSync } from "node:fs";
 import { clearNotices, notifyError } from "../oplog/Notice";
 import { Toasts } from "../notify/Toasts";
 import { dismissCard, markAllRead, notifications } from "../notify/store";
+import { resetAutoFetchForTests, startAutoFetch } from "../remotes/autoFetch";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 
@@ -93,6 +98,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetOpsForTests();
+  resetAutoFetchForTests();
   vi.useRealTimers();
 });
 
@@ -360,4 +366,30 @@ test("a failure flashes once as it arrives; none for one already there, and the 
     expect(css).toMatch(new RegExp(`@keyframes ${name}\\s*\\{\\s*from,\\s*to\\s*\\{[^}]*background-color:\\s*var\\(--mg-danger\\);[^}]*color:\\s*var\\(--mg-surface\\)`));
   }
   expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.mg-flash-a,\s*\.mg-flash-b\s*\{\s*animation:\s*none/);
+});
+
+test("a failing auto fetch says so in words and leaves the receipt of the person's last step in place", async () => {
+  lists.set(1, {
+    steps: [step(4, { title: "Stage src/a.ts", main_entry: 17, main_command: "git add -- src/a.ts", main_exit_code: 0, duration_ms: 31 })],
+    target: NOTHING,
+  });
+  startAutoFetch(() => {});
+  const emit = (name: string, payload: unknown) => act(() => (listeners.map.get(name) ?? []).forEach((l) => l({ payload })));
+  render(<StatusBar repoId={1} head={{ Branch: "main" }} refs={null} />);
+  await settle();
+  expect(screen.queryByText("Auto fetch failing")).toBeNull();
+  emit("autoFetchFailed", {
+    id: 1,
+    error: { kind: "GitFailed", message: "Auto fetch failed for memegit", detail: "fatal: no", log_entry: 30 },
+  });
+  emit("fetchStatusChanged", { id: 1, status: { failing: true, last_fetched_ms: null } });
+  expect(screen.getByText("Auto fetch failing").className).toContain("text-danger");
+  // The newest unread error is the auto fetch's, yet the receipt stays.
+  expect(notifications()[0].message).toBe("Auto fetch failed for memegit");
+  const receipt = screen.getByRole("button", { name: "Last step: Stage src/a.ts, 31 ms. Show in the operation log." });
+  expect(receipt.textContent).toBe("git add -- src/a.ts · 31 ms");
+  // Another repository's streak says nothing here.
+  emit("fetchStatusChanged", { id: 1, status: { failing: false, last_fetched_ms: 1 } });
+  emit("fetchStatusChanged", { id: 2, status: { failing: true, last_fetched_ms: null } });
+  expect(screen.queryByText("Auto fetch failing")).toBeNull();
 });
