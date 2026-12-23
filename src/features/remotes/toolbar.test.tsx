@@ -129,7 +129,6 @@ test("Undo opens the undo dialog's request", async () => {
   // Nothing to undo: disabled with the reason the palette's Undo shows.
   expect(undo.disabled).toBe(true);
   expect(undo.title).toBe("Nothing to undo in this repository.");
-  expect(commands.stepsList).toHaveBeenCalledTimes(1);
   off();
   cleanup();
   resetStepsForTests();
@@ -144,12 +143,19 @@ test("Undo opens the undo dialog's request", async () => {
   expect(ready.textContent).toBe("Undo");
   expect(ready.disabled).toBe(false);
   expect(ready.title).toBe("Undo: Discard a.txt…");
-  // The toolbar asks the core for nothing of its own: one read, the steps reader's.
-  expect(commands.stepsList).toHaveBeenCalledTimes(2);
   fireEvent.click(ready);
   expect(asked2).toEqual([1]);
   expect(asked).toEqual([]);
   off2();
+});
+
+test("Undo asks the core for nothing of its own: with nobody following the steps it shows Undo… and reads nothing", async () => {
+  render(<Toolbar bench={bench(REFS)} refs={REFS} name="memegit" head={{ Branch: "main" }} />);
+  await settle();
+  const undo = button(screen.getByRole("toolbar"), "Undo");
+  expect(undo.disabled).toBe(false);
+  expect(undo.title).toBe("Undo…");
+  expect(commands.stepsList).not.toHaveBeenCalled();
 });
 
 test("before the references arrive the head line shows the tab's own head", () => {

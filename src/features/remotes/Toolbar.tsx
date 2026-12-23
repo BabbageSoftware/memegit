@@ -52,6 +52,7 @@ type Props = {
 };
 
 const caption = "text-[11px] leading-none text-fg-muted";
+const bar = "flex h-12 shrink-0 items-center gap-1 border-b border-line bg-raised px-3";
 const button =
   "flex min-w-12 flex-col items-center justify-center gap-1 rounded px-1.5 py-1 text-fg-muted hover:bg-surface hover:text-fg disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-fg-muted";
 
@@ -59,7 +60,10 @@ const button =
  * The one bar under the tabs: the repository's name (the page's `h1`) and HEAD (its `p`)
  * at the left, then the buttons, each an icon over its caption. Undo follows the steps
  * the palette's Undo follows, held by the steps store, so it asks the core for nothing of
- * its own. Terminal shows the bottom panel's terminal; it is not a write and never waits.
+ * its own: the list is read and kept current by whoever follows it (`useSteps`, today the
+ * status bar); until then Undo shows `Undo…`, and the dialog reads the plan when opened.
+ * The head line follows the workspace's references read, so it may lead or lag the
+ * status bar by one read. Terminal shows the bottom panel's terminal; it is not a write and never waits.
  */
 export function Toolbar({ bench, refs, name, head }: Props) {
   const repoId = bench.repoId;
@@ -84,20 +88,8 @@ export function Toolbar({ bench, refs, name, head }: Props) {
   );
   const divider = <span aria-hidden="true" className="mx-1 h-6 w-px shrink-0 bg-line" />;
   return (
-    <div role="toolbar" aria-label="Repository" className="flex h-12 shrink-0 items-center gap-1 border-b border-line bg-raised px-3">
-      <header className="flex min-w-0 flex-1 basis-0 items-center gap-2">
-        <div className="flex min-w-0 shrink flex-col gap-0.5">
-          <span className={caption}>repository</span>
-          <h1 className="min-w-0 truncate font-semibold" title={name}>
-            {name}
-          </h1>
-        </div>
-        <ChevronRightIcon className="shrink-0 text-fg-muted" />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className={caption}>branch</span>
-          <p className="min-w-0 truncate">{describeHead(refs ? refs.head : head)}</p>
-        </div>
-      </header>
+    <div role="toolbar" aria-label="Repository" className={bar}>
+      <RepoHeader name={name} head={refs ? refs.head : head} />
       <div className="flex shrink-0 items-center gap-0.5">
         {draw(undo, UndoIcon, "Undo")}
         {draw(fetch, FetchIcon)}
@@ -111,6 +103,37 @@ export function Toolbar({ bench, refs, name, head }: Props) {
         {draw(terminal, TerminalIcon)}
       </div>
       <div className="flex-1 basis-0" />
+    </div>
+  );
+}
+
+/** The repository's name (the page's `h1`) and HEAD in words (its `p`), under their captions. */
+export function RepoHeader({ name, head }: { name: string; head: HeadState | null | undefined }) {
+  return (
+    <header className="flex min-w-0 flex-1 basis-0 items-center gap-2">
+      <div className="flex min-w-0 shrink flex-col gap-0.5">
+        <span className={caption}>repository</span>
+        <h1 className="min-w-0 truncate font-semibold" title={name}>
+          {name}
+        </h1>
+      </div>
+      <ChevronRightIcon className="shrink-0 text-fg-muted" />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className={caption}>branch</span>
+        <p className="min-w-0 truncate">{describeHead(head)}</p>
+      </div>
+    </header>
+  );
+}
+
+/**
+ * The toolbar's bar with the name and head line only, for the workspace's states before
+ * its panes (checking, check failed, gone): nothing to press, so no `toolbar` role.
+ */
+export function ToolbarShell({ name, head }: { name: string; head: HeadState | null | undefined }) {
+  return (
+    <div className={bar}>
+      <RepoHeader name={name} head={head} />
     </div>
   );
 }
