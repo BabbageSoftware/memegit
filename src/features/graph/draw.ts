@@ -34,6 +34,8 @@ export const REFS_DEFAULT = 160;
 const BAND_ALPHA = 0.16;
 /** The bar in the lane's colour where the message column starts. */
 const BAR_WIDTH = 2;
+/** Author and date are drawn only while the subject keeps at least this much room. */
+const SUBJECT_MIN = 120;
 /** `+0`…`+99`, built once: the count of labels left out of the branch column. */
 const COUNTS = Array.from({ length: 100 }, (_, n) => `+${n}`);
 const countText = (n: number) => COUNTS[Math.min(n, 99)];
@@ -115,6 +117,8 @@ export type DrawResult = {
   lanesUsed: number;
   /** The graph column's width in this frame. */
   graphWidth: number;
+  /** Whether author and date were drawn: only while the subject keeps `SUBJECT_MIN` px. */
+  meta: boolean;
 };
 
 /** The visible rows `[first, last)` at this scroll position. */
@@ -218,15 +222,22 @@ function placeLabels(refs: RefLabel[], ghost: string | null, current: CurrentBra
 }
 
 /**
- * The label of `row` drawn under canvas x, or null: null on the count, between pills and
- * anywhere outside the branch column. Shares the label layout with the draw loop, with
- * the current branch (`current`, null when HEAD is not on a branch); a ghost's pill on
- * the row is not counted.
+ * The label of `row` drawn under canvas x, or null: null on the count, on a ghost's pill,
+ * between pills and anywhere outside the branch column. Lays the row out exactly as the
+ * draw loop does, with the same current branch (`current`) and the ghost's pill text when
+ * this row carries it (`ghost`, null on every other row).
  */
-export function labelAt(row: GraphRow, x: number, refsWidth: number, current: string | null, text: TextFitter): RefLabel | null {
+export function labelAt(
+  row: GraphRow,
+  x: number,
+  refsWidth: number,
+  current: CurrentBranch | null,
+  ghost: string | null,
+  text: TextFitter,
+): RefLabel | null {
   if (x >= refsWidth) return null;
   let hit: RefLabel | null = null;
-  placeLabels(row.refs, null, current === null ? null : currentBranch(current), refsWidth - PAD, text, (k, _shown, left, w) => {
+  placeLabels(row.refs, ghost, current, refsWidth - PAD, text, (k, _shown, left, w) => {
     if (k >= 0 && x >= left && x < left + w) hit = row.refs[k];
   });
   return hit;
@@ -350,6 +361,10 @@ export function drawGraph(input: DrawInput): DrawResult {
   const dateX = width - PAD - DATE_WIDTH;
   const authorX = authorColumn(width);
   const summaryX = edge + BAR_WIDTH + PAD;
+  // One decision per frame: author and date only while the subject keeps its room;
+  // otherwise the subject runs to the right edge.
+  const meta = authorX >= summaryX + SUBJECT_MIN;
+  const summaryRoom = (meta ? authorX : width) - PAD - summaryX;
   const labelEnd = refsWidth - PAD;
   // What the label callback draws for the row in hand.
   let cy = 0;
@@ -385,13 +400,16 @@ export function drawGraph(input: DrawInput): DrawResult {
       ctx.lineTo(to, cy);
       ctx.stroke();
     }
-    ctx.fillStyle = theme.fg;
-    ctx.fillText(text.fit(r.summary, authorX - PAD - summaryX), summaryX, cy);
+    if (summaryRoom > 0) {
+      ctx.fillStyle = theme.fg;
+      ctx.fillText(text.fit(r.summary, summaryRoom), summaryX, cy);
+    }
+    if (!meta) continue;
     ctx.fillStyle = theme.muted;
     ctx.fillText(text.fit(r.author, AUTHOR_WIDTH), authorX, cy);
     ctx.fillText(relativeTime(r.time, now), dateX, cy);
   }
-  return { drawn, blank, lanesUsed, graphWidth };
+  return { drawn, blank, lanesUsed, graphWidth, meta };
 }
 
 /**

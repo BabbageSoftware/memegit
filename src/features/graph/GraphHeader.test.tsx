@@ -55,11 +55,32 @@ test("dragging the divider changes the width by as much as the pointer moved", (
   // No button down: nothing.
   fireEvent.pointerMove(separator(), { clientX: 400, pointerId: 1 });
   expect(onRefsWidth).not.toHaveBeenCalled();
-  fireEvent.pointerDown(separator(), { clientX: 100, pointerId: 1 });
-  fireEvent.pointerMove(separator(), { clientX: 130, pointerId: 1 });
+  fireEvent.pointerDown(separator(), { clientX: 100, pointerId: 1, buttons: 1 });
+  fireEvent.pointerMove(separator(), { clientX: 130, pointerId: 1, buttons: 1 });
   expect(onRefsWidth).toHaveBeenLastCalledWith(190);
   fireEvent.pointerUp(separator(), { clientX: 130, pointerId: 1 });
   onRefsWidth.mockClear();
-  fireEvent.pointerMove(separator(), { clientX: 200, pointerId: 1 });
+  fireEvent.pointerMove(separator(), { clientX: 200, pointerId: 1, buttons: 1 });
   expect(onRefsWidth).not.toHaveBeenCalled();
+});
+
+test("a drag ends when the divider loses the pointer, or on a move with no button down", () => {
+  const onRefsWidth = vi.fn();
+  render(<GraphHeader refsWidth={160} onRefsWidth={onRefsWidth} />);
+  fireEvent.pointerDown(separator(), { clientX: 100, pointerId: 1, buttons: 1 });
+  fireEvent(separator(), new Event("lostpointercapture", { bubbles: true }));
+  fireEvent.pointerMove(separator(), { clientX: 130, pointerId: 1, buttons: 1 });
+  expect(onRefsWidth).not.toHaveBeenCalled();
+  fireEvent.pointerDown(separator(), { clientX: 100, pointerId: 1, buttons: 1 });
+  fireEvent.pointerMove(separator(), { clientX: 130, pointerId: 1, buttons: 0 });
+  fireEvent.pointerMove(separator(), { clientX: 140, pointerId: 1, buttons: 1 });
+  expect(onRefsWidth).not.toHaveBeenCalled();
+});
+
+test("the author's and date's captions are hidden while the section says the graph draws neither", () => {
+  const { container } = render(<GraphHeader refsWidth={160} onRefsWidth={() => {}} />);
+  const captions = [...container.querySelector('[aria-hidden="true"]')!.children] as HTMLElement[];
+  // Hidden under an ancestor carrying data-meta="off" (Tailwind's `in-data-[meta=off]:` variant).
+  const hiding = captions.filter((c) => c.classList.contains("in-data-[meta=off]:hidden")).map((c) => c.textContent);
+  expect(hiding).toEqual(["AUTHOR", "DATE"]);
 });
