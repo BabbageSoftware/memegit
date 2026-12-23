@@ -392,7 +392,7 @@ export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
         {status.conflicted.length > 0 && (
           <>
             <ListHeading title="Conflicted" count={status.conflicted.length} />
-            <p className="px-3 pb-1 text-xs text-fg-muted">Choose a file to resolve it. Resolve them all before committing.</p>
+            <p className="px-3 pt-1 pb-1 text-xs text-fg-muted">Choose a file to resolve it. Resolve them all before committing.</p>
             <FileList
               label="Conflicted files"
               items={status.conflicted}
@@ -499,7 +499,6 @@ function TopLine({ changed, head }: { changed: number; head: HeadState | null })
   const branch = head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
   return (
     <p
-      data-testid="changes-top-line"
       style={{ height: FIRST_BAR }}
       className="flex shrink-0 items-center gap-1.5 overflow-hidden border-b border-line bg-surface px-3 text-xs whitespace-nowrap text-fg"
     >

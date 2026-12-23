@@ -110,17 +110,20 @@ export function Toolbar({ bench, refs, name, head }: Props) {
 /** The repository's name (the page's `h1`) and HEAD in words (its `p`), under their captions. */
 export function RepoHeader({ name, head }: { name: string; head: HeadState | null | undefined }) {
   return (
-    <header className="flex min-w-0 flex-1 basis-0 items-center gap-2">
+    <header className="flex min-w-0 flex-1 basis-0 items-end gap-2">
       <div className="flex min-w-0 shrink flex-col gap-0.5">
         <span className={caption}>repository</span>
-        <h1 className="min-w-0 truncate font-semibold" title={name}>
+        <h1 className="min-w-0 truncate text-sm font-semibold" title={name}>
           {name}
         </h1>
       </div>
-      <ChevronRightIcon className="shrink-0 text-fg-muted" />
+      {/* As tall as a name's line, at the bottom: the chevron stands on the names' line, not the blocks' centre. */}
+      <span className="flex h-5 shrink-0 items-center">
+        <ChevronRightIcon className="text-fg-muted" />
+      </span>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className={caption}>branch</span>
-        <p className="min-w-0 truncate">{describeHead(head)}</p>
+        <p className="min-w-0 truncate text-sm">{describeHead(head)}</p>
       </div>
     </header>
   );

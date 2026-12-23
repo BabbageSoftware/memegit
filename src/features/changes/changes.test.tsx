@@ -860,7 +860,7 @@ test("the palette's Commit… focuses the summary", async () => {
 
 /** The panel's top line: its words without the branch, and the branch's pill. */
 function topLine() {
-  const line = screen.getByTestId("changes-top-line");
+  const line = screen.getByText(/^(No changes|\d+ changed files?)( on)?$/).parentElement!;
   return { words: line.firstElementChild!.textContent, branch: line.lastElementChild! };
 }
 
@@ -918,6 +918,10 @@ test("the kind letter has a colour as well as a letter", async () => {
   expect(letter("src/a.ts").className).toContain("text-warn");
   expect((screen.getByTitle("Resolve both.ts").firstElementChild as HTMLElement).className).toContain("text-danger");
   expect(screen.getByTitle("src/a.ts").textContent).toBe("Msrc/a.ts");
+  // The conflicted list's hint stands off the heading's divider above it too.
+  const hint = screen.getByText(/^Choose a file to resolve it\./).className.split(" ");
+  expect(hint).toContain("pt-1");
+  expect(hint).toContain("pb-1");
 });
 
 test("Stage all is filled, Unstage all outlined", async () => {
