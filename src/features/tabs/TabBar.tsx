@@ -1,7 +1,9 @@
 import type { KeyboardEvent } from "react";
 import type { RepoId, RepoInfo } from "../../ipc/bindings";
 import { tabBarActions } from "../actions/appActions";
-import { RepoIcon, SearchIcon, SettingsIcon } from "../icons/icons";
+import { BellIcon, RepoIcon, SearchIcon, SettingsIcon } from "../icons/icons";
+import { INBOX_TOGGLE, toggleInbox, useInboxOpen } from "../notify/Inbox";
+import { useNotifications } from "../notify/store";
 
 /** The strip's right-hand icon buttons: muted until hovered, with the tabs' accent focus outline. */
 const CORNER_BUTTON =
@@ -22,7 +24,7 @@ type Props = {
 
 /**
  * One tab per open repository, plus the Open, New and Clone buttons, the command
- * palette's ⌘K, and Settings.
+ * palette's ⌘K, the notifications' bell (with how many are unread), and Settings.
  *
  * The tab list holds only tabs. One tab is in the Tab order (the active one); the arrow
  * keys, Home and End move between tabs and show the tab reached, and Delete closes the
@@ -108,11 +110,12 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, on
           <span className="rounded-sm border border-border px-1 text-sm leading-none">⌘K</span>
         </button>
       )}
+      <Bell first={!onPalette} />
       {settings && (
         <button
           aria-label={settings.label}
           title={settings.title}
-          className={`${onPalette ? "" : "ml-auto "}${CORNER_BUTTON} px-2.5`}
+          className={`${CORNER_BUTTON} px-2.5`}
           onClick={() => settings.run()}
         >
           <SettingsIcon className="size-[18px] shrink-0" />
@@ -122,3 +125,32 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, on
   );
 }
 
+/**
+ * The bell: opens and closes the inbox. A count on it says how many notifications are
+ * unread; its name says it too (`Notifications, 2 unread`).
+ */
+function Bell({ first }: { first: boolean }) {
+  const unread = useNotifications().filter((n) => n.unread).length;
+  const open = useInboxOpen();
+  return (
+    <button
+      {...{ [INBOX_TOGGLE]: "" }}
+      aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
+      aria-expanded={open}
+      aria-haspopup="dialog"
+      title="Notifications"
+      className={`relative ${first ? "ml-auto " : ""}${CORNER_BUTTON} px-2.5`}
+      onClick={toggleInbox}
+    >
+      <BellIcon className="size-[18px] shrink-0" />
+      {unread > 0 && (
+        <span
+          aria-hidden="true"
+          className="absolute top-1 right-1 min-w-4 rounded-full bg-accent px-1 text-center text-[10px] leading-4 font-semibold text-bg"
+        >
+          {unread > 99 ? "99+" : unread}
+        </span>
+      )}
+    </button>
+  );
+}
