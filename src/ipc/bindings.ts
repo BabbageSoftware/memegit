@@ -390,8 +390,9 @@ export type BranchInfo_Deserialize = {
 	 */
 	upstream_remote?: string | null,
 	/**
-	 *  `branch.<name>.merge` without its `refs/heads/`, when it has that prefix and the rest
-	 *  is a valid branch name; `None` otherwise.
+	 *  The branch on the upstream's remote: see [`upstream_branch`], the function the push
+	 *  and the pull decide from too. `None` when `branch.<name>.merge` is unset, set more
+	 *  than once, or not `refs/heads/` and a valid branch name.
 	 */
 	upstream_branch?: string | null,
 	/**  Commits on this branch that are not on its upstream. */
@@ -425,8 +426,9 @@ export type BranchInfo_Serialize = {
 	 */
 	upstream_remote: string | null,
 	/**
-	 *  `branch.<name>.merge` without its `refs/heads/`, when it has that prefix and the rest
-	 *  is a valid branch name; `None` otherwise.
+	 *  The branch on the upstream's remote: see [`upstream_branch`], the function the push
+	 *  and the pull decide from too. `None` when `branch.<name>.merge` is unset, set more
+	 *  than once, or not `refs/heads/` and a valid branch name.
 	 */
 	upstream_branch: string | null,
 	/**  Commits on this branch that are not on its upstream. */
