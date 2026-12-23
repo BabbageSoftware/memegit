@@ -11,7 +11,9 @@ use std::time::Duration;
 use common::{TestRepo, http_401_server, silent_http_server};
 use memegit_core::oplog::OpLog;
 use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops::{self, CloneUrl, check_clone_url, clone_folder_name};
+use memegit_core::write::remote_ops::{
+    self, CloneUrl, ForcedPush, PushTarget, check_clone_url, clone_folder_name,
+};
 use memegit_core::write::{CancelToken, OpOutcome};
 use memegit_core::{CoreError, ErrorKind, HeadState, Repo};
 
@@ -1241,6 +1243,15 @@ async fn a_server_line_that_imitates_a_rejection_is_not_push_rejected() {
     assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
 }
 
+/// The forced push the person confirmed for `target`: its lease, remote and branch.
+fn confirmed(target: &PushTarget) -> ForcedPush {
+    ForcedPush {
+        lease: target.tracking_oid.clone().expect("a copy to lease on"),
+        remote: target.remote.clone(),
+        branch: target.branch.clone(),
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn force_push_leases_on_the_commit_the_person_saw_and_a_stale_lease_is_not_push_rejected() {
     let (remote, ours, theirs) = two_clones();
@@ -1263,10 +1274,7 @@ async fn force_push_leases_on_the_commit_the_person_saw_and_a_stale_lease_is_not
     theirs.git(&["push", "-q", "origin", "main"]);
     ours.git(&["fetch", "-q"]);
     let err = writer
-        .push(
-            None,
-            target.tracking_oid.as_deref(),
-            ignore(),
+        .push(None, Some(&confirmed(&target)), ignore(),
             &CancelToken::new(),
         )
         .await
@@ -1289,10 +1297,7 @@ async fn force_push_leases_on_the_commit_the_person_saw_and_a_stale_lease_is_not
     let target = writer.push_target(&CancelToken::new()).await.unwrap();
     assert_eq!(target.tracking_oid.as_deref(), Some(theirs_tip.as_str()));
     writer
-        .push(
-            None,
-            target.tracking_oid.as_deref(),
-            ignore(),
+        .push(None, Some(&confirmed(&target)), ignore(),
             &CancelToken::new(),
         )
         .await
@@ -1353,8 +1358,13 @@ async fn a_lease_that_is_not_a_commit_id_is_refused_before_git_runs() {
     let local = TestRepo::clone_from(&remote);
     let (writer, oplog) = local.writer();
     for lease in ["", "HEAD", "--force", "abc123"] {
+        let forced = ForcedPush {
+            lease: lease.into(),
+            remote: "origin".into(),
+            branch: "main".into(),
+        };
         let err = writer
-            .push(None, Some(lease), ignore(), &CancelToken::new())
+            .push(None, Some(&forced), ignore(), &CancelToken::new())
             .await
             .unwrap_err();
         assert_refused(&err, "expected commit id is not valid");

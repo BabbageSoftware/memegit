@@ -218,12 +218,13 @@ export const commands = {
 	pull: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull", { id, opId }, options),
 	/**
 	 * Pushes the current branch of repository `id`, setting its upstream when it has none.
-	 * `lease`: force the push with `--force-with-lease`, replacing the remote branch only if
-	 * it is still at that commit id, the `tracking_oid` of `push_target` the person saw; the
-	 * interface confirms first. `PushRejected` when a push that is not forced is refused
-	 * because the remote branch has commits this one does not.
+	 * `forced`: force the push with `--force-with-lease`, replacing the remote branch only if
+	 * it is still at the lease, the `tracking_oid` of `push_target` the person saw, and only
+	 * to the remote and branch of that `push_target` (refused when the push would now go
+	 * elsewhere); the interface confirms first. `PushRejected` when a push that is not forced
+	 * is refused because the remote branch has commits this one does not.
 	 */
-	push: (id: RepoId, lease: string | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push", { id, lease, opId }, options),
+	push: (id: RepoId, forced: ForcedPush | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push", { id, forced, opId }, options),
 	/**
 	 * Where a push of repository `id`'s current branch would go, and where its remote
 	 * branch was at the last fetch: what a force push confirmation shows and leases on.
@@ -765,6 +766,19 @@ export type FileDiff_Serialize = {
 	 *  since this diff was read, so a selection never lands on other lines.
 	 */
 	stamp: string,
+};
+
+/**  A forced push, as the person confirmed it: see [`RepoWriter::push`]. */
+export type ForcedPush = {
+	/**
+	 *  The commit id the remote branch must still be at: the confirmed
+	 *  [`PushTarget::tracking_oid`].
+	 */
+	lease: string,
+	/**  The confirmed [`PushTarget::remote`]; only compared with where the push goes now. */
+	remote: string,
+	/**  The confirmed [`PushTarget::branch`]; only compared with where the push goes now. */
+	branch: string,
 };
 
 /**  What the action would do to the current branch. Ids are full 40-character ids. */

@@ -88,6 +88,16 @@ export function notifyInfo(message: string): void {
   set([...notices]);
 }
 
+/** Whether a notice with `action` (the same object) is shown. */
+export function hasNoticeWith(action: NoticeAction): boolean {
+  return notices.some((n) => n.action === action);
+}
+
+/** Removes the notice with `action` (the same object), if it is shown: its offer no longer holds. */
+export function withdrawNotice(action: NoticeAction): void {
+  if (hasNoticeWith(action)) set(notices.filter((n) => n.action !== action));
+}
+
 /** Removes the notices whose action acts on repository `repoId` (its tab has gone). */
 export function forgetNotices(repoId: RepoId): void {
   if (notices.some((n) => n.action?.repoId === repoId)) set(notices.filter((n) => n.action?.repoId !== repoId));

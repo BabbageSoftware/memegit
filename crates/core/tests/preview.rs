@@ -236,8 +236,13 @@ async fn remote_operations_run_their_templates() {
     assert_eq!(err.kind, ErrorKind::PushRejected, "{err:?}");
     writer.fetch(None, ignore(), &never).await.unwrap();
     let lease = ours.git(&["rev-parse", "refs/remotes/origin/main"]);
+    let forced = |lease: String, branch: &str| remote_ops::ForcedPush {
+        lease,
+        remote: "origin".into(),
+        branch: branch.into(),
+    };
     writer
-        .push(None, Some(&lease), ignore(), &never)
+        .push(None, Some(&forced(lease, "main")), ignore(), &never)
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::PushForce);
@@ -246,7 +251,7 @@ async fn remote_operations_run_their_templates() {
     ours.git(&["switch", "-q", "-c", "solo", "main"]);
     let lease = ours.git(&["rev-parse", "refs/remotes/origin/solo"]);
     writer
-        .push(None, Some(&lease), ignore(), &never)
+        .push(None, Some(&forced(lease, "solo")), ignore(), &never)
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::PushForceSetUpstream);

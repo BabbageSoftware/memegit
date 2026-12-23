@@ -418,11 +418,15 @@ impl RepoWriter {
     /// is left as it is. `remote.pushDefault` and
     /// `branch.<name>.pushRemote` are not read. [`RepoWriter::push_target`] says which.
     ///
-    /// `lease`: force the push, replacing the remote branch only if it is still at that
-    /// commit id (`--force-with-lease=<remote ref>:<lease>`), the id the person saw when
-    /// they confirmed (see [`PushTarget::tracking_oid`]). Never `--force`. A forced push
-    /// the remote refuses because its branch moved fails as `GitFailed`, never
-    /// `PushRejected`, so it is not offered again as is.
+    /// `forced`: force the push, replacing the remote branch only if it is still at the
+    /// lease, the commit id the person saw when they confirmed
+    /// (`--force-with-lease=<remote ref>:<lease>`, see [`PushTarget::tracking_oid`]). Never
+    /// `--force`. It also carries the remote and the branch that were confirmed: the push is
+    /// planned afresh and refused, with nothing pushed, when the plan's remote or branch is
+    /// not those (`The push's destination changed since you confirmed it. Push again to see
+    /// where it goes now.`). Those two are only compared: never passed to Git, logged or
+    /// shown. A forced push the remote refuses because its branch moved fails as
+    /// `GitFailed`, never `PushRejected`, so it is not offered again as is.
     ///
     /// `PushRejected` when a push that is not forced is refused because the remote
     /// branch has commits this one does not, as Git's `--porcelain` status line for the
@@ -431,10 +435,11 @@ impl RepoWriter {
     pub async fn push(
         &self,
         op_id: Option<&str>,
-        lease: Option<&str>,
+        forced: Option<&ForcedPush>,
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
     ) -> Result<()> {
+        let lease = forced.map(|f| f.lease.as_str());
         if let Some(lease) = lease
             && !is_object_id(lease)
         {
@@ -448,6 +453,14 @@ impl RepoWriter {
         };
         self.step_cancellable(spec, cancel, async |turn| {
             let plan = push_plan(turn, cancel).await?;
+            if let Some(forced) = forced
+                && (forced.remote != plan.remote || forced.branch != plan.branch())
+            {
+                return Err(refused(
+                    "The push's destination changed since you confirmed it. Push again to see \
+                     where it goes now.",
+                ));
+            }
             let mut args: Vec<String> = NO_PROGRAM_TRANSPORTS.map(String::from).to_vec();
             args.extend(
                 ["push", "--progress", "--porcelain", "--no-follow-tags"].map(String::from),
@@ -537,12 +550,8 @@ impl RepoWriter {
         let plan = push_plan(&turn, cancel).await?;
         let tracking_oid = ref_id(&turn, &plan.tracking, cancel).await?;
         Ok(PushTarget {
+            branch: plan.branch().to_string(),
             remote: plan.remote,
-            branch: plan
-                .target
-                .strip_prefix("refs/heads/")
-                .unwrap_or(&plan.target)
-                .to_string(),
             tracking: plan
                 .tracking
                 .strip_prefix("refs/remotes/")
@@ -801,6 +810,18 @@ pub struct PushTarget {
     pub sets_upstream: bool,
 }
 
+/// A forced push, as the person confirmed it: see [`RepoWriter::push`].
+#[derive(serde::Deserialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct ForcedPush {
+    /// The commit id the remote branch must still be at: the confirmed
+    /// [`PushTarget::tracking_oid`].
+    pub lease: String,
+    /// The confirmed [`PushTarget::remote`]; only compared with where the push goes now.
+    pub remote: String,
+    /// The confirmed [`PushTarget::branch`]; only compared with where the push goes now.
+    pub branch: String,
+}
+
 /// What [`push_plan`] decided.
 struct PushPlan {
     remote: String,
@@ -811,6 +832,15 @@ struct PushPlan {
     /// The full name of the remote-tracking branch for `target`.
     tracking: String,
     sets_upstream: bool,
+}
+
+impl PushPlan {
+    /// The branch on the remote, `target` without `refs/heads/`: [`PushTarget::branch`].
+    fn branch(&self) -> &str {
+        self.target
+            .strip_prefix("refs/heads/")
+            .unwrap_or(&self.target)
+    }
 }
 
 /// Chooses the remote (the active one) and branch [`RepoWriter::push`] pushes the

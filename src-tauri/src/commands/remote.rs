@@ -11,7 +11,7 @@ use memegit_core::prompt::PromptRequest;
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::OpOutcome;
 use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops::{self, CloneUrl, GithubRemote, PushTarget};
+use memegit_core::write::remote_ops::{self, CloneUrl, ForcedPush, GithubRemote, PushTarget};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
@@ -162,16 +162,17 @@ pub async fn pull(
 }
 
 /// Pushes the current branch of repository `id`, setting its upstream when it has none.
-/// `lease`: force the push with `--force-with-lease`, replacing the remote branch only if
-/// it is still at that commit id, the `tracking_oid` of `push_target` the person saw; the
-/// interface confirms first. `PushRejected` when a push that is not forced is refused
-/// because the remote branch has commits this one does not.
+/// `forced`: force the push with `--force-with-lease`, replacing the remote branch only if
+/// it is still at the lease, the `tracking_oid` of `push_target` the person saw, and only
+/// to the remote and branch of that `push_target` (refused when the push would now go
+/// elsewhere); the interface confirms first. `PushRejected` when a push that is not forced
+/// is refused because the remote branch has commits this one does not.
 #[tauri::command]
 pub async fn push(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
-    lease: Option<String>,
+    forced: Option<ForcedPush>,
     op_id: String,
 ) -> Result<(), CoreError> {
     let op = state.op_begin(&op_id)?;
@@ -179,7 +180,7 @@ pub async fn push(
     let result = writer
         .push(
             Some(op.id()),
-            lease.as_deref(),
+            forced.as_ref(),
             op_progress(&app, &op_id),
             op.cancel_token(),
         )

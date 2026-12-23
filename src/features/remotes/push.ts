@@ -8,25 +8,45 @@ import { commands, type CoreError, type Refs_Serialize, type RepoId } from "../.
 import { toCoreError } from "../../ipc/errors";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { confirm } from "../confirm/confirm";
-import { notifyError } from "../oplog/Notice";
+import { hasNoticeWith, notifyError, withdrawNotice, type NoticeAction } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { headName, headOid, short, type Workbench } from "../refs/actions";
 import { pushRepo } from "./ops";
 
 /**
+ * What the core decides where a push goes from, as a references read carries it: HEAD,
+ * the active remote, and the head branch's configured upstream remote and branch. While
+ * it is the same, so is the push's destination; nothing here decides that destination.
+ */
+function destinationInputs(refs: Refs_Serialize | null | undefined): string | null {
+  if (!refs) return null;
+  const head = refs.head;
+  const branch = "Branch" in head && head.Branch !== undefined ? refs.locals.find((b) => b.name === head.Branch) : undefined;
+  return JSON.stringify([head, refs.active_remote, branch?.upstream_remote ?? null, branch?.upstream_branch ?? null]);
+}
+
+/**
  * Pushes; when the remote rejects it as behind, says so in a notice that offers force
- * with a lease on the remote-tracking commit the person is then shown.
+ * with a lease on the remote-tracking commit the person is then shown. The notice is
+ * withdrawn once the push would go elsewhere than where it was refused (the active
+ * remote, the branch or its upstream changed).
  */
 export function pushWithForceOffer(bench: Workbench, name: string): Promise<void> {
   const repoId = bench.repoId;
   // Named now: the workspace may be gone by the time the remote answers.
   const branch = headName(bench.refs()?.head);
+  const refused = destinationInputs(bench.refs());
   return pushRepo(repoId, name, null, (e) => {
     if (e.kind !== "PushRejected") return false;
-    notifyError(
-      { ...e, message: `Pushing ${branch} in ${name} was refused. ${e.message}` },
-      { label: "Force push…", repoId, run: (dismiss) => offerForce(repoId, name, e, dismiss) },
-    );
+    const offer: NoticeAction = { label: "Force push…", repoId, run: (dismiss) => offerForce(repoId, name, e, refused, dismiss) };
+    notifyError({ ...e, message: `Pushing ${branch} in ${name} was refused. ${e.message}` }, offer);
+    if (refused !== null) {
+      const watch = watchRefs(repoId, (now) => hasNoticeWith(offer) && destinationInputs(now) === refused);
+      watch.signal.addEventListener("abort", () => {
+        watch.stop();
+        withdrawNotice(offer);
+      });
+    }
     return true;
   }).then(() => undefined);
 }
@@ -52,9 +72,15 @@ function watchRefs(repoId: RepoId, still: (r: Refs_Serialize) => boolean): { sig
   return { signal: ctrl.signal, stop: () => stops.forEach((s) => s()) };
 }
 
-function offerForce(repoId: RepoId, name: string, refused: CoreError, dismiss: () => void): void {
+function offerForce(repoId: RepoId, name: string, refused: CoreError, refusedAt: string | null, dismiss: () => void): void {
   Promise.all([commands.refsList(repoId), commands.pushTarget(repoId)]).then(
     ([refs, target]) => {
+      // The push would go elsewhere than where it was refused: the offer no longer holds.
+      const inputs = destinationInputs(refs);
+      if (refusedAt !== null && inputs !== refusedAt) {
+        dismiss();
+        return;
+      }
       const lease = target.tracking_oid ?? null;
       if (lease === null) {
         notifyError({ ...refused, message: `${refused.message} There is no copy of ${target.tracking} to lease on: fetch first.` });
@@ -64,13 +90,17 @@ function offerForce(repoId: RepoId, name: string, refused: CoreError, dismiss: (
       const local = headOid(refs);
       const branch = oneLine(headName(refs.head));
       const remoteBranch = oneLine(`${target.remote}/${target.branch}`);
-      // Withdrawn when the subject moves: HEAD, the branch, or the remote-tracking branch.
+      // Withdrawn when the subject moves: HEAD, the branch, or the remote-tracking branch;
+      // and when where the push goes may have changed: the active remote, or the head
+      // branch's configured upstream (remote or branch).
       const watch = watchRefs(
         repoId,
         (now) =>
           JSON.stringify(now.head) === head &&
           headOid(now) === local &&
-          (now.remotes.find((r) => r.name === target.tracking)?.oid ?? null) === lease,
+          (now.remotes.find((r) => r.name === target.tracking)?.oid ?? null) === lease &&
+          now.active_remote === target.remote &&
+          destinationInputs(now) === inputs,
       );
       return confirm({
         title: `Force push ${branch} to ${remoteBranch}?`,
@@ -93,7 +123,7 @@ function offerForce(repoId: RepoId, name: string, refused: CoreError, dismiss: (
         watch.stop();
         if (!yes || watch.signal.aborted) return;
         dismiss();
-        return pushRepo(repoId, name, lease).then(() => undefined);
+        return pushRepo(repoId, name, { lease, remote: target.remote, branch: target.branch }).then(() => undefined);
       });
     },
     (e) => notifyError(toCoreError(e)),

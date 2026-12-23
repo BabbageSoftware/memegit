@@ -9,6 +9,7 @@ use memegit_core::oplog::OpLog;
 use memegit_core::read::refs;
 use memegit_core::steps::{CannotUndo, StepKind, UndoState};
 use memegit_core::write::progress::Progress;
+use memegit_core::write::remote_ops::{ForcedPush, PushTarget};
 use memegit_core::write::{CancelToken, OpOutcome};
 use memegit_core::{CoreError, ErrorKind};
 
@@ -96,6 +97,15 @@ fn has_ref(repo: &TestRepo, name: &str) -> bool {
 
 fn rev(repo: &TestRepo, name: &str) -> String {
     repo.git(&["rev-parse", name])
+}
+
+/// The forced push the person confirmed for `target`: its lease, remote and branch.
+fn confirmed(target: &PushTarget) -> ForcedPush {
+    ForcedPush {
+        lease: target.tracking_oid.clone().expect("a copy to lease on"),
+        remote: target.remote.clone(),
+        branch: target.branch.clone(),
+    }
 }
 
 // ---- which remote is active ----
@@ -1589,12 +1599,7 @@ async fn the_tracking_copy_on_the_active_remote_follows_its_fetch_refspec() {
     assert_eq!(err.kind, ErrorKind::PushRejected, "{err:?}");
 
     writer
-        .push(
-            None,
-            target.tracking_oid.as_deref(),
-            ignore(),
-            &CancelToken::new(),
-        )
+        .push(None, Some(&confirmed(&target)), ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(rev(&fork, "refs/heads/main"), rev(&local, "HEAD"));
@@ -1655,4 +1660,132 @@ async fn a_remote_named_dot_is_never_the_active_remote() {
         "The remote \".\" cannot be used: Git reads \".\" as this repository.",
     );
     assert_eq!(key(&local).as_deref(), Some("."));
+}
+
+// ---- a forced push goes only where it was confirmed ----
+
+const DESTINATION_CHANGED: &str =
+    "The push's destination changed since you confirmed it. Push again to see where it goes now.";
+
+/// `two_remotes` with `main` rewritten (so a plain push is rejected on either remote), and
+/// `prepare` run on it; the push target, confirmed.
+async fn rewritten(prepare: impl Fn(&TestRepo)) -> (TestRepo, TestRepo, TestRepo, ForcedPush) {
+    let (origin, fork, local) = two_remotes();
+    prepare(&local);
+    local.git(&["commit", "-q", "--amend", "-m", "rewritten"]);
+    let (writer, _) = local.writer();
+    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    (origin, fork, local, confirmed(&target))
+}
+
+/// The push is refused, nothing is pushed (no `push` command runs), and every remote
+/// branch is where it was.
+async fn assert_not_pushed(local: &TestRepo, remotes: &[&TestRepo], forced: &ForcedPush) {
+    let before: Vec<String> = remotes
+        .iter()
+        .map(|r| r.git(&["for-each-ref"]))
+        .collect();
+    let (writer, oplog) = local.writer();
+    let err = writer
+        .push(None, Some(forced), ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_refused(&err, DESTINATION_CHANGED);
+    assert!(
+        oplog.list().iter().all(|e| !e.command.contains(" push ")),
+        "{}",
+        logged(&oplog)
+    );
+    let after: Vec<String> = remotes
+        .iter()
+        .map(|r| r.git(&["for-each-ref"]))
+        .collect();
+    assert_eq!(after, before);
+}
+
+/// The review's reproduction: confirmed for `fork/main`, then the key set to `origin`
+/// outside the window (both remotes' `main` at the same commit, as a mirror's is).
+#[tokio::test(flavor = "current_thread")]
+async fn a_forced_push_is_refused_once_the_active_remote_changed() {
+    let (origin, fork, local, forced) = rewritten(|local| set_key(local, "fork")).await;
+    assert_eq!((forced.remote.as_str(), forced.branch.as_str()), ("fork", "main"));
+    assert_eq!(rev(&origin, "refs/heads/main"), rev(&fork, "refs/heads/main"));
+    set_key(&local, "origin");
+    assert_not_pushed(&local, &[&origin, &fork], &forced).await;
+}
+
+/// The same when `branch.main.remote` or `.merge` changed: the plan names another branch.
+#[tokio::test(flavor = "current_thread")]
+async fn a_forced_push_is_refused_once_the_upstream_settings_changed() {
+    let trunk = |local: &TestRepo| {
+        local.git(&["push", "-q", "origin", "main:trunk"]);
+        local.git(&["fetch", "-q", "origin"]);
+        local.git(&["config", "branch.main.merge", "refs/heads/trunk"]);
+    };
+    // `.merge` changed: `origin/trunk` confirmed, `origin/main` now.
+    let (origin, fork, local, forced) = rewritten(trunk).await;
+    assert_eq!((forced.remote.as_str(), forced.branch.as_str()), ("origin", "trunk"));
+    local.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    assert_not_pushed(&local, &[&origin, &fork], &forced).await;
+
+    // `.remote` changed: the upstream is no longer on the active remote.
+    let (origin, fork, local, forced) = rewritten(trunk).await;
+    local.git(&["config", "branch.main.remote", "fork"]);
+    assert_not_pushed(&local, &[&origin, &fork], &forced).await;
+}
+
+/// The confirmed remote and branch are only compared: a value that is not where the push
+/// goes reaches no command, log line, step or error.
+#[tokio::test(flavor = "current_thread")]
+async fn a_confirmed_destination_is_only_compared() {
+    const TOKEN: &str = "ghp_SECRETTOKEN123";
+    let (origin, fork, local, forced) = rewritten(|_| {}).await;
+    for (remote, branch) in [(TOKEN, "main"), ("origin", TOKEN), ("-x", "main")] {
+        let forced = ForcedPush {
+            remote: remote.into(),
+            branch: branch.into(),
+            ..forced.clone()
+        };
+        assert_not_pushed(&local, &[&origin, &fork], &forced).await;
+    }
+    let (writer, oplog) = local.writer();
+    let _ = writer
+        .push(
+            None,
+            Some(&ForcedPush {
+                remote: TOKEN.into(),
+                ..forced
+            }),
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await;
+    assert_nowhere(TOKEN, &oplog, &writer, DESTINATION_CHANGED);
+}
+
+/// A forced push where the active remote is not the upstream's remote: the lease is on
+/// `fork`'s `main`, `origin` is untouched, the upstream settings are unchanged.
+#[tokio::test(flavor = "current_thread")]
+async fn a_forced_push_to_an_active_remote_that_is_not_the_upstreams() {
+    let (origin, fork, local, forced) = rewritten(|local| set_key(local, "fork")).await;
+    let seen = rev(&local, "refs/remotes/fork/main");
+    assert_eq!(forced.lease, seen);
+    let settings = main_settings(&local);
+    let origin_main = rev(&origin, "refs/heads/main");
+    let (writer, oplog) = local.writer();
+    writer
+        .push(None, Some(&forced), ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&fork, "refs/heads/main"), rev(&local, "HEAD"));
+    assert_eq!(rev(&origin, "refs/heads/main"), origin_main);
+    assert!(
+        last_command(&oplog, " push ").ends_with(&format!(
+            " push --progress --porcelain --no-follow-tags \
+             --force-with-lease=refs/heads/main:{seen} -- fork refs/heads/main:refs/heads/main"
+        )),
+        "{}",
+        logged(&oplog)
+    );
+    assert_eq!(main_settings(&local), settings);
 }

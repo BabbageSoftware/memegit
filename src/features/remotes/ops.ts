@@ -21,7 +21,7 @@
  * prompt passes through here.
  */
 import { useSyncExternalStore } from "react";
-import { commands, events, type CoreError, type RepoId, type RepoInfo } from "../../ipc/bindings";
+import { commands, events, type CoreError, type ForcedPush, type RepoId, type RepoInfo } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onRepoGone, type Unlisten } from "../../ipc/events";
 import { gatedWrite } from "../layout/gatedWrite";
@@ -209,11 +209,12 @@ export const pullRepo = (repoId: RepoId, name: string) =>
   repoOp("Pull", repoId, `Pulling into ${name}`, (opId) => commands.pull(repoId, opId));
 
 /**
- * Pushes `repoId`'s current branch; with `lease`, forced with `--force-with-lease` on
- * that commit id. `handled` may take the failure (a rejection, to offer force).
+ * Pushes `repoId`'s current branch; with `forced`, forced with `--force-with-lease` on its
+ * lease, and only to the remote and branch confirmed (the core refuses otherwise).
+ * `handled` may take the failure (a rejection, to offer force).
  */
-export const pushRepo = (repoId: RepoId, name: string, lease: string | null, handled?: (e: CoreError) => boolean) =>
-  repoOp("Push", repoId, lease ? `Force pushing ${name}` : `Pushing ${name}`, (opId) => commands.push(repoId, lease, opId), handled);
+export const pushRepo = (repoId: RepoId, name: string, forced: ForcedPush | null, handled?: (e: CoreError) => boolean) =>
+  repoOp("Push", repoId, forced ? `Force pushing ${name}` : `Pushing ${name}`, (opId) => commands.push(repoId, forced, opId), handled);
 
 /**
  * Clones `url` into a new folder inside `dest`. The core opens the result in a tab;
