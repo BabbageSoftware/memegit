@@ -1,0 +1,149 @@
+/**
+ * The `GitHub` section of the settings: connecting to GitHub, and the app's own SSH key.
+ *
+ * - Not set up in this build (no client id): one sentence, nothing offered.
+ * - Not connected: `Connect to GitHub`, which opens the connect dialog; a notice when
+ *   GitHub stopped accepting the last sign-in.
+ * - Connected: `Connected as LOGIN` and `Disconnect`; with no key, `Generate an SSH key
+ *   and add it to GitHub`; with one, `SSH key added to GitHub`, its fingerprint and
+ *   `Remove key`. The key stays (and is shown) after a disconnect.
+ *
+ * Everything shown comes from the core's `githubStatus`, re-read after each action: the
+ * login name (only when it has a GitHub login's shape), whether there is a key and its
+ * fingerprint. The token never reaches the interface.
+ */
+import { useEffect, useId, useState } from "react";
+import { commands, type GithubStatus } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { notifyError } from "../oplog/Notice";
+import { ConnectDialog } from "./ConnectDialog";
+
+export const NOT_SET_UP = "GitHub sign-in is not set up in this build.";
+export const KEY_REMOVED = "The key is still listed on GitHub. Delete it there: github.com/settings/keys.";
+
+type Status = Pick<GithubStatus, "set_up" | "connected" | "login" | "key_fingerprint" | "notice">;
+
+/** Only the fields the section shows, whatever else arrives. */
+function pick(s: GithubStatus): Status {
+  return {
+    set_up: s.set_up,
+    connected: s.connected,
+    login: s.login ?? null,
+    key_fingerprint: s.key_fingerprint ?? null,
+    notice: s.notice ?? null,
+  };
+}
+
+const button =
+  "rounded border border-border px-3 py-0.5 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50";
+
+export function GithubSection({ top }: { top: boolean }) {
+  const headingId = useId();
+  const [status, setStatus] = useState<Status | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [removed, setRemoved] = useState(false);
+
+  const read = () =>
+    commands.githubStatus().then(
+      (s) => setStatus(pick(s)),
+      (e) => notifyError(toCoreError(e)),
+    );
+
+  useEffect(() => {
+    read();
+  }, []);
+
+  /** Runs one action that answers with the new status. */
+  const act = (run: () => Promise<GithubStatus>, after?: () => void) => {
+    if (!top || busy) return;
+    setBusy(true);
+    run().then(
+      (s) => {
+        setBusy(false);
+        setStatus(pick(s));
+        after?.();
+      },
+      (e) => {
+        setBusy(false);
+        notifyError(toCoreError(e));
+        // A failure can change the state (a refused sign-in is dropped): read it again.
+        read();
+      },
+    );
+  };
+
+  return (
+    <section aria-labelledby={headingId} className="flex flex-col gap-1">
+      <h3 id={headingId} className="text-xs text-fg-muted">
+        GitHub
+      </h3>
+      {status === null ? null : !status.set_up ? (
+        <p className="text-xs text-fg-muted">{NOT_SET_UP}</p>
+      ) : (
+        <>
+          {status.notice && (
+            <p role="alert" className="text-xs text-danger">
+              {status.notice}
+            </p>
+          )}
+          {status.connected ? (
+            <div className="flex items-center gap-2">
+              <span className="flex-1 truncate">
+                {status.login ? `Connected as ${status.login}` : "Connected to GitHub"}
+              </span>
+              <button type="button" className={button} disabled={busy} onClick={() => act(() => commands.githubDisconnect())}>
+                Disconnect
+              </button>
+            </div>
+          ) : (
+            <div>
+              <button type="button" className={button} onClick={() => top && setConnecting(true)}>
+                Connect to GitHub
+              </button>
+            </div>
+          )}
+          {status.key_fingerprint ? (
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-2">
+                <span className="flex-1">SSH key added to GitHub</span>
+                <button
+                  type="button"
+                  className={button}
+                  disabled={busy}
+                  onClick={() => act(() => commands.githubRemoveKey(), () => setRemoved(true))}
+                >
+                  Remove key
+                </button>
+              </div>
+              <code className="select-text break-all font-mono text-xs text-fg-muted">{status.key_fingerprint}</code>
+            </div>
+          ) : (
+            status.connected && (
+              <div>
+                <button
+                  type="button"
+                  className={button}
+                  disabled={busy}
+                  onClick={() => act(() => commands.githubGenerateKey(), () => setRemoved(false))}
+                >
+                  {busy ? "Adding the key to GitHub…" : "Generate an SSH key and add it to GitHub"}
+                </button>
+              </div>
+            )
+          )}
+          {removed && !status.key_fingerprint && <p className="text-xs text-fg-muted">{KEY_REMOVED}</p>}
+        </>
+      )}
+      {connecting && (
+        <ConnectDialog
+          onConnected={() => {
+            setConnecting(false);
+            read();
+          }}
+          onClose={() => setConnecting(false)}
+        />
+      )}
+    </section>
+  );
+}
