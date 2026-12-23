@@ -180,7 +180,9 @@ Left to right: **branch / tag**, **graph**, **commit message**, **author**, **da
     column's right edge.
 - **The commit message column** starts with **a bar** 2 px wide in the row's lane
   colour, full row height, then the subject as today.
-- **Author and date** stay where they are and as they are.
+- **Author and date** stay where they are and as they are, while the subject keeps at
+  least 120 px. In a graph too narrow for that neither is drawn, their captions in the
+  heading line are hidden, and the subject runs to the right edge.
 - **Rows are 28 px** (24 today), text 13 px.
 - **The working row** is 28 px as the rows are. Its ring sits on lane 0, which is now
   after the branch column, and moves with that column's width without a render of the
@@ -188,7 +190,10 @@ Left to right: **branch / tag**, **graph**, **commit message**, **author**, **da
   its drop behaviour do not change. The ghost's dashed line still starts under the ring.
 - **Pressing and dragging** use the one label layout that drawing uses, as today, so a
   press on a pill in the branch column drags that reference and a press elsewhere on a
-  row drags the commit. A press on the count `+N` or on the tick's pill follows today's
+  row drags the commit. On the row that carries a ghost's pill the layout
+  includes that pill, so a press lands on the label drawn there; a press on the ghost's
+  own pill is a press on the commit (this replaces the earlier rule that the hit test
+  ignored a ghost's pill). A press on the count `+N` or on the tick's pill follows today's
   rules for what may be dragged (the current branch is not).
 - Clicks, the context menu, keys, search, scope chips, the end line: unchanged.
 
