@@ -387,6 +387,40 @@ describe("Choose from GitHub…", () => {
     expect(screen.getByRole("dialog", { name: "Add a remote" })).toBeTruthy();
   });
 
+  test("Enter in the picker picks and never reaches Add remote beneath it", async () => {
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+    await flush();
+    // The address typed is the one the pick gives, and its check has not answered yet:
+    // an Enter reaching the dialog would be remembered and sent once it does.
+    commands.githubRemoteCheck.mockResolvedValue({ owner: "octocat", repo: "app" });
+    fireEvent.change(addressField(), { target: { value: "git@github.com:octocat/app.git" } });
+    fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+    await flush();
+    await flush();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Filter repositories" }), { key: "Enter" });
+    await flush();
+    expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
+    await act(async () => vi.advanceTimersByTime(150));
+    await flush();
+    await flush();
+    expect(addressField().value).toBe("git@github.com:octocat/app.git");
+    expect(commands.remoteAdd).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Add a remote" })).toBeTruthy();
+  });
+
+  test("Escape closes only the picker", async () => {
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+    await flush();
+    await flush();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Filter repositories" }), { key: "Escape" });
+    await flush();
+    expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Add a remote" })).toBeTruthy();
+    expect(commands.githubReposCancel).toHaveBeenCalledWith(1);
+  });
+
   test("an empty name is filled by the rule for a new remote: origin when it is free", async () => {
     render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
     await flush();

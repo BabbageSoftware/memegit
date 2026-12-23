@@ -114,13 +114,39 @@ impl SecretStore for MemoryStore {
 }
 
 /// Whether `name` has the shape of a GitHub login: 1 to 39 letters, digits and single
-/// hyphens, neither first nor last.
+/// hyphens, neither first nor last. Source: GitHub's sign-up rule ("Username may only
+/// contain alphanumeric characters or single hyphens, and cannot begin or end with a
+/// hyphen", at most 39 characters), which organisation names follow too; taken from
+/// GitHub's documentation as remembered, not re-read. Some accounts older than the rule
+/// do not fit it; their names are not accepted here.
 pub fn is_login(name: &str) -> bool {
     (1..=39).contains(&name.len())
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         && !name.starts_with('-')
         && !name.ends_with('-')
         && !name.contains("--")
+}
+
+/// The longest a repository name may be on GitHub.
+const MAX_REPO_NAME: usize = 100;
+
+/// Whether `name` has the shape of a GitHub repository name, as both the repository
+/// picker and the app's address check accept it: 1 to 100 ASCII letters, digits, `.`,
+/// `_` and `-`; not `.`, `..` or `.git`; not starting with `-`.
+///
+/// Source: GitHub's own rule when a repository is made ("The repository name can only
+/// contain ASCII letters, digits, and the characters `.`, `-`, and `_`", any other
+/// character being replaced by `-`, at most 100 characters; `.` and `..` are refused),
+/// taken from GitHub's documentation and create page as remembered, not re-read. `.git`
+/// and a leading `-` are refused by memegit: the first is no name in an address, and the
+/// second could be read as an option.
+pub fn is_repo_name(name: &str) -> bool {
+    (1..=MAX_REPO_NAME).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !matches!(name, "." | ".." | ".git")
+        && !name.starts_with('-')
 }
 
 /// The most characters of GitHub's own text (an error description) memegit shows.

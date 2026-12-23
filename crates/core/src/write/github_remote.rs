@@ -3,7 +3,9 @@
 //! Accepted, exactly: `https://github.com/OWNER/REPO`, `git@github.com:OWNER/REPO` and
 //! `ssh://git@github.com/OWNER/REPO`, each with an optional `.git` and an optional
 //! trailing `/`; the host in any letter case; `OWNER` and `REPO` of letters, digits, `.`,
-//! `_` and `-`, not empty and not `.` or `..`.
+//! `_` and `-`: `OWNER` not starting with `.` or `-`, `REPO` by the rule GitHub's
+//! repository picker uses too ([`is_repo_name`]): not starting with `-`, not `.`, `..`
+//! or `.git`, at most 100 characters.
 //!
 //! The address first passes [`CloneUrl::parse`], so everything the clone gate refuses
 //! (a leading `-`, control characters, `<transport>::`, a password closed after the host)
@@ -14,6 +16,7 @@
 //! pasted into it reaches no message.
 
 use crate::Result;
+use crate::github::is_repo_name;
 use crate::write::clone_url::CloneUrl;
 use crate::write::history_ops::refused;
 
@@ -28,7 +31,8 @@ const HOST: &str = "github.com";
 
 /// The path's rule.
 const PATH: &str = "its path must be exactly OWNER/REPO: letters, digits, \".\", \"_\" and \
-                    \"-\", each part not starting with \".\" or \"-\", with an optional .git.";
+                    \"-\", the owner not starting with \".\" or \"-\", the repository not \
+                    starting with \"-\" and not \".\", \"..\" or \".git\", with an optional .git.";
 
 /// Another host, a host alias's look-alike, or a local path.
 const OTHER_HOST: &str = "only addresses on github.com can be added for now.";
@@ -195,11 +199,11 @@ fn owner_and_repo(path: &str) -> Option<(&str, &str)> {
     let path = path.strip_suffix('/').unwrap_or(path);
     let path = path.strip_suffix(".git").unwrap_or(path);
     let (owner, repo) = path.split_once('/')?;
-    (is_part(owner) && is_part(repo)).then_some((owner, repo))
+    (is_part(owner) && is_repo_name(repo)).then_some((owner, repo))
 }
 
-/// Letters, digits, `.`, `_` and `-`; not empty, not starting with `.` or `-` (so never
-/// `.`, `..` or `.git`).
+/// An owner: letters, digits, `.`, `_` and `-`; not empty, not starting with `.` or `-`
+/// (so never `.`, `..` or `.git`).
 fn is_part(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with(['.', '-'])
@@ -388,18 +392,40 @@ mod tests {
     }
 
     const PATH: &str = "This address cannot be added: its path must be exactly OWNER/REPO: \
-                        letters, digits, \".\", \"_\" and \"-\", each part not starting with \
-                        \".\" or \"-\", with an optional .git.";
+                        letters, digits, \".\", \"_\" and \"-\", the owner not starting with \
+                        \".\" or \"-\", the repository not starting with \"-\" and not \".\", \
+                        \"..\" or \".git\", with an optional .git.";
 
     #[test]
-    fn an_owner_or_repository_starting_with_a_dot_or_dash_is_refused_in_every_form() {
+    fn a_repository_starting_with_a_dot_is_accepted_in_every_form() {
+        for input in [
+            "https://github.com/o/.github",
+            "https://github.com/o/.github.git",
+            "https://github.com/o/.github/",
+            "git@github.com:o/.github",
+            "git@github.com:o/.github.git",
+            "ssh://git@github.com/o/.github.git",
+            "ssh://git@github.com/o/.github",
+        ] {
+            let remote = GithubRemote::parse(input).unwrap_or_else(|e| panic!("{input}: {e:?}"));
+            assert_eq!(
+                (remote.owner.as_str(), remote.repo.as_str()),
+                ("o", ".github")
+            );
+        }
+        // `.git` is the suffix, the name before it is kept whole.
+        let remote = GithubRemote::parse("git@github.com:o/.r.git").unwrap();
+        assert_eq!(remote.repo, ".r");
+    }
+
+    #[test]
+    fn an_owner_starting_with_a_dot_or_dash_or_a_repository_starting_with_a_dash_is_refused() {
         for input in [
             "https://github.com/-o/r",
             "https://github.com/o/-r",
             "https://github.com/.o/r",
-            "https://github.com/o/.r",
             "ssh://git@github.com/-o/r",
-            "ssh://git@github.com/o/.r.git",
+            "ssh://git@github.com/o/-r.git",
             "git@github.com:-o/r",
             "git@github.com:o/-r",
             "git@github.com:.o/r",
@@ -407,9 +433,12 @@ mod tests {
             "https://github.com/o/.git.git",
             "git@github.com:o/.git.git",
             "https://github.com/o/r/.git",
+            "https://github.com/o/...git",
         ] {
             assert_eq!(refusal(input, &[]), PATH, "{input:?}");
         }
+        let long = format!("https://github.com/o/{}", "r".repeat(101));
+        assert_eq!(refusal(&long, &[]), PATH);
     }
 
     #[test]

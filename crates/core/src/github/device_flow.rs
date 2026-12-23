@@ -54,12 +54,12 @@ impl std::fmt::Debug for DeviceCode {
 }
 
 /// A token GitHub gave, and the scopes it says it granted: GitHub may grant fewer than
-/// were asked for.
+/// were asked for. `scopes` is `None` when the answer has no `scope` field at all.
 #[derive(Debug)]
 pub(crate) struct Granted {
     /// Its `Debug` prints nothing of the token.
     pub token: Secret,
-    pub scopes: Vec<String>,
+    pub scopes: Option<Vec<String>>,
 }
 
 /// The fields of either answer memegit reads; the rest is ignored.
@@ -156,9 +156,8 @@ pub(crate) fn request_code(endpoints: &Endpoints, client_id: &str) -> Result<Dev
 }
 
 /// The scopes in a token answer's `scope`: separated by commas (GitHub's form) or spaces.
-fn scopes(scope: Option<&str>) -> Vec<String> {
+fn scopes(scope: &str) -> Vec<String> {
     scope
-        .unwrap_or("")
         .split([',', ' '])
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -206,7 +205,7 @@ pub(crate) fn wait_for_token(
                 }
                 return Ok(Granted {
                     token,
-                    scopes: scopes(reply.scope.as_deref()),
+                    scopes: reply.scope.as_deref().map(scopes),
                 });
             }
             (_, Some("authorization_pending")) => {}
@@ -264,7 +263,7 @@ mod tests {
     }
 
     /// Runs the whole flow against `replies`; the token's text and the scopes granted.
-    fn granted(replies: Vec<R>) -> Flow<(String, Vec<String>)> {
+    fn granted(replies: Vec<R>) -> Flow<(String, Option<Vec<String>>)> {
         let server = TestServer::start(replies);
         let endpoints = Endpoints::local(&server.base);
         let mut waits = Vec::new();
@@ -327,11 +326,14 @@ mod tests {
             ),
             (Some("write:public_key"), vec!["write:public_key"]),
             (Some(""), vec![]),
-            (None, vec![]),
         ] {
+            let expected: Vec<String> = expected.into_iter().map(String::from).collect();
             let (result, _, _) = granted(vec![code_reply(), answer(scope)]);
-            assert_eq!(result.unwrap().1, expected, "{scope:?}");
+            assert_eq!(result.unwrap().1, Some(expected), "{scope:?}");
         }
+        // No `scope` field: GitHub said nothing of what it granted.
+        let (result, _, _) = granted(vec![code_reply(), answer(None)]);
+        assert_eq!(result.unwrap().1, None);
     }
 
     #[test]

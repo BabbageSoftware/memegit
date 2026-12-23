@@ -90,6 +90,17 @@ Choose a repository                         [Refresh]
 - Not connected, or connected without the permission: the button is not shown in the dialogs (Settings is where that is fixed).
 - When it fails: no network → one sentence and `Retry`; GitHub no longer accepts the sign-in → the same sentence and state as today (`GitHub no longer accepts this sign-in. Connect again.`).
 - A help line under the list: `Repositories of an organisation that has not approved memegit are not listed.`
+- The other sentences the picker shows, as built:
+  - While the first page is coming: `Loading repositories…`; while later pages are: `Loading more…`.
+  - An empty list: `No repositories.`; a filter that matches nothing: `No repository matches.`
+  - No network: `Could not reach GitHub. Check the connection and try again.` (with `Retry`).
+  - The time limit: `GitHub took too long to answer. Try again.` (with `Retry`).
+  - A rate limit: `GitHub's limit on requests has been reached. Try again in N minutes.` (`in 1 minute.` for one; `Try again later.` when GitHub says no time) (with `Retry`).
+  - A refusal with no sign of why (GitHub's secondary limits can look so): `GitHub refused to list the repositories just now. Try again in a minute.` (with `Retry`; nothing about the sign-in changes).
+  - The permission missing (GitHub's `X-OAuth-Scopes` lacks `repo`): `memegit cannot list your repositories yet. Connect again in the GitHub section of Settings.` (no `Retry`; the button goes from the dialogs).
+  - No sign-in: `Connect to GitHub first, in Settings.`
+  - Anything else: `GitHub did not answer as expected. Try again later.` (with `Retry`).
+  - The list kept stopping underneath the picker: `The list stopped before it was complete. Try again.` (with `Retry`).
 
 ## Rules
 

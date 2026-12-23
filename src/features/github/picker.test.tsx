@@ -187,8 +187,10 @@ test("names are shown as plain text", async () => {
 
 test("closing stops the listing by its id; Escape and Cancel close", async () => {
   const { onClose } = await open();
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.keyDown(filter(), { key: "Escape" });
   expect(onClose).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(onClose).toHaveBeenCalledTimes(2);
   cleanup();
   await settle();
   expect(commands.githubReposCancel).toHaveBeenCalledWith(1);

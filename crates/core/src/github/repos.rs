@@ -3,7 +3,8 @@
 //!
 //! What GitHub answers is untrusted. An entry is kept only when its owner has the shape of
 //! a GitHub login ([`is_login`]) and its name the shape of a repository name
-//! ([`is_repo_name`]); the rest are dropped without a word. Only the two names and whether
+//! ([`is_repo_name`], the rule the app's own address check uses too, so every repository
+//! listed can be added as a remote); the rest are dropped without a word. Only the two names and whether
 //! the repository is private are kept: no address, no URL and no other text of the
 //! answer. The interface builds the address from the two names. The next page is asked
 //! for by its number, never by an address from the answer.
@@ -15,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use super::http::{Endpoints, Failure};
-use super::{LIST_SCOPE, Secret, is_login};
+use super::{LIST_SCOPE, Secret, is_login, is_repo_name};
 
 /// The most repositories listed; then the picker says to type the address.
 pub const LIMIT: u32 = 1000;
@@ -23,19 +24,20 @@ pub const LIMIT: u32 = 1000;
 /// Repositories asked for per page: GitHub's largest page.
 pub const PER_PAGE: u32 = 100;
 
-/// The most pages asked for: [`LIMIT`] / [`PER_PAGE`].
-pub const PAGES: u32 = LIMIT / PER_PAGE;
+/// The most pages asked for: twice [`LIMIT`] / [`PER_PAGE`]. The limit counts the
+/// repositories kept, and pages that shift while they are read repeat some; this bounds
+/// the requests whatever the answers.
+pub const PAGES: u32 = 2 * LIMIT / PER_PAGE;
 
 /// The largest page read. A page of 100 repositories is a few hundred KiB of JSON.
 pub(crate) const MAX_PAGE_BODY: u64 = 4 * 1024 * 1024;
-
-/// The longest a repository name may be on GitHub.
-const MAX_REPO_NAME: usize = 100;
 
 pub const TIMEOUT: &str = "GitHub took too long to answer. Try again.";
 pub const NO_PERMISSION: &str =
     "memegit cannot list your repositories yet. Connect again in the GitHub section of Settings.";
 pub const RATE_LIMITED: &str = "GitHub's limit on requests has been reached.";
+pub const REFUSED_FOR_NOW: &str =
+    "GitHub refused to list the repositories just now. Try again in a minute.";
 pub const SIGNED_OUT: &str = "Connect to GitHub first, in Settings.";
 
 /// One repository as the interface gets it.
@@ -114,17 +116,6 @@ pub(crate) struct Page {
     pub more: bool,
 }
 
-/// Whether `name` has the shape of a GitHub repository name: 1 to 100 ASCII letters,
-/// digits, `.`, `_` and `-`, and not `.` or `..`.
-pub fn is_repo_name(name: &str) -> bool {
-    (1..=MAX_REPO_NAME).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        && name != "."
-        && name != ".."
-}
-
 fn http_failure(f: Failure) -> ListError {
     match f {
         Failure::Network => ListError::new(ListProblem::Network, super::device_flow::NETWORK),
@@ -154,31 +145,34 @@ pub(crate) fn fetch_page(
     let answer = endpoints
         .get_limited(&page_url(endpoints, page), token, MAX_PAGE_BODY)
         .map_err(http_failure)?;
+    if answer.status == 401 {
+        return Err(ListError::new(
+            ListProblem::SignedOut,
+            super::api::UNAUTHORIZED,
+        ));
+    }
+    // The one sign of a missing permission: GitHub says which scopes the token has, on
+    // any answer, and `repo` is not among them (a `200` would then hold only public
+    // repositories). Nothing else turns the sign-in into one that cannot list.
+    if let Some(scopes) = answer.header("x-oauth-scopes")
+        && !scopes.split(',').any(|s| s.trim() == LIST_SCOPE)
+    {
+        return Err(ListError::new(ListProblem::NoPermission, NO_PERMISSION));
+    }
     match answer.status {
         200 => {}
-        401 => {
-            return Err(ListError::new(
-                ListProblem::SignedOut,
-                super::api::UNAUTHORIZED,
-            ));
-        }
+        // A refusal for now (a rate limit, GitHub's secondary limits among them, which may
+        // carry no header): a sentence and Retry, the sign-in left as it is.
         403 | 429 => {
             return Err(match rate_limit(&answer, now) {
                 Some(message) => ListError::new(ListProblem::RateLimited, message),
                 None if answer.status == 429 => {
                     ListError::new(ListProblem::RateLimited, format!("{RATE_LIMITED} {LATER}"))
                 }
-                None => ListError::new(ListProblem::NoPermission, NO_PERMISSION),
+                None => ListError::new(ListProblem::RateLimited, REFUSED_FOR_NOW),
             });
         }
         _ => return Err(ListError::new(ListProblem::Other, super::api::FAILED)),
-    }
-    // GitHub says which scopes the token has: without `repo` the list would hold only
-    // public repositories.
-    if let Some(scopes) = answer.header("x-oauth-scopes")
-        && !scopes.split(',').any(|s| s.trim() == LIST_SCOPE)
-    {
-        return Err(ListError::new(ListProblem::NoPermission, NO_PERMISSION));
     }
     let body = answer.body.as_deref().map_err(|f| http_failure(*f))?;
     let entries: Vec<serde_json::Value> = serde_json::from_slice(body)
@@ -356,6 +350,8 @@ mod tests {
             entry("octocat", "é", false),
             entry("octocat", "x\u{202e}y", false),
             entry("octocat", &"r".repeat(101), false),
+            entry("octocat", "-lead", false),
+            entry("octocat", ".git", false),
             odd,
             no_owner,
             serde_json::json!("not an object"),
@@ -379,6 +375,8 @@ mod tests {
             "my.app_2-x",
             ".github",
             "a..b",
+            "r-",
+            "x.git",
             &"x".repeat(100),
         ] {
             assert!(is_repo_name(ok), "{ok}");
@@ -387,6 +385,8 @@ mod tests {
             "",
             ".",
             "..",
+            ".git",
+            "-r",
             "a/b",
             "a b",
             "a\\b",
@@ -400,12 +400,27 @@ mod tests {
 
     #[test]
     fn the_addresses_built_from_kept_names_pass_the_apps_own_check() {
-        for (owner, name) in [("octocat", "app"), ("a-b", "x.y_z-1"), ("o", "foo.git")] {
+        let long = "r".repeat(100);
+        for (owner, name) in [
+            ("octocat", "app"),
+            ("a-b", "x.y_z-1"),
+            ("o", "foo.git"),
+            ("some-org", ".github"),
+            ("o", ".r.git"),
+            ("o", long.as_str()),
+        ] {
             assert!(is_login(owner) && is_repo_name(name));
-            for address in [
+            // The picker's two forms, each with `.git`; and without it, for a name that
+            // does not itself end in `.git`.
+            let mut addresses = vec![
                 format!("git@github.com:{owner}/{name}.git"),
                 format!("https://github.com/{owner}/{name}.git"),
-            ] {
+            ];
+            if !name.ends_with(".git") {
+                addresses.push(format!("git@github.com:{owner}/{name}"));
+                addresses.push(format!("https://github.com/{owner}/{name}"));
+            }
+            for address in addresses {
                 let parsed = GithubRemote::parse(&address).unwrap();
                 assert_eq!((parsed.owner.as_str(), parsed.repo.as_str()), (owner, name));
             }
@@ -450,8 +465,43 @@ mod tests {
             &[("X-OAuth-Scopes", "repo, write:public_key")],
         ));
         assert_eq!(result.unwrap().repos.len(), 1);
-        let (result, _) = fetch(Reply::json(403, r#"{"message":"Resource not accessible"}"#));
+        // GitHub's say on the scopes counts whatever the status.
+        let mut refused = Reply::json(403, r#"{"message":"Resource not accessible"}"#);
+        refused
+            .headers
+            .push(("X-OAuth-Scopes".into(), "write:public_key".into()));
+        let (result, _) = fetch(refused);
         assert_eq!(result.unwrap_err().problem, ListProblem::NoPermission);
+    }
+
+    #[test]
+    fn a_403_or_429_without_that_evidence_is_a_refusal_for_now() {
+        let bare = Reply::json(
+            403,
+            r#"{"message":"You have exceeded a secondary rate limit"}"#,
+        );
+        let (result, _) = fetch(bare);
+        assert_eq!(
+            result.unwrap_err(),
+            ListError::new(ListProblem::RateLimited, REFUSED_FOR_NOW)
+        );
+        let mut with_repo = Reply::json(403, "{}");
+        with_repo
+            .headers
+            .push(("X-OAuth-Scopes".into(), "repo, write:public_key".into()));
+        let (result, _) = fetch(with_repo);
+        assert_eq!(
+            result.unwrap_err(),
+            ListError::new(ListProblem::RateLimited, REFUSED_FOR_NOW)
+        );
+        let (result, _) = fetch(Reply::json(429, "{}"));
+        assert_eq!(
+            result.unwrap_err(),
+            ListError::new(
+                ListProblem::RateLimited,
+                format!("{RATE_LIMITED} Try again later.")
+            )
+        );
     }
 
     #[test]
