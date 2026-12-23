@@ -857,3 +857,38 @@ async fn the_runner_says_why_the_login_shell_environment_is_not_used() {
         "{reason}"
     );
 }
+
+#[tokio::test]
+async fn a_command_whose_prompts_are_refused_never_reaches_the_helper() {
+    let repo = TestRepo::new();
+    let env = EnvSource::fixed(isolated_env(&repo));
+    let s = setup_with(repo, env, Some(PathBuf::from("/opt/askpass-helper")));
+    let mut command = cmd(&["-c", "alias.e=!env", "e"]);
+    command.prompts = memegit_core::write::runner::Prompts::Refuse {
+        ssh_configured: false,
+    };
+    let out = s.writer.run(command).await.unwrap();
+    let env = parse_env(&out.stdout);
+    let no_answer = platform::no_answer_program();
+    let no_answer = no_answer.to_str().unwrap();
+    assert_eq!(env["GIT_ASKPASS"], no_answer);
+    assert_eq!(env["SSH_ASKPASS"], no_answer);
+    assert_eq!(env["GIT_TERMINAL_PROMPT"], "0");
+    assert!(env["GIT_SSH_COMMAND"].ends_with("-o BatchMode=yes"));
+    assert!(!env.contains_key("MEMEGIT_ASKPASS_TOKEN"));
+}
+
+#[tokio::test]
+async fn an_unlogged_command_leaves_no_entry() {
+    let s = setup();
+    let mut ok = cmd(&["rev-parse", "--git-dir"]);
+    ok.unlogged = true;
+    let out = s.writer.run(ok).await.unwrap();
+    assert_eq!(out.log_entry, 0);
+    let mut failing = cmd(&["rev-parse", "--verify", "no-such-ref"]);
+    failing.unlogged = true;
+    let err = s.writer.run(failing).await.unwrap_err();
+    assert_eq!(err.log_entry, None);
+    assert!(s.oplog.list().is_empty());
+    assert_eq!(s.added.load(Ordering::SeqCst), 0);
+}

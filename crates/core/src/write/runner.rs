@@ -81,6 +81,29 @@ pub struct GitCmd {
     /// environment (`GIT_CONFIG_COUNT`), so the command as logged does not change. Set by
     /// the write queue while a step that can be undone depends on unreachable objects.
     pub hold_gc: bool,
+    /// Who answers a credential prompt the command raises: the person, by default.
+    pub prompts: Prompts,
+    /// The runner records nothing in the operation log (not even a cancellation or a
+    /// failure to start); the caller records the command itself, if at all (see
+    /// [`GitRunner::log_automatic`]). [`GitOutput::log_entry`] is then 0, and an error
+    /// carries no `log_entry`.
+    pub unlogged: bool,
+}
+
+/// Who answers the credential prompts of one command.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Prompts {
+    /// The prompt hub, which asks the person.
+    #[default]
+    Ask,
+    /// Nobody: every prompt is refused at once. Git and SSH get the program that
+    /// answers nothing as their askpass, the hub is never told, and SSH runs in batch
+    /// mode (`-o BatchMode=yes`), appended to an inherited `GIT_SSH_COMMAND`, or as
+    /// `GIT_SSH_COMMAND=ssh -o BatchMode=yes` when the environment sets no SSH command and
+    /// `ssh_configured` is false. `ssh_configured`: the repository's configuration sets
+    /// `core.sshCommand`, which an environment variable would override, so it is kept;
+    /// its prompts still go to the program that answers nothing.
+    Refuse { ssh_configured: bool },
 }
 
 impl GitCmd {
@@ -97,6 +120,8 @@ impl GitCmd {
             on_stderr_line: None,
             extra_env: Vec::new(),
             hold_gc: false,
+            prompts: Prompts::Ask,
+            unlogged: false,
         }
     }
 }
@@ -224,8 +249,10 @@ impl GitRunner {
             stdin,
             ok_codes,
             on_stderr_line,
-            extra_env,
+            mut extra_env,
             hold_gc,
+            prompts,
+            unlogged,
         } = cmd;
         let display = display_command(&args);
         let started_ms = epoch_ms();
@@ -234,7 +261,10 @@ impl GitRunner {
             PromptAsker::Repository { id, .. } => Some(*id),
             PromptAsker::Clone { .. } => None,
         };
-        let log = |exit_code: Option<i32>, output: &str| -> u64 {
+        let log = |exit_code: Option<i32>, output: &str| -> Option<u64> {
+            if unlogged {
+                return None;
+            }
             let duration = u32::try_from(clock.elapsed().as_millis()).unwrap_or(u32::MAX);
             let tag = scope::tag_command(repo, &display);
             let seq = self
@@ -243,12 +273,24 @@ impl GitRunner {
             if tag.main {
                 scope::note_main(seq, self.oplog.redact(&display), exit_code);
             }
-            seq
+            Some(seq)
         };
 
         // Valid while this command runs; dropped on every return below, which
-        // withdraws any prompt it still has pending.
-        let token = self.prompts.as_ref().map(|hub| hub.issue_token(context));
+        // withdraws any prompt it still has pending. None when nobody may be asked.
+        let token = match prompts {
+            Prompts::Ask => self.prompts.as_ref().map(|hub| hub.issue_token(context)),
+            Prompts::Refuse { .. } => None,
+        };
+        let no_answer;
+        let askpass = match prompts {
+            Prompts::Ask => &self.askpass,
+            Prompts::Refuse { ssh_configured } => {
+                extra_env.extend(batch_ssh(&env, ssh_configured));
+                no_answer = platform::no_answer_program();
+                &no_answer
+            }
+        };
         let prompt_env = match (&self.prompts, &token) {
             (Some(hub), Some(token)) => vec![
                 (
@@ -264,13 +306,7 @@ impl GitRunner {
             .args(&args)
             .current_dir(cwd)
             .env_clear()
-            .envs(child_env(
-                &env,
-                &self.askpass,
-                prompt_env,
-                extra_env,
-                hold_gc,
-            ))
+            .envs(child_env(&env, askpass, prompt_env, extra_env, hold_gc))
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -283,7 +319,7 @@ impl GitRunner {
             Ok(child) => child,
             Err(e) => {
                 let mut err = spawn_error(cwd, &self.git.path, e);
-                err.log_entry = Some(log(None, err.message.as_str()));
+                err.log_entry = log(None, err.message.as_str());
                 return Err(err);
             }
         };
@@ -306,7 +342,7 @@ impl GitRunner {
                 "[cancelled: the command and everything it started were ended]",
             );
             return Err(CoreError {
-                log_entry: Some(entry),
+                log_entry: entry,
                 ..cancelled()
             });
         };
@@ -320,11 +356,11 @@ impl GitRunner {
                 stdout,
                 stderr,
                 prompt_refused: token.as_ref().is_some_and(|t| t.refused()),
-                log_entry: entry,
+                log_entry: entry.unwrap_or(0),
             });
         }
         let refused = token.as_ref().is_some_and(|t| t.refused());
-        Err(self.failure(&args, exit_code, &stderr, refused, Some(entry)))
+        Err(self.failure(&args, exit_code, &stderr, refused, entry))
     }
 
     /// The error a command `git args` that ended with `exit_code` and printed `stderr`
@@ -401,6 +437,33 @@ impl GitRunner {
             scope::note_main(seq, self.oplog.redact(words), exit_code);
         }
         seq
+    }
+
+    /// Records `git args`, a background fetch of repository `repo` run
+    /// [`unlogged`](GitCmd::unlogged), in the log as an automatic entry of no step,
+    /// redacted as any command is; `replaces`: the `seq` of the entry it replaces. Returns
+    /// its `seq`.
+    // The fields of an entry, plus the entry it replaces.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn log_automatic(
+        &self,
+        repo: u32,
+        args: &[String],
+        started_ms: i64,
+        duration_ms: u32,
+        exit_code: Option<i32>,
+        output: &str,
+        replaces: Option<u64>,
+    ) -> u64 {
+        self.oplog.record_automatic(
+            &display_command(args),
+            started_ms,
+            duration_ms,
+            exit_code,
+            output,
+            repo,
+            replaces,
+        )
     }
 
     /// Says once in the log that the login shell's environment is not in use.
@@ -486,6 +549,23 @@ fn child_env(
     env.extend(prompt);
     env.extend(extra);
     env
+}
+
+/// What puts SSH in batch mode for a command whose prompts are refused (see
+/// [`Prompts::Refuse`]): `-o BatchMode=yes` appended to `base`'s `GIT_SSH_COMMAND`; else
+/// nothing when `base` sets `GIT_SSH` (a program that takes no options) or the repository
+/// configures `core.sshCommand` (`ssh_configured`), which a variable would override; else
+/// `GIT_SSH_COMMAND=ssh -o BatchMode=yes`.
+fn batch_ssh(base: &HashMap<String, String>, ssh_configured: bool) -> Option<(String, String)> {
+    const BATCH: &str = "-o BatchMode=yes";
+    let set = |v: String| Some(("GIT_SSH_COMMAND".to_string(), v));
+    if let Some(command) = base.get("GIT_SSH_COMMAND").filter(|c| !c.is_empty()) {
+        return set(format!("{command} {BATCH}"));
+    }
+    if base.contains_key("GIT_SSH") || ssh_configured {
+        return None;
+    }
+    set(format!("ssh {BATCH}"))
 }
 
 /// The child's pipes, driven together so none can fill up and stall the others.
@@ -924,6 +1004,29 @@ mod tests {
         assert_eq!(env["LC_MESSAGES"], "C");
         assert_eq!(env["HOME"], "/home/me");
         assert!(!env.contains_key(ASKPASS_SOCK) && !env.contains_key(ASKPASS_TOKEN));
+    }
+
+    #[test]
+    fn refused_prompts_put_ssh_in_batch_mode_without_losing_a_configured_command() {
+        let env = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let set = |v: &str| Some(("GIT_SSH_COMMAND".to_string(), v.to_string()));
+        assert_eq!(batch_ssh(&env(&[]), false), set("ssh -o BatchMode=yes"));
+        assert_eq!(
+            batch_ssh(&env(&[("GIT_SSH_COMMAND", "ssh -i key")]), false),
+            set("ssh -i key -o BatchMode=yes")
+        );
+        assert_eq!(
+            batch_ssh(&env(&[("GIT_SSH_COMMAND", "ssh -i key")]), true),
+            set("ssh -i key -o BatchMode=yes"),
+            "the variable overrides core.sshCommand anyway"
+        );
+        assert_eq!(batch_ssh(&env(&[("GIT_SSH", "/bin/plink")]), false), None);
+        assert_eq!(batch_ssh(&env(&[]), true), None);
     }
 
     #[tokio::test]

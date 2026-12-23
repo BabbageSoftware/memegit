@@ -38,7 +38,7 @@ use crate::{CoreError, ErrorKind, HeadState, Repo, Result};
 use gix::bstr::ByteSlice;
 
 /// Placed before the subcommand of every command here.
-const NO_PROGRAM_TRANSPORTS: [&str; 4] = [
+pub(crate) const NO_PROGRAM_TRANSPORTS: [&str; 4] = [
     "-c",
     "protocol.ext.allow=never",
     "-c",

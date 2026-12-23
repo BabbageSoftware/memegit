@@ -463,6 +463,8 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
     ("clone_with_start", &[PreviewKey::Clone]),
     ("fetch", &[PreviewKey::Fetch]),
     ("fetch_all", &[PreviewKey::FetchAll]),
+    // The toolbar's Fetch, run in the background: no step, no prompt.
+    ("background_fetch", &[PreviewKey::Fetch]),
     ("pull", &[PreviewKey::Pull, PreviewKey::PullFrom]),
     (
         "push",

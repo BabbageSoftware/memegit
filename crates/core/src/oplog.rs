@@ -42,6 +42,16 @@ pub struct OpLogEntry {
     /// True for the step's main command: its first command that matches one of the
     /// kind's preview templates (for an undo, its first action).
     pub main: bool,
+    /// True for a background fetch (auto fetch), which the log keeps only when it changed
+    /// something or failed; absent otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
+    /// The `seq` of the entry this one replaced: a background fetch that failed again
+    /// replaces its streak's line, which the log then no longer keeps. A plain
+    /// TypeScript `number`: never near 2^53.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<u32>)]
+    pub replaces: Option<u64>,
 }
 
 /// Where an entry belongs: see [`OpLogEntry::repo`], [`OpLogEntry::step`] and
@@ -124,7 +134,48 @@ impl OpLog {
             repo: tag.repo,
             step: tag.step,
             main: tag.main,
+            automatic: false,
+            replaces: None,
         };
+        self.push(entry)
+    }
+
+    /// Adds the entry of a background fetch of repository `repo`, marked automatic, as
+    /// [`OpLog::record`] adds one; `replaces`: the `seq` of the entry it replaces, which
+    /// is removed if still kept. Returns the entry's `seq`.
+    // The fields of `record` plus the repository and the replaced entry.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_automatic(
+        &self,
+        command: &str,
+        started_ms: i64,
+        duration_ms: u32,
+        exit_code: Option<i32>,
+        output: &str,
+        repo: u32,
+        replaces: Option<u64>,
+    ) -> u64 {
+        let entry = OpLogEntry {
+            seq: self.next_seq.fetch_add(1, Ordering::Relaxed),
+            command: self.redact(command),
+            started_ms,
+            duration_ms,
+            exit_code,
+            output: cap(self.redact(output)),
+            repo: Some(repo),
+            step: None,
+            main: false,
+            automatic: true,
+            replaces,
+        };
+        if let Some(old) = replaces {
+            self.entries().retain(|e| e.seq != old);
+        }
+        self.push(entry)
+    }
+
+    /// Keeps `entry`, dropping the oldest past [`MAX_ENTRIES`], and tells the listener.
+    fn push(&self, entry: OpLogEntry) -> u64 {
         {
             let mut entries = self.entries();
             entries.push_back(entry.clone());

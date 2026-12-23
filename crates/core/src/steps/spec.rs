@@ -231,9 +231,10 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("undo_run", &[StepKind::Undo]),
 ];
 
-/// Public write methods that are not steps: a read that takes a write turn, and the
-/// conflict editor's save (the editor has its own undo).
-pub(crate) const NOT_A_STEP: &[&str] = &["push_target", "file_write"];
+/// Public write methods that are not steps: a read that takes a write turn, the
+/// conflict editor's save (the editor has its own undo), and the background fetch of auto
+/// fetch (which must never reach the timeline or the receipt).
+pub(crate) const NOT_A_STEP: &[&str] = &["push_target", "file_write", "background_fetch"];
 
 /// Public functions in `src/write/` with no repository: never steps.
 pub(crate) const FREE_FUNCTIONS: &[&str] = &["clone", "clone_with_start"];
