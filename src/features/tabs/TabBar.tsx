@@ -1,7 +1,11 @@
 import type { KeyboardEvent } from "react";
 import type { RepoId, RepoInfo } from "../../ipc/bindings";
 import { tabBarActions } from "../actions/appActions";
-import { RepoIcon } from "../icons/icons";
+import { RepoIcon, SearchIcon, SettingsIcon } from "../icons/icons";
+
+/** The strip's right-hand icon buttons: muted until hovered, with the tabs' accent focus outline. */
+const CORNER_BUTTON =
+  "flex min-w-9 items-center justify-center text-fg-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
 
 type Props = {
   tabs: RepoInfo[];
@@ -97,20 +101,22 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, on
           aria-label="Command palette"
           aria-keyshortcuts="Meta+K"
           title="Command palette (⌘K)"
-          className="ml-auto px-3 text-fg-muted hover:text-fg"
+          className={`ml-auto ${CORNER_BUTTON} gap-1.5 px-2.5`}
           onClick={onPalette}
         >
-          ⌘K
+          <SearchIcon className="size-[18px] shrink-0" />
+          {/* A key cap's outline around the shortcut: a control's outline, not a divider. */}
+          <span className="rounded-sm border border-border px-1 text-sm leading-none">⌘K</span>
         </button>
       )}
       {settings && (
         <button
           aria-label={settings.label}
           title={settings.title}
-          className={`${onPalette ? "" : "ml-auto "}px-3 text-fg-muted hover:text-fg`}
+          className={`${onPalette ? "" : "ml-auto "}${CORNER_BUTTON} px-2.5`}
           onClick={() => settings.run()}
         >
-          {settings.short ?? settings.label}
+          <SettingsIcon className="size-[18px] shrink-0" />
         </button>
       )}
     </nav>

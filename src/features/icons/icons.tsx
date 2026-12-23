@@ -210,3 +210,25 @@ export function CloseIcon({ className }: IconProps) {
     </Svg>
   );
 }
+
+/** A wheel with eight teeth around a hub: the app's settings. */
+export function SettingsIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <circle cx="8" cy="8" r="4.25" />
+      <circle cx="8" cy="8" r="1.75" />
+      <path d="M8 1.75v2M8 12.25v2M1.75 8h2M12.25 8h2" />
+      <path d="M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4" />
+    </Svg>
+  );
+}
+
+/** Two crossing strokes: add one more. */
+export function PlusIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M8 3.5v9" />
+      <path d="M3.5 8h9" />
+    </Svg>
+  );
+}
