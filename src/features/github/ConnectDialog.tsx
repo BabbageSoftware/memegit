@@ -7,8 +7,10 @@
  * it is only ever told the user code, never the token or the device code.
  *
  * Endings: approved, the dialog closes by itself (`onConnected`); the code expiring, the
- * person refusing, or no network each leave one plain sentence and a Close button;
- * Cancel and Escape stop the connect and close the dialog, nothing kept.
+ * person refusing, no network, or the core's connect stopping underneath (`Idle`) each
+ * leave one plain sentence and a Close button; Cancel, Escape and unmounting (the
+ * settings closing) stop this dialog's connect, by the id the core gave, nothing kept. The
+ * app quitting stops it in the core.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { commands, type ConnectStatus } from "../../ipc/bindings";
@@ -19,6 +21,9 @@ import { notifyError } from "../oplog/Notice";
 /** How often the dialog asks the core how the connect is going. */
 export const POLL_MS = 1000;
 
+/** The ending when the core's connect stopped without one of its own endings. */
+export const STOPPED = "Connecting to GitHub stopped before it finished. Connect again.";
+
 type Props = {
   /** The connect was approved: the section re-reads the core's status. */
   onConnected: () => void;
@@ -28,14 +33,14 @@ type Props = {
 
 type Shown = { kind: "starting" } | { kind: "waiting"; code: string } | { kind: "failed"; message: string };
 
-/** What the dialog shows for the core's status; `null`: approved, or nothing running. */
-function shownFor(status: ConnectStatus): Shown | "connected" | null {
+/** What the dialog shows for the core's status; `"connected"`: approved. */
+function shownFor(status: ConnectStatus): Shown | "connected" {
   if (status === "Starting") return { kind: "starting" };
   if (status === "Connected") return "connected";
-  if (status === "Idle") return null;
+  if (status === "Idle") return { kind: "failed", message: STOPPED };
   if (status.Waiting) return { kind: "waiting", code: status.Waiting.user_code };
   if (status.Failed) return { kind: "failed", message: status.Failed.message };
-  return null;
+  return { kind: "failed", message: STOPPED };
 }
 
 export function ConnectDialog({ onConnected, onClose }: Props) {
@@ -43,27 +48,38 @@ export function ConnectDialog({ onConnected, onClose }: Props) {
   const firstButton = useRef<HTMLButtonElement>(null);
   const [shown, setShown] = useState<Shown>({ kind: "starting" });
   const [copied, setCopied] = useState(false);
-  const done = useRef(false);
   const latest = useRef({ onConnected, onClose });
   latest.current = { onConnected, onClose };
 
+  // Everything here belongs to one run of the effect: a dialog mounted twice (React's
+  // StrictMode in development) starts a second connect, which replaces the first in the
+  // core, and the first run's cleanup cancels only its own connect, by its id.
   useEffect(() => {
+    let alive = true;
+    /** This run's connect, once the core has answered; ended: approved or cancelled. */
+    let connect: number | null = null;
+    let ended = false;
     let timer: ReturnType<typeof setInterval> | null = null;
     const stop = () => {
       if (timer !== null) clearInterval(timer);
       timer = null;
     };
+    const cancel = (id: number) =>
+      commands.githubConnectCancel(id).then(
+        () => {},
+        (e) => notifyError(toCoreError(e)),
+      );
     const follow = (status: ConnectStatus) => {
-      if (done.current) return;
+      if (!alive) return;
       const next = shownFor(status);
       if (next === "connected") {
-        done.current = true;
+        ended = true;
         stop();
         latest.current.onConnected();
-      } else if (next !== null) {
-        setShown(next);
-        if (next.kind === "failed") stop();
+        return;
       }
+      setShown(next);
+      if (next.kind === "failed") stop();
     };
     const poll = () =>
       commands.githubConnectStatus().then(follow, (e) => {
@@ -71,25 +87,29 @@ export function ConnectDialog({ onConnected, onClose }: Props) {
         notifyError(toCoreError(e));
       });
     commands.githubConnectStart().then(
-      () => {
-        if (done.current) return;
+      (id) => {
+        connect = id;
+        // Closed before the core answered: this connect is cancelled now.
+        if (!alive) {
+          ended = true;
+          cancel(id);
+          return;
+        }
         poll();
         timer = setInterval(poll, POLL_MS);
       },
       (e) => {
-        if (done.current) return;
-        setShown({ kind: "failed", message: toCoreError(e).message });
+        if (alive) setShown({ kind: "failed", message: toCoreError(e).message });
       },
     );
     return () => {
+      alive = false;
       stop();
-      // Closed while running (Cancel, Escape, or the settings closing): nothing is kept.
-      if (!done.current) {
-        done.current = true;
-        commands.githubConnectCancel().then(
-          () => {},
-          (e) => notifyError(toCoreError(e)),
-        );
+      // Closed while running (Cancel, Escape, the settings closing): nothing is kept. The
+      // core cancels only if this is still its current connect.
+      if (connect !== null && !ended) {
+        ended = true;
+        cancel(connect);
       }
     };
   }, []);

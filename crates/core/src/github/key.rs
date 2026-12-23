@@ -1,7 +1,13 @@
 //! The app's own SSH key pair: `memegit_ed25519` and `memegit_ed25519.pub` in a folder of
 //! the app's (next to its settings), the folder mode `0700`, the private key `0600`. Made
 //! by `/usr/bin/ssh-keygen -t ed25519` with no passphrase and the comment `memegit`;
-//! never made over an existing file.
+//! never made over an existing key.
+//!
+//! A new pair is made under pending names (`memegit_ed25519.new`, `.new.pub`) and takes
+//! the key's names only by [`commit`], once GitHub has accepted its public half. So a
+//! file at the key's name is the app's record that a key was made and added: the runner
+//! offers that one and nothing else. A pending pair is never offered; [`discard`] (or
+//! the next [`generate`]) deletes it.
 
 use std::path::{Path, PathBuf};
 
@@ -13,6 +19,9 @@ pub const KEY_FOLDER: &str = "ssh";
 
 /// The private key's file name; the public key adds `.pub`.
 pub const KEY_FILE: &str = "memegit_ed25519";
+
+/// The pending pair's private key's file name; its public key adds `.pub`.
+const PENDING_FILE: &str = "memegit_ed25519.new";
 
 /// The key's comment.
 const COMMENT: &str = "memegit";
@@ -32,7 +41,16 @@ pub fn public_path(dir: &Path) -> PathBuf {
     dir.join(format!("{KEY_FILE}.pub"))
 }
 
-/// Whether the private key is in `dir`, as a file (a link does not count).
+/// The pending private key's path in `dir`.
+pub fn pending_private_path(dir: &Path) -> PathBuf {
+    dir.join(PENDING_FILE)
+}
+
+fn pending_public_path(dir: &Path) -> PathBuf {
+    dir.join(format!("{PENDING_FILE}.pub"))
+}
+
+/// Whether the committed private key is in `dir`, as a file (a link does not count).
 pub fn exists(dir: &Path) -> bool {
     std::fs::symlink_metadata(private_path(dir)).is_ok_and(|m| m.is_file())
 }
@@ -46,26 +64,58 @@ fn io(message: impl Into<String>, e: std::io::Error) -> CoreError {
     }
 }
 
-/// Makes the key pair in `dir` (created with mode `0700` when missing) and returns the
-/// public key's line. Refused, touching nothing, when either file is there already or
-/// `dir` is a link.
+/// Deletes `path`; one already gone is not an error.
+fn remove_file(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Makes a pending key pair in `dir` (created with mode `0700` when missing) and returns
+/// its public key's line; [`commit`] puts it in place, [`discard`] deletes it. Refused,
+/// touching nothing, when the key (either file, even as a link) is there already. A
+/// pending pair left from before is replaced. On any failure nothing of the new pair is
+/// left.
 pub fn generate(dir: &Path) -> Result<String> {
-    let (private, public) = (private_path(dir), public_path(dir));
-    if std::fs::symlink_metadata(&private).is_ok() || std::fs::symlink_metadata(&public).is_ok() {
+    if std::fs::symlink_metadata(private_path(dir)).is_ok()
+        || std::fs::symlink_metadata(public_path(dir)).is_ok()
+    {
         return Err(CoreError::new(ErrorKind::Busy, EXISTS));
     }
     os::private_folder(dir)
         .map_err(|e| io("Could not create memegit's folder for its SSH key.", e))?;
-    os::ssh_keygen_ed25519(&private, COMMENT)?;
-    let line = (|| -> Result<String> {
+    // Never added to GitHub: an attempt that did not finish.
+    let _ = discard(dir);
+    let (private, public) = (pending_private_path(dir), pending_public_path(dir));
+    let line = os::ssh_keygen_ed25519(&private, COMMENT).and_then(|()| {
         os::owner_only(&private, 0o600)
             .map_err(|e| io("Could not make the new SSH key private.", e))?;
         read_public(&public)
-    })();
+    });
     if line.is_err() {
-        let _ = remove(dir);
+        let _ = discard(dir);
     }
     line
+}
+
+/// Puts the pending pair in place as the key: the public half first, so the private key
+/// (what makes a key exist) arrives last.
+pub fn commit(dir: &Path) -> Result<()> {
+    let placed = std::fs::rename(pending_public_path(dir), public_path(dir))
+        .and_then(|()| std::fs::rename(pending_private_path(dir), private_path(dir)));
+    placed.map_err(|e| {
+        let _ = remove(dir);
+        io("Could not put memegit's new SSH key in place.", e)
+    })
+}
+
+/// Deletes the pending pair; files already gone are not an error.
+pub fn discard(dir: &Path) -> Result<()> {
+    for path in [pending_private_path(dir), pending_public_path(dir)] {
+        remove_file(&path).map_err(|e| io("Could not delete memegit's new SSH key.", e))?;
+    }
+    Ok(())
 }
 
 /// The public key's one line, checked to be an ed25519 key.
@@ -93,16 +143,13 @@ pub fn fingerprint(dir: &Path) -> Result<Option<String>> {
     os::ssh_key_fingerprint(&public_path(dir)).map(Some)
 }
 
-/// Deletes both files of the key pair; a file already gone is not an error.
+/// Deletes both files of the key pair, and any pending pair; a file already gone is not
+/// an error.
 pub fn remove(dir: &Path) -> Result<()> {
     for path in [private_path(dir), public_path(dir)] {
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io("Could not delete memegit's SSH key.", e)),
-        }
+        remove_file(&path).map_err(|e| io("Could not delete memegit's SSH key.", e))?;
     }
-    Ok(())
+    discard(dir)
 }
 
 /// The title the key gets on GitHub: `memegit (YYYY-MM-DD)`, today's local date.
@@ -128,20 +175,97 @@ mod tests {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
+    /// A key made and committed, as after GitHub accepted it.
+    fn made(dir: &Path) -> String {
+        let line = generate(dir).unwrap();
+        commit(dir).unwrap();
+        line
+    }
+
     #[test]
     fn generates_an_ed25519_pair_with_private_modes() {
         let (_tmp, dir) = key_dir();
         let line = generate(&dir).unwrap();
         assert!(line.starts_with("ssh-ed25519 "), "{line}");
         assert!(line.ends_with(" memegit"), "{line}");
-        assert!(exists(&dir));
         assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&pending_private_path(&dir)), 0o600);
+        commit(&dir).unwrap();
+        assert!(exists(&dir));
         assert_eq!(mode(&private_path(&dir)), 0o600);
         let private = std::fs::read_to_string(private_path(&dir)).unwrap();
         assert!(private.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
-        // No passphrase: ssh-keygen can read the public half back without one.
         let fp = fingerprint(&dir).unwrap().unwrap();
         assert!(fp.starts_with("SHA256:") && fp.len() > 20, "{fp}");
+    }
+
+    #[test]
+    fn the_private_key_has_no_passphrase() {
+        let (_tmp, dir) = key_dir();
+        let line = made(&dir);
+        // `-y` reads the private key itself; `-P ""` offers the empty passphrase only.
+        let out = std::process::Command::new("/usr/bin/ssh-keygen")
+            .args(["-y", "-P", ""])
+            .arg("-f")
+            .arg(private_path(&dir))
+            .env_clear()
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let derived = String::from_utf8_lossy(&out.stdout);
+        let key = |l: &str| l.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+        assert_eq!(key(&derived), key(&line));
+    }
+
+    #[test]
+    fn a_new_key_is_in_place_only_once_committed() {
+        let (_tmp, dir) = key_dir();
+        generate(&dir).unwrap();
+        assert!(!exists(&dir));
+        assert!(!private_path(&dir).exists() && !public_path(&dir).exists());
+        assert_eq!(fingerprint(&dir).unwrap(), None);
+        commit(&dir).unwrap();
+        assert!(exists(&dir));
+        assert!(!pending_private_path(&dir).exists());
+    }
+
+    #[test]
+    fn a_discarded_key_leaves_nothing() {
+        let (_tmp, dir) = key_dir();
+        generate(&dir).unwrap();
+        discard(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_failing_ssh_keygen_leaves_nothing_behind() {
+        let (_tmp, dir) = key_dir();
+        std::fs::create_dir(&dir).unwrap();
+        // ssh-keygen writes the private key, then fails on the public one.
+        let public = dir.join(format!("{KEY_FILE}.new.pub"));
+        std::fs::create_dir(&public).unwrap();
+        generate(&dir).unwrap_err();
+        assert!(!pending_private_path(&dir).exists());
+        assert!(!exists(&dir));
+        // A later attempt is not blocked.
+        std::fs::remove_dir(&public).unwrap();
+        made(&dir);
+        assert!(exists(&dir));
+    }
+
+    #[test]
+    fn a_stale_pending_pair_is_replaced() {
+        let (_tmp, dir) = key_dir();
+        generate(&dir).unwrap();
+        let first = std::fs::read(pending_private_path(&dir)).unwrap();
+        // As if the app quit during the upload: the next attempt starts afresh.
+        generate(&dir).unwrap();
+        assert_ne!(std::fs::read(pending_private_path(&dir)).unwrap(), first);
     }
 
     #[test]
@@ -156,7 +280,7 @@ mod tests {
     #[test]
     fn never_overwrites_an_existing_key() {
         let (_tmp, dir) = key_dir();
-        generate(&dir).unwrap();
+        made(&dir);
         let before = std::fs::read(private_path(&dir)).unwrap();
         let err = generate(&dir).unwrap_err();
         assert_eq!(err.message, EXISTS);
@@ -177,7 +301,7 @@ mod tests {
     #[test]
     fn removal_deletes_both_files() {
         let (_tmp, dir) = key_dir();
-        generate(&dir).unwrap();
+        made(&dir);
         remove(&dir).unwrap();
         assert!(!private_path(&dir).exists() && !public_path(&dir).exists());
         assert_eq!(fingerprint(&dir).unwrap(), None);

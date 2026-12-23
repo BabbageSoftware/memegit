@@ -241,6 +241,8 @@ pub fn run() {
                 if let Some(state) = app.try_state::<state::AppState>() {
                     state.cancel_all_ops();
                     state.end_all_terminals();
+                    // A connect still polling GitHub stops with the app.
+                    state.end_github_connect();
                 }
                 if let Some(prompts) = app.try_state::<Option<prompts::PromptService>>()
                     && let Some(service) = prompts.inner()
