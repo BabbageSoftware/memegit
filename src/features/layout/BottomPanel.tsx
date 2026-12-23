@@ -2,7 +2,8 @@
  * The collapsible panel along the bottom of the window (§7.8). A strip of buttons
  * chooses its member; {@link MEMBERS} is the one list of them. Choosing the member
  * already shown collapses the panel; choosing any member expands it. Until a member is
- * chosen in a tab (or a log link followed), the panel shows only its strip. A chosen
+ * chosen in a tab (or a log link followed), the panel shows only its strip, without the
+ * collapse toggle (which would switch between two identical states). A chosen
  * file's diff is not here: it opens in the centre, over the History section (`Workspace`).
  *
  * - The terminal: the tab's `TerminalPanel`, mounted only while shown. Its xterm.js
@@ -39,8 +40,9 @@ export function BottomPanel({ repoId }: Props) {
   const tab = repoId ?? null;
   const members = MEMBERS.filter((m) => !m.perRepo || repoId !== undefined);
   const member = memberOf(panel, tab);
-  // The member shown, if any.
-  const shown = !panel.collapsed && members.some((m) => m.id === member) ? member : null;
+  // Whether the tab has a member chosen; the member shown, if any.
+  const chosen = members.some((m) => m.id === member);
+  const shown = !panel.collapsed && chosen ? member : null;
 
   const open = !panel.collapsed;
   return (
@@ -59,14 +61,17 @@ export function BottomPanel({ repoId }: Props) {
             {m.label}
           </button>
         ))}
-        <button
-          aria-label={open ? "Collapse the bottom panel" : "Expand the bottom panel"}
-          aria-expanded={open}
-          className="ml-auto px-2 text-fg-muted hover:text-fg"
-          onClick={() => setCollapsed(open)}
-        >
-          {open ? "▾" : "▴"}
-        </button>
+        {/* With no member chosen, collapsed and expanded look the same: no toggle. */}
+        {chosen && (
+          <button
+            aria-label={open ? "Collapse the bottom panel" : "Expand the bottom panel"}
+            aria-expanded={open}
+            className="ml-auto px-2 text-fg-muted hover:text-fg"
+            onClick={() => setCollapsed(open)}
+          >
+            {open ? "▾" : "▴"}
+          </button>
+        )}
       </div>
       {repoId !== undefined && shown === "terminal" && (
         <div className="flex h-[38vh] min-h-32 flex-col">

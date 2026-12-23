@@ -292,6 +292,28 @@ test("a double-click on a branch in the left panel switches to it, through its m
   expect(commands.branchSwitch).toHaveBeenCalledWith(5, "feat/x", expect.any(String));
 });
 
+test("a double-click on a branch's pill in the graph switches to it, through its menu's switch", async () => {
+  commands.branchSwitch.mockResolvedValue(null);
+  commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+    Promise.resolve({
+      generation: 0,
+      rows: Array.from({ length: end - start }, (_, i) => (start + i === 0 ? { ...row(0), refs: [{ name: "feat/x", kind: "Local" }] } : row(start + i))),
+    }),
+  );
+  // A context that draws nothing, so the graph loads the rows in view.
+  const ctx = new Proxy({}, { get: (_t, name) => (name === "measureText" ? (t: string) => ({ width: t.length * 7 }) : () => {}), set: () => true });
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByRole("button", { name: "feat/x" });
+  await frame();
+  await frame();
+  // `feat/x` is drawn from x = 8 on row 0, the graph at the window's origin.
+  fireEvent.doubleClick(graph(), { clientX: 20, clientY: 5 });
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(commands.branchSwitch).toHaveBeenCalledTimes(1);
+  expect(commands.branchSwitch).toHaveBeenCalledWith(5, "feat/x", expect.any(String));
+});
+
 test("the plus beside REMOTE opens Add a remote with the remotes' names taken; a successful add closes it", async () => {
   commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: ["origin"] });
   commands.githubRemoteCheck.mockResolvedValue({ owner: "o", repo: "r" });
@@ -498,8 +520,36 @@ test("a branch dragged from the list onto the working row opens the drop menu, r
   fireEvent.pointerDown(document.body);
 });
 
+test("with a diff open the working row under it takes no drop: no forecast, no menu", async () => {
+  vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+  vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+  vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+  commands.forecast.mockResolvedValue({ Adds: { parents: [oidOf(1), oidOf(300)], joins: 2 } });
+  commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  const line = await screen.findByRole("button", { name: "feat/x" });
+  await frame();
+  fireEvent.click(await within(screen.getByRole("list", { name: "Unstaged changes" })).findByText("w.txt"));
+  await screen.findByTestId("diff-editor");
+  const workingRow = screen.getByRole("button", { name: /^Working changes/ });
+  expect(workingRow.closest("[inert]")).not.toBeNull();
+  workingRow.getBoundingClientRect = () => new DOMRect(200, 50, 600, ROW_HEIGHT);
+  const onRow = { clientX: 300, clientY: 60 };
+  fireEvent.pointerDown(line, { button: 0, clientX: 10, clientY: 200, pointerId: 1 });
+  fireEvent.pointerMove(line, { clientX: 30, clientY: 200, pointerId: 1, buttons: 1 });
+  fireEvent.pointerMove(line, { ...onRow, pointerId: 1, buttons: 1 });
+  await act(async () => {});
+  expect(commands.forecast).not.toHaveBeenCalled();
+  fireEvent.pointerUp(line, { ...onRow, pointerId: 1 });
+  await act(async () => {});
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(diffRegion()).toBeTruthy();
+  // Ends the click swallowing after the drag.
+  fireEvent.pointerDown(document.body);
+});
+
 describe("dropping on a branch", () => {
-  const local = (name: string, i: number, head = false) => ({ name, oid: oidOf(i), upstream: null, ahead: 0, behind: 0, is_head: head });
+  const local =(name: string, i: number, head = false) => ({ name, oid: oidOf(i), upstream: null, ahead: 0, behind: 0, is_head: head });
   beforeEach(() => {
     vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
     vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
@@ -928,6 +978,22 @@ test("Escape in the diff closes it unless the editor used the key", async () => 
   expect(document.activeElement).toBe(within(screen.getByRole("list", { name: "Unstaged changes" })).getByText("w.txt").closest("button"));
 });
 
+test("with Add a remote open over an open diff, Escape closes the dialog and the diff stays; a second Escape closes the diff", async () => {
+  commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  fireEvent.click(await within(await screen.findByRole("list", { name: "Unstaged changes" })).findByText("w.txt"));
+  const editor = await screen.findByTestId("diff-editor");
+  fireEvent.click(screen.getByRole("button", { name: "Add remote" }));
+  const dialog = screen.getByRole("dialog", { name: "Add a remote" });
+  fireEvent.keyDown(within(dialog).getByRole("textbox", { name: "GitHub address" }), { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(diffRegion()).toBeTruthy();
+  expect(covered()).toBe(true);
+  fireEvent.keyDown(editor, { key: "Escape" });
+  expect(diffRegion()).toBeNull();
+  expect(covered()).toBe(false);
+});
+
 test("Search commits with a diff open closes the diff and puts focus in the search", async () => {
   commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
   render(<Workspace repoId={5} onError={() => {}} />);
@@ -938,6 +1004,18 @@ test("Search commits with a diff open closes the diff and puts focus in the sear
   expect(diffRegion()).toBeNull();
   expect(covered()).toBe(false);
   expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search commits" }));
+});
+
+test("the bottom strip's collapse toggle is hidden while the tab has no member chosen", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("w.txt");
+  const toggle = () => screen.queryByRole("button", { name: /^(Collapse|Expand) the bottom panel$/ });
+  expect(toggle()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Operation log" }));
+  await act(async () => {});
+  expect(toggle()?.getAttribute("aria-label")).toBe("Collapse the bottom panel");
+  fireEvent.click(toggle()!);
+  expect(toggle()?.getAttribute("aria-label")).toBe("Expand the bottom panel");
 });
 
 test("the bottom panel has the terminal and the operation log, shows only its strip, and choosing a file never opens it", async () => {

@@ -111,13 +111,16 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
   ];
 }
 
-/** Add a remote…: opens the dialog that adds one. */
-export function addRemoteAction(bench: Workbench, busy: string | null): Action {
+/**
+ * Add a remote…: opens the dialog that adds one. Not disabled while a write runs, as the
+ * plus beside REMOTE is not: the dialog says which write it waits for.
+ */
+export function addRemoteAction(bench: Workbench): Action {
   return {
     kind: "run",
     id: "remote.add",
     label: "Add a remote…",
-    disabled: busy,
+    disabled: null,
     preview: "RemoteAdd",
     run: () => bench.openDialog({ kind: "AddRemote" }),
   };

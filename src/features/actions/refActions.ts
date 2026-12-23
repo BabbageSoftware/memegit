@@ -130,11 +130,18 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
 /**
  * A double-click on a branch (its line in the left panel, its pill in the graph or the
  * hover card): runs the reference menu's own `ref.switch` for it; nothing where the menu
- * has none (the current branch, a tag, a stash). The entry is built as if no write ran,
- * so while one does its write gate refuses and says which write is running, as the
- * menu's switch does when run then.
+ * has none (the current branch, a tag, a stash), and nothing on the remote branch of the
+ * current one (`origin/main` while on `main`: the switch would land where it is, and
+ * record a step that does nothing; the menu keeps its entry). The entry is built as if no
+ * write ran, so while one does its write gate refuses and says which write is running, as
+ * the menu's switch does when run then.
  */
 export function switchOnDoubleClick(bench: Workbench, target: RefTarget): void {
+  // The local branch a remote branch switches to is the part after the remote's name; on
+  // an unborn branch the switch is not a no-op (it makes the branch), so only a branch counts.
+  const head = bench.refs()?.head;
+  const current = head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
+  if (target.kind === "Remote" && target.name.slice(target.name.indexOf("/") + 1) === current) return;
   const item = refMenuEntries(bench, target, null).find((e): e is Action => e !== "separator" && e.id === "ref.switch");
   if (item && !item.disabled) item.run();
 }

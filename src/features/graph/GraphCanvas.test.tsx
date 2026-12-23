@@ -2083,6 +2083,41 @@ describe("dragging from the graph", () => {
     expect(dropAt(3, (plus.args[1] as number) + 2, at(3))).toBeNull();
   });
 
+  test("the graph's surface answers nothing outside its visible box: above, below, left, right; nor while inert", async () => {
+    recordCalls();
+    // `feature` on row 3 and on row 30, which lies below a box 600 px tall.
+    core.rowAt = (i) => (i === 3 || i === 30 ? { ...row(i), refs: [{ name: "feature", kind: "Local" }] } : row(i));
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} refs={() => refsOf("main")} refsWidth={160} />);
+    await frame();
+    await frame();
+    await frame();
+    const [feature] = pillsOn(3);
+    const LEFT = 50;
+    const TOP = 100;
+    scroller().getBoundingClientRect = () => new DOMRect(LEFT, TOP, 800, VIEWPORT);
+    const x = LEFT + feature.x + 2;
+    expect(dropAt(3, x, TOP + at(3))).toEqual(branchAt("feature"));
+    // Below the box: the point maps to row 30, out of view.
+    expect(dropAt(3, x, TOP + at(30))).toBeNull();
+    // Scrolled four rows: row 3 is hidden above the box, and a point above the box maps to it.
+    scroller().scrollTop = 4 * ROW_HEIGHT;
+    fireEvent.scroll(scroller());
+    await frame();
+    expect(dropAt(3, x, TOP - 20)).toBeNull();
+    expect(dropAt(3, x, TOP - 1)).toBeNull();
+    // Row 30 in view again inside the box answers; left and right of the branch column do not.
+    const y30 = TOP + at(30) - 4 * ROW_HEIGHT - VIEWPORT / 2;
+    scroller().scrollTop = 4 * ROW_HEIGHT + VIEWPORT / 2;
+    fireEvent.scroll(scroller());
+    await frame();
+    expect(dropAt(3, x, y30)).toEqual(branchAt("feature"));
+    expect(dropAt(3, LEFT - 1, y30)).toBeNull();
+    expect(dropAt(3, LEFT + 160, y30)).toBeNull();
+    // Inert under an open diff.
+    scroller().parentElement!.parentElement!.setAttribute("inert", "");
+    expect(dropAt(3, x, y30)).toBeNull();
+  });
+
   /** The rings drawn in the last frame: accent round rects 22 px tall. */
   const rings = () => calls.filter((c) => c.name === "roundRect" && c.args[3] === 22);
 
@@ -2135,6 +2170,16 @@ test("with a target, the frame rings that branch's pill on that row only; with n
   // A target on a row whose labels do not name it: no ring.
   drawRows([a, b], { target: { oid: b.oid, name: "main" } });
   expect(count("roundRect")).toBe(plain);
+});
+
+test("on the ringed row the ring is stroked after the connector line, so the line does not cross it", () => {
+  const a = withRefs([local("main"), local("feature")], 0);
+  drawRows([a], { target: { oid: a.oid, name: "feature" } });
+  const ring = calls.findIndex((c) => c.name === "roundRect" && c.args[3] === 22);
+  const connector = calls.map((c, i) => (c.name === "lineTo" && c.args[1] === cyOf(0) ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
+  expect(connector).toBeGreaterThan(-1);
+  expect(ring).toBeGreaterThan(connector);
+  expect(calls.slice(ring).find((c) => c.name === "stroke")?.stroke).toBe("accent");
 });
 
 test("the graph column is at least 56 px, grows with the lanes, and keeps the 40 % cap in a narrow graph", () => {
@@ -2449,16 +2494,77 @@ describe("hovering the branch column", () => {
     expect(scroller().scrollTop).toBe(0);
     fireEvent.scroll(scroller());
     expect(card()).toBeNull();
-    // The second click and the double-click land on the scroller, over row 0's `✓ main`.
+    // The second click and the double-click land on the scroller, over row 0's `✓ main`:
+    // the second click of a series begun on the card selects nothing either.
     fireEvent.click(scroller(), { clientX: 20, clientY: 15, detail: 2 });
     fireEvent.doubleClick(scroller(), { clientX: 20, clientY: 15, detail: 2 });
-    expect(onSelect.mock.calls).toEqual([[row(0).oid], [row(0).oid]]);
+    expect(onSelect.mock.calls).toEqual([[row(0).oid]]);
     expect(onSwitch).not.toHaveBeenCalled();
     // A double-click begun on the row afterwards is the row's.
     fireEvent.click(scroller(), { clientX: 20, clientY: 15, detail: 1 });
     fireEvent.click(scroller(), { clientX: 20, clientY: 15, detail: 2 });
     fireEvent.doubleClick(scroller(), { clientX: 20, clientY: 15, detail: 2 });
     expect(onSwitch).toHaveBeenCalledWith({ kind: "Local", name: "main", oid: row(0).oid, isHead: true });
+  });
+
+  test("the second click of a series begun on the card does not select the row that lies under it", async () => {
+    await show();
+    move(40, at(3));
+    await wait(120);
+    fireEvent.click(pills()[3], { detail: 1 });
+    expect(onSelect.mock.calls).toEqual([[row(3).oid]]);
+    // The card has gone (say a scroll); the second click lands on row 4, under where the pill was.
+    fireEvent.scroll(scroller());
+    fireEvent.click(scroller(), { clientX: 40, clientY: at(4), detail: 2 });
+    expect(onSelect.mock.calls).toEqual([[row(3).oid]]);
+    // A new series on the row selects as ever.
+    fireEvent.click(scroller(), { clientX: 40, clientY: at(4), detail: 1 });
+    expect(onSelect).toHaveBeenLastCalledWith(row(4).oid);
+  });
+
+  test("a double-click on the card's current branch pill keeps the card", async () => {
+    await show();
+    move(40, at(3));
+    await wait(120);
+    expect(pills()[0].textContent).toBe("✓ main");
+    fireEvent.doubleClick(pills()[0]);
+    expect(card()).not.toBeNull();
+  });
+
+  test("the card does not show while the graph is inert or a menu is open, asked when it would show", async () => {
+    await show();
+    move(40, at(3));
+    // The cover lands while the card is pending.
+    scroller().parentElement!.setAttribute("inert", "");
+    const removed = vi.spyOn(window, "removeEventListener");
+    await wait(120);
+    expect(card()).toBeNull();
+    // Its key and press listeners go with it.
+    expect(removed.mock.calls.map(([type]) => type).sort()).toEqual(["keydown", "pointerdown"]);
+    removed.mockRestore();
+    scroller().parentElement!.removeAttribute("inert");
+    move(400, at(3));
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.append(menu);
+    move(40, at(3));
+    await wait(120);
+    expect(card()).toBeNull();
+    menu.remove();
+    move(400, at(3));
+    move(40, at(3));
+    await wait(120);
+    expect(card()).not.toBeNull();
+  });
+
+  test("a scroll with no card pending or shown removes no listener", async () => {
+    await show();
+    const removed = vi.spyOn(window, "removeEventListener");
+    fireEvent.scroll(scroller());
+    expect(removed).not.toHaveBeenCalled();
+    move(40, at(3));
+    fireEvent.scroll(scroller());
+    expect(removed.mock.calls.map(([type]) => type).sort()).toEqual(["keydown", "pointerdown"]);
   });
 
   test("a double-click on a card's tag pill or its empty part asks for nothing and keeps the card", async () => {

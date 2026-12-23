@@ -311,10 +311,18 @@ test("a double-click on a branch runs its menu's switch: a local branch, and a r
   switchOnDoubleClick(bench, { kind: "Local", name: "feat", oid: oid("b"), isHead: false });
   await settle();
   expect(commands.branchSwitch).toHaveBeenLastCalledWith(1, "feat", expect.any(String));
-  switchOnDoubleClick(bench, { kind: "Remote", name: "origin/main", oid: oid("a") });
+  switchOnDoubleClick(bench, { kind: "Remote", name: "origin/feat", oid: oid("b") });
   await settle();
-  expect(commands.branchSwitch).toHaveBeenLastCalledWith(1, "origin/main", expect.any(String));
+  expect(commands.branchSwitch).toHaveBeenLastCalledWith(1, "origin/feat", expect.any(String));
   expect(commands.branchSwitch).toHaveBeenCalledTimes(2);
+});
+
+test("a double-click on the current branch's remote branch does nothing; its menu still offers the switch", async () => {
+  const origin: RefTarget = { kind: "Remote", name: "origin/main", oid: oid("a") };
+  switchOnDoubleClick(bench, origin);
+  await settle();
+  expect(commands.branchSwitch).not.toHaveBeenCalled();
+  expect(refMenuEntries(bench, origin, null).some((e) => e !== "separator" && e.id === "ref.switch")).toBe(true);
 });
 
 test("a double-click on the current branch, a tag or a stash does nothing", async () => {

@@ -95,6 +95,19 @@ describe("pairEntries with a target", () => {
     }
   });
 
+  test("a tag named like a local branch says tag NAME in the first two entries; nothing else changes", () => {
+    const named: DragSource = { kind: "Ref", target: { kind: "Tag", name: "main", oid: oid("f") } };
+    const withTag: Workbench = { ...bench, refs: () => ({ ...REFS, tags: [...REFS.tags, { name: "main", oid: oid("f") }] }) };
+    expect(pairEntries(withTag, named, null, { name: "release" }).map((a) => a.label)).toEqual([
+      "Switch to release, then merge tag main into it",
+      "Switch to release, then rebase it onto tag main",
+      "Switch to release, then merge main into it",
+    ]);
+    // A tag no local branch is named like, and a branch, keep their words.
+    expect(pairEntries(withTag, tag, null, { name: "release" }).map((a) => a.label)[0]).toBe("Switch to release, then merge v1 into it");
+    expect(pairEntries(withTag, feature, null, { name: "release" }).map((a) => a.label)[0]).toBe("Switch to release, then merge feature into it");
+  });
+
   test("the current branch onto another branch: its two entries, no third", () => {
     expect(pairEntries(bench, main, null, { name: "release" }).map(shown)).toEqual([
       { id: "pair.switch.merge", label: "Switch to release, then merge main into it", title: TITLE, disabled: null, ghost: undefined, preview: null },
@@ -222,6 +235,42 @@ describe("pairEntries with a target", () => {
     await settle();
     expect(commands.merge).not.toHaveBeenCalled();
     expect(notice.notifyError).toHaveBeenCalledTimes(1);
+    // The switch did not run: nothing says it did.
+    expect(notice.notifyInfo).not.toHaveBeenCalled();
+  });
+
+  test("after the switch, a second step that fails or is cancelled adds one notice: the switch ran, the step did not", async () => {
+    const failed = { kind: "Git", message: "refusing to merge unrelated histories", detail: null };
+    const cancelled = { kind: "Cancelled", message: "Cancelled.", detail: null };
+    const said = (label: string) => `You are on release now: the switch ran, “${label}” did not. Undo (⌘Z) switches back.`;
+    const cases = [
+      [feature, 0, commands.merge, failed, "Merging feature"],
+      [feature, 1, commands.rebase, cancelled, "Rebasing onto feature"],
+      [feature, 2, commands.merge, cancelled, "Merging main"],
+      [commitOf(), 0, commands.cherryPick, failed, "Cherry-picking ddddddd"],
+      [commitOf(), 1, commands.revert, cancelled, "Reverting ddddddd"],
+    ] as const;
+    for (const [source, i, command, error, label] of cases) {
+      notice.notifyInfo.mockClear();
+      command.mockRejectedValueOnce(error);
+      pairEntries(bench, source, null, { name: "release" })[i].run();
+      await settle();
+      await settle();
+      expect(notice.notifyInfo.mock.calls, label).toEqual([[said(label)]]);
+    }
+  });
+
+  test("after the switch, a second step that succeeds or stops in a conflict adds no notice", async () => {
+    commands.merge.mockResolvedValueOnce("Conflicts");
+    pairEntries(bench, feature, null, { name: "release" })[0].run();
+    await settle();
+    await settle();
+    pairEntries(bench, commitOf(), null, { name: "release" })[0].run();
+    await settle();
+    await settle();
+    expect(commands.merge).toHaveBeenCalledTimes(1);
+    expect(commands.cherryPick).toHaveBeenCalledTimes(1);
+    expect(notice.notifyInfo).not.toHaveBeenCalled();
   });
 
   test("while a write runs every entry is disabled with the busy text, and running one calls neither", async () => {

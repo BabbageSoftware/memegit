@@ -128,7 +128,8 @@ pub(crate) fn title(
         K::Fetch => "Fetch".into(),
         K::Push => format!("Push {b}"),
         K::RemoteAdd => match &spec.args {
-            StepArgs::RemoteAdd { name, .. } => format!("Add remote {name}"),
+            // A name outside the rule is kept empty: see `RepoWriter::remote_add`.
+            StepArgs::RemoteAdd { name, .. } if !name.is_empty() => format!("Add remote {name}"),
             _ => "Add remote".into(),
         },
         K::Undo => {

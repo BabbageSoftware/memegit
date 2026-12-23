@@ -105,19 +105,27 @@ const op = (bench: Workbench, label: string, call: (opId: string) => Promise<OpO
 export const switchTo = (bench: Workbench, name: string) =>
   write(bench, `Switching to ${name}`, (opId) => commands.branchSwitch(bench.repoId, name, opId));
 
+/** The labels the history writes run under, for anything that must name one. */
+export const writeLabels = {
+  merge: (name: string) => `Merging ${name}`,
+  rebase: (name: string) => `Rebasing onto ${name}`,
+  cherryPick: (c: CommitTarget) => `Cherry-picking ${short(c.oid)}`,
+  revert: (c: CommitTarget) => `Reverting ${short(c.oid)}`,
+};
+
 /** Merges the reference `fullName` (shown as `name`) into HEAD. */
 export const mergeInto = (bench: Workbench, fullName: string, name: string) =>
-  op(bench, `Merging ${name}`, (opId) => commands.merge(bench.repoId, fullName, opId));
+  op(bench, writeLabels.merge(name), (opId) => commands.merge(bench.repoId, fullName, opId));
 
 /** Rebases HEAD's branch onto the reference or commit `onto` (shown as `name`). */
 export const rebaseOnto = (bench: Workbench, onto: string, name: string) =>
-  op(bench, `Rebasing onto ${name}`, (opId) => commands.rebase(bench.repoId, onto, opId));
+  op(bench, writeLabels.rebase(name), (opId) => commands.rebase(bench.repoId, onto, opId));
 
 export const cherryPick = (bench: Workbench, c: CommitTarget) =>
-  op(bench, `Cherry-picking ${short(c.oid)}`, (opId) => commands.cherryPick(bench.repoId, c.oid, opId));
+  op(bench, writeLabels.cherryPick(c), (opId) => commands.cherryPick(bench.repoId, c.oid, opId));
 
 export const revert = (bench: Workbench, c: CommitTarget) =>
-  op(bench, `Reverting ${short(c.oid)}`, (opId) => commands.revert(bench.repoId, c.oid, opId));
+  op(bench, writeLabels.revert(c), (opId) => commands.revert(bench.repoId, c.oid, opId));
 
 export const checkout = (bench: Workbench, oid: string, name = short(oid)) =>
   write(bench, `Checking out ${name}`, (opId) => commands.checkoutDetached(bench.repoId, oid, opId));

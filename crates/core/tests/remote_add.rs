@@ -114,35 +114,46 @@ fn invalid(shown: &str) -> String {
     format!("{shown} is not a valid remote name: use letters, digits, \".\", \"_\" and \"-\".")
 }
 
+/// The refusal of a name outside the rule that may hold an address, so is not quoted: one
+/// longer than 40 characters, or with `@`, `:`, `/`, whitespace or a control character.
+const UNQUOTED: &str =
+    "That is not a valid remote name: use letters, digits, \".\", \"_\" and \"-\".";
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_name_outside_the_rule_is_refused_before_git_runs() {
     let long = "a".repeat(300);
-    let cut = format!("\"{}…\"", "a".repeat(40));
+    // 40 characters are quoted; 41 are not.
+    let forty = "a]".repeat(20);
+    let quoted_forty = format!("{forty:?}");
+    let forty_one = format!("{forty}]");
     let names: Vec<(&str, String)> = vec![
         ("a]b", r#""a]b""#.into()),
         ("x\"]", r#""x\"]""#.into()),
         ("a[b", r#""a[b""#.into()),
-        ("a b", r#""a b""#.into()),
+        ("a b", UNQUOTED.into()),
         ("a\"b", r#""a\"b""#.into()),
         ("a\\b", r#""a\\b""#.into()),
-        ("a\nb", r#""a\nb""#.into()),
-        ("a\tb", r#""a\tb""#.into()),
+        ("a\nb", UNQUOTED.into()),
+        ("a\tb", UNQUOTED.into()),
         ("o\u{202e}x", r#""o\u{202e}x""#.into()),
         ("HEAD", r#""HEAD""#.into()),
         ("head", r#""head""#.into()),
-        ("@", r#""@""#.into()),
+        ("@", UNQUOTED.into()),
         ("origin.", r#""origin.""#.into()),
         (".x", r#"".x""#.into()),
         ("x.lock", r#""x.lock""#.into()),
         ("a..b", r#""a..b""#.into()),
         ("-f", r#""-f""#.into()),
         ("--mirror=push", r#""--mirror=push""#.into()),
-        ("a/b", r#""a/b""#.into()),
+        ("a/b", UNQUOTED.into()),
         ("..", r#""..""#.into()),
         ("", r#""""#.into()),
-        (long.as_str(), cut),
+        (long.as_str(), UNQUOTED.into()),
+        (forty.as_str(), quoted_forty),
+        (forty_one.as_str(), UNQUOTED.into()),
+        ("a\u{7f}b", UNQUOTED.into()),
         (".hidden", r#"".hidden""#.into()),
-        ("a:b", r#""a:b""#.into()),
+        ("a:b", UNQUOTED.into()),
         ("a~1", r#""a~1""#.into()),
         ("--", r#""--""#.into()),
         ("-", r#""-""#.into()),
@@ -152,7 +163,14 @@ async fn a_name_outside_the_rule_is_refused_before_git_runs() {
         let repo = TestRepo::new();
         let (writer, oplog) = repo.writer();
         let err = writer.remote_add(name, URL).await.unwrap_err();
-        assert_eq!(err.message, invalid(&shown), "{name:?}");
+        let expected = if shown == UNQUOTED {
+            shown
+        } else {
+            invalid(&shown)
+        };
+        assert_eq!(err.message, expected, "{name:?}");
+        // A name outside the rule is not kept in the step.
+        assert_eq!(newest(&writer).title, "Add remote", "{name:?}");
         assert_eq!(remotes(&repo), Vec::<String>::new(), "{name:?}");
         assert_eq!(remote_config(&repo), "", "{name:?}");
         assert!(
@@ -239,6 +257,34 @@ async fn a_password_or_token_reaches_no_log_line_no_step_and_no_error() {
         );
         for secret in secrets {
             assert!(!shown.contains(secret), "{url}: {secret} in {shown}");
+        }
+        assert_eq!(remotes(&repo), Vec::<String>::new());
+    }
+    // The same forms pasted into the name, with an address that is accepted: the name is
+    // not kept in the step (titled `Add remote`) and the refusal does not quote it.
+    for name in [
+        "https://ghp_abc@github.com/o/r",
+        "https://u:p@github.com/o/r",
+        "https://u@github.com/o/r",
+        "ssh://git:s3cret@github.com/o/r",
+        "git@github.com:o/r@s3cret",
+    ] {
+        let repo = TestRepo::new();
+        let (writer, oplog) = repo.writer();
+        let err = writer.remote_add(name, URL).await.unwrap_err();
+        assert_eq!(err.message, UNQUOTED, "{name}");
+        let step = newest(&writer);
+        assert_eq!(step.title, "Add remote", "{name}");
+        let shown = format!(
+            "{}\n{}\n{}\n{:?}",
+            err.message,
+            err.detail.as_deref().unwrap_or(""),
+            logged(&oplog),
+            writer.steps()
+        );
+        assert!(!shown.contains(name), "{name} in {shown}");
+        for secret in secrets {
+            assert!(!shown.contains(secret), "{name}: {secret} in {shown}");
         }
         assert_eq!(remotes(&repo), Vec::<String>::new());
     }

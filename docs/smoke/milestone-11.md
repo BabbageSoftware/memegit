@@ -4,8 +4,12 @@ This checks what only the real window shows of the restyle: the cool slate theme
 toolbar, the left panel with its filter, the graph in columns with its heading line, the
 right panel over the two-field commit box, and what the review of the whole restyle
 settled (bars that meet across the panes, one divider colour, one focus mark, the graph
-column's least width, the light theme's colours). It takes about forty minutes. Tick each
-box when you see what it describes. If something looks different, write down what you saw
+column's least width, the light theme's colours). It also checks what the owner asked for
+after seeing it: a file's diff opening over the graph (section 18), the hover card for the
+branch column (19), dropping on a branch (20), adding a remote (21), double-clicking a
+branch (22), the highlighted current branch and the arrow cursor (18 and 22), and the
+tab strip's drawn icons (12). It takes about ninety minutes. Tick each box when you see
+what it describes. If something looks different, write down what you saw
 next to the step.
 
 Each step is one thing to do and one thing to see. Sections 1 to 22 are in the dark theme;
@@ -21,7 +25,9 @@ You need:
   `target/fixtures/history`). Do not change anything in it.
 - A window 1440 x 900 for most sections, and 1280 x 800 for section 10. To set it, drag
   the window's corner; the size does not need to be exact to the pixel.
-- VoiceOver (Cmd+F5) for section 14.
+- VoiceOver (Cmd+F5) for section 14 and for section 21, step 2.
+- For section 21: a network connection and an empty repository on GitHub that you can
+  push to (create it on github.com with no README before you start).
 - **System Settings → Appearance → Show scroll bars**: write down what it is now, to put
   it back at the end. Section 6 changes it.
 - A small repository made for this session, with a bare `origin` that will reject a push.
@@ -153,6 +159,9 @@ If Tab skips buttons, turn on **System Settings → Keyboard → Keyboard naviga
 1. [ ] Look at **Pull** beside **Stash** and **Push** beside **Pop** in the toolbar,
    covering their captions with a finger. Write down whether you can tell them apart, and
    whether the tab's icon reads as a repository.
+2. [ ] Look at the right end of the tab strip. The palette's button shows a drawn
+   magnifying glass, then `⌘K` in a small box; the settings button beside it shows a
+   drawn six-toothed gear, not a sun or a text glyph. The two icons are the same size.
 
 ## 13. The toolbar's left, and the active tab
 
@@ -209,12 +218,14 @@ Go back to `look`'s tab. Close any diff that is open.
 6. [ ] Look at the bottom strip: it has two buttons, **Terminal** and **Operation log**,
    and no **Diff**. Unless you chose one of them in this tab, neither is pressed and
    nothing shows above the strip.
-7. [ ] **The cursor.** Click **Terminal** in the bottom strip. Move the pointer over each
-   of these and watch the cursor: a toolbar button, the caption under it, a branch line
-   under `LOCAL`, a commit row in the graph, a pill, a tab; then open the diff of `a.txt`
-   again and move it over the diff's text. Each shows the arrow, never a hand or a text
-   cursor, even over text. Over the filter, the commit's **Summary** and **Description**
-   and the terminal it shows the text cursor. Over a pane divider and the heading line's
+7. [ ] **The cursor.** Click the working row first, so the commit's **Summary** and
+   **Description** show, then click **Terminal** in the bottom strip. Move the pointer over
+   each of these and watch the cursor: a toolbar button, the caption under it, a branch
+   line under `LOCAL`, a commit row in the graph, a pill, a tab; then open the diff of
+   `a.txt` again and move it over the diff's text. Each shows the arrow, never a hand or a
+   text cursor, even over text. Over the filter, the commit's **Summary** and
+   **Description**, the palette's field (open it with **Cmd+K**, then close it with
+   **Esc**) and the terminal it shows the text cursor. Over a pane divider and the heading line's
    divider it shows the resize cursor. Close the diff, and click **Terminal** again.
 
 ## 19. Hovering the branch column
@@ -280,10 +291,10 @@ it goes, so every pill of Third shows.
    **Switch to target, then merge main into it**. Rest the pointer on the first: its
    tooltip reads `Two steps: the switch and the action. Each can be undone on its own.`
    In Terminal, `git branch --show-current` prints `main`: the drop ran nothing.
-4. [ ] Choose **Switch to target, then merge topic into it**. Two receipts follow, one for
-   the switch to `target` and one for the merge of `topic`, and the operation log shows
-   both. `git branch --show-current` prints `target`; `git log --oneline -1` prints
-   `Topic 1`.
+4. [ ] Choose **Switch to target, then merge topic into it**. The status bar's receipt
+   ends on the merge; the operation log lists both steps, the switch to `target` first,
+   then the merge of `topic`. `git branch --show-current` prints `target`;
+   `git log --oneline -1` prints `Topic 1`.
 5. [ ] Press **Cmd+Z** and confirm the undo. `git log --oneline -1 target` prints `Third`
    again. Press **Cmd+Z** again and confirm. `git branch --show-current` prints `main`.
 6. [ ] **A switch that is refused.** In Terminal run `echo dirty >> a.txt`. Drag `topic`
@@ -304,16 +315,18 @@ it goes, so every pill of Third shows.
    `topic and main` (**Merge topic into main**, **Rebase main onto topic**) and the
    sentence stays. Press **Esc**.
 10. [ ] **Merging the current branch into the target.** In Terminal run
-   `git commit -q --allow-empty -m "Main 1"`, so `main` is one commit past `target`. Drag
-   `topic` onto `target` in the left panel and let go: three items, the third
-   **Switch to target, then merge main into it**. Choose it. Two receipts follow, one for
-   the switch to `target` and one for the merge of `main`. `git branch --show-current`
-   prints `target`; `git log --oneline -1` prints `Main 1`; `git log --oneline -1 topic`
-   still prints `Topic 1`. Press **Cmd+Z** twice, confirming each undo:
-   `git branch --show-current` prints `main`. Drag `main` itself onto `target` and let go:
-   two items, no third. Press **Esc**. In Terminal run `git switch -q --detach main`, drag
-   `topic` onto `target` and let go: two items, no third. Press **Esc**, then run
-   `git switch -q main && git reset -q --hard HEAD~1`.
+    `git commit -q --allow-empty -m "Main 1"`, so `main` is one commit past `target`. Drag
+    `topic` onto `target` in the left panel and let go: three items, the third
+    **Switch to target, then merge main into it**. Choose it. The status bar's receipt
+    ends on the merge; the operation log lists both steps, the switch to `target` first,
+    then the merge of `main`. `git branch --show-current` prints `target`;
+    `git log --oneline -1` prints `Main 1`; `git log --oneline -1 topic` still prints
+    `Topic 1`. Press **Cmd+Z** twice, confirming each undo: `git branch --show-current`
+    prints `main`. Drag `main` itself onto `target` and let go: two items, no third.
+    Press **Esc**. In Terminal run `git switch -q --detach main`, drag `topic` onto
+    `target` and let go: two items, no third. Press **Esc**, then run `git switch -q main`.
+    Check that `git log --oneline -1` prints `Main 1` (if it prints anything else, stop
+    and write down what it printed); only then run `git reset -q --hard HEAD~1`.
 
 Drag the divider back to where it was. In Terminal run
 `git branch -q -D topic target changed && echo two >> a.txt`.
@@ -349,7 +362,8 @@ Open `fresh` in memegit (**Open…**).
    GitHub` in grey, and `Add remote` is no longer dimmed.
 7. [ ] Click `Add remote`. The dialog closes. Under `REMOTE` a line reads `origin`, then
    `no branches yet` in grey; the heading's count is still `0`. The status bar's receipt
-   reads `Add remote origin`. `Fetch`, `Pull` and `Push` are no longer dimmed.
+   reads `git remote add -- origin https://github.com/OWNER/REPO.git`. `Fetch`, `Pull`
+   and `Push` are no longer dimmed.
 8. [ ] Open the operation log (**Operation log** in the bottom strip): the `git remote add` entry
    shows the address without any token.
 9. [ ] Press **Undo** in the toolbar (confirm if it asks). The `origin` line goes, and `Fetch`, `Pull` and
@@ -359,11 +373,16 @@ Open `fresh` in memegit (**Open…**).
 11. [ ] Open the dialog once more, type `origin` as the name and the same address,
     then click `Add remote`. Under `Name` the dialog says that a remote named "origin"
     already exists; it stays open, and no notice appears. Click `Cancel`.
-12. [ ] Press **Push**. When it has finished, the `no branches yet` line is gone and
-    `origin/main` is listed under `REMOTE` (count `1`); `main` has `origin/main` as its
-    upstream.
-13. [ ] Press **Undo** in the toolbar: it is refused with a sentence saying why, and `origin` and
-    `origin/main` are still there (`git remote -v` in Terminal still lists `origin`).
+12. [ ] In Terminal, in `fresh`, run `git push -q -u origin main`. In the window the
+    `no branches yet` line goes and `origin/main` is listed under `REMOTE` (count `1`).
+    Press **Undo** in the toolbar: the undo dialog says
+    `The remote origin has branches now (origin/main); removing the remote would delete them.`
+    and offers only **Close**. Click it: `origin` and `origin/main` are still there
+    (`git remote -v` in Terminal still lists `origin`).
+13. [ ] In Terminal run `git commit -q --allow-empty -m "Second"`, then press **Push** in
+    the window. When it has finished, `git log --oneline -1 origin/main` prints `Second`.
+    **Undo** in the toolbar is dimmed, and its tip reads
+    `Everything before the push is published; undo stops here.`
 
 Close `fresh`'s tab. You may delete the GitHub repository afterwards.
 
@@ -414,6 +433,11 @@ it goes, so every pill of Third shows.
    Terminal run `git switch -q --detach HEAD`: no line under `LOCAL` is tinted (the
    `detached at …` line is not a branch). Run `git switch -q main`: `main` is tinted
    again.
+9. [ ] **A short drag, then a click.** Press on `typo-for-play-gy` under `LOCAL`, drag it
+   a short way (just until the chip appears), let go, and at once click it once. Nothing
+   switches: no receipt, no notice, and `git branch --show-current` prints `main`. Drag
+   the divider in the heading line as far right as it goes and do the same with the
+   `typo-for-play-gy` pill in the graph: nothing switches either.
 
 Drag the divider back to where it was. In Terminal run
 `git branch -q -D other && git push -q origin --delete solo && echo two >> a.txt`.
@@ -433,6 +457,11 @@ In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
    selected row.
 7. [ ] Repeat section 22, step 8 (the current branch's line): `main` and its bold name
    are as easy to read on the tint as the other lines.
+8. [ ] The ring and the mark of a drop. Drag the divider in the heading line as far right
+   as it goes. Press on the `v1` pill and drag it onto the `typo-for-play-gy` pill,
+   holding the button: the accent ring round it is easy to see. Move onto
+   `typo-for-play-gy` under `LOCAL`: its outline and tint are easy to see. Press **Esc**,
+   let go, and drag the divider back.
 
 Choose the theme you had in Settings.
 

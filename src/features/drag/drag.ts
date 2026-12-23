@@ -35,7 +35,7 @@
  * What is dragged is held by name and commit id, never by row or line, so the graph or
  * the list changing under a drag changes nothing. The drag's state changes only when it
  * starts, when the target under it changes (its kind and name), and when it ends; the
- * chip is moved by writing its style.
+ * chip is moved by writing its style, after the surfaces have been asked.
  */
 import { useCallback, useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import type { RepoId } from "../../ipc/bindings";
@@ -71,7 +71,12 @@ export type DropTarget = {
   drop: (source: DragSource, at: DropAt, x: number, y: number) => void;
 };
 
-/** Part of the window that shows names: what takes a drop at a point in the window, or null. */
+/**
+ * Part of the window that shows names: what takes a drop at a point in the window, or null.
+ * The contract every surface keeps (the working row's rectangle too): a surface answers null
+ * for a point outside its visible box or while inert. It is asked for every point in the
+ * window, not only for points over it.
+ */
 export type DropSurface = { hit: (x: number, y: number) => DropAt | null };
 
 const targets = new Map<RepoId, DropTarget>();
@@ -110,10 +115,14 @@ export function addDropSurface(repoId: RepoId, surface: DropSurface): () => void
   };
 }
 
-/** What is at a point in the window, as the surfaces of `repoId` answer: the working row first, then each surface in order. */
+/**
+ * What is at a point in the window, as the surfaces of `repoId` answer: the working row
+ * first (inside its rectangle, and not inert under an open diff), then each surface in order.
+ */
 export function dropAt(repoId: RepoId, x: number, y: number): DropAt | null {
-  const box = targets.get(repoId)?.row()?.getBoundingClientRect();
-  if (box !== undefined && x >= box.left && x < box.right && y >= box.top && y < box.bottom) return WORKING;
+  const row = targets.get(repoId)?.row();
+  const box = row?.getBoundingClientRect();
+  if (box !== undefined && x >= box.left && x < box.right && y >= box.top && y < box.bottom && row!.closest("[inert]") === null) return WORKING;
   for (const surface of surfaces.get(repoId) ?? []) {
     const at = surface.hit(x, y);
     if (at !== null) return at;
@@ -275,10 +284,12 @@ function moved(p: Press, e: PointerEvent) {
     if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < THRESHOLD) return;
     start(p);
   }
-  placeChip();
   const d = drag;
+  // The surfaces read their boxes before the chip's style is written, so no move forces a
+  // style recalculation between a write and the reads.
+  const at = d === null ? null : dropAt(p.repoId, e.clientX, e.clientY);
+  placeChip();
   if (d === null) return;
-  const at = dropAt(p.repoId, e.clientX, e.clientY);
   if (same(at, p.at)) return;
   p.at = at;
   const over = at !== null && offers(p.repoId, p.source, at) ? at : null;

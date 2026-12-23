@@ -146,6 +146,62 @@ test("sending adds the remote as a write labelled Adding remote NAME, and succes
   expect(notices.notifyError).not.toHaveBeenCalled();
 });
 
+test("the write's label names the remote only when the name is letters, digits, \".\", \"_\" and \"-\"", async () => {
+  const labels: (string | null)[] = [];
+  commands.remoteAdd.mockImplementation(async () => {
+    labels.push((await import("../layout/writeGate")).writeInFlight(REPO));
+    return null;
+  });
+  const names = ["my-fork.2_x", "a".repeat(255), "a".repeat(256), "a b", "é"];
+  for (const name of names) {
+    render(<AddRemoteDialog bench={bench} taken={["origin"]} onClose={() => {}} />);
+    fireEvent.change(nameField(), { target: { value: name } });
+    await typeAddress("https://github.com/o/r.git");
+    fireEvent.click(addButton());
+    await flush();
+    await flush();
+    cleanup();
+  }
+  expect(labels).toEqual([`Adding remote my-fork.2_x`, `Adding remote ${"a".repeat(255)}`, "Adding remote", "Adding remote", "Adding remote"]);
+});
+
+test("a password or token pasted into Name reaches no label, no notice, no console line, and only the core's sentence is shown", async () => {
+  const UNQUOTED = 'That is not a valid remote name: use letters, digits, ".", "_" and "-".';
+  const secrets = ["ghp_abc", "u:p", "p@", "s3cret"];
+  const console_ = [vi.spyOn(console, "error"), vi.spyOn(console, "warn"), vi.spyOn(console, "log"), vi.spyOn(console, "info")];
+  const labels: (string | null)[] = [];
+  commands.remoteAdd.mockImplementation(async () => {
+    labels.push((await import("../layout/writeGate")).writeInFlight(REPO));
+    throw refusal(UNQUOTED);
+  });
+  for (const name of [
+    "https://ghp_abc@github.com/o/r",
+    "https://u:p@github.com/o/r",
+    "https://u@github.com/o/r",
+    "ssh://git:s3cret@github.com/o/r",
+    "git@github.com:o/r@s3cret",
+  ]) {
+    render(<AddRemoteDialog bench={bench} taken={["origin"]} onClose={() => {}} />);
+    fireEvent.change(nameField(), { target: { value: name } });
+    await typeAddress("https://github.com/o/r.git");
+    fireEvent.click(addButton());
+    await flush();
+    await flush();
+    // The refusal is under Name; the page's text holds no part of the name.
+    expect(screen.getByText(UNQUOTED).id).toBe(nameField().getAttribute("aria-describedby"));
+    const text = document.body.textContent ?? "";
+    for (const secret of secrets) expect(text, name).not.toContain(secret);
+    cleanup();
+  }
+  expect(labels).toEqual(Array(5).fill("Adding remote"));
+  expect(notices.notifyError).not.toHaveBeenCalled();
+  for (const spy of console_) {
+    const said = JSON.stringify(spy.mock.calls);
+    for (const secret of secrets) expect(said).not.toContain(secret);
+    spy.mockRestore();
+  }
+});
+
 test.each([
   ["A remote named \"origin\" already exists.", "Name"],
   ["A remote named \"Origin\" already exists; names that differ only in letter case would share its branches.", "Name"],
@@ -207,4 +263,89 @@ test.each([
   expect(hint().textContent).toBe("o/r on GitHub");
   // It can be sent again.
   expect(addButton().disabled).toBe(false);
+});
+
+test("a refusal that arrives after the dialog was closed is left to the usual notice", async () => {
+  let refuse!: () => void;
+  commands.remoteAdd.mockImplementation(() => new Promise((_, reject) => (refuse = () => reject(refusal("A remote named \"origin\" already exists.")))));
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+  await typeAddress("https://github.com/o/r.git");
+  fireEvent.click(addButton());
+  await flush();
+  cleanup();
+  await act(async () => refuse());
+  await flush();
+  expect(notices.notifyError).toHaveBeenCalledTimes(1);
+  expect(notices.notifyError.mock.calls[0][0]).toMatchObject({ message: "A remote named \"origin\" already exists." });
+});
+
+/** An address check that answers only when told. */
+function heldChecks() {
+  const answers: Record<string, { accept: () => void; refuse: () => void }> = {};
+  commands.githubRemoteCheck.mockImplementation(
+    (url: string) =>
+      new Promise((resolve, reject) => (answers[url] = { accept: () => resolve({ owner: "o", repo: "r" }), refuse: () => reject(refusal(REFUSED)) })),
+  );
+  return answers;
+}
+
+test("Enter before the check has answered is remembered and sent when the answer for that address is accepted", async () => {
+  const answers = heldChecks();
+  commands.remoteAdd.mockResolvedValue(null);
+  const onClose = vi.fn();
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} />);
+  fireEvent.change(addressField(), { target: { value: "https://github.com/o/r.git" } });
+  fireEvent.keyDown(addressField(), { key: "Enter" });
+  await act(async () => vi.advanceTimersByTime(150));
+  expect(commands.remoteAdd).not.toHaveBeenCalled();
+  await act(async () => answers["https://github.com/o/r.git"].accept());
+  await flush();
+  await flush();
+  expect(commands.remoteAdd).toHaveBeenCalledTimes(1);
+  expect(commands.remoteAdd).toHaveBeenCalledWith(REPO, "origin", "https://github.com/o/r.git", expect.any(String));
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("a remembered Enter is dropped when the address changes, and when the answer is a refusal, which is shown", async () => {
+  const answers = heldChecks();
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+  fireEvent.change(addressField(), { target: { value: "https://github.com/o/r.git" } });
+  await act(async () => vi.advanceTimersByTime(150));
+  fireEvent.keyDown(addressField(), { key: "Enter" });
+  // Changed before the answer: the Enter was for the other address.
+  fireEvent.change(addressField(), { target: { value: "https://github.com/o/r2.git" } });
+  await act(async () => vi.advanceTimersByTime(150));
+  await act(async () => answers["https://github.com/o/r2.git"].accept());
+  await flush();
+  expect(commands.remoteAdd).not.toHaveBeenCalled();
+  // Refused: nothing is sent, and the refusal is the hint.
+  fireEvent.change(addressField(), { target: { value: "https://gitlab.com/o/r" } });
+  fireEvent.keyDown(addressField(), { key: "Enter" });
+  await act(async () => vi.advanceTimersByTime(150));
+  await act(async () => answers["https://gitlab.com/o/r"].refuse());
+  await flush();
+  expect(commands.remoteAdd).not.toHaveBeenCalled();
+  expect(hint().textContent).toBe(REFUSED);
+  // A later accepted answer for the same address sends nothing either.
+  fireEvent.change(addressField(), { target: { value: "https://github.com/o/r3.git" } });
+  await act(async () => vi.advanceTimersByTime(150));
+  await act(async () => answers["https://github.com/o/r3.git"].accept());
+  await flush();
+  expect(commands.remoteAdd).not.toHaveBeenCalled();
+});
+
+test("while the check for a new address is pending the hint is the neutral one", async () => {
+  const answers = heldChecks();
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+  fireEvent.change(addressField(), { target: { value: "https://gitlab.com/o/r" } });
+  await act(async () => vi.advanceTimersByTime(150));
+  await act(async () => answers["https://gitlab.com/o/r"].refuse());
+  expect(hint().textContent).toBe(REFUSED);
+  fireEvent.change(addressField(), { target: { value: "https://github.com/o/r.git" } });
+  expect(hint().textContent).toBe(EMPTY_HINT);
+  expect(hint().className).not.toContain("text-danger");
+  await act(async () => vi.advanceTimersByTime(150));
+  expect(hint().textContent).toBe(EMPTY_HINT);
+  await act(async () => answers["https://github.com/o/r.git"].accept());
+  expect(hint().textContent).toBe("o/r on GitHub");
 });

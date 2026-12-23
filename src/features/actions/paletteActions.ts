@@ -59,7 +59,7 @@ export function paletteActions(app: AppContext | null, ws: WorkspaceContext | nu
     ...finishActions(repoId, status, busy),
     ...cancel,
     undoAction(repoId, stepsOf(repoId), busy),
-    addRemoteAction(bench, busy),
+    addRemoteAction(bench),
     ...refPickers(ws, busy),
     ...commit,
     ...repos,
