@@ -28,7 +28,7 @@ import { notifications, clearAll } from "../notify/store";
 import { Card } from "../notify/Card";
 import { bottomPanelState, resetBottomPanel } from "../layout/panelState";
 import { useWriteInFlight, writeInFlight } from "../layout/writeGate";
-import { resetAutoFetchForTests, startAutoFetch, useFetchState, withLastFetched } from "./autoFetch";
+import { autoFetchAfterFirstFrame, resetAutoFetchForTests, startAutoFetch, useFetchState, withLastFetched } from "./autoFetch";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 const emit = (name: string, payload: unknown) => act(() => (listeners.map.get(name) ?? []).forEach((l) => l({ payload })));
@@ -99,11 +99,20 @@ test("before it starts nothing is asked and every status is the default", async 
   expect(screen.getByText("false null null")).toBeTruthy();
 });
 
-test("the window's visibility reaches the core's timer, first once the interface is up", async () => {
+test("the window's visibility reaches the core's timer, first once the first frame is shown", async () => {
   let state: DocumentVisibilityState = "visible";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);
   startAutoFetch(() => {});
+  // Nothing before the first frame: no fetch competes with the launch.
+  expect(commands.windowVisible).not.toHaveBeenCalled();
+  state = "hidden";
+  document.dispatchEvent(new Event("visibilitychange"));
+  state = "visible";
+  expect(commands.windowVisible).not.toHaveBeenCalled();
+  autoFetchAfterFirstFrame();
   // The timer fetches nothing until it hears this.
+  expect(commands.windowVisible.mock.calls).toEqual([[true]]);
+  autoFetchAfterFirstFrame();
   expect(commands.windowVisible.mock.calls).toEqual([[true]]);
   state = "hidden";
   document.dispatchEvent(new Event("visibilitychange"));
