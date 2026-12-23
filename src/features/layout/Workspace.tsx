@@ -4,7 +4,9 @@
  * the working changes (also chosen with the working row pinned above the graph), and
  * along the bottom the collapsible panel (`BottomPanel`) with the chosen file's diff or
  * the operation log. The side panes are resizable; the graph has its scope chips and
- * search box above it. Above them: the toolbar, the banner of a stopped merge, rebase,
+ * search box above it, then its heading line, whose divider resizes the graph's branch
+ * column. That width is set on the History section as `--mg-refs-col`; the graph sets the
+ * graph column's width there as `--mg-graph-col` itself, with no render. Above them: the toolbar, the banner of a stopped merge, rebase,
  * cherry-pick or revert, and, while a write of this repository runs, a line saying what
  * is running, with Cancel (every write can be cancelled).
  *
@@ -20,7 +22,7 @@
  * A branch, tag or commit dragged from the list or the graph onto the working row opens
  * the drop menu there (`drag/`); the drag itself renders only the row and its chip.
  */
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { commands, type HeadState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { onScrollMeasured, runDiffScript } from "../../measure/measure";
@@ -35,6 +37,7 @@ import { ConflictBanner } from "../conflicts/ConflictBanner";
 import { discardAll } from "../conflicts/drafts";
 import { CommitMenu } from "../graph/CommitMenu";
 import { GraphCanvas, type GraphHandle, type GraphInfo } from "../graph/GraphCanvas";
+import { GraphHeader } from "../graph/GraphHeader";
 import { ScopeChips } from "../graph/ScopeChips";
 import { SearchBox } from "../graph/SearchBox";
 import { DragChip } from "../drag/DragChip";
@@ -100,6 +103,14 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     saveView(repoId, { right: width });
     setRightWidth(width);
   };
+  const [refsCol, setRefsColWidth] = useState(initial.refsCol);
+  const setRefsCol = (width: number) => {
+    saveView(repoId, { refsCol: width });
+    setRefsColWidth(width);
+  };
+  // The History section: the graph writes its graph column's width on it, with no render.
+  const historyRef = useRef<HTMLElement>(null);
+  const showGraphWidth = (width: number) => historyRef.current?.style.setProperty("--mg-graph-col", `${width}px`);
   // Refresh entry points for the "repository changed" event of a later task.
   const refs = useRef<RefsHandle>(null);
   const graph = useRef<GraphHandle>(null);
@@ -358,13 +369,19 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
           />
         </aside>
         <Resizer label="Resize references" value={left} onChange={setLeft} />
-        <section aria-label="History" className="flex min-w-0 flex-1 flex-col">
+        <section
+          ref={historyRef}
+          aria-label="History"
+          style={{ "--mg-refs-col": `${refsCol}px` } as CSSProperties}
+          className="flex min-w-0 flex-1 flex-col"
+        >
           <SearchBox
             repoId={repoId}
             graph={graph}
             inputRef={searchInput}
             before={<ScopeChips info={graphInfo} onChoose={(scope) => graph.current?.setScope(scope)} />}
           />
+          <GraphHeader refsWidth={refsCol} onRefsWidth={setRefsCol} />
           <WorkingRow
             ref={workingRow}
             repoId={repoId}
@@ -383,6 +400,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
             onError={onError}
             onMenu={(commit, x, y) => setMenu({ kind: "Commit", commit, x, y })}
             refs={bench.refs}
+            refsWidth={refsCol}
+            onGraphWidth={showGraphWidth}
             onLeaveTop={() => {
               setSelectedOid(null);
               workingRow.current?.focus();
@@ -436,7 +455,10 @@ type ResizerProps = {
   invert?: boolean;
 };
 
-/** A draggable divider between panes; Left and Right arrows also move it. */
+/**
+ * A draggable divider between panes, a 1 px line with a 5 px grab area (its padding,
+ * over the panes beside it); Left and Right arrows also move it.
+ */
 function Resizer({ label, value, onChange, invert }: ResizerProps) {
   const drag = useRef<{ x: number; width: number } | null>(null);
   const set = (width: number) => onChange(Math.min(MAX_PANE, Math.max(MIN_PANE, Math.round(width))));
@@ -450,7 +472,7 @@ function Resizer({ label, value, onChange, invert }: ResizerProps) {
       aria-valuemin={MIN_PANE}
       aria-valuemax={MAX_PANE}
       tabIndex={0}
-      className="w-1 shrink-0 cursor-col-resize border-x border-transparent bg-border outline-none hover:bg-accent focus-visible:bg-accent"
+      className="relative z-10 -mx-0.5 w-[5px] shrink-0 cursor-col-resize bg-line bg-clip-content px-0.5 outline-none hover:bg-accent focus-visible:bg-accent"
       onPointerDown={(e: PointerEvent<HTMLDivElement>) => {
         e.currentTarget.setPointerCapture(e.pointerId);
         drag.current = { x: e.clientX, width: value };

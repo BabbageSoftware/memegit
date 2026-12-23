@@ -39,7 +39,7 @@ import type { Forecast } from "../../ipc/bindings";
 import { showGhost } from "../ghost/ghostStore";
 import { GraphCanvas, type GraphHandle } from "./GraphCanvas";
 import { currentDrag, setDropTarget, type DragSource } from "../drag/drag";
-import { drawGraph, labelAt, ROW_HEIGHT, TextFitter } from "./draw";
+import { drawGraph, labelAt, ROW_HEIGHT, TextFitter, type DrawInput } from "./draw";
 import { PAGE_SIZE } from "./rowCache";
 
 function row(index: number, tag = ""): GraphRow {
@@ -1173,11 +1173,15 @@ test("without onLeaveTop, Up with no commit selected selects the first row in vi
   expect(onSelect).toHaveBeenCalledWith(row(0).oid);
 });
 
-/** Every call on the 2D context in the last frame, with the line dash in force at the time. */
-type Call = { name: string; args: unknown[]; dash: number[] };
+/**
+ * Every call on the 2D context in the last frame, with the line dash, the fill and stroke
+ * styles and the alpha in force at the time.
+ */
+type Call = { name: string; args: unknown[]; dash: number[]; fill: unknown; stroke: unknown; alpha: number };
 let calls: Call[] = [];
 function recordCalls() {
   let dash: number[] = [];
+  const state: Record<string, unknown> = { globalAlpha: 1 };
   const ctx = new Proxy(
     {},
     {
@@ -1190,10 +1194,13 @@ function recordCalls() {
           }
           if (name === "fillText") texts.push(args[0] as string);
           if (name === "setLineDash") dash = args[0] as number[];
-          calls.push({ name: String(name), args, dash });
+          calls.push({ name: String(name), args, dash, fill: state.fillStyle, stroke: state.strokeStyle, alpha: state.globalAlpha as number });
         };
       },
-      set: () => true,
+      set: (_t, name, value) => {
+        state[String(name)] = value;
+        return true;
+      },
     },
   );
   vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
@@ -1228,14 +1235,16 @@ test("a ghost label on a row in view is drawn dashed, before that row's own labe
 
 test("ghost parents in view get a dashed ring and a dashed line from the top of lane 0", async () => {
   recordCalls();
-  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} />);
+  // Lane 0 is 15 px into the graph column, which starts where the branch column ends: the
+  // line starts under the working row's ring.
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refsWidth={120} />);
   await frame();
   await frame();
   await ghost({ Adds: { parents: [row(1).oid, row(3).oid], joins: 1 } });
-  expect(calls.some((c) => c.name === "moveTo" && c.args[0] === 13 && c.args[1] === 0 && dashed(c))).toBe(true);
+  expect(calls.some((c) => c.name === "moveTo" && c.args[0] === 135 && c.args[1] === 0 && dashed(c))).toBe(true);
   for (const i of [1, 3]) {
     const cy = i * ROW_HEIGHT + ROW_HEIGHT / 2;
-    expect(calls.some((c) => c.name === "arc" && c.args[0] === 13 && c.args[1] === cy && c.args[2] === 6.5 && dashed(c))).toBe(true);
+    expect(calls.some((c) => c.name === "arc" && c.args[0] === 135 && c.args[1] === cy && c.args[2] === 7.5 && dashed(c))).toBe(true);
   }
   expect(calls.some((c) => c.name === "stroke" && dashed(c))).toBe(true);
   expect(calls.at(-1)?.dash).toEqual([]);
@@ -1297,40 +1306,336 @@ test("labelAt finds the pill under a point where drawGraph drew it, and nothing 
   expect(pills).toHaveLength(2);
   const text = new TextFitter();
   const r = { ...row(2), refs: labels };
-  // The graph column of one lane, in a canvas 800 px wide.
-  const at = (x: number) => labelAt(r, x, 18, 800, text);
+  // The branch column at its default width, 160 px; no current branch.
+  const at = (x: number) => labelAt(r, x, 160, null, text);
   expect(at(pills[1].x + 2)).toEqual(labels[1]);
   expect(at(pills[0].x + 2)).toEqual(labels[0]);
   expect(at(pills[0].x - 1)).toBeNull();
   expect(at(pills[1].x + pills[1].w + 1)).toBeNull();
 });
 
-test("a ghost pill with no room on its row is not drawn; the summary is", () => {
+test("a ghost's pill in the narrowest branch column is drawn cut to the column; the summary is drawn", () => {
   recordCalls();
   const ctx = HTMLCanvasElement.prototype.getContext.call(document.createElement("canvas"), "2d") as CanvasRenderingContext2D;
-  const draw = (width: number) =>
-    drawGraph({
-      ctx,
-      width,
-      height: ROW_HEIGHT,
-      dpr: 1,
-      scrollTop: 0,
-      rowCount: 1,
-      row: () => row(0),
-      selectedOid: null,
-      theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "12px x" },
-      lanes: 1,
-      now: 0,
-      text: new TextFitter(),
-      ghost: { label: { oid: row(0).oid, text: "main" }, parents: [] },
-    });
-  draw(800);
+  drawGraph({
+    ctx,
+    width: 500,
+    height: ROW_HEIGHT,
+    dpr: 1,
+    scrollTop: 0,
+    rowCount: 1,
+    row: () => row(0),
+    selectedOid: null,
+    theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "12px x" },
+    lanes: 1,
+    now: 0,
+    text: new TextFitter(),
+    ghost: { label: { oid: row(0).oid, text: "a-very-long-branch-name" }, parents: [] },
+    refsWidth: 80,
+    current: null,
+  });
+  // The first pill is always placed, cut to the column's room (80 - 8 on the right).
   expect(count("roundRect")).toBe(1);
-  expect(texts).toContain("main");
-  // 300 px wide: the author's column starts at 60, and labels need to start before 20.
-  draw(300);
-  expect(count("roundRect")).toBe(0);
-  expect(texts).not.toContain("main");
+  const [pill] = pillsOn(0);
+  expect(pill.x).toBe(8);
+  expect(pill.x + pill.w).toBeLessThanOrEqual(72);
+  expect(texts[0].endsWith("…")).toBe(true);
+  expect(texts).toContain("summary 0");
+});
+
+// ---- The graph in columns: the branch column, the graph column, the message column.
+
+const THEME = { bg: "bg", fg: "fg", muted: "muted", accent: "accent", selection: "sel", lanes: ["c0", "c1", "c2"], font: "13px x" };
+const cyOf = (i: number) => i * ROW_HEIGHT + ROW_HEIGHT / 2;
+const withRefs = (refs: RefLabel[], i = 0): GraphRow => ({ ...row(i), refs });
+const local = (name: string): RefLabel => ({ name, kind: "Local" });
+const tickOf = (name: string) => ({ name, text: `✓ ${name}` });
+
+/** Draws `rows` straight with `drawGraph` (800 px wide, three lanes, the branch column 160 px unless told otherwise). */
+function drawRows(rows: GraphRow[], over: Partial<DrawInput> = {}) {
+  recordCalls();
+  const ctx = HTMLCanvasElement.prototype.getContext.call(document.createElement("canvas"), "2d") as CanvasRenderingContext2D;
+  return drawGraph({
+    ctx,
+    width: 800,
+    height: rows.length * ROW_HEIGHT,
+    dpr: 1,
+    scrollTop: 0,
+    rowCount: rows.length,
+    row: (i) => rows[i],
+    selectedOid: null,
+    theme: THEME,
+    lanes: 3,
+    now: 0,
+    text: new TextFitter(),
+    ghost: null,
+    refsWidth: 160,
+    current: null,
+    ...over,
+  });
+}
+/** The calls of the last frame from the first `name` call matching `match` on. */
+const after = (name: string, match: (c: Call) => boolean) => calls.slice(calls.findIndex((c) => c.name === name && match(c)));
+const filledTexts = () => calls.filter((c) => c.name === "fillText").map((c) => c.args[0] as string);
+/** The texts drawn on row `index` in the last frame, in drawing order. */
+const textsOn = (index: number) => calls.filter((c) => c.name === "fillText" && c.args[2] === cyOf(index)).map((c) => c.args[0] as string);
+
+/** Cases of label layout: refs, column width, current branch, and the labels drawn as pills in order. */
+const layoutCases: { what: string; refs: RefLabel[]; refsWidth: number; current: string | null; pills: RefLabel[]; count: string | null }[] = [
+  { what: "one label", refs: [local("main")], refsWidth: 160, current: null, pills: [local("main")], count: null },
+  {
+    what: "the current branch",
+    refs: [{ name: "HEAD", kind: "Head" }, local("feature"), local("main")],
+    refsWidth: 160,
+    current: "main",
+    pills: [local("main"), local("feature")],
+    count: null,
+  },
+  {
+    what: "HEAD detached",
+    refs: [{ name: "HEAD", kind: "Head" }, local("feature"), local("main")],
+    refsWidth: 160,
+    current: null,
+    pills: [{ name: "HEAD", kind: "Head" }, local("feature"), local("main")],
+    count: null,
+  },
+  {
+    what: "a narrow column",
+    refs: [local("main"), local("feature-long-name"), { name: "v1", kind: "Tag" }],
+    refsWidth: 120,
+    current: null,
+    pills: [local("main")],
+    count: "+2",
+  },
+  {
+    what: "a wide column",
+    refs: [local("main"), local("feature-long-name"), { name: "v1", kind: "Tag" }],
+    refsWidth: 360,
+    current: null,
+    pills: [local("main"), local("feature-long-name"), { name: "v1", kind: "Tag" }],
+    count: null,
+  },
+  { what: "the narrowest column", refs: [local("a-very-long-branch-name")], refsWidth: 80, current: null, pills: [local("a-very-long-branch-name")], count: null },
+  {
+    what: "the narrowest column with more",
+    refs: [local("a-very-long-branch-name"), local("b"), local("c")],
+    refsWidth: 80,
+    current: null,
+    pills: [local("a-very-long-branch-name")],
+    count: "+2",
+  },
+];
+
+test("labels are laid out in the branch column", () => {
+  drawRows([withRefs([local("main")])]);
+  const pills = pillsOn(0);
+  expect(pills).toHaveLength(1);
+  expect(pills[0].x).toBe(8);
+  expect(pills[0].x + pills[0].w).toBeLessThanOrEqual(152);
+  expect(calls.some((c) => c.name === "fillText" && c.args[0] === "main" && c.args[1] === 12 && c.args[2] === cyOf(0))).toBe(true);
+});
+
+test("the current branch's pill is first, ticked, and replaces HEAD", () => {
+  const refs: RefLabel[] = [{ name: "HEAD", kind: "Head" }, local("feature"), local("main")];
+  drawRows([withRefs(refs)], { current: tickOf("main") });
+  expect(filledTexts().slice(0, 2)).toEqual(["✓ main", "feature"]);
+  expect(filledTexts()).not.toContain("HEAD");
+  expect(filledTexts()).not.toContain("main");
+  // Drawn with the accent fill, as HEAD's pill is.
+  expect(after("roundRect", () => true).find((c) => c.name === "fill")?.fill).toBe("accent");
+  // A remote branch of the same name is not the current branch's pill.
+  drawRows([withRefs([{ name: "HEAD", kind: "Head" }, { name: "main", kind: "Remote" }])], { current: tickOf("main") });
+  expect(filledTexts().slice(0, 2)).toEqual(["HEAD", "main"]);
+  // HEAD detached: drawn as before.
+  drawRows([withRefs(refs)], { current: null });
+  expect(filledTexts().slice(0, 3)).toEqual(["HEAD", "feature", "main"]);
+  expect(after("roundRect", () => true).find((c) => c.name === "fill")?.fill).toBe("accent");
+});
+
+test("what does not fit is counted", () => {
+  const refs: RefLabel[] = [local("main"), local("feature-long-name"), { name: "v1", kind: "Tag" }];
+  drawRows([withRefs(refs)], { refsWidth: 120 });
+  expect(pillsOn(0)).toHaveLength(1);
+  const plus = calls.find((c) => c.name === "fillText" && c.args[0] === "+2");
+  expect(plus).toBeTruthy();
+  // Plain muted text after the pill, on the row's line, inside the column.
+  expect(plus!.fill).toBe("muted");
+  expect(plus!.args[1]).toBe(pillsOn(0)[0].x + pillsOn(0)[0].w + 4);
+  expect(plus!.args[2]).toBe(cyOf(0));
+  expect((plus!.args[1] as number) + 14).toBeLessThanOrEqual(112);
+  drawRows([withRefs(refs)], { refsWidth: 360 });
+  expect(pillsOn(0)).toHaveLength(3);
+  expect(filledTexts().some((t) => t.startsWith("+"))).toBe(false);
+});
+
+test("the count says +99 at most", () => {
+  const refs = Array.from({ length: 150 }, (_, i) => local(`b${i}`));
+  drawRows([withRefs(refs)], { refsWidth: 80 });
+  expect(filledTexts()).toContain("+99");
+});
+
+test("the first pill is cut to the column", () => {
+  drawRows([withRefs([local("a-very-long-branch-name")])], { refsWidth: 80 });
+  const pills = pillsOn(0);
+  expect(pills).toHaveLength(1);
+  expect(pills[0].x + pills[0].w).toBeLessThanOrEqual(72);
+  expect(filledTexts()[0].endsWith("…")).toBe(true);
+});
+
+test("labelAt agrees with the drawing", () => {
+  for (const c of layoutCases) {
+    const r = withRefs(c.refs);
+    drawRows([r], { refsWidth: c.refsWidth, current: c.current === null ? null : tickOf(c.current) });
+    const pills = pillsOn(0);
+    expect(pills, c.what).toHaveLength(c.pills.length);
+    const text = new TextFitter();
+    const at = (x: number) => labelAt(r, x, c.refsWidth, c.current, text);
+    pills.forEach((p, k) => {
+      for (const x of [p.x, p.x + p.w / 2, p.x + p.w - 1]) expect(at(x), `${c.what}: pill ${k} at ${x}`).toEqual(c.pills[k]);
+      expect(at(p.x + p.w + 1), `${c.what}: right of pill ${k}`).toBeNull();
+      expect(p.x + p.w, `${c.what}: pill ${k} inside the column`).toBeLessThanOrEqual(c.refsWidth - 8);
+    });
+    const plus = calls.find((call) => call.name === "fillText" && (call.args[0] as string).startsWith("+"));
+    expect(plus?.args[0] ?? null, c.what).toBe(c.count);
+    if (plus) {
+      const x = plus.args[1] as number;
+      for (const p of pills) expect(x, `${c.what}: the count after the pills`).toBeGreaterThanOrEqual(p.x + p.w);
+      for (const dx of [0, 5, 13]) expect(at(x + dx), `${c.what}: on the count`).toBeNull();
+    }
+    for (const x of [c.refsWidth, c.refsWidth + 1, c.refsWidth + 40, 700]) expect(at(x), `${c.what}: at ${x}`).toBeNull();
+  }
+});
+
+test("a ghost's pill comes first and labelAt does not count it", () => {
+  const r = withRefs([local("feature")]);
+  drawRows([r], { ghost: { label: { oid: r.oid, text: "main" }, parents: [] } });
+  const [ghostPill, feature] = pillsOn(0);
+  expect(ghostPill.x).toBe(8);
+  expect(feature.x).toBe(ghostPill.x + ghostPill.w + 4);
+  expect(filledTexts().slice(0, 2)).toEqual(["main", "feature"]);
+  // labelAt lays the row out without the ghost's pill: its own label is first.
+  const text = new TextFitter();
+  expect(labelAt(r, 8 + 2, 160, null, text)).toEqual(local("feature"));
+  expect(labelAt(r, feature.x + feature.w - 1, 160, null, text)).toBeNull();
+});
+
+test("lanes start after the branch column", () => {
+  drawRows([{ ...row(0), lane: 0 }, { ...row(1), lane: 2, edges: [{ from: 2, to: 2, color: 0 }] }]);
+  expect(calls.some((c) => c.name === "arc" && c.args[0] === 175 && c.args[1] === cyOf(0) && c.args[2] === 4.5)).toBe(true);
+  expect(calls.some((c) => c.name === "arc" && c.args[0] === 203 && c.args[1] === cyOf(1) && c.args[2] === 4.5)).toBe(true);
+});
+
+test("each row has a band from its node to the column's edge and a bar where the message starts", () => {
+  const result = drawRows([{ ...row(0), color: 1 }]);
+  // Three lanes: the graph column is 8 + 3 * 14 wide.
+  expect(result.graphWidth).toBe(50);
+  const edge = 160 + 50;
+  const isBand = (c: Call) => c.name === "rect" && c.args[0] === 175 && c.args[1] === 1 && c.args[2] === edge - 175 && c.args[3] === ROW_HEIGHT - 2;
+  const isBar = (c: Call) => c.name === "rect" && c.args[0] === edge && c.args[1] === 1 && c.args[2] === 2 && c.args[3] === ROW_HEIGHT - 2;
+  expect(calls.some(isBand)).toBe(true);
+  expect(calls.some(isBar)).toBe(true);
+  const bandFill = after("rect", isBand).find((c) => c.name === "fill")!;
+  expect(bandFill.fill).toBe("c1");
+  expect(bandFill.alpha).toBe(0.16);
+  const barFill = after("rect", isBar).find((c) => c.name === "fill")!;
+  expect(barFill.fill).toBe("c1");
+  expect(barFill.alpha).toBe(1);
+  const subject = calls.find((c) => c.name === "fillText" && c.args[0] === "summary 0")!;
+  expect(subject.args[1]).toBe(edge + 2 + 8);
+});
+
+test("a row with labels gets a line to its node's edge", () => {
+  drawRows([{ ...withRefs([local("main")], 0), color: 2 }, row(1)]);
+  const move = calls.find((c) => c.name === "moveTo" && c.args[0] === 8 + 36 && c.args[1] === cyOf(0));
+  expect(move).toBeTruthy();
+  const rest = after("moveTo", (c) => c === move);
+  expect(rest[1]).toMatchObject({ name: "lineTo", args: [175 - 4.5, cyOf(0)] });
+  expect(rest.find((c) => c.name === "stroke")?.stroke).toBe("c2");
+  expect(rest.find((c) => c.name === "stroke")?.alpha).toBe(1);
+  // The row without labels gets none.
+  expect(calls.some((c) => c.name === "lineTo" && c.args[0] === 175 - 4.5 && c.args[1] === cyOf(1))).toBe(false);
+});
+
+test("the frame's cost: bands and bars are batched by colour; text adds only the count", () => {
+  const fills = (n: number) => {
+    drawRows(Array.from({ length: n }, (_, i) => row(i)));
+    // One fill per dot, and the rest are bands and bars.
+    return count("fill") - n;
+  };
+  expect(fills(20)).toBe(fills(5));
+  expect(fills(5)).toBe(2);
+  // Per row: the pills placed, the count, the summary, the author and the date.
+  drawRows([withRefs(["one", "two", "three", "four", "five", "six"].map(local))], { refsWidth: 80 });
+  expect(count("fillText")).toBe(pillsOn(0).length + 1 + 3);
+});
+
+const refsOn = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [] });
+
+test("a switch between two branches at one commit redraws the tick", async () => {
+  recordCalls();
+  const refs: RefLabel[] = [{ name: "HEAD", kind: "Head" }, local("feature"), local("main")];
+  core.rowAt = (i) => (i === 1 ? withRefs(refs, 1) : row(i));
+  const { rerender } = render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={() => refsOn("main")} refsWidth={160} />);
+  await frame();
+  await frame();
+  await frame();
+  expect(texts).toContain("✓ main");
+  // Same rows; only the current branch changes.
+  rerender(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={() => refsOn("feature")} refsWidth={160} />);
+  await frame();
+  expect(texts).toContain("✓ feature");
+  expect(texts).not.toContain("✓ main");
+});
+
+test("a change of the branch column's width schedules one frame, drawn at the new width", async () => {
+  recordCalls();
+  const { rerender } = render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refsWidth={160} />);
+  await frame();
+  await frame();
+  await frame();
+  expect(calls.some((c) => c.name === "arc" && c.args[0] === 175)).toBe(true);
+  rerender(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refsWidth={200} />);
+  expect(frames).toHaveLength(1);
+  await frame();
+  expect(calls.some((c) => c.name === "arc" && c.args[0] === 215)).toBe(true);
+  expect(calls.some((c) => c.name === "arc" && c.args[0] === 175)).toBe(false);
+});
+
+test("the graph column's width is reported when it changes and not otherwise", async () => {
+  recordCalls();
+  // Row 100 uses lane 3.
+  core.rowAt = (i) => (i === 100 ? { ...row(100), lane: 3, edges: [{ from: 3, to: 3, color: 0 }] } : row(i));
+  const onGraphWidth = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refsWidth={160} onGraphWidth={onGraphWidth} />);
+  await frame();
+  await frame();
+  await frame();
+  expect(onGraphWidth.mock.calls).toEqual([[22]]);
+  const scroller = screen.getByLabelText("Commit graph");
+  scroller.scrollTop = 90 * ROW_HEIGHT;
+  fireEvent.scroll(scroller);
+  await frame();
+  await frame();
+  await frame();
+  // Four lanes seen: 8 + 4 * 14.
+  expect(onGraphWidth.mock.calls).toEqual([[22], [64]]);
+  // A scroll that changes nothing reports nothing.
+  scroller.scrollTop = 0;
+  fireEvent.scroll(scroller);
+  await frame();
+  await frame();
+  expect(onGraphWidth.mock.calls).toEqual([[22], [64]]);
+});
+
+test("the menu by keyboard opens right of the branch column", async () => {
+  const onMenu = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={row(2).oid} onSelect={() => {}} onMenu={onMenu} refsWidth={200} />);
+  await frame();
+  await frame();
+  await frame();
+  fireEvent.keyDown(screen.getByLabelText("Commit graph"), { key: "ContextMenu" });
+  expect(onMenu).toHaveBeenCalledTimes(1);
+  expect(onMenu.mock.calls[0][1]).toBe(200 + 48);
 });
 
 describe("dragging from the graph", () => {
@@ -1372,7 +1677,7 @@ describe("dragging from the graph", () => {
   }
   const source = () => currentDrag()?.source ?? null;
 
-  async function showGraph() {
+  async function showGraph(refs: () => Refs_Serialize | null = () => refsOf("main")) {
     recordCalls();
     core.rowAt = (i) =>
       i === 3
@@ -1386,7 +1691,7 @@ describe("dragging from the graph", () => {
             ],
           }
         : row(i);
-    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} refs={() => refsOf("main")} />);
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} refs={refs} refsWidth={160} />);
     await frame();
     await frame();
     await frame();
@@ -1404,18 +1709,63 @@ describe("dragging from the graph", () => {
 
   test("a press on another branch's or a tag's pill drags that reference; on the current branch's or HEAD's, the commit", async () => {
     await showGraph();
-    const [head, feature, main, tag] = pillsOn(3);
+    // The current branch's pill comes first, ticked, in place of HEAD's.
+    expect(textsOn(3).slice(0, 3)).toEqual(["✓ main", "feature", "v1"]);
+    const [main, feature, tag] = pillsOn(3);
     press(feature.x + 2, at(3), 10);
     expect(source()).toEqual({ kind: "Ref", target: { kind: "Local", name: "feature", oid: row(3).oid, isHead: false } });
     fireEvent.pointerUp(scroller(), { pointerId: 1 });
-    press(tag.x + 2, at(3), 10);
+    press(tag.x + tag.w - 1, at(3), 10);
     expect(source()).toEqual({ kind: "Ref", target: { kind: "Tag", name: "v1", oid: row(3).oid } });
     fireEvent.pointerUp(scroller(), { pointerId: 1 });
-    for (const pill of [head, main]) {
-      press(pill.x + 2, at(3), 10);
-      expect(source()).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
+    // The ticked pill, the gap between pills, and the space right of the pills: the commit.
+    for (const x of [main.x + 2, main.x + main.w - 1, feature.x - 2, tag.x + tag.w + 1, 159]) {
+      press(x, at(3), 10);
+      expect(source(), `at ${x}`).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
       fireEvent.pointerUp(scroller(), { pointerId: 1 });
     }
+    // HEAD detached: HEAD's pill is drawn and drags the commit; so does the count.
+    cleanup();
+    await showGraph(() => ({ ...refsOf("main"), head: { Detached: row(3).oid } }));
+    expect(textsOn(3).slice(0, 3)).toEqual(["HEAD", "feature", "+2"]);
+    const [head] = pillsOn(3);
+    const plus = calls.find((c) => c.name === "fillText" && c.args[0] === "+2")!;
+    for (const x of [head.x + 2, (plus.args[1] as number) + 2]) {
+      press(x, at(3), 10);
+      expect(source(), `at ${x}`).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
+      fireEvent.pointerUp(scroller(), { pointerId: 1 });
+    }
+  });
+
+  test("with a ghost on the row, a press on the pills drags what labelAt finds without the ghost's pill", async () => {
+    await showGraph();
+    await ghost({ Moves: { to: row(3).oid, leaves: 0, joins: 0 } });
+    // The ghost's pill is drawn first; the row's own pills follow it.
+    expect(textsOn(3)[0]).toBe("main");
+    // labelAt does not count the ghost's pill: at x 10 it finds the row's first label, the
+    // current branch's, which drags the commit.
+    press(10, at(3), 10);
+    expect(source()).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
+    fireEvent.pointerUp(scroller(), { pointerId: 1 });
+    showGhost(3, null);
+  });
+
+  test("a narrower branch column moves the pills, and presses follow them", async () => {
+    await showGraph();
+    const before = pillsOn(3);
+    cleanup();
+    recordCalls();
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} refs={() => refsOf("main")} refsWidth={80} />);
+    await frame();
+    await frame();
+    await frame();
+    // At 80 px only the ticked pill, cut to leave room for the count, and the count fit.
+    expect(textsOn(3).slice(0, 2)).toEqual(["✓ ma…", "+2"]);
+    expect(pillsOn(3)).toHaveLength(1);
+    // Where feature's pill was at 160 px is now the count or nothing: the commit.
+    press(before[1].x + 2, at(3), 10);
+    expect(source()).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
+    fireEvent.pointerUp(scroller(), { pointerId: 1 });
   });
 
   test("the scrollbar's 16 px, a row not loaded and the space below the last row start nothing", async () => {

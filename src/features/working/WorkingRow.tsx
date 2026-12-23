@@ -1,7 +1,9 @@
 /**
  * The working row: one row pinned above the commit graph, as tall as a graph row, that
  * shows the state of the working tree and stands for it. A hollow ring stands where lane
- * 0's dots are drawn, then `Working changes`, then the summary in the muted colour.
+ * 0's dots are drawn, after the branch column (read from the History section's
+ * `--mg-refs-col`, so it follows that column's width without a render), then, 12 px right
+ * of it, `Working changes`, then the summary in the muted colour.
  *
  * It is a button, pressed while no commit is selected; choosing it shows the working
  * changes. A click gives it the focus (WebKit gives a clicked button none), so Down after
@@ -19,8 +21,8 @@
  *
  * It reads the status, the ghost and the drag itself, so a change of any renders this row
  * and nothing around it.
- * It is 24 px tall whatever it holds, before the first status too: the graph's scroller
- * below it redraws whenever its height changes.
+ * It is `ROW_HEIGHT` (28 px) tall whatever it holds, before the first status too: the
+ * graph's scroller below it redraws whenever its height changes.
  */
 import type { KeyboardEvent, MouseEvent, Ref } from "react";
 import type { RepoId } from "../../ipc/bindings";
@@ -31,7 +33,10 @@ import { ghostSentence } from "../ghost/ghostText";
 import { LANE_0_X, ROW_HEIGHT } from "../graph/draw";
 import { nameOf, summaryOf, workingParts } from "./workingText";
 
-const RING = 7;
+const RING = 9;
+/** The ring's left edge and the text's start, from the branch column's right edge. */
+const RING_LEFT = `calc(var(--mg-refs-col, 0px) + ${LANE_0_X - RING / 2}px)`;
+const TEXT_LEFT = `calc(var(--mg-refs-col, 0px) + ${LANE_0_X + RING / 2 + 12}px)`;
 
 /** The outcome's name in lower case: "nothing", "moves", "adds", "copies", "moot", "unknown". */
 function outcome(ghost: Ghost): string {
@@ -43,7 +48,7 @@ function outcome(ghost: Ghost): string {
 // then reads, and the focus ring would never show. `outline-solid` sets the style itself.
 // The ring is drawn inside the row, which spans the pane between the search box and the graph.
 const ROW =
-  "relative flex w-full shrink-0 items-center gap-2 pr-3 pl-6 text-left text-[12px] leading-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-accent";
+  "relative flex w-full shrink-0 items-center gap-2 pr-3 text-left text-[13px] leading-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-accent";
 
 /** The outline while a drag is on the row. */
 const DROP_OVER = "outline-2 outline-solid -outline-offset-2 outline-accent";
@@ -76,7 +81,7 @@ export function WorkingRow({ repoId, selected, onChoose, onDown, ref }: Props) {
         aria-pressed={selected}
         data-ghost={kind}
         data-drop={drop}
-        style={{ height: `${ROW_HEIGHT}px` }}
+        style={{ height: `${ROW_HEIGHT}px`, paddingLeft: TEXT_LEFT }}
         className={`${ROW} ${selected ? "bg-(--mg-selection)" : "hover:bg-surface"} ${drop === "over" ? DROP_OVER : ""}`}
         onClick={(e: MouseEvent<HTMLButtonElement>) => {
           e.currentTarget.focus();
@@ -90,7 +95,7 @@ export function WorkingRow({ repoId, selected, onChoose, onDown, ref }: Props) {
       >
         <span
           aria-hidden="true"
-          style={{ left: `${LANE_0_X - RING / 2}px`, width: `${RING}px`, height: `${RING}px` }}
+          style={{ left: RING_LEFT, width: `${RING}px`, height: `${RING}px` }}
           className={`absolute top-1/2 -translate-y-1/2 rounded-full border ${kind === "adds" ? "border-dashed border-accent" : "border-fg-muted"}`}
         />
         <span className="shrink-0 text-fg">Working changes</span>

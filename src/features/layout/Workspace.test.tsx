@@ -53,7 +53,7 @@ vi.mock("../diff/DiffEditor", () => ({
 
 import { ROW_HEIGHT } from "../graph/draw";
 import { gatedWrite } from "./gatedWrite";
-import { resetViews } from "./viewState";
+import { resetViews, viewOf } from "./viewState";
 import { writeInFlight } from "./writeGate";
 import { Workspace } from "./Workspace";
 
@@ -457,4 +457,63 @@ test("a branch dragged from the list onto the working row opens the drop menu, r
   expect(commands.merge).not.toHaveBeenCalled();
   // Ends the click swallowing after the drop.
   fireEvent.pointerDown(document.body);
+});
+
+const history = () => screen.getByRole("region", { name: "History" });
+
+test("the heading line names the columns between the search bar and the working row", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  const search = screen.getByRole("searchbox", { name: "Search commits" });
+  const divider = screen.getByRole("separator", { name: "Resize branch column" });
+  const working = screen.getByRole("button", { name: /^Working changes/ });
+  expect(search.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(divider.compareDocumentPosition(working) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // Not inside the graph's scroller: rows are found from the scroller's top.
+  expect(graph().contains(divider)).toBe(false);
+  // The references pane's divider is still the first.
+  expect(screen.getAllByRole("separator")[0].getAttribute("aria-label")).toBe("Resize references");
+});
+
+test("the branch column's width is set on the History section and kept per tab", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  expect(history().style.getPropertyValue("--mg-refs-col")).toBe("160px");
+  fireEvent.keyDown(screen.getByRole("separator", { name: "Resize branch column" }), { key: "ArrowRight" });
+  expect(history().style.getPropertyValue("--mg-refs-col")).toBe("176px");
+  expect(viewOf(5).refsCol).toBe(176);
+  expect(screen.getByRole("separator", { name: "Resize branch column" }).getAttribute("aria-valuenow")).toBe("176");
+  // A new mount of the same tab starts where it was left.
+  cleanup();
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  expect(history().style.getPropertyValue("--mg-refs-col")).toBe("176px");
+  expect(screen.getByRole("separator", { name: "Resize branch column" }).getAttribute("aria-valuenow")).toBe("176");
+});
+
+test("the working row's ring follows the branch column at its least and its most", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  const ring = screen.getByRole("button", { name: /^Working changes/ }).querySelector<HTMLElement>('span[aria-hidden="true"]')!;
+  const divider = screen.getByRole("separator", { name: "Resize branch column" });
+  for (let i = 0; i < 30; i++) fireEvent.keyDown(divider, { key: "ArrowLeft" });
+  expect(history().style.getPropertyValue("--mg-refs-col")).toBe("80px");
+  expect(ring.style.left).toBe("calc(var(--mg-refs-col, 0px) + 10.5px)");
+  for (let i = 0; i < 30; i++) fireEvent.keyDown(divider, { key: "ArrowRight" });
+  expect(history().style.getPropertyValue("--mg-refs-col")).toBe("360px");
+  expect(ring.style.left).toBe("calc(var(--mg-refs-col, 0px) + 10.5px)");
+});
+
+test("the graph column's width reaches the History section as a variable", async () => {
+  const ctx = new Proxy({}, { get: (_t, name) => (name === "measureText" ? (s: string) => ({ width: s.length * 7 }) : () => {}), set: () => true });
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  await frame();
+  await frame();
+  // One lane: 8 + 14.
+  expect(history().style.getPropertyValue("--mg-graph-col")).toBe("22px");
+  // A render of the workspace leaves it in place.
+  fireEvent.keyDown(screen.getByRole("separator", { name: "Resize branch column" }), { key: "ArrowRight" });
+  expect(history().style.getPropertyValue("--mg-graph-col")).toBe("22px");
 });

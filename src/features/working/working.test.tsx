@@ -116,15 +116,29 @@ describe("WorkingRow", () => {
     expect(p.onDown).toHaveBeenCalledTimes(1);
   });
 
-  test("is 24 px tall before the first status and after it", async () => {
+  test("is 28 px tall before the first status and after it", async () => {
     render(<WorkingRow {...props()} />);
     const row = screen.getByRole("button", { name: "Working changes" });
-    expect(row.style.height).toBe("24px");
+    expect(row.style.height).toBe("28px");
     expect(row.textContent).not.toContain("No changes");
     await act(async () => answer(st()));
-    expect(row.style.height).toBe("24px");
+    expect(row.style.height).toBe("28px");
     expect(row.getAttribute("aria-label")).toBe("Working changes: no changes");
     expect(row.textContent).toContain("No changes");
+  });
+
+  test("its ring, 9 px across, stands on lane 0, after the branch column", () => {
+    render(<WorkingRow {...props()} />);
+    const row = screen.getByRole("button", { name: "Working changes" });
+    const ring = row.querySelector<HTMLElement>('span[aria-hidden="true"]')!;
+    expect(ring.style.width).toBe("9px");
+    expect(ring.style.height).toBe("9px");
+    // Its centre is at the branch column's width + 15 px: lane 0's dots.
+    expect(ring.style.left).toContain("var(--mg-refs-col");
+    expect(ring.style.left).toContain("10.5px");
+    // Its text starts 12 px right of the ring.
+    expect(row.style.paddingLeft).toContain("var(--mg-refs-col");
+    expect(row.style.paddingLeft).toContain("31.5px");
   });
 
   test("follows a status change delivered through the store", async () => {
