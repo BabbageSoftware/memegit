@@ -823,7 +823,7 @@ pub(crate) fn choose_active_remote(chosen: Option<&str>, names: &[String]) -> Op
 /// read in-process, as the references read reads it
 /// ([`active_remote`](crate::read::refs::active_remote)), never by a Git command whose
 /// output the operation log would keep.
-fn active_remote(turn: &WriteTurn<'_>, remotes: &[String]) -> Result<Option<String>> {
+pub(crate) fn active_remote(turn: &WriteTurn<'_>, remotes: &[String]) -> Result<Option<String>> {
     if remotes.is_empty() {
         return Ok(None);
     }
@@ -858,7 +858,7 @@ pub(crate) fn is_remote_name(name: &str) -> bool {
 /// Whether a refused name is not quoted back: longer than [`SHOWN_NAME_CHARS`], or with
 /// `@`, `:`, `/`, whitespace or a control character, as an address (with a password or a
 /// token) pasted into the name has.
-fn may_hold_a_secret(name: &str) -> bool {
+pub(crate) fn may_hold_a_secret(name: &str) -> bool {
     name.chars().count() > SHOWN_NAME_CHARS
         || name
             .chars()
@@ -869,7 +869,7 @@ fn may_hold_a_secret(name: &str) -> bool {
 /// `refs/remotes/<name>/HEAD` a name `git check-ref-format` refuses (a second net), or
 /// that is a configured remote's name in any letter case (on a file system that ignores
 /// case, two such remotes would share their branches' folder).
-async fn check_remote_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
+pub(crate) async fn check_remote_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
     let invalid = || {
         refused(if may_hold_a_secret(name) {
             "That is not a valid remote name: use letters, digits, \".\", \"_\" and \"-\".".into()
@@ -1374,7 +1374,10 @@ fn is_object_id(s: &str) -> bool {
 }
 
 /// The names of the configured remotes, from `git remote`.
-async fn remote_names(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<Vec<String>> {
+pub(crate) async fn remote_names(
+    turn: &WriteTurn<'_>,
+    cancel: &CancelToken,
+) -> Result<Vec<String>> {
     let out = turn
         .run_cancellable(GitCmd::new(["remote"]), cancel)
         .await?;

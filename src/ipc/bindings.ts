@@ -268,6 +268,26 @@ export const commands = {
 	 */
 	remoteSetActive: (id: RepoId, name: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_set_active", { id, name, opId }, options),
 	/**
+	 * Renames remote `old` of repository `id` to `new`, as a step that can be undone: its
+	 * branches, the upstreams naming it and the active remote follow.
+	 */
+	remoteRename: (id: RepoId, old: string, _new: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_rename", { id, old, new: _new, opId }, options),
+	/**
+	 * Points remote `name` of repository `id` at the GitHub address `url`, as a step that
+	 * can be undone; nothing is fetched and a separate push address is left as it is.
+	 */
+	remoteSetAddress: (id: RepoId, name: string, url: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_set_address", { id, name, url, opId }, options),
+	/**
+	 * What removing remote `name` of repository `id` takes away, looked at now. Takes no
+	 * write turn and runs no Git process.
+	 */
+	remoteLook: (id: RepoId, name: string, options?: InvokeOptions) => __TAURI_INVOKE<RemoteLook_Serialize>("remote_look", { id, name }, options),
+	/**
+	 * Removes remote `name` of repository `id`, as a step that can be undone; refused when
+	 * the remote changed since `confirmed` was looked at.
+	 */
+	remoteRemove: (id: RepoId, name: string, confirmed: RemoteLook_Deserialize, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_remove", { id, name, confirmed, opId }, options),
+	/**
 	 * Whether `url` can be added as a remote (the rule `remote_add` applies): the owner and
 	 * repository it names, or the refusal. Reads and runs nothing.
 	 */
@@ -602,7 +622,12 @@ export type CannotUndo =
 /**  Sparse checkout, split index, or a kind with no undo. */
 "NotSupported" | 
 /**  What undo needs could not be kept (an I/O failure in the git directory). */
-"NoCopy";
+"NoCopy" | 
+/**
+ *  A remote's address (or another of its settings) held a password or a token, so it
+ *  was not kept: a change of address or a removal of the remote.
+ */
+"AddressHeldPassword";
 
 /**  How a file changed. */
 export type ChangeKind = "Added" | "Modified" | "Deleted" | "Renamed" | 
@@ -1477,7 +1502,7 @@ export type Person = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove";
+export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {
@@ -1739,6 +1764,12 @@ export type Refs_Deserialize = {
 	unborn_upstream?: UnbornUpstream_Deserialize | null,
 	/**  Every worktree of the repository, the main one first: see [`worktrees::list`]. */
 	worktrees: WorktreeInfo_Deserialize[],
+	/**
+	 *  Where each configured remote points, in the order of `remote_names`: see
+	 *  [`RemoteAddress`]. Always sent; optional only to the interface's type, so a
+	 *  references read built by hand may leave it out.
+	 */
+	remote_addresses?: RemoteAddress_Deserialize[],
 };
 
 /**  Every reference the sidebar shows. Lists are sorted by name; stashes newest first. */
@@ -1768,6 +1799,107 @@ export type Refs_Serialize = {
 	unborn_upstream: UnbornUpstream_Serialize | null,
 	/**  Every worktree of the repository, the main one first: see [`worktrees::list`]. */
 	worktrees: WorktreeInfo_Serialize[],
+	/**
+	 *  Where each configured remote points, in the order of `remote_names`: see
+	 *  [`RemoteAddress`]. Always sent; optional only to the interface's type, so a
+	 *  references read built by hand may leave it out.
+	 */
+	remote_addresses?: RemoteAddress_Serialize[],
+};
+
+/**  Where a configured remote points, for its line's tip and the `Change address…` dialog. */
+export type RemoteAddress = RemoteAddress_Serialize | RemoteAddress_Deserialize;
+
+/**  Where a configured remote points, for its line's tip and the `Change address…` dialog. */
+export type RemoteAddress_Deserialize = {
+	name: string,
+	/**
+	 *  Its first `remote.<name>.url`, with every part that may hold a user name, a
+	 *  password or a token taken out (the user `git` of an SSH address stays); `None`
+	 *  when it has none or it is not text.
+	 */
+	address?: string | null,
+	/**  It has a separate push address (`remote.<name>.pushurl`). */
+	separate_push: boolean,
+};
+
+/**  Where a configured remote points, for its line's tip and the `Change address…` dialog. */
+export type RemoteAddress_Serialize = {
+	name: string,
+	/**
+	 *  Its first `remote.<name>.url`, with every part that may hold a user name, a
+	 *  password or a token taken out (the user `git` of an SSH address stays); `None`
+	 *  when it has none or it is not text.
+	 */
+	address: string | null,
+	/**  It has a separate push address (`remote.<name>.pushurl`). */
+	separate_push: boolean,
+};
+
+/**
+ *  What a removal takes away, from a look at a remote made when the dialog opens; the
+ *  removal is given it back and refuses when the remote changed since.
+ */
+export type RemoteLook = RemoteLook_Serialize | RemoteLook_Deserialize;
+
+/**
+ *  What a removal takes away, from a look at a remote made when the dialog opens; the
+ *  removal is given it back and refuses when the remote changed since.
+ */
+export type RemoteLook_Deserialize = {
+	/**
+	 *  Its branches that leave the list: the remote-tracking references `git remote
+	 *  remove` deletes (those its fetch settings write to and no other remote's do),
+	 *  symbolic ones (`origin/HEAD`) not counted.
+	 */
+	branches: number,
+	/**
+	 *  The local branches whose upstream (or push remote) is on it, by name; their
+	 *  settings for it go with it. Their names are as the configuration has them.
+	 */
+	tracking: string[],
+	/**  It is the active remote. */
+	active: boolean,
+	/**
+	 *  When it is the active remote: the remote active once it is gone, by the usual
+	 *  rule; `None` when no remote is left, and when it is not the active one.
+	 */
+	next_active?: string | null,
+	/**
+	 *  Identifies the set of references that go, to tell a different set with the same
+	 *  count. Compared only within one run of the app (look, then the press).
+	 */
+	digest: string,
+};
+
+/**
+ *  What a removal takes away, from a look at a remote made when the dialog opens; the
+ *  removal is given it back and refuses when the remote changed since.
+ */
+export type RemoteLook_Serialize = {
+	/**
+	 *  Its branches that leave the list: the remote-tracking references `git remote
+	 *  remove` deletes (those its fetch settings write to and no other remote's do),
+	 *  symbolic ones (`origin/HEAD`) not counted.
+	 */
+	branches: number,
+	/**
+	 *  The local branches whose upstream (or push remote) is on it, by name; their
+	 *  settings for it go with it. Their names are as the configuration has them.
+	 */
+	tracking: string[],
+	/**  It is the active remote. */
+	active: boolean,
+	/**
+	 *  When it is the active remote: the remote active once it is gone, by the usual
+	 *  rule; `None` when no remote is left, and when it is not the active one.
+	 */
+	next_active: string | null,
+	/**
+	 *  Identifies the set of references that go, to tell a different set with the same
+	 *  count. Compared only within one run of the app (look, then the press).
+	 */
+	digest: string,
 };
 
 /**  Something in repository `id` changed; the interface refetches the views `scopes` affect. */
@@ -1997,7 +2129,7 @@ export type StepInfo_Serialize = {
 };
 
 /**  What kind of write a step is. */
-export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "WorktreeAdd" | "WorktreeRemove" | "Undo";
+export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "WorktreeAdd" | "WorktreeRemove" | "Undo";
 
 /**  A repository's steps, newest first, and what Cmd+Z means. */
 export type StepList = StepList_Serialize | StepList_Deserialize;

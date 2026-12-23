@@ -59,6 +59,8 @@ pub(crate) struct RefsRecord {
     pub worktree: Option<WorktreeRecord>,
     /// Stash kinds: the entries, newest first (commit, message).
     pub stash: Vec<(ObjectId, String)>,
+    /// `RemoteSetAddress` and `RemoteRemove`: see [`RemoteRecord`](super::remotes::RemoteRecord).
+    pub remote: super::remotes::RemoteRecord,
     /// The kinds the published check covers: the full name of the upstream of HEAD's
     /// branch, whose value is in `refs`.
     pub upstream: Option<String>,
@@ -126,6 +128,7 @@ pub(crate) fn record(
     };
     let mut names: Vec<String> = Vec::new();
     let mut opened = None;
+    let mut cannot = None;
     match (spec.kind, &spec.args) {
         (
             K::Commit
@@ -206,6 +209,11 @@ pub(crate) fn record(
             record.active_remote = active_remote_values(&gix)?;
             opened = Some(gix);
         }
+        (K::RemoteRename | K::RemoteSetAddress | K::RemoteRemove, _) => {
+            let gix = repo.gix_for_read()?;
+            cannot = super::remotes::record(spec, &gix, &mut record)?;
+            opened = Some(gix);
+        }
         (K::StashSave | K::StashApply | K::StashPop | K::StashDrop, _) => {
             names.push(STASH.into());
             let gix = repo.gix_for_read()?;
@@ -235,7 +243,10 @@ pub(crate) fn record(
         let value = ref_value(&gix, &name)?;
         record.refs.push((name, value));
     }
-    Ok(recorded(spec.kind, record))
+    Ok(Recorded {
+        cannot,
+        ..recorded(spec.kind, record)
+    })
 }
 
 fn recorded(kind: StepKind, record: RefsRecord) -> Recorded<RefsRecord> {
@@ -254,6 +265,7 @@ pub(crate) fn changed(before: &RefsRecord, after: &RefsRecord) -> bool {
         || before.remote_config != after.remote_config
         || before.active_remote != after.active_remote
         || before.worktree != after.worktree
+        || super::remotes::changed(&before.remote, &after.remote)
 }
 
 /// The value of reference `full_name` (`None`: absent). A reference that points at an
@@ -309,7 +321,7 @@ fn upstream_of(gix: &gix::Repository, b: &str) -> Option<String> {
 }
 
 /// A `<section>.<name>.<var>` setting, and its value (`None`: written without one).
-pub(super) type Setting = (String, Option<String>);
+pub(crate) type Setting = (String, Option<String>);
 
 /// The `branch.<name>.<var>` entries of the repository's own config file, in file order.
 pub(super) fn branch_config(gix: &gix::Repository, name: &str) -> Result<Vec<Setting>> {
@@ -318,7 +330,11 @@ pub(super) fn branch_config(gix: &gix::Repository, name: &str) -> Result<Vec<Set
 
 /// The `<section>.<name>.<var>` entries of the repository's own config file, in file
 /// order.
-fn section_config(gix: &gix::Repository, section_name: &str, name: &str) -> Result<Vec<Setting>> {
+pub(crate) fn section_config(
+    gix: &gix::Repository,
+    section_name: &str,
+    name: &str,
+) -> Result<Vec<Setting>> {
     let settings = local_config(gix, |section, sub| {
         section.eq_ignore_ascii_case(section_name.as_bytes()) && sub == Some(name.as_bytes())
     })?;
@@ -330,7 +346,7 @@ fn section_config(gix: &gix::Repository, section_name: &str, name: &str) -> Resu
 
 /// The values of `memegit.activeRemote` in the repository's own config file, in file
 /// order: see [`RefsRecord::active_remote`].
-fn active_remote_values(gix: &gix::Repository) -> Result<Vec<Option<String>>> {
+pub(super) fn active_remote_values(gix: &gix::Repository) -> Result<Vec<Option<String>>> {
     let remotes = gix.remote_names();
     let configured = |v: &str| remotes.iter().any(|n| n.as_bytes() == v.as_bytes());
     let (section, var) = ACTIVE_REMOTE_KEY
@@ -347,19 +363,19 @@ fn active_remote_values(gix: &gix::Repository) -> Result<Vec<Option<String>>> {
 }
 
 /// One entry of the repository's own config file.
-struct LocalSetting {
+pub(crate) struct LocalSetting {
     /// The subsection's name, as bytes (`None`: a section without one).
-    sub: Option<Vec<u8>>,
+    pub sub: Option<Vec<u8>>,
     /// The variable's name, as written.
-    var: String,
+    pub var: String,
     /// `None` for a setting written without a value.
-    value: Option<String>,
+    pub value: Option<String>,
 }
 
 /// The entries of the repository's own config file (not the global or system ones, nor
 /// files it includes), in file order, of the sections `keep` (section name,
 /// subsection name) takes.
-fn local_config(
+pub(crate) fn local_config(
     gix: &gix::Repository,
     keep: impl Fn(&[u8], Option<&[u8]>) -> bool,
 ) -> Result<Vec<LocalSetting>> {
@@ -611,7 +627,7 @@ fn not_an_upstream(name: String) -> Shared {
 
 /// `memegit.activeRemote` in the repository's own config file still holds `expected`, what
 /// the step wrote: the undo replaces it, so a change made since would be lost.
-fn active_remote_at(expected: Vec<Option<String>>) -> Shared {
+pub(super) fn active_remote_at(expected: Vec<Option<String>>) -> Shared {
     Arc::new(move |repo: &Repo| {
         let gix = repo.gix_for_read().map_err(failed)?;
         if active_remote_values(&gix).map_err(failed)? == expected {
@@ -628,7 +644,7 @@ fn active_remote_at(expected: Vec<Option<String>>) -> Shared {
 /// Remote `name` is configured, byte for byte: the one the step made active (else it is no
 /// longer what the step left), and the one the undo makes active again (a value read from
 /// the configuration reaches Git only when it names a configured remote).
-fn remote_configured(name: String, gone: fn(&str) -> String) -> Shared {
+pub(super) fn remote_configured(name: String, gone: fn(&str) -> String) -> Shared {
     Arc::new(move |repo: &Repo| {
         let gix = repo.gix_for_read().map_err(failed)?;
         if gix
@@ -650,7 +666,7 @@ pub(super) fn failed(e: crate::CoreError) -> Refusal {
     Refusal::Failed(e)
 }
 
-fn unreadable(e: impl std::fmt::Display) -> Refusal {
+pub(super) fn unreadable(e: impl std::fmt::Display) -> Refusal {
     Refusal::Failed(read_error("Could not read the repository.", e))
 }
 
@@ -1083,7 +1099,7 @@ pub(super) fn current_status(
 // ----- actions that Task 5's planners share -----
 
 /// `memegit: undo <title>`, on one line.
-fn reason(ctx: &PlanCtx<'_>) -> String {
+pub(super) fn reason(ctx: &PlanCtx<'_>) -> String {
     format!("memegit: undo {}", ctx.title.replace(['\r', '\n'], " "))
 }
 
@@ -1255,6 +1271,9 @@ pub(crate) fn plan(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         K::StashDrop => undo_drop(ctx),
         K::RemoteAdd => undo_remote_add(ctx),
         K::RemoteSetActive => undo_remote_set_active(ctx),
+        K::RemoteRename => super::remotes::undo_rename(ctx),
+        K::RemoteSetAddress => super::remotes::undo_set_address(ctx),
+        K::RemoteRemove => super::remotes::undo_remove(ctx),
         K::WorktreeAdd => super::worktrees::undo_add(ctx),
         K::WorktreeRemove => super::worktrees::undo_remove(ctx),
         K::PullBranch => undo_pull_branch(ctx),

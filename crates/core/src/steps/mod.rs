@@ -25,6 +25,7 @@ pub mod mixed;
 pub(crate) mod record;
 #[doc(hidden)]
 pub mod refs;
+mod remotes;
 pub(crate) mod scope;
 pub(crate) mod spec;
 mod worktrees;
@@ -88,6 +89,9 @@ pub enum StepKind {
     Push,
     RemoteAdd,
     RemoteSetActive,
+    RemoteRename,
+    RemoteSetAddress,
+    RemoteRemove,
     WorktreeAdd,
     WorktreeRemove,
     Undo,
@@ -124,6 +128,9 @@ pub enum CannotUndo {
     NotSupported,
     /// What undo needs could not be kept (an I/O failure in the git directory).
     NoCopy,
+    /// A remote's address (or another of its settings) held a password or a token, so it
+    /// was not kept: a change of address or a removal of the remote.
+    AddressHeldPassword,
 }
 
 /// Where a step stands.

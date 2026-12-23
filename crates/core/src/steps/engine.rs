@@ -146,6 +146,9 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
         | K::StashDrop
         | K::RemoteAdd
         | K::RemoteSetActive
+        | K::RemoteRename
+        | K::RemoteSetAddress
+        | K::RemoteRemove
         | K::WorktreeAdd
         | K::WorktreeRemove => Some(refs::plan),
         K::Stage
@@ -162,7 +165,7 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
 }
 
 /// Every kind, in declaration order.
-const ALL_KINDS: [StepKind; 38] = {
+const ALL_KINDS: [StepKind; 41] = {
     use StepKind as K;
     [
         K::Stage,
@@ -200,6 +203,9 @@ const ALL_KINDS: [StepKind; 38] = {
         K::Push,
         K::RemoteAdd,
         K::RemoteSetActive,
+        K::RemoteRename,
+        K::RemoteSetAddress,
+        K::RemoteRemove,
         K::WorktreeAdd,
         K::WorktreeRemove,
         K::Undo,
@@ -284,6 +290,9 @@ fn cannot_sentence(reason: &CannotUndo) -> String {
             "Cannot be undone: there were uncommitted changes.".into()
         }
         CannotUndo::NoCopy => "Cannot be undone: memegit could not keep what undo needs.".into(),
+        CannotUndo::AddressHeldPassword => {
+            "The old address held a password. It was not kept.".into()
+        }
     }
 }
 
@@ -381,6 +390,9 @@ fn head_free(spec: &StepSpec) -> bool {
         | StepKind::StashDrop
         | StepKind::RemoteAdd
         | StepKind::RemoteSetActive
+        | StepKind::RemoteRename
+        | StepKind::RemoteSetAddress
+        | StepKind::RemoteRemove
         | StepKind::WorktreeAdd
         | StepKind::WorktreeRemove => true,
         _ => false,

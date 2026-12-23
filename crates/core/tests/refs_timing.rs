@@ -63,4 +63,24 @@ fn references_read_timing() {
         "refs read 200 branches, 20 worktrees: median {:?}",
         median(&t.repo(), 21)
     );
+    for i in 0..10 {
+        let name = format!("remote-{i:02}");
+        t.git(&[
+            "remote",
+            "add",
+            &name,
+            &format!("https://github.com/owner/repo-{i}.git"),
+        ]);
+        if i % 2 == 0 {
+            t.git(&[
+                "config",
+                &format!("remote.{name}.pushurl"),
+                &format!("git@github.com:owner/repo-{i}.git"),
+            ]);
+        }
+    }
+    println!(
+        "refs read 200 branches, 20 worktrees, 10 remotes: median {:?}",
+        median(&t.repo(), 21)
+    );
 }

@@ -110,6 +110,13 @@ const TESTED: &[PreviewKey] = &[
     // pull_branch_runs_its_templates
     PreviewKey::PullBranchFetch,
     PreviewKey::PullBranchMove,
+    // remote_management_runs_its_templates
+    PreviewKey::RemoteRename,
+    PreviewKey::RemoteSetAddress,
+    PreviewKey::RemoteRemove,
+    PreviewKey::UndoRemoteConfigAdd,
+    PreviewKey::UndoRefsCreate,
+    PreviewKey::UndoSymbolicRef,
 ];
 
 thread_local! {
@@ -795,6 +802,47 @@ async fn worktree_operations_run_their_templates() {
         .unwrap();
     undo_newest(&writer).await.unwrap();
     assert_logged(&oplog, PreviewKey::UndoWorktreeAddDetach);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn remote_management_runs_its_templates() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    let commit = repo.commit("first");
+    repo.git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &commit]);
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    let (writer, oplog) = repo.writer();
+    writer.remote_rename("origin", "up").await.unwrap();
+    assert_logged(&oplog, PreviewKey::RemoteRename);
+    writer
+        .remote_set_address("up", "git@github.com:o/r.git")
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::RemoteSetAddress);
+    let look = memegit_core::write::remote_manage::look(&repo.repo(), "up").unwrap();
+    writer.remote_remove("up", &look).await.unwrap();
+    assert_logged(&oplog, PreviewKey::RemoteRemove);
+    undo_newest(&writer).await.unwrap();
+    // One undo runs all three: each key is looked for among every entry.
+    for key in [
+        PreviewKey::UndoRemoteConfigAdd,
+        PreviewKey::UndoRefsCreate,
+        PreviewKey::UndoSymbolicRef,
+    ] {
+        assert!(
+            oplog
+                .list()
+                .iter()
+                .any(|e| strictly_matches(key.template(), &e.command)),
+            "{key:?}: no command matches {:?}",
+            key.template()
+        );
+    }
 }
 
 #[test]

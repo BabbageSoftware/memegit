@@ -11,6 +11,7 @@ use memegit_core::prompt::PromptRequest;
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::OpOutcome;
 use memegit_core::write::progress::Progress;
+use memegit_core::write::remote_manage::{self, RemoteLook};
 use memegit_core::write::remote_ops::{self, CloneUrl, ForcedPush, GithubRemote, PushTarget};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
@@ -281,6 +282,82 @@ pub async fn remote_set_active(
     let writer = state.writer(id)?;
     let result = state
         .run_as_op(op_id.as_deref(), writer.remote_set_active(&name))
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    result
+}
+
+/// Renames remote `old` of repository `id` to `new`, as a step that can be undone: its
+/// branches, the upstreams naming it and the active remote follow.
+#[tauri::command]
+pub async fn remote_rename(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    old: String,
+    new: String,
+    op_id: Option<String>,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.remote_rename(&old, &new))
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    result
+}
+
+/// Points remote `name` of repository `id` at the GitHub address `url`, as a step that
+/// can be undone; nothing is fetched and a separate push address is left as it is.
+#[tauri::command]
+pub async fn remote_set_address(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    name: String,
+    url: String,
+    op_id: Option<String>,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.remote_set_address(&name, &url))
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    result
+}
+
+/// What removing remote `name` of repository `id` takes away, looked at now. Takes no
+/// write turn and runs no Git process.
+#[tauri::command]
+pub async fn remote_look(
+    state: State<'_, AppState>,
+    id: RepoId,
+    name: String,
+) -> Result<RemoteLook, CoreError> {
+    let repo = state.repo(id)?;
+    tauri::async_runtime::spawn_blocking(move || remote_manage::look(&repo, &name))
+        .await
+        .map_err(|e| CoreError {
+            kind: ErrorKind::Internal,
+            message: "A repository read stopped unexpectedly.".into(),
+            detail: Some(e.to_string()),
+            log_entry: None,
+        })?
+}
+
+/// Removes remote `name` of repository `id`, as a step that can be undone; refused when
+/// the remote changed since `confirmed` was looked at.
+#[tauri::command]
+pub async fn remote_remove(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    name: String,
+    confirmed: RemoteLook,
+    op_id: Option<String>,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.remote_remove(&name, &confirmed))
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
     result

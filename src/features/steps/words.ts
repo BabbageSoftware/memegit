@@ -26,6 +26,8 @@ export function cannotText(reason: CannotUndo): string {
         return "not supported here";
       case "NoCopy":
         return "memegit could not keep a copy";
+      case "AddressHeldPassword":
+        return "the old address held a password, which was not kept";
     }
   }
   const { PartOfFinished, Aborted, EndedBy, MadeDuringOperation, NotStartedHere, TooManyFiles, TooLarge } = reason;
