@@ -1,12 +1,13 @@
 /**
  * The app's actions: opening, creating and cloning a repository, Settings and closing
- * a tab (the tab bar's buttons), and the view's: the bottom panel's members, collapsing
+ * a tab (the tab bar's buttons), showing the notifications (the bell), and the view's: the bottom panel's members, collapsing
  * or expanding it, commit search, the graph's scope and going back to the working changes.
  */
 import type { GraphScope, RepoId } from "../../ipc/bindings";
 import { NO_EMAIL, SCOPES } from "../graph/limitText";
 import { MEMBERS } from "../layout/BottomPanel";
 import { bottomPanelState, chooseMember, setCollapsed } from "../layout/panelState";
+import { openInbox } from "../notify/Inbox";
 import type { WorkspaceContext } from "./context";
 import type { Action } from "./types";
 
@@ -29,6 +30,11 @@ export function tabBarActions(fns: Fns): Action[] {
     run("repo.clone", "Clone a repository…", "Clone…", fns.cloneRepo, "Clone"),
     ...(fns.openSettings ? [{ ...run("app.settings", "Settings", "⚙", fns.openSettings), title: "Settings" }] : []),
   ];
+}
+
+/** Opens the inbox, as the bell does. */
+export function notificationsAction(): Action {
+  return { kind: "run", id: "notifications.show", label: "Show notifications", disabled: null, preview: null, run: openInbox };
 }
 
 /** Closes tab `id`, named `name`, as its × does. */

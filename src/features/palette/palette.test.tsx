@@ -795,6 +795,7 @@ test("with no repository open: open, new, clone, recent repositories and setting
     "New repository…",
     "Clone a repository…",
     "Settings",
+    "Show notifications",
   ]);
   expect(groups[1].textContent!.startsWith("Repositories")).toBe(true);
   expect(within(groups[1]).getAllByRole("option").map(labelOf)).toEqual(["/r/one", "/r/two"]);
