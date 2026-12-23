@@ -39,7 +39,7 @@ A dialog with one field, filled with the current address. Only `github.com` addr
 - Runs `git remote set-url`. Nothing is fetched; the remote's branches stay until the next fetch. A remote with more than one address is refused: Git does not choose among them.
 - When the remote has a separate push address, the dialog says so in one line (`NAME pushes to a different address. It is not changed.`) and leaves it alone.
 - A step, `Change address of NAME`. Undo puts the old address back.
-- An address is never shown or kept with a password or token in it: the field and the tip show it with that part cut out, and when the old address held one, the step cannot be undone and says why (`The old address held a password. It was not kept.`).
+- An address is never shown or kept with a password or token in it: the field and the tip show it with that part cut out, and when the old address held one, the step cannot be undone and says why (`The old address held a password. It was not kept.`). When the stored address holds one, the dialog says so above its buttons before anything is saved: `The stored address holds a password. Saving removes it, and this cannot be undone.` The core tells the interface only that it holds one, never the secret or its length.
 
 ### Remove
 

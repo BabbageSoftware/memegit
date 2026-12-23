@@ -276,9 +276,9 @@ fn choice_back(
     before: &[Option<String>],
     after: &[Option<String>],
     coming: &str,
-) -> Option<(crate::steps::engine::Action, UndoLine)> {
+) -> std::result::Result<Option<(crate::steps::engine::Action, UndoLine)>, Refusal> {
     if before == after {
-        return None;
+        return Ok(None);
     }
     let (run, mut checks) = match before {
         [Some(earlier)] => {
@@ -306,22 +306,31 @@ fn choice_back(
                 checks,
             )
         }
-        // Unset, or a value naming no configured remote (never given back to Git): either
-        // leaves the active remote to the usual rule.
-        _ => (
+        // Unset before: unset again, leaving the active remote to the usual rule.
+        [] => (
             git(
                 PreviewKey::UndoActiveRemoteUnset,
                 &["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY],
             ),
             Vec::new(),
         ),
+        // Several values, or one naming no configured remote: memegit gives back to Git
+        // only one value it has validated, so this is not put back, and the step is not
+        // undone rather than lose that setting.
+        _ => {
+            return Err(Refusal::Moved(
+                "Before this step, memegit.activeRemote was set by hand in a way memegit does \
+                 not put back; this step cannot be undone."
+                    .into(),
+            ));
+        }
     };
     checks.push(active_remote_at(after.to_vec()));
     let text = match before {
         [Some(earlier)] => format!("{earlier} is the active remote again."),
         _ => "The active remote is chosen by the usual rule again.".into(),
     };
-    Some((action(run, all(checks)), line(text)))
+    Ok(Some((action(run, all(checks)), line(text))))
 }
 
 /// Rename: `git remote rename -- <new> <old>`, then the active-remote choice back.
@@ -350,7 +359,7 @@ pub(crate) fn undo_rename(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
         &ctx.before.refs.active_remote,
         &ctx.after.refs.active_remote,
         old,
-    ) {
+    )? {
         actions.push(back);
         lines.push(said);
     }
@@ -507,7 +516,7 @@ pub(crate) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
         &ctx.before.refs.active_remote,
         &ctx.after.refs.active_remote,
         name,
-    ) {
+    )? {
         actions.push(back);
         lines.push(said);
     }

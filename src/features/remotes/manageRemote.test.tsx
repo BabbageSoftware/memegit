@@ -24,8 +24,9 @@ const refs = {
   unborn_upstream: null,
   worktrees: [],
   remote_addresses: [
-    { name: "origin", address: "git@github.com:o/app.git", separate_push: false },
-    { name: "upstream", address: "https://github.com/up/app.git", separate_push: true },
+    { name: "origin", address: "git@github.com:o/app.git", separate_push: false, holds_secret: false },
+    { name: "upstream", address: "https://github.com/up/app.git", separate_push: true, holds_secret: false },
+    { name: "tokened", address: "https://github.com/o/tok.git", separate_push: false, holds_secret: true },
   ],
 } as Refs_Serialize;
 const bench: Workbench = {
@@ -136,6 +137,22 @@ describe("Change address", () => {
     expect(screen.getByRole("dialog", { name: "Change the address of origin" })).toBeTruthy();
     expect(field("GitHub address").value).toBe("git@github.com:o/app.git");
     expect(screen.queryByText(/pushes to a different address/)).toBeNull();
+  });
+
+  test("a stored address that holds a password says, above the buttons, that saving removes it", () => {
+    const SAID = "The stored address holds a password. Saving removes it, and this cannot be undone.";
+    render(<RemoteFieldDialog bench={bench} name="tokened" what="Address" onClose={() => {}} />);
+    expect(field("GitHub address").value).toBe("https://github.com/o/tok.git");
+    const line = screen.getByText(SAID);
+    // Above the buttons: it comes before Cancel in the dialog.
+    expect(line.compareDocumentPosition(button("Cancel")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    cleanup();
+    render(<RemoteFieldDialog bench={bench} name="origin" what="Address" onClose={() => {}} />);
+    expect(screen.queryByText(SAID)).toBeNull();
+    cleanup();
+    // Not in the rename dialog.
+    render(<RemoteFieldDialog bench={bench} name="tokened" what="Rename" onClose={() => {}} />);
+    expect(screen.queryByText(SAID)).toBeNull();
   });
 
   test("a separate push address is said in one line", () => {

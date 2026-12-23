@@ -16,12 +16,10 @@ import { useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
+import { shownName } from "./shownName";
 
 /** How many branch names the tracking line names before `and N more`. */
 const NAMED = 5;
-
-/** A name a write's label may show: it holds no password or token. */
-const SHOWN_NAME = /^[A-Za-z0-9._-]{1,255}$/;
 
 /** `Its 4 branches leave the list. Nothing on the server is touched.` */
 export function branchesLine(n: number): string {
@@ -79,7 +77,7 @@ export function RemoveRemoteDialog({ bench, name, onClose }: Props) {
   function remove() {
     if (look === null || sending) return;
     setSending(true);
-    const label = SHOWN_NAME.test(name) ? `Removing remote ${name}` : "Removing a remote";
+    const label = shownName(name) ? `Removing remote ${name}` : "Removing a remote";
     write(bench, label, (opId) => commands.remoteRemove(bench.repoId, name, look, opId)).then(() => {
       setSending(false);
       close.current();

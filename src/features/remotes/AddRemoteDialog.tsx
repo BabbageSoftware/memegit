@@ -21,6 +21,7 @@ import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { write, type Workbench } from "../refs/actions";
+import { shownName } from "./shownName";
 
 /** How long the address must stay unchanged before it is checked. */
 const CHECK_MS = 150;
@@ -29,9 +30,6 @@ const EMPTY_HINT = "Only GitHub addresses for now: https://github.com/… or git
 
 /** The prefix of every address refusal. */
 const ADDRESS_REFUSAL = "This address cannot be added: ";
-
-/** A name the write's label may show: it holds no password or token. */
-const SHOWN_NAME = /^[A-Za-z0-9._-]{1,255}$/;
 
 
 /**
@@ -147,7 +145,7 @@ export function AddRemoteDialog({ bench, taken, onClose }: Props) {
     setSending(true);
     setNameError(null);
     setAddressError(null);
-    const label = SHOWN_NAME.test(trimmedName) ? `Adding remote ${trimmedName}` : "Adding remote";
+    const label = shownName(trimmedName) ? `Adding remote ${trimmedName}` : "Adding remote";
     write(bench, label, (opId) => commands.remoteAdd(bench.repoId, trimmedName, url, opId), refused).then((r) => {
       if (!alive.current) return;
       setSending(false);

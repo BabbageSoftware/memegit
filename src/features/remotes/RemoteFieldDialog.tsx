@@ -16,9 +16,7 @@ import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { oneLine, visibleText } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
-
-/** A name a write's label may show: it holds no password or token. */
-const SHOWN_NAME = /^[A-Za-z0-9._-]{1,255}$/;
+import { shownName } from "./shownName";
 
 /** A refusal by the core, made before any Git command whose failure is logged. */
 function isRefusal(e: CoreError): boolean {
@@ -27,13 +25,16 @@ function isRefusal(e: CoreError): boolean {
 
 /** The write's label: names only inside the rule, else none. */
 export function renameLabel(old: string, next: string): string {
-  if (!SHOWN_NAME.test(old)) return "Renaming a remote";
-  return SHOWN_NAME.test(next) ? `Renaming remote ${old} to ${next}` : `Renaming remote ${old}`;
+  if (!shownName(old)) return "Renaming a remote";
+  return shownName(next) ? `Renaming remote ${old} to ${next}` : `Renaming remote ${old}`;
 }
 
 export function addressLabel(name: string): string {
-  return SHOWN_NAME.test(name) ? `Changing the address of ${name}` : "Changing a remote's address";
+  return shownName(name) ? `Changing the address of ${name}` : "Changing a remote's address";
 }
+
+/** Said in the address dialog when the stored address holds a password or token. */
+export const DROPS_SECRET = "The stored address holds a password. Saving removes it, and this cannot be undone.";
 
 /** `NAME pushes to a different address. It is not changed.` */
 export function pushLine(name: string): string {
@@ -134,6 +135,7 @@ export function RemoteFieldDialog({ bench, name, what, onClose }: Props) {
             )}
           </div>
           {what === "Address" && seen?.separate_push && <p className="text-xs break-words text-fg-muted">{pushLine(name)}</p>}
+          {what === "Address" && seen?.holds_secret && <p className="text-xs break-words text-danger">{DROPS_SECRET}</p>}
           {busy && <p className="text-xs text-fg-muted">{busy}.</p>}
           <div className="flex justify-end gap-2">
             <button type="button" className="rounded border border-border px-3 py-1 hover:bg-surface" onClick={onClose}>
