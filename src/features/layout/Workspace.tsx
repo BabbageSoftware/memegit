@@ -21,7 +21,7 @@
  * the drop menu there (`drag/`); the drag itself renders only the row and its chip.
  */
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
-import { commands, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
+import { commands, type HeadState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { onScrollMeasured, runDiffScript } from "../../measure/measure";
 import { backAction, backOffered } from "../actions/appActions";
@@ -77,10 +77,12 @@ type Props = {
   repoId: RepoId;
   /** The repository's name, as its tab shows it; names its fetch, pull and push. */
   name?: string;
+  /** HEAD as the tab knows it, for the toolbar until the references arrive. */
+  head?: HeadState | null;
   onError: (e: unknown) => void;
 };
 
-export function Workspace({ repoId, name = "this repository", onError }: Props) {
+export function Workspace({ repoId, name = "this repository", head = null, onError }: Props) {
   // As this tab was left; a new tab starts from the defaults.
   const [initial] = useState(() => viewOf(repoId));
   const [selectedOid, setSelected] = useState<string | null>(initial.selectedOid);
@@ -314,7 +316,7 @@ export function Workspace({ repoId, name = "this repository", onError }: Props) 
   const back = backAction(() => setSelectedOid(null));
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <Toolbar bench={bench} refs={refsShown} name={name} />
+      <Toolbar bench={bench} refs={refsShown} name={name} head={head} />
       <ConflictBanner repoId={repoId} />
       {cancel && (
         <div className="relative flex shrink-0 items-center gap-2 overflow-hidden border-b border-border bg-surface px-3 py-0.5 text-xs text-fg-muted">

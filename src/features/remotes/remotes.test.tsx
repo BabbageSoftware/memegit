@@ -120,7 +120,7 @@ function Repo() {
   return (
     <>
       <Notices />
-      <Toolbar bench={bench} refs={REFS} name="app" />
+      <Toolbar bench={bench} refs={REFS} name="app" head={REFS.head} />
       <ConflictBanner repoId={1} />
       <ConfirmDialog />
       <PromptLayer />
@@ -428,7 +428,7 @@ test("who asks is isolated and bounded, so the field and buttons stay in view", 
   await settle();
   const long = "\u202e" + "x".repeat(2000);
   await emit("promptRequested", prompt({ context: { ...fetchContext, asker: { kind: "Repository", id: 1, name: long } } }));
-  const title = screen.getByRole("heading");
+  const title = screen.getByRole("heading", { level: 2 });
   expect(title.className).toContain("max-h-24");
   expect(title.className).toContain("overflow-y-auto");
   expect(title.querySelector("bdi")?.textContent).toBe(long);

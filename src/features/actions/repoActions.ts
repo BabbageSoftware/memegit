@@ -1,5 +1,5 @@
 /**
- * The repository's own actions: the toolbar's (fetch, pull, push, new branch, stash),
+ * The repository's own actions: the toolbar's (fetch, pull, push, new branch, stash, pop),
  * the working changes' (stage all, unstage all, commit, amend), the stopped operation's
  * (continue, skip, abort) and the running write's cancel.
  */
@@ -10,7 +10,7 @@ import { OP_NAME } from "../conflicts/labels";
 import { oneLine } from "../oplog/text";
 import { gatedWrite } from "../layout/gatedWrite";
 import type { WriteResult } from "../layout/writeGate";
-import { headName, headOid, short, type Workbench } from "../refs/actions";
+import { headName, headOid, short, stashPop, type Workbench } from "../refs/actions";
 import { fetchRepo, pullRepo } from "../remotes/ops";
 import { pushWithForceOffer } from "../remotes/push";
 import type { PreviewKey } from "./previewKey";
@@ -39,9 +39,11 @@ function pushPreview(refs: Refs_Serialize | null): PreviewKey {
   return refs?.locals.find((b) => b.name === head.Branch)?.upstream_configured ? "Push" : "PushSetUpstream";
 }
 
-/** Fetch, Pull, Push, New branch… and Stash changes…, in the toolbar's order. */
+/** Fetch, Pull, Push, New branch…, Stash changes… and Pop (the newest stash), in the toolbar's order. */
 export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, name: string, busy: string | null): Action[] {
   const at = headOid(refs);
+  // Stashes come newest first.
+  const newest = refs?.stashes[0];
   return [
     {
       kind: "run",
@@ -89,6 +91,16 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       disabled: busy,
       preview: "StashSave",
       run: () => bench.openDialog({ kind: "Stash" }),
+    },
+    {
+      kind: "run",
+      id: "stash.pop",
+      label: "Pop the newest stash",
+      short: "Pop",
+      title: "Pop the newest stash",
+      disabled: busy ?? (newest ? null : "No stash to pop"),
+      preview: "StashPop",
+      run: () => newest && stashPop(bench, newest.index, newest.oid),
     },
   ];
 }

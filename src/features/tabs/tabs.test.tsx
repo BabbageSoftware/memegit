@@ -37,8 +37,9 @@ vi.mock("../../ipc/bindings", () => ({
     promptWithdrawn: { listen: () => Promise.resolve(() => {}) },
   },
 }));
-// The repository's panes have their own tests; these are about tabs.
-vi.mock("../layout/Workspace", () => ({ Workspace: () => null }));
+// The repository's panes have their own tests; these are about tabs. The stand-in shows
+// the repository's name, as the workspace's toolbar does.
+vi.mock("../layout/Workspace", () => ({ Workspace: ({ name }: { name?: string }) => <h1>{name}</h1> }));
 
 import App from "../../App";
 import { TabBar } from "./TabBar";
