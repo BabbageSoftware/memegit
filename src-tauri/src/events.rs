@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
+use crate::auto_fetch::{AutoFetchFailed, FetchStatusChanged};
 use crate::state::{AppState, GraphInputs, RepoId};
 
 /// Something in repository `id` changed; the interface refetches the views `scopes` affect.
@@ -107,7 +108,9 @@ pub struct PromptWithdrawn {
 /// Every event the interface can listen to.
 pub fn all() -> tauri_specta::Events {
     tauri_specta::collect_events![
+        AutoFetchFailed,
         ClonePasswordIgnored,
+        FetchStatusChanged,
         GraphProgress,
         OpLogAdded,
         OpProgress,

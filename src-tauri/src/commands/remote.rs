@@ -119,6 +119,7 @@ pub async fn fetch(
         .fetch(Some(op.id()), op_progress(&app, &op_id), op.cancel_token())
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
+    crate::auto_fetch::by_hand(&app, id, result.is_ok());
     result
 }
 
@@ -136,6 +137,7 @@ pub async fn fetch_all(
         .fetch_all(Some(op.id()), op_progress(&app, &op_id), op.cancel_token())
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
+    crate::auto_fetch::by_hand(&app, id, result.is_ok());
     result
 }
 
@@ -158,6 +160,7 @@ pub async fn pull(
         id,
         vec![ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs],
     );
+    crate::auto_fetch::by_hand(&app, id, result.is_ok());
     result
 }
 
@@ -187,6 +190,8 @@ pub async fn push(
         )
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
+    // A push fetches nothing, but restarts the interval as the design asks.
+    crate::auto_fetch::by_hand(&app, id, false);
     result
 }
 

@@ -101,6 +101,12 @@ export const commands = {
 	 */
 	settingsSetMergeFastForward: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_merge_fast_forward", { on }, options),
 	/**
+	 * Saves `seconds` as the time between background fetches (0: off; anything else is kept
+	 * from 10 to 3600) and returns the value saved. The timer uses it at once; the interface
+	 * never passes it with any other command.
+	 */
+	settingsSetAutoFetchSeconds: (seconds: number, options?: InvokeOptions) => __TAURI_INVOKE<number>("settings_set_auto_fetch_seconds", { seconds }, options),
+	/**
 	 * Waits for the login shell's environment lookup to finish, then says why Git runs
 	 * with the environment memegit was started with instead, or `None` when it does not.
 	 * The reason names the shell and what went wrong; it never holds a variable's value.
@@ -318,11 +324,23 @@ export const commands = {
 	termAck: (term: number, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("term_ack", { term, bytes }, options),
 	/** Ends session `term` and everything its shell started. */
 	termClose: (term: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("term_close", { term }, options),
+	/**
+	 * The window was shown (`true`) or hidden or minimised (`false`): background fetches
+	 * pause while it is hidden, and one that fell due meanwhile runs once it is shown.
+	 */
+	windowVisible: (visible: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("window_visible", { visible }, options),
+	/**
+	 * Whether repository `id`'s background fetches are failing, and when it was last
+	 * fetched; changes arrive as `FetchStatusChanged`.
+	 */
+	fetchStatus: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<FetchStatus_Serialize>("fetch_status", { id }, options),
 };
 
 /** Events */
 export const events = {
+	autoFetchFailed: makeEvent<AutoFetchFailed_Serialize, AutoFetchFailed_Deserialize>("auto-fetch-failed"),
 	clonePasswordIgnored: makeEvent<ClonePasswordIgnored, ClonePasswordIgnored>("clone-password-ignored"),
+	fetchStatusChanged: makeEvent<FetchStatusChanged_Serialize, FetchStatusChanged_Deserialize>("fetch-status-changed"),
 	graphProgress: makeEvent<GraphProgress_Serialize, GraphProgress_Deserialize>("graph-progress"),
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
 	opProgress: makeEvent<OpProgress_Serialize, OpProgress_Deserialize>("op-progress"),
@@ -370,6 +388,33 @@ export const tauriEvents = {
 };
 
 /* Types */
+/**
+ *  A background fetch of repository `id` failed after one that succeeded (or after none):
+ *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
+ *  line). Later failures in the same streak send nothing.
+ */
+export type AutoFetchFailed = AutoFetchFailed_Serialize | AutoFetchFailed_Deserialize;
+
+/**
+ *  A background fetch of repository `id` failed after one that succeeded (or after none):
+ *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
+ *  line). Later failures in the same streak send nothing.
+ */
+export type AutoFetchFailed_Deserialize = {
+	id: RepoId,
+	error: CoreError_Deserialize,
+};
+
+/**
+ *  A background fetch of repository `id` failed after one that succeeded (or after none):
+ *  notify once, with `error` (`Auto fetch failed for REPOSITORY`, Git's output, its log
+ *  line). Later failures in the same streak send nothing.
+ */
+export type AutoFetchFailed_Serialize = {
+	id: RepoId,
+	error: CoreError_Serialize,
+};
+
 /**  What stops Cmd+Z. */
 export type Block = "Push" | { Operation: OpKind };
 
@@ -699,6 +744,55 @@ export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "
  *  conflict editor's `expected` text): nothing was written.
  */
 "FileChanged";
+
+/**  What the interface shows of a repository's fetches. */
+export type FetchStatus = FetchStatus_Serialize | FetchStatus_Deserialize;
+
+/**
+ *  Repository `id`'s fetch status changed: re-show the Fetch button's tip and the status
+ *  bar's words.
+ */
+export type FetchStatusChanged = FetchStatusChanged_Serialize | FetchStatusChanged_Deserialize;
+
+/**
+ *  Repository `id`'s fetch status changed: re-show the Fetch button's tip and the status
+ *  bar's words.
+ */
+export type FetchStatusChanged_Deserialize = {
+	id: RepoId,
+	status: FetchStatus_Deserialize,
+};
+
+/**
+ *  Repository `id`'s fetch status changed: re-show the Fetch button's tip and the status
+ *  bar's words.
+ */
+export type FetchStatusChanged_Serialize = {
+	id: RepoId,
+	status: FetchStatus_Serialize,
+};
+
+/**  What the interface shows of a repository's fetches. */
+export type FetchStatus_Deserialize = {
+	/**  The last background fetch failed (and so did every one since the first failure). */
+	failing: boolean,
+	/**
+	 *  When the last fetch that succeeded ended, by hand or automatically: milliseconds
+	 *  since the Unix epoch. A plain TypeScript `number`: never near 2^53.
+	 */
+	last_fetched_ms?: number | null,
+};
+
+/**  What the interface shows of a repository's fetches. */
+export type FetchStatus_Serialize = {
+	/**  The last background fetch failed (and so did every one since the first failure). */
+	failing: boolean,
+	/**
+	 *  When the last fetch that succeeded ended, by hand or automatically: milliseconds
+	 *  since the Unix epoch. A plain TypeScript `number`: never near 2^53.
+	 */
+	last_fetched_ms: number | null,
+};
 
 /**
  *  One changed file. `path` is repo-relative with `/` separators; a path that is not valid
@@ -1155,6 +1249,17 @@ export type OpLogEntry_Deserialize = {
 	 *  kind's preview templates (for an undo, its first action).
 	 */
 	main: boolean,
+	/**
+	 *  True for a background fetch (auto fetch), which the log keeps only when it changed
+	 *  something or failed; absent otherwise.
+	 */
+	automatic: boolean,
+	/**
+	 *  The `seq` of the entry this one replaced: a background fetch that failed again
+	 *  replaces its streak's line, which the log then no longer keeps. A plain
+	 *  TypeScript `number`: never near 2^53.
+	 */
+	replaces?: number | null,
 };
 
 /**  One command in the log. */
@@ -1185,6 +1290,17 @@ export type OpLogEntry_Serialize = {
 	 *  kind's preview templates (for an undo, its first action).
 	 */
 	main: boolean,
+	/**
+	 *  True for a background fetch (auto fetch), which the log keeps only when it changed
+	 *  something or failed; absent otherwise.
+	 */
+	automatic?: boolean,
+	/**
+	 *  The `seq` of the entry this one replaced: a background fetch that failed again
+	 *  replaces its streak's line, which the log then no longer keeps. A plain
+	 *  TypeScript `number`: never near 2^53.
+	 */
+	replaces?: number,
 };
 
 /**  How an operation that can stop part way ended. */
@@ -1638,6 +1754,11 @@ export type Settings = {
 	graph_commit_limit: number,
 	/**  Whether a merge fast-forwards when it can; off: every merge makes a merge commit. */
 	merge_fast_forward: boolean,
+	/**
+	 *  Seconds between background fetches of the active tab's repository (10 to 3600);
+	 *  0: off.
+	 */
+	auto_fetch_seconds: number,
 };
 
 /**  One entry of the stash, `stash@{index}`. */
