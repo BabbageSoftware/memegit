@@ -7,13 +7,14 @@ settled (bars that meet across the panes, one divider colour, one focus mark, th
 column's least width, the light theme's colours). It also checks what the owner asked for
 after seeing it: a file's diff opening over the graph (section 18), the hover card for the
 branch column (19), dropping on a branch (20), adding a remote (21), double-clicking a
-branch (22), the highlighted current branch and the arrow cursor (18 and 22), and the
-tab strip's drawn icons (12). It takes about ninety minutes. Tick each box when you see
+branch (22), the highlighted current branch and the arrow cursor (18 and 22), the
+tab strip's drawn icons (12), and a right-click that knows where it lands (23). It takes
+about a hundred minutes. Tick each box when you see
 what it describes. If something looks different, write down what you saw
 next to the step.
 
-Each step is one thing to do and one thing to see. Sections 1 to 22 are in the dark theme;
-section 23 repeats the ones named there in the light theme. Section 24 is the gates.
+Each step is one thing to do and one thing to see. Sections 1 to 23 are in the dark theme;
+section 24 repeats the ones named there in the light theme. Section 25 is the gates.
 
 You need:
 
@@ -21,7 +22,7 @@ You need:
   `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
-- The large fixture for section 24: in the project folder, `npm run fixtures` (it builds
+- The large fixture for section 25: in the project folder, `npm run fixtures` (it builds
   `target/fixtures/history`). Do not change anything in it.
 - A window 1440 x 900 for most sections, and 1280 x 800 for section 10. To set it, drag
   the window's corner; the size does not need to be exact to the pixel.
@@ -442,7 +443,73 @@ it goes, so every pill of Third shows.
 Drag the divider back to where it was. In Terminal run
 `git branch -q -D other && git push -q origin --delete solo && echo two >> a.txt`.
 
-## 23. The light theme
+## 23. Right-clicking
+
+The browser's own menu (with `Reload` and `Inspect Element`) never shows anywhere. A
+right-click on a thing that has a menu opens that menu where the pointer is; anywhere else
+it does nothing. Text fields and the terminal keep the system's Cut, Copy and Paste menu.
+Click Third in the graph so it is selected, and drag the divider in the heading line as far
+right as it goes, so every pill of Third shows.
+
+1. [ ] **A line in the left panel.** Click the `⋯` at the end of `typo-for-play-gy`'s line
+   under `LOCAL` and note its entries; press **Esc**. Right-click the line's name. The same
+   menu opens with its top-left corner at the pointer. Nothing else happened: the graph
+   did not jump and Third is still selected. Press **Esc**. Right-click the `⋯` itself:
+   the same menu, at the pointer. Press **Esc**.
+2. [ ] **The other kinds of line.** Right-click `origin/main` under `REMOTE`, then `v1`
+   under `TAGS`: each opens its own menu at the pointer (press **Esc** after each). In
+   Terminal run `git stash -q`. Right-click the stash's line under `STASHES`: its menu
+   (`Apply stash 0`, …) opens at the pointer. Press **Esc** and run `git stash pop -q`.
+3. [ ] **A pill in the graph.** Right-click the `typo-for-play-gy` pill on Third. The menu
+   of step 1 opens at the pointer, with the same entries. Press **Esc**. Right-click the
+   `✓ main` pill: `main`'s menu. Press **Esc**. Right-click the `v1` pill: `v1`'s menu.
+   Press **Esc**.
+4. [ ] **A row in the graph.** Right-click Third's message, then the space between its
+   last pill and the graph's lines: each time the commit's menu (`Cherry-pick`, …) opens
+   at the pointer. Press **Esc**. Third is still the selected row: no right-click in this
+   section has changed the selection.
+5. [ ] **The hover card.** Drag the divider as far left as it goes and show Third's card
+   (section 19, step 1). Right-click `typo-for-play-gy` in the card: the card goes and
+   that branch's menu opens at the pointer. Press **Esc**. Show the card again and
+   right-click the card beside its pills: the commit's menu. Press **Esc**.
+6. [ ] **Nothing to click.** Right-click each of these in turn. Each time nothing at all
+   opens and nothing changes (no selection, no jump, no card, no drag): the `+N` count on
+   Third, the space below the graph's last row, the right edge of the graph where its
+   scrollbar is drawn, the working changes row above the graph, the `LOCAL` heading, the
+   heading line (`BRANCH / TAG`), an empty part of the toolbar, the status bar, an empty
+   part of the tab strip, the right panel's `UNSTAGED` heading, a file's name in the right
+   panel, and the diff (click `a.txt` under `UNSTAGED` to open it, right-click its text,
+   then close it with **Esc**).
+7. [ ] **An entry of a menu.** Right-click `main` under `LOCAL`. Right-click the entry
+   `Rename main…` in its menu: nothing runs (no dialog opens) and the menu stays as it
+   was. Press **Esc**.
+8. [ ] **Text fields.** Right-click in the left panel's `Filter` field, in `Search
+   commits`, and in the commit box's summary: each time the system's menu with `Cut`,
+   `Copy` and `Paste` opens, with no `Reload` and no `Inspect Element`. Press **Esc**
+   after each.
+9. [ ] **The terminal.** Show the terminal (bottom panel), click in it and run
+   `echo smoke`. Drag over the `smoke` it printed to select it and right-click it: the
+   system's menu with `Copy` and `Paste`. Choose `Copy`. Right-click at the prompt and
+   choose `Paste`: `smoke` is typed at the prompt. Press **Ctrl-U** to clear it and hide
+   the terminal.
+10. [ ] **A menu already open.** Right-click `typo-for-play-gy` under `LOCAL`. With its
+    menu open, right-click Third's message in the graph: the first menu goes and the
+    commit's opens at the pointer. Only one menu is on screen at any moment. Right-click
+    the `LOCAL` heading: the menu goes and nothing opens.
+11. [ ] **A Control-click.** Hold **Control** and click `typo-for-play-gy` under `LOCAL`:
+    its menu opens at the pointer, as a right-click does, and the graph does not jump.
+    Press **Esc**. Control-click Second's message in the graph: the commit's menu for
+    Second opens, and Third stays selected. Press **Esc**. Control-click the tab of
+    another open repository (open one from the toolbar if `look` is the only tab):
+    nothing happens and `look` stays the active tab. Control-click in the `Filter` field:
+    the system's Cut, Copy and Paste menu. Press **Esc**.
+12. [ ] **The keyboard, as before.** Click `typo-for-play-gy` under `LOCAL` and press
+    **Shift+F10**: its menu opens under the line. Press **Esc**. Click Third in the graph
+    and press **Shift+F10**: the commit's menu opens under the row. Press **Esc**.
+
+Drag the divider in the heading line back to where it was.
+
+## 24. The light theme
 
 In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
 
@@ -465,7 +532,7 @@ In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
 
 Choose the theme you had in Settings.
 
-## 24. The gates
+## 25. The gates
 
 Quit memegit (Cmd+Q) and close every other app you can, so the machine is quiet. In
 Terminal, in the project folder, run each script below once and write its last lines next

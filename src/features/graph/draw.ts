@@ -253,10 +253,27 @@ export function labelAt(
   ghost: string | null,
   text: TextFitter,
 ): RefLabel | null {
+  const hit = pillAt(row, x, refsWidth, current, ghost, text);
+  return typeof hit === "string" ? null : hit;
+}
+
+/**
+ * What is drawn under canvas x in `row`'s branch column: a label, the count (`"count"`),
+ * the ghost's pill (`"ghost"`), or null between pills and outside the column. Laid out as
+ * `labelAt` lays it out.
+ */
+export function pillAt(
+  row: GraphRow,
+  x: number,
+  refsWidth: number,
+  current: CurrentBranch | null,
+  ghost: string | null,
+  text: TextFitter,
+): RefLabel | "count" | "ghost" | null {
   if (x >= refsWidth) return null;
-  let hit: RefLabel | null = null;
+  let hit: RefLabel | "count" | "ghost" | null = null;
   placeLabels(row.refs, ghost, current, refsWidth - PAD, text, (k, _shown, left, w) => {
-    if (k >= 0 && x >= left && x < left + w) hit = row.refs[k];
+    if (x >= left && x < left + w) hit = k >= 0 ? row.refs[k] : k === COUNT ? "count" : "ghost";
   });
   return hit;
 }

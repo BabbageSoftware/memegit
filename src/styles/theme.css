@@ -104,7 +104,8 @@ body {
   }
   /* Text entry, and what is inside it. A read-only CodeMirror view (the diff) is
      contenteditable only so its text can be selected; it says aria-readonly and keeps
-     the arrow. */
+     the arrow. The right-click guard's text entry (`features/menu/contextGuard.ts`,
+     `TEXT_ENTRY`) is this selector; a test pins the two equal. */
   input:is(:not([type]), [type="text"], [type="search"], [type="email"], [type="url"], [type="tel"], [type="password"], [type="number"]),
   textarea,
   [contenteditable]:not([contenteditable="false"], [aria-readonly="true"]) {

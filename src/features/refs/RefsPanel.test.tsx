@@ -732,3 +732,75 @@ test("the panel needs a way to add a remote: onAddRemote is required", () => {
   const panel = <RefsPanel repoId={2} onJump={() => {}} />;
   expect(panel).toBeTruthy();
 });
+
+describe("right-clicking the list", () => {
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+  });
+  afterEach(() => {
+    fireEvent.blur(window);
+  });
+
+  /** A right-click at (x, y) as WebKit sends it; true when the browser's menu was cancelled. */
+  function rightClick(target: Element, x: number, y: number) {
+    fireEvent.pointerDown(target, { button: 2, buttons: 2, clientX: x, clientY: y, pointerId: 1 });
+    fireEvent.mouseDown(target, { button: 2, buttons: 2, clientX: x, clientY: y });
+    const shown = fireEvent.contextMenu(target, { button: 2, clientX: x, clientY: y });
+    fireEvent.pointerUp(target, { button: 2, clientX: x, clientY: y, pointerId: 1 });
+    return !shown;
+  }
+
+  test("every line with a menu opens it at the pointer, on the line and on its ⋯ alike", async () => {
+    const onMenu = vi.fn();
+    render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onMenu={onMenu} />);
+    await screen.findByRole("group", { name: /Local/ });
+    const cases: [string, string, unknown][] = [
+      ["feat/x", "Actions for feat/x", { kind: "Local", name: "feat/x", oid: oid("b"), isHead: false }],
+      ["main", "Actions for main", { kind: "Local", name: "main", oid: oid("a"), isHead: true }],
+      ["origin/main", "Actions for origin/main", { kind: "Remote", name: "origin/main", oid: oid("a") }],
+      ["v1.0", "Actions for v1.0", { kind: "Tag", name: "v1.0", oid: oid("f") }],
+      ["0", "Actions for stash 0", { kind: "Stash", index: 0, oid: oid("c"), message: "WIP on main: tidy" }],
+    ];
+    for (const [line, more, target] of cases) {
+      const name = new RegExp(`^${line.replace("/", "\\/")}`);
+      expect(rightClick(screen.getByRole("button", { name }), 31, 41), line).toBe(true);
+      expect(onMenu).toHaveBeenLastCalledWith(target, 31, 41);
+      expect(rightClick(screen.getByRole("button", { name: more }), 52, 62), more).toBe(true);
+      expect(onMenu).toHaveBeenLastCalledWith(target, 52, 62);
+    }
+    expect(onMenu).toHaveBeenCalledTimes(cases.length * 2);
+  });
+
+  test("a heading, a tag with no commit, the add-remote plus and the list's empty part open nothing", async () => {
+    const onMenu = vi.fn();
+    render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onMenu={onMenu} />);
+    await screen.findByRole("group", { name: /Local/ });
+    rightClick(screen.getByRole("button", { name: /^Local/ }), 5, 5);
+    rightClick(screen.getByText("on-a-blob"), 5, 5);
+    rightClick(screen.getByRole("button", { name: "Add remote" }), 5, 5);
+    rightClick(screen.getByRole("navigation", { name: "References" }), 5, 500);
+    expect(onMenu).not.toHaveBeenCalled();
+  });
+
+  test("a right-click or a Control-press jumps to nothing, folds nothing and starts no drag", async () => {
+    const onJump = vi.fn();
+    const onSwitch = vi.fn();
+    render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={onJump} onSwitch={onSwitch} onMenu={() => {}} />);
+    const line = within(await screen.findByRole("group", { name: /Local/ })).getByRole("button", { name: /^feat\/x/ });
+    fireEvent.pointerDown(line, { button: 2, buttons: 2, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(line, { buttons: 2, clientX: 40, clientY: 10, pointerId: 1 });
+    expect(currentDrag()).toBeNull();
+    fireEvent.contextMenu(line, { button: 2, clientX: 40, clientY: 10 });
+    fireEvent.pointerUp(line, { button: 2, pointerId: 1 });
+    fireEvent.pointerDown(line, { button: 0, buttons: 1, ctrlKey: true, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(line, { buttons: 1, clientX: 40, clientY: 10, pointerId: 1 });
+    expect(currentDrag()).toBeNull();
+    fireEvent.pointerUp(line, { pointerId: 1 });
+    rightClick(screen.getByRole("button", { name: /^Local/ }), 5, 5);
+    expect(screen.getByRole("button", { name: /^Local/ }).getAttribute("aria-expanded")).toBe("true");
+    expect(onJump).not.toHaveBeenCalled();
+    expect(onSwitch).not.toHaveBeenCalled();
+  });
+});

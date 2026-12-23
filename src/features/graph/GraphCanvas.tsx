@@ -6,7 +6,11 @@
  *
  * A commit's menu opens with a right click on its row, or the context-menu key or
  * Shift+F10 on the selected row; the owner is handed the commit itself (id, summary,
- * whether it is a merge), never a row number.
+ * whether it is a merge), never a row number. A right click on a branch's or a tag's pill
+ * (found as a press finds it, the current branch's ticked pill included) opens that
+ * reference's menu instead (`onRefMenu`); on HEAD's pill, the count, a ghost's pill, the
+ * scrollbar's column or below the last row nothing opens. A secondary or a Control-press
+ * starts no drag, hides no card and cancels no reveal.
  *
  * A graph holds at most the newest N commits (the core's limit). When the completed walk
  * stopped there with older history left, one line below the last row says so; it
@@ -51,7 +55,7 @@
  * arithmetic on a box read on resize and scroll, and touches state only when the row or
  * the side of the column under the pointer changes. A press on the card does what a press
  * on the row does; leaving the row and the card, a scroll, a key, a press elsewhere, a drag
- * and new rows hide it.
+ * and new rows hide it. A right click hides it only by opening a menu from the graph.
  *
  * A double-click on a local or a remote branch's pill, in the row or in the card, hands the
  * owner that branch to switch to (`onSwitch`; the card hides); each click of the pair still
@@ -78,6 +82,7 @@ import {
   labelAt,
   PAD,
   paintColour,
+  pillAt,
   PILL_HEIGHT,
   PILL_STYLES,
   readTheme,
@@ -137,6 +142,8 @@ type Props = {
   onError?: (e: unknown) => void;
   /** A commit's menu was asked for, at a point in the window. */
   onMenu?: (commit: { oid: string; summary: string; isMerge: boolean }, x: number, y: number) => void;
+  /** A branch's or a tag's menu was asked for (a right click on its pill), at a point in the window. */
+  onRefMenu?: (target: RefTarget, x: number, y: number) => void;
   /** Where to scroll to once the graph is long enough (a tab shown again); read on mount. */
   scrollTop?: number;
   /** The scroll position, as it changes (kept for when the tab is shown again). */
@@ -190,7 +197,7 @@ const CARD_GAP = 4;
 /** The row whose card is shown. */
 type HoverTarget = { index: number; oid: string };
 
-type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs" | "head" | "onGraphWidth" | "onSwitch"> & {
+type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onRefMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs" | "head" | "onGraphWidth" | "onSwitch"> & {
   onLive: (text: string) => void;
   /**
    * The line below the last row, and its row; `null` when the graph is not cut and is
@@ -207,6 +214,7 @@ export function GraphCanvas({
   onSelect,
   onError,
   onMenu,
+  onRefMenu,
   scrollTop = 0,
   onScrolled,
   onInfo,
@@ -225,8 +233,8 @@ export function GraphCanvas({
   const [live, setLive] = useState("");
   const [end, setEnd] = useState<{ row: number; text: string } | null>(null);
   const [card, setCard] = useState<HoverTarget | null>(null);
-  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onSwitch, onLive: setLive, onEnd: setEnd, onCard: setCard });
-  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onSwitch, onLive: setLive, onEnd: setEnd, onCard: setCard };
+  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onRefMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onSwitch, onLive: setLive, onEnd: setEnd, onCard: setCard });
+  hooks.current = { onSelect, onError, onMenu, onRefMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onSwitch, onLive: setLive, onEnd: setEnd, onCard: setCard };
   const selected = useRef(selectedOid);
   selected.current = selectedOid;
   const restoreTop = useRef(scrollTop);
@@ -291,6 +299,8 @@ export function GraphCanvas({
         // Scrolling by hand (wheel or scrollbar) cancels a pending reveal.
         onWheel={() => viewRef.current?.cancelReveal()}
         onPointerDown={(e: PointerEvent) => {
+          // A secondary or a Control-press is a right click: its menu is all it does.
+          if (e.button !== 0 || e.ctrlKey) return;
           viewRef.current?.cancelReveal();
           viewRef.current?.press(e.nativeEvent);
         }}
@@ -381,7 +391,8 @@ function HoverCard({ view, target, repoId }: { view: GraphView; target: HoverTar
       onWheel={(e) => view.wheelCard(e.deltaY, e.deltaMode)}
       onContextMenu={(e: MouseEvent) => {
         e.preventDefault();
-        view.menuCard(target, e.clientX, e.clientY);
+        const pill = (e.target as Element).closest<HTMLElement>("[data-label-index]");
+        view.menuCard(target, pill === null ? null : labels[Number(pill.dataset.labelIndex)].label, e.clientX, e.clientY);
       }}
     >
       {labels.map(({ label, ticked }, i) => {
@@ -1005,6 +1016,8 @@ class GraphView {
   }
 
   private readonly pressOutside = (e: globalThis.PointerEvent) => {
+    // A right click opens a menu or nothing; a menu opened from the graph hides the card itself.
+    if (e.button !== 0 || e.ctrlKey) return;
     const at = e.target;
     if (this.cardElement !== null && at instanceof Node && this.cardElement.contains(at)) return;
     this.hideCard();
@@ -1098,12 +1111,11 @@ class GraphView {
     this.scroller.scrollTop += deltaMode === 0 ? deltaY : deltaY * ROW_HEIGHT;
   }
 
-  /** A secondary click on the card: the row's menu at the pointer. */
-  menuCard(target: HoverTarget, clientX: number, clientY: number) {
+  /** A secondary click on the card: `label`'s menu (a pill), or the row's (null), at the pointer. */
+  menuCard(target: HoverTarget, label: RefLabel | null, clientX: number, clientY: number) {
     const row = this.cache.get(target.index);
-    this.hideCard();
-    if (!row || row.oid !== target.oid) return;
-    this.hooks.current.onMenu?.({ oid: row.oid, summary: row.summary, isMerge: row.is_merge }, clientX, clientY);
+    if (!row || row.oid !== target.oid) return this.hideCard();
+    this.openMenu(row, label, clientX, clientY);
   }
 
   /** What a press at a point drags: a reference by its pill, else the row's commit; null for nothing. */
@@ -1114,6 +1126,12 @@ class GraphView {
 
   /** The row at a window point and the label drawn there (null: none); null for no loaded row or the scrollbar. */
   private pointAt(clientX: number, clientY: number, box = this.scroller.getBoundingClientRect()): { row: GraphRow; label: RefLabel | null } | null {
+    const at = this.rowAt(clientX, clientY, box);
+    return at && { row: at.row, label: labelAt(at.row, at.x, this.refsWidth, this.current, at.ghost, this.text) };
+  }
+
+  /** The loaded row at a window point, the x in it, and the ghost's pill text it carries; null for no loaded row or the scrollbar. */
+  private rowAt(clientX: number, clientY: number, box = this.scroller.getBoundingClientRect()): { row: GraphRow; x: number; ghost: string | null } | null {
     const s = this.scroller;
     const x = clientX - box.left;
     const width = s.clientWidth;
@@ -1123,7 +1141,7 @@ class GraphView {
     if (!row) return null;
     // Laid out as drawn: with the ghost's pill when this row carries it.
     const ghost = this.ghost?.label?.oid === row.oid ? this.ghost.label.text : null;
-    return { row, label: labelAt(row, x, this.refsWidth, this.current, ghost, this.text) };
+    return { row, x, ghost };
   }
 
   /**
@@ -1148,27 +1166,47 @@ class GraphView {
 
   /** What a press on `row` drags: `label`'s reference when it may be dragged, else the commit. */
   private sourceFor(row: GraphRow, label: RefLabel | null): DragSource {
-    if (label && this.draggable(label)) {
-      const { name, kind } = label;
-      const oid = row.oid;
-      if (kind === "Local") return { kind: "Ref", target: { kind, name, oid, isHead: name === this.headBranch() } };
-      if (kind === "Remote" || kind === "Tag") return { kind: "Ref", target: { kind, name, oid } };
-    }
-    return { kind: "Commit", commit: { oid: row.oid, summary: row.summary, isMerge: row.is_merge } };
+    const target = label && this.refTarget(row, label);
+    return target ? { kind: "Ref", target } : { kind: "Commit", commit: { oid: row.oid, summary: row.summary, isMerge: row.is_merge } };
   }
 
-  /** A pill that drags its reference: a local branch (the current one included), a remote branch or a tag. */
-  private draggable(label: RefLabel): boolean {
-    return label.kind === "Local" || label.kind === "Remote" || label.kind === "Tag";
+  /**
+   * The reference a pill on `row` stands for, which it drags and whose menu it opens: a
+   * local branch (the current one included), a remote branch or a tag; null for HEAD's.
+   */
+  private refTarget(row: GraphRow, label: RefLabel): RefTarget | null {
+    const { name, kind } = label;
+    const oid = row.oid;
+    if (kind === "Local") return { kind, name, oid, isHead: name === this.headBranch() };
+    if (kind === "Remote" || kind === "Tag") return { kind, name, oid };
+    return null;
   }
 
-  /** Opens the menu of the row at a point; true when there is a row there. */
+  /** A right click at a point: the menu of the pill or the row there (see the header); true when one opened. */
   menuAt(clientX: number, clientY: number): boolean {
-    const top = this.scroller.getBoundingClientRect().top;
-    const index = Math.floor((clientY - top + this.scroller.scrollTop) / ROW_HEIGHT);
-    const row = index < this.known ? this.cache.get(index) : undefined;
-    if (!row || !this.hooks.current.onMenu) return false;
-    this.hooks.current.onMenu({ oid: row.oid, summary: row.summary, isMerge: row.is_merge }, clientX, clientY);
+    const at = this.rowAt(clientX, clientY);
+    if (!at) return false;
+    return this.openMenu(at.row, pillAt(at.row, at.x, this.refsWidth, this.current, at.ghost, this.text), clientX, clientY);
+  }
+
+  /**
+   * Opens the menu of what was right-clicked on `row`: a reference's pill, the row itself
+   * (null), or nothing (the count, a ghost's pill, HEAD's pill). The card hides when a menu
+   * opens; true when one did.
+   */
+  private openMenu(row: GraphRow, pill: RefLabel | "count" | "ghost" | null, clientX: number, clientY: number): boolean {
+    if (typeof pill === "string") return false;
+    const { onMenu, onRefMenu } = this.hooks.current;
+    if (pill === null) {
+      if (!onMenu) return false;
+      this.hideCard();
+      onMenu({ oid: row.oid, summary: row.summary, isMerge: row.is_merge }, clientX, clientY);
+      return true;
+    }
+    const target = this.refTarget(row, pill);
+    if (!target || !onRefMenu) return false;
+    this.hideCard();
+    onRefMenu(target, clientX, clientY);
     return true;
   }
 
