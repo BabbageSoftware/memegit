@@ -319,9 +319,9 @@ Two writes the finish needs and the app lacks:
 - A branch, tag or prefix from the interface or from the settings is untrusted: checked by the
   core as a reference name, and passed to Git so that it can never be read as an option.
 - Every new write has its command preview, like every other write.
-- A production or development branch that is checked out in another worktree makes its switch
-  fail; Git's refusal is shown as the usual notice and the chain stops. (When the worktrees
-  feature lands, Finish takes that feature's reason, known before Git runs.)
+- A branch a finish has to switch to, or the flow branch itself, that is checked out in another
+  worktree: the finish is refused before anything runs, with that worktree's path
+  (`main is checked out in the worktree at PATH.`).
 
 ---
 
@@ -443,6 +443,37 @@ A reviewer read this design against the code before the owner saw it. My calls o
   until the branch is updated, and the panel's `↓` count may exceed 1,000 meanwhile.
 - Settled during the build: past the commit limit a line goes on through commits the walk has
   read anyway; only a line that would need reads of its own past the limit stops.
+
+## Settled while planning Part 2
+
+My calls, made against the code as it is after Part 1 and the worktrees work:
+
+- The settings are read from every scope of Git's configuration, as the command-line tool reads
+  them, and written to the repository's own.
+- A repository is in one of three states: set up; naming a branch that does not exist; or not
+  set up, which includes settings that are there but will not do (the same branch twice, an
+  empty or overlapping prefix, a value that cannot be a reference name).
+- `Push tag NAME` is a Push step that carries a tag, so it ends Cmd+Z by the rule Push already
+  has. A tag the remote refuses is reported as `The remote refused tag NAME: ` and Git's words.
+- Set up says of itself `Cannot be undone here: change it in Git flow settings.`
+- The finish's merges and its delete are two thin writes of their own, with the step titles,
+  previews and undo of Merge and Delete branch: a merge that always makes a merge commit, and a
+  delete that makes the fresh look itself, inside its own write, and refuses with
+  `NAME is not merged into TARGET yet.` The interface cannot ask for a weaker check.
+- A finish holds the repository's write gate from its first step to its last: no other write
+  from the app starts between two steps.
+- Whether a branch contains another is read over at most 10,000 commits; past that the merge is
+  listed and Git decides.
+- A development branch made from the active remote's branch tracks it when Git's own
+  `branch.autoSetupMerge` says so (Git's default), as every branch the app makes from a remote
+  branch.
+- "Behind" in the notes of start and finish counts against the branch's configured upstream.
+- The palette lists the three starts only once git flow is set up. The toolbar's `Git flow`
+  button waits while a write runs, as its neighbours do.
+- The notice of a finish that stopped stays until it is dismissed.
+- The setup dialog says three more things under its fields: `The production and development
+  branches must be two different branches.`, `A prefix cannot be empty.`, and the core's own
+  refusals of a name or prefix that cannot be a reference name.
 
 ## Left to the builder
 
