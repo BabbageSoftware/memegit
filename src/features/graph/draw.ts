@@ -415,8 +415,10 @@ export function drawGraph(input: DrawInput): DrawResult {
   let cy = 0;
   let labels: RefLabel[] = [];
   let laneColour = "";
-  // The row in hand holds the drag's target: its pill gets the ring.
+  // The row in hand holds the drag's target: its pill gets the ring, stroked after the
+  // row's connector line so the line does not cross it (where it is kept until then).
   let ringed = false;
+  const ring: { at: { kind: RefKind; x: number; w: number } | null } = { at: null };
   const place: Place = (k, shown, x, w, ticked) => {
     if (k === GHOST) drawGhostLabel(ctx, theme, shown, x, w, cy);
     else if (k === COUNT) {
@@ -425,7 +427,7 @@ export function drawGraph(input: DrawInput): DrawResult {
     } else {
       const kind = ticked ? "Head" : labels[k].kind;
       drawLabel(ctx, theme, shown, kind, laneColour, x, w, cy);
-      if (ringed && labels[k].kind === "Local" && labels[k].name === target!.name) drawRing(ctx, theme, kind, x, w, cy);
+      if (ringed && labels[k].kind === "Local" && labels[k].name === target!.name) ring.at = { kind, x, w };
     }
   };
   for (let i = first; i < last; i++) {
@@ -452,6 +454,11 @@ export function drawGraph(input: DrawInput): DrawResult {
       ctx.moveTo(x, cy);
       ctx.lineTo(to, cy);
       ctx.stroke();
+      // Only the ringed row has one: a ringed row has labels, so it comes here.
+      if (ringed && ring.at !== null) {
+        drawRing(ctx, theme, ring.at.kind, ring.at.x, ring.at.w, cy);
+        ring.at = null;
+      }
     }
     if (summaryRoom > 0) {
       ctx.fillStyle = theme.fg;

@@ -2172,6 +2172,16 @@ test("with a target, the frame rings that branch's pill on that row only; with n
   expect(count("roundRect")).toBe(plain);
 });
 
+test("on the ringed row the ring is stroked after the connector line, so the line does not cross it", () => {
+  const a = withRefs([local("main"), local("feature")], 0);
+  drawRows([a], { target: { oid: a.oid, name: "feature" } });
+  const ring = calls.findIndex((c) => c.name === "roundRect" && c.args[3] === 22);
+  const connector = calls.map((c, i) => (c.name === "lineTo" && c.args[1] === cyOf(0) ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
+  expect(connector).toBeGreaterThan(-1);
+  expect(ring).toBeGreaterThan(connector);
+  expect(calls.slice(ring).find((c) => c.name === "stroke")?.stroke).toBe("accent");
+});
+
 test("the graph column is at least 56 px, grows with the lanes, and keeps the 40 % cap in a narrow graph", () => {
   expect(graphColumnWidth(1, 800, 160)).toBe(56);
   expect(graphColumnWidth(3, 800, 160)).toBe(56);
