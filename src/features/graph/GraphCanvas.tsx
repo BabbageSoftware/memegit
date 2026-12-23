@@ -38,17 +38,44 @@
  * while dragging. What is dragged is held by name and commit id, never by row. Such a
  * press cancels its `mousedown`'s default (no text selection to scroll the graph by
  * itself), so it gives the scroller the focus itself.
+ *
+ * Hovering a row's part of the branch column for 120 ms, when that row hides something
+ * there (a name cut, a `+N`), shows a card over the row with every label in full
+ * (`HoverCard`). It is the one listener for pointer movement with no button down: it does
+ * arithmetic on a box read on resize and scroll, and touches state only when the row or
+ * the side of the column under the pointer changes. A press on the card does what a press
+ * on the row does; leaving the row and the card, a scroll, a key, a press elsewhere, a drag
+ * and new rows hide it.
  */
-import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
 import { commands, type GraphLength, type GraphRow, type GraphScope, type HeadState, type RefLabel, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
-import { watchPress, type DragSource } from "../drag/drag";
+import { currentDrag, useDrag, watchPress, type DragSource } from "../drag/drag";
 import { currentGhost, subscribeGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
 import { notifyInfo } from "../oplog/Notice";
 import type { CommitTarget } from "../refs/actions";
-import { BAR_WIDTH, currentBranch, drawGraph, GRAPH_MIN, labelAt, PAD, readTheme, REFS_DEFAULT, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme, visibleRange } from "./draw";
+import {
+  BAR_WIDTH,
+  currentBranch,
+  drawGraph,
+  fullLabels,
+  GRAPH_MIN,
+  hiddenLabels,
+  labelAt,
+  PAD,
+  paintColour,
+  PILL_HEIGHT,
+  PILL_STYLES,
+  readTheme,
+  REFS_DEFAULT,
+  ROW_HEIGHT,
+  TextFitter,
+  type CurrentBranch,
+  type Theme,
+  visibleRange,
+} from "./draw";
 import { endLine, NO_EMAIL, noneMine, olderThanLoaded, SHOWING_ALL } from "./limitText";
 import { createRowCache, type RowCache } from "./rowCache";
 
@@ -139,6 +166,16 @@ const END_LEFT = `calc(var(--mg-refs-col) + var(--mg-graph-col, ${GRAPH_MIN}px) 
 /** The rightmost px of the scroller, where the scrollbar is drawn: no drag starts there. */
 const SCROLLBAR = 16;
 
+/** How long the pointer rests on a row's part of the branch column before its card shows. */
+const HOVER_MS = 120;
+/** The card's border and padding: its first pill sits where the row's first pill is drawn. */
+const CARD_EDGE = 5;
+/** Between the card's pills, as between the row's. */
+const CARD_GAP = 4;
+
+/** The row whose card is shown. */
+type HoverTarget = { index: number; oid: string };
+
 type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs" | "head" | "onGraphWidth"> & {
   onLive: (text: string) => void;
   /**
@@ -146,6 +183,8 @@ type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onI
    * not a complete Mine graph with no rows.
    */
   onEnd: (end: { row: number; text: string } | null) => void;
+  /** The hover card shows for a row, or hides (`null`). */
+  onCard: (card: HoverTarget | null) => void;
 };
 
 export function GraphCanvas({
@@ -170,8 +209,9 @@ export function GraphCanvas({
   const viewRef = useRef<GraphView | null>(null);
   const [live, setLive] = useState("");
   const [end, setEnd] = useState<{ row: number; text: string } | null>(null);
-  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onLive: setLive, onEnd: setEnd });
-  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onLive: setLive, onEnd: setEnd };
+  const [card, setCard] = useState<HoverTarget | null>(null);
+  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onLive: setLive, onEnd: setEnd, onCard: setCard });
+  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onLive: setLive, onEnd: setEnd, onCard: setCard };
   const selected = useRef(selectedOid);
   selected.current = selectedOid;
   const restoreTop = useRef(scrollTop);
@@ -188,6 +228,7 @@ export function GraphCanvas({
       viewRef.current = null;
       setLive("");
       setEnd(null);
+      setCard(null);
     };
   }, [repoId]);
 
@@ -231,7 +272,7 @@ export function GraphCanvas({
         // `outline-none` sets Tailwind 4's `--tw-outline-style: none`, which `outline-2` reads:
         // `outline-solid` sets the style back, or the ring would never show.
         className="absolute inset-0 overflow-x-hidden overflow-y-auto outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-accent"
-        onScroll={() => viewRef.current?.schedule()}
+        onScroll={() => viewRef.current?.scrolled()}
         // Scrolling by hand (wheel or scrollbar) cancels a pending reveal.
         onWheel={() => viewRef.current?.cancelReveal()}
         onPointerDown={(e: PointerEvent) => {
@@ -261,9 +302,89 @@ export function GraphCanvas({
           </p>
         )}
       </div>
+      {card && viewRef.current && <HoverCard view={viewRef.current} target={card} repoId={repoId} />}
       <div id={`graph-selection-${repoId}`} aria-live="polite" className="sr-only">
         {live}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Every label of a hovered row, in full, one pill per line, over the row: its first pill
+ * where the row's first pill is drawn, in the canvas's colours and shapes. Mouse only
+ * (`aria-hidden`; the left panel lists every reference). Rendered when it shows and hides,
+ * never per pointer move.
+ */
+function HoverCard({ view, target, repoId }: { view: GraphView; target: HoverTarget; repoId: RepoId }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const card = view.card(target);
+  // A drag hides the card when it starts.
+  const dragging = useDrag(repoId) !== null;
+  useEffect(() => {
+    if (dragging) view.hideCard();
+  }, [dragging, view]);
+  useEffect(() => {
+    const el = ref.current!;
+    view.setCardElement(el);
+    const leave = (e: globalThis.PointerEvent) => view.leftCard(e);
+    el.addEventListener("pointerleave", leave);
+    return () => {
+      el.removeEventListener("pointerleave", leave);
+      view.setCardElement(null);
+    };
+  }, [view]);
+  // A name cut by the section's width carries the whole name as its title.
+  useLayoutEffect(() => {
+    for (const pill of ref.current!.querySelectorAll<HTMLElement>("[data-label-index]")) {
+      if (pill.scrollWidth > pill.clientWidth) pill.title = pill.dataset.name!;
+    }
+  }, [target]);
+  if (card === null) return null;
+  const { labels, theme, lane, top, maxHeight } = card;
+  return (
+    <div
+      ref={ref}
+      data-hover-card=""
+      aria-hidden="true"
+      style={{ left: PAD - CARD_EDGE, top, maxWidth: `calc(100% - ${PAD - CARD_EDGE}px)`, maxHeight, font: theme.font, gap: CARD_GAP }}
+      className="absolute z-5 flex flex-col items-start overflow-x-hidden overflow-y-auto rounded border border-line bg-raised p-1 shadow-md"
+      onPointerDown={(e: PointerEvent) => {
+        const pill = (e.target as Element).closest<HTMLElement>("[data-label-index]");
+        view.pressCard(e.nativeEvent, target, pill === null ? null : labels[Number(pill.dataset.labelIndex)]);
+      }}
+      onClick={() => view.chooseCard(target)}
+      // The card is not inside the scroller: a wheel on it scrolls the graph, which hides it.
+      onWheel={(e) => view.wheelCard(e.deltaY, e.deltaMode)}
+      onContextMenu={(e: MouseEvent) => {
+        e.preventDefault();
+        view.menuCard(target, e.clientX, e.clientY);
+      }}
+    >
+      {labels.map(({ label, ticked }, i) => {
+        const style = PILL_STYLES[ticked ? "Head" : label.kind];
+        const fill = style.fill === null ? "transparent" : paintColour(style.fill, theme, lane);
+        const name = ticked ? card.tick : label.name;
+        return (
+          <span
+            key={i}
+            data-label-index={i}
+            data-name={name}
+            style={{
+              height: PILL_HEIGHT,
+              lineHeight: `${PILL_HEIGHT - 2}px`,
+              padding: "0 3px",
+              borderRadius: style.radius,
+              border: `1px solid ${style.stroke === null ? fill : paintColour(style.stroke, theme, lane)}`,
+              background: fill,
+              color: paintColour(style.text, theme, lane),
+            }}
+            className="block max-w-full shrink-0 truncate"
+          >
+            {name}
+          </span>
+        );
+      })}
     </div>
   );
 }
@@ -338,6 +459,24 @@ class GraphView {
   private meta = true;
   /** The width the scroller's scrollbar takes, as last told to the owner. */
   private scrollbar = 0;
+  /**
+   * The scroller's box and scroll position as the hover listener reads them: read again on
+   * the first move after a resize, a scroll or the pointer entering, never per move.
+   */
+  private boxStale = true;
+  private boxLeft = 0;
+  private boxTop = 0;
+  private boxScroll = 0;
+  private boxHeight = 0;
+  /** How far the History section's top is above the scroller's: the card may grow up to it. */
+  private boxAbove = 0;
+  /** The row and side of the branch column under the pointer, as last seen; -1: none. */
+  private hoverIndex = -1;
+  private hoverColumn = false;
+  private hoverTimer = 0;
+  /** The row whose card shows; null when none does. */
+  private shown: HoverTarget | null = null;
+  private cardElement: HTMLElement | null = null;
 
   constructor(
     private readonly id: RepoId,
@@ -366,8 +505,19 @@ class GraphView {
     });
     themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     this.stops.push(() => themeWatch.disconnect());
+    scroller.addEventListener("pointermove", this.hoverMove, { passive: true });
+    scroller.addEventListener("pointerenter", this.hoverEnter);
+    scroller.addEventListener("pointerleave", this.hoverLeave);
+    this.stops.push(() => {
+      scroller.removeEventListener("pointermove", this.hoverMove);
+      scroller.removeEventListener("pointerenter", this.hoverEnter);
+      scroller.removeEventListener("pointerleave", this.hoverLeave);
+    });
     if (typeof ResizeObserver !== "undefined") {
-      const sizeWatch = new ResizeObserver(() => this.schedule());
+      const sizeWatch = new ResizeObserver(() => {
+        this.boxStale = true;
+        this.schedule();
+      });
       sizeWatch.observe(scroller);
       this.stops.push(() => sizeWatch.disconnect());
     }
@@ -375,6 +525,7 @@ class GraphView {
   }
 
   dispose() {
+    this.endHover();
     this.disposed = true;
     cancelAnimationFrame(this.frame);
     this.cache.dispose();
@@ -384,6 +535,7 @@ class GraphView {
   setRefsWidth(width: number) {
     if (width === this.refsWidth) return;
     this.refsWidth = width;
+    this.endHover();
     this.schedule();
   }
 
@@ -391,6 +543,7 @@ class GraphView {
   setCurrent(name: string | null) {
     if (name === (this.current?.name ?? null)) return;
     this.current = name === null ? null : currentBranch(name);
+    this.endHover();
     this.schedule();
   }
 
@@ -427,7 +580,11 @@ class GraphView {
     // Answers and events about one graph arrive in any order: within a generation the
     // view never goes back to fewer rows, nor from complete to walking.
     if (!replaced && len.generation === this.generation && (len.known < this.known || (this.complete && !len.complete))) return;
-    if (replaced) this.held = Math.max(this.held, this.shownRows);
+    if (replaced) {
+      this.held = Math.max(this.held, this.shownRows);
+      // Its rows are other commits: the card of a row of the graph before goes.
+      this.endHover();
+    }
     const email = len.email ?? null;
     if (replaced && this.scope !== null && len.scope !== this.scope) this.scopeChanged();
     const told = len.scope !== this.scope || len.limit !== this.limit || email !== this.email;
@@ -703,6 +860,151 @@ class GraphView {
     if (watchPress(this.id, e, this.scroller, () => this.dragAt(e.clientX, e.clientY))) this.scroller.focus();
   }
 
+  /** The scroller scrolled: a frame is drawn, and the hover card goes with the row it was on. */
+  scrolled() {
+    this.boxStale = true;
+    this.endHover();
+    this.schedule();
+  }
+
+  /** The hover listener: with no button down and no drag, a changed row or side of the column, and nothing else, does work. */
+  private readonly hoverMove = (e: globalThis.PointerEvent) => {
+    if (e.buttons !== 0 || currentDrag() !== null) return;
+    this.hoverAt(e.clientX, e.clientY);
+  };
+
+  private readonly hoverEnter = () => {
+    this.boxStale = true;
+  };
+
+  /** Leaving the scroller for anything but the card ends the hover. */
+  private readonly hoverLeave = (e: globalThis.PointerEvent) => {
+    const to = e.relatedTarget;
+    if (this.cardElement !== null && to instanceof Node && this.cardElement.contains(to)) return;
+    this.endHover();
+  };
+
+  private hoverAt(clientX: number, clientY: number) {
+    if (this.boxStale) this.readBox();
+    const index = Math.floor((clientY - this.boxTop + this.boxScroll) / ROW_HEIGHT);
+    const x = clientX - this.boxLeft;
+    const column = x >= 0 && x < this.refsWidth;
+    if (index === this.hoverIndex && column === this.hoverColumn) return;
+    this.hoverIndex = index;
+    this.hoverColumn = column;
+    this.hideCard();
+    if (!column || index < 0 || index >= this.known) return;
+    const row = this.cache.get(index);
+    if (!row || row.refs.length === 0 || !hiddenLabels(row, this.refsWidth, this.current, this.text)) return;
+    this.hoverTimer = window.setTimeout(() => this.showCard(index), HOVER_MS);
+  }
+
+  private readBox() {
+    const s = this.scroller;
+    const box = s.getBoundingClientRect();
+    this.boxLeft = box.left;
+    this.boxTop = box.top;
+    this.boxScroll = s.scrollTop;
+    this.boxHeight = s.clientHeight;
+    // The graph's own box sits in the History section (its offset parent).
+    this.boxAbove = s.parentElement?.offsetTop ?? 0;
+    this.boxStale = false;
+  }
+
+  private showCard(index: number) {
+    this.hoverTimer = 0;
+    const row = this.cache.get(index);
+    if (this.disposed || !row) return;
+    this.shown = { index, oid: row.oid };
+    window.addEventListener("keydown", this.hideCard, true);
+    window.addEventListener("pointerdown", this.pressOutside, true);
+    this.hooks.current.onCard(this.shown);
+  }
+
+  /** Hides the card and drops a pending one; the row under the pointer stays as seen. */
+  readonly hideCard = () => {
+    if (this.hoverTimer) {
+      clearTimeout(this.hoverTimer);
+      this.hoverTimer = 0;
+    }
+    if (this.shown === null) return;
+    this.shown = null;
+    window.removeEventListener("keydown", this.hideCard, true);
+    window.removeEventListener("pointerdown", this.pressOutside, true);
+    this.hooks.current.onCard(null);
+  };
+
+  /** Hides the card and forgets the row under the pointer: the next move looks again. */
+  private endHover() {
+    this.hoverIndex = -1;
+    this.hideCard();
+  }
+
+  private readonly pressOutside = (e: globalThis.PointerEvent) => {
+    const at = e.target;
+    if (this.cardElement !== null && at instanceof Node && this.cardElement.contains(at)) return;
+    this.hideCard();
+  };
+
+  setCardElement(el: HTMLElement | null) {
+    this.cardElement = el;
+  }
+
+  /** The pointer left the card: kept only when it is back on the same row's part of the column. */
+  leftCard(e: globalThis.PointerEvent) {
+    const to = e.relatedTarget;
+    if (e.buttons === 0 && to instanceof Node && this.scroller.contains(to)) this.hoverAt(e.clientX, e.clientY);
+    else this.endHover();
+  }
+
+  /** What the card of `target` shows and where; null when its row is no longer there. */
+  card(target: HoverTarget) {
+    const row = this.cache.get(target.index);
+    if (!row || row.oid !== target.oid) return null;
+    const labels = fullLabels(row, this.current);
+    const lines = labels.length;
+    const height = 2 * CARD_EDGE + lines * PILL_HEIGHT + (lines - 1) * CARD_GAP;
+    const rowTop = target.index * ROW_HEIGHT - this.boxScroll;
+    let top = rowTop;
+    // Past the bottom edge: it grows upward from the row, never above the History section.
+    if (top + height > this.boxHeight) top = Math.max(rowTop + ROW_HEIGHT - height, -this.boxAbove);
+    return {
+      labels,
+      tick: this.current?.text ?? "",
+      theme: this.theme,
+      lane: this.theme.lanes[row.color % this.theme.lanes.length],
+      top,
+      maxHeight: this.boxAbove + this.boxHeight,
+    };
+  }
+
+  /** A press on the card: as a press on that label's pill in the row (`label`), or on the row (null). */
+  pressCard(e: globalThis.PointerEvent, target: HoverTarget, label: { label: RefLabel; ticked: boolean } | null) {
+    const row = this.cache.get(target.index);
+    if (!row || row.oid !== target.oid) return;
+    if (watchPress(this.id, e, this.scroller, () => this.sourceFor(row, label?.label ?? null))) this.scroller.focus();
+  }
+
+  /** A click on the card chooses its row, as a click on the row does. */
+  chooseCard(target: HoverTarget) {
+    const row = this.cache.get(target.index);
+    if (row && row.oid === target.oid) this.choose(target.index, row);
+  }
+
+  /** A wheel turned over the card scrolls the graph by as much (lines are rows). */
+  wheelCard(deltaY: number, deltaMode: number) {
+    this.cancelReveal();
+    this.scroller.scrollTop += deltaMode === 0 ? deltaY : deltaY * ROW_HEIGHT;
+  }
+
+  /** A secondary click on the card: the row's menu at the pointer. */
+  menuCard(target: HoverTarget, clientX: number, clientY: number) {
+    const row = this.cache.get(target.index);
+    this.hideCard();
+    if (!row || row.oid !== target.oid) return;
+    this.hooks.current.onMenu?.({ oid: row.oid, summary: row.summary, isMerge: row.is_merge }, clientX, clientY);
+  }
+
   /** What a press at a point drags: a reference by its pill, else the row's commit; null for nothing. */
   private dragAt(clientX: number, clientY: number): DragSource | null {
     const s = this.scroller;
@@ -715,7 +1017,11 @@ class GraphView {
     if (!row) return null;
     // Laid out as drawn: with the ghost's pill when this row carries it.
     const ghost = this.ghost?.label?.oid === row.oid ? this.ghost.label.text : null;
-    const label = labelAt(row, x, this.refsWidth, this.current, ghost, this.text);
+    return this.sourceFor(row, labelAt(row, x, this.refsWidth, this.current, ghost, this.text));
+  }
+
+  /** What a press on `row` drags: `label`'s reference when it may be dragged, else the commit. */
+  private sourceFor(row: GraphRow, label: RefLabel | null): DragSource {
     if (label && this.draggable(label)) {
       const { name, kind } = label;
       const oid = row.oid;
