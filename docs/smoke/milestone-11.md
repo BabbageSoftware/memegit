@@ -502,7 +502,9 @@ right as it goes, so every pill of Third shows.
     Second opens, and Third stays selected. Press **Esc**. Control-click the tab of
     another open repository (open one from the toolbar if `look` is the only tab):
     nothing happens and `look` stays the active tab. Control-click in the `Filter` field:
-    the system's Cut, Copy and Paste menu. Press **Esc**.
+    the system's Cut, Copy and Paste menu. Press **Esc**. Then Control-click
+    `typo-for-play-gy` under `LOCAL` and at once click it once without Control (its menu
+    closes): nothing switches (no receipt, and `git branch --show-current` prints `main`).
 12. [ ] **The keyboard, as before.** Click `typo-for-play-gy` under `LOCAL` and press
     **Shift+F10**: its menu opens under the line. Press **Esc**. Click Third in the graph
     and press **Shift+F10**: the commit's menu opens under the row. Press **Esc**.

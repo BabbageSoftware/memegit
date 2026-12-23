@@ -5,10 +5,17 @@
  * opens a menu of its own there, so a place nobody thought of gets no menu at all.
  *
  * A secondary press (and a Control-press, which macOS turns into a right-click) outside
- * text entry also has its `mousedown` default cancelled: it moves no focus and no text
- * selection. The `contextmenu` that follows still comes (WebKit sends it whatever the
- * press's default). A Control-click's `click` and `dblclick` are stopped there too, so the
+ * text entry also has its `mousedown` default cancelled, so the press does not move the
+ * focus. The `contextmenu` that follows still comes (WebKit sends it whatever the press's
+ * default). A Control-click's `click` and `dblclick` are stopped there too, so the
  * right-click it is selects, jumps and switches nothing.
+ *
+ * macOS counts a Control-click in the click count as it counts any left press, so a plain
+ * click soon after one arrives as the second of a series (`detail` 2) and is followed by a
+ * `dblclick` without `ctrlKey`. A series begun by a secondary or a Control-press outside
+ * text entry is therefore marked: while it is, a `dblclick`, and a `click` with `detail`
+ * above 1, are stopped too. The next plain primary press with `detail` 1 (any new series)
+ * clears the mark.
  *
  * Text entry is `TEXT_ENTRY`, the selector of the cursor rule set's text cursor
  * (`styles/theme.css`, `@layer base`); a test pins the two equal. As there, a button or a
@@ -51,11 +58,21 @@ export function installContextGuard(): () => void {
   const menu = (e: MouseEvent) => {
     if (!keepsSystemMenu(e.target)) e.preventDefault();
   };
+  // The click series under way began with a right click (a secondary or a Control-press).
+  let rightSeries = false;
   const press = (e: MouseEvent) => {
-    if ((e.button !== 0 || e.ctrlKey) && !keepsSystemMenu(e.target)) e.preventDefault();
+    const right = e.button !== 0 || e.ctrlKey;
+    if (!right) {
+      if (e.detail <= 1) rightSeries = false;
+      return;
+    }
+    if (keepsSystemMenu(e.target)) return;
+    rightSeries = true;
+    e.preventDefault();
   };
   const click = (e: MouseEvent) => {
-    if (!e.ctrlKey || keepsSystemMenu(e.target)) return;
+    const ofRightSeries = rightSeries && (e.type === "dblclick" || e.detail > 1);
+    if ((!e.ctrlKey && !ofRightSeries) || keepsSystemMenu(e.target)) return;
     e.preventDefault();
     e.stopPropagation();
   };

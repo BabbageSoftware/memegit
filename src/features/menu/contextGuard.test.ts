@@ -97,6 +97,45 @@ test("a Control-click's click and double-click reach no handler outside text ent
   expect(fieldClicks).toBe(1);
 });
 
+test("a plain click right after a Control-click is the series' second: it and the double-click that follows reach no handler", () => {
+  const el = place("<button>feat/x</button>");
+  const seen: string[] = [];
+  el.addEventListener("click", (e) => seen.push(`click ${e.detail}`));
+  el.addEventListener("dblclick", () => seen.push("dblclick"));
+  prevented(el, "mousedown", { button: 0, ctrlKey: true, detail: 1 });
+  prevented(el, "click", { ctrlKey: true, detail: 1 });
+  prevented(el, "mousedown", { button: 0, detail: 2 });
+  expect(prevented(el, "click", { detail: 2 })).toBe(true);
+  expect(prevented(el, "dblclick", { detail: 2 })).toBe(true);
+  expect(seen).toEqual([]);
+});
+
+test("after a right press, a fresh double-click (its first press counted 1) goes through", () => {
+  const el = place("<button>feat/x</button>");
+  const seen: string[] = [];
+  el.addEventListener("click", (e) => seen.push(`click ${e.detail}`));
+  el.addEventListener("dblclick", () => seen.push("dblclick"));
+  prevented(place("<div>row</div>"), "mousedown", { button: 2, detail: 1 });
+  for (const detail of [1, 2]) {
+    prevented(el, "mousedown", { button: 0, detail });
+    prevented(el, "click", { detail });
+  }
+  expect(prevented(el, "dblclick", { detail: 2 })).toBe(false);
+  expect(seen).toEqual(["click 1", "click 2", "dblclick"]);
+});
+
+test("in text entry a Control-press marks no series: the click and double-click after it go through", () => {
+  const field = place("<input>");
+  const seen: string[] = [];
+  field.addEventListener("click", (e) => seen.push(`click ${e.detail}`));
+  field.addEventListener("dblclick", () => seen.push("dblclick"));
+  prevented(field, "mousedown", { button: 0, ctrlKey: true, detail: 1 });
+  prevented(field, "mousedown", { button: 0, detail: 2 });
+  prevented(field, "click", { detail: 2 });
+  expect(prevented(field, "dblclick", { detail: 2 })).toBe(false);
+  expect(seen).toEqual(["click 2", "dblclick"]);
+});
+
 test("stopped, it cancels nothing", () => {
   stop();
   stop = () => {};
