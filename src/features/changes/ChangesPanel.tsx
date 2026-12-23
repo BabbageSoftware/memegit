@@ -36,12 +36,12 @@
  */
 import { createPortal } from "react-dom";
 import { chooseMember } from "../layout/panelState";
-import { useEffect, useRef, useState } from "react";
-import { commands, type FileChange, type FileDiff, type LineSelection, type RepoId, type Status } from "../../ipc/bindings";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { commands, type FileChange, type FileDiff, type HeadState, type LineSelection, type RepoId, type Status } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { stageIfMeasuring, stagedListPainted } from "../../measure/measure";
-import { KIND_LETTER } from "../commit/CommitDetails";
+import { KIND_LETTER, KIND_LETTER_CLASS } from "../commit/CommitDetails";
 import { confirm } from "../confirm/confirm";
 import { askCover } from "../confirm/cover";
 import { ConflictEditor } from "../conflicts/ConflictEditor";
@@ -54,6 +54,7 @@ import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { stageAllAction, unstageAllAction, writeWholeFiles, type PanelHooks } from "../actions/repoActions";
 import { busyText, type Action } from "../actions/types";
+import { describeHead } from "../status/head";
 import { CommitBox } from "./CommitBox";
 import { FileList } from "./FileList";
 import { onChangesRequest } from "./requests";
@@ -63,6 +64,8 @@ type Props = {
   repoId: RepoId;
   /** Where the diff is shown; below the lists when absent. */
   diffHost?: HTMLElement | null;
+  /** HEAD as the workspace last read it, for the top line; null until it has. */
+  head?: HeadState | null;
 };
 
 type Side = "Unstaged" | "Staged";
@@ -76,7 +79,7 @@ type PendingDiscard = { file: FileChange; staged: boolean; withdraw: AbortContro
 /** An untracked folder entry: it has no diff of its own. */
 const isFolder = (path: string) => path.endsWith("/");
 
-export function ChangesPanel({ repoId, diffHost }: Props) {
+export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
   const [status, setStatus] = useState<Status | null>(null);
   const [statusFailed, setStatusFailed] = useState(false);
   const running = useWriteInFlight(repoId);
@@ -238,6 +241,9 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
     };
   }, [repoId]);
 
+  // Once per status, not per render: the different paths in the three lists.
+  const changed = useMemo(() => (status ? countPaths(status) : 0), [status]);
+
   // Measurement mode only: the stage timing waits for the staged list's repaint.
   useEffect(() => {
     if (!status) return;
@@ -379,6 +385,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
   const unstageAll = unstageAllAction(repoId, status, busyText(running), { panel });
   return (
     <div className="flex h-full min-h-0 flex-col text-sm">
+      <TopLine changed={changed} head={head} />
       <div ref={scroller} data-file-scroller="" className="min-h-0 flex-1 overflow-y-auto pb-2">
         {status.conflicted.length > 0 && (
           <>
@@ -389,7 +396,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
               items={status.conflicted}
               itemKey={(path) => path}
               scroller={scroller}
-              rowClassName="flex items-center hover:bg-bg"
+              rowClassName="flex items-center hover:bg-raised"
               row={(path) => (
                 <button
                   aria-current={conflict === path ? "true" : undefined}
@@ -397,7 +404,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
                   className="flex h-full min-w-0 flex-1 items-center gap-2 pr-3 pl-3 text-left aria-[current=true]:text-accent"
                   onClick={() => openConflict(path)}
                 >
-                  <span aria-label="Conflicted" className="w-3 shrink-0 text-center font-mono text-xs text-accent">
+                  <span aria-label="Conflicted" className={KIND_LETTER_CLASS.Conflicted}>
                     {KIND_LETTER.Conflicted}
                   </span>
                   <span className="truncate">{path}</span>
@@ -412,14 +419,14 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
         <ListHeading
           title="Unstaged"
           count={status.unstaged.length}
-          action={stageAll && <HeadingButton action={stageAll} />}
+          action={stageAll && <HeadingButton action={stageAll} filled />}
         />
         <FileList
           label="Unstaged changes"
           items={status.unstaged}
           itemKey={(f) => f.path}
           scroller={scroller}
-          rowClassName="group flex items-center hover:bg-bg"
+          rowClassName="group flex items-center hover:bg-raised"
           row={(f) => (
             <FileRow
               file={f}
@@ -451,7 +458,7 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
           items={status.staged}
           itemKey={(f) => f.path}
           scroller={scroller}
-          rowClassName="group flex items-center hover:bg-bg"
+          rowClassName="group flex items-center hover:bg-raised"
           row={(f) => (
             <FileRow file={f} chosen={current?.side === "Staged" && current.path === f.path} onOpen={() => open({ side: "Staged", path: f.path })}>
               <RowButton
@@ -467,12 +474,42 @@ export function ChangesPanel({ repoId, diffHost }: Props) {
         />
       </div>
       <CommitBox repoId={repoId} hasStaged={status.staged.length > 0} busy={writing} write={(op) => write("Committing", op)} />
-      {bottom && (diffHost ? createPortal(bottom, diffHost) : <div className="h-1/2 shrink-0 border-t border-border">{bottom}</div>)}
+      {bottom && (diffHost ? createPortal(bottom, diffHost) : <div className="h-1/2 shrink-0 border-t border-line">{bottom}</div>)}
     </div>
   );
 }
 
 const isStaged = (s: Status, path: string) => s.staged.some((g) => g.path === path);
+
+/** How many different paths `s` lists: a file both staged and unstaged counts once. */
+function countPaths(s: Status): number {
+  if (s.conflicted.length === 0 && (s.staged.length === 0 || s.unstaged.length === 0)) return s.staged.length + s.unstaged.length;
+  const seen = new Set<string>(s.conflicted);
+  for (const f of s.staged) seen.add(f.path);
+  let n = seen.size;
+  for (const f of s.unstaged) if (!seen.has(f.path)) n++;
+  return n;
+}
+
+/** How many files changed, and on which branch: a pill, or HEAD in words when it is not on one. */
+function TopLine({ changed, head }: { changed: number; head: HeadState | null }) {
+  const words = changed === 0 ? "No changes" : changed === 1 ? "1 changed file" : `${changed} changed files`;
+  const branch = head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
+  return (
+    <p
+      data-testid="changes-top-line"
+      className="flex h-7 shrink-0 items-center gap-1.5 overflow-hidden border-b border-line bg-raised px-3 text-xs whitespace-nowrap text-fg"
+    >
+      <span className="shrink-0">{head ? `${words} on` : words}</span>
+      {head &&
+        (branch !== null ? (
+          <span className="min-w-0 truncate rounded-sm bg-accent px-1.5 text-bg">{oneLine(branch)}</span>
+        ) : (
+          <span className="min-w-0 truncate text-fg-muted">{oneLine(describeHead(head))}</span>
+        ))}
+    </p>
+  );
+}
 
 /**
  * Whether the file a Discard confirmation asked about is still that file in status `s`:
@@ -542,12 +579,17 @@ function discardWording(file: FileChange, s: Status, undoable: boolean) {
   };
 }
 
-/** A list's whole-list action, beside its heading. */
-function HeadingButton({ action }: { action: Action }) {
+const HEADING_BUTTON = {
+  filled: "rounded-sm bg-ok px-2 text-xs font-medium text-bg hover:brightness-110 disabled:opacity-50 disabled:hover:brightness-100",
+  outlined: "rounded-sm border border-border px-2 text-xs text-fg hover:bg-surface disabled:opacity-50 disabled:hover:bg-transparent",
+};
+
+/** A list's whole-list action, beside its heading: filled for Stage all, outlined otherwise. */
+function HeadingButton({ action, filled = false }: { action: Action; filled?: boolean }) {
   return (
     <button
       disabled={action.disabled !== null}
-      className="rounded px-1.5 text-xs font-normal tracking-normal normal-case hover:bg-bg hover:text-fg disabled:opacity-50"
+      className={filled ? HEADING_BUTTON.filled : HEADING_BUTTON.outlined}
       onClick={() => action.run()}
     >
       {action.short ?? action.label}
@@ -555,9 +597,14 @@ function HeadingButton({ action }: { action: Action }) {
   );
 }
 
+/**
+ * A 26 px bar that stays at the top of the scroller while its list scrolls under it; a
+ * later heading covers an earlier one. It is a sibling of its list, and a sticky element
+ * keeps its place in the flow, so the lists' offsets (`FileList`) are not changed by it.
+ */
 function ListHeading({ title, count, action }: { title: string; count: number; action?: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between px-3 pt-2 pb-1">
+    <div className="sticky top-0 z-10 flex h-[26px] items-center justify-between border-b border-line bg-raised px-3">
       <h2 className="text-xs font-semibold tracking-wider text-fg-muted uppercase">
         {title} <span className="font-normal tabular-nums">{count}</span>
       </h2>
@@ -586,7 +633,7 @@ function FileRow({ file, intentToAdd, chosen, onOpen, children }: FileRowProps) 
         className="flex h-full min-w-0 flex-1 items-center gap-2 pl-3 text-left aria-[current=true]:text-accent"
         onClick={onOpen}
       >
-        <span aria-label={described} title={described} className="w-3 shrink-0 text-center font-mono text-xs text-fg-muted">
+        <span aria-label={described} title={described} className={KIND_LETTER_CLASS[file.kind]}>
           {KIND_LETTER[file.kind]}
         </span>
         {file.old_path && (

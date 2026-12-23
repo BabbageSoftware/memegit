@@ -14,6 +14,7 @@
   --color-accent: var(--mg-accent);
   --color-danger: var(--mg-danger);
   --color-ok: var(--mg-ok);
+  --color-warn: var(--mg-warn);
 }
 
 :root[data-theme="light"] {
@@ -65,6 +66,7 @@
   --mg-danger: var(--mg-lane-5);
   /* Positive actions (stage all, commit): the lane green. */
   --mg-ok: var(--mg-lane-6);
+  --mg-warn: var(--mg-lane-2);
   --mg-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
   --mg-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
   --mg-diff-add: color-mix(in srgb, var(--mg-lane-6) 16%, transparent);

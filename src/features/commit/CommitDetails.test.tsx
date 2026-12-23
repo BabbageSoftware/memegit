@@ -269,3 +269,11 @@ test("a commit of 10,000 files renders a bounded number of rows", async () => {
   expect(within(files()).getAllByRole("listitem").length).toBeLessThan(100);
   expect(screen.getByRole("heading", { name: /Changed files/ }).textContent).toContain("10000");
 });
+
+test("the header is on the raised colour and each kind letter has a colour as well as a letter", async () => {
+  const { container } = render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  const b = await screen.findByRole("button", { name: /src\/b\.ts/ });
+  expect(b.textContent).toBe("Msrc/b.ts");
+  expect((b.firstElementChild as HTMLElement).className).toContain("text-warn");
+  expect(container.querySelector("header")!.className).toContain("bg-raised");
+});

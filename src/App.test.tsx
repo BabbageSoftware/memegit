@@ -199,7 +199,7 @@ test("a tab that leaves the session is forgotten, also when its re-opened folder
   const old = { id: 4, name: "proj", path: "/work/proj", head: { Unborn: "main" } };
   commands.sessionRestore.mockResolvedValue({ tabs: [old], active: 0, recent: [], dropped: [] });
   render(<App />);
-  fireEvent.change(await screen.findByRole("textbox", { name: "Commit message" }), { target: { value: "Half written" } });
+  fireEvent.change(await screen.findByRole("textbox", { name: "Commit summary" }), { target: { value: "Half written" } });
   setDraft(4, "a.txt", { base: "", text: "edited" });
 
   // The folder was gone and is back: opening it gives the tab a new id.
@@ -213,7 +213,7 @@ test("a tab that leaves the session is forgotten, also when its re-opened folder
   expect(getDraft(4, "a.txt")).toBeUndefined();
   cleanup();
   render(<CommitBox repoId={4} hasStaged busy={false} write={() => Promise.resolve(true)} />);
-  expect((screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement).value).toBe("");
+  expect((screen.getByRole("textbox", { name: "Commit summary" }) as HTMLInputElement).value).toBe("");
 });
 
 const proj = { id: 4, name: "proj", path: "/work/proj", head: { Branch: "main" } };
