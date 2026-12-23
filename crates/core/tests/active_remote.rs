@@ -915,3 +915,106 @@ async fn an_upstream_the_fetch_refspec_does_not_map_is_still_pushed_to_and_pulle
         (Some("origin".into()), Some("trunk".into()))
     );
 }
+
+/// `.merge` values Git resolves but that are not a valid `refs/heads/NAME`, with `.remote`
+/// the active remote: "otherwise", so Push goes to `main` and Pull pulls `main` from the
+/// active remote; the raw value reaches no argument, log line, step or error.
+#[tokio::test(flavor = "current_thread")]
+async fn an_invalid_merge_is_otherwise_and_never_reaches_git_or_the_log() {
+    const TOKEN: &str = "ghp_SECRETTOKEN123";
+    let token_merge = format!("refs/heads/a:{TOKEN}");
+    let cases: Vec<(&str, bool)> = vec![
+        ("refs/heads/-x", false),
+        ("refs/heads/a..b", false),
+        ("refs/heads/x.lock", false),
+        ("refs/heads/", false),
+        (token_merge.as_str(), false),
+        ("refs/tags/x", false),
+        // A mirror-like refspec, under which Git resolves `refs/tags/x` too.
+        ("refs/tags/x", true),
+    ];
+    for (merge, mirror) in cases {
+        let (origin, _fork, local) = two_remotes();
+        if mirror {
+            local.git(&[
+                "config",
+                "--add",
+                "remote.origin.fetch",
+                "+refs/*:refs/remotes/origin/*",
+            ]);
+        }
+        local.git(&["config", "branch.main.merge", merge]);
+        let before = main_settings(&local);
+        assert_eq!(read_upstream(&local, "main"), (Some("origin".into()), None));
+        let (writer, oplog) = local.writer();
+        let mut shown = String::new();
+
+        match writer.pull(None, ignore(), &CancelToken::new()).await {
+            Ok(_) => {}
+            Err(e) => shown.push_str(&format!("{}\n{:?}\n", e.message, e.detail)),
+        }
+        let pull = last_command(&oplog, " pull");
+        assert!(
+            pull.ends_with(" pull --progress -- origin refs/heads/main"),
+            "{merge:?}: {pull}"
+        );
+
+        local.write("m.txt", merge.as_bytes());
+        let tip = local.commit("mine");
+        let target = writer.push_target(&CancelToken::new()).await.unwrap();
+        assert_eq!(target.branch, "main", "{merge:?}");
+        assert!(!target.sets_upstream, "{merge:?}");
+        match writer.push(None, None, ignore(), &CancelToken::new()).await {
+            Ok(()) => assert_eq!(rev(&origin, "refs/heads/main"), tip, "{merge:?}"),
+            Err(e) => panic!("{merge:?}: {e:?}"),
+        }
+        let push = last_command(&oplog, " push ");
+        assert!(
+            push.ends_with(
+                " push --progress --porcelain --no-follow-tags -- origin \
+                 refs/heads/main:refs/heads/main"
+            ),
+            "{merge:?}: {push}"
+        );
+        assert_eq!(main_settings(&local), before, "{merge:?}");
+        let all = format!(
+            "{shown}\n{}\n{:?}\n{target:?}",
+            logged(&oplog),
+            writer.steps()
+        );
+        assert!(!all.contains(TOKEN), "{merge:?}: {all}");
+        if merge != "refs/heads/" {
+            assert!(!all.contains(merge), "{merge:?}: {all}");
+        }
+    }
+}
+
+/// Several `.merge` values (`git config --add`): the shared decision takes none of them
+/// (Git's `pull` would merge every one), so the read names no branch and Push goes to
+/// `main`; the two agree.
+#[tokio::test(flavor = "current_thread")]
+async fn several_merge_values_name_no_branch_on_both_sides() {
+    let (origin, _fork, local) = two_remotes();
+    local.git(&["push", "-q", "origin", "main:trunk"]);
+    local.git(&["config", "branch.main.merge", "refs/heads/trunk"]);
+    local.git(&["config", "--add", "branch.main.merge", "refs/heads/main"]);
+    assert_eq!(read_upstream(&local, "main"), (Some("origin".into()), None));
+    local.write("m.txt", b"m\n");
+    let tip = local.commit("mine");
+    let trunk_was = rev(&origin, "refs/heads/trunk");
+    let (writer, oplog) = local.writer();
+    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    assert_eq!(target.branch, "main");
+    assert!(!target.sets_upstream);
+    writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&origin, "refs/heads/main"), tip);
+    assert_eq!(rev(&origin, "refs/heads/trunk"), trunk_was);
+    writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert!(last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"));
+}
