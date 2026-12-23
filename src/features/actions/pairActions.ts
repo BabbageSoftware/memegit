@@ -12,13 +12,19 @@
  * so nothing between the two steps reads stale state. No reset is offered behind a switch.
  * A branch or tag dropped on B also offers merging the current branch C into B, by C's full
  * name as it was when the entries were built.
+ *
+ * When the switch succeeded and the second write did not (it failed, was cancelled or was
+ * refused), one information notice says that the switch ran: the second write's own failure
+ * notice, if any, says only what failed. A conflict is a result (`ok`, `Conflicts`), and the
+ * conflict banner reports it, so it adds nothing.
  */
 import { MERGE_COMMIT, commitMenuEntries } from "./commitActions";
 import { refMenuEntries } from "./refActions";
 import type { Action, Entry } from "./types";
-import { cherryPick, headName, mergeInto, rebaseOnto, revert, short, switchTo, type Workbench } from "../refs/actions";
+import { cherryPick, headName, mergeInto, rebaseOnto, revert, short, switchTo, writeLabels, type Workbench } from "../refs/actions";
 import { fullName } from "../refs/RefMenu";
 import type { DragSource } from "../drag/drag";
+import { notifyInfo } from "../oplog/Notice";
 
 /** The drop menu's actions, in its order. */
 const REF_PAIR = ["ref.merge", "ref.rebase"];
@@ -47,30 +53,37 @@ export function pairEntries(bench: Workbench, source: DragSource, busy: string |
 /** The entries for `source` onto local branch `b`, which is not the current one. */
 function switchFirst(bench: Workbench, source: DragSource, busy: string | null, b: string): Action[] {
   if (!(bench.refs()?.locals.some((l) => l.name === b) ?? false)) return [];
-  const entry = (id: string, label: string, why: string | null, second: () => Promise<unknown>): Action => ({
+  /** `second` runs under `secondLabel`, the label its write carries. */
+  const entry = (id: string, label: string, why: string | null, secondLabel: string, second: () => Promise<{ ok: boolean } | null>): Action => ({
     kind: "run",
     id,
     label,
     title: TWO_STEPS,
     disabled: busy ?? why,
     preview: null,
-    run: () => switchTo(bench, b).then((r) => (r?.ok ? second() : undefined)),
+    run: () =>
+      switchTo(bench, b).then((r) => {
+        if (!r?.ok) return undefined;
+        return second().then((s) => {
+          if (!s?.ok) notifyInfo(`You are on ${b} now: the switch ran, “${secondLabel}” did not. Undo (⌘Z) switches back.`);
+        });
+      }),
   });
   if (source.kind === "Commit") {
     const commit = source.commit;
     const id = short(commit.oid);
     const why = commit.isMerge ? MERGE_COMMIT : null;
     return [
-      entry("pair.switch.cherryPick", `Switch to ${b}, then cherry-pick ${id}`, why, () => cherryPick(bench, commit)),
-      entry("pair.switch.revert", `Switch to ${b}, then revert ${id}`, why, () => revert(bench, commit)),
+      entry("pair.switch.cherryPick", `Switch to ${b}, then cherry-pick ${id}`, why, writeLabels.cherryPick(commit), () => cherryPick(bench, commit)),
+      entry("pair.switch.revert", `Switch to ${b}, then revert ${id}`, why, writeLabels.revert(commit), () => revert(bench, commit)),
     ];
   }
   const a = source.target;
   if (a.kind === "Stash" || (a.kind === "Local" && a.name === b)) return [];
   const full = fullName(a)!;
   const entries = [
-    entry("pair.switch.merge", `Switch to ${b}, then merge ${a.name} into it`, null, () => mergeInto(bench, full, a.name)),
-    entry("pair.switch.rebase", `Switch to ${b}, then rebase it onto ${a.name}`, null, () => rebaseOnto(bench, full, a.name)),
+    entry("pair.switch.merge", `Switch to ${b}, then merge ${a.name} into it`, null, writeLabels.merge(a.name), () => mergeInto(bench, full, a.name)),
+    entry("pair.switch.rebase", `Switch to ${b}, then rebase it onto ${a.name}`, null, writeLabels.rebase(a.name), () => rebaseOnto(bench, full, a.name)),
   ];
   // The current branch C merged into B, whatever was dragged: absent with no current branch
   // (detached or unborn), and when the dragged thing is C (the first entry already says it).
@@ -78,7 +91,7 @@ function switchFirst(bench: Workbench, source: DragSource, busy: string | null, 
   const c = head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
   if (c !== null && !(a.kind === "Local" && a.name === c)) {
     const current = `refs/heads/${c}`;
-    entries.push(entry("pair.switch.mergeCurrent", `Switch to ${b}, then merge ${c} into it`, null, () => mergeInto(bench, current, c)));
+    entries.push(entry("pair.switch.mergeCurrent", `Switch to ${b}, then merge ${c} into it`, null, writeLabels.merge(c), () => mergeInto(bench, current, c)));
   }
   return entries;
 }
