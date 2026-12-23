@@ -35,7 +35,7 @@ async fn a_global_value_is_not_the_active_remote_and_does_not_refuse_the_undo() 
         Some("origin")
     );
     let (writer, _) = repo.writer();
-    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    let target = writer.push_target(None, &CancelToken::new()).await.unwrap();
     assert_eq!(target.remote, "origin");
 
     writer.remote_set_active("a").await.unwrap();
