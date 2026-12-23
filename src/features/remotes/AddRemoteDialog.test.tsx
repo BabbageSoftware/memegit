@@ -146,6 +146,62 @@ test("sending adds the remote as a write labelled Adding remote NAME, and succes
   expect(notices.notifyError).not.toHaveBeenCalled();
 });
 
+test("the write's label names the remote only when the name is letters, digits, \".\", \"_\" and \"-\"", async () => {
+  const labels: (string | null)[] = [];
+  commands.remoteAdd.mockImplementation(async () => {
+    labels.push((await import("../layout/writeGate")).writeInFlight(REPO));
+    return null;
+  });
+  const names = ["my-fork.2_x", "a".repeat(255), "a".repeat(256), "a b", "é"];
+  for (const name of names) {
+    render(<AddRemoteDialog bench={bench} taken={["origin"]} onClose={() => {}} />);
+    fireEvent.change(nameField(), { target: { value: name } });
+    await typeAddress("https://github.com/o/r.git");
+    fireEvent.click(addButton());
+    await flush();
+    await flush();
+    cleanup();
+  }
+  expect(labels).toEqual([`Adding remote my-fork.2_x`, `Adding remote ${"a".repeat(255)}`, "Adding remote", "Adding remote", "Adding remote"]);
+});
+
+test("a password or token pasted into Name reaches no label, no notice, no console line, and only the core's sentence is shown", async () => {
+  const UNQUOTED = 'That is not a valid remote name: use letters, digits, ".", "_" and "-".';
+  const secrets = ["ghp_abc", "u:p", "p@", "s3cret"];
+  const console_ = [vi.spyOn(console, "error"), vi.spyOn(console, "warn"), vi.spyOn(console, "log"), vi.spyOn(console, "info")];
+  const labels: (string | null)[] = [];
+  commands.remoteAdd.mockImplementation(async () => {
+    labels.push((await import("../layout/writeGate")).writeInFlight(REPO));
+    throw refusal(UNQUOTED);
+  });
+  for (const name of [
+    "https://ghp_abc@github.com/o/r",
+    "https://u:p@github.com/o/r",
+    "https://u@github.com/o/r",
+    "ssh://git:s3cret@github.com/o/r",
+    "git@github.com:o/r@s3cret",
+  ]) {
+    render(<AddRemoteDialog bench={bench} taken={["origin"]} onClose={() => {}} />);
+    fireEvent.change(nameField(), { target: { value: name } });
+    await typeAddress("https://github.com/o/r.git");
+    fireEvent.click(addButton());
+    await flush();
+    await flush();
+    // The refusal is under Name; the page's text holds no part of the name.
+    expect(screen.getByText(UNQUOTED).id).toBe(nameField().getAttribute("aria-describedby"));
+    const text = document.body.textContent ?? "";
+    for (const secret of secrets) expect(text, name).not.toContain(secret);
+    cleanup();
+  }
+  expect(labels).toEqual(Array(5).fill("Adding remote"));
+  expect(notices.notifyError).not.toHaveBeenCalled();
+  for (const spy of console_) {
+    const said = JSON.stringify(spy.mock.calls);
+    for (const secret of secrets) expect(said).not.toContain(secret);
+    spy.mockRestore();
+  }
+});
+
 test.each([
   ["A remote named \"origin\" already exists.", "Name"],
   ["A remote named \"Origin\" already exists; names that differ only in letter case would share its branches.", "Name"],

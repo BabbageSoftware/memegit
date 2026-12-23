@@ -5,7 +5,8 @@
  * Whether the address is accepted is asked of the core (`githubRemoteCheck`) 150 ms after
  * the last change, so the rule lives in one place; only the answer for the address as it
  * is now counts, and `Add remote` waits for it. The add is the repository's one write
- * (`Adding remote NAME`). A refusal keeps the dialog open and is shown under the field it
+ * (`Adding remote NAME`, or `Adding remote` when the name is not letters, digits, `.`, `_`
+ * and `-`: it may be an address with a token, pasted into the wrong field). A refusal keeps the dialog open and is shown under the field it
  * is about, not as a notice: under the address when it is an address refusal (it starts
  * with their prefix), otherwise under `Name` (the name is not valid, or is taken). Any
  * other failure is shown as the usual notice, and the dialog stays open. Escape or Cancel
@@ -26,6 +27,9 @@ const EMPTY_HINT = "Only GitHub addresses for now: https://github.com/… or git
 
 /** The prefix of every address refusal. */
 const ADDRESS_REFUSAL = "This address cannot be added: ";
+
+/** A name the write's label may show: it holds no password or token. */
+const SHOWN_NAME = /^[A-Za-z0-9._-]{1,255}$/;
 
 
 /**
@@ -117,7 +121,7 @@ export function AddRemoteDialog({ bench, taken, onClose }: Props) {
     setSending(true);
     setNameError(null);
     setAddressError(null);
-    const label = `Adding remote ${trimmedName}`;
+    const label = SHOWN_NAME.test(trimmedName) ? `Adding remote ${trimmedName}` : "Adding remote";
     write(bench, label, (opId) => commands.remoteAdd(bench.repoId, trimmedName, url, opId), refused).then((r) => {
       if (!alive.current) return;
       setSending(false);

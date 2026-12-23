@@ -500,13 +500,20 @@ impl RepoWriter {
     /// Adds remote `name` with the GitHub address `url`, stored as [`GithubRemote::parse`]
     /// gives it; nothing is fetched. A refused address runs no Git command and is not kept
     /// in the step. `name` is refused before `git remote add` runs: see
-    /// [`check_remote_name`]. Both go to Git after `--`.
+    /// [`check_remote_name`]. A name outside [`is_remote_name`] may be an address pasted
+    /// into the wrong field, with a token in it: it is not kept in the step either (whose
+    /// title is then `Add remote`). Both go to Git after `--`.
     pub async fn remote_add(&self, name: &str, url: &str) -> Result<()> {
         let remote = GithubRemote::parse(url);
         let spec = StepSpec {
             kind: StepKind::RemoteAdd,
             args: StepArgs::RemoteAdd {
-                name: name.into(),
+                // Only a name inside the rule, which holds no password or token.
+                name: if is_remote_name(name) {
+                    name.into()
+                } else {
+                    String::new()
+                },
                 // Only an accepted address, which holds no password or token.
                 url: remote.as_ref().map(|r| r.url.clone()).unwrap_or_default(),
             },
@@ -526,7 +533,7 @@ impl RepoWriter {
 /// `refs/remotes/`, and most file systems allow 255 bytes.
 const MAX_REMOTE_NAME_BYTES: usize = 255;
 
-/// The most characters of a refused name its refusal shows.
+/// The most characters of a refused name its refusal quotes.
 const SHOWN_NAME_CHARS: usize = 40;
 
 /// Whether `name` is a remote name memegit adds: 1 to [`MAX_REMOTE_NAME_BYTES`] bytes of
@@ -546,20 +553,29 @@ fn is_remote_name(name: &str) -> bool {
         && !name.eq_ignore_ascii_case("HEAD")
 }
 
+/// Whether a refused name is not quoted back: longer than [`SHOWN_NAME_CHARS`], or with
+/// `@`, `:`, `/`, whitespace or a control character, as an address (with a password or a
+/// token) pasted into the name has.
+fn may_hold_a_secret(name: &str) -> bool {
+    name.chars().count() > SHOWN_NAME_CHARS
+        || name
+            .chars()
+            .any(|c| matches!(c, '@' | ':' | '/') || c.is_whitespace() || c.is_control())
+}
+
 /// Refuses a name for a new remote that is not [`is_remote_name`], that makes
 /// `refs/remotes/<name>/HEAD` a name `git check-ref-format` refuses (a second net), or
 /// that is a configured remote's name in any letter case (on a file system that ignores
 /// case, two such remotes would share their branches' folder).
 async fn check_remote_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
     let invalid = || {
-        let shown: String = if name.chars().count() > SHOWN_NAME_CHARS {
-            name.chars().take(SHOWN_NAME_CHARS).chain(['…']).collect()
+        refused(if may_hold_a_secret(name) {
+            "That is not a valid remote name: use letters, digits, \".\", \"_\" and \"-\".".into()
         } else {
-            name.to_string()
-        };
-        refused(format!(
-            "{shown:?} is not a valid remote name: use letters, digits, \".\", \"_\" and \"-\"."
-        ))
+            format!(
+                "{name:?} is not a valid remote name: use letters, digits, \".\", \"_\" and \"-\"."
+            )
+        })
     };
     if !is_remote_name(name) {
         return Err(invalid());
