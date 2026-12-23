@@ -487,6 +487,35 @@ describe("the Remote heading's plus and a remote with no branches", () => {
     ]);
   });
 
+  test("a remote's line has as its tip the address the core gives, shown as text; none when the core gives none", async () => {
+    commands.refsList.mockResolvedValue({
+      ...bare,
+      remote_names: ["origin", "bare"],
+      remote_addresses: [
+        { name: "origin", address: "git@github.com:o/app.git", separate_push: false },
+        { name: "bare", address: null, separate_push: false },
+      ],
+    });
+    render(<RefsPanel repoId={2} onJump={() => {}} onMenu={() => {}} onAddRemote={() => {}} />);
+    const group = await screen.findByRole("group", { name: "Remote (0)" });
+    expect(within(group).getByText("origin").parentElement!.getAttribute("title")).toBe("git@github.com:o/app.git");
+    expect(within(group).getByText("bare").parentElement!.getAttribute("title")).toBeNull();
+  });
+
+  test("a remote's name and address with control characters show them as text", async () => {
+    commands.refsList.mockResolvedValue({
+      ...bare,
+      remote_names: ["or\u202Eigin"],
+      active_remote: null,
+      remote_addresses: [{ name: "or\u202Eigin", address: "https://github.com/o/\u202Er", separate_push: false }],
+    });
+    render(<RefsPanel repoId={2} onJump={() => {}} onMenu={() => {}} onAddRemote={() => {}} />);
+    const group = await screen.findByRole("group", { name: "Remote (0)" });
+    const name = within(group).getByText("or[U+202E]igin");
+    expect(name.parentElement!.getAttribute("title")).not.toContain("\u202E");
+    expect(within(group).getByRole("button", { name: "Actions for remote or[U+202E]igin" })).toBeTruthy();
+  });
+
   test("a remote with a branch does not say no branches yet", async () => {
     commands.refsList.mockResolvedValue({ ...refs, remote_names: ["origin"], active_remote: "origin" });
     render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);

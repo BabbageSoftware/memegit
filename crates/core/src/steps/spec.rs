@@ -67,6 +67,17 @@ pub(crate) enum StepArgs {
     RemoteSetActive {
         name: String,
     },
+    /// A remote renamed: its name and the new one, as given; each empty when outside the
+    /// remote-name rule.
+    RemoteRename {
+        old: String,
+        new: String,
+    },
+    /// The remote whose address is changed or that is removed, as given; empty when
+    /// outside the remote-name rule. Never an address: an address is not kept in a step.
+    Remote {
+        name: String,
+    },
     /// A new worktree's folder (resolved, as listed once added), its branch, and whether
     /// the step makes that branch.
     WorktreeAdd {
@@ -178,6 +189,21 @@ pub(crate) fn title(
             }
             _ => "Change the active remote".into(),
         },
+        K::RemoteRename => match &spec.args {
+            // A name outside the rule is kept empty: see `RepoWriter::remote_rename`.
+            StepArgs::RemoteRename { old, new } if !old.is_empty() && !new.is_empty() => {
+                format!("Rename remote {old} to {new}")
+            }
+            _ => "Rename a remote".into(),
+        },
+        K::RemoteSetAddress => match &spec.args {
+            StepArgs::Remote { name } if !name.is_empty() => format!("Change address of {name}"),
+            _ => "Change a remote's address".into(),
+        },
+        K::RemoteRemove => match &spec.args {
+            StepArgs::Remote { name } if !name.is_empty() => format!("Remove remote {name}"),
+            _ => "Remove a remote".into(),
+        },
         K::WorktreeAdd => match &spec.args {
             StepArgs::WorktreeAdd { folder, .. } => {
                 format!("Add worktree {}", folder_name(folder))
@@ -267,6 +293,9 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("push", &[StepKind::Push]),
     ("remote_add", &[StepKind::RemoteAdd]),
     ("remote_set_active", &[StepKind::RemoteSetActive]),
+    ("remote_rename", &[StepKind::RemoteRename]),
+    ("remote_set_address", &[StepKind::RemoteSetAddress]),
+    ("remote_remove", &[StepKind::RemoteRemove]),
     ("stash_save", &[StepKind::StashSave]),
     ("stash_apply", &[StepKind::StashApply]),
     ("stash_pop", &[StepKind::StashPop]),
@@ -487,6 +516,37 @@ mod tests {
             ),
             "Change the active remote"
         );
+        assert_eq!(
+            t(
+                K::RemoteRename,
+                StepArgs::RemoteRename {
+                    old: "origin".into(),
+                    new: "up".into()
+                }
+            ),
+            "Rename remote origin to up"
+        );
+        assert_eq!(
+            t(
+                K::RemoteRename,
+                StepArgs::RemoteRename {
+                    old: "origin".into(),
+                    new: String::new()
+                }
+            ),
+            "Rename a remote"
+        );
+        let remote = |name: &str| StepArgs::Remote { name: name.into() };
+        assert_eq!(
+            t(K::RemoteSetAddress, remote("origin")),
+            "Change address of origin"
+        );
+        assert_eq!(
+            t(K::RemoteSetAddress, remote("")),
+            "Change a remote's address"
+        );
+        assert_eq!(t(K::RemoteRemove, remote("origin")), "Remove remote origin");
+        assert_eq!(t(K::RemoteRemove, remote("")), "Remove a remote");
         let undo = |finish| {
             title(
                 &spec(K::Undo, StepArgs::Undo { step: 4, finish }),

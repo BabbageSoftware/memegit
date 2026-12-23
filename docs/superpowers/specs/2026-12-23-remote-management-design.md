@@ -27,16 +27,16 @@ The palette gets the same three as pickers, like `Set the active remote…`: `Re
 
 ### Rename
 
-A dialog with one field, filled with the current name. The same name rules as adding. Refused under the field: a name already in use; an unchanged name.
+A dialog with one field, filled with the current name. The same name rules as adding. Refused under the field: a name already in use; an unchanged name; a name that differs only in letter case (Git renames the section and then stops, leaving the branches behind); branches already under the new name; a remote whose fetch setting was changed by hand (Git would leave its branches where they are), which says to rename it with `git remote rename`.
 
-- Runs `git remote rename`. The remote's branches follow (`origin/main` becomes `NEW/main`), and so does every local branch's upstream. When the renamed remote was the active one, it stays the active one under its new name.
+- Runs `git remote rename`. The remote's branches follow (`origin/main` becomes `NEW/main`), and so does every local branch's upstream. When the renamed remote was the active one, it stays the active one under its new name; a rename never makes another remote the active one (the choice is written down when the new name would change the usual rule's answer).
 - A step, `Rename remote OLD to NEW`. Undo renames it back, only while everything is still as the step left it.
 
 ### Change address
 
 A dialog with one field, filled with the current address. Only `github.com` addresses, by the app's own check, as when adding.
 
-- Runs `git remote set-url`. Nothing is fetched; the remote's branches stay until the next fetch.
+- Runs `git remote set-url`. Nothing is fetched; the remote's branches stay until the next fetch. A remote with more than one address is refused: Git does not choose among them.
 - When the remote has a separate push address, the dialog says so in one line (`NAME pushes to a different address. It is not changed.`) and leaves it alone.
 - A step, `Change address of NAME`. Undo puts the old address back.
 - An address is never shown or kept with a password or token in it: the field and the tip show it with that part cut out, and when the old address held one, the step cannot be undone and says why (`The old address held a password. It was not kept.`).
@@ -55,8 +55,9 @@ origin becomes the active remote.
                                    [Cancel]  [Remove remote]
 ```
 
+- With no branches the first line reads `It has no branches in the list. Nothing on the server is touched.`
 - The second line appears only when it applies and names at most five branches, then `and N more`. The third appears only when the removed remote is the active one; with no other remote it reads `No remote is left. Push, Pull and Fetch will have nowhere to go.`
-- Runs `git remote remove`.
+- Runs `git remote remove`. A remote set up outside this repository's own settings (Git's global settings) is not renamed, changed or removed: Git says it does not exist.
 - A step, `Remove remote NAME`. Undo puts back the remote with its settings, its branches at the commits they were at, the upstream of the local branches, and the active remote. When the remote's address held a password or token, the step cannot be undone and says why.
 - The numbers are a snapshot. If the remote's branches or the branches tracking it changed between the dialog and the press, nothing is removed: `The remote changed since you confirmed. Open the dialog again.`
 

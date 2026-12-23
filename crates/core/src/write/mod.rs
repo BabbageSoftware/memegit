@@ -14,6 +14,8 @@ pub mod patch;
 pub mod preview;
 pub mod progress;
 pub mod queue;
+pub(crate) mod remote_address;
+pub mod remote_manage;
 pub mod remote_ops;
 pub mod runner;
 pub mod stash_ops;

@@ -100,11 +100,17 @@ pub enum PreviewKey {
     UndoWorktreeAddDetach,
     PullBranchFetch,
     PullBranchMove,
+    RemoteRename,
+    RemoteSetAddress,
+    RemoteRemove,
+    UndoRemoteConfigAdd,
+    UndoRefsCreate,
+    UndoSymbolicRef,
 }
 
 impl PreviewKey {
     /// Every key, in declaration order.
-    pub const ALL: [PreviewKey; 75] = [
+    pub const ALL: [PreviewKey; 81] = [
         PreviewKey::Fetch,
         PreviewKey::Pull,
         PreviewKey::Push,
@@ -180,6 +186,12 @@ impl PreviewKey {
         PreviewKey::UndoWorktreeAddDetach,
         PreviewKey::PullBranchFetch,
         PreviewKey::PullBranchMove,
+        PreviewKey::RemoteRename,
+        PreviewKey::RemoteSetAddress,
+        PreviewKey::RemoteRemove,
+        PreviewKey::UndoRemoteConfigAdd,
+        PreviewKey::UndoRefsCreate,
+        PreviewKey::UndoSymbolicRef,
     ];
 
     /// The logged command with its variable arguments as placeholders (S1).
@@ -302,6 +314,13 @@ impl PreviewKey {
             PreviewKey::UndoActiveRemoteUnset => {
                 "git config --local --unset-all -- memegit.activeRemote"
             }
+            // remote_manage
+            PreviewKey::RemoteRename => "git remote rename -- <old> <new>",
+            PreviewKey::RemoteSetAddress => "git remote set-url -- <name> <url>",
+            PreviewKey::RemoteRemove => "git remote remove -- <name>",
+            PreviewKey::UndoRemoteConfigAdd => "git config --local --add -- <key> <value>",
+            PreviewKey::UndoRefsCreate => "git update-ref -m <reason> -z --stdin",
+            PreviewKey::UndoSymbolicRef => "git symbolic-ref -m <reason> -- <ref> <target>",
             // worktree_ops
             PreviewKey::WorktreeAdd => "git worktree add -- <folder> <branch>",
             PreviewKey::WorktreeAddCreate => "git worktree add -b <name> -- <folder> <start>",
@@ -515,6 +534,15 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
     ("remote_add", &[PreviewKey::RemoteAdd]),
     ("remote_set_active", &[PreviewKey::RemoteSetActive]),
     (
+        "remote_rename",
+        &[PreviewKey::RemoteRename, PreviewKey::RemoteSetActive],
+    ),
+    ("remote_set_address", &[PreviewKey::RemoteSetAddress]),
+    (
+        "remote_remove",
+        &[PreviewKey::RemoteRemove, PreviewKey::UndoActiveRemoteUnset],
+    ),
+    (
         "worktree_add",
         &[PreviewKey::WorktreeAdd, PreviewKey::WorktreeAddCreate],
     ),
@@ -549,6 +577,11 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
             PreviewKey::WorktreeRemove,
             PreviewKey::UndoWorktreeAddDetach,
             PreviewKey::PullBranchMove,
+            PreviewKey::RemoteRename,
+            PreviewKey::RemoteSetAddress,
+            PreviewKey::UndoRemoteConfigAdd,
+            PreviewKey::UndoRefsCreate,
+            PreviewKey::UndoSymbolicRef,
         ],
     ),
 ];
@@ -596,13 +629,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 75);
+        assert_eq!(t.len(), 81);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            75
+            81
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }

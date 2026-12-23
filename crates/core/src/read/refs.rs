@@ -2,7 +2,7 @@
 
 use std::collections::BinaryHeap;
 
-use gix::bstr::{BStr, BString};
+use gix::bstr::{BStr, BString, ByteSlice};
 use gix::hash::ObjectId;
 use gix::refs::FullNameRef;
 use gix::revwalk::graph::Commit;
@@ -104,6 +104,23 @@ pub struct Refs {
     pub unborn_upstream: Option<UnbornUpstream>,
     /// Every worktree of the repository, the main one first: see [`worktrees::list`].
     pub worktrees: Vec<WorktreeInfo>,
+    /// Where each configured remote points, in the order of `remote_names`: see
+    /// [`RemoteAddress`]. Always sent; optional only to the interface's type, so a
+    /// references read built by hand may leave it out.
+    #[specta(optional)]
+    pub remote_addresses: Vec<RemoteAddress>,
+}
+
+/// Where a configured remote points, for its line's tip and the `Change address…` dialog.
+#[derive(Serialize, specta::Type, Clone, PartialEq, Debug)]
+pub struct RemoteAddress {
+    pub name: String,
+    /// Its first `remote.<name>.url`, with every part that may hold a user name, a
+    /// password or a token taken out (the user `git` of an SSH address stays); `None`
+    /// when it has none or it is not text.
+    pub address: Option<String>,
+    /// It has a separate push address (`remote.<name>.pushurl`).
+    pub separate_push: bool,
 }
 
 /// The upstream of the branch HEAD is on when it has no commits yet: see
@@ -228,9 +245,33 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         tags,
         stashes: stashes(&gix)?,
         active_remote: active_remote(&gix, &remote_names),
+        remote_addresses: remote_addresses(&gix, &remote_names),
         remote_names,
         worktrees,
     })
+}
+
+/// Each of `names`' address, read in-process from the configuration the references read
+/// already holds: no Git process.
+fn remote_addresses(gix: &gix::Repository, names: &[String]) -> Vec<RemoteAddress> {
+    let config = gix.config_snapshot();
+    let config = config.plumbing();
+    names
+        .iter()
+        .map(|name| {
+            let sub = name.as_bytes().as_bstr();
+            let address = config
+                .strings_by("remote", Some(sub), "url")
+                .and_then(|urls| urls.into_iter().next())
+                .and_then(|url| String::from_utf8(url.into()).ok())
+                .map(|url| crate::write::remote_address::cut(&url));
+            RemoteAddress {
+                name: name.clone(),
+                address,
+                separate_push: config.strings_by("remote", Some(sub), "pushurl").is_some(),
+            }
+        })
+        .collect()
 }
 
 /// The active remote among `names`, the choice read in-process from the repository's own
