@@ -30,6 +30,8 @@ mod unix;
 #[cfg(unix)]
 use unix as imp;
 #[cfg(target_os = "macos")]
+pub mod github;
+#[cfg(target_os = "macos")]
 mod macos;
 
 /// The `git` executable memegit runs, and its version.
