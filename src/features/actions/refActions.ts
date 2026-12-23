@@ -1,7 +1,8 @@
 /**
  * What can be done with one reference (a local branch, a remote branch, a tag, a stash
- * entry), as the reference menu offers it, and the palette's pickers that choose the
- * reference first and then run the menu's own item for it.
+ * entry) or a remote's own line, as the reference menu offers it, and the palette's
+ * pickers that choose the reference (or the remote) first and then run the menu's own
+ * item for it.
  *
  * The reference is captured when the entries are built (its name, its commit, its
  * stash index and commit); revisions go to the core as full reference names, so a
@@ -13,6 +14,7 @@ import {
   headName,
   mergeInto,
   rebaseOnto,
+  setActiveRemote,
   stashApply,
   stashDrop,
   stashPop,
@@ -20,7 +22,9 @@ import {
   type Workbench,
 } from "../refs/actions";
 import { fullName, type RefTarget } from "../refs/RefMenu";
+import { oneLine } from "../oplog/text";
 import type { WorkspaceContext } from "./context";
+import { remoteDisabled } from "./repoActions";
 import type { Action, Entry, RefPicker } from "./types";
 
 type Item = Omit<Action, "kind" | "disabled">;
@@ -32,6 +36,20 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
   const current = headName(head);
   const unborn = head !== undefined && "Unborn" in head && head.Unborn !== undefined;
   const w = (item: Item): Action => ({ kind: "run", disabled: busy, ...item });
+
+  if (target.kind === "RemoteRepo") {
+    const { name } = target;
+    return [
+      {
+        kind: "run",
+        id: "remote.setActive",
+        label: `Make ${name} the active remote`,
+        disabled: busy ?? (refs?.active_remote === name ? `${oneLine(name)} is the active remote` : null),
+        preview: "RemoteSetActive",
+        run: () => setActiveRemote(bench, name),
+      },
+    ];
+  }
 
   if (target.kind === "Stash") {
     const { index, oid, message } = target;
@@ -128,6 +146,9 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
 }
 
 /**
+ * A double-click on a remote's own line runs its menu's `remote.setActive`: nothing on the
+ * active remote, whose entry is disabled.
+ *
  * A double-click on a branch (its line in the left panel, its pill in the graph or the
  * hover card): runs the reference menu's own `ref.switch` for it; nothing where the menu
  * has none (the current branch, a tag, a stash), and nothing on the remote branch of the
@@ -142,7 +163,8 @@ export function switchOnDoubleClick(bench: Workbench, target: RefTarget): void {
   const head = bench.refs()?.head;
   const current = head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
   if (target.kind === "Remote" && target.name.slice(target.name.indexOf("/") + 1) === current) return;
-  const item = refMenuEntries(bench, target, null).find((e): e is Action => e !== "separator" && e.id === "ref.switch");
+  const id = target.kind === "RemoteRepo" ? "remote.setActive" : "ref.switch";
+  const item = refMenuEntries(bench, target, null).find((e): e is Action => e !== "separator" && e.id === id);
   if (item && !item.disabled) item.run();
 }
 
@@ -181,7 +203,15 @@ export function refPickers(ws: WorkspaceContext, busy: string | null): RefPicker
     },
   });
 
+  // Lists the configured remotes; with none, there is nothing to choose, as Fetch says.
+  const setActive: RefPicker = {
+    ...picker("remote.setActive", "Set the active remote…", "Set the active remote: choose a remote", "RemoteSetActive", (t) => t.kind === "RemoteRepo"),
+    disabled: remoteDisabled(bench.refs(), busy),
+    over: "remotes",
+  };
+
   return [
+    setActive,
     picker("ref.switch", "Switch to…", "Switch to: choose a branch", "SwitchLocal", (t) => (t.kind === "Local" && !isCurrent(t)) || t.kind === "Remote"),
     ...(unborn
       ? []
@@ -189,7 +219,7 @@ export function refPickers(ws: WorkspaceContext, busy: string | null): RefPicker
           picker("ref.merge", `Merge into ${current}…`, `Merge into ${current}: choose a branch`, "Merge", branchLike),
           picker("ref.rebase", `Rebase ${current} onto…`, `Rebase ${current} onto: choose a branch`, "Rebase", branchLike),
         ]),
-    picker("ref.branch", "New branch from…", "New branch from: choose a reference", "BranchCreateSwitch", (t) => t.kind !== "Stash"),
+    picker("ref.branch", "New branch from…", "New branch from: choose a reference", "BranchCreateSwitch", (t) => t.kind !== "Stash" && t.kind !== "RemoteRepo"),
     picker("ref.rename", "Rename a branch…", "Rename: choose a branch", "BranchRename", (t) => t.kind === "Local"),
     picker("ref.delete", "Delete a branch…", "Delete: choose a branch", "BranchDelete", (t) => t.kind === "Local" && !isCurrent(t), true),
     picker("ref.checkout", "Check out a tag…", "Check out: choose a tag", "CheckoutDetached", (t) => t.kind === "Tag"),

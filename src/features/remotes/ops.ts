@@ -201,6 +201,10 @@ function repoOp<T>(
 export const fetchRepo = (repoId: RepoId, name: string) =>
   repoOp("Fetch", repoId, `Fetching ${name}`, (opId) => commands.fetch(repoId, opId));
 
+/** Fetches every remote of `repoId` (what Fetch did before the active remote). */
+export const fetchAllRepo = (repoId: RepoId, name: string) =>
+  repoOp("Fetch", repoId, `Fetching all remotes of ${name}`, (opId) => commands.fetchAll(repoId, opId));
+
 export const pullRepo = (repoId: RepoId, name: string) =>
   repoOp("Pull", repoId, `Pulling into ${name}`, (opId) => commands.pull(repoId, opId));
 

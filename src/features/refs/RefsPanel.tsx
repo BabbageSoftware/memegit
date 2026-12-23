@@ -8,6 +8,12 @@
  * or a remote branch's line hands the owner that branch to switch to; each click of the
  * pair still jumps.
  *
+ * Under REMOTE each configured remote has a line (its name; `active` on the active remote,
+ * the one Fetch, Pull and Push work with; `no branches yet` when it has none), followed by
+ * its branches. A remote's line has a menu and a double-click (both handed to the owner),
+ * no click, and is neither dragged nor dropped on. A remote branch that belongs to no
+ * configured remote comes after the last remote.
+ *
  * A local branch (the current one included), a remote branch and a tag that names a commit
  * can be dragged (`drag/drag.ts`): a press on its line is watched, and the list's own
  * element, which outlives the lines (they leave the document as the list scrolls), holds
@@ -20,8 +26,9 @@
  * HEAD's own line do not. The line the drag is over is marked.
  *
  * A filter field above the list keeps the lines whose name (a stash's message) contains
- * its text, letter case ignored; the kept lists are made once per change of the text or
- * the references, never per line drawn. While the field has text every section starts
+ * its text, letter case ignored (a remote's line also when one of its branches is kept);
+ * the kept lists are made once per change of the text or the references, never per line
+ * drawn. While the field has text every section starts
  * open, and its headings fold their sections; emptying it brings back the folds of before.
  */
 import {
@@ -41,6 +48,7 @@ import { addDropSurface, useDrag, watchPress, type DropAt } from "../drag/drag";
 import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
 import { ChevronDownIcon, ChevronRightIcon, LocalIcon, PlusIcon, RemoteIcon, StashesIcon, TagIcon } from "../icons/icons";
 import type { RefTarget } from "./RefMenu";
+import { remoteOf } from "./remoteOf";
 
 /** Height of one line of the panel; only the lines in view are in the document. */
 const LINE_HEIGHT = 26;
@@ -94,7 +102,7 @@ const headLines = (sections: Record<SectionName, Line[]>, refs: Refs_Serialize) 
 /** Opens the menu of `target` at a point in the window. */
 type OpenMenu = (target: RefTarget, x: number, y: number) => void;
 
-/** A branch's line was double-clicked: switch to `target` if possible. */
+/** A branch's line was double-clicked: switch to `target` if possible; a remote's: make it active if possible. */
 type OnSwitch = (target: RefTarget) => void;
 
 /** The press handler of a line that drags `target`. */
@@ -117,7 +125,7 @@ type Props = {
   onMenu?: OpenMenu;
   /** The `Remote` heading's plus was pressed: add a remote. */
   onAddRemote: () => void;
-  /** A local or a remote branch's line was double-clicked. */
+  /** A local or a remote branch's line, or a remote's own line, was double-clicked. */
   onSwitch?: OnSwitch;
   ref?: Ref<RefsHandle>;
 };
@@ -215,8 +223,8 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   const groups: ReactNode[] = [];
   for (const { name, top, open } of placed) {
     const items = sections?.[name] ?? [];
-    // A remote's `no branches yet` line is a line of the section (`layout` places it), but
-    // not a remote branch: the heading's count stays the branches'.
+    // A remote's own line is a line of the section (`layout` places it), but not a remote
+    // branch: the heading's count stays the branches'.
     const count = name === "Remote" ? (kept?.remotes.length ?? 0) : items.length;
     const end = top + 1 + (open ? items.length : 0);
     if (!sections || end <= first || top >= last) continue;
@@ -335,6 +343,8 @@ function keep(refs: Refs_Serialize, text: string): Refs_Serialize {
   const want = text.toLowerCase();
   const has = (s: string) => s.toLowerCase().includes(want);
   const head = refs.head;
+  const remotes = refs.remotes.filter((r) => has(r.name));
+  const owners = new Set(remotes.map((r) => remoteOf(r.name, refs.remote_names)));
   return {
     ...refs,
     // HEAD's own line (detached or unborn) is kept by the words it shows; one not kept
@@ -345,9 +355,10 @@ function keep(refs: Refs_Serialize, text: string): Refs_Serialize {
         ? { Branch: "" }
         : head,
     locals: refs.locals.filter((b) => has(b.name)),
-    remotes: refs.remotes.filter((r) => has(r.name)),
-    // A remote's `no branches yet` line is kept by the remote's name.
-    remote_names: refs.remote_names.filter(has),
+    remotes,
+    // A remote's line is kept by its name, or by a branch of its that is kept. A remote whose
+    // name is kept keeps all its branches too (the name starts each of them).
+    remote_names: refs.remote_names.filter((n) => has(n) || owners.has(n)),
     tags: refs.tags.filter((t) => has(t.name)),
     stashes: refs.stashes.filter((st) => has(st.message)),
   };
@@ -434,8 +445,11 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press
 }
 
 /**
- * The remote branches, and for each configured remote with none a line with its name and
- * `no branches yet` (not chosen, dragged or given a menu), in name order.
+ * Each configured remote's line, in the order given, followed by its branches (a branch
+ * belongs to the longest remote name it starts with, followed by `/`), in name order; then
+ * the branches of no configured remote. A remote's line says `active` on the active remote
+ * and `no branches yet` when none of its branches is listed (with a filter too: a remote
+ * kept by its name keeps all its branches).
  */
 function remoteLines(
   refs: Refs_Serialize,
@@ -444,52 +458,48 @@ function remoteLines(
   menu: (target: RefTarget) => ((x: number, y: number) => void) | undefined,
   switchTo: (target: RefTarget) => (() => void) | undefined,
 ): Line[] {
-  const empty = branchless(refs);
-  const out: Line[] = [];
-  const emptyLine = (name: string) => () => (
-    <Item>
-      <span className="truncate">{name}</span>
-      <span className="shrink-0 text-xs text-fg-muted">no branches yet</span>
+  const names = refs.remote_names;
+  const of = new Map<string, Refs_Serialize["remotes"]>(names.map((n) => [n, []]));
+  const stray: Refs_Serialize["remotes"] = [];
+  for (const r of refs.remotes) {
+    const owner = remoteOf(r.name, names);
+    (owner === null ? stray : of.get(owner)!).push(r);
+  }
+  const branchLine = (r: Refs_Serialize["remotes"][number], nested: boolean) => () => (
+    // A tag on something other than a commit has no commit to show.
+    <Item
+      nested={nested}
+      onClick={r.oid ? () => onJump(r.oid!) : undefined}
+      onDoubleClick={r.oid ? switchTo({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
+      onPress={r.oid ? press({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
+      onMenu={r.oid ? menu({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
+      menuLabel={`Actions for ${r.name}`}
+    >
+      <span className="truncate">{r.name}</span>
     </Item>
   );
-  let e = 0;
-  for (const r of refs.remotes) {
-    while (e < empty.length && empty[e] < r.name) out.push(emptyLine(empty[e++]));
-    // A tag on something other than a commit has no commit to show.
+  const out: Line[] = [];
+  for (const name of names) {
+    const branches = of.get(name)!;
+    const target: RefTarget = { kind: "RemoteRepo", name };
+    const active = refs.active_remote === name;
     out.push(() => (
-      <Item
-        onClick={r.oid ? () => onJump(r.oid!) : undefined}
-        onDoubleClick={r.oid ? switchTo({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
-        onPress={r.oid ? press({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
-        onMenu={r.oid ? menu({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
-        menuLabel={`Actions for ${r.name}`}
-      >
-        <span className="truncate">{r.name}</span>
+      <Item onDoubleClick={switchTo(target)} onMenu={menu(target)} menuLabel={`Actions for remote ${name}`}>
+        <span className="truncate">{name}</span>
+        {branches.length === 0 && <span className="shrink-0 text-xs text-fg-muted">no branches yet</span>}
+        {active && <ActiveMark />}
       </Item>
     ));
+    for (const r of branches) out.push(branchLine(r, true));
   }
-  while (e < empty.length) out.push(emptyLine(empty[e++]));
+  for (const r of stray) out.push(branchLine(r, false));
   return out;
-}
-
-/**
- * The configured remotes that no remote branch belongs to; a branch belongs to the
- * longest remote name it starts with, followed by `/`.
- */
-function branchless(refs: Refs_Serialize): string[] {
-  const names = refs.remote_names;
-  if (names.length === 0) return [];
-  const owned = new Set<string>();
-  for (const r of refs.remotes) {
-    let owner = "";
-    for (const n of names) if (n.length > owner.length && r.name.startsWith(`${n}/`)) owner = n;
-    if (owner) owned.add(owner);
-  }
-  return names.filter((n) => !owned.has(n));
 }
 
 type ItemProps = {
   current?: boolean;
+  /** A remote branch under its remote's line: indented one step more. */
+  nested?: boolean;
   onClick?: () => void;
   /** A double-click on the line (each of its clicks is a click too). */
   onDoubleClick?: () => void;
@@ -508,11 +518,11 @@ type ItemProps = {
  * visible button that opens it (as the context-menu key on the line does); a right-click
  * anywhere on such a line, that button included, opens it at the pointer.
  */
-function Item({ current, onClick, onDoubleClick, onPress, onMenu, menuLabel, title, children }: ItemProps) {
+function Item({ current, nested, onClick, onDoubleClick, onPress, onMenu, menuLabel, title, children }: ItemProps) {
   if (onMenu && menuLabel) {
     return (
       <div className="group flex h-full w-full min-w-0 items-stretch hover:bg-raised">
-        <Item current={current} onClick={onClick} onDoubleClick={onDoubleClick} onPress={onPress} onMenu={onMenu} title={title}>
+        <Item current={current} nested={nested} onClick={onClick} onDoubleClick={onDoubleClick} onPress={onPress} onMenu={onMenu} title={title}>
           {children}
         </Item>
         <button
@@ -531,7 +541,7 @@ function Item({ current, onClick, onDoubleClick, onPress, onMenu, menuLabel, tit
       </div>
     );
   }
-  const className = `flex h-full w-full min-w-0 items-center gap-2 pr-3 pl-6 text-left text-fg ${
+  const className = `flex h-full w-full min-w-0 items-center gap-2 pr-3 ${nested ? "pl-9" : "pl-6"} text-left text-fg ${
     current ? "font-semibold" : ""
   }`;
   return onClick ? (
@@ -563,7 +573,13 @@ function Item({ current, onClick, onDoubleClick, onPress, onMenu, menuLabel, tit
       {children}
     </button>
   ) : (
-    <div className={className} aria-current={current ? "true" : undefined} title={title} onContextMenu={onMenu && menuAtPointer(onMenu)}>
+    <div
+      className={className}
+      aria-current={current ? "true" : undefined}
+      title={title}
+      onDoubleClick={onDoubleClick}
+      onContextMenu={onMenu && menuAtPointer(onMenu)}
+    >
       {children}
     </div>
   );
@@ -580,6 +596,17 @@ function menuAtPointer(onMenu: (x: number, y: number) => void) {
 function HeadMark() {
   return (
     <span className="ml-auto shrink-0 rounded-sm bg-accent px-1 text-[10px] leading-4 font-semibold text-bg">HEAD</span>
+  );
+}
+
+/**
+ * The active remote's mark: the HEAD chip's shape, drawn as an accent ring round accent
+ * text, so it does not read as HEAD. Accent text on the panel (surface) and on a hovered
+ * line (raised) keeps at least 4.5:1 in both themes.
+ */
+function ActiveMark() {
+  return (
+    <span className="ml-auto shrink-0 rounded-sm px-1 text-[10px] leading-4 font-semibold text-accent ring-1 ring-accent ring-inset">active</span>
   );
 }
 

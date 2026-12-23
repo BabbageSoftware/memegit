@@ -53,7 +53,7 @@ You need:
 
 1. [ ] With an empty input the first actions are Fetch, Pull, Push, Commit…, New
    branch…, Stash changes…, and each action row shows its Git command on the right in
-   a mono font (Fetch shows `git -c … fetch --all --prune --progress`). Hover the
+   a mono font (Fetch shows `git -c … fetch --prune --progress -- <remote>`). Hover the
    command: the tooltip shows it in full.
 2. [ ] Type `reb`: **Rebase main onto…** is first, with "Reb" marked in the accent colour.
 3. [ ] Type `merge into` and press **Enter**: step two says "Merge into main: choose a

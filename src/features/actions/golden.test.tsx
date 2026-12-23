@@ -98,6 +98,9 @@ const TARGETS: Record<string, RefTarget> = {
   remote: { kind: "Remote", name: "origin/topic", oid: oid("e") },
   tag: { kind: "Tag", name: "v1", oid: oid("f") },
   stash: { kind: "Stash", index: 0, oid: oid("c"), message: "WIP on main: tidy" },
+  // A remote's own line: the active one, and another.
+  activeRemote: { kind: "RemoteRepo", name: "origin" },
+  otherRemote: { kind: "RemoteRepo", name: "fork" },
 };
 
 let release: (() => void) | null = null;
@@ -137,6 +140,14 @@ function refMenus(): Record<string, Item[]> {
 test("reference menus, idle", () => {
   expect(refMenus()).toMatchInlineSnapshot(`
     {
+      "activeRemote": [
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Make origin the active remote",
+          "title": "origin is the active remote",
+        },
+      ],
       "head": [
         {
           "danger": false,
@@ -186,6 +197,14 @@ test("reference menus, idle", () => {
           "danger": true,
           "disabled": false,
           "text": "Delete feat",
+          "title": null,
+        },
+      ],
+      "otherRemote": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Make fork the active remote",
           "title": null,
         },
       ],
@@ -269,6 +288,14 @@ test("reference menus, while a write runs", async () => {
   await hold();
   expect(refMenus()).toMatchInlineSnapshot(`
     {
+      "activeRemote": [
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Make origin the active remote",
+          "title": "Wait for “Merging feat” to finish",
+        },
+      ],
       "head": [
         {
           "danger": false,
@@ -318,6 +345,14 @@ test("reference menus, while a write runs", async () => {
           "danger": true,
           "disabled": true,
           "text": "Delete feat",
+          "title": "Wait for “Merging feat” to finish",
+        },
+      ],
+      "otherRemote": [
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Make fork the active remote",
           "title": "Wait for “Merging feat” to finish",
         },
       ],
@@ -401,6 +436,14 @@ test("reference menus, on an unborn branch", () => {
   refsNow = unborn;
   expect(refMenus()).toMatchInlineSnapshot(`
     {
+      "activeRemote": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Make origin the active remote",
+          "title": null,
+        },
+      ],
       "head": [
         {
           "danger": false,
@@ -438,6 +481,14 @@ test("reference menus, on an unborn branch", () => {
           "danger": true,
           "disabled": false,
           "text": "Delete feat",
+          "title": null,
+        },
+      ],
+      "otherRemote": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Make fork the active remote",
           "title": null,
         },
       ],
@@ -716,13 +767,13 @@ test("toolbar, the head branch has an upstream", () => {
         "danger": false,
         "disabled": false,
         "text": "Fetch",
-        "title": "Fetch every remote and remove remote branches that are gone from it",
+        "title": "Fetch origin and remove remote branches that are gone from it",
       },
       {
         "danger": false,
         "disabled": false,
         "text": "Pull",
-        "title": "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)",
+        "title": "Pull main from origin into the current branch, as your Git settings say (merge or rebase)",
       },
       {
         "danger": false,
@@ -771,19 +822,19 @@ test("toolbar, the head branch has no upstream", () => {
         "danger": false,
         "disabled": false,
         "text": "Fetch",
-        "title": "Fetch every remote and remove remote branches that are gone from it",
+        "title": "Fetch origin and remove remote branches that are gone from it",
       },
       {
         "danger": false,
         "disabled": false,
         "text": "Pull",
-        "title": "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)",
+        "title": "Pull main from origin into the current branch, as your Git settings say (merge or rebase)",
       },
       {
         "danger": false,
         "disabled": false,
         "text": "Push",
-        "title": "Push main and make the remote branch its upstream",
+        "title": "Push main to origin and make the remote branch its upstream",
       },
       {
         "danger": false,

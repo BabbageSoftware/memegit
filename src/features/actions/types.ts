@@ -55,6 +55,8 @@ export type RefPicker = {
   danger?: boolean;
   preview: PreviewKey | null;
   accepts: (target: RefTarget) => boolean;
+  /** What step two lists: the references (when absent), or the configured remotes. */
+  over?: "remotes";
   /** The reference menu's own item for that target. */
   forTarget: (target: RefTarget) => Action;
 };

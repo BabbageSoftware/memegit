@@ -1,5 +1,5 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { GraphScope, OpKind, Refs_Serialize, Status } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
@@ -260,6 +260,8 @@ test("every action names the preview key of what it runs", () => {
     ["changes.unstageAll", "Unstage"],
     ["undo.newest", null],
     ["remote.add", "RemoteAdd"],
+    ["remote.fetchAll", "FetchAll"],
+    ["remote.setActive", "RemoteSetActive"],
     ["ref.switch", "SwitchLocal"],
     ["ref.merge", "Merge"],
     ["ref.rebase", "Rebase"],
@@ -438,4 +440,104 @@ test("before the graph has reported, every scope action waits for the history", 
   const loading = Object.fromEntries(SCOPE_IDS.map((i) => [i, "The history is still loading."]));
   expect(disabledOf(workspace())).toEqual(loading);
   expect(disabledOf(workspace({ graphInfo: () => null }))).toEqual(loading);
+});
+
+// The active remote.
+
+describe("the active remote", () => {
+  /** `main` tracks origin/main; `fork` and `origin` are configured. */
+  const withActive = (active: string | null, over: Partial<Refs_Serialize> = {}): Refs_Serialize => ({
+    ...REFS,
+    remote_names: ["fork", "origin"],
+    active_remote: active,
+    ...over,
+  });
+  const tips = (refs: Refs_Serialize | null) =>
+    toolbarActions({ ...bench, refs: () => refs }, refs, "alpha", null)
+      .slice(0, 3)
+      .map((a) => [a.title, a.preview]);
+  const PULL = (branch: string, remote: string) => `Pull ${branch} from ${remote} into the current branch, as your Git settings say (merge or rebase)`;
+  const FETCH = (remote: string) => `Fetch ${remote} and remove remote branches that are gone from it`;
+
+  test("the toolbar's tips name the active remote and the branch", () => {
+    // The upstream is on the active remote: as before, with the remote named.
+    expect(tips(withActive("origin"))).toEqual([
+      [FETCH("origin"), "Fetch"],
+      [PULL("main", "origin"), "Pull"],
+      ["Push main to origin/main", "Push"],
+    ]);
+    // The upstream is on another remote: Push and Pull go to the active one; the upstream stays.
+    expect(tips(withActive("fork"))).toEqual([
+      [FETCH("fork"), "Fetch"],
+      [PULL("main", "fork"), "PullFrom"],
+      ["Push main to fork/main; its upstream stays origin/main", "Push"],
+    ]);
+    // No upstream: Push sets one on the active remote.
+    const none = withActive("fork", { locals: REFS.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false })) });
+    expect(tips(none)).toEqual([
+      [FETCH("fork"), "Fetch"],
+      [PULL("main", "fork"), "PullFrom"],
+      ["Push main to fork and make the remote branch its upstream", "PushSetUpstream"],
+    ]);
+    // An upstream on the active remote under another name: that branch is pulled.
+    const trunk = withActive("origin", { locals: REFS.locals.map((b) => (b.is_head ? { ...b, upstream: "origin/trunk" } : b)) });
+    expect(tips(trunk)[1]).toEqual([PULL("trunk", "origin"), "Pull"]);
+    // Configured, its tracking reference pruned: where it is cannot be told, so only the remote is named.
+    const gone = withActive("fork", { locals: pruned.locals });
+    expect(tips(gone)[2]).toEqual(["Push main to fork", "Push"]);
+  });
+
+  test("before the references are read, or with no active remote, the tips are as before", () => {
+    const before = [
+      ["Fetch every remote and remove remote branches that are gone from it", "Fetch"],
+      ["Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)", "Pull"],
+    ];
+    expect(tips(null).slice(0, 2)).toEqual(before);
+    expect(tips(null)[2]).toEqual(["Push the current branch", "Push"]);
+    expect(tips(withActive(null, { remote_names: [] })).slice(0, 2)).toEqual(before);
+    // Detached: no branch to name in Pull's tip; Fetch still names the remote.
+    const detached = tips(withActive("origin", { head: { Detached: oid("a") } }));
+    expect(detached[0]).toEqual([FETCH("origin"), "Fetch"]);
+    expect(detached[1]).toEqual(before[1]);
+  });
+
+  test("names in the tips are shown with their marks", () => {
+    const evil = "fo\u202Erk";
+    const refs = withActive(evil, { remote_names: [evil, "origin"] });
+    const titles = tips(refs).map(([t]) => t);
+    for (const t of titles) expect(t).not.toContain("\u202E");
+    expect(titles[0]).toBe("Fetch fo[U+202E]rk and remove remote branches that are gone from it");
+  });
+
+  test("Fetch all remotes runs fetch_all; Set the active remote… picks a remote and runs the menu's entry", async () => {
+    const two = withActive("origin");
+    const ws = workspace({ bench: { ...bench, refs: () => two } });
+    const entries = paletteActions(app, ws);
+    const all = byLabel(entries, "Fetch all remotes") as Action;
+    expect(all.id).toBe("remote.fetchAll");
+    expect(all.disabled).toBeNull();
+    const pick = byLabel(entries, "Set the active remote…")!;
+    expect(pick.kind).toBe("pick");
+    if (pick.kind !== "pick") return;
+    expect(pick.id).toBe("remote.setActive");
+    expect(pick.stepTitle).toBe("Set the active remote: choose a remote");
+    expect(pick.over).toBe("remotes");
+    expect(pick.accepts({ kind: "RemoteRepo", name: "fork" })).toBe(true);
+    for (const t of TARGETS) expect(pick.accepts(t)).toBe(false);
+    // No other picker takes a remote.
+    for (const p of refPickers(ws, null)) if (p.id !== "remote.setActive") expect(p.accepts({ kind: "RemoteRepo", name: "fork" }), p.id).toBe(false);
+    expect(pick.forTarget({ kind: "RemoteRepo", name: "fork" }).label).toBe("Make fork the active remote");
+    expect(pick.forTarget({ kind: "RemoteRepo", name: "origin" }).disabled).toBe("origin is the active remote");
+  });
+
+  test("with no remote, both say to add one first; a running write still wins", async () => {
+    const bare = withActive(null, { remote_names: [], remotes: [] });
+    const ws = workspace({ bench: { ...bench, refs: () => bare } });
+    const NO_REMOTE = "Add a remote first: the plus beside REMOTE";
+    expect(byLabel(paletteActions(app, ws), "Fetch all remotes")!.disabled).toBe(NO_REMOTE);
+    expect(byLabel(paletteActions(app, ws), "Set the active remote…")!.disabled).toBe(NO_REMOTE);
+    runWrite(1, "Pushing alpha", () => new Promise<void>((r) => (release = r)));
+    expect(byLabel(paletteActions(app, ws), "Fetch all remotes")!.disabled).toBe("Wait for “Pushing alpha” to finish");
+    expect(byLabel(paletteActions(app, ws), "Set the active remote…")!.disabled).toBe("Wait for “Pushing alpha” to finish");
+  });
 });

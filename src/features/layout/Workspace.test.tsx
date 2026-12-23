@@ -27,6 +27,7 @@ const commands = vi.hoisted(() => ({
   fileRead: vi.fn(),
   githubRemoteCheck: vi.fn(),
   remoteAdd: vi.fn(),
+  remoteSetActive: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -313,6 +314,52 @@ test("a double-click on a branch's pill in the graph switches to it, through its
   await act(async () => new Promise((r) => setTimeout(r, 0)));
   expect(commands.branchSwitch).toHaveBeenCalledTimes(1);
   expect(commands.branchSwitch).toHaveBeenCalledWith(5, "feat/x", expect.any(String));
+});
+
+test("a remote's line in the left panel: its menu and a double-click make it the active remote; on the active one, nothing", async () => {
+  commands.refsList.mockResolvedValue({
+    head: { Branch: "main" },
+    locals: [],
+    remotes: [{ name: "origin/main", oid: oidOf(1) }],
+    tags: [],
+    stashes: [],
+    remote_names: ["fork", "origin"],
+    active_remote: "origin",
+  });
+  commands.remoteSetActive.mockResolvedValue(null);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("no branches yet");
+  // The active remote: its entry is disabled, and a double-click runs nothing.
+  fireEvent.contextMenu(screen.getByText("origin", { exact: true }), { clientX: 20, clientY: 30 });
+  const item = within(screen.getByRole("menu", { name: "origin" })).getByRole("menuitem") as HTMLButtonElement;
+  expect(item.textContent).toBe("Make origin the active remote");
+  expect(item.disabled).toBe(true);
+  expect(item.title).toBe("origin is the active remote");
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  fireEvent.doubleClick(screen.getByText("origin", { exact: true }));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(commands.remoteSetActive).not.toHaveBeenCalled();
+  // Another remote: from its ⋯, then by a double-click.
+  fireEvent.click(screen.getByRole("button", { name: "Actions for remote fork" }));
+  fireEvent.click(within(screen.getByRole("menu", { name: "fork" })).getByRole("menuitem", { name: "Make fork the active remote" }));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(commands.remoteSetActive).toHaveBeenCalledExactlyOnceWith(5, "fork", expect.any(String));
+  fireEvent.doubleClick(screen.getByText("fork", { exact: true }));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(commands.remoteSetActive).toHaveBeenCalledTimes(2);
+  expect(commands.branchSwitch).not.toHaveBeenCalled();
+});
+
+test("a remote's menu is withdrawn when a references read no longer lists the remote", async () => {
+  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: ["fork", "origin"], active_remote: "origin" });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByRole("button", { name: "Actions for remote fork" });
+  fireEvent.click(screen.getByRole("button", { name: "Actions for remote fork" }));
+  expect(screen.getByRole("menu", { name: "fork" })).toBeTruthy();
+  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: ["origin"], active_remote: "origin" });
+  await emit("changed", { id: 5, scopes: ["Refs"] });
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 test("the plus beside REMOTE opens Add a remote with the remotes' names taken; a successful add closes it", async () => {

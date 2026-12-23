@@ -10,6 +10,7 @@ const commands = vi.hoisted(() => ({
   undoRun: vi.fn(() => Promise.resolve(null)),
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   fetch: vi.fn(),
+  fetchAll: vi.fn(),
   pull: vi.fn(),
   push: vi.fn(),
   pushTarget: vi.fn(),
@@ -63,7 +64,7 @@ import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
 import { clearNotices, Notices } from "../oplog/Notice";
 import type { Workbench } from "../refs/actions";
-import { resetOpsForTests } from "./ops";
+import { fetchAllRepo, resetOpsForTests } from "./ops";
 import { ProgressToast } from "./ProgressToast";
 import { KEYBOARD_CLOSE_QUIET_MS, PromptLayer, resetPromptsForTests } from "./PromptDialog";
 import { Toolbar } from "./Toolbar";
@@ -894,12 +895,12 @@ describe("Fetch, Pull and Push with no remote", () => {
     expect(commands.fetch).not.toHaveBeenCalled();
   });
 
-  test("with a remote, even one with no branches yet, they are as before", () => {
+  test("with a remote, even one with no branches yet, they are enabled and name it", () => {
     render(<Toolbar bench={bench} refs={{ ...bare, remote_names: ["origin"], active_remote: "origin" }} name="app" head={bare.head} />);
     expect(three().map((b) => [b.disabled, b.title])).toEqual([
-      [false, "Fetch every remote and remove remote branches that are gone from it"],
-      [false, "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)"],
-      [false, "Push main and make the remote branch its upstream"],
+      [false, "Fetch origin and remove remote branches that are gone from it"],
+      [false, "Pull main from origin into the current branch, as your Git settings say (merge or rebase)"],
+      [false, "Push main to origin and make the remote branch its upstream"],
     ]);
   });
 
@@ -915,5 +916,41 @@ describe("Fetch, Pull and Push with no remote", () => {
     for (const b of three()) expect(b.title).toBe("Wait for “Merging feat” to finish");
     await act(async () => finish());
     for (const b of three()) expect(b.title).toBe(NO_REMOTE);
+  });
+});
+
+describe("the active remote", () => {
+  const bench: Workbench = { repoId: 1, refs: () => null, watch: () => ({ signal: new AbortController().signal, stop: () => {} }), openDialog: () => {} };
+
+  test("a branch tracking origin/main with fork active: the tips name fork, and Push still runs the core's push", async () => {
+    const refs: Refs_Serialize = { ...REFS, remote_names: ["fork", "origin"], active_remote: "fork" };
+    commands.push.mockResolvedValue(null);
+    render(<Toolbar bench={{ ...bench, refs: () => refs }} refs={refs} name="app" head={refs.head} />);
+    expect(["Fetch", "Pull", "Push"].map((n) => button(n).title)).toEqual([
+      "Fetch fork and remove remote branches that are gone from it",
+      "Pull main from fork into the current branch, as your Git settings say (merge or rebase)",
+      "Push main to fork/main; its upstream stays origin/main",
+    ]);
+    fireEvent.click(button("Push"));
+    await settle();
+    expect(commands.push).toHaveBeenCalledExactlyOnceWith(1, null, expect.stringMatching(UUID));
+  });
+
+  test("Fetch all remotes runs fetch_all as the repository's write, with its progress shown", async () => {
+    render(<ProgressToast />);
+    const run = deferred<null>();
+    commands.fetchAll.mockReturnValueOnce(run.promise);
+    let done!: Promise<unknown>;
+    act(() => void (done = fetchAllRepo(1, "app")));
+    await settle();
+    expect(commands.fetchAll).toHaveBeenCalledExactlyOnceWith(1, expect.stringMatching(UUID));
+    expect(commands.fetch).not.toHaveBeenCalled();
+    expect(runningWrite(1)?.label).toBe("Fetching all remotes of app");
+    expect(runningWrite(1)?.opId).toBe(commands.fetchAll.mock.calls[0][1]);
+    expect(toast()).toBeTruthy();
+    await act(async () => run.resolve(null));
+    await settle();
+    await done;
+    expect(runningWrite(1)).toBeNull();
   });
 });

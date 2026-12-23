@@ -1,6 +1,6 @@
 /**
  * The menu of one reference in the sidebar: what can be done with a local branch, a
- * remote branch, a tag or a stash entry. The reference is captured when the menu opens
+ * remote branch, a tag or a stash entry; and of a remote's own line. The reference is captured when the menu opens
  * (its name, its commit, its stash index and commit); a references refresh while the
  * menu is open never changes what it acts on. Revisions go to the core as full
  * reference names (`refs/heads/…`, `refs/remotes/…`, `refs/tags/…`), so a branch and a
@@ -21,6 +21,8 @@ import type { Workbench } from "./actions";
 export type RefTarget =
   | { kind: "Local"; name: string; oid: string; isHead: boolean }
   | { kind: "Remote"; name: string; oid: string }
+  /** A configured remote itself (its line under REMOTE), not one of its branches. */
+  | { kind: "RemoteRepo"; name: string }
   | { kind: "Tag"; name: string; oid: string }
   | { kind: "Stash"; index: number; oid: string; message: string };
 

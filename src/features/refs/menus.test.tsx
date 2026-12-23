@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Refs_Serialize } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
@@ -20,6 +20,7 @@ const commands = vi.hoisted(() => ({
   stashApply: vi.fn(),
   stashPop: vi.fn(),
   stashDrop: vi.fn(),
+  remoteSetActive: vi.fn(),
   forecast: vi.fn(),
 }));
 vi.mock("../../ipc/bindings", () => ({
@@ -38,6 +39,7 @@ import { refMenuEntries, switchOnDoubleClick } from "../actions/refActions";
 import type { Action } from "../actions/types";
 import { currentGhost } from "../ghost/ghostStore";
 import { CommitMenu } from "../graph/CommitMenu";
+import { writeInFlight } from "../layout/writeGate";
 import { clearNotices, Notices } from "../oplog/Notice";
 import { write, type Workbench } from "./actions";
 import { RefMenu, type RefTarget } from "./RefMenu";
@@ -237,7 +239,7 @@ test("merge and rebase of a reference carry the forecast to ask for; no other re
   ];
   for (const target of targets) {
     const name = target.kind === "Stash" ? "" : target.name;
-    const full = { Local: "refs/heads/", Remote: "refs/remotes/", Tag: "refs/tags/", Stash: "" }[target.kind] + name;
+    const full = { Local: "refs/heads/", Remote: "refs/remotes/", Tag: "refs/tags/", Stash: "", RemoteRepo: "" }[target.kind] + name;
     const entries = actions(refMenuEntries(bench, target, null));
     expect(entries.find((a) => a.id === "ref.merge")?.ghost).toEqual({ kind: "Merge", rev: full, name, branch: "main" });
     expect(entries.find((a) => a.id === "ref.rebase")?.ghost).toEqual({ kind: "Rebase", rev: full, name, branch: "main" });
@@ -345,4 +347,58 @@ test("a double-click on a branch while another write runs says which one, as the
   expect(screen.getByRole("alert").textContent).toContain("Fetching origin is still running");
   finish();
   await first;
+});
+
+describe("a remote's line", () => {
+  const two: Refs_Serialize = { ...refs, remote_names: ["fork", "origin"], active_remote: "origin" };
+  const fork: RefTarget = { kind: "RemoteRepo", name: "fork" };
+  const origin: RefTarget = { kind: "RemoteRepo", name: "origin" };
+
+  test("its menu makes it the active remote through the write, under its label", async () => {
+    current = two;
+    let finish!: () => void;
+    commands.remoteSetActive.mockReturnValue(new Promise((r) => (finish = () => r(null))));
+    const onClose = showRefMenu(fork);
+    expect(screen.getByRole("menu", { name: "fork" })).toBeTruthy();
+    expect(names()).toEqual(["Make fork the active remote"]);
+    const item = screen.getByRole("menuitem", { name: "Make fork the active remote" }) as HTMLButtonElement;
+    expect(item.disabled).toBe(false);
+    fireEvent.click(item);
+    await settle();
+    expect(onClose).toHaveBeenCalled();
+    expect(commands.remoteSetActive).toHaveBeenCalledExactlyOnceWith(1, "fork", expect.any(String));
+    expect(writeInFlight(1)).toBe("Making fork the active remote");
+    finish();
+    await settle();
+    expect(writeInFlight(1)).toBeNull();
+  });
+
+  test("on the active remote the entry is disabled and says why", () => {
+    current = two;
+    showRefMenu(origin);
+    const item = screen.getByRole("menuitem", { name: "Make origin the active remote" }) as HTMLButtonElement;
+    expect(item.disabled).toBe(true);
+    expect(item.getAttribute("title")).toBe("origin is the active remote");
+  });
+
+  test("the core's refusal is shown as the usual notice", async () => {
+    current = two;
+    commands.remoteSetActive.mockRejectedValue({ kind: "GitFailed", message: 'There is no remote named "fork".', detail: null });
+    showRefMenu(fork);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Make fork the active remote" }));
+    await settle();
+    expect(screen.getByRole("alert").textContent).toContain('There is no remote named "fork".');
+  });
+
+  test("a double-click makes it the active remote; on the active one it does nothing", async () => {
+    current = two;
+    commands.remoteSetActive.mockResolvedValue(null);
+    switchOnDoubleClick(bench, origin);
+    await settle();
+    expect(commands.remoteSetActive).not.toHaveBeenCalled();
+    switchOnDoubleClick(bench, fork);
+    await settle();
+    expect(commands.remoteSetActive).toHaveBeenCalledExactlyOnceWith(1, "fork", expect.any(String));
+    expect(commands.branchSwitch).not.toHaveBeenCalled();
+  });
 });
