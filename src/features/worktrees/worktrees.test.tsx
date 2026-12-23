@@ -155,10 +155,13 @@ test("a path with control or direction characters is shown as code points, never
   expect(within(group).getAllByTitle("/r/<b>x[U+202E]")).toHaveLength(1);
 });
 
-test("worktree menus: Open in a tab and Remove worktree…; the main one cannot be removed; this tab's is removed from another", () => {
+test("worktree menus: Open in a tab and Remove worktree…; the main one cannot be removed, from any tab; this tab's is removed from another", () => {
   const view = (t: WorktreeInfo_Serialize) => actions(refMenuEntries(bench, worktreeTarget(t), null)).map((a) => [a.label, a.disabled]);
-  expect(view(MAIN)).toEqual([["Remove worktree…", "This tab shows this worktree. Remove it from another tab."]]);
+  // The main worktree in its own tab: no Remove worktree…, only Open in a tab, disabled (this tab shows it).
+  expect(view(MAIN)).toEqual([["Open in a tab", "This tab shows this worktree."]]);
   expect(view({ ...MAIN, is_current: false })).toEqual([["Open in a tab", null]]);
+  // A linked worktree in its own tab: removed from another.
+  expect(view({ ...FEAT, is_current: true })).toEqual([["Remove worktree…", "This tab shows this worktree. Remove it from another tab."]]);
   expect(view(FEAT)).toEqual([
     ["Open in a tab", null],
     ["Remove worktree…", null],

@@ -37,7 +37,8 @@ You need:
 2. [ ] The first line is `app`, then `main`, with the chips `main worktree` and `here`. The second is
    `app-outside`, then `outside`, with no chip.
 3. [ ] Hover each line: the tip is the full path (`/Users/…/memegit-smoke-12/app`, then
-   `…/app-outside`).
+   `…/app-outside`). The tip of `app`, the main worktree, adds a second line: `The main
+   worktree cannot be removed.`
 4. [ ] Under Local, `outside` has a small worktree mark after its name. Hover it: the tip
    says `Checked out in the worktree at /Users/…/app-outside`.
 5. [ ] Type `outs` in the filter: Worktrees (1) keeps `app-outside`. Type `main`: it
@@ -51,8 +52,10 @@ You need:
    own WORKTREES section shows `app-outside` with `here`, and `app` without it.
 2. [ ] Go back to the `app` tab. Double-click `app-outside` again: no new tab; the
    existing `app-outside` tab becomes active.
-3. [ ] In the `app` tab, open the menu (`⋯`) of `app`: only `Remove worktree…`, disabled,
-   with the reason `This tab shows this worktree. Remove it from another tab.`
+3. [ ] In the `app` tab, open the menu (`⋯`) of `app`: only `Open in a tab`, disabled,
+   with the reason `This tab shows this worktree.` No `Remove worktree…`. In the
+   `app-outside` tab, the menu of `app-outside`: only `Remove worktree…`, disabled, with
+   the reason `This tab shows this worktree. Remove it from another tab.`
 4. [ ] In the `app-outside` tab, open the menu of `app` (the main worktree): only
    `Open in a tab`. No `Remove worktree…`.
 5. [ ] In the `app` tab, open the menu of `outside` under Local: `Switch to outside` is

@@ -22,7 +22,7 @@ import {
   type Workbench,
 } from "../refs/actions";
 import { fullName, type RefTarget } from "../refs/RefMenu";
-import { checkedOutAt, goneText, HERE, lockedText, mainBranchText, openWorktree, worktreeAt, type WorktreeTarget } from "../worktrees/worktrees";
+import { checkedOutAt, goneText, HERE, lockedText, mainBranchText, openWorktree, SHOWN_HERE, worktreeAt, type WorktreeTarget } from "../worktrees/worktrees";
 import { oneLine } from "../oplog/text";
 import { mergePreview } from "../settings/fastForward";
 import type { WorkspaceContext } from "./context";
@@ -196,8 +196,9 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
 
 /**
  * A worktree's menu (its line under WORKTREES, its pill in the graph): `Open in a tab` and
- * `Remove worktree…`. The main worktree cannot be removed; the one this tab shows is removed
- * from another tab; a locked one is refused in the words the core would use.
+ * `Remove worktree…`. The main worktree cannot be removed, from any tab: its menu is only
+ * `Open in a tab` (disabled in its own tab). A linked one this tab shows is removed from
+ * another tab; a locked one is refused in the words the core would use.
  */
 function worktreeEntries(bench: Workbench, target: WorktreeTarget, busy: string | null): Entry[] {
   const remove: Action = {
@@ -209,12 +210,12 @@ function worktreeEntries(bench: Workbench, target: WorktreeTarget, busy: string 
     preview: "WorktreeRemove",
     run: () => bench.openDialog({ kind: "RemoveWorktree", path: target.path, from: "Worktree" }),
   };
-  if (target.isCurrent) return [remove];
+  if (target.isCurrent && !target.isMain) return [remove];
   const open: Action = {
     kind: "run",
     id: "worktree.open",
     label: "Open in a tab",
-    disabled: target.missing ? goneText(target.path) : null,
+    disabled: target.isCurrent ? SHOWN_HERE : target.missing ? goneText(target.path) : null,
     preview: null,
     run: () => openWorktree(bench.repoId, target.path),
   };

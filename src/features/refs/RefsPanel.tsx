@@ -29,8 +29,9 @@
  * linked ones by folder name (the core's order). It shows the folder's name and the branch
  * checked out there (the short commit id when there is none), with chips: `main worktree`
  * on the main one, `here` on the worktree this tab shows, `locked`, and `missing` when its
- * folder is gone; its tip is the full path (the main one's adds that it cannot be removed). Like a remote's line it has a menu and a double-click (opens it in a tab), no
- * click, and is neither dragged nor dropped on. A local branch checked out in another
+ * folder is gone; its tip is the full path (the main one's adds that it cannot be removed).
+ * Like a remote's line it has a menu and a double-click (opens it in a tab), no click, and
+ * is neither dragged nor dropped on. A local branch checked out in another
  * worktree has a worktree mark, and its tip says where.
  *
  * A filter field above the list keeps the lines whose name (a stash's message) contains
