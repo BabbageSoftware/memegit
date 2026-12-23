@@ -1,7 +1,9 @@
 /**
  * The chip that follows the pointer while something is dragged: the reference's short
- * name, or the commit's 7 characters and its summary, cut to fit 240 px. It renders when
- * a drag starts and ends; the drag moves it by writing its style.
+ * name, or the commit's 7 characters and its summary, cut to fit 240 px. Over a branch
+ * that takes the drop, it names both: `dragged → target` (a commit by its 7 characters).
+ * It renders when a drag starts, changes target and ends; the drag moves it by writing
+ * its style.
  */
 import type { RepoId } from "../../ipc/bindings";
 import { oneLine } from "../oplog/text";
@@ -10,7 +12,7 @@ import { setChip, useDrag } from "./drag";
 export function DragChip({ repoId }: { repoId: RepoId }) {
   const drag = useDrag(repoId);
   if (drag === null) return null;
-  const { source } = drag;
+  const { source, over } = drag;
   return (
     <div
       ref={setChip}
@@ -18,7 +20,11 @@ export function DragChip({ repoId }: { repoId: RepoId }) {
       aria-hidden="true"
       className="pointer-events-none fixed top-0 left-0 z-50 max-w-[240px] truncate rounded border border-accent bg-bg px-2 py-0.5 text-xs text-fg shadow-lg"
     >
-      {source.kind === "Commit" ? (
+      {over?.kind === "Branch" ? (
+        <>
+          <span className={source.kind === "Commit" ? "font-mono" : undefined}>{drag.name}</span> → {oneLine(over.name)}
+        </>
+      ) : source.kind === "Commit" ? (
         <>
           <span className="font-mono">{drag.name}</span> {oneLine(source.commit.summary)}
         </>

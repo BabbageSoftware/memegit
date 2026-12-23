@@ -38,7 +38,7 @@ import { createRef } from "react";
 import type { Forecast } from "../../ipc/bindings";
 import { showGhost } from "../ghost/ghostStore";
 import { GraphCanvas, type GraphHandle } from "./GraphCanvas";
-import { currentDrag, setDropTarget, type DragSource } from "../drag/drag";
+import { currentDrag, dropAt, setDropTarget, type DragSource, type DropAt } from "../drag/drag";
 import { drawGraph, graphColumnWidth, labelAt, ROW_HEIGHT, TextFitter, type DrawInput } from "./draw";
 import { PAGE_SIZE } from "./rowCache";
 
@@ -1335,6 +1335,7 @@ test("a ghost's pill in the narrowest branch column is drawn cut to the column; 
     ghost: { label: { oid: row(0).oid, text: "a-very-long-branch-name" }, parents: [] },
     refsWidth: 80,
     current: null,
+    target: null,
   });
   // The first pill is always placed, cut to the column's room (80 - 8 on the right).
   expect(count("roundRect")).toBe(1);
@@ -1373,6 +1374,7 @@ function drawRows(rows: GraphRow[], over: Partial<DrawInput> = {}) {
     ghost: null,
     refsWidth: 160,
     current: null,
+    target: null,
     ...over,
   });
 }
@@ -1722,7 +1724,7 @@ describe("dragging from the graph", () => {
     tags: [],
     stashes: [],
   });
-  let dropped: Mock<(source: DragSource, x: number, y: number) => void>;
+  let dropped: Mock<(source: DragSource, at: DropAt, x: number, y: number) => void>;
   let stopTarget: () => void;
   let workingRow: HTMLElement;
 
@@ -1742,6 +1744,8 @@ describe("dragging from the graph", () => {
     fireEvent.pointerDown(document.body);
     stopTarget();
     workingRow.remove();
+    // A drop on the row leaves the ghost to the menu, which these tests do not open.
+    showGhost(3, null);
   });
 
   const at = (index: number) => index * ROW_HEIGHT + 5;
@@ -1783,7 +1787,7 @@ describe("dragging from the graph", () => {
     expect(source()).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
   });
 
-  test("a press on another branch's or a tag's pill drags that reference; on the current branch's or HEAD's, the commit", async () => {
+  test("a press on a branch's (the current one's included) or a tag's pill drags that reference; on HEAD's, the commit", async () => {
     await showGraph();
     // The current branch's pill comes first, ticked, in place of HEAD's.
     expect(textsOn(3).slice(0, 3)).toEqual(["✓ main", "feature", "v1"]);
@@ -1794,8 +1798,14 @@ describe("dragging from the graph", () => {
     press(tag.x + tag.w - 1, at(3), 10);
     expect(source()).toEqual({ kind: "Ref", target: { kind: "Tag", name: "v1", oid: row(3).oid } });
     fireEvent.pointerUp(scroller(), { pointerId: 1 });
-    // The ticked pill, the gap between pills, and the space right of the pills: the commit.
-    for (const x of [main.x + 2, main.x + main.w - 1, feature.x - 2, tag.x + tag.w + 1, 159]) {
+    // The ticked pill: the current branch, by name.
+    for (const x of [main.x + 2, main.x + main.w - 1]) {
+      press(x, at(3), 10);
+      expect(source(), `at ${x}`).toEqual({ kind: "Ref", target: { kind: "Local", name: "main", oid: row(3).oid, isHead: true } });
+      fireEvent.pointerUp(scroller(), { pointerId: 1 });
+    }
+    // The gap between pills, and the space right of the pills: the commit.
+    for (const x of [feature.x - 2, tag.x + tag.w + 1, 159]) {
       press(x, at(3), 10);
       expect(source(), `at ${x}`).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
       fireEvent.pointerUp(scroller(), { pointerId: 1 });
@@ -1933,8 +1943,117 @@ describe("dragging from the graph", () => {
     await frame();
     fireEvent.pointerMove(scroller(), { clientX: 400, clientY: -90, pointerId: 1, buttons: 1 });
     fireEvent.pointerUp(scroller(), { clientX: 400, clientY: -90, pointerId: 1 });
-    expect(dropped).toHaveBeenCalledWith({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } }, 400, -90);
+    expect(dropped).toHaveBeenCalledWith({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } }, { kind: "Working" }, 400, -90);
   });
+
+  /** Row 3 at 360 px: the ticked `main`, `feature`, `origin/feature`, `v1`. */
+  async function showWide(refs: () => Refs_Serialize | null = () => refsOf("main")) {
+    recordCalls();
+    core.rowAt = (i) =>
+      i === 3
+        ? {
+            ...row(3),
+            refs: [
+              { name: "HEAD", kind: "Head" },
+              { name: "feature", kind: "Local" },
+              { name: "main", kind: "Local" },
+              { name: "origin/feature", kind: "Remote" },
+              { name: "v1", kind: "Tag" },
+            ],
+          }
+        : row(i);
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} refs={refs} refsWidth={360} />);
+    await frame();
+    await frame();
+    await frame();
+  }
+  const branchAt = (name: string, current = false): DropAt => ({ kind: "Branch", name, current });
+
+  test("the graph's surface answers a local branch's pill, the current one's too, and nothing else", async () => {
+    await showWide();
+    expect(textsOn(3).slice(0, 4)).toEqual(["✓ main", "feature", "origin/feature", "v1"]);
+    const [main, feature, remote, tag] = pillsOn(3);
+    expect(dropAt(3, feature.x + 2, at(3))).toEqual(branchAt("feature"));
+    expect(dropAt(3, main.x + main.w - 1, at(3))).toEqual(branchAt("main", true));
+    // A remote branch, a tag, between pills, right of them, another row, the scrollbar.
+    for (const x of [remote.x + 2, tag.x + 2, feature.x - 2, tag.x + tag.w + 2, 359]) expect(dropAt(3, x, at(3)), `at ${x}`).toBeNull();
+    expect(dropAt(3, feature.x + 2, at(4))).toBeNull();
+    expect(dropAt(3, 800 - 16, at(3))).toBeNull();
+    // The ghost's pill.
+    await ghost({ Moves: { to: row(3).oid, leaves: 0, joins: 0 } });
+    const [ghostPill, , moved] = pillsOn(3);
+    expect(dropAt(3, ghostPill.x + 2, at(3))).toBeNull();
+    expect(dropAt(3, moved.x + 2, at(3))).toEqual(branchAt("feature"));
+    showGhost(3, null);
+    // Under an open diff the graph is inert: it answers nothing.
+    scroller().parentElement!.parentElement!.setAttribute("inert", "");
+    expect(dropAt(3, feature.x + 2, at(3))).toBeNull();
+    scroller().parentElement!.parentElement!.removeAttribute("inert");
+    // Unregistered with the view.
+    cleanup();
+    expect(dropAt(3, feature.x + 2, at(3))).toBeNull();
+  });
+
+  test("the graph's surface answers nothing on the count", async () => {
+    // At 120 px: the ticked main, then the count of what is left.
+    await showGraph(() => refsOf("main"), 120);
+    expect(textsOn(3).slice(0, 2)).toEqual(["✓ main", "+2"]);
+    const plus = calls.find((c) => c.name === "fillText" && (c.args[0] as string).startsWith("+"))!;
+    expect(dropAt(3, (plus.args[1] as number) + 2, at(3))).toBeNull();
+  });
+
+  /** The rings drawn in the last frame: accent round rects 22 px tall. */
+  const rings = () => calls.filter((c) => c.name === "roundRect" && c.args[3] === 22);
+
+  test("dragged over a branch's pill, the graph rings it; moved off, the ring goes", async () => {
+    stopTarget();
+    const bench = {
+      repoId: 3,
+      refs: () => ({
+        ...refsOf("main"),
+        locals: [
+          { name: "feature", oid: row(3).oid, upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
+          { name: "main", oid: row(3).oid, upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: true },
+        ],
+      }),
+      watch: () => ({ signal: new AbortController().signal, stop() {} }),
+      openDialog() {},
+    };
+    stopTarget = setDropTarget(3, { bench, row: () => workingRow, drop: dropped });
+    await showWide(bench.refs);
+    const [, feature, , tag] = pillsOn(3);
+    expect(rings()).toHaveLength(0);
+    press(tag.x + 2, at(3), 10);
+    fireEvent.pointerMove(scroller(), { clientX: feature.x + 4, clientY: at(3), pointerId: 1, buttons: 1 });
+    await frame();
+    expect(currentDrag()?.over).toEqual(branchAt("feature"));
+    const [ring] = rings();
+    expect(rings()).toHaveLength(1);
+    expect(ring.args).toEqual([feature.x - 2, cyOf(3) - 11, feature.w + 4, 22, 11]);
+    fireEvent.pointerMove(scroller(), { clientX: 400, clientY: at(3), pointerId: 1, buttons: 1 });
+    await frame();
+    expect(rings()).toHaveLength(0);
+    fireEvent.pointerUp(scroller(), { clientX: 400, clientY: at(3), pointerId: 1 });
+  });
+});
+
+test("with a target, the frame rings that branch's pill on that row only; with none, no ring", () => {
+  const a = withRefs([local("main"), local("feature")], 0);
+  // Another row with a pill of the same name: not the target's commit.
+  const b = withRefs([local("feature")], 1);
+  drawRows([a, b], { target: null });
+  const plain = count("roundRect");
+  expect(plain).toBe(3);
+  drawRows([a, b], { target: { oid: a.oid, name: "feature" } });
+  expect(count("roundRect")).toBe(plain + 1);
+  const ring = calls.filter((c) => c.name === "roundRect").find((c) => c.args[3] === 22)!;
+  const feature = pillsOn(0)[1];
+  expect(ring.args).toEqual([feature.x - 2, cyOf(0) - 11, feature.w + 4, 22, 11]);
+  expect(ring.stroke).toBe("accent");
+  expect(after("roundRect", (c) => c === ring).find((c) => c.name === "stroke")?.stroke).toBe("accent");
+  // A target on a row whose labels do not name it: no ring.
+  drawRows([a, b], { target: { oid: b.oid, name: "main" } });
+  expect(count("roundRect")).toBe(plain);
 });
 
 test("the graph column is at least 56 px, grows with the lanes, and keeps the 40 % cap in a narrow graph", () => {
@@ -2131,7 +2250,7 @@ describe("hovering the branch column", () => {
     expect(vi.getTimerCount()).toBe(timers);
   });
 
-  test("a press on a card pill drags that reference; on the current branch's pill or the card's empty part, the row's commit", async () => {
+  test("a press on a card pill drags that reference, the current branch's included; on the card's empty part, the row's commit", async () => {
     await show();
     const commit = { kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } };
     const drag = (target: Element) => {
@@ -2150,7 +2269,12 @@ describe("hovering the branch column", () => {
       move(40, at(3));
       await wait(120);
       drag(which < 0 ? card()! : pills()[which]);
-      const expected = [commit, null, { kind: "Ref", target: { kind: "Remote", name: `origin/${LONG}`, oid: row(3).oid } }, { kind: "Ref", target: { kind: "Tag", name: "v1", oid: row(3).oid } }];
+      const expected = [
+        { kind: "Ref", target: { kind: "Local", name: "main", oid: row(3).oid, isHead: true } },
+        null,
+        { kind: "Ref", target: { kind: "Remote", name: `origin/${LONG}`, oid: row(3).oid } },
+        { kind: "Ref", target: { kind: "Tag", name: "v1", oid: row(3).oid } },
+      ];
       expect(currentDrag()?.source, `pill ${which}`).toEqual(which < 0 ? commit : expected[which]);
       fireEvent.pointerUp(scroller(), { pointerId: 1 });
     }

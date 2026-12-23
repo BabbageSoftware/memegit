@@ -45,6 +45,7 @@ function drawn(r: GraphRow, refsWidth: number, current: CurrentBranch | null): s
     ghost: null,
     refsWidth,
     current,
+    target: null,
   });
   return texts;
 }

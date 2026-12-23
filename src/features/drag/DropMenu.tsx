@@ -1,8 +1,10 @@
 /**
- * The menu a drop on the working row opens, at the pointer: named `X and B`, it holds the
- * actions of the pair, the reference and commit menus' own (labels, disabled reasons,
- * confirmations, undo). The item with the focus shows its ghost; closing the menu clears
- * it. What was dropped is held as it was when dropped.
+ * The menu a drop opens, at the pointer: named `X and B`, B being the branch dropped on
+ * (the current one for the working row), it holds the actions of the pair. On the working
+ * row and the current branch's name they are the reference and commit menus' own (labels,
+ * disabled reasons, confirmations, undo); on another branch, each switches to it first
+ * (`pairActions.ts`). The item with the focus shows its ghost, when it has one; closing
+ * the menu clears it. What was dropped, and where, is held as it was when dropped.
  */
 import { pairEntries } from "../actions/pairActions";
 import { toMenuItem } from "../actions/types";
@@ -10,20 +12,22 @@ import { Menu } from "../menu/Menu";
 import { oneLine } from "../oplog/text";
 import { headName, type Workbench } from "../refs/actions";
 import { useBusyTitle, useGhostOfFocus } from "../refs/RefMenu";
-import { dragName, type DragSource } from "./drag";
+import { dragName, type DragSource, type DropAt } from "./drag";
 
 type Props = {
   bench: Workbench;
   source: DragSource;
+  at: DropAt;
   x: number;
   y: number;
   onClose: () => void;
 };
 
-export function DropMenu({ bench, source, x, y, onClose }: Props) {
+export function DropMenu({ bench, source, at, x, y, onClose }: Props) {
   const busy = useBusyTitle(bench.repoId);
-  const entries = pairEntries(bench, source, busy);
+  const target = at.kind === "Branch" ? { name: at.name } : undefined;
+  const entries = pairEntries(bench, source, busy, target);
   const onItemFocus = useGhostOfFocus(bench.repoId, entries);
-  const label = `${oneLine(dragName(source))} and ${oneLine(headName(bench.refs()?.head))}`;
+  const label = `${oneLine(dragName(source))} and ${oneLine(target?.name ?? headName(bench.refs()?.head))}`;
   return <Menu label={label} x={x} y={y} items={entries.map(toMenuItem)} onClose={onClose} onItemFocus={onItemFocus} />;
 }
