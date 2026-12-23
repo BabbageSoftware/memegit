@@ -14,4 +14,4 @@ pub mod watch;
 pub mod write;
 
 pub use error::{CoreError, ErrorKind, Result};
-pub use repo::{HeadState, Repo};
+pub use repo::{HeadState, Repo, is_branch_name};

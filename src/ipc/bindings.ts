@@ -124,13 +124,23 @@ export const commands = {
 	 * once at start.
 	 */
 	previewTemplates: (options?: InvokeOptions) => __TAURI_INVOKE<PreviewTemplate[]>("preview_templates", undefined, options),
+	/** Repository `id`'s priority branches, most significant first; empty when it has none. */
+	priorityBranches: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("priority_branches", { id }, options),
+	/**
+	 * Saves `names` as repository `id`'s priority branches, most significant first, and
+	 * returns the list as saved (repeats dropped). A name that is not a branch name, or more
+	 * than 16 names, is refused and changes nothing. Every open tab of the repository is told
+	 * its references changed, so its graph is rebuilt with the list and its panel reads again.
+	 */
+	priorityBranchesSet: (id: RepoId, names: string[], options?: InvokeOptions) => __TAURI_INVOKE<string[]>("priority_branches_set", { id, names }, options),
 	/** Repository `id`'s steps, newest first, and what Cmd+Z means there. */
 	stepsList: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<StepList_Serialize>("steps_list", { id }, options),
 	/** What undoing the step Cmd+Z means would do, every check run; or why it cannot be done. */
 	undoPlan: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<UndoPlan_Serialize>("undo_plan", { id }, options),
 	/**
 	 * Undoes step `step` (or finishes its undo), which must still be what Cmd+Z means; the
-	 * checks run again first, and a refusal changes nothing.
+	 * checks run again first, and a refusal changes nothing. The undo of a rename gives the
+	 * branch its place on the priority list back under its old name.
 	 */
 	undoRun: (id: RepoId, step: number, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<UndoDone_Serialize>("undo_run", { id, step, opId }, options),
 	/** Whether the write a confirmation asks about (a discard, a hard reset) will be undoable. */
@@ -147,7 +157,7 @@ export const commands = {
 	branchSwitch: (id: RepoId, name: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_switch", { id, name, opId }, options),
 	/** Detaches HEAD at the full commit id `oid`. */
 	checkoutDetached: (id: RepoId, oid: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("checkout_detached", { id, oid, opId }, options),
-	/** Renames local branch `old` to `new`. */
+	/** Renames local branch `old` to `new`; on the priority list, `new` takes `old`'s place. */
 	branchRename: (id: RepoId, old: string, _new: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_rename", { id, old, new: _new, opId }, options),
 	/** Deletes local branch `name`; `NotMerged` when it is unmerged and `force` is false. */
 	branchDelete: (id: RepoId, name: string, force: boolean, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_delete", { id, name, force, opId }, options),
@@ -1770,6 +1780,14 @@ export type Refs_Serialize = {
 	worktrees: WorktreeInfo_Serialize[],
 };
 
+/**  A local branch that changed its name. */
+export type RenamedBranch = {
+	/**  The name it had: for an undo, the name the step gave it. */
+	from: string,
+	/**  The name it has now: for an undo, the name it had before the step. */
+	to: string,
+};
+
 /**  Something in repository `id` changed; the interface refetches the views `scopes` affect. */
 export type RepoChanged = {
 	id: RepoId,
@@ -2070,6 +2088,11 @@ export type UndoDone_Deserialize = {
 	 *  closed, as after a removal.
 	 */
 	removed_worktree?: string | null,
+	/**
+	 *  The branch an undo of a rename named back: set only when the undone step was a
+	 *  branch rename.
+	 */
+	renamed_branch?: RenamedBranch | null,
 };
 
 /**  An undo that was done. */
@@ -2083,6 +2106,11 @@ export type UndoDone_Serialize = {
 	 *  closed, as after a removal.
 	 */
 	removed_worktree: string | null,
+	/**
+	 *  The branch an undo of a rename named back: set only when the undone step was a
+	 *  branch rename.
+	 */
+	renamed_branch: RenamedBranch | null,
 };
 
 /**  One line of what an undo puts back, with the paths it names. */

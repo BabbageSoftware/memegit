@@ -12,7 +12,7 @@ use memegit_core::prompt::{PromptHub, PromptRequest};
 use memegit_core::terminal::{OUTPUT_WINDOW, OutputWindow, TermSession};
 use memegit_core::watch::{ChangeScope, Watcher};
 use memegit_core::write::{CancelToken, EnvSource, FastForward, GitRunner, RepoWriter};
-use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result};
+use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result, is_branch_name};
 use serde::{Deserialize, Serialize};
 
 use crate::settings::{self, Settings, Theme};
@@ -68,6 +68,8 @@ pub struct Graph {
     pub scope: GraphScope,
     /// `user.email` when it started.
     pub email: Option<String>,
+    /// The repository's priority branches when it started, most significant first.
+    pub priority: Vec<String>,
 }
 
 /// What a graph was started with, as each of its progress reports gives it.
@@ -915,8 +917,8 @@ impl AppState {
         last
     }
 
-    /// Starts graph `generation` of `id` in `scope`, with the settings' limit and the
-    /// person's e-mail as Git gives it now.
+    /// Starts graph `generation` of `id` in `scope`, with the settings' limit, the
+    /// repository's priority branches, and the person's e-mail as Git gives it now.
     fn start_graph(
         &self,
         id: RepoId,
@@ -930,11 +932,12 @@ impl AppState {
             limit: self.graph_commit_limit(),
             email: repo.user_email(),
         };
+        let priority = self.priority_of(repo);
         let options = GraphOptions {
             limit: inputs.limit,
             scope,
             email: inputs.email.clone(),
-            priority: Vec::new(),
+            priority: priority.clone(),
         };
         let (limit, email) = (inputs.limit, inputs.email.clone());
         let listener = self.graph_listener.clone();
@@ -955,6 +958,7 @@ impl AppState {
             limit,
             scope,
             email,
+            priority,
         })
     }
 
@@ -1226,6 +1230,120 @@ impl AppState {
         }
         session.settings = next;
         Ok(seconds)
+    }
+
+    /// The priority branches of open repository `id`, most significant first; empty when
+    /// it has none.
+    pub fn priority_branches(&self, id: RepoId) -> Result<Vec<String>> {
+        Ok(self.priority_of(&self.repo(id)?))
+    }
+
+    /// Saves `names` as the priority branches of open repository `id`, most significant
+    /// first, and returns every open tab of that repository (`id` included: worktrees of
+    /// one repository share the list), whose graphs and panels must follow. A name that
+    /// is not a branch name, or more than [`settings::MAX_PRIORITY_BRANCHES`] names, is
+    /// refused and changes nothing; repeats are dropped after that check, the first
+    /// kept; an empty list removes the repository's entry. The same list again saves
+    /// nothing and returns no tabs. Without a settings file (measurement mode) it is kept
+    /// for this run only.
+    pub fn set_priority_branches(&self, id: RepoId, names: Vec<String>) -> Result<Vec<RepoId>> {
+        if let Some(bad) = names.iter().find(|name| !is_branch_name(name)) {
+            return Err(CoreError::new(
+                ErrorKind::Internal,
+                format!("“{bad}” is not a branch name."),
+            ));
+        }
+        if names.len() > settings::MAX_PRIORITY_BRANCHES {
+            return Err(CoreError::new(
+                ErrorKind::Internal,
+                format!(
+                    "The priority list holds at most {} branches.",
+                    settings::MAX_PRIORITY_BRANCHES
+                ),
+            ));
+        }
+        let mut list: Vec<String> = Vec::with_capacity(names.len());
+        for name in names {
+            if !list.contains(&name) {
+                list.push(name);
+            }
+        }
+        self.change_priority(id, |_| Some(list))
+    }
+
+    /// Branch `from` of open repository `id` was renamed to `to` in the app: when `from`
+    /// is on the repository's priority list, `to` takes its place and every open tab of the
+    /// repository is returned, as [`AppState::set_priority_branches`] does. When it is not,
+    /// nothing is saved and no tab is returned.
+    pub fn rename_priority_branch(&self, id: RepoId, from: &str, to: &str) -> Result<Vec<RepoId>> {
+        self.change_priority(id, |list| {
+            let at = list.iter().position(|name| name == from)?;
+            // `to` may already be on the list, as a name with no branch: its first place is kept.
+            let mut next: Vec<String> = Vec::with_capacity(list.len());
+            for (i, name) in list.iter().enumerate() {
+                let name = if i == at { to } else { name.as_str() };
+                if !next.iter().any(|n| n == name) {
+                    next.push(name.to_string());
+                }
+            }
+            Some(next)
+        })
+    }
+
+    /// The priority list saved for `repo`'s repository; empty when there is none.
+    fn priority_of(&self, repo: &Repo) -> Vec<String> {
+        self.lock()
+            .settings
+            .priority_branches
+            .get(&path_string(repo.common_dir()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Saves the priority list `next` makes of open repository `id`'s current one, unless
+    /// it returns `None` or the same list. Returns every open tab of the repository after
+    /// a save, none otherwise.
+    fn change_priority(
+        &self,
+        id: RepoId,
+        next: impl FnOnce(&[String]) -> Option<Vec<String>>,
+    ) -> Result<Vec<RepoId>> {
+        let key = path_string(self.repo(id)?.common_dir());
+        let tabs: Vec<RepoId> = {
+            let mut session = self.lock();
+            let current = session
+                .settings
+                .priority_branches
+                .get(&key)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let Some(list) = next(current).filter(|list| list.as_slice() != current) else {
+                return Ok(Vec::new());
+            };
+            let mut settings = session.settings.clone();
+            if list.is_empty() {
+                settings.priority_branches.remove(&key);
+            } else {
+                settings.priority_branches.insert(key.clone(), list);
+            }
+            if let Some(dir) = &self.config_dir {
+                settings::save(dir, &settings, true)?;
+            }
+            session.settings = settings;
+            session
+                .tabs
+                .iter()
+                .filter(|(_, tab)| {
+                    tab.repo()
+                        .is_some_and(|r| path_string(r.common_dir()) == key)
+                })
+                .map(|(tab, _)| *tab)
+                .collect()
+        };
+        Ok(tabs
+            .into_iter()
+            .filter(|tab| !lock(&self.gone).contains(tab))
+            .collect())
     }
 
     /// The theme in the settings.
@@ -2051,6 +2169,169 @@ mod tests {
         assert_eq!(state.set_auto_fetch_seconds(120).unwrap(), 120);
         drop(state);
         assert_eq!(f.state().auto_fetch_seconds(), 120);
+    }
+
+    /// `names` as owned strings.
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn the_priority_list_is_kept_per_repository_and_survives_a_restart() {
+        let f = Fixture::new();
+        let (pa, pb) = (f.repo("a"), f.repo("b"));
+        let state = f.state();
+        let a = state.open(&pa).unwrap().id;
+        let b = state.open(&pb).unwrap().id;
+        assert_eq!(state.priority_branches(a).unwrap(), Vec::<String>::new());
+
+        let tabs = state
+            .set_priority_branches(a, names(&["main", "develop"]))
+            .unwrap();
+        assert_eq!(tabs, [a]);
+        assert_eq!(state.priority_branches(a).unwrap(), ["main", "develop"]);
+        assert_eq!(state.priority_branches(b).unwrap(), Vec::<String>::new());
+        drop(state);
+
+        let state = f.state();
+        let tabs = state.restore().unwrap().tabs;
+        let a = tabs.iter().find(|t| t.name == "a").unwrap().id;
+        assert_eq!(state.priority_branches(a).unwrap(), ["main", "develop"]);
+        // An empty list removes the repository's entry.
+        state.set_priority_branches(a, Vec::new()).unwrap();
+        assert!(settings::load(&f.config()).priority_branches.is_empty());
+    }
+
+    #[test]
+    fn a_bad_priority_list_is_refused_and_changes_nothing() {
+        let f = Fixture::new();
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap().id;
+        state.set_priority_branches(a, names(&["main"])).unwrap();
+        let before = std::fs::read(f.config().join("settings.json")).unwrap();
+
+        let e = state
+            .set_priority_branches(a, names(&["main", "a..b"]))
+            .unwrap_err();
+        assert_eq!(e.message, "“a..b” is not a branch name.");
+        assert_eq!(e.kind, ErrorKind::Internal);
+        let seventeen: Vec<String> = (0..17).map(|i| format!("b{i}")).collect();
+        let e = state.set_priority_branches(a, seventeen).unwrap_err();
+        assert_eq!(e.message, "The priority list holds at most 16 branches.");
+        assert_eq!(state.priority_branches(a).unwrap(), ["main"]);
+        assert_eq!(
+            std::fs::read(f.config().join("settings.json")).unwrap(),
+            before
+        );
+
+        // Repeats are dropped, the first kept.
+        state
+            .set_priority_branches(a, names(&["develop", "develop", "main"]))
+            .unwrap();
+        assert_eq!(state.priority_branches(a).unwrap(), ["develop", "main"]);
+        state
+            .set_priority_branches(a, names(&["main", "main"]))
+            .unwrap();
+        assert_eq!(state.priority_branches(a).unwrap(), ["main"]);
+        assert_eq!(
+            settings::load(&f.config())
+                .priority_branches
+                .into_values()
+                .collect::<Vec<_>>(),
+            [names(&["main"])]
+        );
+
+        // The same list again saves nothing and names no tab.
+        std::fs::remove_file(f.config().join("settings.json")).unwrap();
+        assert_eq!(
+            state.set_priority_branches(a, names(&["main"])).unwrap(),
+            Vec::<RepoId>::new()
+        );
+        assert!(!f.config().join("settings.json").exists());
+    }
+
+    #[test]
+    fn setting_the_priority_list_replaces_the_graph_with_one_built_with_it() {
+        let f = Fixture::new();
+        let dir = f.repo("a");
+        add_commits(&dir, 3);
+        let state = f.state();
+        let id = state.open(&dir).unwrap().id;
+        assert_eq!(wait_for_graph(&state, id, 0).priority, Vec::<String>::new());
+
+        let tabs = state.set_priority_branches(id, names(&["main"])).unwrap();
+        assert_eq!(tabs, [id]);
+        for tab in tabs {
+            state.repo_changed(tab, &[ChangeScope::Refs]);
+        }
+        let graph = wait_for_graph(&state, id, 1);
+        assert_eq!(graph.priority, ["main"]);
+    }
+
+    #[test]
+    fn two_tabs_on_worktrees_of_one_repository_share_the_list() {
+        let f = Fixture::new();
+        let main = f.repo("a");
+        add_commits(&main, 1);
+        let linked = f.base().join("a-linked");
+        let ok = Command::new("git")
+            .args(["worktree", "add", "-q", "-b", "other"])
+            .arg(&linked)
+            .current_dir(&main)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let other_repo = f.repo("b");
+        let state = f.state();
+        let first = state.open(&main).unwrap().id;
+        let second = state.open(&linked).unwrap().id;
+        let other = state.open(&other_repo).unwrap().id;
+
+        let mut tabs = state
+            .set_priority_branches(first, names(&["other", "main"]))
+            .unwrap();
+        tabs.sort_by_key(|id| id.0);
+        let mut both = vec![first, second];
+        both.sort_by_key(|id| id.0);
+        assert_eq!(tabs, both);
+        assert_eq!(state.priority_branches(second).unwrap(), ["other", "main"]);
+        assert_eq!(
+            state.priority_branches(other).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_rename_keeps_the_branchs_place() {
+        let f = Fixture::new();
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap().id;
+        state
+            .set_priority_branches(a, names(&["main", "develop"]))
+            .unwrap();
+
+        assert_eq!(
+            state.rename_priority_branch(a, "develop", "dev").unwrap(),
+            [a]
+        );
+        assert_eq!(state.priority_branches(a).unwrap(), ["main", "dev"]);
+        assert_eq!(
+            settings::load(&f.config())
+                .priority_branches
+                .into_values()
+                .collect::<Vec<_>>(),
+            [names(&["main", "dev"])]
+        );
+
+        // A branch not on the list: no tabs, nothing saved.
+        std::fs::remove_file(f.config().join("settings.json")).unwrap();
+        assert_eq!(
+            state.rename_priority_branch(a, "topic", "topic2").unwrap(),
+            Vec::<RepoId>::new()
+        );
+        assert!(!f.config().join("settings.json").exists());
+        assert_eq!(state.priority_branches(a).unwrap(), ["main", "dev"]);
     }
 
     #[test]

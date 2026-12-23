@@ -81,7 +81,7 @@ pub async fn checkout_detached(
     result
 }
 
-/// Renames local branch `old` to `new`.
+/// Renames local branch `old` to `new`; on the priority list, `new` takes `old`'s place.
 #[tauri::command]
 pub async fn branch_rename(
     app: AppHandle,
@@ -95,6 +95,10 @@ pub async fn branch_rename(
     let result = state
         .run_as_op(op_id.as_deref(), writer.branch_rename(&old, &new))
         .await;
+    if result.is_ok() {
+        // Before `repo_changed`, so this tab's graph is rebuilt with the list as renamed.
+        super::priority::follow_rename(&app, &state, id, &old, &new);
+    }
     repo_changed(&app, id, REFS.to_vec());
     result
 }

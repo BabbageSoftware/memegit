@@ -38,7 +38,8 @@ pub async fn undo_plan(state: State<'_, AppState>, id: RepoId) -> Result<UndoPla
 }
 
 /// Undoes step `step` (or finishes its undo), which must still be what Cmd+Z means; the
-/// checks run again first, and a refusal changes nothing.
+/// checks run again first, and a refusal changes nothing. The undo of a rename gives the
+/// branch its place on the priority list back under its old name.
 #[tauri::command]
 pub async fn undo_run(
     app: AppHandle,
@@ -51,6 +52,14 @@ pub async fn undo_run(
     let result = state
         .run_as_op(op_id.as_deref(), writer.undo_run(step))
         .await;
+    if let Ok(UndoDone {
+        renamed_branch: Some(renamed),
+        ..
+    }) = &result
+    {
+        // Before `repo_changed`, so this tab's graph is rebuilt with the list as renamed.
+        super::priority::follow_rename(&app, &state, id, &renamed.from, &renamed.to);
+    }
     repo_changed(&app, id, ALL.to_vec());
     result
 }

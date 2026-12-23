@@ -9,8 +9,8 @@ use crate::read::status::{OpKind, in_progress};
 use crate::steps::record::{HeadRecord, Record, unsupported};
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::steps::{
-    Block, CannotUndo, Cover, CoverRequest, MAX_COPY_FILES, StepKind, StepList, UndoDone, UndoLine,
-    UndoPlan, UndoState, UndoTarget, files, mixed, refs, scope,
+    Block, CannotUndo, Cover, CoverRequest, MAX_COPY_FILES, RenamedBranch, StepKind, StepList,
+    UndoDone, UndoLine, UndoPlan, UndoState, UndoTarget, files, mixed, refs, scope,
 };
 use crate::write::history_ops::op_name;
 use crate::write::preview::PreviewKey;
@@ -725,10 +725,18 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
         crate::steps::spec::StepArgs::WorktreeAdd { folder, .. } => Some(folder.clone()),
         _ => None,
     };
+    let renamed_branch = match (t.kind, &t.spec.args) {
+        (StepKind::BranchRename, StepArgs::Rename { old, new }) => Some(RenamedBranch {
+            from: new.clone(),
+            to: old.clone(),
+        }),
+        _ => None,
+    };
     Ok(UndoDone {
         title: t.title,
         commit_message: prepared.commit_message,
         removed_worktree,
+        renamed_branch,
     })
 }
 

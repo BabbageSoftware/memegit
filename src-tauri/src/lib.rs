@@ -56,6 +56,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::misc::shell_env_fallback,
             commands::misc::prompt_helper_missing,
             commands::misc::preview_templates,
+            commands::priority::priority_branches,
+            commands::priority::priority_branches_set,
             commands::steps::steps_list,
             commands::steps::undo_plan,
             commands::steps::undo_run,

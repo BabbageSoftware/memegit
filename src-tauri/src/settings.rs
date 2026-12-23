@@ -1,13 +1,15 @@
 //! The settings file: theme, recent repositories, the open tabs, how many commits a
-//! graph loads, whether a merge fast-forwards, and how often to fetch in the background.
+//! graph loads, whether a merge fast-forwards, how often to fetch in the background, and
+//! each repository's priority branches.
 //!
 //! Lives at `<app_config_dir>/settings.json`. Every function takes the directory,
 //! so the logic runs in tests without an app.
 
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
-use memegit_core::{CoreError, ErrorKind, Result};
+use memegit_core::{CoreError, ErrorKind, Result, is_branch_name};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "settings.json";
@@ -21,6 +23,9 @@ pub const GRAPH_COMMIT_LIMITS: RangeInclusive<u32> = 100..=100_000;
 pub const DEFAULT_AUTO_FETCH_SECONDS: u32 = 60;
 /// The intervals allowed besides 0, which turns auto fetch off.
 pub const AUTO_FETCH_SECONDS: RangeInclusive<u32> = 10..=3600;
+
+/// The most branches a repository's priority list holds.
+pub const MAX_PRIORITY_BRANCHES: usize = 16;
 
 /// The persisted settings. Unknown or missing fields fall back to defaults.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -47,6 +52,12 @@ pub struct Settings {
     /// by default, and for a file written before the setting existed.
     #[serde(deserialize_with = "auto_fetch_or_default")]
     pub auto_fetch_seconds: u32,
+    /// Each repository's priority branches, most significant first: local branch short
+    /// names, at most [`MAX_PRIORITY_BRANCHES`], keyed by the repository's canonical common
+    /// git directory, so every worktree of a repository shares one list. A repository
+    /// with no list has no key.
+    #[serde(deserialize_with = "priority_lists")]
+    pub priority_branches: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for Settings {
@@ -59,6 +70,7 @@ impl Default for Settings {
             graph_commit_limit: DEFAULT_GRAPH_COMMIT_LIMIT,
             merge_fast_forward: false,
             auto_fetch_seconds: DEFAULT_AUTO_FETCH_SECONDS,
+            priority_branches: BTreeMap::new(),
         }
     }
 }
@@ -113,6 +125,36 @@ fn auto_fetch_or_default<'de, D: serde::Deserializer<'de>>(
         Some(n) if n.is_finite() => auto_fetch_seconds(n),
         _ => DEFAULT_AUTO_FETCH_SECONDS,
     })
+}
+
+/// The priority lists as saved: anything but an object is none, a key whose value is not
+/// a list is dropped, and each list keeps only its strings that are branch names, the
+/// first of repeats, at most [`MAX_PRIORITY_BRANCHES`]; a list left empty is dropped. The
+/// rest of the file is kept.
+fn priority_lists<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, Vec<String>>, D::Error> {
+    let serde_json::Value::Object(lists) = serde_json::Value::deserialize(d)? else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(lists
+        .into_iter()
+        .filter_map(|(key, list)| {
+            let serde_json::Value::Array(list) = list else {
+                return None;
+            };
+            let mut names: Vec<String> = Vec::new();
+            for name in list.iter().filter_map(serde_json::Value::as_str) {
+                if names.len() == MAX_PRIORITY_BRANCHES {
+                    break;
+                }
+                if is_branch_name(name) && !names.iter().any(|n| n == name) {
+                    names.push(name.to_string());
+                }
+            }
+            (!names.is_empty()).then_some((key, names))
+        })
+        .collect())
 }
 
 /// A switch as saved: anything but `true` is off, and the rest of the file is kept.
@@ -234,6 +276,10 @@ mod tests {
             graph_commit_limit: 2500,
             merge_fast_forward: true,
             auto_fetch_seconds: 300,
+            priority_branches: BTreeMap::from([(
+                "/r/.git".to_string(),
+                vec!["main".to_string(), "develop".to_string()],
+            )]),
         };
         save(&dir.path().join("nested"), &s, true).unwrap();
         assert_eq!(load(&dir.path().join("nested")), s);
@@ -353,6 +399,75 @@ mod tests {
         for (asked, kept) in [(0, 0), (5, 10), (10, 10), (600, 600), (9999, 3600)] {
             assert_eq!(auto_fetch_seconds(f64::from(asked)), kept, "{asked}");
         }
+    }
+
+    #[test]
+    fn a_priority_list_of_the_wrong_shape_is_dropped_and_the_file_kept() {
+        assert!(Settings::default().priority_branches.is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        for value in [r#""x""#, "[1,2]", r#"{"/r":"main"}"#, "null", "3"] {
+            std::fs::write(
+                dir.path().join(FILE),
+                format!(r#"{{"theme": "Dark", "priority_branches": {value}}}"#),
+            )
+            .unwrap();
+            let s = load(dir.path());
+            assert_eq!(s.theme, Theme::Dark, "{value}");
+            assert!(s.priority_branches.is_empty(), "{value}");
+            assert!(!dir.path().join("settings.json.bad").exists(), "{value}");
+        }
+        // A key of the wrong shape is dropped; the others are kept.
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"priority_branches": {"/r": "main", "/s": ["main"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load(dir.path()).priority_branches,
+            BTreeMap::from([("/s".to_string(), vec!["main".to_string()])])
+        );
+    }
+
+    #[test]
+    fn priority_names_are_cleaned_on_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"priority_branches": {"/r": ["main", "", "-x", "a..b", "main", "develop", 7], "/e": ["", 1]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load(dir.path()).priority_branches,
+            BTreeMap::from([(
+                "/r".to_string(),
+                vec!["main".to_string(), "develop".to_string()]
+            )]),
+            "a key whose list ends empty is dropped"
+        );
+        let twenty: Vec<String> = (0..20).map(|i| format!("b{i}")).collect();
+        std::fs::write(
+            dir.path().join(FILE),
+            serde_json::json!({ "priority_branches": { "/r": twenty } }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            load(dir.path()).priority_branches["/r"],
+            twenty[..MAX_PRIORITY_BRANCHES]
+        );
+        assert_eq!(MAX_PRIORITY_BRANCHES, 16);
+    }
+
+    #[test]
+    fn a_change_of_the_priority_list_is_saved_with_sync() {
+        let saved = Settings::default();
+        let next = Settings {
+            priority_branches: BTreeMap::from([("/r".to_string(), vec!["main".to_string()])]),
+            ..saved.clone()
+        };
+        assert!(needs_sync(&saved, &next));
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), &next, true).unwrap();
+        assert_eq!(load(dir.path()), next);
     }
 
     #[test]

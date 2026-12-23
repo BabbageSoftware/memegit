@@ -542,6 +542,7 @@ mod tests {
         let oids: Vec<String> = git(&["rev-list", "HEAD"]).lines().map(Into::into).collect();
         let repo = Repo::open(dir.path()).unwrap();
         let (limit, scope, email) = (options.limit, options.scope, options.email.clone());
+        let priority = options.priority.clone();
         let store = memegit_core::graph::GraphStore::start(&repo, options, |_| {});
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !store.len().complete {
@@ -558,6 +559,7 @@ mod tests {
             limit,
             scope,
             email,
+            priority,
         };
         (dir, graph, oids)
     }

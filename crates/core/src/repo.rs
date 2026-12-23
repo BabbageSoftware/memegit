@@ -23,6 +23,9 @@ struct Inner {
     workdir: PathBuf,
     /// Canonical `.git` directory (or the worktree's git dir).
     git_dir: PathBuf,
+    /// Canonical common git directory: the main worktree's `.git`, the same for every
+    /// worktree of the repository.
+    common_dir: PathBuf,
 }
 
 /// What HEAD points at.
@@ -69,11 +72,13 @@ impl Repo {
         };
         let workdir = canonical(workdir)?;
         let git_dir = canonical(sync.git_dir())?;
+        let common_dir = canonical(sync.to_thread_local().common_dir())?;
         Ok(Repo {
             inner: Arc::new(Inner {
                 sync,
                 workdir,
                 git_dir,
+                common_dir,
             }),
         })
     }
@@ -105,6 +110,12 @@ impl Repo {
     /// The git directory, canonical.
     pub fn git_dir(&self) -> &Path {
         &self.inner.git_dir
+    }
+
+    /// The common git directory, canonical: the same for every worktree of the repository,
+    /// so it names the repository itself.
+    pub fn common_dir(&self) -> &Path {
+        &self.inner.common_dir
     }
 
     /// The working tree folder's name, for tab titles.
@@ -230,6 +241,17 @@ impl std::fmt::Debug for Repo {
             .field("workdir", &self.inner.workdir)
             .finish_non_exhaustive()
     }
+}
+
+/// Whether `name` can be a local branch's short name, checked in-process without Git:
+/// `refs/heads/<name>` is a valid reference name, and `name` is not empty, not `HEAD`,
+/// and does not start with `-` (Git could read it as an option) or `refs/`.
+pub fn is_branch_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "HEAD"
+        && !name.starts_with('-')
+        && !name.starts_with("refs/")
+        && gix::refs::FullName::try_from(format!("refs/heads/{name}")).is_ok()
 }
 
 /// Where HEAD points in `repo`.
