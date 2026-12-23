@@ -2834,7 +2834,7 @@ describe("right-clicking the graph", () => {
     expect(onRefMenu).not.toHaveBeenCalled();
   });
 
-  test("a right-click selects nothing, starts no drag, moves no focus and cancels no reveal", async () => {
+  test("a right-click selects nothing, starts no drag and moves no focus", async () => {
     await showGraph();
     const [, feature] = pillsOn(3);
     const before = document.activeElement;
