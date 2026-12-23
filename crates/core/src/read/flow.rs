@@ -1,12 +1,20 @@
 //! Git flow's settings (`gitflow.*`), read in-process from the repository's
-//! configuration, every scope, last value winning as the `git flow` tool reads them; and
-//! what kind of git flow branch a branch is.
+//! configuration, every scope, last value winning as the `git flow` tool reads them; what
+//! kind of git flow branch a branch is; and the plan for finishing one.
 
 use gix::bstr::ByteSlice;
+use gix::hash::ObjectId;
+use gix::revwalk::graph::Commit;
 use serde::{Deserialize, Serialize};
 
-use super::lossy;
+use super::commits::ChangeKind;
+use super::refs::{self, WalkLimits, walk};
+use super::status::{self, GitStatus};
+use super::{lossy, worktrees};
 use crate::repo::{is_branch_name, is_tag_name};
+use crate::write::branch_ops::{checked_out_in, no_such_branch};
+use crate::write::history_ops::{refused, stopped};
+use crate::{CoreError, HeadState, Repo, Result};
 
 /// The git flow settings of a repository, as set, with what they make of it.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
@@ -127,6 +135,11 @@ pub fn kind_of(flow: &Flow, branch: &str) -> Option<(FlowKind, String)> {
     if flow.state != FlowState::Ready {
         return None;
     }
+    kind_by_prefix(flow, branch)
+}
+
+/// The kind of `branch` and what follows its prefix, whatever the settings' state.
+fn kind_by_prefix(flow: &Flow, branch: &str) -> Option<(FlowKind, String)> {
     [
         (FlowKind::Feature, &flow.feature),
         (FlowKind::Release, &flow.release),
@@ -139,6 +152,290 @@ pub fn kind_of(flow: &Flow, branch: &str) -> Option<(FlowKind, String)> {
             .filter(|rest| !rest.is_empty())
             .map(|rest| (kind, rest.to_string()))
     })
+}
+
+/// One step of finishing a git flow branch, run by the interface through the app's own
+/// writes.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub enum FinishStep {
+    /// Switch to local branch `branch` (its short name).
+    Switch { branch: String },
+    /// Merge `rev`, the flow branch's full reference name, into `into` (a short name), the
+    /// branch HEAD is on by then; always a merge commit.
+    Merge { rev: String, into: String },
+    /// Make the annotated tag `name` on the commit `target` (the production branch's full
+    /// reference name) resolves to when the step runs; `branch` is that branch's short name.
+    Tag {
+        name: String,
+        branch: String,
+        target: String,
+    },
+    /// Delete the flow branch `branch` (its short name), once the core has checked it is
+    /// merged everywhere it must be.
+    Delete { branch: String },
+}
+
+/// What is left of finishing a git flow branch, worked out from the repository as it is
+/// now: the settings, the references and which commit contains which. Nothing about a
+/// finish in progress is kept anywhere else.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct FinishPlan {
+    /// The kind of the branch.
+    pub kind: FlowKind,
+    /// What follows the branch's prefix: `1.4.0`, `login`.
+    pub name: String,
+    /// The branch's short name: `release/1.4.0`.
+    pub branch: String,
+    /// The production branch the settings name.
+    pub production: String,
+    /// The development branch the settings name.
+    pub development: String,
+    /// The tag a release or hotfix is finished with (the version tag prefix followed by
+    /// its name), whether or not it exists; `None` for a feature.
+    pub tag: Option<String>,
+    /// What is left to do, in order.
+    pub steps: Vec<FinishStep>,
+    /// What is already done, in the order of the steps it stands for: `merged into main`,
+    /// `tag 1.4.0 exists`.
+    pub done: Vec<String>,
+    /// Why none of the steps can run now; `None` when they can.
+    pub refusal: Option<String>,
+    /// What is said without refusing: a branch merged into that is behind its upstream.
+    pub notes: Vec<String>,
+}
+
+/// The longest walk that decides whether a branch contains a flow branch's tip.
+const CONTAINS_LIMIT: usize = 10_000;
+
+/// The plan for finishing `branch`: see [`FinishPlan`]. Refused with `NAME is not a
+/// feature, release or hotfix branch.` when the settings are not complete (a branch they
+/// name may be missing: the plan then says so as its refusal) or `branch` is no flow
+/// branch; refused when `branch` does not exist. Reads the references and the status
+/// (`git` runs only as [`status::status`] says), and starts no write.
+pub fn finish_plan(repo: &Repo, git: &GitStatus, branch: &str) -> Result<FinishPlan> {
+    let read = refs::list(repo)?;
+    let flow = read
+        .flow
+        .as_ref()
+        .filter(|flow| flow.state != FlowState::Incomplete)
+        .ok_or_else(|| not_a_flow_branch(branch))?;
+    let (kind, name) = is_branch_name(branch)
+        .then(|| kind_by_prefix(flow, branch))
+        .flatten()
+        .ok_or_else(|| not_a_flow_branch(branch))?;
+    let gix = repo.gix_for_read()?;
+    let tip = local_tip(&gix, branch).ok_or_else(|| no_such_branch(branch))?;
+    let head = match &read.head {
+        HeadState::Branch(name) => Some(name.as_str()),
+        _ => None,
+    };
+    let rev = format!("refs/heads/{branch}");
+    let tag = (kind != FlowKind::Feature).then(|| format!("{}{name}", flow.version_tag));
+
+    let mut steps = Vec::new();
+    let mut done = Vec::new();
+    for (target, merged) in merged_into(&gix, flow, kind, tip)? {
+        let switch = FinishStep::Switch {
+            branch: target.clone(),
+        };
+        let merge = FinishStep::Merge {
+            rev: rev.clone(),
+            into: target.clone(),
+        };
+        match &tag {
+            Some(tag) if target == flow.production => {
+                let tagged = tag_exists(&gix, tag);
+                if (!merged || !tagged) && head != Some(target.as_str()) {
+                    steps.push(switch);
+                }
+                if merged {
+                    done.push(format!("merged into {target}"));
+                } else {
+                    steps.push(merge);
+                }
+                if tagged {
+                    done.push(format!("tag {tag} exists"));
+                } else {
+                    steps.push(FinishStep::Tag {
+                        name: tag.clone(),
+                        branch: target.clone(),
+                        target: format!("refs/heads/{target}"),
+                    });
+                }
+            }
+            _ => {
+                // The development branch: the switch stays after a switch to production.
+                let switched = matches!(steps.first(), Some(FinishStep::Switch { .. }));
+                if switched || head != Some(target.as_str()) {
+                    steps.push(switch);
+                }
+                if merged {
+                    done.push(format!("merged into {target}"));
+                } else {
+                    steps.push(merge);
+                }
+            }
+        }
+    }
+    steps.push(FinishStep::Delete {
+        branch: branch.to_string(),
+    });
+
+    let refusal = match &flow.state {
+        FlowState::MissingBranch(missing) => Some(format!(
+            "Git flow names a branch that does not exist: {missing}"
+        )),
+        _ => {
+            let status = status::status(repo, git)?;
+            stopped(&status)
+                .or_else(|| {
+                    tracked_changes(&status).then(|| "Commit or stash your changes first.".into())
+                })
+                .or_else(|| held_elsewhere(&gix, &steps, branch))
+        }
+    };
+
+    let word = match kind {
+        FlowKind::Feature => "feature",
+        FlowKind::Release => "release",
+        FlowKind::Hotfix => "hotfix",
+    };
+    let notes = steps
+        .iter()
+        .filter_map(|step| match step {
+            FinishStep::Merge { into, .. } => read.locals.iter().find(|b| b.name == *into),
+            _ => None,
+        })
+        .filter_map(|b| {
+            let upstream = b.upstream.as_ref().filter(|_| b.behind > 0)?;
+            let commits = if b.behind == 1 { "commit" } else { "commits" };
+            Some(format!(
+                "{0} is {1} {commits} behind {upstream}. Pull it first, or the {word} is merged \
+                 into an old {0}.",
+                b.name, b.behind
+            ))
+        })
+        .collect();
+
+    Ok(FinishPlan {
+        kind,
+        name,
+        branch: branch.to_string(),
+        production: flow.production.clone(),
+        development: flow.development.clone(),
+        tag,
+        steps,
+        done,
+        refusal,
+        notes,
+    })
+}
+
+/// The refusal of a branch that has no finish plan and is no branch the flow delete
+/// deletes.
+pub(crate) fn not_a_flow_branch(branch: &str) -> CoreError {
+    refused(format!(
+        "{branch} is not a feature, release or hotfix branch."
+    ))
+}
+
+/// The settings as the references read reads them, a branch counted as existing when its
+/// local reference does: for a write that reads them inside its turn.
+pub(crate) fn read_settings(gix: &gix::Repository) -> Option<Flow> {
+    read(gix, |name| {
+        gix.try_find_reference(format!("refs/heads/{name}").as_str())
+            .ok()
+            .flatten()
+            .is_some()
+    })
+}
+
+/// The branches a branch of `kind` is merged into when it is finished, in the order the
+/// finish merges it: the development branch for a feature; the production branch, then
+/// the development branch, for a release or hotfix.
+pub(crate) fn targets(flow: &Flow, kind: FlowKind) -> Vec<&str> {
+    match kind {
+        FlowKind::Feature => vec![flow.development.as_str()],
+        FlowKind::Release | FlowKind::Hotfix => {
+            vec![flow.production.as_str(), flow.development.as_str()]
+        }
+    }
+}
+
+/// Each branch of [`targets`], in order, with whether it contains the commit `tip`: the
+/// one reading of "merged" of both the finish plan and the flow delete. A branch contains
+/// `tip` when a walk of at most [`CONTAINS_LIMIT`] commits finds no commit of `tip`'s
+/// that the branch lacks; a walk that gives up, or a branch that does not exist, counts
+/// as not containing it.
+pub(crate) fn merged_into(
+    gix: &gix::Repository,
+    flow: &Flow,
+    kind: FlowKind,
+    tip: ObjectId,
+) -> Result<Vec<(String, bool)>> {
+    let cache = gix.commit_graph_if_enabled().ok().flatten();
+    let mut graph = gix.revision_graph::<Commit<u8>>(cache.as_ref());
+    let limits = WalkLimits {
+        commits: Some(CONTAINS_LIMIT),
+        stop_at_missing: true,
+    };
+    targets(flow, kind)
+        .into_iter()
+        .map(|target| {
+            let merged = match local_tip(gix, target) {
+                Some(at) => {
+                    let found = walk(&mut graph, tip, at, limits)?;
+                    found.ahead == 0 && !found.gave_up
+                }
+                None => false,
+            };
+            Ok((target.to_string(), merged))
+        })
+        .collect()
+}
+
+/// The commit local branch `name` points at, when it exists and leads to one.
+pub(crate) fn local_tip(gix: &gix::Repository, name: &str) -> Option<ObjectId> {
+    let mut reference = gix
+        .try_find_reference(format!("refs/heads/{name}").as_str())
+        .ok()??;
+    reference.peel_to_id().ok().map(|id| id.detach())
+}
+
+/// Whether tag `name` exists.
+fn tag_exists(gix: &gix::Repository, name: &str) -> bool {
+    gix.try_find_reference(format!("refs/tags/{name}").as_str())
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// Whether `status` has changes to tracked files: staged, unstaged other than untracked
+/// files, or conflicted. Ignored files are not in it.
+fn tracked_changes(status: &status::Status) -> bool {
+    !status.staged.is_empty()
+        || !status.conflicted.is_empty()
+        || status
+            .unstaged
+            .iter()
+            .any(|change| change.kind != ChangeKind::Untracked)
+}
+
+/// The refusal for the first branch, in step order, that another worktree holds: a branch
+/// a listed switch names, then the flow branch itself.
+fn held_elsewhere(gix: &gix::Repository, steps: &[FinishStep], branch: &str) -> Option<String> {
+    steps
+        .iter()
+        .filter_map(|step| match step {
+            FinishStep::Switch { branch } => Some(branch.as_str()),
+            _ => None,
+        })
+        .chain([branch])
+        .find_map(|name| {
+            worktrees::holding(gix, name)
+                .filter(|w| !w.info.is_current)
+                .map(|w| checked_out_in(name, &w.info.path))
+        })
 }
 
 #[cfg(test)]

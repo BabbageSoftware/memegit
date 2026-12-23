@@ -324,6 +324,7 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("worktree_add", &[StepKind::WorktreeAdd]),
     ("worktree_remove", &[StepKind::WorktreeRemove]),
     ("flow_setup", &[StepKind::FlowSetup]),
+    ("flow_delete", &[StepKind::BranchDelete]),
     ("tag_create", &[StepKind::Tag]),
     ("push_tag", &[StepKind::Push]),
     ("undo_run", &[StepKind::Undo]),

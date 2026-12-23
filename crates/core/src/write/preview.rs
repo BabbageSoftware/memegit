@@ -576,6 +576,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
         ],
     ),
     ("flow_setup", &[PreviewKey::FlowConfig]),
+    ("flow_delete", &[PreviewKey::BranchDeleteForce]),
     ("tag_create", &[PreviewKey::TagCreate]),
     ("push_tag", &[PreviewKey::PushTag]),
     (

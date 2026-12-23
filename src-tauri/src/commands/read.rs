@@ -453,7 +453,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Runs a read off the async runtime's worker threads.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     repo: Repo,
     read: impl FnOnce(Repo) -> Result<T, CoreError> + Send + 'static,
 ) -> Result<T, CoreError> {

@@ -1,13 +1,18 @@
-//! Git flow: setting it up, and the two writes a release's finish needs, making an
-//! annotated tag and pushing one tag. The settings are Git's own `gitflow.*` keys in the
-//! repository's configuration; the core writes them as a step.
+//! Git flow: setting it up; the plan for finishing a branch, and the merge and the delete
+//! a finish runs; and the two writes a release's finish needs, making an annotated tag and
+//! pushing one tag. The settings are Git's own `gitflow.*` keys in the repository's
+//! configuration; the core writes them as a step.
 
 use memegit_core::CoreError;
+use memegit_core::read::flow::{self, FinishPlan};
 use memegit_core::read::refs;
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::flow_ops::FlowSettings;
+use memegit_core::write::{FastForward, OpOutcome};
 use tauri::{AppHandle, State};
 
+use super::history::merge_with;
+use super::read::blocking;
 use super::remote::after_push;
 use super::repo::off_main;
 use crate::events::{op_progress, repo_changed};
@@ -60,6 +65,57 @@ pub async fn flow_setup(
         repo_changed(&app, tab, vec![ChangeScope::Refs]);
     }
     Ok(())
+}
+
+/// How a finish merges: always a merge commit, whatever the fast-forward setting says.
+const FLOW_MERGE: FastForward = FastForward::Never;
+
+/// The plan for finishing the feature, release or hotfix branch `branch` of repository
+/// `id`: what is left to do, what is done, why nothing can run now and what to say. A
+/// read: it takes no write turn.
+#[tauri::command]
+pub async fn flow_finish_plan(
+    state: State<'_, AppState>,
+    id: RepoId,
+    branch: String,
+) -> Result<FinishPlan, CoreError> {
+    let repo = state.repo(id)?;
+    let git = state.runner()?.git_status();
+    blocking(repo, move |repo| flow::finish_plan(&repo, &git, &branch)).await
+}
+
+/// Merges `rev` (the flow branch's full reference name, from the plan) into HEAD in
+/// repository `id` as a finish does: always a merge commit, whatever the fast-forward
+/// setting says. Otherwise the merge command's own body: its step, its conflicts, its
+/// operation and what it tells the interface.
+#[tauri::command]
+pub async fn flow_merge(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    rev: String,
+    op_id: Option<String>,
+) -> Result<OpOutcome, CoreError> {
+    merge_with(&app, &state, id, &rev, FLOW_MERGE, op_id.as_deref()).await
+}
+
+/// Deletes the flow branch `branch` of repository `id` at the end of a finish: refused,
+/// inside the write's own turn, unless every branch git flow merges it into contains its
+/// tip; then a forced delete, `Delete branch NAME`, that undo brings back.
+#[tauri::command]
+pub async fn flow_branch_delete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    branch: String,
+    op_id: Option<String>,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.flow_delete(&branch))
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    result
 }
 
 /// Makes the annotated tag `name` in repository `id` on the commit `target` (a branch,
@@ -143,6 +199,7 @@ pub(crate) fn add_to_priority(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::history::merge_in;
     use crate::state::tests::Fixture;
 
     fn names(names: &[&str]) -> Vec<String> {
@@ -211,5 +268,63 @@ mod tests {
         let tabs = add_to_priority(&state, id, &[], ["main", "develop"]).unwrap();
         assert_eq!(tabs, Vec::<RepoId>::new());
         assert_eq!(state.priority_branches(id).unwrap(), full);
+    }
+
+    /// Runs `git args` in `dir` with no system or global configuration and a fixed
+    /// identity; returns what it printed.
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn the_flow_merge_makes_a_merge_commit_where_a_merge_could_fast_forward() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&dir, &["switch", "-q", "-c", "feature/login"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "login"]);
+        git(&dir, &["switch", "-q", "main"]);
+
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        env.insert("GIT_AUTHOR_NAME".into(), "Test".into());
+        env.insert("GIT_AUTHOR_EMAIL".into(), "test@example.com".into());
+        env.insert("GIT_COMMITTER_NAME".into(), "Test".into());
+        env.insert("GIT_COMMITTER_EMAIL".into(), "test@example.com".into());
+        state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
+        state.set_merge_fast_forward(true).unwrap();
+        assert_eq!(state.fast_forward(), FastForward::WhenPossible);
+        let id = state.open(&dir).unwrap().id;
+
+        let outcome = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(merge_in(
+                &state,
+                id,
+                "refs/heads/feature/login",
+                FLOW_MERGE,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(outcome, OpOutcome::Done);
+        let parents = git(&dir, &["rev-list", "--parents", "-n", "1", "HEAD"]);
+        assert_eq!(parents.split(' ').count(), 3, "a merge commit: {parents}");
     }
 }

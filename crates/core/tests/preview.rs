@@ -871,6 +871,13 @@ async fn flow_operations_run_their_templates() {
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::FlowConfig);
+    // A feature merged into develop, deleted as a finish ends.
+    repo.git(&["switch", "-q", "-c", "feature/login"]);
+    repo.commit("login");
+    repo.git(&["switch", "-q", "develop"]);
+    repo.git(&["merge", "-q", "--no-ff", "--no-edit", "feature/login"]);
+    writer.flow_delete("feature/login").await.unwrap();
+    assert_logged(&oplog, PreviewKey::BranchDeleteForce);
 }
 
 #[tokio::test(flavor = "current_thread")]

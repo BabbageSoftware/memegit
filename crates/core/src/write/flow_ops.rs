@@ -1,6 +1,7 @@
 //! Setting up git flow: its settings (`gitflow.*`) written to the repository's own
-//! configuration, one `git config` per key, as one step. The `git flow` command line is
-//! never run.
+//! configuration, one `git config` per key, as one step; and the delete that ends a
+//! finish, which first checks the branch is merged everywhere git flow merges it. The
+//! `git flow` command line is never run.
 //!
 //! Every branch name and prefix comes from the interface and is checked in-process
 //! before any Git command runs; each value is passed after `--`, so none can be read as
@@ -8,10 +9,11 @@
 
 use serde::Deserialize;
 
+use crate::read::flow::{self, kind_of};
 use crate::repo::{is_branch_name, is_tag_name};
 use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};
-use crate::write::branch_ops::has_ref;
+use crate::write::branch_ops::{delete_branch, has_ref};
 use crate::write::history_ops::refused;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{HeadState, Result};
@@ -79,6 +81,59 @@ impl RepoWriter {
             Ok(())
         })
         .await
+    }
+}
+
+impl RepoWriter {
+    /// Deletes the feature, release or hotfix branch `branch` at the end of a finish: a
+    /// step, `Delete branch NAME`, with the record and undo of [`RepoWriter::branch_delete`].
+    /// Inside the turn, before any Git command runs, the settings are read and the branch
+    /// is refused when it is no flow branch, or when a branch it must be merged into (the
+    /// development branch; for a release or hotfix the production branch first) does not
+    /// contain its tip: `NAME is not merged into TARGET yet.` Then every check of
+    /// [`RepoWriter::branch_delete`], then a forced delete: Git's own check compares the
+    /// branch with its upstream, which is not the question here.
+    pub async fn flow_delete(&self, branch: &str) -> Result<()> {
+        let spec = StepSpec {
+            kind: StepKind::BranchDelete,
+            args: StepArgs::Delete {
+                name: branch.into(),
+                force: true,
+            },
+        };
+        self.step(spec, async |turn| {
+            check_merged(turn, branch)?;
+            delete_branch(turn, branch, true).await
+        })
+        .await
+    }
+}
+
+/// Refuses `branch` when it is no flow branch under the settings as they are now, or a
+/// branch it must be merged into does not contain its tip. A branch that does not exist
+/// is left to [`delete_branch`]'s own refusal.
+fn check_merged(turn: &WriteTurn<'_>, branch: &str) -> Result<()> {
+    let gix = turn.repo().gix_for_read()?;
+    let settings = flow::read_settings(&gix);
+    let Some((flow, kind)) = settings.as_ref().and_then(|settings| {
+        is_branch_name(branch)
+            .then(|| kind_of(settings, branch))
+            .flatten()
+            .map(|(kind, _)| (settings, kind))
+    }) else {
+        return Err(flow::not_a_flow_branch(branch));
+    };
+    let Some(tip) = flow::local_tip(&gix, branch) else {
+        return Ok(());
+    };
+    match flow::merged_into(&gix, flow, kind, tip)?
+        .into_iter()
+        .find(|(_, merged)| !merged)
+    {
+        Some((target, _)) => Err(refused(format!(
+            "{branch} is not merged into {target} yet."
+        ))),
+        None => Ok(()),
     }
 }
 

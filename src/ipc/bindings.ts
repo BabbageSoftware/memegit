@@ -143,6 +143,25 @@ export const commands = {
 	 */
 	flowSetup: (id: RepoId, settings: FlowSettings, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("flow_setup", { id, settings, opId }, options),
 	/**
+	 * The plan for finishing the feature, release or hotfix branch `branch` of repository
+	 * `id`: what is left to do, what is done, why nothing can run now and what to say. A
+	 * read: it takes no write turn.
+	 */
+	flowFinishPlan: (id: RepoId, branch: string, options?: InvokeOptions) => __TAURI_INVOKE<FinishPlan_Serialize>("flow_finish_plan", { id, branch }, options),
+	/**
+	 * Merges `rev` (the flow branch's full reference name, from the plan) into HEAD in
+	 * repository `id` as a finish does: always a merge commit, whatever the fast-forward
+	 * setting says. Otherwise the merge command's own body: its step, its conflicts, its
+	 * operation and what it tells the interface.
+	 */
+	flowMerge: (id: RepoId, rev: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("flow_merge", { id, rev, opId }, options),
+	/**
+	 * Deletes the flow branch `branch` of repository `id` at the end of a finish: refused,
+	 * inside the write's own turn, unless every branch git flow merges it into contains its
+	 * tip; then a forced delete, `Delete branch NAME`, that undo brings back.
+	 */
+	flowBranchDelete: (id: RepoId, branch: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("flow_branch_delete", { id, branch, opId }, options),
+	/**
 	 * Makes the annotated tag `name` in repository `id` on the commit `target` (a branch,
 	 * remote branch, tag or full commit id) resolves to now, with `message`: a step, `Tag
 	 * BRANCH as NAME`, that undo deletes while the tag is still where it put it. The name is
@@ -1033,6 +1052,115 @@ export type FileDiff_Serialize = {
 	 */
 	stamp: string,
 };
+
+/**
+ *  What is left of finishing a git flow branch, worked out from the repository as it is
+ *  now: the settings, the references and which commit contains which. Nothing about a
+ *  finish in progress is kept anywhere else.
+ */
+export type FinishPlan = FinishPlan_Serialize | FinishPlan_Deserialize;
+
+/**
+ *  What is left of finishing a git flow branch, worked out from the repository as it is
+ *  now: the settings, the references and which commit contains which. Nothing about a
+ *  finish in progress is kept anywhere else.
+ */
+export type FinishPlan_Deserialize = {
+	/**  The kind of the branch. */
+	kind: FlowKind,
+	/**  What follows the branch's prefix: `1.4.0`, `login`. */
+	name: string,
+	/**  The branch's short name: `release/1.4.0`. */
+	branch: string,
+	/**  The production branch the settings name. */
+	production: string,
+	/**  The development branch the settings name. */
+	development: string,
+	/**
+	 *  The tag a release or hotfix is finished with (the version tag prefix followed by
+	 *  its name), whether or not it exists; `None` for a feature.
+	 */
+	tag?: string | null,
+	/**  What is left to do, in order. */
+	steps: FinishStep[],
+	/**
+	 *  What is already done, in the order of the steps it stands for: `merged into main`,
+	 *  `tag 1.4.0 exists`.
+	 */
+	done: string[],
+	/**  Why none of the steps can run now; `None` when they can. */
+	refusal?: string | null,
+	/**  What is said without refusing: a branch merged into that is behind its upstream. */
+	notes: string[],
+};
+
+/**
+ *  What is left of finishing a git flow branch, worked out from the repository as it is
+ *  now: the settings, the references and which commit contains which. Nothing about a
+ *  finish in progress is kept anywhere else.
+ */
+export type FinishPlan_Serialize = {
+	/**  The kind of the branch. */
+	kind: FlowKind,
+	/**  What follows the branch's prefix: `1.4.0`, `login`. */
+	name: string,
+	/**  The branch's short name: `release/1.4.0`. */
+	branch: string,
+	/**  The production branch the settings name. */
+	production: string,
+	/**  The development branch the settings name. */
+	development: string,
+	/**
+	 *  The tag a release or hotfix is finished with (the version tag prefix followed by
+	 *  its name), whether or not it exists; `None` for a feature.
+	 */
+	tag: string | null,
+	/**  What is left to do, in order. */
+	steps: FinishStep[],
+	/**
+	 *  What is already done, in the order of the steps it stands for: `merged into main`,
+	 *  `tag 1.4.0 exists`.
+	 */
+	done: string[],
+	/**  Why none of the steps can run now; `None` when they can. */
+	refusal: string | null,
+	/**  What is said without refusing: a branch merged into that is behind its upstream. */
+	notes: string[],
+};
+
+/**
+ *  One step of finishing a git flow branch, run by the interface through the app's own
+ *  writes.
+ */
+export type FinishStep = 
+/**  Switch to local branch `branch` (its short name). */
+({ Switch: {
+	branch: string,
+} }) & { Delete?: never; Merge?: never; Tag?: never } | 
+/**
+ *  Merge `rev`, the flow branch's full reference name, into `into` (a short name), the
+ *  branch HEAD is on by then; always a merge commit.
+ */
+({ Merge: {
+	rev: string,
+	into: string,
+} }) & { Delete?: never; Switch?: never; Tag?: never } | 
+/**
+ *  Make the annotated tag `name` on the commit `target` (the production branch's full
+ *  reference name) resolves to when the step runs; `branch` is that branch's short name.
+ */
+({ Tag: {
+	name: string,
+	branch: string,
+	target: string,
+} }) & { Delete?: never; Merge?: never; Switch?: never } | 
+/**
+ *  Delete the flow branch `branch` (its short name), once the core has checked it is
+ *  merged everywhere it must be.
+ */
+({ Delete: {
+	branch: string,
+} }) & { Merge?: never; Switch?: never; Tag?: never };
 
 /**  The git flow settings of a repository, as set, with what they make of it. */
 export type Flow = {

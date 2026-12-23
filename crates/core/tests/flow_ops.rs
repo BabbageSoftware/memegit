@@ -325,3 +325,103 @@ async fn set_up_cannot_be_undone_and_blocks_nothing() {
     assert_ne!(repo.git(&["rev-parse", "HEAD"]), committed);
     assert_eq!(local(&repo, "gitflow.branch.master"), "main");
 }
+
+/// git flow's defaults on `main` and `develop`, written to the repository's own
+/// configuration, which Git reads last: no global value of the machine's can change what
+/// the delete sees.
+fn configure(repo: &TestRepo) {
+    for (key, value) in KEYS
+        .iter()
+        .zip(["main", "develop", "feature/", "release/", "hotfix/", ""])
+    {
+        repo.git(&["config", "--local", key, value]);
+    }
+}
+
+/// [`main_and_develop`] with the default settings and `branch` made from `main` with a
+/// commit of its own, checked out.
+fn with_flow_branch(branch: &str) -> TestRepo {
+    let repo = main_and_develop();
+    configure(&repo);
+    repo.git(&["switch", "-q", "-c", branch]);
+    repo.write("b.txt", b"b\n");
+    repo.commit("work");
+    repo
+}
+
+/// Whether local branch `name` exists.
+fn has_branch(repo: &TestRepo, name: &str) -> bool {
+    repo.try_git(&[
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        &format!("refs/heads/{name}"),
+    ])
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_flow_delete_removes_a_merged_branch_git_would_call_unmerged() {
+    let remote = TestRepo::new_bare();
+    let repo = with_flow_branch("feature/login");
+    repo.git(&["remote", "add", "origin", &remote.url()]);
+    repo.git(&["push", "-q", "-u", "origin", "feature/login"]);
+    // A commit its upstream does not have: Git's own check would refuse `-d`.
+    repo.write("c.txt", b"c\n");
+    let tip = repo.commit("more");
+    repo.git(&["switch", "-q", "develop"]);
+    repo.git(&["merge", "-q", "--no-ff", "--no-edit", "feature/login"]);
+    assert!(!repo.try_git(&["branch", "-d", "feature/login"]));
+
+    let (writer, _) = repo.writer();
+    writer.flow_delete("feature/login").await.unwrap();
+    assert!(!has_branch(&repo, "feature/login"));
+    let step = newest(&writer);
+    assert_eq!(step.kind, StepKind::BranchDelete);
+    assert_eq!(step.title, "Delete branch feature/login");
+    assert!(step.ok);
+
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["rev-parse", "refs/heads/feature/login"]), tip);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_flow_delete_refuses_a_branch_that_is_not_merged_where_it_must_be() {
+    // A release merged into main only.
+    let repo = with_flow_branch("release/1.4.0");
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["merge", "-q", "--no-ff", "--no-edit", "release/1.4.0"]);
+    let (writer, oplog) = repo.writer();
+    let e = writer.flow_delete("release/1.4.0").await.unwrap_err();
+    assert_eq!(e.message, "release/1.4.0 is not merged into develop yet.");
+    assert_eq!(e.kind, ErrorKind::GitFailed);
+    assert!(has_branch(&repo, "release/1.4.0"));
+    assert!(oplog.list().is_empty(), "no Git command ran");
+
+    // A feature that got a commit after its merge.
+    repo.git(&["switch", "-q", "-c", "feature/login", "develop"]);
+    repo.write("c.txt", b"c\n");
+    repo.commit("login");
+    repo.git(&["switch", "-q", "develop"]);
+    repo.git(&["merge", "-q", "--no-ff", "--no-edit", "feature/login"]);
+    repo.git(&["switch", "-q", "feature/login"]);
+    repo.write("d.txt", b"d\n");
+    repo.commit("after the merge");
+    repo.git(&["switch", "-q", "develop"]);
+    let e = writer.flow_delete("feature/login").await.unwrap_err();
+    assert_eq!(e.message, "feature/login is not merged into develop yet.");
+    assert!(has_branch(&repo, "feature/login"));
+    assert!(oplog.list().is_empty(), "no Git command ran");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_flow_delete_refuses_a_branch_that_is_no_flow_branch() {
+    let repo = with_flow_branch("feature/login");
+    let (writer, oplog) = repo.writer();
+    let e = writer.flow_delete("develop").await.unwrap_err();
+    assert_eq!(
+        e.message,
+        "develop is not a feature, release or hotfix branch."
+    );
+    assert!(has_branch(&repo, "develop"));
+    assert!(oplog.list().is_empty(), "no Git command ran");
+}

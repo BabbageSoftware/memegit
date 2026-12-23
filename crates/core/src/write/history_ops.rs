@@ -294,18 +294,26 @@ pub(crate) fn op_name(kind: OpKind) -> &'static str {
 /// Refuses to start an operation while another one waits to be finished, as Git does,
 /// so a failure afterwards can be told apart from a stop the command caused.
 pub(crate) async fn ensure_not_stopped(turn: &WriteTurn<'_>) -> Result<()> {
-    let status = read_status(turn).await?;
-    let message = match status.in_progress {
-        Some(kind) => format!(
+    match stopped(&read_status(turn).await?) {
+        Some(message) => Err(refused(message)),
+        None => Ok(()),
+    }
+}
+
+/// Why nothing may start while `status` holds: an operation waits to be finished, or a
+/// file has unresolved conflicts. The words [`ensure_not_stopped`] refuses with, and the
+/// finish plan's (`read::flow::finish_plan`).
+pub(crate) fn stopped(status: &Status) -> Option<String> {
+    match status.in_progress {
+        Some(kind) => Some(format!(
             "A {} is in progress. Continue or abort it first.",
             op_name(kind)
-        ),
+        )),
         None if !status.conflicted.is_empty() => {
-            "Some files have unresolved conflicts. Resolve them first.".to_string()
+            Some("Some files have unresolved conflicts. Resolve them first.".to_string())
         }
-        None => return Ok(()),
-    };
-    Err(refused(message))
+        None => None,
+    }
 }
 
 /// The argument that names `rev` (a branch, remote branch, tag, or full commit id
