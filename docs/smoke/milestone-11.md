@@ -9,7 +9,8 @@ box when you see what it describes. If something looks different, write down wha
 next to the step.
 
 Each step is one thing to do and one thing to see. Sections 1 to 19 are in the dark theme;
-section 20 repeats the ones named there in the light theme. Section 21 is the gates.
+section 20 repeats the ones named there in the light theme. Section 21 adds a remote.
+Section 22 is the gates.
 
 You need:
 
@@ -17,7 +18,7 @@ You need:
   `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
-- The large fixture for section 21: in the project folder, `npm run fixtures` (it builds
+- The large fixture for section 22: in the project folder, `npm run fixtures` (it builds
   `target/fixtures/history`). Do not change anything in it.
 - A window 1440 x 900 for most sections, and 1280 x 800 for section 10. To set it, drag
   the window's corner; the size does not need to be exact to the pixel.
@@ -257,7 +258,55 @@ In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
 
 Choose the theme you had in Settings.
 
-## 21. The gates
+## 21. Adding a remote
+
+You need an empty repository on GitHub that you can push to (create one on github.com
+with no README; below it is `OWNER/REPO`, put your own names in its place). In Terminal:
+
+```sh
+cd ~/Desktop/memegit-smoke-11
+git init -q -b main fresh && cd fresh
+git config user.name "Smoke Me" && git config user.email me@example.com
+git commit -q --allow-empty -m "First"
+```
+
+Open `fresh` in memegit (**Open…**).
+
+1. [ ] `Fetch`, `Pull` and `Push` in the toolbar are dimmed. Hold the pointer on each:
+   its tip says `Add a remote first: the plus beside REMOTE`. Clicking does nothing.
+2. [ ] The `REMOTE` heading shows a `+` just before its count `0`, and the heading is as
+   tall as `LOCAL`'s. Click the heading itself: the section folds and unfolds as before.
+   With VoiceOver on, Tab from `REMOTE` goes to the `+`, read as `Add remote, button`.
+3. [ ] Click `+`. A dialog `Add a remote` opens: `Name` holds `origin`, the cursor is in
+   `GitHub address`, and the line under it reads `Only GitHub addresses for now:
+   https://github.com/… or git@github.com:…`. `Add remote` is dimmed.
+4. [ ] Type `https://gitlab.com/o/r`: after a moment the line turns red and says why,
+   starting `This address cannot be added:`. `Add remote` stays dimmed.
+5. [ ] Replace it with `https://ghp_secret@github.com/OWNER/REPO`: the line turns red and
+   says a user name or token is not accepted. `Add remote` stays dimmed.
+6. [ ] Replace it with `https://github.com/OWNER/REPO.git`: the line reads `OWNER/REPO on
+   GitHub` in grey, and `Add remote` is no longer dimmed.
+7. [ ] Click `Add remote`. The dialog closes. Under `REMOTE` a line reads `origin`, then
+   `no branches yet` in grey; the heading's count is still `0`. The status bar's receipt
+   reads `Add remote origin`. `Fetch`, `Pull` and `Push` are no longer dimmed.
+8. [ ] Open the operation log (**Operation log** in the bottom strip): the `git remote add` entry
+   shows the address without any token.
+9. [ ] Press **Undo** in the toolbar (confirm if it asks). The `origin` line goes, and `Fetch`, `Pull` and
+   `Push` are dimmed again.
+10. [ ] Open the palette (⌘K), type `add a remote` and press **Enter** on `Add a remote…`:
+    the same dialog opens. Add `https://github.com/OWNER/REPO.git` again as `origin`.
+11. [ ] Open the dialog once more, type `origin` as the name and the same address,
+    then click `Add remote`. Under `Name` the dialog says that a remote named "origin"
+    already exists; it stays open, and no notice appears. Click `Cancel`.
+12. [ ] Press **Push**. When it has finished, the `no branches yet` line is gone and
+    `origin/main` is listed under `REMOTE` (count `1`); `main` has `origin/main` as its
+    upstream.
+13. [ ] Press **Undo** in the toolbar: it is refused with a sentence saying why, and `origin` and
+    `origin/main` are still there (`git remote -v` in Terminal still lists `origin`).
+
+Close `fresh`'s tab. You may delete the GitHub repository afterwards.
+
+## 22. The gates
 
 Quit memegit (Cmd+Q) and close every other app you can, so the machine is quiet. In
 Terminal, in the project folder, run each script below once and write its last lines next

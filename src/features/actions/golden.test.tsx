@@ -75,7 +75,7 @@ const withUpstream: Refs_Serialize = {
   ],
   tags: [{ name: "v1", oid: oid("f") }],
   stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
-  remote_names: [],
+  remote_names: ["origin"],
 };
 const noUpstream: Refs_Serialize = {
   ...withUpstream,
@@ -823,21 +823,21 @@ test("toolbar, no commit yet", () => {
       },
       {
         "danger": false,
-        "disabled": false,
+        "disabled": true,
         "text": "Fetch",
-        "title": "Fetch every remote and remove remote branches that are gone from it",
+        "title": "Add a remote first: the plus beside REMOTE",
       },
       {
         "danger": false,
-        "disabled": false,
+        "disabled": true,
         "text": "Pull",
-        "title": "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)",
+        "title": "Add a remote first: the plus beside REMOTE",
       },
       {
         "danger": false,
-        "disabled": false,
+        "disabled": true,
         "text": "Push",
-        "title": "Push the current branch",
+        "title": "Add a remote first: the plus beside REMOTE",
       },
       {
         "danger": false,

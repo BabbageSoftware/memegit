@@ -24,6 +24,8 @@ const commands = vi.hoisted(() => ({
   opCancel: vi.fn(),
   forecast: vi.fn(),
   fileRead: vi.fn(),
+  githubRemoteCheck: vi.fn(),
+  remoteAdd: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -278,6 +280,26 @@ test("a branch's menu is withdrawn when a references read no longer lists the br
   await emit("changed", { id: 5, scopes: ["Refs"] });
   await act(async () => new Promise((r) => setTimeout(r, 0)));
   expect(screen.queryByRole("menu")).toBeNull();
+});
+
+test("the plus beside REMOTE opens Add a remote with the remotes' names taken; a successful add closes it", async () => {
+  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: ["origin"] });
+  commands.githubRemoteCheck.mockResolvedValue({ owner: "o", repo: "r" });
+  commands.remoteAdd.mockResolvedValue(null);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("no branches yet");
+  fireEvent.click(screen.getByRole("button", { name: "Add remote" }));
+  const dialog = screen.getByRole("dialog", { name: "Add a remote" });
+  // origin is taken: Name starts empty.
+  const name = within(dialog).getByRole("textbox", { name: "Name" }) as HTMLInputElement;
+  expect(name.value).toBe("");
+  fireEvent.change(name, { target: { value: "upstream" } });
+  fireEvent.change(within(dialog).getByRole("textbox", { name: "GitHub address" }), { target: { value: "git@github.com:o/r.git" } });
+  await act(async () => new Promise((r) => setTimeout(r, 200)));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add remote" }));
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(commands.remoteAdd).toHaveBeenCalledWith(5, "upstream", "git@github.com:o/r.git", expect.any(String));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("while one write runs, the others wait and the workspace says what is running", async () => {
@@ -615,7 +637,8 @@ test("the panes' first bars are 30 px on surface and their second bars 26 px on 
   }
   const headingLine = screen.getByRole("separator", { name: "Resize branch column" }).parentElement!;
   const unstaged = screen.getByRole("heading", { name: /^Unstaged/ }).parentElement!;
-  const local = screen.getByRole("button", { name: /^Local/ });
+  // The heading's bar holds its fold button (and, under Remote, the plus).
+  const local = screen.getByRole("button", { name: /^Local/ }).parentElement!;
   for (const [name, bar] of [
     ["heading line", headingLine],
     ["Unstaged", unstaged],

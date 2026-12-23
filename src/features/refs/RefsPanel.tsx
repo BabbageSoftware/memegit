@@ -32,7 +32,7 @@ import {
 import { commands, type RepoId, type Refs_Serialize } from "../../ipc/bindings";
 import { watchPress } from "../drag/drag";
 import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
-import { ChevronDownIcon, ChevronRightIcon, LocalIcon, RemoteIcon, StashesIcon, TagIcon } from "../icons/icons";
+import { ChevronDownIcon, ChevronRightIcon, LocalIcon, PlusIcon, RemoteIcon, StashesIcon, TagIcon } from "../icons/icons";
 import type { RefTarget } from "./RefMenu";
 
 /** Height of one line of the panel; only the lines in view are in the document. */
@@ -75,10 +75,12 @@ type Props = {
   onRefs?: (refs: Refs_Serialize) => void;
   /** A reference's menu was asked for. */
   onMenu?: OpenMenu;
+  /** The `Remote` heading's plus was pressed: add a remote. No plus without it. */
+  onAddRemote?: () => void;
   ref?: Ref<RefsHandle>;
 };
 
-export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Props) {
+export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote, ref }: Props) {
   const [refs, setRefs] = useState<Refs_Serialize | null>(null);
   const latest = useRef(0);
   const report = useRef(onError);
@@ -146,6 +148,8 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
   const groups: ReactNode[] = [];
   for (const name of SECTIONS) {
     const items = sections?.[name] ?? [];
+    // A remote's `no branches yet` line is not a remote branch: the count stays the branches'.
+    const count = name === "Remote" ? (kept?.remotes.length ?? 0) : items.length;
     const open = !folded.has(name);
     const top = at;
     at += 1 + (open ? items.length : 0);
@@ -154,25 +158,44 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
     if (top >= first) {
       const Icon = ICONS[name];
       const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+      // The fold button spans the row; the plus sits over the column before the count,
+      // as a sibling (a button holds no button), so it neither folds nor renames the heading.
       shown.push(
-        <button
+        <div
           key="header"
-          aria-expanded={open}
           style={{ top: top * LINE_HEIGHT, height: LINE_HEIGHT }}
-          className="absolute inset-x-0 flex items-center gap-1.5 border-b border-line bg-raised px-3 text-left text-xs font-semibold tracking-wider text-fg-muted uppercase"
-          onClick={() =>
-            setFolded((c) => {
-              const next = new Set(c);
-              if (open) next.add(name);
-              else next.delete(name);
-              return next;
-            })
-          }
+          className="absolute inset-x-0 grid grid-cols-[minmax(0,1fr)_auto_auto] border-b border-line bg-raised"
         >
-          <Chevron className="size-3 shrink-0" />
-          <Icon className="size-3.5 shrink-0" />
-          {name} <span className="ml-auto font-normal text-accent tabular-nums">{items.length}</span>
-        </button>,
+          <button
+            aria-expanded={open}
+            className="col-span-full row-start-1 grid grid-cols-subgrid items-center px-3 text-left text-xs font-semibold tracking-wider text-fg-muted uppercase"
+            onClick={() =>
+              setFolded((c) => {
+                const next = new Set(c);
+                if (open) next.add(name);
+                else next.delete(name);
+                return next;
+              })
+            }
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <Chevron className="size-3 shrink-0" />
+              <Icon className="size-3.5 shrink-0" />
+              {name}
+            </span>{" "}
+            <span className="col-start-3 ml-auto font-normal text-accent tabular-nums">{count}</span>
+          </button>
+          {name === "Remote" && onAddRemote && (
+            <button
+              aria-label="Add remote"
+              title="Add remote"
+              className="col-start-2 row-start-1 flex items-center px-1.5 text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+              onClick={onAddRemote}
+            >
+              <PlusIcon className="size-3.5" />
+            </button>
+          )}
+        </div>,
       );
     }
     if (open) {
@@ -187,7 +210,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
       }
     }
     groups.push(
-      <div key={name} role="group" aria-label={`${name} (${items.length})`}>
+      <div key={name} role="group" aria-label={`${name} (${count})`}>
         {shown}
       </div>,
     );
@@ -249,6 +272,8 @@ function keep(refs: Refs_Serialize, text: string): Refs_Serialize {
         : head,
     locals: refs.locals.filter((b) => has(b.name)),
     remotes: refs.remotes.filter((r) => has(r.name)),
+    // A remote's `no branches yet` line is kept by the remote's name.
+    remote_names: refs.remote_names.filter(has),
     tags: refs.tags.filter((t) => has(t.name)),
     stashes: refs.stashes.filter((st) => has(st.message)),
   };
@@ -306,17 +331,7 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press
   }
   return {
     Local: local,
-    // A tag on something other than a commit has no commit to show.
-    Remote: refs.remotes.map((r) => () => (
-      <Item
-        onClick={r.oid ? () => onJump(r.oid!) : undefined}
-        onPress={r.oid ? press({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
-        onMenu={r.oid ? menu({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
-        menuLabel={`Actions for ${r.name}`}
-      >
-        <span className="truncate">{r.name}</span>
-      </Item>
-    )),
+    Remote: remoteLines(refs, onJump, press, menu),
     Tags: refs.tags.map((t) => () => (
       <Item
         onClick={t.oid ? () => onJump(t.oid!) : undefined}
@@ -339,6 +354,59 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press
       </Item>
     )),
   };
+}
+
+/**
+ * The remote branches, and for each configured remote with none a line with its name and
+ * `no branches yet` (not chosen, dragged or given a menu), in name order.
+ */
+function remoteLines(
+  refs: Refs_Serialize,
+  onJump: (oid: string) => void,
+  press: Press,
+  menu: (target: RefTarget) => ((x: number, y: number) => void) | undefined,
+): Line[] {
+  const empty = branchless(refs);
+  const out: Line[] = [];
+  const emptyLine = (name: string) => () => (
+    <Item>
+      <span className="truncate">{name}</span>
+      <span className="shrink-0 text-xs text-fg-muted">no branches yet</span>
+    </Item>
+  );
+  let e = 0;
+  for (const r of refs.remotes) {
+    while (e < empty.length && empty[e] < r.name) out.push(emptyLine(empty[e++]));
+    // A tag on something other than a commit has no commit to show.
+    out.push(() => (
+      <Item
+        onClick={r.oid ? () => onJump(r.oid!) : undefined}
+        onPress={r.oid ? press({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
+        onMenu={r.oid ? menu({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
+        menuLabel={`Actions for ${r.name}`}
+      >
+        <span className="truncate">{r.name}</span>
+      </Item>
+    ));
+  }
+  while (e < empty.length) out.push(emptyLine(empty[e++]));
+  return out;
+}
+
+/**
+ * The configured remotes that no remote branch belongs to; a branch belongs to the
+ * longest remote name it starts with, followed by `/`.
+ */
+function branchless(refs: Refs_Serialize): string[] {
+  const names = refs.remote_names;
+  if (names.length === 0) return [];
+  const owned = new Set<string>();
+  for (const r of refs.remotes) {
+    let owner = "";
+    for (const n of names) if (n.length > owner.length && r.name.startsWith(`${n}/`)) owner = n;
+    if (owner) owned.add(owner);
+  }
+  return names.filter((n) => !owned.has(n));
 }
 
 type ItemProps = {

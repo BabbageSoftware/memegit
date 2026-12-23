@@ -1,7 +1,7 @@
 /**
  * Every action the palette lists, in its order: the toolbar's and the commit box's
  * first, then the working changes', the stopped operation's, the running write's
- * cancel, undo of the newest step, the reference pickers, the selected commit's, the repositories' and the
+ * cancel, undo of the newest step, adding a remote, the reference pickers, the selected commit's, the repositories' and the
  * view's. With no workspace shown, only opening, creating, cloning and Settings.
  */
 import { runningWrite } from "../layout/writeGate";
@@ -12,6 +12,7 @@ import { commitMenuEntries } from "./commitActions";
 import type { AppContext, WorkspaceContext } from "./context";
 import { refPickers } from "./refActions";
 import {
+  addRemoteAction,
   amendAction,
   cancelAction,
   commitAction,
@@ -58,6 +59,7 @@ export function paletteActions(app: AppContext | null, ws: WorkspaceContext | nu
     ...finishActions(repoId, status, busy),
     ...cancel,
     undoAction(repoId, stepsOf(repoId), busy),
+    addRemoteAction(bench, busy),
     ...refPickers(ws, busy),
     ...commit,
     ...repos,

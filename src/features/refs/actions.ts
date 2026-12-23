@@ -28,7 +28,9 @@ export type DialogRequest =
   | { kind: "CreateBranch"; start: string; startLabel: string }
   /** Renaming local branch `name`, which pointed at `oid` when asked. */
   | { kind: "RenameBranch"; name: string; oid: string }
-  | { kind: "Stash" };
+  | { kind: "Stash" }
+  /** Adding a remote. */
+  | { kind: "AddRemote" };
 
 /** What actions need from the workspace they run in. */
 export type Workbench = {

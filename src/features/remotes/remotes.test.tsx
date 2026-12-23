@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { PromptRequest, Refs_Serialize } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
@@ -57,7 +57,7 @@ vi.mock("../layout/Workspace", () => ({ Workspace: () => null }));
 import { passArming } from "../../test/clock";
 import App from "../../App";
 import { resetConfirmsForTests } from "../confirm/confirm";
-import { runningWrite } from "../layout/writeGate";
+import { runningWrite, runWrite } from "../layout/writeGate";
 import { confirm } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
@@ -100,7 +100,7 @@ const REFS: Refs_Serialize = {
   remotes: [{ name: "origin/main", oid: TRACKING }],
   tags: [],
   stashes: [],
-  remote_names: [],
+  remote_names: ["origin"],
 };
 
 /** Subjects watched by repository 1's actions, as the workspace keeps them. */
@@ -875,4 +875,44 @@ test("a fetch's operation id is the write's own, so Cancel in the toast and in t
   await act(async () => run.resolve(null));
   await settle();
   expect(runningWrite(1)).toBeNull();
+});
+
+describe("Fetch, Pull and Push with no remote", () => {
+  const NO_REMOTE = "Add a remote first: the plus beside REMOTE";
+  const bench: Workbench = { repoId: 1, refs: () => null, watch: () => ({ signal: new AbortController().signal, stop: () => {} }), openDialog: () => {} };
+  const bare: Refs_Serialize = { ...REFS, locals: [{ ...REFS.locals[0], upstream: null, upstream_configured: false }], remotes: [], remote_names: [] };
+  const three = () => ["Fetch", "Pull", "Push"].map(button);
+
+  test("with the references read and no remote, they are disabled and say to add one", () => {
+    render(<Toolbar bench={bench} refs={bare} name="app" head={bare.head} />);
+    for (const b of three()) {
+      expect(b.disabled).toBe(true);
+      expect(b.title).toBe(NO_REMOTE);
+    }
+    fireEvent.click(button("Fetch"));
+    expect(commands.fetch).not.toHaveBeenCalled();
+  });
+
+  test("with a remote, even one with no branches yet, they are as before", () => {
+    render(<Toolbar bench={bench} refs={{ ...bare, remote_names: ["origin"] }} name="app" head={bare.head} />);
+    expect(three().map((b) => [b.disabled, b.title])).toEqual([
+      [false, "Fetch every remote and remove remote branches that are gone from it"],
+      [false, "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)"],
+      [false, "Push main and make the remote branch its upstream"],
+    ]);
+  });
+
+  test("before the first references read, they are as before", () => {
+    render(<Toolbar bench={bench} refs={null} name="app" head={bare.head} />);
+    expect(three().map((b) => b.disabled)).toEqual([false, false, false]);
+  });
+
+  test("a running write still wins", async () => {
+    let finish = () => {};
+    act(() => void runWrite(1, "Merging feat", () => new Promise<void>((r) => (finish = r))));
+    render(<Toolbar bench={bench} refs={bare} name="app" head={bare.head} />);
+    for (const b of three()) expect(b.title).toBe("Wait for “Merging feat” to finish");
+    await act(async () => finish());
+    for (const b of three()) expect(b.title).toBe(NO_REMOTE);
+  });
 });

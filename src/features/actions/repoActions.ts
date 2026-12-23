@@ -39,9 +39,15 @@ function pushPreview(refs: Refs_Serialize | null): PreviewKey {
   return refs?.locals.find((b) => b.name === head.Branch)?.upstream_configured ? "Push" : "PushSetUpstream";
 }
 
+/** Why Fetch, Pull and Push are disabled when the repository has no remote. */
+const NO_REMOTE = "Add a remote first: the plus beside REMOTE";
+
 /** Fetch, Pull, Push, New branch…, Stash changes… and Pop (the newest stash), in the toolbar's order. */
 export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, name: string, busy: string | null): Action[] {
   const at = headOid(refs);
+  // With the references read and no remote configured, nothing can be fetched, pulled or
+  // pushed; before the first read nothing is known, and the core says why if it refuses.
+  const remoteDisabled = busy ?? (refs && refs.remote_names.length === 0 ? NO_REMOTE : null);
   // Stashes come newest first.
   const newest = refs?.stashes[0];
   return [
@@ -50,7 +56,7 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       id: "remote.fetch",
       label: "Fetch",
       title: "Fetch every remote and remove remote branches that are gone from it",
-      disabled: busy,
+      disabled: remoteDisabled,
       preview: "Fetch",
       run: () => fetchRepo(bench.repoId, name),
     },
@@ -59,7 +65,7 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       id: "remote.pull",
       label: "Pull",
       title: "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)",
-      disabled: busy,
+      disabled: remoteDisabled,
       preview: "Pull",
       run: () => pullRepo(bench.repoId, name),
     },
@@ -68,7 +74,7 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       id: "remote.push",
       label: "Push",
       title: pushTitle(refs),
-      disabled: busy,
+      disabled: remoteDisabled,
       preview: pushPreview(refs),
       run: () => pushWithForceOffer(bench, name),
     },
@@ -103,6 +109,18 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       run: () => newest && stashPop(bench, newest.index, newest.oid),
     },
   ];
+}
+
+/** Add a remote…: opens the dialog that adds one. */
+export function addRemoteAction(bench: Workbench, busy: string | null): Action {
+  return {
+    kind: "run",
+    id: "remote.add",
+    label: "Add a remote…",
+    disabled: busy,
+    preview: "RemoteAdd",
+    run: () => bench.openDialog({ kind: "AddRemote" }),
+  };
 }
 
 /** The working changes panel that started a whole-file write, if one did. */

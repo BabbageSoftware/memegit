@@ -341,3 +341,92 @@ describe("dragging from the list", () => {
     expect(Element.prototype.setPointerCapture).not.toHaveBeenCalled();
   });
 });
+
+describe("the Remote heading's plus and a remote with no branches", () => {
+  const bare: Refs_Serialize = { ...refs, remotes: [], remote_names: ["origin"] };
+
+  test("the fold button keeps its name, state and folding; the plus beside it adds a remote and does not fold", async () => {
+    const onAddRemote = vi.fn();
+    commands.refsList.mockResolvedValue(bare);
+    render(<RefsPanel repoId={2} onJump={() => {}} onAddRemote={onAddRemote} />);
+    const fold = await screen.findByRole("button", { name: "Remote 0", expanded: true });
+    const plus = screen.getByRole("button", { name: "Add remote" });
+    expect(plus.getAttribute("title")).toBe("Add remote");
+    expect(plus.querySelectorAll("svg").length).toBe(1);
+    expect(fold.contains(plus)).toBe(false);
+    expect(plus.contains(fold)).toBe(false);
+    expect(fold.parentElement).toBe(plus.parentElement);
+    fireEvent.click(plus);
+    expect(onAddRemote).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Remote 0", expanded: true })).toBe(fold);
+    expect(screen.getByText("no branches yet")).toBeTruthy();
+    fireEvent.click(fold);
+    expect(screen.getByRole("button", { name: "Remote 0", expanded: false })).toBeTruthy();
+    expect(screen.queryByText("no branches yet")).toBeNull();
+    // Only the Remote heading has a plus.
+    expect(screen.getAllByRole("button", { name: "Add remote" })).toHaveLength(1);
+  });
+
+  test("Tab reaches the fold button, then the plus", async () => {
+    commands.refsList.mockResolvedValue(bare);
+    render(<RefsPanel repoId={2} onJump={() => {}} onAddRemote={() => {}} />);
+    const fold = await screen.findByRole("button", { name: "Remote 0" });
+    const plus = screen.getByRole("button", { name: "Add remote" });
+    const order = Array.from(document.querySelectorAll<HTMLElement>("button, input"));
+    expect(order.indexOf(plus)).toBe(order.indexOf(fold) + 1);
+    expect(plus.tabIndex).toBe(0);
+    expect(fold.tabIndex).toBe(0);
+  });
+
+  test("a remote with no branch has a line with its name and no branches yet; not a button, no menu", async () => {
+    commands.refsList.mockResolvedValue(bare);
+    render(<RefsPanel repoId={2} onJump={() => {}} onMenu={() => {}} onAddRemote={() => {}} />);
+    const group = await screen.findByRole("group", { name: "Remote (0)" });
+    const line = within(group).getByText("origin").parentElement!;
+    expect(line.textContent).toBe("originno branches yet");
+    expect(within(line).getByText("no branches yet").className).toContain("text-fg-muted");
+    // Not a button, and nothing beside it: the group's only buttons are its heading's.
+    expect(line.closest("button")).toBeNull();
+    expect(within(line.parentElement!).queryAllByRole("button")).toHaveLength(0);
+    expect(within(group).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Remote 0", "Add remote"]);
+    expect(screen.queryByRole("button", { name: "Actions for origin" })).toBeNull();
+  });
+
+  test("a remote with a branch has no such line", async () => {
+    commands.refsList.mockResolvedValue({ ...refs, remote_names: ["origin"] });
+    render(<RefsPanel repoId={2} onJump={() => {}} />);
+    const group = await screen.findByRole("group", { name: "Remote (1)" });
+    expect(within(group).getByText("origin/main")).toBeTruthy();
+    expect(screen.queryByText("no branches yet")).toBeNull();
+  });
+
+  test("among two remotes, only the one with no branch has the line, in name order", async () => {
+    commands.refsList.mockResolvedValue({ ...refs, remote_names: ["origin", "upstream"] });
+    render(<RefsPanel repoId={2} onJump={() => {}} />);
+    const group = await screen.findByRole("group", { name: "Remote (1)" });
+    expect(group.textContent).toBe("Remote 1origin/mainupstreamno branches yet");
+  });
+
+  test("the filter keeps or drops the line by the remote's name", async () => {
+    commands.refsList.mockResolvedValue(bare);
+    render(<RefsPanel repoId={2} onJump={() => {}} />);
+    await screen.findByText("no branches yet");
+    const field = screen.getByRole("searchbox", { name: "Filter references" });
+    fireEvent.change(field, { target: { value: "ORIG" } });
+    expect(screen.getByText("no branches yet")).toBeTruthy();
+    fireEvent.change(field, { target: { value: "feat" } });
+    expect(screen.queryByText("no branches yet")).toBeNull();
+  });
+
+  test("with 2,000 tags the panel still draws fewer than 100 children", async () => {
+    const tags = Array.from({ length: 2000 }, (_, i) => ({ name: `tag-${String(i).padStart(4, "0")}`, oid: null }));
+    commands.refsList.mockResolvedValue({ ...bare, tags });
+    render(<RefsPanel repoId={2} onJump={() => {}} onAddRemote={() => {}} />);
+    await screen.findByText("no branches yet");
+    const group = screen.getByRole("group", { name: "Tags (2000)" });
+    expect(group.childElementCount).toBeLessThan(100);
+    const all = screen.getByRole("navigation", { name: "References" }).firstElementChild!;
+    const drawn = Array.from(all.children).reduce((n, g) => n + g.childElementCount, 0);
+    expect(drawn).toBeLessThan(100);
+  });
+});

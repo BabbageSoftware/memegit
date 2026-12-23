@@ -258,6 +258,7 @@ test("every action names the preview key of what it runs", () => {
     ["changes.stageAll", "Stage"],
     ["changes.unstageAll", "Unstage"],
     ["undo.newest", null],
+    ["remote.add", "RemoteAdd"],
     ["ref.switch", "SwitchLocal"],
     ["ref.merge", "Merge"],
     ["ref.rebase", "Rebase"],

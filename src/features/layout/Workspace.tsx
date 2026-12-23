@@ -53,6 +53,7 @@ import type { CommitTarget, DialogRequest, Watch, Workbench } from "../refs/acti
 import { BranchDialog } from "../refs/BranchDialog";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
+import { AddRemoteDialog } from "../remotes/AddRemoteDialog";
 import { StashDialog, Toolbar, ToolbarShell } from "../remotes/Toolbar";
 import { BottomPanel } from "./BottomPanel";
 import { saveView, viewOf } from "./viewState";
@@ -424,6 +425,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
             onError={onError}
             onRefs={takeRefs}
             onMenu={(target, x, y) => setMenu({ kind: "Ref", target, x, y })}
+            onAddRemote={() => setDialog({ kind: "AddRemote" })}
           />
         </aside>
         <Resizer label="Resize references" value={left} onChange={setLeft} />
@@ -518,6 +520,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
         <BranchDialog bench={bench} request={dialog} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === "Stash" && <StashDialog bench={bench} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "AddRemote" && <AddRemoteDialog bench={bench} taken={refsShown?.remote_names ?? []} onClose={() => setDialog(null)} />}
     </div>
   );
 }

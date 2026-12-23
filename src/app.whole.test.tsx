@@ -50,7 +50,7 @@ beforeEach(() => {
       remotes: [],
       tags: [],
       stashes: [],
-      remote_names: [],
+      remote_names: ["origin"],
     }),
   );
 });
