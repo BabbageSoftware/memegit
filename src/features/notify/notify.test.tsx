@@ -105,6 +105,71 @@ test("a card shown again from under the others is not announced again; one raise
   expect(within(cards()[0]).getByRole("alert").textContent).toContain("×2");
 });
 
+/** The first button of the card whose message is `text`. */
+const firstButtonOf = (text: string) => within(cards().find((c) => c.querySelector("p")!.textContent === text)!).getAllByRole("button")[0];
+const messages = () => cards().map((c) => c.querySelector("p")!.textContent);
+
+test("after a keyboard Dismiss focus goes to the card that takes its place, else back to where it came from, else the bell", () => {
+  // Where focus was before the cards: outside React, so the test can take it away.
+  const outside = document.body.appendChild(document.createElement("button"));
+  outside.textContent = "Before";
+  render(
+    <>
+      <TabBar tabs={[]} activeId={null} onActivate={() => {}} onClose={() => {}} onOpen={() => {}} onInit={() => {}} onClone={() => {}} />
+      <Toasts />
+    </>,
+  );
+  for (const n of [1, 2, 3, 4]) fail(`failure ${n}`);
+  // The next card: the one now in its place.
+  act(() => screen.getByRole("button", { name: "Before" }).focus());
+  let dismiss = within(cards()[0]).getByRole("button", { name: "Dismiss" });
+  act(() => dismiss.focus());
+  fireEvent.click(dismiss);
+  expect(messages()).toEqual(["failure 3", "failure 2", "failure 1"]);
+  expect(document.activeElement).toBe(firstButtonOf("failure 3"));
+  // The last card, with one under it: that one shows in its place and gets the focus.
+  act(() => notifyError({ kind: "GitFailed", message: "failure 5", detail: null }));
+  dismiss = within(cards()[2]).getByRole("button", { name: "Dismiss" });
+  act(() => dismiss.focus());
+  fireEvent.click(dismiss);
+  expect(messages()).toEqual(["failure 5", "failure 3", "failure 1"]);
+  expect(document.activeElement).toBe(firstButtonOf("failure 1"));
+  // No card after it: back to where focus was before it entered the cards.
+  for (let i = 0; i < 2; i++) fireEvent.click(within(cards()[0]).getByRole("button", { name: "Dismiss" }));
+  act(() => screen.getByRole("button", { name: "Before" }).focus());
+  dismiss = within(cards()[0]).getByRole("button", { name: "Dismiss" });
+  act(() => dismiss.focus());
+  fireEvent.click(dismiss);
+  expect(cards()).toHaveLength(0);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Before" }));
+  // That element gone: the bell.
+  fail("failure 6");
+  act(() => screen.getByRole("button", { name: "Before" }).focus());
+  dismiss = within(cards()[0]).getByRole("button", { name: "Dismiss" });
+  act(() => dismiss.focus());
+  outside.remove();
+  fireEvent.click(dismiss);
+  expect(document.activeElement).toBe(bell());
+});
+
+test("a card with focus in it keeps its place among the three until focus leaves", () => {
+  render(
+    <>
+      <button>Elsewhere</button>
+      <Toasts />
+    </>,
+  );
+  for (const n of [1, 2, 3]) fail(`failure ${n}`);
+  const dismiss = within(cards()[2]).getByRole("button", { name: "Dismiss" });
+  act(() => dismiss.focus());
+  fail("failure 4");
+  expect(messages()).toEqual(["failure 4", "failure 3", "failure 1"]);
+  expect(document.activeElement).toBe(dismiss);
+  expect(screen.getByRole("button", { name: "+1 more" })).toBeTruthy();
+  act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+  expect(messages()).toEqual(["failure 4", "failure 3", "failure 2"]);
+});
+
 test("information leaves after 6 seconds and stays in the inbox; an error stays", () => {
   vi.useFakeTimers();
   render(<Toasts />);
@@ -386,6 +451,26 @@ test("Dismiss in the inbox removes; Clear all empties; empty says so", () => {
   expect(notifications()).toHaveLength(0);
   expect(within(inbox()).getByText("No notifications.")).toBeTruthy();
   expect(within(inbox()).queryByRole("button", { name: "Clear all" })).toBeNull();
+});
+
+test("after Dismiss in the inbox focus goes to the next row, else to Clear all, else to the panel", () => {
+  bar();
+  for (const m of ["a", "b", "c"]) fail(m);
+  fireEvent.click(bell());
+  const rows = () => within(inbox()).queryAllByRole("listitem");
+  const press = (row: HTMLElement) => {
+    const d = within(row).getByRole("button", { name: "Dismiss" });
+    act(() => d.focus());
+    fireEvent.click(d);
+  };
+  press(rows()[0]);
+  expect(document.activeElement).toBe(within(rows()[0]).getAllByRole("button")[0]);
+  expect(rows()[0].querySelector("p")!.textContent).toBe("b");
+  press(rows()[1]);
+  expect(document.activeElement).toBe(within(inbox()).getByRole("button", { name: "Clear all" }));
+  press(rows()[0]);
+  expect(within(inbox()).getByText("No notifications.")).toBeTruthy();
+  expect(document.activeElement).toBe(inbox());
 });
 
 test("Escape closes the inbox and focus returns to the bell; a press outside closes it", () => {
