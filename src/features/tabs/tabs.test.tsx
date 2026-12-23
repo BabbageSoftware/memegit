@@ -86,6 +86,35 @@ test("TabBar shows restored tabs and marks the active one", () => {
   expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "true"]);
 });
 
+test("each tab shows the repository icon before its name; the active one has the accent line on top", () => {
+  render(
+    <TabBar
+      tabs={[tab(1, "alpha"), tab(2, "beta")]}
+      activeId={2}
+      onActivate={() => {}}
+      onClose={() => {}}
+      onOpen={() => {}}
+      onInit={() => {}}
+      onClone={() => {}}
+    />,
+  );
+  const tabs = screen.getAllByRole("tab");
+  // The icon adds no words: each tab still reads as the repository's name alone.
+  expect(tabs.map((t) => t.textContent)).toEqual(["alpha", "beta"]);
+  for (const t of tabs) {
+    const icon = t.firstElementChild!;
+    expect(icon.tagName.toLowerCase()).toBe("svg");
+    expect(icon.getAttribute("aria-hidden")).toBe("true");
+  }
+  const [inactive, active] = tabs.map((t) => t.parentElement!);
+  expect(active.className).toMatch(/\bborder-accent\b/);
+  expect(active.className).toMatch(/\bborder-t-2\b/);
+  expect(inactive.className).not.toMatch(/\bborder-accent\b/);
+  expect(inactive.className).toMatch(/\bborder-t-2\b/);
+  expect(inactive.className).toMatch(/\bborder-t-transparent\b/);
+  expect(screen.getByRole("navigation").className).toMatch(/\bborder-line\b/);
+});
+
 test("the tab list holds only tabs; arrows move between them and Delete closes one", () => {
   const onActivate = vi.fn();
   const onClose = vi.fn();

@@ -108,6 +108,8 @@ test("the bar is one line of fixed height and announces nothing", () => {
   const { container } = render(<StatusBar repoId={null} head={null} refs={null} />);
   const bar = container.firstElementChild!;
   expect(bar.className).toContain("h-6");
+  expect(bar.className).toMatch(/\bbg-surface\b/);
+  expect(bar.className).toMatch(/\bborder-line\b/);
   expect(bar.querySelector("[aria-live],[role=status],[role=alert]")).toBeNull();
 });
 
