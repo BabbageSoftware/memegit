@@ -282,8 +282,9 @@ Open `fresh` in memegit (**Open…**).
    https://github.com/… or git@github.com:…`. `Add remote` is dimmed.
 4. [ ] Type `https://gitlab.com/o/r`: after a moment the line turns red and says why,
    starting `This address cannot be added:`. `Add remote` stays dimmed.
-5. [ ] Replace it with `https://ghp_secret@github.com/OWNER/REPO`: the line turns red and
-   says a user name or token is not accepted. `Add remote` stays dimmed.
+5. [ ] Replace it with `https://ghp_secret@github.com/OWNER/REPO`: the line turns red with
+   a sentence starting `This address cannot be added:` that says why. `Add remote` stays
+   dimmed.
 6. [ ] Replace it with `https://github.com/OWNER/REPO.git`: the line reads `OWNER/REPO on
    GitHub` in grey, and `Add remote` is no longer dimmed.
 7. [ ] Click `Add remote`. The dialog closes. Under `REMOTE` a line reads `origin`, then

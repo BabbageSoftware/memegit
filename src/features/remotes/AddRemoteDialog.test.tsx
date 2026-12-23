@@ -149,10 +149,12 @@ test("sending adds the remote as a write labelled Adding remote NAME, and succes
 test.each([
   ["A remote named \"origin\" already exists.", "Name"],
   ["A remote named \"Origin\" already exists; names that differ only in letter case would share its branches.", "Name"],
-  ["\"a..b\" is not a valid remote name.", "Name"],
-  ["\"-f\" is not a valid remote name: it cannot start with \"-\".", "Name"],
-  ["A remote name cannot be empty.", "Name"],
-  ["This remote name is too long: a remote name is at most 255 bytes.", "Name"],
+  ["\"a..b\" is not a valid remote name: use letters, digits, \".\", \"_\" and \"-\".", "Name"],
+  ["\"\" is not a valid remote name: use letters, digits, \".\", \"_\" and \"-\".", "Name"],
+  // Any other refusal is about the name.
+  ["The remote could not be added: its settings are locked by another Git command.", "Name"],
+  // An address refusal whose reason mentions a remote name still goes under the address.
+  ["This address cannot be added: \"a remote named\" is not a valid remote name.", "GitHub address"],
   ["This address cannot be added: a user name or token is not accepted in an https:// address. Git asks for it when it is needed.", "GitHub address"],
 ])("a refusal on sending stays open and is shown under the field it is about: %s", async (message, field) => {
   const onClose = vi.fn();

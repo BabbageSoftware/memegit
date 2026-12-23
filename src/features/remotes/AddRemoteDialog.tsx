@@ -6,8 +6,9 @@
  * the last change, so the rule lives in one place; only the answer for the address as it
  * is now counts, and `Add remote` waits for it. The add is the repository's one write
  * (`Adding remote NAME`). A refusal keeps the dialog open and is shown under the field it
- * is about, not as a notice: under `Name` when it is about the name, otherwise under the
- * address. Escape or Cancel closes it; focus returns to what had it before.
+ * is about, not as a notice: under the address when it is an address refusal (it starts
+ * with their prefix), otherwise under `Name` (the name is not valid, or is taken). Escape
+ * or Cancel closes it; focus returns to what had it before.
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands, type CoreError, type GithubRepo } from "../../ipc/bindings";
@@ -25,19 +26,6 @@ const EMPTY_HINT = "Only GitHub addresses for now: https://github.com/… or git
 /** The prefix of every address refusal. */
 const ADDRESS_REFUSAL = "This address cannot be added: ";
 
-/**
- * Whether a refusal of `remoteAdd` is about the name: the core's name sentences
- * (`check_remote_name`). An address refusal is never one: it starts with its own prefix.
- */
-function isNameRefusal(message: string): boolean {
-  if (message.startsWith(ADDRESS_REFUSAL)) return false;
-  return (
-    message.startsWith("A remote named ") ||
-    message.startsWith("A remote name cannot be empty") ||
-    message.startsWith("This remote name is too long") ||
-    /^".*" is not a valid remote name/s.test(message)
-  );
-}
 
 /** The core's answer for one address. */
 type Check = { url: string; result: { ok: true; repo: GithubRepo } | { ok: false; message: string } };
@@ -105,8 +93,9 @@ export function AddRemoteDialog({ bench, taken, onClose }: Props) {
 
   function refused(e: CoreError): boolean {
     if (!alive.current) return true;
-    if (isNameRefusal(e.message)) setNameError(e.message);
-    else setAddressError(e.message);
+    // Routed by the prefix alone, never by the reason after it.
+    if (e.message.startsWith(ADDRESS_REFUSAL)) setAddressError(e.message);
+    else setNameError(e.message);
     return true;
   }
 
