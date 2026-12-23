@@ -7,8 +7,16 @@
 //! shows. `CurrentBranch` changes only where the walk starts: HEAD and the upstream of the
 //! checked-out branch instead of every reference. Labels are still read from every
 //! reference, and order, lanes and the limit work as in `All`.
+//!
+//! `GraphOptions::priority` names the priority branches. Each that is a local branch keeps
+//! a lane, the first the leftmost, in every scope: its line (the commits reached from its
+//! tip by first parents, or from its upstream's tip when reading at most 1,000 commits
+//! shows that it is ahead and the branch has nothing of its own) runs there in the colour of its place, and a commit on several
+//! lines is on the first. Every other commit and line stays right of those lanes. With
+//! no such branch the rows are exactly those without the list.
 
 mod layout;
+mod priority;
 mod search;
 mod store;
 
@@ -39,15 +47,19 @@ pub struct GraphOptions {
     pub scope: GraphScope,
     /// The person's e-mail, as `Repo::user_email` gives it. Only `Mine` uses it.
     pub email: Option<String>,
+    /// Priority branches: local branch short names, most significant first. A name that is
+    /// no local branch, or that is given again, is ignored, as is every name past the 16th.
+    pub priority: Vec<String>,
 }
 
 impl GraphOptions {
-    /// Scope `All`, no e-mail.
+    /// Scope `All`, no e-mail, no priority branch.
     pub fn all(limit: u32) -> Self {
         GraphOptions {
             limit,
             scope: GraphScope::All,
             email: None,
+            priority: Vec::new(),
         }
     }
 }

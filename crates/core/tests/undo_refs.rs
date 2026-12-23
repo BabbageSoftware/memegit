@@ -8,7 +8,7 @@ mod common;
 
 use common::{TestRepo, newest, undo_newest, write_executable};
 use memegit_core::read::status::OpKind;
-use memegit_core::steps::{CannotUndo, StepKind, UndoLine, UndoState, UndoTarget};
+use memegit_core::steps::{CannotUndo, RenamedBranch, StepKind, UndoLine, UndoState, UndoTarget};
 use memegit_core::write::progress::Progress;
 use memegit_core::write::{
     CancelToken, ConflictSide, FastForward, OpOutcome, RepoWriter, ResetMode,
@@ -411,6 +411,28 @@ async fn delete_undo_refuses_when_branch_settings_exist_again() {
         repo.git(&["config", "--get-all", "branch.feat.remote"]),
         "origin"
     );
+}
+
+/// The interface moves a renamed branch's place in the priority list back with the name.
+#[tokio::test(flavor = "current_thread")]
+async fn undoing_a_rename_says_which_branch_got_its_name_back() {
+    let repo = based();
+    repo.git(&["branch", "topic"]);
+    let (writer, _) = repo.writer();
+    writer.branch_rename("topic", "topic2").await.unwrap();
+    let done = undo_newest(&writer).await.unwrap();
+    assert_eq!(
+        done.renamed_branch,
+        Some(RenamedBranch {
+            from: "topic2".into(),
+            to: "topic".into(),
+        })
+    );
+
+    writer.branch_create("feat", "main", false).await.unwrap();
+    let done = undo_newest(&writer).await.unwrap();
+    assert_eq!(done.renamed_branch, None);
+    assert_eq!(done.removed_worktree, None);
 }
 
 #[tokio::test(flavor = "current_thread")]

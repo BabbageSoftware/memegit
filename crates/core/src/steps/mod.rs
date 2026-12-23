@@ -243,6 +243,18 @@ pub struct UndoDone {
     /// The worktree an undo of `Add worktree` removed, as listed when added: its tab is
     /// closed, as after a removal.
     pub removed_worktree: Option<String>,
+    /// The branch an undo of a rename named back: set only when the undone step was a
+    /// branch rename.
+    pub renamed_branch: Option<RenamedBranch>,
+}
+
+/// A local branch that changed its name.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct RenamedBranch {
+    /// The name it had: for an undo, the name the step gave it.
+    pub from: String,
+    /// The name it has now: for an undo, the name it had before the step.
+    pub to: String,
 }
 
 /// A write a confirmation asks about before it runs.

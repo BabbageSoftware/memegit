@@ -1,7 +1,8 @@
 /**
  * Every action the palette lists, in its order: the toolbar's and the commit box's
  * first, then the working changes', the stopped operation's, the running write's
- * cancel, undo of the newest step, adding a remote, fetching every remote, a new worktree, the reference pickers (choosing the active
+ * cancel, undo of the newest step, adding a remote, fetching every remote, a new worktree, the
+ * priority branches' dialog, the reference pickers (choosing the active
  * remote first), the selected commit's, the repositories' and the
  * view's. With no workspace shown, only opening, creating, cloning, Settings and showing the
  * notifications.
@@ -12,7 +13,7 @@ import { stepsOf } from "../steps/store";
 import { closeTabAction, notificationsAction, tabBarActions, viewActions } from "./appActions";
 import { commitMenuEntries } from "./commitActions";
 import type { AppContext, WorkspaceContext } from "./context";
-import { refPickers } from "./refActions";
+import { priorityDialogAction, refPickers } from "./refActions";
 import {
   addRemoteAction,
   amendAction,
@@ -66,6 +67,7 @@ export function paletteActions(app: AppContext | null, ws: WorkspaceContext | nu
     addRemoteAction(bench),
     fetchAllAction(bench, refs, ws.name, busy),
     newWorktreeAction(bench),
+    priorityDialogAction(bench),
     ...refPickers(ws, busy),
     ...commit,
     ...repos,

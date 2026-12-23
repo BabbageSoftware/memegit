@@ -4,7 +4,7 @@ use std::process::Command;
 
 use common::TestRepo;
 use memegit_core::platform::{MIN_GIT, locate_git, parse_git_version};
-use memegit_core::{ErrorKind, HeadState, Repo};
+use memegit_core::{ErrorKind, HeadState, Repo, is_branch_name};
 
 #[test]
 fn open_rejects_a_plain_folder() {
@@ -244,4 +244,52 @@ fn user_email_is_none_when_unset_or_empty() {
     assert_no_user_email(&t);
     t.git(&["config", "user.email", ""]);
     assert_no_user_email(&t);
+}
+
+#[test]
+fn a_linked_worktree_has_its_repositorys_common_dir() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a");
+    t.commit("base");
+    let outside = tempfile::tempdir().unwrap();
+    let linked = outside.path().join("linked");
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "other",
+        linked.to_str().unwrap(),
+    ]);
+
+    let main = t.repo();
+    let other = Repo::open(&linked).unwrap();
+    assert_eq!(main.common_dir(), t.path().join(".git"));
+    assert_eq!(other.common_dir(), main.common_dir());
+    assert_ne!(other.git_dir(), main.git_dir());
+    // Opened from a subfolder, the same.
+    t.write("sub/b.txt", b"b");
+    assert_eq!(
+        Repo::open(&t.path().join("sub")).unwrap().common_dir(),
+        main.common_dir()
+    );
+}
+
+#[test]
+fn branch_names_are_checked_without_git() {
+    for name in ["main", "feature/login", "v1.0"] {
+        assert!(is_branch_name(name), "{name:?}");
+    }
+    for name in [
+        "",
+        "HEAD",
+        "-x",
+        "refs/heads/x",
+        "a..b",
+        "a b",
+        "x.lock",
+        "a~1",
+    ] {
+        assert!(!is_branch_name(name), "{name:?}");
+    }
 }

@@ -43,7 +43,9 @@ export type DialogRequest =
   /** Changing the address of remote `name`. */
   | { kind: "RemoteAddress"; name: string }
   /** Removing remote `name`. */
-  | { kind: "RemoveRemote"; name: string };
+  | { kind: "RemoveRemote"; name: string }
+  /** Choosing and ordering the priority branches. */
+  | { kind: "PriorityBranches" };
 
 /** What actions need from the workspace they run in. */
 export type Workbench = {

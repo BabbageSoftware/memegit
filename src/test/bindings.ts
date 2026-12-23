@@ -81,6 +81,9 @@ export function resetBindings(): void {
   commands.stepsList.mockResolvedValue({ steps: [], target: { Nothing: { older: false } } });
   commands.undoPlan.mockResolvedValue({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." });
   commands.undoCover.mockResolvedValue({ undoable: true, reason: null });
+  // No priority branches; a saved list is the list asked for.
+  commands.priorityBranches.mockResolvedValue([]);
+  commands.priorityBranchesSet.mockImplementation(async (_id: unknown, names: string[]) => names);
   // Asked for by a menu for the item with the focus.
   commands.forecast.mockResolvedValue("Unknown");
 }

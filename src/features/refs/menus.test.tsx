@@ -22,6 +22,8 @@ const commands = vi.hoisted(() => ({
   stashDrop: vi.fn(),
   remoteSetActive: vi.fn(),
   forecast: vi.fn(),
+  priorityBranches: vi.fn(),
+  priorityBranchesSet: vi.fn(),
 }));
 vi.mock("../../ipc/bindings", () => ({
   commands,
@@ -41,6 +43,7 @@ import { currentGhost } from "../ghost/ghostStore";
 import { CommitMenu } from "../graph/CommitMenu";
 import { writeInFlight } from "../layout/writeGate";
 import { clearNotices, Notices } from "../oplog/Notice";
+import { forgetPriority, loadPriority } from "../priority/priority";
 import { write, type Workbench } from "./actions";
 import { RefMenu, type RefTarget } from "./RefMenu";
 
@@ -437,5 +440,102 @@ describe("a remote's line", () => {
     await settle();
     expect(commands.remoteSetActive).toHaveBeenCalledExactlyOnceWith(1, "fork", expect.any(String));
     expect(commands.branchSwitch).not.toHaveBeenCalled();
+  });
+});
+
+describe("priority branches", () => {
+  /** feat checked out in a linked worktree. */
+  const elsewhere: Refs_Serialize = {
+    ...refs,
+    locals: refs.locals.map((b) => (b.name === "feat" ? { ...b, worktree: "/r/app-feat" } : b)),
+    worktrees: [
+      { path: "/r/app", name: "app", branch: "main", head: oid("a"), is_main: true, is_current: true, locked: false, missing: false },
+      { path: "/r/app-feat", name: "app-feat", branch: "feat", head: oid("b"), is_main: false, is_current: false, locked: false, missing: false },
+    ],
+  };
+  const FEAT: RefTarget = { kind: "Local", name: "feat", oid: oid("b"), isHead: false };
+  const MAIN: RefTarget = { kind: "Local", name: "main", oid: oid("a"), isHead: true };
+  /** The last three entries of `target`'s menu: separator, add or remove, the dialog. */
+  const tail = (target: RefTarget, busy: string | null = null) =>
+    refMenuEntries(bench, target, busy)
+      .slice(-3)
+      .map((e) => (e === "separator" ? e : { id: e.id, label: e.label, disabled: e.disabled, preview: e.preview }));
+
+  async function hold(names: string[]) {
+    commands.priorityBranches.mockResolvedValue(names);
+    await act(async () => loadPriority(1));
+  }
+  beforeEach(() => {
+    commands.priorityBranchesSet.mockImplementation(async (_id: number, names: string[]) => names);
+  });
+  afterEach(() => forgetPriority(1));
+
+  test("a local branch offers Make NAME a priority branch, or Remove when it is one", async () => {
+    await hold(["main"]);
+    const dialog = { id: "branch.priority", label: "Priority branches…", disabled: null, preview: null };
+    // Any other branch, a branch checked out in another worktree, the current branch.
+    for (const [r, target] of [
+      [refs, FEAT],
+      [elsewhere, FEAT],
+    ] as const) {
+      current = r;
+      expect(tail(target)).toEqual(["separator", { id: "branch.priority.add", label: "Make feat a priority branch", disabled: null, preview: null }, dialog]);
+    }
+    current = refs;
+    expect(tail(MAIN)).toEqual(["separator", { id: "branch.priority.remove", label: "Remove main from the priority branches", disabled: null, preview: null }, dialog]);
+    await hold(["feat"]);
+    for (const r of [refs, elsewhere]) {
+      current = r;
+      expect(tail(FEAT)[1]).toEqual({ id: "branch.priority.remove", label: "Remove feat from the priority branches", disabled: null, preview: null });
+    }
+    current = refs;
+    expect(tail(MAIN)[1]).toEqual({ id: "branch.priority.add", label: "Make main a priority branch", disabled: null, preview: null });
+    // No other reference's menu has them.
+    for (const target of [
+      { kind: "Remote", name: "origin/main", oid: oid("a") },
+      { kind: "Stash", index: 0, oid: oid("c"), message: "WIP on main: tidy" },
+    ] as RefTarget[]) {
+      expect(refMenuEntries(bench, target, null).some((e) => e !== "separator" && e.id.startsWith("branch.priority"))).toBe(false);
+    }
+  });
+
+  test("the entries save the list and open the dialog", async () => {
+    await hold(["main"]);
+    showRefMenu(FEAT);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Make feat a priority branch" }));
+    await settle();
+    expect(commands.priorityBranchesSet).toHaveBeenLastCalledWith(1, ["main", "feat"]);
+    cleanup();
+    showRefMenu(MAIN);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove main from the priority branches" }));
+    await settle();
+    expect(commands.priorityBranchesSet).toHaveBeenLastCalledWith(1, ["feat"]);
+    cleanup();
+    showRefMenu(MAIN);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Priority branches…" }));
+    expect(bench.openDialog).toHaveBeenLastCalledWith({ kind: "PriorityBranches" });
+  });
+
+  test("Make NAME a priority branch is disabled at 16 with its reason", async () => {
+    await hold(Array.from({ length: 16 }, (_, i) => `b${i}`));
+    expect(tail(FEAT)[1]).toEqual({ id: "branch.priority.add", label: "Make feat a priority branch", disabled: "The priority list is full (16 branches).", preview: null });
+    showRefMenu(FEAT);
+    const item = screen.getByRole("menuitem", { name: "Make feat a priority branch" });
+    expect(item.getAttribute("title")).toBe("The priority list is full (16 branches).");
+    // Removing is never refused, nor is the dialog.
+    await hold([...Array.from({ length: 15 }, (_, i) => `b${i}`), "feat"]);
+    expect(tail(FEAT)[1]).toEqual({ id: "branch.priority.remove", label: "Remove feat from the priority branches", disabled: null, preview: null });
+  });
+
+  test("the priority entries are not disabled while a write runs", async () => {
+    await hold(["main"]);
+    const busy = "Wait for “Merging feat” to finish";
+    for (const target of [FEAT, MAIN]) {
+      const [, toggle, dialog] = tail(target, busy);
+      expect(toggle).toMatchObject({ disabled: null });
+      expect(dialog).toMatchObject({ disabled: null });
+    }
+    current = elsewhere;
+    expect(tail(FEAT, busy).slice(1)).toMatchObject([{ disabled: null }, { disabled: null }]);
   });
 });

@@ -22,6 +22,10 @@
  * withdrawn when a references read shows that subject gone (the branch deleted or
  * renamed, the stash list changed), and with everything else when the repository goes.
  *
+ * The repository's priority branches are read once the repository is known to be there and
+ * again on every references read (a save in any tab of the repository sends a references
+ * change); the app forgets them when the tab closes. The left panel orders its branches by them.
+ *
  * A branch, tag or commit dragged from the list or the graph onto the working row opens
  * the drop menu there (`drag/`); the drag itself renders only the row and its chip.
  */
@@ -49,6 +53,8 @@ import { SearchBox } from "../graph/SearchBox";
 import { DragChip } from "../drag/DragChip";
 import { useDropTarget, type DragSource, type DropAt } from "../drag/drag";
 import { DropMenu } from "../drag/DropMenu";
+import { loadPriority, usePriority } from "../priority/priority";
+import { PriorityDialog } from "../priority/PriorityDialog";
 import { WorkingRow } from "../working/WorkingRow";
 import type { CommitTarget, DialogRequest, Watch, Workbench } from "../refs/actions";
 import { BranchDialog } from "../refs/BranchDialog";
@@ -189,6 +195,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const [refsShown, setRefsShown] = useState<Refs_Serialize | null>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [dialog, setDialog] = useState<DialogRequest | null>(null);
+  const priority = usePriority(repoId);
   const write = useRunningWrite(repoId);
   const running = write?.label ?? null;
   // A fetch, pull or push is also in the progress toast; Cancel there and here is one.
@@ -281,6 +288,12 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     if (gone !== false) return;
     return () => dropChanges(repoId);
   }, [gone, repoId]);
+  // The priority branches: read once the repository's own view is shown. The list is kept
+  // while the tab is open (shown at once when the workspace mounts again) and forgotten
+  // when the tab closes.
+  useEffect(() => {
+    if (gone === false) void loadPriority(repoId);
+  }, [gone, repoId]);
 
   useEffect(() => {
     const life = new AbortController();
@@ -298,6 +311,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   function takeRefs(r: Refs_Serialize) {
     refsNow.current = r;
     setRefsShown(r);
+    // A change of the priority list (here or in another tab) comes as a references change.
+    void loadPriority(repoId);
     for (const w of watches.current) {
       if (w.still(r)) continue;
       w.ctrl.abort();
@@ -443,6 +458,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
             onAddRemote={() => setDialog({ kind: "AddRemote" })}
             onAddWorktree={() => setDialog({ kind: "NewWorktree" })}
             onSwitch={(target) => switchOnDoubleClick(bench, target)}
+            priority={priority}
           />
         </aside>
         <Resizer label="Resize references" value={left} onChange={setLeft} />
@@ -548,6 +564,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
         <RemoteFieldDialog key={`${dialog.kind}:${dialog.name}`} bench={bench} name={dialog.name} what={dialog.kind === "RenameRemote" ? "Rename" : "Address"} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === "RemoveRemote" && <RemoveRemoteDialog key={dialog.name} bench={bench} name={dialog.name} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "PriorityBranches" && <PriorityDialog repoId={repoId} locals={refsShown?.locals ?? []} onClose={() => setDialog(null)} />}
     </div>
   );
 }

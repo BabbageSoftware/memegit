@@ -127,8 +127,9 @@ afterEach(() => {
 });
 
 test("every local branch, current or not, has Pull NAME and Push NAME; no other reference has", () => {
-  expect(ids(local("main"))).toEqual(["ref.pull", "ref.push", "-", "ref.branch", "ref.rename"]);
-  expect(ids(local("feat"))).toEqual(["ref.switch", "ref.merge", "ref.rebase", "-", "ref.pull", "ref.push", "-", "ref.branch", "ref.newWorktree", "ref.rename", "ref.delete"]);
+  const priority = ["-", "branch.priority.add", "branch.priority"];
+  expect(ids(local("main"))).toEqual(["ref.pull", "ref.push", "-", "ref.branch", "ref.rename", ...priority]);
+  expect(ids(local("feat"))).toEqual(["ref.switch", "ref.merge", "ref.rebase", "-", "ref.pull", "ref.push", "-", "ref.branch", "ref.newWorktree", "ref.rename", "ref.delete", ...priority]);
   expect([entry(local("feat"), "ref.pull")?.label, entry(local("feat"), "ref.push")?.label]).toEqual(["Pull feat", "Push feat"]);
   const others: RefTarget[] = [
     { kind: "Remote", name: "origin/feat", oid: oid("d") },

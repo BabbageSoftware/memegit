@@ -5,6 +5,8 @@ import { resetViews } from "./features/layout/viewState";
 const commands = vi.hoisted(() => ({
   // The steps store: no steps, nothing to undo; every write can be undone.
   stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  // The workspace reads the priority branches: none.
+  priorityBranches: vi.fn(() => Promise.resolve([] as string[])),
   undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
   undoRun: vi.fn(() => Promise.resolve(null)),
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
@@ -64,6 +66,7 @@ import { clearNotices, notifyError, notifyInfo } from "./features/oplog/Notice";
 import { CommitBox } from "./features/changes/CommitBox";
 import { clearDrafts, getDraft, setDraft } from "./features/conflicts/drafts";
 import { runWrite } from "./features/layout/writeGate";
+import { priorityOf } from "./features/priority/priority";
 import { passArming } from "./test/clock";
 
 afterEach(() => {
@@ -271,6 +274,19 @@ test("closing a tab that would lose nothing closes it at once, and its terminal 
   await act(async () => closeRepo());
   await tick();
   expect(terminal.closed).toContain(4);
+});
+
+test("closing a tab forgets its priority branches", async () => {
+  commands.priorityBranches.mockResolvedValue(["main"]);
+  await openProj();
+  await tick();
+  expect(priorityOf(4)).toEqual(["main"]);
+  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
+  fireEvent.click(screen.getByTitle("Close proj"));
+  await tick();
+  await tick();
+  expect(priorityOf(4)).toEqual([]);
+  commands.priorityBranches.mockResolvedValue([]);
 });
 
 test("a tab whose core close fails keeps its terminal", async () => {

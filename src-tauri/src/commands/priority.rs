@@ -1,0 +1,56 @@
+//! A repository's priority branches: the local branches the person put first, most
+//! significant first. The list lives in the app's settings, never in the repository, and
+//! is shared by every worktree of a repository.
+
+use memegit_core::CoreError;
+use memegit_core::watch::ChangeScope;
+use tauri::AppHandle;
+
+use super::repo::off_main;
+use crate::events;
+use crate::state::{AppState, RepoId};
+
+/// Repository `id`'s priority branches, most significant first; empty when it has none.
+#[tauri::command]
+pub async fn priority_branches(app: AppHandle, id: RepoId) -> Result<Vec<String>, CoreError> {
+    off_main(app, move |state| state.priority_branches(id)).await
+}
+
+/// Saves `names` as repository `id`'s priority branches, most significant first, and
+/// returns the list as saved (repeats dropped). A name that is not a branch name, or more
+/// than 16 names, is refused and changes nothing. Every open tab of the repository is told
+/// its references changed, so its graph is rebuilt with the list and its panel reads again.
+#[tauri::command]
+pub async fn priority_branches_set(
+    app: AppHandle,
+    id: RepoId,
+    names: Vec<String>,
+) -> Result<Vec<String>, CoreError> {
+    let (tabs, saved) = off_main(app.clone(), move |state| {
+        let tabs = state.set_priority_branches(id, names)?;
+        Ok((tabs, state.priority_branches(id)?))
+    })
+    .await?;
+    for tab in tabs {
+        events::repo_changed(&app, tab, vec![ChangeScope::Refs]);
+    }
+    Ok(saved)
+}
+
+/// After branch `from` of repository `id` was renamed to `to` (by a rename, or by the undo
+/// of one), keeps its place on the priority list under its new name. Every tab of the
+/// repository but `id`, whose own change the caller reports, is told its references
+/// changed. A failure to save the list is logged and fails nothing.
+pub(crate) fn follow_rename(app: &AppHandle, state: &AppState, id: RepoId, from: &str, to: &str) {
+    match state.rename_priority_branch(id, from, to) {
+        Ok(tabs) => {
+            for tab in tabs.into_iter().filter(|tab| *tab != id) {
+                events::repo_changed(app, tab, vec![ChangeScope::Refs]);
+            }
+        }
+        Err(e) => eprintln!(
+            "memegit: could not keep the renamed branch's place in the priority list: {}",
+            e.message
+        ),
+    }
+}

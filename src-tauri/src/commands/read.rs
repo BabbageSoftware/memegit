@@ -542,6 +542,7 @@ mod tests {
         let oids: Vec<String> = git(&["rev-list", "HEAD"]).lines().map(Into::into).collect();
         let repo = Repo::open(dir.path()).unwrap();
         let (limit, scope, email) = (options.limit, options.scope, options.email.clone());
+        let priority = options.priority.clone();
         let store = memegit_core::graph::GraphStore::start(&repo, options, |_| {});
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !store.len().complete {
@@ -558,6 +559,7 @@ mod tests {
             limit,
             scope,
             email,
+            priority,
         };
         (dir, graph, oids)
     }
@@ -797,6 +799,7 @@ mod tests {
             limit: 2,
             scope: GraphScope::CurrentBranch,
             email: None,
+            priority: Vec::new(),
         };
         let (dir, graph, oids) = graph_in(1, &["one", "two", "three"], &["four"], options);
         let side = git(dir.path(), &["rev-parse", "side"]);
@@ -830,6 +833,7 @@ mod tests {
             limit: 1000,
             scope: GraphScope::CurrentBranch,
             email: None,
+            priority: Vec::new(),
         };
         let (_dir, graph, _) = graph_in(4, &["fix one", "add two"], &["fix three"], options);
         assert_eq!(

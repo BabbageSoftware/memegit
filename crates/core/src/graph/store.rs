@@ -21,9 +21,17 @@
 //! for the test that notices clock skew, so `Mine` needs the exact walk exactly when `All`
 //! does.
 //!
+//! With priority branches both walks keep the leftmost lanes for their lines and place
+//! each commit on a line in its lane; [`Lines`] says which commit is on which line. It
+//! learns that from the commits the walk reads, plus, per branch, at most 1,000 commits
+//! (and never more than `limit`) to compare it with its upstream before the first row,
+//! and in `CurrentBranch` at most `limit` to follow a line the walk does not start from,
+//! just ahead of the rows being placed. The exact walk follows
+//! those before it starts.
+//!
 //! Both walks stop after `limit` commits: the store never holds more, and no commit is
 //! read unless it gets a row or is a parent of one (its line needs it), or a reference
-//! points at it.
+//! points at it, besides what priority lines read as above.
 //!
 //! Per placed commit the store keeps its 20-byte id, author time, author (an index into a
 //! table of distinct people), message (in one shared buffer) and the lane decisions in
@@ -44,6 +52,7 @@ use gix::objs::commit::MessageRef;
 use gix::prelude::Find;
 
 use super::layout::{Column, Lanes, Log, Packed, TooManyLanes};
+use super::priority::Lines;
 use super::{GraphLen, GraphOptions, GraphRow, GraphScope, search};
 use crate::read::read_error;
 use crate::read::refs::{RefKind, RefLabel};
@@ -585,6 +594,10 @@ struct Walk<'a> {
     group: Vec<u32>,
     group_time: i64,
     lanes: Lanes,
+    /// Priority branches: local branch short names, most significant first.
+    priority: Vec<String>,
+    /// Which walk node is on which priority line.
+    lines: Lines,
     people: HashMap<Vec<u8>, u32>,
     person_key: Vec<u8>,
     shallow: HashSet<ObjectId>,
@@ -628,6 +641,8 @@ impl<'a> Walk<'a> {
             group: Vec::new(),
             group_time: 0,
             lanes: Lanes::default(),
+            priority: options.priority.clone(),
+            lines: Lines::default(),
             people: HashMap::new(),
             person_key: Vec::new(),
             shallow,
@@ -660,7 +675,10 @@ impl<'a> Walk<'a> {
                 Err(Reach::Failed(e)) => return Err(e),
             }
         }
+        let nodes = &self.nodes;
+        self.lines.begin(&self.gix, |id| nodes.contains_key(id));
         if self.mode == Mode::Exact {
+            self.advance_lines(i64::MIN);
             return self.run_exact();
         }
         self.last_publish = Instant::now();
@@ -669,6 +687,7 @@ impl<'a> Walk<'a> {
                 return Ok(());
             }
             let time = self.times[node as usize];
+            self.advance_lines(time);
             if !self.group.is_empty() && time != self.group_time {
                 self.place_group()?;
                 if self.chunk.oids.len() >= self.publish_threshold()
@@ -692,6 +711,16 @@ impl<'a> Walk<'a> {
             }
         }
         self.place_group()
+    }
+
+    /// Moves the priority lines' cursors on past the commits with a committer time of at
+    /// least `until`, before a commit of that time is placed.
+    fn advance_lines(&mut self, until: i64) {
+        let (nodes, status) = (&self.nodes, &self.status);
+        self.lines.advance(until, &self.gix, |id| {
+            let &node = nodes.get(id)?;
+            Some((node, status[node as usize] == Status::Placed))
+        });
     }
 
     /// Takes the next commit from the queue (newest committer time first), or `None` when
@@ -759,19 +788,11 @@ impl<'a> Walk<'a> {
             }
         }
         // Walk node numbers become row numbers in `reached`; a parent not taken gets a
-        // number from `count` up, which no row has. In `Mine` such a parent keeps its line
-        // only when it is the person's (it is still pending); a taken parent stays linked
-        // for the order, and `lay_out_exact` drops the lines to the others.
+        // number from `count` up, which no row has. Every parent stays linked, in order,
+        // so `lay_out_exact` knows a row's first parent; in `Mine` it drops the lines to
+        // those not the person's.
         let count = taken.len() as u32;
         let mine = self.scope == GraphScope::Mine;
-        let pending = &self.pending;
-        let shown = &self.shown;
-        let open = |p: u32| {
-            !mine
-                || pending
-                    .get(&p)
-                    .is_some_and(|parent| shown[parent.author as usize])
-        };
         let mut index = vec![None; self.times.len()];
         for (i, &node) in taken.iter().enumerate() {
             index[node as usize] = Some(i as u32);
@@ -784,17 +805,21 @@ impl<'a> Walk<'a> {
                 parents
                     .get(row)
                     .iter()
-                    .filter_map(|&p| match index[p as usize] {
-                        Some(i) => Some(i),
-                        None => open(p).then_some(count + p),
-                    }),
+                    .map(|&p| index[p as usize].unwrap_or(count + p)),
             );
             linked.push(&list);
         }
-        // Per row, in `Mine`: whether it is the person's.
+        // In `Mine`, per number `linked` uses: whether it is the person's. A parent not
+        // taken is when it is still pending and theirs.
         let rows_shown: Option<Vec<bool>> = mine.then(|| {
+            let (pending, shown) = (&self.pending, &self.shown);
             (0..taken.len())
-                .map(|row| self.shown[reached.authors[row] as usize])
+                .map(|row| shown[reached.authors[row] as usize])
+                .chain((0..self.times.len() as u32).map(|p| {
+                    pending
+                        .get(&p)
+                        .is_some_and(|parent| shown[parent.author as usize])
+                }))
                 .collect()
         });
         if let Some(rows_shown) = &rows_shown {
@@ -803,6 +828,10 @@ impl<'a> Walk<'a> {
                 .map(|row| reached.oids[row])
                 .collect();
         }
+        self.lines.renumber(&taken, |row| {
+            let &first = parents.get(row).first()?;
+            index[first as usize]
+        });
         // Only row numbers from here on.
         drop(parents);
         self.nodes = Default::default();
@@ -817,6 +846,7 @@ impl<'a> Walk<'a> {
             &reached.merges,
             rows_shown.as_deref(),
             &mut self.lanes,
+            &mut self.lines,
             stop,
         ) else {
             return Ok(());
@@ -942,6 +972,19 @@ impl<'a> Walk<'a> {
             }
         }
         refs.sort_by(|a, b| a.0.cmp(&b.0));
+        if !self.priority.is_empty() {
+            let locals: HashMap<&str, (&gix::bstr::BString, ObjectId)> = refs
+                .iter()
+                .filter(|r| r.1 == RefKind::Local)
+                .map(|(full, _, name, id)| (name.as_str(), (full, *id)))
+                .collect();
+            let branch = |name: &str| {
+                let &(full, id) = locals.get(name)?;
+                Some((gix::refs::FullName::try_from(full.clone()).ok()?, id))
+            };
+            self.lines = Lines::new(&self.gix, &self.priority, branch, self.limit);
+        }
+        self.lanes.reserve(self.lines.len());
         for (_, kind, name, id) in refs {
             if every_ref {
                 tips.push(id);
@@ -1004,6 +1047,7 @@ impl<'a> Walk<'a> {
         let node = self.times.len() as u32;
         let time = header.committed.min(bound);
         self.nodes.insert(id, node);
+        self.lines.reached(&id);
         self.times.push(time);
         self.status.push(Status::Queued);
         self.pending.insert(node, pending);
@@ -1166,6 +1210,8 @@ impl<'a> Walk<'a> {
         let Some(commit) = self.pending.remove(&node) else {
             return Ok(());
         };
+        let first_parent = commit.parent_nodes.first().copied();
+        let line = self.lines.line(node, first_parent);
         if !self.shown[commit.author as usize] {
             self.status[node as usize] = Status::Placed;
             self.hidden.push(commit.oid);
@@ -1188,8 +1234,16 @@ impl<'a> Walk<'a> {
             !self.inexact,
             "no row is placed once the order is known to be wrong"
         );
+        let first = parents.first().copied() == first_parent;
         self.lanes
-            .place(node, &parents, commit.is_merge, &mut self.chunk.log)
+            .place(
+                node,
+                &parents,
+                first,
+                commit.is_merge,
+                line,
+                &mut self.chunk.log,
+            )
             .map_err(too_many_lanes)?;
         self.status[node as usize] = Status::Placed;
         let chunk = &mut self.chunk;
@@ -1208,7 +1262,10 @@ impl<'a> Walk<'a> {
 /// otherwise its remote-tracking reference. `None` when no upstream is configured, the
 /// remote or the reference does not exist, or anything on the way fails, and when
 /// `branch.<name>.remote` is not UTF-8 (gix's lookups panic on it; it counts as unset).
-fn upstream_of(gix: &gix::Repository, branch: &gix::refs::FullNameRef) -> Option<ObjectId> {
+pub(super) fn upstream_of(
+    gix: &gix::Repository,
+    branch: &gix::refs::FullNameRef,
+) -> Option<ObjectId> {
     use gix::remote::Direction;
     let settings = crate::read::refs::upstream_settings(gix, branch.shorten());
     if !settings.remote_is_text {
@@ -1258,8 +1315,9 @@ struct Reached {
 /// time first, then the lowest node. A parent numbered past the last node is not loaded:
 /// it is never placed, and its line stays open below the last row. Places each in
 /// `lanes`, writing `Log` rows, and returns them with the node of each row. With `shown`,
-/// every node is ordered but only those it marks get rows, with lines only to loaded
-/// parents it marks (and to every parent not loaded). Stops at the first commit it cannot
+/// every node is ordered but only those it marks get rows, with lines only to the parents
+/// it marks, loaded or not (a number it does not reach counts as marked); a row whose
+/// first parent is left out is placed as such. Stops at the first commit it cannot
 /// place; the rows before it are returned. `None` if `stop` asked it to stop.
 fn lay_out_exact(
     parents: &Packed<u32>,
@@ -1267,6 +1325,7 @@ fn lay_out_exact(
     merges: &Column<bool>,
     shown: Option<&[bool]>,
     lanes: &mut Lanes,
+    lines: &mut Lines,
     stop: impl Fn() -> bool,
 ) -> Option<(Log, Vec<u32>, Result<(), TooManyLanes>)> {
     let count = parents.len();
@@ -1291,8 +1350,9 @@ fn lay_out_exact(
             return None;
         }
         let n = node as usize;
+        let line = lines.row_line(node);
         let placed = match shown {
-            None => Some(lanes.place(node, parents.get(n), merges[n], &mut log)),
+            None => Some(lanes.place(node, parents.get(n), true, merges[n], line, &mut log)),
             Some(shown) if shown[n] => {
                 own_parents.clear();
                 own_parents.extend(
@@ -1301,7 +1361,8 @@ fn lay_out_exact(
                         .iter()
                         .filter(|&&p| shown.get(p as usize).is_none_or(|&own| own)),
                 );
-                Some(lanes.place(node, &own_parents, merges[n], &mut log))
+                let first = own_parents.first() == parents.get(n).first();
+                Some(lanes.place(node, &own_parents, first, merges[n], line, &mut log))
             }
             Some(_) => None,
         };
@@ -1469,8 +1530,16 @@ mod tests {
             merges.push(node == 1);
         }
         let mut lanes = Lanes::default();
-        let (log, order, placed) =
-            lay_out_exact(&parents, &committed, &merges, None, &mut lanes, || false).unwrap();
+        let (log, order, placed) = lay_out_exact(
+            &parents,
+            &committed,
+            &merges,
+            None,
+            &mut lanes,
+            &mut Lines::default(),
+            || false,
+        )
+        .unwrap();
         assert!(placed.is_err());
         assert_eq!(order, [0]);
         assert_eq!(log.len(), 1);

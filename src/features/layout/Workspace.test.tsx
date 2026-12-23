@@ -29,6 +29,8 @@ const commands = vi.hoisted(() => ({
   remoteAdd: vi.fn(),
   remoteSetActive: vi.fn(),
   remoteLook: vi.fn(),
+  priorityBranches: vi.fn(),
+  priorityBranchesSet: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -65,6 +67,7 @@ import { gatedWrite } from "./gatedWrite";
 import { bottomPanelState, resetBottomPanel, setCollapsed } from "./panelState";
 import { resetViews, saveView, viewOf } from "./viewState";
 import { writeInFlight } from "./writeGate";
+import { forgetPriority } from "../priority/priority";
 import { Workspace } from "./Workspace";
 
 const VIEWPORT = 600;
@@ -118,6 +121,7 @@ beforeEach(() => {
     Promise.resolve({ generation: 0, index: Number(oid) < 100_000 ? Number(oid) : null }),
   );
   commands.repoGone.mockResolvedValue(false);
+  commands.priorityBranches.mockResolvedValue([]);
   commands.status.mockResolvedValue({ staged: [], unstaged: [{ path: "w.txt", old_path: null, kind: "Modified" }], conflicted: [], in_progress: null });
   commands.commitDetails.mockImplementation((_id: number, oid: string) =>
     Promise.resolve({
@@ -173,6 +177,37 @@ test("a reference change refetches the references", async () => {
   expect(commands.refsList).toHaveBeenCalledTimes(1);
   await emit("changed", { id: 5, scopes: ["Refs"] });
   expect(commands.refsList).toHaveBeenCalledTimes(2);
+});
+
+test("the panel reads the priority list again on every references read; the order follows", async () => {
+  const branch = (name: string, i: number) => ({ name, oid: oidOf(i), upstream: null, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false });
+  commands.refsList.mockResolvedValue({ head: { Branch: "a" }, locals: [branch("a", 1), branch("develop", 2), branch("main", 3)], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, worktrees: [] });
+  commands.priorityBranches.mockResolvedValue(["main"]);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  const names = () => [...screen.getByRole("group", { name: /^Local/ }).querySelectorAll("span.truncate")].map((s) => s.textContent);
+  await vi.waitFor(() => expect(names()).toEqual(["main", "a", "develop"]));
+  expect(commands.priorityBranches).toHaveBeenCalledWith(5);
+  // Saved in another tab: the app sends a references change, and the list is read again.
+  commands.priorityBranches.mockResolvedValue(["develop"]);
+  await emit("changed", { id: 5, scopes: ["Refs"] });
+  await vi.waitFor(() => expect(names()).toEqual(["develop", "a", "main"]));
+});
+
+test("a workspace mounted again shows its priority order at once, before a new answer", async () => {
+  const branch = (name: string, i: number) => ({ name, oid: oidOf(i), upstream: null, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false });
+  commands.refsList.mockResolvedValue({ head: { Branch: "a" }, locals: [branch("a", 1), branch("main", 3)], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, worktrees: [] });
+  commands.priorityBranches.mockResolvedValue(["main"]);
+  const names = () => [...screen.getByRole("group", { name: /^Local/ }).querySelectorAll("span.truncate")].map((s) => s.textContent);
+  const first = render(<Workspace repoId={5} onError={() => {}} />);
+  await vi.waitFor(() => expect(names()).toEqual(["main", "a"]));
+  // Switched away and back: the list read now never answers.
+  first.unmount();
+  commands.priorityBranches.mockReturnValue(new Promise(() => {}));
+  render(<Workspace repoId={5} onError={() => {}} />);
+  // The first render that has the references.
+  await screen.findByRole("group", { name: "Local (2)" });
+  expect(names()).toEqual(["main", "a"]);
+  forgetPriority(5);
 });
 
 test("RepoGone shows the repository as unavailable and stops requests", async () => {

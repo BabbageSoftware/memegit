@@ -5,6 +5,7 @@ pub mod github;
 pub mod history;
 pub mod index;
 pub mod misc;
+pub mod priority;
 pub mod read;
 pub mod remote;
 pub mod repo;

@@ -29,6 +29,7 @@ import { openPalette } from "./features/palette/store";
 import { installUndoShortcut } from "./features/undo/shortcut";
 import { UndoDialog } from "./features/undo/UndoDialog";
 import { forgetSteps } from "./features/steps/store";
+import { forgetPriority } from "./features/priority/priority";
 import { Inbox } from "./features/notify/Inbox";
 import { setRepoNames } from "./features/notify/store";
 import { Toasts } from "./features/notify/Toasts";
@@ -319,5 +320,6 @@ function forgetTab(id: RepoId) {
   forgetCommitDraft(id);
   forgetNotices(id);
   forgetSteps(id);
+  forgetPriority(id);
   forgetFetchState(id);
 }
