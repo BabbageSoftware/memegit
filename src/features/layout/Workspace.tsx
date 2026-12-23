@@ -73,6 +73,8 @@ function stillThere(target: RefTarget, refs: Refs_Serialize): boolean {
       return refs.locals.some((b) => b.name === target.name);
     case "Remote":
       return refs.remotes.some((r) => r.name === target.name);
+    case "RemoteRepo":
+      return refs.remote_names.includes(target.name);
     case "Tag":
       return refs.tags.some((t) => t.name === target.name);
     case "Stash":

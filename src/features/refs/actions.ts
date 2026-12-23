@@ -105,6 +105,10 @@ const op = (bench: Workbench, label: string, call: (opId: string) => Promise<OpO
 export const switchTo = (bench: Workbench, name: string) =>
   write(bench, `Switching to ${name}`, (opId) => commands.branchSwitch(bench.repoId, name, opId));
 
+/** Makes remote `name` the active remote: the one Fetch, Pull and Push work with. */
+export const setActiveRemote = (bench: Workbench, name: string) =>
+  write(bench, `Making ${name} the active remote`, (opId) => commands.remoteSetActive(bench.repoId, name, opId));
+
 /** The labels the history writes run under, for anything that must name one. */
 export const writeLabels = {
   merge: (name: string) => `Merging ${name}`,

@@ -79,7 +79,7 @@ function switchFirst(bench: Workbench, source: DragSource, busy: string | null, 
     ];
   }
   const a = source.target;
-  if (a.kind === "Stash" || (a.kind === "Local" && a.name === b)) return [];
+  if (a.kind === "Stash" || a.kind === "RemoteRepo" || (a.kind === "Local" && a.name === b)) return [];
   const full = fullName(a)!;
   // A tag named like a local branch says so, or the first entry and the third (merging
   // that branch) would read the same.

@@ -117,13 +117,15 @@ test("a double-click on a tag, a stash, a line's menu button, a heading or the p
   expect(onSwitch).not.toHaveBeenCalled();
 });
 
-test("a double-click on the detached HEAD's line or a remote's no-branches line asks for nothing", async () => {
+test("a double-click on the detached HEAD's line asks for nothing; a remote's line hands the remote over", async () => {
   commands.refsList.mockResolvedValue({ ...refs, head: { Detached: oid("e") }, remotes: [], remote_names: ["origin"], active_remote: "origin" });
   const onSwitch = vi.fn();
   render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onSwitch={onSwitch} onMenu={() => {}} />);
   fireEvent.doubleClick(await screen.findByRole("button", { name: /detached at eeeeeee/ }));
-  fireEvent.doubleClick(screen.getByText("no branches yet"));
   expect(onSwitch).not.toHaveBeenCalled();
+  // The menu's own entry decides: on the active remote, as here, it does nothing.
+  fireEvent.doubleClick(screen.getByText("no branches yet"));
+  expect(onSwitch.mock.calls).toEqual([[{ kind: "RemoteRepo", name: "origin" }]]);
 });
 
 test("a detached HEAD is shown and marked", async () => {
@@ -467,21 +469,23 @@ describe("the Remote heading's plus and a remote with no branches", () => {
     expect(fold.tabIndex).toBe(0);
   });
 
-  test("a remote with no branch has a line with its name and no branches yet; not a button, no menu", async () => {
+  test("a remote with no branch has a line with its name, no branches yet and its chip; not a button, only its menu's", async () => {
     commands.refsList.mockResolvedValue(bare);
     render(<RefsPanel repoId={2} onJump={() => {}} onMenu={() => {}} onAddRemote={() => {}} />);
     const group = await screen.findByRole("group", { name: "Remote (0)" });
     const line = within(group).getByText("origin").parentElement!;
-    expect(line.textContent).toBe("originno branches yet");
+    expect(line.textContent).toBe("originno branches yetactive");
     expect(within(line).getByText("no branches yet").className).toContain("text-fg-muted");
-    // Not a button, and nothing beside it: the group's only buttons are its heading's.
+    // Not a button; beside it only its menu's button.
     expect(line.closest("button")).toBeNull();
-    expect(within(line.parentElement!).queryAllByRole("button")).toHaveLength(0);
-    expect(within(group).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Remote 0", "Add remote"]);
-    expect(screen.queryByRole("button", { name: "Actions for origin" })).toBeNull();
+    expect(within(group).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual([
+      "Remote 0",
+      "Add remote",
+      "Actions for remote origin",
+    ]);
   });
 
-  test("a remote with a branch has no such line", async () => {
+  test("a remote with a branch does not say no branches yet", async () => {
     commands.refsList.mockResolvedValue({ ...refs, remote_names: ["origin"], active_remote: "origin" });
     render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
     const group = await screen.findByRole("group", { name: "Remote (1)" });
@@ -489,11 +493,11 @@ describe("the Remote heading's plus and a remote with no branches", () => {
     expect(screen.queryByText("no branches yet")).toBeNull();
   });
 
-  test("among two remotes, only the one with no branch has the line, in name order", async () => {
+  test("among two remotes, each has a line above its branches; only the one with no branch says so", async () => {
     commands.refsList.mockResolvedValue({ ...refs, remote_names: ["origin", "upstream"], active_remote: "origin" });
     render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
     const group = await screen.findByRole("group", { name: "Remote (1)" });
-    expect(group.textContent).toBe("Remote 1origin/mainupstreamno branches yet");
+    expect(group.textContent).toBe("Remote 1originactiveorigin/mainupstreamno branches yet");
   });
 
   test("the filter keeps or drops the line by the remote's name", async () => {
@@ -803,5 +807,120 @@ describe("right-clicking the list", () => {
     expect(screen.getByRole("button", { name: /^Local/ }).getAttribute("aria-expanded")).toBe("true");
     expect(onJump).not.toHaveBeenCalled();
     expect(onSwitch).not.toHaveBeenCalled();
+  });
+});
+
+describe("a line per remote", () => {
+  /** `up` is a prefix of `upstream`; `stale` is no longer configured; `empty` has no branch. */
+  const several: Refs_Serialize = {
+    ...refs,
+    remotes: [
+      { name: "stale/old", oid: oid("e") },
+      { name: "up/main", oid: oid("a") },
+      { name: "upstream/main", oid: oid("d") },
+      { name: "upstream/up/x", oid: oid("d") },
+    ],
+    remote_names: ["empty", "up", "upstream"],
+    active_remote: "up",
+  };
+  const TOP = 100;
+  const lineY = (index: number) => TOP + index * 26 + 5;
+  const nav = () => screen.getByRole("navigation", { name: "References" });
+  const top = (text: string) => screen.getByText(text, { exact: true }).closest<HTMLElement>("div.absolute")!.style.top;
+  const type = (text: string) => fireEvent.change(screen.getByRole("searchbox", { name: "Filter references" }), { target: { value: text } });
+
+  async function show(props: Partial<Parameters<typeof RefsPanel>[0]> = {}) {
+    commands.refsList.mockResolvedValue(several);
+    render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} {...props} />);
+    await screen.findByRole("group", { name: /Remote/ });
+    nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 800);
+  }
+
+  test("every configured remote has a line, in the order given, above its own branches; a branch of no remote comes last", async () => {
+    await show();
+    const group = screen.getByRole("group", { name: "Remote (4)" });
+    expect(group.textContent).toBe("Remote 4emptyno branches yetupactiveup/mainupstreamupstream/mainupstream/up/xstale/old");
+    // 0 Local, 1 feat/x, 2 main, 3 Remote, 4 empty, 5 up, 6 up/main, 7 upstream, 8 upstream/main, 9 upstream/up/x, 10 stale/old, 11 Tags.
+    expect(["empty", "up", "up/main", "upstream", "upstream/main", "upstream/up/x", "stale/old", "v1.0"].map(top)).toEqual(
+      [4, 5, 6, 7, 8, 9, 10, 12].map((i) => `${i * 26}px`),
+    );
+    // The heading's count is the remote branches'.
+    expect(screen.getByRole("button", { name: "Remote 4", expanded: true })).toBeTruthy();
+  });
+
+  test("only the active remote's line carries the active chip, in the HEAD chip's shape, from the theme's tokens; no tint, no bar", async () => {
+    await show();
+    const chips = screen.getAllByText("active", { exact: true });
+    expect(chips).toHaveLength(1);
+    const line = screen.getByText("up", { exact: true }).closest<HTMLElement>("div.absolute")!;
+    expect(line.contains(chips[0])).toBe(true);
+    for (const c of ["ml-auto", "shrink-0", "rounded-sm", "px-1", "text-[10px]", "leading-4", "font-semibold", "text-accent", "ring-1", "ring-inset", "ring-accent"]) {
+      expect(chips[0].classList.contains(c), c).toBe(true);
+    }
+    expect(lit(line)).toBe(false);
+    expect(line.className).not.toContain("bg-accent");
+    expect(line.className).not.toContain("before:");
+    expect(screen.getByText("up", { exact: true }).closest("[aria-current]")).toBeNull();
+  });
+
+  test("a remote's line opens its menu from its ⋯ and a right-click, and a double-click hands it over; it neither jumps nor drags", async () => {
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    const onMenu = vi.fn();
+    const onSwitch = vi.fn();
+    const onJump = vi.fn();
+    await show({ onMenu, onSwitch, onJump });
+    const target = { kind: "RemoteRepo", name: "upstream" };
+    fireEvent.click(screen.getByRole("button", { name: "Actions for remote upstream" }));
+    expect(onMenu).toHaveBeenLastCalledWith(target, expect.any(Number), expect.any(Number));
+    const name = screen.getByText("upstream", { exact: true });
+    expect(fireEvent.contextMenu(name, { button: 2, clientX: 31, clientY: 41 })).toBe(false);
+    expect(onMenu).toHaveBeenLastCalledWith(target, 31, 41);
+    fireEvent.click(name);
+    fireEvent.doubleClick(name);
+    expect(onSwitch.mock.calls).toEqual([[target]]);
+    expect(onJump).not.toHaveBeenCalled();
+    fireEvent.pointerDown(name, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(name, { clientX: 40, clientY: 10, pointerId: 1, buttons: 1 });
+    expect(currentDrag()).toBeNull();
+    fireEvent.pointerUp(name, { clientX: 40, clientY: 10, pointerId: 1 });
+    vi.restoreAllMocks();
+  });
+
+  test("the hit test answers nothing on a remote's line and still finds the local lines", async () => {
+    await show();
+    expect(dropAt(2, 50, lineY(1))).toEqual({ kind: "Branch", name: "feat/x", current: false });
+    expect(dropAt(2, 50, lineY(2))).toEqual({ kind: "Branch", name: "main", current: true });
+    for (let i = 3; i <= 12; i++) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
+  });
+
+  test("with a filter, a remote's line shows when its name matches or one of its branches is kept; each branch stays under its own remote", async () => {
+    await show();
+    // `x`: feat/x, and upstream/up/x under upstream, whose name does not match.
+    type("x");
+    expect(screen.getByRole("group", { name: "Remote (1)" }).textContent).toBe("Remote 1upstreamupstream/up/x");
+    // 0 Local, 1 feat/x, 2 Remote, 3 upstream, 4 upstream/up/x, 5 Tags.
+    expect(["upstream", "upstream/up/x"].map(top)).toEqual([`${3 * 26}px`, `${4 * 26}px`]);
+    nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 800);
+    expect(dropAt(2, 50, lineY(1))).toEqual({ kind: "Branch", name: "feat/x", current: false });
+    for (const i of [2, 3, 4, 5]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
+    // `main`: up/main under up, upstream/main under upstream, and the local main.
+    type("main");
+    expect(screen.getByRole("group", { name: "Remote (2)" }).textContent).toBe("Remote 2upactiveup/mainupstreamupstream/main");
+    expect(dropAt(2, 50, lineY(1))).toEqual({ kind: "Branch", name: "main", current: true });
+    for (const i of [2, 3, 4, 5, 6]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
+    // `empt`: a remote kept by its name alone, still with no branches yet.
+    type("empt");
+    expect(screen.getByRole("group", { name: "Remote (0)" }).textContent).toBe("Remote 0emptyno branches yet");
+    // `stale`: a branch of no configured remote, with no remote's line.
+    type("stale");
+    expect(screen.getByRole("group", { name: "Remote (1)" }).textContent).toBe("Remote 1stale/old");
+  });
+
+  test("a branch under a remote is indented under its line; a branch of no remote is not", async () => {
+    await show();
+    const indent = (text: string) => screen.getByRole("button", { name: text }).className;
+    expect(indent("up/main")).toContain("pl-9");
+    expect(indent("stale/old")).toContain("pl-6");
+    expect(screen.getByText("up", { exact: true }).parentElement!.className).toContain("pl-6");
   });
 });

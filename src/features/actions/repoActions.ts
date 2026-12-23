@@ -1,7 +1,11 @@
 /**
  * The repository's own actions: the toolbar's (fetch, pull, push, new branch, stash, pop),
- * the working changes' (stage all, unstage all, commit, amend), the stopped operation's
- * (continue, skip, abort) and the running write's cancel.
+ * fetching every remote, the working changes' (stage all, unstage all, commit, amend), the
+ * stopped operation's (continue, skip, abort) and the running write's cancel.
+ *
+ * Fetch, Pull and Push work with the active remote (`Refs.active_remote`); their tips name
+ * it, and the branch, once the references are read. Before that, or with no remote, the
+ * tips are those of before the active remote.
  */
 import { commands, type RepoId, type Refs_Serialize, type Status } from "../../ipc/bindings";
 import { moveEarly, refreshStatus, type FileWrite } from "../changes/statusStore";
@@ -11,14 +15,15 @@ import { oneLine } from "../oplog/text";
 import { gatedWrite } from "../layout/gatedWrite";
 import type { WriteResult } from "../layout/writeGate";
 import { headName, headOid, short, stashPop, type Workbench } from "../refs/actions";
-import { fetchRepo, pullRepo } from "../remotes/ops";
+import { remoteOf } from "../refs/remoteOf";
+import { fetchAllRepo, fetchRepo, pullRepo } from "../remotes/ops";
 import { pushWithForceOffer } from "../remotes/push";
 import type { PreviewKey } from "./previewKey";
 import type { Action } from "./types";
 
 /**
- * The current branch and its upstream, as the toolbar describes Push; names shown as
- * repository text. Whether the push sets the upstream follows the core's decision
+ * The current branch and where it goes, as the toolbar describes Push (with an active
+ * remote, named); names shown as repository text. Whether the push sets the upstream follows the core's decision
  * (`upstream_configured`), so a configured upstream whose reference was pruned is not
  * described as one to make.
  */
@@ -26,10 +31,43 @@ function pushTitle(refs: Refs_Serialize | null): string {
   const head = refs?.head;
   if (!head || !("Branch" in head) || head.Branch === undefined) return "Push the current branch";
   const branch = refs?.locals.find((b) => b.name === head.Branch);
+  const active = refs?.active_remote ?? null;
+  if (refs && active !== null) {
+    // As the core decides: an upstream on the active remote is pushed to; any other
+    // branch goes to the branch of its own name there, and its upstream is not changed.
+    const name = oneLine(head.Branch);
+    if (!branch?.upstream_configured) return `Push ${name} to ${oneLine(active)} and make the remote branch its upstream`;
+    // Configured, its remote-tracking branch pruned: which remote it names cannot be read here.
+    if (!branch.upstream) return `Push ${name} to ${oneLine(active)}`;
+    if (remoteOf(branch.upstream, refs.remote_names) === active) return `Push ${name} to ${oneLine(branch.upstream)}`;
+    return `Push ${name} to ${oneLine(`${active}/${head.Branch}`)}; its upstream stays ${oneLine(branch.upstream)}`;
+  }
   if (branch?.upstream_configured) {
     return `Push ${oneLine(head.Branch)} to ${branch.upstream ? oneLine(branch.upstream) : "its configured upstream"}`;
   }
   return `Push ${oneLine(head.Branch)} and make the remote branch its upstream`;
+}
+
+/**
+ * What Pull pulls, as the core decides, once the references are read and there is an active
+ * remote: the upstream's branch when the upstream is on the active remote (`main` tracking
+ * `origin/trunk` pulls `trunk`), else the branch of the current one's name from the active
+ * remote (`fromActive`). Null with HEAD detached, before the read, or with no remote.
+ */
+function pullFrom(refs: Refs_Serialize | null): { remote: string; branch: string; fromActive: boolean } | null {
+  const remote = refs?.active_remote ?? null;
+  if (!refs || remote === null) return null;
+  const head = refs.head;
+  const name = "Detached" in head && head.Detached !== undefined ? null : headName(head);
+  if (name === null) return null;
+  const upstream = refs.locals.find((b) => b.name === name)?.upstream ?? null;
+  if (upstream !== null && remoteOf(upstream, refs.remote_names) === remote) {
+    return { remote, branch: upstream.slice(remote.length + 1), fromActive: false };
+  }
+  // Configured, its remote-tracking branch pruned: which remote it names cannot be read
+  // here; the tip names the active remote and the current branch, the preview plain Pull.
+  const pruned = upstream === null && (refs.locals.find((b) => b.name === name)?.upstream_configured ?? false);
+  return { remote, branch: name, fromActive: !pruned };
 }
 
 /** Push's variant: one that sets the upstream when the head branch has none configured, as the core decides. */
@@ -42,12 +80,23 @@ function pushPreview(refs: Refs_Serialize | null): PreviewKey {
 /** Why Fetch, Pull and Push are disabled when the repository has no remote. */
 const NO_REMOTE = "Add a remote first: the plus beside REMOTE";
 
+/** What Fetch did before the active remote, and what Fetch all remotes does. */
+const FETCH_EVERY = "Fetch every remote and remove remote branches that are gone from it";
+
+/**
+ * Why an action that needs a remote is disabled: a running write; with the references read
+ * and no remote configured, nothing can be fetched, pulled or pushed; before the first read
+ * nothing is known, and the core says why if it refuses.
+ */
+export const remoteDisabled = (refs: Refs_Serialize | null, busy: string | null) =>
+  busy ?? (refs && refs.remote_names.length === 0 ? NO_REMOTE : null);
+
 /** Fetch, Pull, Push, New branch…, Stash changes… and Pop (the newest stash), in the toolbar's order. */
 export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, name: string, busy: string | null): Action[] {
   const at = headOid(refs);
-  // With the references read and no remote configured, nothing can be fetched, pulled or
-  // pushed; before the first read nothing is known, and the core says why if it refuses.
-  const remoteDisabled = busy ?? (refs && refs.remote_names.length === 0 ? NO_REMOTE : null);
+  const needsRemote = remoteDisabled(refs, busy);
+  const active = refs?.active_remote ?? null;
+  const pull = pullFrom(refs);
   // Stashes come newest first.
   const newest = refs?.stashes[0];
   return [
@@ -55,8 +104,8 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       kind: "run",
       id: "remote.fetch",
       label: "Fetch",
-      title: "Fetch every remote and remove remote branches that are gone from it",
-      disabled: remoteDisabled,
+      title: active !== null ? `Fetch ${oneLine(active)} and remove remote branches that are gone from it` : FETCH_EVERY,
+      disabled: needsRemote,
       preview: "Fetch",
       run: () => fetchRepo(bench.repoId, name),
     },
@@ -64,9 +113,11 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       kind: "run",
       id: "remote.pull",
       label: "Pull",
-      title: "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)",
-      disabled: remoteDisabled,
-      preview: "Pull",
+      title: pull
+        ? `Pull ${oneLine(pull.branch)} from ${oneLine(pull.remote)} into the current branch, as your Git settings say (merge or rebase)`
+        : "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)",
+      disabled: needsRemote,
+      preview: pull?.fromActive ? "PullFrom" : "Pull",
       run: () => pullRepo(bench.repoId, name),
     },
     {
@@ -74,7 +125,7 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       id: "remote.push",
       label: "Push",
       title: pushTitle(refs),
-      disabled: remoteDisabled,
+      disabled: needsRemote,
       preview: pushPreview(refs),
       run: () => pushWithForceOffer(bench, name),
     },
@@ -109,6 +160,19 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       run: () => newest && stashPop(bench, newest.index, newest.oid),
     },
   ];
+}
+
+/** Fetch all remotes: the palette's, for what Fetch did before the active remote. */
+export function fetchAllAction(bench: Workbench, refs: Refs_Serialize | null, name: string, busy: string | null): Action {
+  return {
+    kind: "run",
+    id: "remote.fetchAll",
+    label: "Fetch all remotes",
+    title: FETCH_EVERY,
+    disabled: remoteDisabled(refs, busy),
+    preview: "FetchAll",
+    run: () => fetchAllRepo(bench.repoId, name),
+  };
 }
 
 /**

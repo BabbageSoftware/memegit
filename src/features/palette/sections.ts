@@ -81,6 +81,7 @@ function ranked<T>(
 // The searchable lists, built once per references read and per status read (the same
 // objects are kept until the next read), so a keystroke only runs the matcher.
 const refLists = new WeakMap<Refs_Serialize, Item<RefTarget>[]>();
+const remoteLists = new WeakMap<Refs_Serialize, Item<RefTarget>[]>();
 const fileLists = new WeakMap<Status, Item<{ side: "Unstaged" | "Staged"; path: string }>[]>();
 
 /**
@@ -109,6 +110,17 @@ export function refItems(refs: Refs_Serialize | null): Item<RefTarget>[] {
       })),
     ];
     refLists.set(refs, list);
+  }
+  return list;
+}
+
+/** The configured remotes, in the order the core gives them: what `Set the active remote…` picks from. */
+function remoteItems(refs: Refs_Serialize | null): Item<RefTarget>[] {
+  if (!refs) return [];
+  let list = remoteLists.get(refs);
+  if (!list) {
+    list = refs.remote_names.map((name): Item<RefTarget> => ({ key: `remote:${name}`, text: oneLine(name), value: { kind: "RemoteRepo", name } }));
+    remoteLists.set(refs, list);
   }
   return list;
 }
@@ -204,9 +216,9 @@ export function buildSections(
   });
 }
 
-/** Step two of a picker: the references it accepts, each with the menu's item for it. */
+/** Step two of a picker: the references (or the remotes) it accepts, each with the menu's item for it. */
 export function pickerRows(query: string, ws: WorkspaceContext, picker: RefPicker): Row[] {
-  const all = refItems(ws.bench.refs());
+  const all = picker.over === "remotes" ? remoteItems(ws.bench.refs()) : refItems(ws.bench.refs());
   // What a picker accepts depends on HEAD, which is in the same references read as `all`.
   const accepted = all.filter((i) => picker.accepts(i.value));
   return ranked(`pick:${picker.id}`, query, accepted, IN_ALL, all).map(({ key, text, ranges, value }) => ({ type: "run", key, text, ranges, action: picker.forTarget(value) }));

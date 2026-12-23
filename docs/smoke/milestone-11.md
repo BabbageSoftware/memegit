@@ -8,13 +8,13 @@ column's least width, the light theme's colours). It also checks what the owner 
 after seeing it: a file's diff opening over the graph (section 18), the hover card for the
 branch column (19), dropping on a branch (20), adding a remote (21), double-clicking a
 branch (22), the highlighted current branch and the arrow cursor (18 and 22), the
-tab strip's drawn icons (12), and a right-click that knows where it lands (23). It takes
-about a hundred minutes. Tick each box when you see
+tab strip's drawn icons (12), a right-click that knows where it lands (23), and the active
+remote (24). It takes about a hundred and ten minutes. Tick each box when you see
 what it describes. If something looks different, write down what you saw
 next to the step.
 
-Each step is one thing to do and one thing to see. Sections 1 to 23 are in the dark theme;
-section 24 repeats the ones named there in the light theme. Section 25 is the gates.
+Each step is one thing to do and one thing to see. Sections 1 to 24 are in the dark theme;
+section 25 repeats the ones named there in the light theme. Section 26 is the gates.
 
 You need:
 
@@ -22,7 +22,7 @@ You need:
   `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
-- The large fixture for section 25: in the project folder, `npm run fixtures` (it builds
+- The large fixture for section 26: in the project folder, `npm run fixtures` (it builds
   `target/fixtures/history`). Do not change anything in it.
 - A window 1440 x 900 for most sections, and 1280 x 800 for section 10. To set it, drag
   the window's corner; the size does not need to be exact to the pixel.
@@ -362,7 +362,7 @@ Open `fresh` in memegit (**Open…**).
 6. [ ] Replace it with `https://github.com/OWNER/REPO.git`: the line reads `OWNER/REPO on
    GitHub` in grey, and `Add remote` is no longer dimmed.
 7. [ ] Click `Add remote`. The dialog closes. Under `REMOTE` a line reads `origin`, then
-   `no branches yet` in grey; the heading's count is still `0`. The status bar's receipt
+   `no branches yet` in grey and the `active` chip; the heading's count is still `0`. The status bar's receipt
    reads `git remote add -- origin https://github.com/OWNER/REPO.git`. `Fetch`, `Pull`
    and `Push` are no longer dimmed.
 8. [ ] Open the operation log (**Operation log** in the bottom strip): the `git remote add` entry
@@ -375,7 +375,8 @@ Open `fresh` in memegit (**Open…**).
     then click `Add remote`. Under `Name` the dialog says that a remote named "origin"
     already exists; it stays open, and no notice appears. Click `Cancel`.
 12. [ ] In Terminal, in `fresh`, run `git push -q -u origin main`. In the window the
-    `no branches yet` line goes and `origin/main` is listed under `REMOTE` (count `1`).
+    `origin` line no longer says `no branches yet`, and `origin/main` is listed under it
+    (count `1`).
     Press **Undo** in the toolbar: the undo dialog says
     `The remote origin has branches now (origin/main); removing the remote would delete them.`
     and offers only **Close**. Click it: `origin` and `origin/main` are still there
@@ -509,7 +510,87 @@ right as it goes, so every pill of Third shows.
 
 Drag the divider in the heading line back to where it was.
 
-## 24. The light theme
+## 24. The active remote
+
+In Terminal run these lines as they are. They make `act`, with two remotes: `origin`, where
+`main` is pushed and which `main` tracks, and `fork`, empty. `act-elsewhere` stands for
+someone else pushing to `fork`.
+
+```sh
+cd ~/Desktop/memegit-smoke-11
+git init -q --bare -b main act-origin.git
+git init -q --bare -b main act-fork.git
+git init -q -b main act && cd act
+git config user.name "Smoke Me" && git config user.email me@example.com
+git remote add origin ../act-origin.git
+git remote add fork ../act-fork.git
+git commit -q --allow-empty -m "One"
+git push -q -u origin main
+```
+
+Open `act` in memegit (**Open…**). Keep a Terminal open in `~/Desktop/memegit-smoke-11/act`.
+
+1. [ ] **A line per remote.** Under `REMOTE` the lines read, in this order: `fork` with
+   `no branches yet` in grey; `origin` with an `active` chip at its right (accent letters in
+   a thin accent outline, the size of the `HEAD` chip); `origin/main`, indented one step more
+   than `origin`. The heading's count is `1`. The `origin` line has no tint and no bar
+   (only `main` under `LOCAL` has them). Move the pointer over the `origin` line: it turns
+   the hover grey and `active` stays easy to read.
+2. [ ] **The tips.** Hold the pointer on `Fetch`, `Pull` and `Push` in turn. They read
+   `Fetch origin and remove remote branches that are gone from it`,
+   `Pull main from origin into the current branch, as your Git settings say (merge or rebase)`
+   and `Push main to origin/main`.
+3. [ ] **The active one's menu.** Right-click the `origin` line: a menu opens at the pointer
+   with one entry, `Make origin the active remote`, dimmed; hold the pointer on it: its tip
+   reads `origin is the active remote`. Press **Esc**. Double-click the `origin` line:
+   nothing runs (no receipt, no notice).
+4. [ ] **Choosing another.** Click the `⋯` at the end of the `fork` line and choose
+   `Make fork the active remote`. The `active` chip moves to the `fork` line, and the status
+   bar's receipt reads `git config --local --replace-all -- memegit.activeRemote fork`. In
+   Terminal, `git config --get memegit.activeRemote` prints `fork`. The tips now read
+   `Fetch fork and remove remote branches that are gone from it`,
+   `Pull main from fork into the current branch, as your Git settings say (merge or rebase)`
+   and `Push main to fork/main; its upstream stays origin/main`.
+5. [ ] **Undo.** Press **Undo** in the toolbar (confirm if it asks). The chip is back on
+   `origin`, and `git config --get memegit.activeRemote` prints nothing.
+6. [ ] **From the palette.** Open the palette (⌘K), type `active remote` and press **Enter**
+   on `Set the active remote…`. The list reads `fork`, then `origin`, which is dimmed; with
+   `origin` highlighted, its right side says `origin is the active remote`. Choose `fork`:
+   the palette closes and the chip is on `fork` again.
+7. [ ] **Push goes to the active remote.** Press **Push**. When it has finished, in
+   Terminal `git --git-dir=../act-fork.git log --oneline -1 main` prints `One`, and
+   `git rev-parse --abbrev-ref main@{upstream}` still prints `origin/main`. Under `REMOTE`
+   the `fork` line no longer says `no branches yet`, and `fork/main` is listed under it.
+8. [ ] **Fetch fetches the active remote only.** In Terminal run these lines: someone else
+   adds a commit to `fork` and a branch to `origin`.
+
+   ```sh
+   git clone -q ../act-fork.git ../act-elsewhere && cd ../act-elsewhere
+   git -c user.name=Ann -c user.email=ann@example.com commit -q --allow-empty -m "Fork's commit"
+   git push -q origin main && git push -q ../act-origin.git main:from-elsewhere
+   cd ../act
+   ```
+
+   Press **Fetch**. The graph shows `Fork's commit` with the `fork/main` pill. Nothing named
+   `origin/from-elsewhere` appears under `REMOTE`, and in Terminal
+   `git rev-parse --verify -q origin/from-elsewhere` prints nothing.
+9. [ ] **Fetch all remotes.** In the palette (⌘K) type `fetch all` and press **Enter** on
+   `Fetch all remotes`. `origin/from-elsewhere` appears under the `origin` line.
+10. [ ] **Pull from the active remote.** Press **Pull**. When it has finished,
+    `git log --oneline -1 main` prints `Fork's commit`, and
+    `git rev-parse --abbrev-ref main@{upstream}` still prints `origin/main`.
+11. [ ] **Back to origin by a double-click.** Double-click the `origin` line. The chip moves
+    to `origin` and the receipt reads
+    `git config --local --replace-all -- memegit.activeRemote origin`. Press **Push**. When it
+    has finished, `git --git-dir=../act-origin.git log --oneline -1 main` prints
+    `Fork's commit`.
+12. [ ] **The filter.** Type `main` in the left panel's `Filter`. Under `REMOTE`: `fork`,
+    then `fork/main` under it; `origin` with its chip, then `origin/main` under it.
+    `origin/from-elsewhere` is not shown. Press **Esc** in the field.
+
+Close `act`'s tab.
+
+## 25. The light theme
 
 In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
 
@@ -524,7 +605,9 @@ In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
    selected row.
 7. [ ] Repeat section 22, step 8 (the current branch's line): `main` and its bold name
    are as easy to read on the tint as the other lines.
-8. [ ] The ring and the mark of a drop. Drag the divider in the heading line as far right
+8. [ ] Repeat section 24, step 1 (open `act` again for it, and close its tab after): the
+   `active` chip is as easy to read as the `HEAD` chip, on the line and on a hovered line.
+9. [ ] The ring and the mark of a drop. Drag the divider in the heading line as far right
    as it goes. Press on the `v1` pill and drag it onto the `typo-for-play-gy` pill,
    holding the button: the accent ring round it is easy to see. Move onto
    `typo-for-play-gy` under `LOCAL`: its outline and tint are easy to see. Press **Esc**,
@@ -532,7 +615,7 @@ In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
 
 Choose the theme you had in Settings.
 
-## 25. The gates
+## 26. The gates
 
 Quit memegit (Cmd+Q) and close every other app you can, so the machine is quiet. In
 Terminal, in the project folder, run each script below once and write its last lines next

@@ -293,6 +293,70 @@ test("Add a remote… is not disabled while a write runs: the dialog says so its
   await act(async () => release!());
 });
 
+test("Set the active remote… lists the remotes; the active one says why it is disabled; another runs the menu's entry", async () => {
+  refsNow = { ...REFS, remote_names: ["fork", "origin"], active_remote: "origin" };
+  commands.remoteSetActive.mockResolvedValue(null);
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("set the active");
+  const row = optionNamed("Set the active remote…")!;
+  expect(row.getAttribute("aria-disabled")).toBe("false");
+  moveTo(row);
+  key("Enter");
+  expect(live()).toBe("Set the active remote: choose a remote");
+  expect(labels()).toEqual(["fork", "origin"]);
+  const origin = optionNamed("origin")!;
+  expect(origin.getAttribute("aria-disabled")).toBe("true");
+  expect(origin.getAttribute("title")).toBe("origin is the active remote");
+  moveTo(origin);
+  key("Enter");
+  await settle();
+  expect(commands.remoteSetActive).not.toHaveBeenCalled();
+  key("Home");
+  moveTo(optionNamed("fork")!);
+  key("Enter");
+  await settle();
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(commands.remoteSetActive).toHaveBeenCalledExactlyOnceWith(1, "fork", expect.any(String));
+});
+
+test("remotes are rows of Set the active remote… only: not of the references, nor of another picker", async () => {
+  refsNow = { ...REFS, remote_names: ["fork", "origin"], active_remote: "origin" };
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("fork");
+  expect(labels()).not.toContain("fork");
+  type("new branch from");
+  key("Enter");
+  expect(labels()).not.toContain("fork");
+  expect(labels()).not.toContain("origin");
+});
+
+test("Fetch all remotes runs fetch_all; with no remote it and Set the active remote… say to add one", async () => {
+  commands.fetchAll.mockResolvedValue(null);
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("fetch all");
+  fireEvent.click(optionNamed("Fetch all remotes")!);
+  await settle();
+  expect(commands.fetchAll).toHaveBeenCalledExactlyOnceWith(1, expect.any(String));
+  expect(commands.fetch).not.toHaveBeenCalled();
+  cleanup();
+  refsNow = { ...REFS, remotes: [], remote_names: [], active_remote: null };
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("remote");
+  for (const label of ["Fetch all remotes", "Set the active remote…"]) {
+    const row = optionNamed(label)!;
+    expect(row.getAttribute("aria-disabled"), label).toBe("true");
+    expect(row.getAttribute("title"), label).toBe("Add a remote first: the plus beside REMOTE");
+  }
+});
+
 test("typing filters and marks the matched characters", async () => {
   render(<Harness app={makeApp()} ws={workspace()} />);
   await settle();
