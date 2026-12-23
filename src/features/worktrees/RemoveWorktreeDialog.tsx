@@ -27,6 +27,8 @@ type Props = {
   bench: Workbench;
   path: string;
   from: "Worktree" | "Branch";
+  /** From the branch's side: the branch `Delete NAME` was chosen on, the only one it may delete. */
+  branch?: string;
   onClose: () => void;
 };
 
@@ -64,7 +66,7 @@ export function removeButton(from: "Worktree" | "Branch", changed: number, delet
   return deleteBranch ? "Remove worktree and branch" : "Remove worktree";
 }
 
-export function RemoveWorktreeDialog({ bench, path, from, onClose }: Props) {
+export function RemoveWorktreeDialog({ bench, path, from, branch: asked, onClose }: Props) {
   // The worktree as listed when the dialog opened: what it is about.
   const [worktree] = useState(() => worktreeAt(bench.refs(), path));
   const [look, setLook] = useState<WorktreeLook | null>(null);
@@ -102,18 +104,22 @@ export function RemoveWorktreeDialog({ bench, path, from, onClose }: Props) {
 
   const name = oneLine(worktree.name);
   const shownPath = oneLine(worktree.path);
-  // The branch the look saw once it has come: the only one the removal may delete.
-  const branch = look !== null ? look.branch : worktree.branch;
+  // From the branch's side, the branch asked about, or nothing: when the look finds another
+  // branch or none there, the dialog says so and deletes nothing. From the worktree's side,
+  // the branch the look saw once it has come: the only one the removal may delete.
+  const byBranch = from === "Branch" ? (asked ?? worktree.branch) : null;
+  const gone = byBranch !== null && look !== null && look.branch !== byBranch;
+  const branch = byBranch ?? (look !== null ? look.branch : worktree.branch);
   const deleteBranch = branch !== null && (from === "Branch" || tick);
   const changed = look?.changed ?? 0;
   // Everything in the folder goes, ignored files included (`git worktree remove --force`).
   const folderLine = worktree.missing ? `The folder ${shownPath} is gone already; nothing is deleted from disk.` : `The folder ${shownPath} is deleted, with everything in it.`;
 
   function remove() {
-    if (look === null || sending) return;
+    if (look === null || sending || gone) return;
     setSending(true);
     write(bench, from === "Branch" ? `Deleting ${branch}` : `Removing worktree ${worktree!.name}`, (opId) =>
-      commands.worktreeRemove(bench.repoId, path, deleteBranch, look, opId),
+      commands.worktreeRemove(bench.repoId, path, deleteBranch, byBranch === null ? look : { ...look, branch: byBranch }, opId),
     ).then((r) => {
       setSending(false);
       if (r?.ok) closeTabOf(path);
@@ -143,6 +149,8 @@ export function RemoveWorktreeDialog({ bench, path, from, onClose }: Props) {
           <div id={linesId} className="flex flex-col gap-2 break-words">
             {locked ?
               <p>{lockedText(worktree.name)}</p>
+            : gone ?
+              <p>{`${oneLine(byBranch)} is no longer checked out in that worktree.`}</p>
             : <>
                 {from === "Branch" && branch !== null ?
                   <>
@@ -178,9 +186,9 @@ export function RemoveWorktreeDialog({ bench, path, from, onClose }: Props) {
           {busy && <p className="text-xs text-fg-muted">{busy}.</p>}
           <div className="flex justify-end gap-2">
             <button ref={cancel} type="button" className="rounded border border-border px-3 py-1 hover:bg-surface" onClick={onClose}>
-              Cancel
+              {gone ? "Close" : "Cancel"}
             </button>
-            {!locked && (
+            {!locked && !gone && (
               <button
                 type="button"
                 disabled={look === null || busy !== null || sending}

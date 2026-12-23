@@ -539,7 +539,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       {dialog?.kind === "Stash" && <StashDialog bench={bench} onClose={() => setDialog(null)} />}
       {dialog?.kind === "AddRemote" && <AddRemoteDialog bench={bench} taken={refsShown?.remote_names ?? []} onClose={() => setDialog(null)} />}
       {dialog?.kind === "NewWorktree" && <NewWorktreeDialog bench={bench} branch={dialog.branch} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "RemoveWorktree" && <RemoveWorktreeDialog bench={bench} path={dialog.path} from={dialog.from} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "RemoveWorktree" && <RemoveWorktreeDialog bench={bench} path={dialog.path} from={dialog.from} branch={dialog.branch} onClose={() => setDialog(null)} />}
     </div>
   );
 }

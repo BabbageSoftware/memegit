@@ -164,7 +164,7 @@ test("a branch checked out elsewhere: Switch disabled with the reason, Open its 
   expect(by("ref.rename").disabled).toBeNull();
   expect(entries.some((a) => a.id === "ref.newWorktree")).toBe(false);
   by("ref.delete").run();
-  expect(bench.openDialog).toHaveBeenCalledWith({ kind: "RemoveWorktree", path: "/r/app-feat", from: "Branch" });
+  expect(bench.openDialog).toHaveBeenCalledWith({ kind: "RemoveWorktree", path: "/r/app-feat", from: "Branch", branch: "feat" });
   commands.worktreeOpen.mockResolvedValue({ id: 7 });
   by("ref.openWorktree").run();
   await settle();
@@ -419,4 +419,40 @@ test("Open its worktree is disabled for a missing worktree, as Open in a tab is"
   refsNow = { ...REFS, locals: [local("gone", { worktree: "/r/app-old" }), local("main", { is_head: true })] };
   const entries = actions(refMenuEntries(bench, { kind: "Local", name: "gone", oid: oid("a"), isHead: false }, null));
   expect(entries.find((a) => a.id === "ref.openWorktree")!.disabled).toBe("The folder /r/app-old is gone");
+});
+
+// ----- final fix wave -----
+
+test("Delete NAME deletes NAME or nothing: another branch or none there by the look says so, with only Close", async () => {
+  for (const seen of ["other", null]) {
+    commands.worktreeLook.mockResolvedValue({ ...LOOK, branch: seen });
+    render(<RemoveWorktreeDialog bench={bench} path="/r/app-feat" from="Branch" branch="feat" onClose={() => {}} />);
+    await settle();
+    const dialog = screen.getByRole("alertdialog", { name: "Delete the branch feat?" });
+    expect(within(dialog).getByText("feat is no longer checked out in that worktree.")).toBeTruthy();
+    expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close"]);
+    expect(dialog.textContent).not.toContain("other");
+    cleanup();
+  }
+  expect(commands.worktreeRemove).not.toHaveBeenCalled();
+});
+
+test("Delete NAME sends NAME as the confirmed branch, and the menu asks about NAME", async () => {
+  commands.worktreeLook.mockResolvedValue(LOOK);
+  render(<RemoveWorktreeDialog bench={bench} path="/r/app-feat" from="Branch" branch="feat" onClose={() => {}} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Delete branch and worktree" }));
+  await settle();
+  expect(commands.worktreeRemove).toHaveBeenCalledWith(1, "/r/app-feat", true, { ...LOOK, branch: "feat" }, expect.any(String));
+  const entries = actions(refMenuEntries(bench, { kind: "Local", name: "feat", oid: oid("b"), isHead: false }, null));
+  entries.find((a) => a.id === "ref.delete")!.run();
+  expect(bench.openDialog).toHaveBeenLastCalledWith({ kind: "RemoveWorktree", path: "/r/app-feat", from: "Branch", branch: "feat" });
+});
+
+test("a double-click on a branch whose worktree's folder is gone opens nothing", async () => {
+  refsNow = { ...REFS, locals: [local("gone", { worktree: "/r/app-old" }), local("main", { is_head: true })] };
+  switchOnDoubleClick(bench, { kind: "Local", name: "gone", oid: oid("a"), isHead: false });
+  await settle();
+  expect(commands.worktreeOpen).not.toHaveBeenCalled();
+  expect(commands.branchSwitch).not.toHaveBeenCalled();
 });
