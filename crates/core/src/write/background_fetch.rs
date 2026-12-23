@@ -111,8 +111,9 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
             replaces,
         )
     };
-    // Failed before Git's fetch ran: logged under the fetch it was going to run. Its words
-    // leave the core redacted as the log line is, as a failure of Git's fetch does.
+    // Failed before Git's fetch ran, or Git could not start or was ended by a signal:
+    // logged under the fetch it was going to run. Its words leave the core redacted as the
+    // log line is, as a failure of Git's fetch does.
     let failed_early = |args: &[String], mut e: CoreError| {
         e.message = turn.runner().redact(&e.message);
         e.detail = e.detail.as_deref().map(|d| turn.runner().redact(d));
@@ -199,12 +200,9 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
     let out = match result {
         Ok(out) => out,
         Err(e) if e.kind == ErrorKind::Cancelled => return BackgroundFetch::Cancelled,
-        // Ended by a signal, or Git could not start.
-        Err(mut e) => {
-            let output = e.detail.clone().unwrap_or_else(|| e.message.clone());
-            e.log_entry = Some(log(&args, None, &output));
-            return BackgroundFetch::Failed(e);
-        }
+        // Ended by a signal, or Git could not start: redacted and logged as a failure
+        // before the fetch ran is, so every failure leaves the core by one route.
+        Err(e) => return failed_early(&args, e),
     };
     let output = format!("{}{}", String::from_utf8_lossy(&out.stdout), out.stderr);
     if out.code != 0 {
