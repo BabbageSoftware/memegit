@@ -8,9 +8,8 @@ column's least width, the light theme's colours). It takes about forty minutes. 
 box when you see what it describes. If something looks different, write down what you saw
 next to the step.
 
-Each step is one thing to do and one thing to see. Sections 1 to 19 are in the dark theme;
-section 20 repeats the ones named there in the light theme. Section 21 adds a remote.
-Section 22 is the gates.
+Each step is one thing to do and one thing to see. Sections 1 to 21 are in the dark theme;
+section 22 repeats the ones named there in the light theme. Section 23 is the gates.
 
 You need:
 
@@ -18,7 +17,7 @@ You need:
   `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
-- The large fixture for section 22: in the project folder, `npm run fixtures` (it builds
+- The large fixture for section 23: in the project folder, `npm run fixtures` (it builds
   `target/fixtures/history`). Do not change anything in it.
 - A window 1440 x 900 for most sections, and 1280 x 800 for section 10. To set it, drag
   the window's corner; the size does not need to be exact to the pixel.
@@ -242,21 +241,63 @@ the card.
    diff with **Esc**.
 8. [ ] Drag the divider back to where it was at the start of this section.
 
-## 20. The light theme
+## 20. Dropping on a branch
 
-In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
+Close any diff that is open. In Terminal, in `look`, run these lines as they are. They
+make `topic` one commit past `main`, `target` at Third, and `changed`, whose `a.txt`
+differs from `main`'s.
 
-1. [ ] Repeat section 1 (bars across the panes).
-2. [ ] Repeat section 5 (selection against bands).
-3. [ ] Repeat section 7 (focus).
-4. [ ] Repeat section 19, steps 1 and 8 (the hover card): its pills are as easy to read
-   as the row's.
-5. [ ] Repeat section 11 (kind letters). Also move the pointer over an added file's line:
-   its `A` stays easy to read.
-6. [ ] Click the working row. Its sentence (or `No changes`) is easy to read on the
-   selected row.
+```sh
+git checkout -q a.txt
+git switch -q -c topic && git commit -q --allow-empty -m "Topic 1" && git switch -q main
+git branch target
+git switch -q -c changed && echo changed > a.txt && git commit -qam "Changed" && git switch -q main
+```
 
-Choose the theme you had in Settings.
+Drag the divider in the heading line (between `BRANCH / TAG` and `GRAPH`) as far right as
+it goes, so every pill of Third shows.
+
+1. [ ] **In the graph.** Press on the `topic` pill (row Topic 1) and drag it onto the
+   `target` pill (row Third), holding the button. An accent ring goes round the `target`
+   pill and no other; the chip reads `topic → target`; the working row shows its
+   invitation, not a merge sentence, and no dashed mark is drawn. Move onto the `v1` pill: the ring goes and the chip reads
+   `topic`. Press **Esc** and let go.
+2. [ ] **In the left panel.** Press on `topic` under `LOCAL` and drag it onto `target`
+   under `LOCAL`. The `target` line gets the accent outline and the selection tint, and
+   the chip reads `topic → target`. Move onto `v1` under `TAGS`: the mark goes and the chip
+   reads `topic`. Press **Esc** and let go.
+3. [ ] Drag `topic` onto `target` in the left panel again and let go there. A menu opens
+   at the pointer, named `topic and target`, with two items:
+   **Switch to target, then merge topic into it** and
+   **Switch to target, then rebase it onto topic**. Rest the pointer on the first: its
+   tooltip reads `Two steps: the switch and the action. Each can be undone on its own.`
+   In Terminal, `git branch --show-current` prints `main`: the drop ran nothing.
+4. [ ] Choose **Switch to target, then merge topic into it**. Two receipts follow, one for
+   the switch to `target` and one for the merge of `topic`, and the operation log shows
+   both. `git branch --show-current` prints `target`; `git log --oneline -1` prints
+   `Topic 1`.
+5. [ ] Press **Cmd+Z** and confirm the undo. `git log --oneline -1 target` prints `Third`
+   again. Press **Cmd+Z** again and confirm. `git branch --show-current` prints `main`.
+6. [ ] **A switch that is refused.** In Terminal run `echo dirty >> a.txt`. Drag `topic`
+   onto `changed` in the left panel and choose
+   **Switch to changed, then merge topic into it**. A notice says the switch was refused
+   (your changes to `a.txt` are in the way). `git branch --show-current` prints `main`
+   and `git log --oneline -1 changed` prints `Changed`: nothing else ran. Run
+   `git checkout -q a.txt`.
+7. [ ] **The current branch.** Press on `main` under `LOCAL` (the current branch) and
+   drag. The chip reads `main`; over the working row nothing is outlined and no invitation
+   shows. Drag onto `target` and let go: the menu is named `main and target`, its first
+   item **Switch to target, then merge main into it**. Press **Esc**.
+8. [ ] **A tag and a remote branch take no drop.** Drag `topic` onto `v1` under `TAGS` and
+   let go: no menu opens. Do the same onto `origin/main` under `REMOTE`: no menu opens.
+9. [ ] **The current branch's pill.** Drag the `topic` pill onto the `✓ main` pill and
+   hold. The ring goes round `✓ main`, and the working row reads the merge sentence with
+   its dashed marks, as when held over the working row. Let go: the menu is named
+   `topic and main` (**Merge topic into main**, **Rebase main onto topic**) and the
+   sentence stays. Press **Esc**.
+
+Drag the divider back to where it was. In Terminal run
+`git branch -q -D topic target changed && echo two >> a.txt`.
 
 ## 21. Adding a remote
 
@@ -307,7 +348,23 @@ Open `fresh` in memegit (**Open…**).
 
 Close `fresh`'s tab. You may delete the GitHub repository afterwards.
 
-## 22. The gates
+## 22. The light theme
+
+In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
+
+1. [ ] Repeat section 1 (bars across the panes).
+2. [ ] Repeat section 5 (selection against bands).
+3. [ ] Repeat section 7 (focus).
+4. [ ] Repeat section 19, steps 1 and 8 (the hover card): its pills are as easy to read
+   as the row's.
+5. [ ] Repeat section 11 (kind letters). Also move the pointer over an added file's line:
+   its `A` stays easy to read.
+6. [ ] Click the working row. Its sentence (or `No changes`) is easy to read on the
+   selected row.
+
+Choose the theme you had in Settings.
+
+## 23. The gates
 
 Quit memegit (Cmd+Q) and close every other app you can, so the machine is quiet. In
 Terminal, in the project folder, run each script below once and write its last lines next

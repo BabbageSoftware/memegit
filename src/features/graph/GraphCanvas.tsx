@@ -31,13 +31,19 @@
  * commit changes no row) or a new branch column width schedules one frame.
  *
  * A press on a row may become a drag (`drag/drag.ts`) of that row's commit, or of the
- * reference whose pill is under the press when it is another branch than the current one,
- * a remote branch or a tag; the current branch's ticked pill, HEAD's, a ghost's and the count
- * drag the commit. Nothing starts from the rightmost 16 px (the scrollbar), from
+ * reference whose pill is under the press when it is a local branch (the current one's
+ * ticked pill included), a remote branch or a tag; HEAD's, a ghost's and the count drag
+ * the commit. Nothing starts from the rightmost 16 px (the scrollbar), from
  * a row whose data is not loaded, or below the last row. The scroller holds the pointer
  * while dragging. What is dragged is held by name and commit id, never by row. Such a
  * press cancels its `mousedown`'s default (no text selection to scroll the graph by
  * itself), so it gives the scroller the focus itself.
+ *
+ * During a drag the graph is one of the repository's drop surfaces: a local branch's pill
+ * under the pointer, found by the layout that draws it, takes the drop; nothing else in
+ * the graph does, and nothing at all while the graph is inert under an open diff. The
+ * view follows the drag's target outside React, as it follows the ghost: a change of
+ * target schedules one frame, which rings that pill on its commit's row.
  *
  * Hovering a row's part of the branch column for 120 ms, when that row hides something
  * there (a name cut, a `+N`), shows a card over the row with every label in full
@@ -51,7 +57,7 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type
 import { commands, type GraphLength, type GraphRow, type GraphScope, type HeadState, type RefLabel, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
-import { currentDrag, useDrag, watchPress, type DragSource } from "../drag/drag";
+import { addDropSurface, currentDrag, subscribeDrag, useDrag, watchPress, type DragSource, type DropAt } from "../drag/drag";
 import { currentGhost, subscribeGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
 import { notifyInfo } from "../oplog/Notice";
@@ -456,6 +462,8 @@ class GraphView {
   private refsWidth = REFS_DEFAULT;
   /** The current local branch and its pill's text; null when HEAD is not on a branch. */
   private current: CurrentBranch | null = null;
+  /** The local branch a drag is over, on its commit; null when there is none. */
+  private target: { oid: string; name: string } | null = null;
   /** The graph column's width as last told to the owner; -1 before the first frame. */
   private graphWidth = -1;
   /** Whether author and date were drawn, as last told to the owner. */
@@ -503,6 +511,8 @@ class GraphView {
     this.stops.push(onGraphProgress(id, (p) => this.apply(p)));
     this.setGhost(currentGhost(id));
     this.stops.push(subscribeGhost(id, (g) => this.setGhost(g)));
+    this.stops.push(subscribeDrag(() => this.setTarget()));
+    this.stops.push(addDropSurface(id, { hit: (x, y) => this.dropAt(x, y) }));
     const themeWatch = new MutationObserver(() => {
       this.theme = this.readTheme();
       this.text.clear();
@@ -558,6 +568,16 @@ class GraphView {
     const marks = ghost === null ? null : ghostMarks(ghost);
     if (marks === null && this.ghost === null) return;
     this.ghost = marks;
+    this.schedule();
+  }
+
+  /** Follows the drag's target: a change of branch schedules a frame. */
+  private setTarget() {
+    const d = currentDrag();
+    const over = d?.repoId === this.id && d.over?.kind === "Branch" ? d.over.name : null;
+    if (over === (this.target?.name ?? null)) return;
+    const oid = over === null ? undefined : this.hooks.current.refs?.()?.locals.find((b) => b.name === over)?.oid;
+    this.target = over === null || oid === undefined ? null : { oid, name: over };
     this.schedule();
   }
 
@@ -1022,6 +1042,12 @@ class GraphView {
 
   /** What a press at a point drags: a reference by its pill, else the row's commit; null for nothing. */
   private dragAt(clientX: number, clientY: number): DragSource | null {
+    const at = this.pointAt(clientX, clientY);
+    return at && this.sourceFor(at.row, at.label);
+  }
+
+  /** The row at a window point and the label drawn there (null: none); null for no loaded row or the scrollbar. */
+  private pointAt(clientX: number, clientY: number): { row: GraphRow; label: RefLabel | null } | null {
     const s = this.scroller;
     const box = s.getBoundingClientRect();
     const x = clientX - box.left;
@@ -1032,7 +1058,20 @@ class GraphView {
     if (!row) return null;
     // Laid out as drawn: with the ghost's pill when this row carries it.
     const ghost = this.ghost?.label?.oid === row.oid ? this.ghost.label.text : null;
-    return this.sourceFor(row, labelAt(row, x, this.refsWidth, this.current, ghost, this.text));
+    return { row, label: labelAt(row, x, this.refsWidth, this.current, ghost, this.text) };
+  }
+
+  /** The drop surface: the local branch whose pill is at a window point; nothing while the graph is inert. */
+  private dropAt(clientX: number, clientY: number): DropAt | null {
+    if (this.scroller.closest("[inert]") !== null) return null;
+    const label = this.pointAt(clientX, clientY)?.label;
+    if (!label || label.kind !== "Local") return null;
+    return { kind: "Branch", name: label.name, current: label.name === this.headBranch() };
+  }
+
+  /** The current local branch, as the owner knows it now. */
+  private headBranch(): string | null {
+    return headBranch(this.hooks.current.refs?.(), this.hooks.current.head);
   }
 
   /** What a press on `row` drags: `label`'s reference when it may be dragged, else the commit. */
@@ -1040,17 +1079,15 @@ class GraphView {
     if (label && this.draggable(label)) {
       const { name, kind } = label;
       const oid = row.oid;
-      if (kind === "Local") return { kind: "Ref", target: { kind, name, oid, isHead: false } };
+      if (kind === "Local") return { kind: "Ref", target: { kind, name, oid, isHead: name === this.headBranch() } };
       if (kind === "Remote" || kind === "Tag") return { kind: "Ref", target: { kind, name, oid } };
     }
     return { kind: "Commit", commit: { oid: row.oid, summary: row.summary, isMerge: row.is_merge } };
   }
 
-  /** A pill that drags its reference: another branch than the current one, a remote branch or a tag. */
+  /** A pill that drags its reference: a local branch (the current one included), a remote branch or a tag. */
   private draggable(label: RefLabel): boolean {
-    if (label.kind === "Remote" || label.kind === "Tag") return true;
-    if (label.kind !== "Local") return false;
-    return label.name !== headBranch(this.hooks.current.refs?.(), this.hooks.current.head);
+    return label.kind === "Local" || label.kind === "Remote" || label.kind === "Tag";
   }
 
   /** Opens the menu of the row at a point; true when there is a row there. */
@@ -1234,6 +1271,7 @@ class GraphView {
       ghost: this.ghost,
       refsWidth: this.refsWidth,
       current: this.current,
+      target: this.target,
     });
     if (result.graphWidth !== this.graphWidth || result.meta !== this.meta || scrollbar !== this.scrollbar) {
       this.graphWidth = result.graphWidth;

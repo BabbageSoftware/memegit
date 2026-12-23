@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { GraphRow } from "../../ipc/bindings";
 
 const commands = vi.hoisted(() => ({
@@ -17,6 +17,7 @@ const commands = vi.hoisted(() => ({
   diffCommitFile: vi.fn(),
   status: vi.fn(),
   merge: vi.fn(),
+  branchSwitch: vi.fn(),
   stage: vi.fn(),
   graphSearch: vi.fn(),
   diffWorktreeFile: vi.fn(),
@@ -486,6 +487,79 @@ test("a branch dragged from the list onto the working row opens the drop menu, r
   expect(commands.merge).not.toHaveBeenCalled();
   // Ends the click swallowing after the drop.
   fireEvent.pointerDown(document.body);
+});
+
+describe("dropping on a branch", () => {
+  const local = (name: string, i: number, head = false) => ({ name, oid: oidOf(i), upstream: null, ahead: 0, behind: 0, is_head: head });
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+    commands.forecast.mockResolvedValue("Unknown");
+    commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [local("a", 1), local("b", 2), local("main", 0, true)], remotes: [], tags: [], remote_names: [], stashes: [] });
+  });
+  afterEach(() => {
+    fireEvent.blur(window);
+    // Ends the click swallowing after the drop.
+    fireEvent.pointerDown(document.body);
+  });
+
+  test("a branch dragged from the list onto another branch's line opens their menu; its entry switches, then merges", async () => {
+    const order: string[] = [];
+    commands.branchSwitch.mockImplementation(() => (order.push("switch"), Promise.resolve(null)));
+    commands.merge.mockImplementation(() => (order.push("merge"), Promise.resolve("Done")));
+    render(<Workspace repoId={5} onError={() => {}} />);
+    const a = await screen.findByRole("button", { name: "a" });
+    await frame();
+    // The list from y = 100: 0 Local, 1 a, 2 b, 3 main.
+    screen.getByRole("navigation", { name: "References" }).getBoundingClientRect = () => new DOMRect(0, 100, 200, 400);
+    const onB = { clientX: 50, clientY: 100 + 2 * 26 + 5 };
+    fireEvent.pointerDown(a, { button: 0, clientX: 50, clientY: 131, pointerId: 1 });
+    fireEvent.pointerMove(a, { clientX: 50, clientY: 141, pointerId: 1, buttons: 1 });
+    fireEvent.pointerMove(a, { ...onB, pointerId: 1, buttons: 1 });
+    fireEvent.pointerUp(a, { ...onB, pointerId: 1 });
+    await act(async () => {});
+    const menu = screen.getByRole("menu", { name: "a and b" });
+    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Switch to b, then merge a into it", "Switch to b, then rebase it onto a"]);
+    expect(commands.branchSwitch).not.toHaveBeenCalled();
+    const item = within(menu).getByRole("menuitem", { name: "Switch to b, then merge a into it" });
+    fireEvent.pointerDown(item);
+    fireEvent.click(item);
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(order).toEqual(["switch", "merge"]);
+    expect(commands.branchSwitch).toHaveBeenCalledWith(5, "b", expect.any(String));
+    expect(commands.merge).toHaveBeenCalledWith(5, "refs/heads/a", expect.any(String));
+  });
+
+  test("a branch dropped on the current branch's pill in the graph opens the working row's menu", async () => {
+    commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+      Promise.resolve({
+        generation: 0,
+        rows: Array.from({ length: end - start }, (_, i) =>
+          start + i === 0 ? { ...row(0), refs: [{ name: "HEAD", kind: "Head" }, { name: "main", kind: "Local" }] } : row(start + i),
+        ),
+      }),
+    );
+    // A context that draws nothing, so the graph loads the rows in view.
+    const ctx = new Proxy({}, { get: (_t, name) => (name === "measureText" ? (t: string) => ({ width: t.length * 7 }) : () => {}), set: () => true });
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    render(<Workspace repoId={5} onError={() => {}} />);
+    const a = await screen.findByRole("button", { name: "a" });
+    await frame();
+    await frame();
+    // The ticked `main` is drawn from x = 8 on row 0, the graph at the window's origin.
+    const onMain = { clientX: 20, clientY: 5 };
+    fireEvent.pointerDown(a, { button: 0, clientX: 50, clientY: 300, pointerId: 1 });
+    fireEvent.pointerMove(a, { clientX: 50, clientY: 310, pointerId: 1, buttons: 1 });
+    fireEvent.pointerMove(a, { ...onMain, pointerId: 1, buttons: 1 });
+    await act(async () => {});
+    expect(commands.forecast).toHaveBeenCalledWith(5, "Merge", "refs/heads/a");
+    fireEvent.pointerUp(a, { ...onMain, pointerId: 1 });
+    await act(async () => {});
+    const menu = screen.getByRole("menu", { name: "a and main" });
+    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Merge a into main", "Rebase main onto a"]);
+  });
 });
 
 const history = () => screen.getByRole("region", { name: "History" });

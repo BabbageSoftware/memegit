@@ -1,20 +1,36 @@
 /**
- * What can be done with something dragged onto the working row and the current branch:
- * the reference menu's and the commit menu's own actions for it, picked by id, so their
- * labels, disabled reasons, confirmations and undo are the menus' own.
+ * What can be done with something dragged onto a branch.
+ *
+ * Onto the working row or the current branch's name: the reference menu's and the commit
+ * menu's own actions for it, picked by id, so their labels, disabled reasons,
+ * confirmations and undo are the menus' own.
+ *
+ * Onto another local branch B: two steps, each an existing write with its own receipt and
+ * undo, and the entry's words say both. The switch to B (the reference menu's own), then,
+ * only if it succeeded, the write the working row's entry makes (merge, rebase,
+ * cherry-pick, revert), given revisions captured when the entries were built, never HEAD,
+ * so nothing between the two steps reads stale state. No reset is offered behind a switch.
  */
-import { commitMenuEntries } from "./commitActions";
+import { MERGE_COMMIT, commitMenuEntries } from "./commitActions";
 import { refMenuEntries } from "./refActions";
 import type { Action, Entry } from "./types";
-import type { Workbench } from "../refs/actions";
+import { cherryPick, headName, mergeInto, rebaseOnto, revert, short, switchTo, type Workbench } from "../refs/actions";
+import { fullName } from "../refs/RefMenu";
 import type { DragSource } from "../drag/drag";
 
 /** The drop menu's actions, in its order. */
 const REF_PAIR = ["ref.merge", "ref.rebase"];
 const COMMIT_PAIR = ["commit.cherryPick", "commit.revert", "commit.reset.soft", "commit.reset.mixed", "commit.reset.hard"];
 
-/** The actions for `source` and the current branch, in the drop menu's order; disabled ones included. */
-export function pairEntries(bench: Workbench, source: DragSource, busy: string | null): Action[] {
+/** The title of every entry that switches first. */
+const TWO_STEPS = "Two steps: the switch and the action. Each can be undone on its own.";
+
+/**
+ * The actions for `source` and `target` (the current branch when not given), in the drop
+ * menu's order; disabled ones included.
+ */
+export function pairEntries(bench: Workbench, source: DragSource, busy: string | null, target?: { name: string }): Action[] {
+  if (target !== undefined && target.name !== headName(bench.refs()?.head)) return switchFirst(bench, source, busy, target.name);
   const entries: Entry[] =
     source.kind === "Ref" ? refMenuEntries(bench, source.target, busy) : commitMenuEntries(bench, source.commit, busy);
   const order = source.kind === "Ref" ? REF_PAIR : COMMIT_PAIR;
@@ -24,4 +40,34 @@ export function pairEntries(bench: Workbench, source: DragSource, busy: string |
     if (action) actions.push(action);
   }
   return actions;
+}
+
+/** The entries for `source` onto local branch `b`, which is not the current one. */
+function switchFirst(bench: Workbench, source: DragSource, busy: string | null, b: string): Action[] {
+  if (!(bench.refs()?.locals.some((l) => l.name === b) ?? false)) return [];
+  const entry = (id: string, label: string, why: string | null, second: () => Promise<unknown>): Action => ({
+    kind: "run",
+    id,
+    label,
+    title: TWO_STEPS,
+    disabled: busy ?? why,
+    preview: null,
+    run: () => switchTo(bench, b).then((r) => (r?.ok ? second() : undefined)),
+  });
+  if (source.kind === "Commit") {
+    const commit = source.commit;
+    const id = short(commit.oid);
+    const why = commit.isMerge ? MERGE_COMMIT : null;
+    return [
+      entry("pair.switch.cherryPick", `Switch to ${b}, then cherry-pick ${id}`, why, () => cherryPick(bench, commit)),
+      entry("pair.switch.revert", `Switch to ${b}, then revert ${id}`, why, () => revert(bench, commit)),
+    ];
+  }
+  const a = source.target;
+  if (a.kind === "Stash" || (a.kind === "Local" && a.name === b)) return [];
+  const full = fullName(a)!;
+  return [
+    entry("pair.switch.merge", `Switch to ${b}, then merge ${a.name} into it`, null, () => mergeInto(bench, full, a.name)),
+    entry("pair.switch.rebase", `Switch to ${b}, then rebase it onto ${a.name}`, null, () => rebaseOnto(bench, full, a.name)),
+  ];
 }

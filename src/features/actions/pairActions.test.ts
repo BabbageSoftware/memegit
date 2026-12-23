@@ -1,0 +1,182 @@
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import type { Refs_Serialize } from "../../ipc/bindings";
+
+const commands = vi.hoisted(() => ({
+  // The steps store: no steps, nothing to undo; every write can be undone.
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoPlan: vi.fn(() => Promise.resolve({ step: null, title: null, lines: [], commands: [], refusal: "Nothing to undo in this repository." })),
+  undoRun: vi.fn(() => Promise.resolve(null)),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+  status: vi.fn(() => Promise.resolve({ staged: [], unstaged: [], conflicted: [], in_progress: null })),
+  branchSwitch: vi.fn(),
+  merge: vi.fn(),
+  rebase: vi.fn(),
+  cherryPick: vi.fn(),
+  revert: vi.fn(),
+}));
+vi.mock("../../ipc/bindings", () => {
+  const quiet = { listen: () => Promise.resolve(() => {}) };
+  return { commands, events: { stepsChanged: quiet, repoChanged: quiet, repoGone: quiet } };
+});
+const notice = vi.hoisted(() => ({ notifyError: vi.fn(), notifyInfo: vi.fn() }));
+vi.mock("../oplog/Notice", () => notice);
+
+import { runWrite, writeInFlight } from "../layout/writeGate";
+import type { CommitTarget, Workbench } from "../refs/actions";
+import type { DragSource } from "../drag/drag";
+import { pairEntries } from "./pairActions";
+import { busyTitle, type Action } from "./types";
+
+const oid = (c: string) => c.repeat(40);
+const REFS: Refs_Serialize = {
+  head: { Branch: "main" },
+  locals: [
+    { name: "feature", oid: oid("b"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: true },
+    { name: "release", oid: oid("c"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
+  ],
+  remotes: [{ name: "origin/main", oid: oid("a") }],
+  tags: [{ name: "v1", oid: oid("f") }],
+  stashes: [{ index: 0, message: "WIP", oid: oid("e") }],
+  remote_names: ["origin"],
+};
+const bench: Workbench = {
+  repoId: 9,
+  refs: () => REFS,
+  watch: () => ({ signal: new AbortController().signal, stop: () => {} }),
+  openDialog: vi.fn(),
+};
+const feature: DragSource = { kind: "Ref", target: { kind: "Local", name: "feature", oid: oid("b"), isHead: false } };
+const main: DragSource = { kind: "Ref", target: { kind: "Local", name: "main", oid: oid("a"), isHead: true } };
+const remote: DragSource = { kind: "Ref", target: { kind: "Remote", name: "origin/main", oid: oid("a") } };
+const tag: DragSource = { kind: "Ref", target: { kind: "Tag", name: "v1", oid: oid("f") } };
+const stash: DragSource = { kind: "Ref", target: { kind: "Stash", index: 0, oid: oid("e"), message: "WIP" } };
+const commitOf = (c: Partial<CommitTarget> = {}): DragSource => ({ kind: "Commit", commit: { oid: oid("d"), summary: "Fix it", isMerge: false, ...c } });
+
+const TITLE = "Two steps: the switch and the action. Each can be undone on its own.";
+/** What a menu shows of an entry; `run` and the ghost's identity aside. */
+const shown = (a: Action) => ({ id: a.id, label: a.label, title: a.title, disabled: a.disabled, ghost: a.ghost, preview: a.preview });
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  commands.branchSwitch.mockResolvedValue(null);
+  commands.merge.mockResolvedValue("Done");
+  commands.rebase.mockResolvedValue("Done");
+  commands.cherryPick.mockResolvedValue("Done");
+  commands.revert.mockResolvedValue("Done");
+});
+
+describe("pairEntries with a target", () => {
+  test("without a target, and with the current branch as target, the entries are today's", () => {
+    for (const source of [feature, remote, tag, commitOf(), commitOf({ isMerge: true })]) {
+      for (const busy of [null, "Wait for it"]) {
+        const today = pairEntries(bench, source, busy).map(shown);
+        expect(today.length).toBeGreaterThan(0);
+        expect(pairEntries(bench, source, busy, { name: "main" }).map(shown)).toEqual(today);
+      }
+    }
+    // The current branch dragged onto its own name: nothing, as onto the working row.
+    expect(pairEntries(bench, main, null, { name: "main" })).toEqual([]);
+    expect(pairEntries(bench, main, null)).toEqual([]);
+  });
+
+  test("a branch, a remote branch or a tag onto another branch: switch, then merge; switch, then rebase", () => {
+    for (const [source, a] of [
+      [feature, "feature"],
+      [main, "main"],
+      [remote, "origin/main"],
+      [tag, "v1"],
+    ] as const) {
+      expect(pairEntries(bench, source, null, { name: "release" }).map(shown)).toEqual([
+        { id: "pair.switch.merge", label: `Switch to release, then merge ${a} into it`, title: TITLE, disabled: null, ghost: undefined, preview: null },
+        { id: "pair.switch.rebase", label: `Switch to release, then rebase it onto ${a}`, title: TITLE, disabled: null, ghost: undefined, preview: null },
+      ]);
+    }
+  });
+
+  test("a commit onto another branch: switch, then cherry-pick; switch, then revert", () => {
+    expect(pairEntries(bench, commitOf(), null, { name: "release" }).map(shown)).toEqual([
+      { id: "pair.switch.cherryPick", label: "Switch to release, then cherry-pick ddddddd", title: TITLE, disabled: null, ghost: undefined, preview: null },
+      { id: "pair.switch.revert", label: "Switch to release, then revert ddddddd", title: TITLE, disabled: null, ghost: undefined, preview: null },
+    ]);
+  });
+
+  test("a merge commit's two entries are disabled with today's sentence", () => {
+    const today = pairEntries(bench, commitOf({ isMerge: true }), null).find((a) => a.id === "commit.cherryPick")!.disabled;
+    expect(today).toBe("memegit cannot do this with a merge commit: it needs a choice of parent");
+    const entries = pairEntries(bench, commitOf({ isMerge: true }), null, { name: "release" });
+    expect(entries.map((a) => a.disabled)).toEqual([today, today]);
+  });
+
+  test("a stash, a branch onto itself, and a branch that is gone give nothing", () => {
+    expect(pairEntries(bench, stash, null, { name: "release" })).toEqual([]);
+    expect(pairEntries(bench, feature, null, { name: "feature" })).toEqual([]);
+    expect(pairEntries(bench, feature, null, { name: "gone" })).toEqual([]);
+    expect(pairEntries(bench, commitOf(), null, { name: "gone" })).toEqual([]);
+  });
+
+  test("run switches to the branch, then runs the second write by revision, in order", async () => {
+    const order: string[] = [];
+    commands.branchSwitch.mockImplementation(() => (order.push("switch"), Promise.resolve(null)));
+    commands.merge.mockImplementation(() => (order.push("merge"), Promise.resolve("Done")));
+    const [merge, rebase] = pairEntries(bench, feature, null, { name: "release" });
+    merge.run();
+    // The switch runs under its own label.
+    expect(writeInFlight(9)).toBe("Switching to release");
+    await settle();
+    await settle();
+    expect(order).toEqual(["switch", "merge"]);
+    expect(commands.branchSwitch).toHaveBeenCalledWith(9, "release", expect.any(String));
+    expect(commands.merge).toHaveBeenCalledWith(9, "refs/heads/feature", expect.any(String));
+
+    rebase.run();
+    await settle();
+    expect(writeInFlight(9)).toBe(null);
+    expect(commands.rebase).toHaveBeenCalledWith(9, "refs/heads/feature", expect.any(String));
+
+    const [pick, revert] = pairEntries(bench, commitOf(), null, { name: "release" });
+    pick.run();
+    await settle();
+    expect(commands.cherryPick).toHaveBeenCalledWith(9, oid("d"), expect.any(String));
+    revert.run();
+    await settle();
+    expect(commands.revert).toHaveBeenCalledWith(9, oid("d"), expect.any(String));
+    expect(commands.branchSwitch).toHaveBeenCalledTimes(4);
+  });
+
+  test("the second write runs under the working row entry's own label", async () => {
+    let release!: () => void;
+    commands.merge.mockImplementation(() => new Promise((r) => (release = () => r("Done"))));
+    pairEntries(bench, feature, null, { name: "release" })[0].run();
+    await settle();
+    expect(writeInFlight(9)).toBe("Merging feature");
+    release();
+    await settle();
+  });
+
+  test("when the switch fails the second write is not run, and the failure is shown", async () => {
+    const refused = { kind: "Git", message: "Your local changes would be overwritten by checkout", detail: null };
+    commands.branchSwitch.mockRejectedValue(refused);
+    pairEntries(bench, feature, null, { name: "release" })[0].run();
+    await settle();
+    await settle();
+    expect(commands.merge).not.toHaveBeenCalled();
+    expect(notice.notifyError).toHaveBeenCalledTimes(1);
+  });
+
+  test("while a write runs both entries are disabled with the busy text, and running one calls neither", async () => {
+    let finish!: () => void;
+    void runWrite(9, "Fetching", () => new Promise<null>((r) => (finish = () => r(null))));
+    const busy = busyTitle(9);
+    expect(busy).toBe("Wait for “Fetching” to finish");
+    const entries = pairEntries(bench, feature, busy, { name: "release" });
+    expect(entries.map((a) => a.disabled)).toEqual([busy, busy]);
+    entries[0].run();
+    await settle();
+    expect(commands.branchSwitch).not.toHaveBeenCalled();
+    expect(commands.merge).not.toHaveBeenCalled();
+    finish();
+    await settle();
+  });
+});

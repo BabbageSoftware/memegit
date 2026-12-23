@@ -10,10 +10,15 @@ const commands = vi.hoisted(() => ({
   undoRun: vi.fn(() => Promise.resolve(null)),
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   refsList: vi.fn(),
+  // Over the current branch's line a drag asks for the ghost.
+  forecast: vi.fn(() => Promise.resolve("Unknown")),
 }));
-vi.mock("../../ipc/bindings", () => ({ commands, events: { stepsChanged: { listen: () => Promise.resolve(() => {}) } } }));
+vi.mock("../../ipc/bindings", () => {
+  const quiet = { listen: () => Promise.resolve(() => {}) };
+  return { commands, events: { stepsChanged: quiet, repoChanged: quiet } };
+});
 
-import { currentDrag } from "../drag/drag";
+import { currentDrag, dropAt, setDropTarget, type DropAt } from "../drag/drag";
 import { RefsPanel, type RefsHandle } from "./RefsPanel";
 
 const oid = (c: string) => c.repeat(40);
@@ -315,7 +320,8 @@ describe("dragging from the list", () => {
     expect(pressDefaultCancelled(feat)).toBe(true);
     expect(pressDefaultCancelled(feat, { button: 2 })).toBe(false);
     for (const key of ["metaKey", "ctrlKey", "shiftKey", "altKey"]) expect(pressDefaultCancelled(feat, { [key]: true })).toBe(false);
-    expect(pressDefaultCancelled(within(local).getByRole("button", { name: /^main/ }))).toBe(false);
+    // The current branch can be dragged too.
+    expect(pressDefaultCancelled(within(local).getByRole("button", { name: /^main/ }))).toBe(true);
     expect(pressDefaultCancelled(within(screen.getByRole("group", { name: /Stashes/ })).getByText(/WIP on main: tidy/))).toBe(false);
   });
 
@@ -332,10 +338,11 @@ describe("dragging from the list", () => {
     expect(onJump).toHaveBeenCalledWith(oid("b"));
   });
 
-  test("the current branch, a stash and a tag without a commit start no drag", async () => {
+  test("the current branch is dragged by name; a stash and a tag without a commit start no drag", async () => {
     render(<RefsPanel repoId={2} onJump={() => {}} />);
     const local = await screen.findByRole("group", { name: /Local/ });
-    expect(drag(within(local).getByRole("button", { name: /^main/ }))).toBeNull();
+    expect(drag(within(local).getByRole("button", { name: /^main/ }))).toEqual({ kind: "Ref", target: { kind: "Local", name: "main", oid: oid("a"), isHead: true } });
+    vi.mocked(Element.prototype.setPointerCapture).mockClear();
     expect(drag(within(screen.getByRole("group", { name: /Stashes/ })).getByText(/WIP on main: tidy/))).toBeNull();
     expect(drag(screen.getByText("on-a-blob"))).toBeNull();
     expect(Element.prototype.setPointerCapture).not.toHaveBeenCalled();
@@ -428,5 +435,175 @@ describe("the Remote heading's plus and a remote with no branches", () => {
     const all = screen.getByRole("navigation", { name: "References" }).firstElementChild!;
     const drawn = Array.from(all.children).reduce((n, g) => n + g.childElementCount, 0);
     expect(drawn).toBeLessThan(100);
+  });
+});
+
+describe("the list as a place to drop", () => {
+  /** The list's box in the window: 200 px wide, from y = 100. */
+  const TOP = 100;
+  const lineY = (index: number) => TOP + index * 26 + 5;
+  const branch = (name: string, current = false): DropAt => ({ kind: "Branch", name, current });
+  const nav = () => screen.getByRole("navigation", { name: "References" });
+
+  async function show(r: Refs_Serialize = refs) {
+    commands.refsList.mockResolvedValue(r);
+    render(<RefsPanel repoId={2} onJump={() => {}} />);
+    await screen.findByRole("group", { name: /Local/ });
+    nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 400);
+  }
+
+  test("a local branch's line answers; headings and other sections do not", async () => {
+    await show();
+    // 0 Local, 1 feat/x, 2 main, 3 Remote, 4 origin/main, 5 Tags, 6 v1.0, 7 on-a-blob, 8 Stashes, 9 the stash.
+    expect(dropAt(2, 50, lineY(1))).toEqual(branch("feat/x"));
+    expect(dropAt(2, 50, lineY(2))).toEqual(branch("main", true));
+    for (const i of [0, 3, 4, 5, 6, 7, 8, 9, 10]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
+    // Outside the list's box.
+    expect(dropAt(2, 250, lineY(1))).toBeNull();
+    expect(dropAt(2, 50, TOP - 5)).toBeNull();
+    expect(dropAt(2, 50, TOP + 400)).toBeNull();
+    // Unregistered with the panel.
+    cleanup();
+    expect(dropAt(2, 50, lineY(1))).toBeNull();
+  });
+
+  test("the lines answer where they are drawn: scrolled, filtered, folded", async () => {
+    await show();
+    nav().scrollTop = 26;
+    expect(dropAt(2, 50, lineY(0))).toEqual(branch("feat/x"));
+    expect(dropAt(2, 50, lineY(1))).toEqual(branch("main", true));
+    nav().scrollTop = 0;
+    // The filter keeps main only.
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter references" }), { target: { value: "mai" } });
+    nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 400);
+    expect(dropAt(2, 50, lineY(1))).toEqual(branch("main", true));
+    expect(dropAt(2, 50, lineY(2))).toBeNull();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter references" }), { target: { value: "" } });
+    // Local folded: its lines are gone, the Remote heading moves up to line 1.
+    fireEvent.click(screen.getByRole("button", { name: /^Local/ }));
+    expect(dropAt(2, 50, lineY(1))).toBeNull();
+    expect(dropAt(2, 50, lineY(2))).toBeNull();
+    // Opened again, under a folded Remote section: as before.
+    fireEvent.click(screen.getByRole("button", { name: /^Local/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Remote/ }));
+    expect(dropAt(2, 50, lineY(1))).toEqual(branch("feat/x"));
+    expect(dropAt(2, 50, lineY(4))).toBeNull();
+  });
+
+  test("a remote with no branches is one line of Remote: local lines answer as before, it and the plus answer nothing", async () => {
+    commands.refsList.mockResolvedValue({ ...refs, remotes: [], remote_names: ["origin"] });
+    render(<RefsPanel repoId={2} onJump={() => {}} onAddRemote={() => {}} />);
+    await screen.findByText("no branches yet");
+    nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 400);
+    // 0 Local, 1 feat/x, 2 main, 3 Remote (fold and plus), 4 origin: no branches yet, 5 Tags, 6 v1.0, 7 on-a-blob, 8 Stashes, 9 the stash.
+    const top = (text: string) => screen.getByText(text).closest<HTMLElement>("div.absolute")!.style.top;
+    expect(top("no branches yet")).toBe(`${4 * 26}px`);
+    expect(top("v1.0")).toBe(`${6 * 26}px`);
+    expect(nav().firstElementChild!.getAttribute("style")).toContain(`height: ${10 * 26}px`);
+    expect(dropAt(2, 50, lineY(1))).toEqual(branch("feat/x"));
+    expect(dropAt(2, 50, lineY(2))).toEqual(branch("main", true));
+    for (const i of [3, 4, 5, 6, 9]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
+    expect(dropAt(2, 190, lineY(3))).toBeNull();
+    // Remote folded: its line goes, Tags moves up; the local lines answer the same.
+    fireEvent.click(screen.getByRole("button", { name: "Remote 0" }));
+    expect(screen.queryByText("no branches yet")).toBeNull();
+    expect(top("v1.0")).toBe(`${5 * 26}px`);
+    expect(dropAt(2, 50, lineY(1))).toEqual(branch("feat/x"));
+    expect(dropAt(2, 50, lineY(2))).toEqual(branch("main", true));
+    for (const i of [3, 4, 5]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
+    // Unfolded again: as at first.
+    fireEvent.click(screen.getByRole("button", { name: "Remote 0" }));
+    expect(top("no branches yet")).toBe(`${4 * 26}px`);
+    expect(dropAt(2, 50, lineY(2))).toEqual(branch("main", true));
+    expect(dropAt(2, 50, lineY(4))).toBeNull();
+  });
+
+  test("with HEAD detached its line answers nothing and the branches follow it", async () => {
+    await show({ ...refs, head: { Detached: oid("e") }, locals: refs.locals.map((b) => ({ ...b, is_head: false })) });
+    expect(dropAt(2, 50, lineY(1))).toBeNull();
+    expect(dropAt(2, 50, lineY(2))).toEqual(branch("feat/x"));
+    expect(dropAt(2, 50, lineY(3))).toEqual(branch("main"));
+  });
+
+  describe("while dragging", () => {
+    let stop: () => void;
+    beforeEach(() => {
+      vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+      vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+      vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+      const bench = { repoId: 2, refs: () => refs, watch: () => ({ signal: new AbortController().signal, stop() {} }), openDialog() {} };
+      stop = setDropTarget(2, { bench, row: () => null, drop: vi.fn() });
+    });
+    afterEach(() => {
+      fireEvent.blur(window);
+      fireEvent.pointerDown(document.body);
+      stop();
+      vi.restoreAllMocks();
+    });
+
+    const MARK = ["outline-2", "-outline-offset-2", "outline-accent", "bg-(--mg-selection)"];
+    /** The positioned box of the line whose button is named `name`. */
+    const box = (name: RegExp) => screen.getByRole("button", { name }).closest<HTMLElement>("div.absolute")!;
+    const marked = (name: RegExp) => MARK.every((c) => box(name).classList.contains(c));
+    const move = (y: number) => fireEvent.pointerMove(nav(), { clientX: 50, clientY: y, pointerId: 1, buttons: 1 });
+
+    test("the line under the pointer is marked only while it is the target", async () => {
+      await show();
+      const tag = screen.getByRole("button", { name: "v1.0" });
+      fireEvent.pointerDown(tag, { button: 0, clientX: 50, clientY: lineY(6), pointerId: 1 });
+      move(lineY(6) + 10);
+      expect(marked(/^feat\/x/)).toBe(false);
+      move(lineY(1));
+      expect(currentDrag()?.over).toEqual(branch("feat/x"));
+      expect(marked(/^feat\/x/)).toBe(true);
+      expect(marked(/^main/)).toBe(false);
+      move(lineY(2));
+      expect(marked(/^feat\/x/)).toBe(false);
+      expect(marked(/^main/)).toBe(true);
+      move(lineY(4));
+      expect(marked(/^main/)).toBe(false);
+      fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(4), pointerId: 1 });
+      expect(marked(/^feat\/x/) || marked(/^main/)).toBe(false);
+    });
+
+    test("over a remote with no branches nothing is marked; the Remote heading's fold and plus still work after", async () => {
+      const onAddRemote = vi.fn();
+      commands.refsList.mockResolvedValue({ ...refs, remotes: [], remote_names: ["origin"] });
+      render(<RefsPanel repoId={2} onJump={() => {}} onAddRemote={onAddRemote} />);
+      await screen.findByText("no branches yet");
+      nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 400);
+      fireEvent.pointerDown(screen.getByRole("button", { name: "v1.0" }), { button: 0, clientX: 50, clientY: lineY(6), pointerId: 1 });
+      move(lineY(6) + 10);
+      move(lineY(4));
+      expect(currentDrag()?.over).toBeNull();
+      const empty = screen.getByText("no branches yet").closest<HTMLElement>("div.absolute")!;
+      expect(MARK.some((c) => empty.classList.contains(c))).toBe(false);
+      move(lineY(3));
+      expect(currentDrag()?.over).toBeNull();
+      move(lineY(1));
+      expect(marked(/^feat\/x/)).toBe(true);
+      fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(4), pointerId: 1 });
+      // The heading as the panel tests say: the plus adds and does not fold; the fold button
+      // folds. (A real click starts with a press, which ends the wait for a drag's own click.)
+      fireEvent.pointerDown(screen.getByRole("button", { name: "Add remote" }), { button: 0, pointerId: 2 });
+      fireEvent.click(screen.getByRole("button", { name: "Add remote" }));
+      expect(onAddRemote).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("button", { name: "Remote 0", expanded: true })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Remote 0" }));
+      expect(screen.getByRole("button", { name: "Remote 0", expanded: false })).toBeTruthy();
+      expect(screen.queryByText("no branches yet")).toBeNull();
+    });
+
+    test("the current branch's line dragged onto another branch's line marks it; onto itself, nothing", async () => {
+      await show();
+      fireEvent.pointerDown(screen.getByRole("button", { name: /^main/ }), { button: 0, clientX: 50, clientY: lineY(2), pointerId: 1 });
+      move(lineY(2) + 10);
+      expect(currentDrag()?.source).toEqual({ kind: "Ref", target: { kind: "Local", name: "main", oid: oid("a"), isHead: true } });
+      expect(currentDrag()?.over).toBeNull();
+      expect(marked(/^main/)).toBe(false);
+      move(lineY(1));
+      expect(marked(/^feat\/x/)).toBe(true);
+      fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(4), pointerId: 1 });
+    });
   });
 });

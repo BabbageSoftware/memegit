@@ -71,7 +71,7 @@ export function WorkingRow({ repoId, selected, onChoose, onDown, ref }: Props) {
   const sentence = ghost === null ? null : ghostSentence(ghost);
   const kind = ghost === null ? undefined : outcome(ghost);
   const drag = useDrag(repoId);
-  const drop = drag?.offered ? (drag.over ? "over" : "ready") : undefined;
+  const drop = drag?.offered ? (drag.over?.kind === "Working" ? "over" : "ready") : undefined;
   return (
     <>
       <button

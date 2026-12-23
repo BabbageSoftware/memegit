@@ -260,6 +260,32 @@ fn branch_config(gix: &gix::Repository, name: &str) -> Result<Vec<Setting>> {
 /// The `<section>.<name>.<var>` entries of the repository's own config file, in file
 /// order.
 fn section_config(gix: &gix::Repository, section_name: &str, name: &str) -> Result<Vec<Setting>> {
+    let settings = local_config(gix, |section, sub| {
+        section.eq_ignore_ascii_case(section_name.as_bytes()) && sub == Some(name.as_bytes())
+    })?;
+    Ok(settings
+        .into_iter()
+        .map(|s| (format!("{section_name}.{name}.{}", s.var), s.value))
+        .collect())
+}
+
+/// One entry of the repository's own config file.
+struct LocalSetting {
+    /// The subsection's name, as bytes (`None`: a section without one).
+    sub: Option<Vec<u8>>,
+    /// The variable's name, as written.
+    var: String,
+    /// `None` for a setting written without a value.
+    value: Option<String>,
+}
+
+/// The entries of the repository's own config file (not the global or system ones, nor
+/// files it includes), in file order, of the sections `keep` (section name,
+/// subsection name) takes.
+fn local_config(
+    gix: &gix::Repository,
+    keep: impl Fn(&[u8], Option<&[u8]>) -> bool,
+) -> Result<Vec<LocalSetting>> {
     use gix::config::parse::{EventRef, Events};
     let unreadable =
         |e: &dyn std::fmt::Display| read_error("Could not read the repository's settings.", e);
@@ -272,16 +298,23 @@ fn section_config(gix: &gix::Repository, section_name: &str, name: &str) -> Resu
     let events = Events::from_bytes(&bytes, None).map_err(|e| unreadable(&e))?;
     let value = |raw: &[u8]| lossy(gix::config::value::normalize(raw.as_bstr()).as_ref());
     let mut settings = Vec::new();
-    let mut inside = false;
+    // The kept section being read: its subsection's name.
+    let mut inside: Option<Option<Vec<u8>>> = None;
     // The setting being read; its value once one is seen.
-    let mut pending: Option<Setting> = None;
+    let mut pending: Option<(String, Option<String>)> = None;
     // Whether the setting being read has its `=`: without one it has no value, though the
     // parser still reports an empty one.
     let mut separated = false;
     let mut continued: Vec<u8> = Vec::new();
-    let finish = |pending: &mut Option<Setting>, settings: &mut Vec<Setting>| {
-        if let Some((var, value)) = pending.take() {
-            settings.push((format!("{section_name}.{name}.{var}"), value));
+    let finish = |pending: &mut Option<(String, Option<String>)>,
+                  inside: &Option<Option<Vec<u8>>>,
+                  settings: &mut Vec<LocalSetting>| {
+        if let (Some((var, value)), Some(sub)) = (pending.take(), inside) {
+            settings.push(LocalSetting {
+                sub: sub.clone(),
+                var,
+                value,
+            });
         }
     };
     for event in events.iter() {
@@ -291,35 +324,35 @@ fn section_config(gix: &gix::Repository, section_name: &str, name: &str) -> Resu
                 subsection_name,
                 ..
             } => {
-                finish(&mut pending, &mut settings);
-                inside = section.eq_ignore_ascii_case(section_name.as_bytes())
-                    && subsection_name.is_some_and(|s| s == name.as_bytes().as_bstr());
+                finish(&mut pending, &inside, &mut settings);
+                let sub = subsection_name.as_ref().map(|s| s.to_vec());
+                inside = keep(section.as_ref(), sub.as_deref()).then_some(sub);
             }
-            EventRef::SectionValueName(var) if inside => {
-                finish(&mut pending, &mut settings);
+            EventRef::SectionValueName(var) if inside.is_some() => {
+                finish(&mut pending, &inside, &mut settings);
                 pending = Some((lossy(var), None));
                 separated = false;
             }
-            EventRef::KeyValueSeparator if inside => separated = true,
-            EventRef::Value(raw) if inside => {
+            EventRef::KeyValueSeparator if inside.is_some() => separated = true,
+            EventRef::Value(raw) if inside.is_some() => {
                 if separated && let Some((_, v)) = pending.as_mut() {
                     *v = Some(value(raw));
                 }
-                finish(&mut pending, &mut settings);
+                finish(&mut pending, &inside, &mut settings);
             }
-            EventRef::ValueNotDone(raw) if inside => continued.extend_from_slice(raw),
-            EventRef::ValueDone(raw) if inside => {
+            EventRef::ValueNotDone(raw) if inside.is_some() => continued.extend_from_slice(raw),
+            EventRef::ValueDone(raw) if inside.is_some() => {
                 continued.extend_from_slice(raw);
                 if let Some((_, v)) = pending.as_mut() {
                     *v = Some(value(&continued));
                 }
                 continued.clear();
-                finish(&mut pending, &mut settings);
+                finish(&mut pending, &inside, &mut settings);
             }
             _ => {}
         }
     }
-    finish(&mut pending, &mut settings);
+    finish(&mut pending, &inside, &mut settings);
     Ok(settings)
 }
 
@@ -455,46 +488,40 @@ fn no_remote_branches(name: String) -> Shared {
 }
 
 /// No branch has remote `name` as its upstream's or push remote, and it is not
-/// `remote.pushDefault`: removing the remote removes those settings.
+/// `remote.pushDefault`, in the repository's own configuration: removing the remote
+/// removes those settings there, and changes no other configuration file.
 fn not_an_upstream(name: String) -> Shared {
     Arc::new(move |repo: &Repo| {
         let gix = repo.gix_for_read().map_err(failed)?;
-        let config = gix.config_snapshot();
-        let names_it = |value: &BStr| value == name.as_bytes().as_bstr();
-        for section in config
-            .plumbing()
-            .sections_by_name("branch")
-            .into_iter()
-            .flatten()
-        {
-            let Some(branch) = section.header().subsection_name() else {
+        let settings = local_config(&gix, |section, sub| {
+            section.eq_ignore_ascii_case(b"branch") && sub.is_some()
+                || section.eq_ignore_ascii_case(b"remote") && sub.is_none()
+        })
+        .map_err(failed)?;
+        let names_it = |s: &LocalSetting, var: &str| {
+            s.var.eq_ignore_ascii_case(var) && s.value.as_deref() == Some(name.as_str())
+        };
+        for setting in &settings {
+            let Some(branch) = &setting.sub else {
                 continue;
             };
-            let branch = lossy(branch);
-            if section
-                .values("remote")
-                .iter()
-                .any(|v| names_it(v.as_bstr()))
-            {
+            let branch = lossy(branch.as_bstr());
+            if names_it(setting, "remote") {
                 return Err(Refusal::Moved(format!(
                     "The branch {branch} has the remote {name} as its upstream now; removing \
                      the remote would remove that setting."
                 )));
             }
-            if section
-                .values("pushRemote")
-                .iter()
-                .any(|v| names_it(v.as_bstr()))
-            {
+            if names_it(setting, "pushRemote") {
                 return Err(Refusal::Moved(format!(
                     "The branch {branch} pushes to the remote {name} now; removing the remote \
                      would remove that setting."
                 )));
             }
         }
-        if config
-            .string("remote.pushDefault")
-            .is_some_and(|v| names_it(v.as_bstr()))
+        if settings
+            .iter()
+            .any(|s| s.sub.is_none() && names_it(s, "pushDefault"))
         {
             return Err(Refusal::Moved(format!(
                 "The remote {name} is the default remote to push to now (remote.pushDefault); \
