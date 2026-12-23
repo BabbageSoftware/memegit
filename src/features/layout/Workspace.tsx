@@ -22,9 +22,9 @@
  * withdrawn when a references read shows that subject gone (the branch deleted or
  * renamed, the stash list changed), and with everything else when the repository goes.
  *
- * The repository's priority branches are read once the repository is known to be there,
+ * The repository's priority branches are read once the repository is known to be there and
  * again on every references read (a save in any tab of the repository sends a references
- * change), and dropped when the workspace goes; the left panel orders its branches by them.
+ * change); the app forgets them when the tab closes. The left panel orders its branches by them.
  *
  * A branch, tag or commit dragged from the list or the graph onto the working row opens
  * the drop menu there (`drag/`); the drag itself renders only the row and its chip.
@@ -53,7 +53,7 @@ import { SearchBox } from "../graph/SearchBox";
 import { DragChip } from "../drag/DragChip";
 import { useDropTarget, type DragSource, type DropAt } from "../drag/drag";
 import { DropMenu } from "../drag/DropMenu";
-import { forgetPriority, loadPriority, usePriority } from "../priority/priority";
+import { loadPriority, usePriority } from "../priority/priority";
 import { PriorityDialog } from "../priority/PriorityDialog";
 import { WorkingRow } from "../working/WorkingRow";
 import type { CommitTarget, DialogRequest, Watch, Workbench } from "../refs/actions";
@@ -286,11 +286,11 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     if (gone !== false) return;
     return () => dropChanges(repoId);
   }, [gone, repoId]);
-  // The priority branches: read while the repository's own view is shown, dropped with it.
+  // The priority branches: read once the repository's own view is shown. The list is kept
+  // while the tab is open (shown at once when the workspace mounts again) and forgotten
+  // when the tab closes.
   useEffect(() => {
-    if (gone !== false) return;
-    void loadPriority(repoId);
-    return () => forgetPriority(repoId);
+    if (gone === false) void loadPriority(repoId);
   }, [gone, repoId]);
 
   useEffect(() => {

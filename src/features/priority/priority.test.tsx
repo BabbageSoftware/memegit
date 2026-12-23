@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
 const notices = vi.hoisted(() => ({ notifyError: vi.fn() }));
@@ -194,4 +194,66 @@ test("after a move the focus stays on the moved name's buttons", async () => {
   await flush();
   // Now first: its up is disabled, so its down has the focus.
   expect(document.activeElement).toBe(button("Move develop down"));
+});
+
+describe("presses faster than the core answers", () => {
+  /** Each save waits until the test answers it, in order. */
+  let answers: { resolve: () => void; reject: (e: unknown) => void }[];
+  beforeEach(() => {
+    answers = [];
+    commands.priorityBranchesSet.mockImplementation(
+      (_id: unknown, names: string[]) =>
+        new Promise((resolve, reject) => answers.push({ resolve: () => resolve(names), reject })),
+    );
+  });
+
+  test("two removes before the first save answers end with both names gone", async () => {
+    await hold(["main", "staging", "develop"]);
+    render(<PriorityDialog repoId={REPO} locals={locals("develop", "main")} onClose={() => {}} />);
+    fireEvent.click(button("Remove staging from the priority branches"));
+    fireEvent.click(button("Remove main from the priority branches"));
+    expect(commands.priorityBranchesSet.mock.calls.map((c) => c[1])).toEqual([["main", "develop"], ["develop"]]);
+    // Shown at once, before any answer.
+    expect(rows()).toEqual(["1 develop"]);
+    await act(async () => answers.forEach((a) => a.resolve()));
+    expect(rows()).toEqual(["1 develop"]);
+    expect(priorityOf(REPO)).toEqual(["develop"]);
+  });
+
+  test("two Move up presses before the first answers move the name two places", async () => {
+    await hold(["a", "b", "develop"]);
+    render(<PriorityDialog repoId={REPO} locals={locals("a", "b", "develop")} onClose={() => {}} />);
+    fireEvent.click(button("Move develop up"));
+    fireEvent.click(button("Move develop up"));
+    expect(commands.priorityBranchesSet).toHaveBeenLastCalledWith(REPO, ["develop", "a", "b"]);
+    expect(rows()).toEqual(["1 develop", "2 a", "3 b"]);
+    await act(async () => answers.forEach((a) => a.resolve()));
+    expect(priorityOf(REPO)).toEqual(["develop", "a", "b"]);
+  });
+
+  test("a save that fails puts the list back as it was last confirmed and tells the error", async () => {
+    await hold(["main", "develop"]);
+    render(<PriorityDialog repoId={REPO} locals={locals("develop", "main")} onClose={() => {}} />);
+    fireEvent.click(button("Remove main from the priority branches"));
+    expect(rows()).toEqual(["1 develop"]);
+    await act(async () => answers[0].reject({ kind: "Internal", message: "settings could not be written", detail: null }));
+    expect(rows()).toEqual(["1 main", "2 develop"]);
+    expect(notices.notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: "settings could not be written" }));
+  });
+
+  test("the newest save failing while an older one succeeds ends on what the older one saved", async () => {
+    await hold(["main", "develop"]);
+    void setPriority(REPO, ["develop"]);
+    void setPriority(REPO, []);
+    expect(priorityOf(REPO)).toEqual([]);
+    await act(async () => answers[1].reject({ kind: "Internal", message: "no", detail: null }));
+    await act(async () => answers[0].resolve());
+    expect(priorityOf(REPO)).toEqual(["develop"]);
+  });
+
+  test("the branch menu's entries build on the list the previous press left", async () => {
+    await hold(["main"]);
+    void setPriority(REPO, [...priorityOf(REPO), "develop"]);
+    expect(priorityOf(REPO)).toEqual(["main", "develop"]);
+  });
 });

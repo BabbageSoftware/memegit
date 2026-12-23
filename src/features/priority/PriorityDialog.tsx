@@ -47,9 +47,10 @@ export function PriorityDialog({ repoId, locals, onClose }: Props) {
   const offered = locals.filter((b) => !list.includes(b.name));
   const full = list.length >= MAX_PRIORITY;
 
-  /** Saves `next`; once it is held, the focus goes as `then` says. */
+  /** Saves `next`, shown at once; the focus goes as `then` says. */
   function save(next: string[], then: Follow) {
-    setPriority(repoId, next).then(() => setFollow(then));
+    void setPriority(repoId, next);
+    setFollow(then);
   }
 
   function move(i: number, by: -1 | 1) {

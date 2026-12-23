@@ -6,9 +6,15 @@
  *
  * The workspace reads the list when it mounts and again on every references read (a save
  * makes the app send a references change to every tab of that repository, so a change
- * made in another tab arrives this way). Reads and saves may overlap: an answer to an
- * older read or save that arrives after a newer one is dropped. A save never waits for a
- * running write; its failure is told as the usual notice and leaves the list as it was.
+ * made in another tab arrives this way). The list is kept while the tab is open, so a
+ * workspace mounted again shows it at once; it is forgotten when the tab closes.
+ *
+ * A save shows its list at once, so the next press (in the dialog or a branch's menu)
+ * builds on it, not on the list before. Reads and saves may overlap: the list the core
+ * last confirmed is kept apart; an older answer arriving after a newer one is dropped; the
+ * newest ask's answer is shown, and once no ask is running the confirmed list is. A save
+ * never waits for a running write; its failure is told as the usual notice, and the list
+ * goes back to the one last confirmed.
  *
  * A name with no local branch stays on the list and takes no place: `ranked` skips it.
  */
@@ -23,11 +29,16 @@ export const MAX_PRIORITY = 16;
 const NONE: readonly string[] = Object.freeze([]);
 
 type Entry = {
+  /** What is shown: the newest save's list while it runs, else the confirmed list. */
   list: readonly string[];
+  /** The list as the core last confirmed it. */
+  confirmed: readonly string[];
   /** The number of the newest read or save asked for. */
   asked: number;
-  /** The number of the read or save whose answer is held (0: none). */
+  /** The number of the read or save whose answer is in `confirmed` (0: none). */
   applied: number;
+  /** Reads and saves asked for and not answered yet. */
+  running: number;
 };
 
 const entries = new Map<RepoId, Entry>();
@@ -39,25 +50,49 @@ function tell() {
 
 function entryOf(repoId: RepoId): Entry {
   let e = entries.get(repoId);
-  if (!e) entries.set(repoId, (e = { list: NONE, asked: 0, applied: 0 }));
+  if (!e) entries.set(repoId, (e = { list: NONE, confirmed: NONE, asked: 0, applied: 0, running: 0 }));
   return e;
 }
 
-/** Asks the core with `ask`; holds its answer unless a newer one is held or the tab went. */
-function ask(repoId: RepoId, run: () => Promise<string[]>): Promise<void> {
+/**
+ * Asks the core with `run`, showing `shown` meanwhile when given (a save). The answer is
+ * confirmed unless a newer one is; the newest ask's answer is shown, and once nothing runs
+ * the confirmed list is. A tab that has closed since (its entry dropped) ignores it all.
+ */
+function ask(repoId: RepoId, run: () => Promise<string[]>, shown?: readonly string[]): Promise<void> {
   const e = entryOf(repoId);
   const n = ++e.asked;
-  return run().then(
-    (list) => {
-      if (entries.get(repoId) !== e || n <= e.applied) return;
+  e.running++;
+  if (shown !== undefined) {
+    e.list = Object.freeze([...shown]);
+    tell();
+  }
+  const settle = (answer: readonly string[] | null) => {
+    e.running--;
+    if (entries.get(repoId) !== e) return false;
+    if (answer !== null && n > e.applied) {
       e.applied = n;
-      e.list = Object.freeze([...list]);
+      e.confirmed = answer;
+    }
+    let next = e.list;
+    if (e.running === 0) next = e.confirmed;
+    else if (n === e.asked) next = answer ?? e.confirmed;
+    if (next !== e.list) {
+      e.list = next;
       tell();
-    },
+    }
+    return true;
+  };
+  let call: Promise<string[]>;
+  try {
+    call = run();
+  } catch (err) {
+    call = Promise.reject(err);
+  }
+  return call.then(
+    (list) => void settle(Object.freeze([...list])),
     (err) => {
-      // A tab that has closed since (its entry dropped) fails quietly.
-      if (entries.get(repoId) !== e) return;
-      notifyError(toCoreError(err));
+      if (settle(null)) notifyError(toCoreError(err));
     },
   );
 }
@@ -77,12 +112,12 @@ export function loadPriority(repoId: RepoId): Promise<void> {
   return ask(repoId, () => commands.priorityBranches(repoId));
 }
 
-/** Saves `names` as `repoId`'s whole list and holds it as saved. */
+/** Saves `names` as `repoId`'s whole list: shown at once, then as the core saved it. */
 export function setPriority(repoId: RepoId, names: string[]): Promise<void> {
-  return ask(repoId, () => commands.priorityBranchesSet(repoId, names));
+  return ask(repoId, () => commands.priorityBranchesSet(repoId, names), names);
 }
 
-/** Tab `repoId`'s workspace went: its list is dropped, and an answer still on its way is ignored. */
+/** Tab `repoId` closed: its list is dropped, and an answer still on its way is ignored. */
 export function forgetPriority(repoId: RepoId): void {
   if (entries.delete(repoId)) tell();
 }
