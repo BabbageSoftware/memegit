@@ -498,8 +498,36 @@ test("a branch dragged from the list onto the working row opens the drop menu, r
   fireEvent.pointerDown(document.body);
 });
 
+test("with a diff open the working row under it takes no drop: no forecast, no menu", async () => {
+  vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+  vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+  vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+  commands.forecast.mockResolvedValue({ Adds: { parents: [oidOf(1), oidOf(300)], joins: 2 } });
+  commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  const line = await screen.findByRole("button", { name: "feat/x" });
+  await frame();
+  fireEvent.click(await within(screen.getByRole("list", { name: "Unstaged changes" })).findByText("w.txt"));
+  await screen.findByTestId("diff-editor");
+  const workingRow = screen.getByRole("button", { name: /^Working changes/ });
+  expect(workingRow.closest("[inert]")).not.toBeNull();
+  workingRow.getBoundingClientRect = () => new DOMRect(200, 50, 600, ROW_HEIGHT);
+  const onRow = { clientX: 300, clientY: 60 };
+  fireEvent.pointerDown(line, { button: 0, clientX: 10, clientY: 200, pointerId: 1 });
+  fireEvent.pointerMove(line, { clientX: 30, clientY: 200, pointerId: 1, buttons: 1 });
+  fireEvent.pointerMove(line, { ...onRow, pointerId: 1, buttons: 1 });
+  await act(async () => {});
+  expect(commands.forecast).not.toHaveBeenCalled();
+  fireEvent.pointerUp(line, { ...onRow, pointerId: 1 });
+  await act(async () => {});
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(diffRegion()).toBeTruthy();
+  // Ends the click swallowing after the drag.
+  fireEvent.pointerDown(document.body);
+});
+
 describe("dropping on a branch", () => {
-  const local = (name: string, i: number, head = false) => ({ name, oid: oidOf(i), upstream: null, ahead: 0, behind: 0, is_head: head });
+  const local =(name: string, i: number, head = false) => ({ name, oid: oidOf(i), upstream: null, ahead: 0, behind: 0, is_head: head });
   beforeEach(() => {
     vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
     vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});

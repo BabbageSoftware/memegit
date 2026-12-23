@@ -40,7 +40,7 @@ import type { RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 import { WorkingRow } from "../working/WorkingRow";
 import { currentGhost } from "../ghost/ghostStore";
-import { addDropSurface, currentDrag, dragName, setDropTarget, useDrag, useDropTarget, watchPress, type DropAt, type DragSource } from "./drag";
+import { addDropSurface, currentDrag, dragName, dropAt, setDropTarget, useDrag, useDropTarget, watchPress, type DropAt, type DragSource } from "./drag";
 import { DragChip } from "./DragChip";
 import { DropMenu } from "./DropMenu";
 
@@ -437,6 +437,31 @@ describe("dragging onto the working row", () => {
 });
 
 // ---- Dropping on a branch: surfaces that name targets, asked in order.
+
+describe("the working row as a surface", () => {
+  test("it answers only inside its visible box: not above, below, left or right of it; not while inert", () => {
+    const wrapper = document.createElement("div");
+    const row = document.createElement("div");
+    wrapper.append(row);
+    document.body.append(wrapper);
+    row.getBoundingClientRect = () => new DOMRect(20, ROW_TOP, 760, ROW_HEIGHT);
+    const stop = setDropTarget(7, { bench: benchOf(refs), row: () => row, drop: vi.fn() });
+    expect(dropAt(7, 40, ROW_TOP + 10)).toEqual({ kind: "Working" });
+    for (const [x, y] of [
+      [40, ROW_TOP - 1],
+      [40, ROW_TOP + ROW_HEIGHT],
+      [19, ROW_TOP + 10],
+      [780, ROW_TOP + 10],
+    ]) {
+      expect(dropAt(7, x, y), `at ${x}, ${y}`).toBeNull();
+    }
+    // Under an open diff the row is inside the inert cover.
+    wrapper.setAttribute("inert", "");
+    expect(dropAt(7, 40, ROW_TOP + 10)).toBeNull();
+    stop();
+    wrapper.remove();
+  });
+});
 
 describe("dropping on a branch", () => {
   const three: Refs_Serialize = {

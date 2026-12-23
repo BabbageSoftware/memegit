@@ -548,6 +548,28 @@ describe("the list as a place to drop", () => {
     expect(dropAt(2, 50, lineY(1))).toBeNull();
   });
 
+  test("the list answers only inside its visible box: not above, below, left or right of it; not while inert", async () => {
+    await show();
+    nav().getBoundingClientRect = () => new DOMRect(10, TOP, 200, 400);
+    expect(dropAt(2, 50, lineY(1))).toEqual(branch("feat/x"));
+    // Scrolled one line: feat/x is hidden above the box, and a point above it maps to it.
+    nav().scrollTop = 2 * 26;
+    for (const [x, y] of [
+      [50, TOP - 5],
+      [50, TOP + 400],
+      [9, lineY(0)],
+      [210, lineY(0)],
+    ]) {
+      expect(dropAt(2, x, y), `at ${x}, ${y}`).toBeNull();
+    }
+    nav().scrollTop = 0;
+    // Under a dialog the panel is inert.
+    nav().parentElement!.setAttribute("inert", "");
+    expect(dropAt(2, 50, lineY(1))).toBeNull();
+    nav().parentElement!.removeAttribute("inert");
+    expect(dropAt(2, 50, lineY(1))).toEqual(branch("feat/x"));
+  });
+
   test("the lines answer where they are drawn: scrolled, filtered, folded", async () => {
     await show();
     nav().scrollTop = 26;

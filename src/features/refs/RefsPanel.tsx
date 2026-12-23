@@ -198,7 +198,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
         hit: (x: number, y: number): DropAt | null => {
           const nav = scroller.current;
           const { kept, sections, placed } = drawn.current;
-          if (!nav || !kept || !sections) return null;
+          if (!nav || !kept || !sections || nav.closest("[inert]") !== null) return null;
           const box = nav.getBoundingClientRect();
           if (x < box.left || x >= box.right || y < box.top || y >= box.bottom) return null;
           const local = placed[0];

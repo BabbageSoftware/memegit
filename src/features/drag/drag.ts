@@ -115,10 +115,14 @@ export function addDropSurface(repoId: RepoId, surface: DropSurface): () => void
   };
 }
 
-/** What is at a point in the window, as the surfaces of `repoId` answer: the working row first, then each surface in order. */
+/**
+ * What is at a point in the window, as the surfaces of `repoId` answer: the working row
+ * first (inside its rectangle, and not inert under an open diff), then each surface in order.
+ */
 export function dropAt(repoId: RepoId, x: number, y: number): DropAt | null {
-  const box = targets.get(repoId)?.row()?.getBoundingClientRect();
-  if (box !== undefined && x >= box.left && x < box.right && y >= box.top && y < box.bottom) return WORKING;
+  const row = targets.get(repoId)?.row();
+  const box = row?.getBoundingClientRect();
+  if (box !== undefined && x >= box.left && x < box.right && y >= box.top && y < box.bottom && row!.closest("[inert]") === null) return WORKING;
   for (const surface of surfaces.get(repoId) ?? []) {
     const at = surface.hit(x, y);
     if (at !== null) return at;
