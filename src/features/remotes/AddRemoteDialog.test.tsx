@@ -185,3 +185,26 @@ test("Escape and Cancel close", () => {
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(onClose).toHaveBeenCalledTimes(2);
 });
+
+test.each([
+  ["an I/O error", { kind: "Io", message: "The repository's settings could not be read.", detail: null }],
+  ["an internal error", { kind: "Internal", message: "Something went wrong.", detail: null }],
+  ["a failed Git command, with its log entry", { kind: "GitFailed", message: "git remote add failed: error: could not lock config file .git/config", detail: "x", log_entry: 12 }],
+  ["an address-like sentence with a log entry", { kind: "GitFailed", message: "This address cannot be added: x.", detail: null, log_entry: 3 }],
+])("a failure that is not a refusal (%s) is left to the notice, and the dialog stays open", async (_, error) => {
+  const onClose = vi.fn();
+  commands.remoteAdd.mockRejectedValue(error);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} />);
+  await typeAddress("https://github.com/o/r.git");
+  fireEvent.click(addButton());
+  await flush();
+  await flush();
+  expect(notices.notifyError).toHaveBeenCalledTimes(1);
+  expect(notices.notifyError.mock.calls[0][0]).toMatchObject(error);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.queryByText(error.message)).toBeNull();
+  expect(nameField().getAttribute("aria-describedby")).toBeNull();
+  expect(hint().textContent).toBe("o/r on GitHub");
+  // It can be sent again.
+  expect(addButton().disabled).toBe(false);
+});

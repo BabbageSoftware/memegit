@@ -7,8 +7,9 @@
  * is now counts, and `Add remote` waits for it. The add is the repository's one write
  * (`Adding remote NAME`). A refusal keeps the dialog open and is shown under the field it
  * is about, not as a notice: under the address when it is an address refusal (it starts
- * with their prefix), otherwise under `Name` (the name is not valid, or is taken). Escape
- * or Cancel closes it; focus returns to what had it before.
+ * with their prefix), otherwise under `Name` (the name is not valid, or is taken). Any
+ * other failure is shown as the usual notice, and the dialog stays open. Escape or Cancel
+ * closes it; focus returns to what had it before.
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands, type CoreError, type GithubRepo } from "../../ipc/bindings";
@@ -26,6 +27,14 @@ const EMPTY_HINT = "Only GitHub addresses for now: https://github.com/… or git
 /** The prefix of every address refusal. */
 const ADDRESS_REFUSAL = "This address cannot be added: ";
 
+
+/**
+ * Whether a failure of `remoteAdd` is the core's refusal of the name or the address: made
+ * before any Git command whose failure is logged, it is `GitFailed` with no log entry.
+ */
+function isRefusal(e: CoreError): boolean {
+  return e.kind === "GitFailed" && e.log_entry == null;
+}
 
 /** The core's answer for one address. */
 type Check = { url: string; result: { ok: true; repo: GithubRepo } | { ok: false; message: string } };
@@ -92,6 +101,9 @@ export function AddRemoteDialog({ bench, taken, onClose }: Props) {
   else hint = { text: last.message, danger: true };
 
   function refused(e: CoreError): boolean {
+    // Anything else (an I/O error, a Git command that failed) is the usual notice, with
+    // its link to the log; the dialog stays open.
+    if (!isRefusal(e)) return false;
     if (!alive.current) return true;
     // Routed by the prefix alone, never by the reason after it.
     if (e.message.startsWith(ADDRESS_REFUSAL)) setAddressError(e.message);
