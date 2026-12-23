@@ -284,9 +284,8 @@ const diffTheme = EditorView.theme({
     padding: "0 6px",
     color: "var(--mg-fg)",
     backgroundColor: "var(--mg-bg)",
-    cursor: "pointer",
   },
-  ".mg-hunk-action:disabled": { opacity: "0.5", cursor: "default" },
+  ".mg-hunk-action:disabled": { opacity: "0.5" },
   ".mg-hunk-action:focus-visible": { outline: "2px solid var(--mg-accent)", outlineOffset: "1px" },
   ".cm-specialChar": { color: "var(--mg-accent)" },
   ".mg-no-newline::after": {

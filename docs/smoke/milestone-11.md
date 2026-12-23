@@ -209,6 +209,13 @@ Go back to `look`'s tab. Close any diff that is open.
 6. [ ] Look at the bottom strip: it has two buttons, **Terminal** and **Operation log**,
    and no **Diff**. Unless you chose one of them in this tab, neither is pressed and
    nothing shows above the strip.
+7. [ ] **The cursor.** Click **Terminal** in the bottom strip. Move the pointer over each
+   of these and watch the cursor: a toolbar button, the caption under it, a branch line
+   under `LOCAL`, a commit row in the graph, a pill, a tab; then open the diff of `a.txt`
+   again and move it over the diff's text. Each shows the arrow, never a hand or a text
+   cursor, even over text. Over the filter, the commit's **Summary** and **Description**
+   and the terminal it shows the text cursor. Over a pane divider and the heading line's
+   divider it shows the resize cursor. Close the diff, and click **Terminal** again.
 
 ## 19. Hovering the branch column
 
@@ -398,6 +405,15 @@ it goes, so every pill of Third shows.
 7. [ ] **In the hover card.** Drag the divider as far left as it goes and show Third's card
    (section 19, step 1). Double-click `typo-for-play-gy` in the card. The card goes and the
    switch runs once, as in step 1. Run `git switch -q main`.
+8. [ ] **The current branch's line.** Look at `main` under `LOCAL`. Its whole line, the
+   `⋯` button's column included, has an accent tint and a thin accent bar on its left
+   edge; its name is bold and keeps the `HEAD` mark; nothing in the list moved. No other
+   line has them. Move the pointer over `main`: the line turns the hover grey and the bar
+   stays. Press on `v1` under `TAGS` and drag it onto `main`, holding the button: `main`
+   shows the drop outline on a grey fill, not the tint. Press **Esc** and let go. In
+   Terminal run `git switch -q --detach HEAD`: no line under `LOCAL` is tinted (the
+   `detached at …` line is not a branch). Run `git switch -q main`: `main` is tinted
+   again.
 
 Drag the divider back to where it was. In Terminal run
 `git branch -q -D other && git push -q origin --delete solo && echo two >> a.txt`.
@@ -415,6 +431,8 @@ In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
    its `A` stays easy to read.
 6. [ ] Click the working row. Its sentence (or `No changes`) is easy to read on the
    selected row.
+7. [ ] Repeat section 22, step 8 (the current branch's line): `main` and its bold name
+   are as easy to read on the tint as the other lines.
 
 Choose the theme you had in Settings.
 

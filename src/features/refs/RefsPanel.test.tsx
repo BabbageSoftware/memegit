@@ -133,6 +133,33 @@ test("a detached HEAD is shown and marked", async () => {
   expect(head.getAttribute("aria-current")).toBe("true");
 });
 
+/** The current branch's highlight: a tint and a 2 px bar on the left edge, inside the line. */
+const HIGHLIGHT = ["bg-accent/15", "before:absolute", "before:inset-y-0", "before:left-0", "before:w-0.5", "before:bg-accent"];
+/** The positioned box of the line whose button is named `name`. */
+const lineBox = (name: RegExp) => screen.getByRole("button", { name }).closest<HTMLElement>("div.absolute")!;
+const lit = (box: HTMLElement) => HIGHLIGHT.every((c) => box.classList.contains(c));
+
+test("the current branch's line is highlighted along its whole width; another line is not", async () => {
+  render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onMenu={() => {}} />);
+  await screen.findByText("feat/x");
+  const main = lineBox(/^main/);
+  expect(lit(main)).toBe(true);
+  // The whole line: the box that holds the line's button and its menu button.
+  expect(within(main).getByRole("button", { name: "Actions for main" })).toBeTruthy();
+  expect(lit(lineBox(/^feat\/x/))).toBe(false);
+  expect(lit(lineBox(/^v1\.0/))).toBe(false);
+  // The name stays semibold; the HEAD chip stays.
+  expect(screen.getByRole("button", { name: /^main/ }).className).toContain("font-semibold");
+  expect(within(main).getByText("HEAD")).toBeTruthy();
+});
+
+test("with HEAD detached no line is highlighted", async () => {
+  commands.refsList.mockResolvedValue({ ...refs, head: { Detached: oid("e") }, locals: refs.locals.map((b) => ({ ...b, is_head: false })) });
+  render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
+  await screen.findByText("feat/x");
+  for (const name of [/detached at eeeeeee/, /^main/, /^feat\/x/]) expect(lit(lineBox(name)), String(name)).toBe(false);
+});
+
 test("refresh re-reads the references and a failure is reported", async () => {
   const onError = vi.fn();
   const handle = createRef<RefsHandle>();
@@ -630,6 +657,22 @@ describe("the list as a place to drop", () => {
       fireEvent.click(screen.getByRole("button", { name: "Remote 0" }));
       expect(screen.getByRole("button", { name: "Remote 0", expanded: false })).toBeTruthy();
       expect(screen.queryByText("no branches yet")).toBeNull();
+    });
+
+    test("the current branch's line under a drag carries the drop mark over its highlight", async () => {
+      await show();
+      fireEvent.pointerDown(screen.getByRole("button", { name: "v1.0" }), { button: 0, clientX: 50, clientY: lineY(6), pointerId: 1 });
+      move(lineY(6) + 10);
+      move(lineY(2));
+      expect(currentDrag()?.over).toEqual(branch("main", true));
+      expect(marked(/^main/)).toBe(true);
+      // The bar stays; the drop mark's background replaces the tint.
+      for (const c of HIGHLIGHT.slice(1)) expect(box(/^main/).classList.contains(c), c).toBe(true);
+      expect(box(/^main/).classList.contains("bg-accent/15")).toBe(false);
+      move(lineY(1));
+      expect(marked(/^main/)).toBe(false);
+      expect(lit(box(/^main/))).toBe(true);
+      fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(4), pointerId: 1 });
     });
 
     test("the current branch's line dragged onto another branch's line marks it; onto itself, nothing", async () => {

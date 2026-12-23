@@ -88,6 +88,30 @@ body {
   font-size: 0.8125rem;
 }
 
+/* The cursor is the arrow everywhere; the text cursor shows only where text is typed.
+   Every element inherits the root's arrow, so what the browser would give links,
+   buttons, labels, summaries, selects and selectable text by itself (a hand, a text
+   cursor) never shows. In the base layer: a utility (a divider's resize cursor) and the
+   terminal's own stylesheet, which is outside every layer, still win. */
+@layer base {
+  :root {
+    cursor: default;
+  }
+  *,
+  ::before,
+  ::after {
+    cursor: inherit;
+  }
+  /* Text entry, and what is inside it. A read-only CodeMirror view (the diff) is
+     contenteditable only so its text can be selected; it says aria-readonly and keeps
+     the arrow. */
+  input:is(:not([type]), [type="text"], [type="search"], [type="email"], [type="url"], [type="tel"], [type="password"], [type="number"]),
+  textarea,
+  [contenteditable]:not([contenteditable="false"], [aria-readonly="true"]) {
+    cursor: text;
+  }
+}
+
 /* Operation log rows: off-screen rows skip layout and painting, for up to the 500
    entries the core keeps. */
 .mg-log-row {

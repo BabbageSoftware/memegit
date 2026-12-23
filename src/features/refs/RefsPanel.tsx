@@ -64,6 +64,14 @@ type Line = () => ReactNode;
 /** The mark of the line a drag is over. */
 const DROP_MARK = "outline-2 -outline-offset-2 outline-accent bg-(--mg-selection)";
 
+/**
+ * The current branch's line, at rest: an accent tint and a 2 px accent bar on its left edge.
+ * The bar is a positioned pseudo-element, so it is drawn inside the line (nothing moves),
+ * over a hovered line's background, and lets presses through to the line.
+ */
+const CURRENT_TINT = "bg-accent/15";
+const CURRENT_BAR = "before:pointer-events-none before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-accent";
+
 /** A section as laid out: its heading's line, whether it is open, and how many lines it has. */
 type Placed = { name: SectionName; top: number; open: boolean; count: number };
 
@@ -262,9 +270,14 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
       // The branch the drag is over, by its line in this section.
       const found = name === "Local" && dropOn !== null && kept ? kept.locals.findIndex((b) => b.name === dropOn) : -1;
       const mark = found < 0 ? -1 : found + headLines(sections, kept!);
+      // The current branch's line; with HEAD detached or unborn no branch is current.
+      const head = name === "Local" && kept ? kept.locals.findIndex((b) => b.is_head) : -1;
+      const current = head < 0 ? -1 : head + headLines(sections, kept!);
       for (let i = from; i < to; i++) {
+        // Over the current branch's line the drop mark's background takes the tint's place.
+        const look = `${i === mark ? DROP_MARK : i === current ? CURRENT_TINT : ""} ${i === current ? CURRENT_BAR : ""}`;
         shown.push(
-          <div key={i} style={{ top: (top + 1 + i) * LINE_HEIGHT, height: LINE_HEIGHT }} className={`absolute inset-x-0 ${i === mark ? DROP_MARK : ""}`}>
+          <div key={i} style={{ top: (top + 1 + i) * LINE_HEIGHT, height: LINE_HEIGHT }} className={`absolute inset-x-0 ${look}`}>
             {items[i]()}
           </div>,
         );
