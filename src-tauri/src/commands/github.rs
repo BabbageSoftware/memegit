@@ -7,7 +7,7 @@
 //! key's fingerprint.
 
 use memegit_core::CoreError;
-use memegit_core::github::{ConnectStatus, GithubStatus};
+use memegit_core::github::{ConnectStatus, GithubStatus, RepoPage};
 use tauri::{AppHandle, State};
 
 use super::repo::off_main;
@@ -77,4 +77,28 @@ pub async fn github_disconnect(app: AppHandle) -> Result<GithubStatus, CoreError
         Ok(github.status())
     })
     .await
+}
+
+/// Starts listing the person's repositories for the picker, page by page in a thread of
+/// its own; [`github_repos_read`] follows it. Returns the listing's id, for
+/// [`github_repos_cancel`]. Unless `refresh`, the list already loading or loaded this
+/// session is the answer, with no request. Synchronous for the same reason as
+/// [`github_connect_start`]; it reads no Keychain and makes no request itself.
+#[tauri::command]
+pub fn github_repos_start(state: State<'_, AppState>, refresh: bool) -> Result<u32, CoreError> {
+    state.github().repos_start(refresh)
+}
+
+/// The session's list of repositories from position `from` on, and how the listing
+/// stands. Reads memory only.
+#[tauri::command]
+pub fn github_repos_read(state: State<'_, AppState>, from: u32) -> RepoPage {
+    state.github().repos_read(from)
+}
+
+/// The picker closed: listing `listing` stops if it is still loading, and its part-list
+/// is dropped. A finished list stays for the session.
+#[tauri::command]
+pub fn github_repos_cancel(state: State<'_, AppState>, listing: u32) {
+    state.github().repos_cancel(listing);
 }

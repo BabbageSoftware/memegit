@@ -428,6 +428,24 @@ export const commands = {
 	githubRemoveKey: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_remove_key", undefined, options),
 	/** Forgets the sign-in; the key, if any, stays and keeps working. */
 	githubDisconnect: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_disconnect", undefined, options),
+	/**
+	 * Starts listing the person's repositories for the picker, page by page in a thread of
+	 * its own; [`github_repos_read`] follows it. Returns the listing's id, for
+	 * [`github_repos_cancel`]. Unless `refresh`, the list already loading or loaded this
+	 * session is the answer, with no request. Synchronous for the same reason as
+	 * [`github_connect_start`]; it reads no Keychain and makes no request itself.
+	 */
+	githubReposStart: (refresh: boolean, options?: InvokeOptions) => __TAURI_INVOKE<number>("github_repos_start", { refresh }, options),
+	/**
+	 * The session's list of repositories from position `from` on, and how the listing
+	 * stands. Reads memory only.
+	 */
+	githubReposRead: (from: number, options?: InvokeOptions) => __TAURI_INVOKE<RepoPage_Serialize>("github_repos_read", { from }, options),
+	/**
+	 * The picker closed: listing `listing` stops if it is still loading, and its part-list
+	 * is dropped. A finished list stays for the session.
+	 */
+	githubReposCancel: (listing: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("github_repos_cancel", { listing }, options),
 };
 
 /** Events */
@@ -1072,6 +1090,12 @@ export type GithubStatus_Deserialize = {
 	key_fingerprint?: string | null,
 	/**  Why the sign-in was dropped (GitHub no longer accepted it), until the next connect. */
 	notice?: string | null,
+	/**
+	 *  Connected, and GitHub granted the `repo` permission, so the person's repositories
+	 *  can be listed. False for a sign-in kept before memegit asked for it, and once
+	 *  GitHub refuses a listing for want of it. Known without a request.
+	 */
+	can_list: boolean,
 };
 
 /**  What the interface is told about the sign-in. */
@@ -1085,6 +1109,12 @@ export type GithubStatus_Serialize = {
 	key_fingerprint: string | null,
 	/**  Why the sign-in was dropped (GitHub no longer accepted it), until the next connect. */
 	notice: string | null,
+	/**
+	 *  Connected, and GitHub granted the `repo` permission, so the person's repositories
+	 *  can be listed. False for a sign-in kept before memegit asked for it, and once
+	 *  GitHub refuses a listing for want of it. Known without a request.
+	 */
+	can_list: boolean,
 };
 
 /**  Where a commit is in one generation of a repository's commit graph. */
@@ -1335,6 +1365,46 @@ export type LineKind = "Context" | "Add" | "Del";
 export type LineSelection = {
 	hunk: number,
 	lines: number[],
+};
+
+/**  Why a listing ended without its list. */
+export type ListProblem = 
+/**  GitHub could not be reached. */
+"Network" | 
+/**  GitHub took longer than the time limit. */
+"Timeout" | 
+/**  GitHub no longer accepts the sign-in (it is dropped), or there is none. */
+"SignedOut" | 
+/**  The sign-in lacks the `repo` permission: connect again in Settings. */
+"NoPermission" | 
+/**  GitHub's rate limit. */
+"RateLimited" | 
+/**  Anything else. */
+"Other";
+
+/**  How the session's listing stands. */
+export type ListState = 
+/**  None asked for, or it was stopped. */
+"Idle" | 
+/**  Pages are still coming. */
+"Loading" | 
+/**  All listed; `truncated` when it stopped at [`LIMIT`] with more on GitHub. */
+({ Done: {
+	truncated: boolean,
+} }) & { Failed?: never } | 
+/**  Ended, for this reason, with the sentence to show. */
+({ Failed: {
+	problem: ListProblem,
+	message: string,
+} }) & { Done?: never };
+
+/**  One repository as the interface gets it. */
+export type ListedRepo = {
+	/**  The owner's login, of a GitHub login's shape. */
+	owner: string,
+	/**  The repository's name: letters, digits, `.`, `_` and `-`. */
+	name: string,
+	private: boolean,
 };
 
 /**  What measurement mode asks of the interface. */
@@ -1974,6 +2044,34 @@ export type RepoInfo_Serialize = {
 	 *  launch. A gone tab keeps the last HEAD read.
 	 */
 	head: HeadState | null,
+};
+
+/**
+ *  What the picker reads: the repositories from position `from` on, of listing
+ *  `listing` (`None`: no listing), how many there are in all, and how it stands.
+ */
+export type RepoPage = RepoPage_Serialize | RepoPage_Deserialize;
+
+/**
+ *  What the picker reads: the repositories from position `from` on, of listing
+ *  `listing` (`None`: no listing), how many there are in all, and how it stands.
+ */
+export type RepoPage_Deserialize = {
+	listing?: number | null,
+	repos: ListedRepo[],
+	total: number,
+	state: ListState,
+};
+
+/**
+ *  What the picker reads: the repositories from position `from` on, of listing
+ *  `listing` (`None`: no listing), how many there are in all, and how it stands.
+ */
+export type RepoPage_Serialize = {
+	listing: number | null,
+	repos: ListedRepo[],
+	total: number,
+	state: ListState,
 };
 
 /**  How far `reset` goes. */

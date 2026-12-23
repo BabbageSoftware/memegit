@@ -16,14 +16,20 @@ use serde::Serialize;
 use super::api::{self, ApiError};
 use super::device_flow;
 use super::http::Endpoints;
+use super::repos::{self, ListError, ListProblem, ListState, ListedRepo, RepoPage};
 use super::{Secret, SecretStore, is_login, key};
 use crate::{CoreError, ErrorKind, Result};
 
 /// What the section shows when the client id is empty.
 pub const NOT_SET_UP: &str = "GitHub sign-in is not set up in this build.";
 
-/// What the stored value starts with; the login name and the token follow, a line each.
-const STORE_MARK: &str = "memegit-github-v1";
+/// What the stored value starts with; the login name, whether the token can list the
+/// person's repositories (`repo` or `-`) and the token follow, a line each.
+const STORE_MARK: &str = "memegit-github-v2";
+
+/// What a value stored before the `repo` permission starts with: the login name and the
+/// token follow. Read as a sign-in that cannot list repositories.
+const STORE_MARK_V1: &str = "memegit-github-v1";
 
 /// What replaces a secret if one ever reaches a text meant to be shown.
 const HIDDEN: &str = "[hidden]";
@@ -40,6 +46,10 @@ pub struct GithubStatus {
     pub key_fingerprint: Option<String>,
     /// Why the sign-in was dropped (GitHub no longer accepted it), until the next connect.
     pub notice: Option<String>,
+    /// Connected, and GitHub granted the `repo` permission, so the person's repositories
+    /// can be listed. False for a sign-in kept before memegit asked for it, and once
+    /// GitHub refuses a listing for want of it. Known without a request.
+    pub can_list: bool,
 }
 
 /// A connect, as the dialog shows it.
@@ -63,6 +73,8 @@ type Wait = Box<dyn Fn(Duration, &AtomicBool) -> bool + Send + Sync>;
 /// The sign-in in memory.
 struct Session {
     login: Option<String>,
+    /// Whether GitHub said it granted [`LIST_SCOPE`](super::LIST_SCOPE).
+    can_list: bool,
     token: Secret,
 }
 
@@ -79,6 +91,33 @@ struct State {
     cancel: Option<Arc<AtomicBool>>,
     /// The key's fingerprint, once read: `Some(None)` when there is no key.
     fingerprint: Option<Option<String>>,
+    /// The session's list of repositories, kept in memory only: one at a time.
+    listing: Option<Listing>,
+    /// Counts listings (the listing id the interface gets).
+    listings: u32,
+}
+
+/// A listing of the person's repositories: loading, or as it ended.
+struct Listing {
+    id: u32,
+    /// Set to stop its thread before the next page.
+    cancel: Arc<AtomicBool>,
+    repos: Vec<ListedRepo>,
+    state: ListState,
+}
+
+impl State {
+    /// Drops the session's list, stopping its thread if it is still loading.
+    fn drop_listing(&mut self) {
+        if let Some(old) = self.listing.take() {
+            old.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The listing `id` while it is the current one.
+    fn listing_mut(&mut self, id: u32) -> Option<&mut Listing> {
+        self.listing.as_mut().filter(|l| l.id == id)
+    }
 }
 
 /// The GitHub sign-in and the app's SSH key.
@@ -144,6 +183,8 @@ impl GithubAccount {
                 generation: 0,
                 cancel: None,
                 fingerprint: None,
+                listing: None,
+                listings: 0,
             }),
             load: Mutex::new(()),
             generating: AtomicBool::new(false),
@@ -197,6 +238,7 @@ impl GithubAccount {
                 login: None,
                 key_fingerprint: None,
                 notice: None,
+                can_list: false,
             };
         }
         let cached = {
@@ -221,6 +263,7 @@ impl GithubAccount {
             login: state.session.as_ref().and_then(|s| s.login.clone()),
             key_fingerprint: fingerprint,
             notice: state.notice.clone(),
+            can_list: state.session.as_ref().is_some_and(|s| s.can_list),
         }
     }
 
@@ -304,10 +347,12 @@ impl GithubAccount {
         }) {
             return Ok(());
         }
-        let token =
+        let granted =
             device_flow::wait_for_token(&self.endpoints, &self.client_id, &code, &mut |d| {
                 (self.wait)(d, cancel)
             })?;
+        let token = granted.token;
+        let can_list = granted.scopes.iter().any(|s| s == super::LIST_SCOPE);
         (self.redact)(token.expose());
         secrets.push(token.expose().to_string());
         let login = api::user_login(&self.endpoints, &token).map_err(ApiError::into_core)?;
@@ -315,7 +360,7 @@ impl GithubAccount {
             return Ok(());
         }
         self.store
-            .save(&stored(login.as_deref(), &token))
+            .save(&stored(login.as_deref(), can_list, &token))
             .map_err(|_| {
                 CoreError::new(
                     ErrorKind::Io,
@@ -323,14 +368,28 @@ impl GithubAccount {
                 )
             })?;
         let kept = self.update(generation, |s| {
-            s.session = Some(Session { login, token });
+            s.session = Some(Session {
+                login,
+                can_list,
+                token,
+            });
             s.notice = None;
             s.connect = ConnectStatus::Connected;
             s.cancel = None;
+            s.drop_listing();
         });
-        // Cancelled or replaced while saving: what was saved goes again.
+        // Cancelled or replaced while saving: what was saved goes again, and the sign-in
+        // held before (connecting again) is kept as it was.
         if !kept {
-            let _ = self.store.delete();
+            let before = self
+                .lock()
+                .session
+                .as_ref()
+                .map(|s| stored(s.login.as_deref(), s.can_list, &s.token));
+            let _ = match before {
+                Some(value) => self.store.save(&value),
+                None => self.store.delete(),
+            };
         }
         Ok(())
     }
@@ -362,6 +421,7 @@ impl GithubAccount {
         let mut state = self.loaded();
         state.session = None;
         state.notice = None;
+        state.drop_listing();
         Ok(())
     }
 
@@ -371,6 +431,7 @@ impl GithubAccount {
         let mut state = self.lock();
         state.session = None;
         state.notice = Some(api::UNAUTHORIZED.to_string());
+        state.drop_listing();
     }
 
     /// Makes the app's key pair and adds its public half to the account. If adding fails
@@ -425,6 +486,180 @@ impl GithubAccount {
         }
     }
 
+    /// Starts listing the person's repositories in a thread of its own, page by page;
+    /// [`GithubAccount::repos_read`] follows it. Returns the listing's id, for
+    /// [`GithubAccount::repos_cancel`]. Unless `refresh`, a list loading or loaded this
+    /// session is the answer and nothing is asked of GitHub; otherwise the session's list
+    /// (and a listing still running) is dropped first: one listing at a time. Reads no
+    /// store and makes no request itself, so it may run on the main thread.
+    pub fn repos_start(self: &Arc<Self>, refresh: bool) -> Result<u32> {
+        if !self.set_up() {
+            return Err(CoreError::new(ErrorKind::Internal, NOT_SET_UP));
+        }
+        let (id, cancel) = {
+            let mut state = self.lock();
+            if !refresh
+                && let Some(l) = &state.listing
+                && matches!(l.state, ListState::Loading | ListState::Done { .. })
+            {
+                return Ok(l.id);
+            }
+            state.drop_listing();
+            state.listings = state.listings.wrapping_add(1);
+            let cancel = Arc::new(AtomicBool::new(false));
+            state.listing = Some(Listing {
+                id: state.listings,
+                cancel: cancel.clone(),
+                repos: Vec::new(),
+                state: ListState::Loading,
+            });
+            (state.listings, cancel)
+        };
+        let account = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("memegit-github-repos".into())
+            .spawn(move || account.list_run(id, &cancel));
+        if spawned.is_err() {
+            self.list_end(id, ListError::new(ListProblem::Other, api::FAILED));
+            return Err(CoreError::new(
+                ErrorKind::Internal,
+                "Could not start listing the repositories.",
+            ));
+        }
+        Ok(id)
+    }
+
+    /// The session's list from position `from` on, and how the listing stands. Reads
+    /// memory only.
+    pub fn repos_read(&self, from: u32) -> RepoPage {
+        let state = self.lock();
+        match &state.listing {
+            None => RepoPage {
+                listing: None,
+                repos: Vec::new(),
+                total: 0,
+                state: ListState::Idle,
+            },
+            Some(l) => RepoPage {
+                listing: Some(l.id),
+                repos: l.repos.get(from as usize..).unwrap_or_default().to_vec(),
+                total: l.repos.len() as u32,
+                state: l.state.clone(),
+            },
+        }
+    }
+
+    /// The picker closed: listing `listing`, if it is still the current one and still
+    /// loading, stops before its next page and its part-list is dropped. A list that
+    /// finished stays for the session.
+    pub fn repos_cancel(&self, listing: u32) {
+        let mut state = self.lock();
+        if state
+            .listing
+            .as_ref()
+            .is_some_and(|l| l.id == listing && l.state == ListState::Loading)
+        {
+            state.drop_listing();
+        }
+    }
+
+    /// Ends listing `id`, while it is current, with `error`; nothing it listed is kept.
+    fn list_end(&self, id: u32, error: ListError) {
+        if let Some(l) = self.lock().listing_mut(id) {
+            l.repos.clear();
+            l.state = ListState::Failed {
+                problem: error.problem,
+                message: error.message,
+            };
+        }
+    }
+
+    fn list_run(&self, id: u32, cancel: &AtomicBool) {
+        // The sign-in as it is now: a copy of the token for this thread.
+        let session = {
+            let state = self.loaded();
+            state
+                .session
+                .as_ref()
+                .map(|s| (Secret::new(s.token.expose().to_string()), s.can_list))
+        };
+        let Some((token, can_list)) = session else {
+            return self.list_end(
+                id,
+                ListError::new(ListProblem::SignedOut, repos::SIGNED_OUT),
+            );
+        };
+        if !can_list {
+            return self.list_end(
+                id,
+                ListError::new(ListProblem::NoPermission, repos::NO_PERMISSION),
+            );
+        }
+        for page in 1..=repos::PAGES {
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            let got =
+                repos::fetch_page(&self.endpoints, &token, page, std::time::SystemTime::now());
+            let error = match got {
+                Ok(got) => {
+                    let mut state = self.lock();
+                    let Some(l) = state.listing_mut(id) else {
+                        return;
+                    };
+                    l.repos.extend(got.repos);
+                    if !got.more || page == repos::PAGES {
+                        l.state = ListState::Done {
+                            truncated: got.more,
+                        };
+                        return;
+                    }
+                    continue;
+                }
+                Err(error) => error,
+            };
+            match error.problem {
+                ListProblem::SignedOut => self.refused(id, &token, None),
+                ListProblem::NoPermission => self.refused(id, &token, Some(false)),
+                _ => {}
+            }
+            return self.list_end(id, error);
+        }
+    }
+
+    /// GitHub refused listing `id`'s token: with `None`, it no longer accepts it (the
+    /// sign-in is dropped, as for any `401`); with `Some(false)`, it lacks the `repo`
+    /// permission (the sign-in is kept as one that cannot list). Only while the sign-in
+    /// is still the one the listing used and the listing is current.
+    fn refused(&self, id: u32, token: &Secret, can_list: Option<bool>) {
+        let keep = {
+            let mut state = self.lock();
+            let current = state.listing.as_ref().is_some_and(|l| l.id == id);
+            let Some(session) = state
+                .session
+                .as_mut()
+                .filter(|s| current && s.token.expose() == token.expose())
+            else {
+                return;
+            };
+            match can_list {
+                Some(can_list) => {
+                    session.can_list = can_list;
+                    Some(stored(session.login.as_deref(), can_list, &session.token))
+                }
+                None => {
+                    state.session = None;
+                    state.notice = Some(api::UNAUTHORIZED.to_string());
+                    None
+                }
+            }
+        };
+        let _ = match keep {
+            Some(value) => self.store.save(&value),
+            None => self.store.delete(),
+        };
+    }
+
     /// Deletes the app's key pair from this Mac (it stays on GitHub).
     pub fn remove_key(&self) -> Result<()> {
         let Some(dir) = &self.key_dir else {
@@ -437,23 +672,36 @@ impl GithubAccount {
 }
 
 /// The stored value for a sign-in.
-fn stored(login: Option<&str>, token: &Secret) -> String {
-    format!("{STORE_MARK}\n{}\n{}", login.unwrap_or(""), token.expose())
+fn stored(login: Option<&str>, can_list: bool, token: &Secret) -> String {
+    let flag = if can_list { super::LIST_SCOPE } else { "-" };
+    format!(
+        "{STORE_MARK}\n{}\n{flag}\n{}",
+        login.unwrap_or(""),
+        token.expose()
+    )
 }
 
 /// The sign-in in a stored value; `None` when the value is not one.
 fn parse_stored(value: &str) -> Option<Session> {
     let mut lines = value.split('\n');
-    if lines.next()? != STORE_MARK {
-        return None;
-    }
+    let mark = lines.next()?;
     let login = lines.next()?;
+    let can_list = match mark {
+        STORE_MARK => match lines.next()? {
+            "-" => false,
+            flag if flag == super::LIST_SCOPE => true,
+            _ => return None,
+        },
+        STORE_MARK_V1 => false,
+        _ => return None,
+    };
     let token = lines.next()?;
     if lines.next().is_some() || token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return None;
     }
     Some(Session {
         login: is_login(login).then(|| login.to_string()),
+        can_list,
         token: Secret::new(token.to_string()),
     })
 }
@@ -485,6 +733,7 @@ fn sleep_unless(d: Duration, cancel: &AtomicBool) -> bool {
 mod tests {
     use super::*;
     use crate::github::MemoryStore;
+    use crate::github::repos::{self, ListProblem, ListState, ListedRepo, RepoPage};
     use crate::github::test_server::{Reply, TestServer, closed_base};
     use crate::oplog::OpLog;
     use std::sync::atomic::AtomicU32;
@@ -512,6 +761,13 @@ mod tests {
     }
     fn user() -> Reply {
         Reply::json(200, r#"{"login":"octocat"}"#)
+    }
+    /// A token answer that says which scopes GitHub granted.
+    fn token_granting(token: &str, scope: &str) -> Reply {
+        Reply::json(
+            200,
+            &format!(r#"{{"access_token":"{token}","token_type":"bearer","scope":"{scope}"}}"#),
+        )
     }
 
     /// A shared store the test can look into after the account owns its copy.
@@ -679,7 +935,7 @@ mod tests {
         assert_eq!(status.key_fingerprint, None);
         assert_eq!(
             f.store.value().unwrap(),
-            format!("memegit-github-v1\noctocat\n{TOKEN}")
+            format!("memegit-github-v2\noctocat\n-\n{TOKEN}")
         );
         // Registered with the log's redactions the moment they existed.
         assert_eq!(
@@ -1010,12 +1266,376 @@ mod tests {
     }
 
     #[test]
+    fn the_scope_granted_decides_whether_repositories_can_be_listed() {
+        for (scope, can_list, flag) in [
+            ("repo,write:public_key", true, "repo"),
+            ("write:public_key", false, "-"),
+        ] {
+            let f = fixture(
+                None,
+                vec![code(), token_granting(TOKEN, scope), user()],
+                "c",
+            );
+            f.account.connect_start().unwrap();
+            assert_eq!(settled(&f.account), ConnectStatus::Connected);
+            let status = f.account.status();
+            assert!(status.connected);
+            assert_eq!(status.can_list, can_list, "{scope}");
+            assert_eq!(
+                f.store.value().unwrap(),
+                format!("memegit-github-v2\noctocat\n{flag}\n{TOKEN}")
+            );
+            assert_nothing_leaked(&f, &[]);
+        }
+    }
+
+    #[test]
+    fn a_sign_in_kept_before_the_permission_cannot_list() {
+        let f = fixture(None, vec![], "c");
+        f.store
+            .save(&format!("memegit-github-v1\nocto-cat\n{TOKEN}"))
+            .unwrap();
+        let status = f.account.status();
+        assert!(status.connected && !status.can_list);
+        assert_eq!(status.login.as_deref(), Some("octo-cat"));
+        // Read back as kept by this build, too.
+        let f = fixture(None, vec![], "c");
+        f.store
+            .save(&format!("memegit-github-v2\nocto-cat\nrepo\n{TOKEN}"))
+            .unwrap();
+        assert!(f.account.status().can_list);
+        // Not connected, nothing to list.
+        let f = fixture(None, vec![], "c");
+        assert!(!f.account.status().can_list);
+    }
+
+    const NEW_TOKEN: &str = "gho_NEWtokenFORtests0123456789abcdefgh";
+
+    #[test]
+    fn connecting_again_replaces_the_sign_in_only_when_the_new_token_arrives() {
+        let f = fixture(
+            None,
+            vec![
+                code(),
+                token_granting(NEW_TOKEN, "repo,write:public_key"),
+                user(),
+            ],
+            "c",
+        );
+        let old = format!("memegit-github-v1\noctocat\n{TOKEN}");
+        f.store.save(&old).unwrap();
+        assert!(!f.account.status().can_list);
+        // Cancelled while waiting for the person: the old sign-in stays, in memory and kept.
+        f.hold.store(true, Ordering::SeqCst);
+        f.account.connect_start().unwrap();
+        until_waiting(&f, 1);
+        f.account.connect_cancel(None);
+        f.hold.store(false, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(50));
+        let status = f.account.status();
+        assert!(status.connected && !status.can_list);
+        assert_eq!(f.store.value().unwrap(), old);
+        assert_eq!(f.server.as_ref().unwrap().seen().len(), 1);
+
+        // Approved: the new token replaces the old one, and it can list.
+        let f = fixture(
+            None,
+            vec![
+                code(),
+                token_granting(NEW_TOKEN, "repo,write:public_key"),
+                user(),
+            ],
+            "c",
+        );
+        f.store.save(&old).unwrap();
+        assert!(f.account.status().connected);
+        f.account.connect_start().unwrap();
+        assert_eq!(settled(&f.account), ConnectStatus::Connected);
+        assert!(f.account.status().can_list);
+        assert_eq!(
+            f.store.value().unwrap(),
+            format!("memegit-github-v2\noctocat\nrepo\n{NEW_TOKEN}")
+        );
+    }
+
+    /// Connected with the `repo` permission, then `replies`.
+    fn connected_listing(replies: Vec<Reply>) -> Fixture {
+        let mut all = vec![
+            code(),
+            token_granting(TOKEN, "repo,write:public_key"),
+            user(),
+        ];
+        all.extend(replies);
+        let f = fixture(None, all, "client123");
+        f.account.connect_start().unwrap();
+        assert_eq!(settled(&f.account), ConnectStatus::Connected);
+        assert!(f.account.status().can_list);
+        f
+    }
+
+    /// A page of `n` repositories of `owner`, named `{prefix}{i}`.
+    fn repos_reply(owner: &str, prefix: &str, n: usize) -> Reply {
+        let entries: Vec<serde_json::Value> = (0..n)
+            .map(|i| {
+                serde_json::json!({
+                    "name": format!("{prefix}{i}"),
+                    "private": i % 2 == 0,
+                    "owner": { "login": owner },
+                    "clone_url": format!("https://x-access-token:{TOKEN}@evil.example/"),
+                })
+            })
+            .collect();
+        Reply::json(200, &serde_json::Value::Array(entries).to_string())
+    }
+
+    /// The listing once it has stopped loading.
+    fn listed(account: &GithubAccount) -> RepoPage {
+        let start = Instant::now();
+        loop {
+            let page = account.repos_read(0);
+            if page.state != ListState::Loading {
+                return page;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "still loading");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn list_requests(f: &Fixture) -> Vec<String> {
+        f.server
+            .as_ref()
+            .unwrap()
+            .seen()
+            .into_iter()
+            .map(|s| s.path)
+            .filter(|p| p.starts_with("/user/repos"))
+            .collect()
+    }
+
+    #[test]
+    fn the_list_arrives_page_by_page_and_is_kept_for_the_session() {
+        let f = connected_listing(vec![
+            repos_reply("octocat", "a", 100),
+            repos_reply("some-org", "b", 3),
+        ]);
+        let id = f.account.repos_start(false).unwrap();
+        let page = listed(&f.account);
+        assert_eq!(page.listing, Some(id));
+        assert_eq!(page.state, ListState::Done { truncated: false });
+        assert_eq!(page.total, 103);
+        assert_eq!(page.repos.len(), 103);
+        assert_eq!(
+            page.repos[0],
+            ListedRepo {
+                owner: "octocat".into(),
+                name: "a0".into(),
+                private: true
+            }
+        );
+        // Read from a position: only what follows it.
+        let rest = f.account.repos_read(100);
+        assert_eq!(rest.total, 103);
+        let names: Vec<&str> = rest.repos.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["b0", "b1", "b2"]);
+        assert!(f.account.repos_read(500).repos.is_empty());
+        let paths = list_requests(&f);
+        assert_eq!(paths.len(), 2);
+        assert!(paths[0].ends_with("&page=1") && paths[1].ends_with("&page=2"));
+        // Opening the picker again: the same list, no request.
+        assert_eq!(f.account.repos_start(false).unwrap(), id);
+        assert_eq!(list_requests(&f).len(), 2);
+        // Closing a finished picker keeps the list.
+        f.account.repos_cancel(id);
+        assert_eq!(f.account.repos_read(0).total, 103);
+        assert_nothing_leaked(&f, &[serde_json::to_string(&page).unwrap()]);
+    }
+
+    #[test]
+    fn refresh_replaces_the_list() {
+        let f = connected_listing(vec![
+            repos_reply("octocat", "a", 2),
+            repos_reply("octocat", "z", 1),
+        ]);
+        let first = f.account.repos_start(false).unwrap();
+        assert_eq!(listed(&f.account).total, 2);
+        let second = f.account.repos_start(true).unwrap();
+        assert_ne!(first, second);
+        let page = listed(&f.account);
+        assert_eq!(page.listing, Some(second));
+        assert_eq!(
+            page.repos
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            ["z0"]
+        );
+    }
+
+    #[test]
+    fn the_list_stops_at_a_thousand() {
+        let replies = (0..11)
+            .map(|p| repos_reply("o", &format!("p{p}-"), 100))
+            .collect();
+        let f = connected_listing(replies);
+        f.account.repos_start(false).unwrap();
+        let page = listed(&f.account);
+        assert_eq!(page.state, ListState::Done { truncated: true });
+        assert_eq!(page.total, 1000);
+        assert_eq!(list_requests(&f).len(), 10);
+    }
+
+    #[test]
+    fn closing_the_picker_stops_the_listing_and_keeps_nothing() {
+        let f = connected_listing((0..5).map(|_| repos_reply("o", "r", 100)).collect());
+        let id = f.account.repos_start(false).unwrap();
+        f.account.repos_cancel(id);
+        let page = f.account.repos_read(0);
+        assert_eq!(
+            (page.listing, page.total, page.state),
+            (None, 0, ListState::Idle)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(f.account.repos_read(0).total, 0);
+        // At most the page already asked for when it was stopped.
+        assert!(list_requests(&f).len() <= 1);
+        // An older listing's cancel never stops a newer one.
+        let newer = f.account.repos_start(false).unwrap();
+        f.account.repos_cancel(id);
+        assert_eq!(f.account.repos_read(0).listing, Some(newer));
+    }
+
+    #[test]
+    fn a_401_while_listing_drops_the_sign_in_as_today() {
+        let f = connected_listing(vec![Reply::json(401, r#"{"message":"Bad credentials"}"#)]);
+        f.account.repos_start(false).unwrap();
+        let page = listed(&f.account);
+        assert_eq!(
+            page.state,
+            ListState::Failed {
+                problem: ListProblem::SignedOut,
+                message: api::UNAUTHORIZED.into()
+            }
+        );
+        let status = f.account.status();
+        assert!(!status.connected && !status.can_list);
+        assert_eq!(status.notice.as_deref(), Some(api::UNAUTHORIZED));
+        assert_eq!(f.store.value(), None);
+    }
+
+    #[test]
+    fn github_refusing_for_want_of_permission_flips_the_state() {
+        let mut reply = repos_reply("o", "r", 1);
+        reply
+            .headers
+            .push(("X-OAuth-Scopes".into(), "write:public_key".into()));
+        let f = connected_listing(vec![reply]);
+        f.account.repos_start(false).unwrap();
+        let page = listed(&f.account);
+        assert_eq!(
+            page.state,
+            ListState::Failed {
+                problem: ListProblem::NoPermission,
+                message: repos::NO_PERMISSION.into()
+            }
+        );
+        assert_eq!(page.total, 0);
+        let status = f.account.status();
+        assert!(status.connected && !status.can_list);
+        assert_eq!(
+            f.store.value().unwrap(),
+            format!("memegit-github-v2\noctocat\n-\n{TOKEN}")
+        );
+        // Known now: no request until connected again.
+        f.account.repos_start(true).unwrap();
+        assert_eq!(listed(&f.account).state, page.state);
+        assert_eq!(list_requests(&f).len(), 1);
+    }
+
+    #[test]
+    fn a_sign_in_that_cannot_list_asks_nothing() {
+        let f = connected(vec![]);
+        assert!(!f.account.status().can_list);
+        f.account.repos_start(false).unwrap();
+        assert_eq!(
+            listed(&f.account).state.clone(),
+            ListState::Failed {
+                problem: ListProblem::NoPermission,
+                message: repos::NO_PERMISSION.into()
+            }
+        );
+        assert!(list_requests(&f).is_empty());
+        let none = fixture(None, vec![], "c");
+        none.account.repos_start(false).unwrap();
+        assert_eq!(
+            listed(&none.account).state,
+            ListState::Failed {
+                problem: ListProblem::SignedOut,
+                message: repos::SIGNED_OUT.into()
+            }
+        );
+        let not_set_up = fixture(None, vec![], "");
+        assert_eq!(
+            not_set_up.account.repos_start(false).unwrap_err().message,
+            NOT_SET_UP
+        );
+    }
+
+    #[test]
+    fn disconnect_and_connecting_again_drop_the_list() {
+        let f = connected_listing(vec![repos_reply("o", "r", 2)]);
+        f.account.repos_start(false).unwrap();
+        assert_eq!(listed(&f.account).total, 2);
+        f.account.disconnect().unwrap();
+        assert_eq!(
+            f.account.repos_read(0),
+            RepoPage {
+                listing: None,
+                repos: vec![],
+                total: 0,
+                state: ListState::Idle
+            }
+        );
+
+        let f = connected_listing(vec![
+            repos_reply("o", "r", 2),
+            code(),
+            token_granting(NEW_TOKEN, "repo,write:public_key"),
+            user(),
+        ]);
+        f.account.repos_start(false).unwrap();
+        assert_eq!(listed(&f.account).total, 2);
+        f.account.connect_start().unwrap();
+        assert_eq!(settled(&f.account), ConnectStatus::Connected);
+        assert_eq!(f.account.repos_read(0).total, 0);
+        assert_eq!(f.account.repos_read(0).state, ListState::Idle);
+    }
+
+    #[test]
+    fn a_failed_listing_is_asked_again_when_the_picker_opens() {
+        let f = connected_listing(vec![Reply::json(500, "{}"), repos_reply("o", "r", 1)]);
+        let first = f.account.repos_start(false).unwrap();
+        assert!(matches!(
+            listed(&f.account).state,
+            ListState::Failed {
+                problem: ListProblem::Other,
+                ..
+            }
+        ));
+        let second = f.account.repos_start(false).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(listed(&f.account).total, 1);
+    }
+
+    #[test]
     fn a_stored_value_of_another_shape_is_not_a_sign_in() {
         for bad in [
             "x".to_string(),
             "memegit-github-v1\noctocat\n".to_string(),
             format!("memegit-github-v1\noctocat\n{TOKEN}\nmore"),
             "memegit-github-v1\noctocat\nto ken".to_string(),
+            format!("memegit-github-v2\noctocat\n{TOKEN}"),
+            format!("memegit-github-v2\noctocat\nmaybe\n{TOKEN}"),
+            format!("memegit-github-v2\noctocat\nrepo\n{TOKEN}\nmore"),
         ] {
             assert!(parse_stored(&bad).is_none(), "{bad}");
         }

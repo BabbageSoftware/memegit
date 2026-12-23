@@ -4,6 +4,7 @@
 //! - [`device_flow`]: asks GitHub for a code, then waits for the person to approve it.
 //! - [`api`]: the two calls the token is used for, `GET /user` and `POST /user/keys`.
 //! - [`key`]: the key pair in the app's folder, made by `/usr/bin/ssh-keygen`.
+//! - [`repos`]: one page of the person's repositories, `GET /user/repos`.
 //! - [`account`]: the sign-in's state, what the interface is told, and the order of
 //!   the steps; the token lives in a [`SecretStore`] (the Keychain) and nowhere else.
 //!
@@ -20,19 +21,26 @@ pub mod api;
 pub mod device_flow;
 mod http;
 pub mod key;
+pub mod repos;
 #[cfg(test)]
 mod test_server;
 
 pub use account::{ConnectStatus, GithubAccount, GithubStatus};
 pub use http::Endpoints;
+pub use repos::{ListProblem, ListState, ListedRepo, RepoPage};
 
 /// The public client id of the OAuth App memegit signs in with ("Enable Device Flow"
 /// ticked), registered by the owner on 2026-12-23. It is public, not a secret. When it is
 /// empty the feature says it is not set up in this build and offers nothing.
 pub const GITHUB_CLIENT_ID: &str = "Ov23li8MhcuWBqNvqCry";
 
-/// The one permission asked for: adding a public key to the account.
-pub const SCOPE: &str = "write:public_key";
+/// The permissions asked for, in one request (GitHub takes them space-separated): adding
+/// a public key to the account, and `repo`, used only to list the person's repositories
+/// (see `docs/superpowers/specs/2026-12-23-remote-management-design.md`).
+pub const SCOPE: &str = "write:public_key repo";
+
+/// The scope that lets a sign-in list the person's repositories, private ones included.
+pub const LIST_SCOPE: &str = "repo";
 
 /// Where the person enters the code. The only address memegit opens in the browser.
 pub const DEVICE_PAGE: &str = "https://github.com/login/device";

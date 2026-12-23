@@ -127,6 +127,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::github::github_generate_key,
             commands::github::github_remove_key,
             commands::github::github_disconnect,
+            commands::github::github_repos_start,
+            commands::github::github_repos_read,
+            commands::github::github_repos_cancel,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()
