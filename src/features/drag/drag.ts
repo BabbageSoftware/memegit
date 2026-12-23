@@ -71,7 +71,12 @@ export type DropTarget = {
   drop: (source: DragSource, at: DropAt, x: number, y: number) => void;
 };
 
-/** Part of the window that shows names: what takes a drop at a point in the window, or null. */
+/**
+ * Part of the window that shows names: what takes a drop at a point in the window, or null.
+ * The contract every surface keeps (the working row's rectangle too): a surface answers null
+ * for a point outside its visible box or while inert. It is asked for every point in the
+ * window, not only for points over it.
+ */
 export type DropSurface = { hit: (x: number, y: number) => DropAt | null };
 
 const targets = new Map<RepoId, DropTarget>();

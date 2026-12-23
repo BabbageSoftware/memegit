@@ -2083,6 +2083,41 @@ describe("dragging from the graph", () => {
     expect(dropAt(3, (plus.args[1] as number) + 2, at(3))).toBeNull();
   });
 
+  test("the graph's surface answers nothing outside its visible box: above, below, left, right; nor while inert", async () => {
+    recordCalls();
+    // `feature` on row 3 and on row 30, which lies below a box 600 px tall.
+    core.rowAt = (i) => (i === 3 || i === 30 ? { ...row(i), refs: [{ name: "feature", kind: "Local" }] } : row(i));
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} refs={() => refsOf("main")} refsWidth={160} />);
+    await frame();
+    await frame();
+    await frame();
+    const [feature] = pillsOn(3);
+    const LEFT = 50;
+    const TOP = 100;
+    scroller().getBoundingClientRect = () => new DOMRect(LEFT, TOP, 800, VIEWPORT);
+    const x = LEFT + feature.x + 2;
+    expect(dropAt(3, x, TOP + at(3))).toEqual(branchAt("feature"));
+    // Below the box: the point maps to row 30, out of view.
+    expect(dropAt(3, x, TOP + at(30))).toBeNull();
+    // Scrolled four rows: row 3 is hidden above the box, and a point above the box maps to it.
+    scroller().scrollTop = 4 * ROW_HEIGHT;
+    fireEvent.scroll(scroller());
+    await frame();
+    expect(dropAt(3, x, TOP - 20)).toBeNull();
+    expect(dropAt(3, x, TOP - 1)).toBeNull();
+    // Row 30 in view again inside the box answers; left and right of the branch column do not.
+    const y30 = TOP + at(30) - 4 * ROW_HEIGHT - VIEWPORT / 2;
+    scroller().scrollTop = 4 * ROW_HEIGHT + VIEWPORT / 2;
+    fireEvent.scroll(scroller());
+    await frame();
+    expect(dropAt(3, x, y30)).toEqual(branchAt("feature"));
+    expect(dropAt(3, LEFT - 1, y30)).toBeNull();
+    expect(dropAt(3, LEFT + 160, y30)).toBeNull();
+    // Inert under an open diff.
+    scroller().parentElement!.parentElement!.setAttribute("inert", "");
+    expect(dropAt(3, x, y30)).toBeNull();
+  });
+
   /** The rings drawn in the last frame: accent round rects 22 px tall. */
   const rings = () => calls.filter((c) => c.name === "roundRect" && c.args[3] === 22);
 

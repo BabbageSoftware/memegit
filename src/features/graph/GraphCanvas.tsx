@@ -1097,9 +1097,8 @@ class GraphView {
   }
 
   /** The row at a window point and the label drawn there (null: none); null for no loaded row or the scrollbar. */
-  private pointAt(clientX: number, clientY: number): { row: GraphRow; label: RefLabel | null } | null {
+  private pointAt(clientX: number, clientY: number, box = this.scroller.getBoundingClientRect()): { row: GraphRow; label: RefLabel | null } | null {
     const s = this.scroller;
-    const box = s.getBoundingClientRect();
     const x = clientX - box.left;
     const width = s.clientWidth;
     if (x >= width - SCROLLBAR) return null;
@@ -1111,10 +1110,17 @@ class GraphView {
     return { row, label: labelAt(row, x, this.refsWidth, this.current, ghost, this.text) };
   }
 
-  /** The drop surface: the local branch whose pill is at a window point; nothing while the graph is inert. */
+  /**
+   * The drop surface: the local branch whose pill is at a window point; nothing outside the
+   * branch column's visible box (a row scrolled out of view is not there) or while the graph
+   * is inert.
+   */
   private dropAt(clientX: number, clientY: number): DropAt | null {
-    if (this.scroller.closest("[inert]") !== null) return null;
-    const label = this.pointAt(clientX, clientY)?.label;
+    const s = this.scroller;
+    if (s.closest("[inert]") !== null) return null;
+    const box = s.getBoundingClientRect();
+    if (clientX < box.left || clientX >= box.left + this.refsWidth || clientY < box.top || clientY >= box.top + s.clientHeight) return null;
+    const label = this.pointAt(clientX, clientY, box)?.label;
     if (!label || label.kind !== "Local") return null;
     return { kind: "Branch", name: label.name, current: label.name === this.headBranch() };
   }
