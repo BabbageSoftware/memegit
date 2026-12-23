@@ -666,3 +666,35 @@ test("the graph's scrollbar width reaches the History section as a variable", as
   await frame();
   expect(history().style.getPropertyValue("--mg-scrollbar")).toBe("15px");
 });
+
+test("before the first references read, the changes' top line and the graph's tick use the tab's own head", async () => {
+  const seen = textCanvas();
+  // The references are never read in this test.
+  commands.refsList.mockReturnValue(new Promise(() => {}));
+  const rowsServed = commands.graphRows.getMockImplementation()!;
+  commands.graphRows.mockImplementation(async (id: number, start: number, end: number) => {
+    const page = await rowsServed(id, start, end);
+    return {
+      ...page,
+      rows: page.rows.map((r: GraphRow) =>
+        r.oid === oidOf(0)
+          ? {
+              ...r,
+              refs: [
+                { name: "HEAD", kind: "Head" },
+                { name: "main", kind: "Local" },
+              ],
+            }
+          : r,
+      ),
+    };
+  });
+  render(<Workspace repoId={5} head={{ Branch: "main" }} onError={() => {}} />);
+  await frame();
+  await frame();
+  await frame();
+  const words = await screen.findByText("1 changed file on");
+  expect(words.nextElementSibling!.textContent).toBe("main");
+  expect(seen.texts).toContain("✓ main");
+  expect(seen.texts).not.toContain("HEAD");
+});

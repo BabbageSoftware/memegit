@@ -409,6 +409,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
             onError={onError}
             onMenu={(commit, x, y) => setMenu({ kind: "Commit", commit, x, y })}
             refs={bench.refs}
+            head={head}
             refsWidth={refsCol}
             onGraphWidth={showGraphWidth}
             onLeaveTop={() => {
@@ -436,7 +437,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               </div>
             </>
           ) : (
-            <ChangesPanel repoId={repoId} diffHost={diffHost} head={refsShown?.head ?? null} />
+            <ChangesPanel repoId={repoId} diffHost={diffHost} head={refsShown?.head ?? head} />
           )}
         </aside>
       </div>

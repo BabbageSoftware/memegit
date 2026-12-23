@@ -27,7 +27,7 @@
  * The rows are drawn in columns (`draw.ts`); the branch column's width comes from the owner
  * (`refsWidth`), and the graph column's, which grows with the lanes seen, is told to the
  * owner when it changes (`onGraphWidth`), never per frame. Which branch is current is
- * read from `refs` on each render: a change (a switch between two branches at one
+ * read from `refs` on each render (before the first read, from the tab's own `head`): a change (a switch between two branches at one
  * commit changes no row) or a new branch column width schedules one frame.
  *
  * A press on a row may become a drag (`drag/drag.ts`) of that row's commit, or of the
@@ -40,7 +40,7 @@
  * itself), so it gives the scroller the focus itself.
  */
 import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
-import { commands, type GraphLength, type GraphRow, type GraphScope, type RefLabel, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
+import { commands, type GraphLength, type GraphRow, type GraphScope, type HeadState, type RefLabel, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
 import { watchPress, type DragSource } from "../drag/drag";
@@ -108,6 +108,8 @@ type Props = {
   onLeaveTop?: () => void;
   /** The references as last read: which local branch is current (its pill is ticked and drags the commit). */
   refs?: () => Refs_Serialize | null;
+  /** The tab's own head: which local branch is current until the references are read. */
+  head?: HeadState | null;
   /** The branch column's width, in CSS pixels (`REFS_DEFAULT` when not given). */
   refsWidth?: number;
   /**
@@ -119,10 +121,13 @@ type Props = {
   ref?: Ref<GraphHandle>;
 };
 
-/** The current local branch in `refs`; null when HEAD is detached or unborn, or nothing is read yet. */
-function headBranch(refs: Refs_Serialize | null | undefined): string | null {
-  const head = refs?.head;
-  return head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
+/**
+ * The current local branch: from `refs` once read, else from the tab's own `head`; null
+ * when HEAD is detached or unborn, or neither is known.
+ */
+function headBranch(refs: Refs_Serialize | null | undefined, head: HeadState | null | undefined): string | null {
+  const now = refs?.head ?? head;
+  return now && "Branch" in now && now.Branch !== undefined ? now.Branch : null;
 }
 
 /**
@@ -134,7 +139,7 @@ const END_LEFT = `calc(var(--mg-refs-col) + var(--mg-graph-col, ${GRAPH_MIN}px) 
 /** The rightmost px of the scroller, where the scrollbar is drawn: no drag starts there. */
 const SCROLLBAR = 16;
 
-type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs" | "onGraphWidth"> & {
+type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs" | "head" | "onGraphWidth"> & {
   onLive: (text: string) => void;
   /**
    * The line below the last row, and its row; `null` when the graph is not cut and is
@@ -154,6 +159,7 @@ export function GraphCanvas({
   onInfo,
   onLeaveTop,
   refs,
+  head,
   refsWidth = REFS_DEFAULT,
   onGraphWidth,
   ref,
@@ -164,8 +170,8 @@ export function GraphCanvas({
   const viewRef = useRef<GraphView | null>(null);
   const [live, setLive] = useState("");
   const [end, setEnd] = useState<{ row: number; text: string } | null>(null);
-  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, onGraphWidth, onLive: setLive, onEnd: setEnd });
-  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, onGraphWidth, onLive: setLive, onEnd: setEnd };
+  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onLive: setLive, onEnd: setEnd });
+  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onLive: setLive, onEnd: setEnd };
   const selected = useRef(selectedOid);
   selected.current = selectedOid;
   const restoreTop = useRef(scrollTop);
@@ -196,7 +202,7 @@ export function GraphCanvas({
   // On every render: the references may have been read again (the owner renders then).
   // One compare when the current branch is unchanged.
   useEffect(() => {
-    viewRef.current?.setCurrent(headBranch(refs?.()));
+    viewRef.current?.setCurrent(headBranch(refs?.(), head));
   });
 
   useImperativeHandle(
@@ -723,9 +729,7 @@ class GraphView {
   private draggable(label: RefLabel): boolean {
     if (label.kind === "Remote" || label.kind === "Tag") return true;
     if (label.kind !== "Local") return false;
-    const head = this.hooks.current.refs?.()?.head;
-    const current = head && "Branch" in head ? head.Branch : undefined;
-    return label.name !== current;
+    return label.name !== headBranch(this.hooks.current.refs?.(), this.hooks.current.head);
   }
 
   /** Opens the menu of the row at a point; true when there is a row there. */
