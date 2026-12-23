@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
@@ -16,7 +17,7 @@ vi.mock("../../ipc/bindings", () => ({ commands }));
 vi.mock("../oplog/Notice", () => ({ notifyError: (e: unknown) => notices.errors.push(e) }));
 
 import { NOT_SET_UP, KEY_REMOVED, GithubSection } from "./GithubSection";
-import { POLL_MS } from "./ConnectDialog";
+import { ConnectDialog, POLL_MS, STOPPED } from "./ConnectDialog";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 const status = (s: Partial<{ set_up: boolean; connected: boolean; login: string | null; key_fingerprint: string | null; notice: string | null }>) => ({
@@ -32,7 +33,7 @@ const FP = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
 beforeEach(() => {
   vi.clearAllMocks();
   notices.errors = [];
-  commands.githubConnectStart.mockResolvedValue(null);
+  commands.githubConnectStart.mockResolvedValue(7);
   commands.githubConnectCancel.mockResolvedValue(null);
   commands.githubOpenDevicePage.mockResolvedValue(null);
 });
@@ -170,7 +171,60 @@ test("Cancel stops the connect and closes the dialog", async () => {
   await settle();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(commands.githubConnectCancel).toHaveBeenCalledTimes(1);
+  expect(commands.githubConnectCancel.mock.calls).toEqual([[7]]);
+});
+
+test("Escape stops the connect and closes the dialog", async () => {
+  commands.githubConnectStatus.mockResolvedValue({ Waiting: { user_code: "WDJB-MJHT" } });
+  await openDialog();
+  await settle();
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(commands.githubConnectCancel.mock.calls).toEqual([[7]]);
+});
+
+test("the core's connect stopping underneath ends the dialog with a sentence", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  commands.githubConnectStatus.mockResolvedValueOnce({ Waiting: { user_code: "WDJB-MJHT" } }).mockResolvedValue("Idle");
+  await openDialog();
+  await settle();
+  expect(screen.getByTestId("github-user-code")).toBeTruthy();
+  await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS)));
+  expect(screen.getByRole("alert").textContent).toBe(STOPPED);
+  const polls = commands.githubConnectStatus.mock.calls.length;
+  await act(async () => void (await vi.advanceTimersByTimeAsync(3 * POLL_MS)));
+  expect(commands.githubConnectStatus.mock.calls.length).toBe(polls);
+});
+
+test("mounted twice (StrictMode): one connect alive, the code shown, polling, and closing cancels it", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const order: string[] = [];
+  let next = 0;
+  commands.githubConnectStart.mockImplementation(() => {
+    next += 1;
+    order.push(`start ${next}`);
+    return Promise.resolve(next);
+  });
+  commands.githubConnectCancel.mockImplementation((id: number) => {
+    order.push(`cancel ${id}`);
+    return Promise.resolve(null);
+  });
+  commands.githubConnectStatus.mockResolvedValue({ Waiting: { user_code: "WDJB-MJHT" } });
+  const view = render(
+    <StrictMode>
+      <ConnectDialog onConnected={() => {}} onClose={() => {}} />
+    </StrictMode>,
+  );
+  await settle();
+  await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS)));
+  expect(screen.getByTestId("github-user-code").textContent).toBe("WDJB-MJHT");
+  expect(commands.githubConnectStatus.mock.calls.length).toBeGreaterThanOrEqual(2);
+  // The first mount's connect is cancelled by its own id; the second stays alive.
+  expect(order).toEqual(["start 1", "start 2", "cancel 1"]);
+  view.unmount();
+  await settle();
+  expect(order).toEqual(["start 1", "start 2", "cancel 1", "cancel 2"]);
 });
 
 test("a refused start says why in the dialog", async () => {
