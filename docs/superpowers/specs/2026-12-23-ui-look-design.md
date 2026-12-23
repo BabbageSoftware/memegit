@@ -342,3 +342,40 @@ modified letter in the light theme if lane 2 fails contrast on `surface`.
   title; it follows the steps the palette's Undo follows.
 - N in the top line counts different paths.
 - Dark muted text is `#a0a9b8` so it keeps 4.5:1 on a selected row.
+
+## Settled by the review of the whole restyle
+
+The five parts were built side by side; the review of the whole found what no part owned.
+
+- **Bars meet across the panes.** Each pane's first bar is 30 px on `surface` (the filter,
+  the search bar, the top line of the changes); the second is 26 px on `raised` (section
+  headings, the graph's heading line, the list headings). The heading line is 26 px, not 24.
+- **The search field and the filter are one kind of field**: on `raised`, 22 px tall in
+  their bars, the same corners, the same focus mark.
+- **Every divider between regions and rows uses `line`**, in the files no part owned too
+  (bottom panel, diff, terminal, log rows, banners, notices, palette, menus).
+- **A failure is written in the danger colour**, not the accent, which is no longer a
+  warning colour. Marks that ask for attention without being failures use `warn`.
+- **The graph column is at least 56 px wide**, so its caption is whole and a band is
+  visible in a straight history. The 40 % cap still wins in a narrow graph.
+- **`COMMIT MESSAGE` keeps its room** when author and date are hidden.
+- **The selection is a neutral tint** (the text colour at low opacity), so a selected row
+  does not read as a wider band of the first lane.
+- **Pills are 18 px tall** in the 28 px row.
+- **The active tab is `raised`**, joining the toolbar under it.
+- **The commit box is shorter**: the description starts at two lines; tighter padding.
+- **A text of several lines pasted into the summary** is split as an arriving message is,
+  when the description is empty.
+- **Focus on every field is the accent outline** the filter has; a focused pane divider
+  fills its 5 px.
+- **Light-theme colours nudged for 4.5:1** on `raised` and on a selected row; the pairs
+  are now tested.
+- **`No reference matches.`** is said through a region that is always in the document.
+- **Before the first references read** the changes' top line and the graph's tick use the
+  tab's own head, as the toolbar does.
+- The repository's name is larger than its caption. The end line of the graph starts
+  where messages start. `AUTHOR` and `DATE` allow for a classic scrollbar.
+- Left as they are, for the owner: the words of the column captions and the toolbar's
+  captions; text glyphs (`×`, `⋯`, `↺ + −`) beside the drawn icons; Pull/Stash and
+  Push/Pop looking alike without their captions; a covered sticky heading's button can
+  hold the focus unseen.
