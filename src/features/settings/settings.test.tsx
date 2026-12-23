@@ -15,6 +15,7 @@ const commands = vi.hoisted(() => ({
   settingsSetAutoFetchSeconds: vi.fn((seconds: number) => Promise.resolve(seconds === 0 ? 0 : Math.min(Math.max(seconds, 10), 3600))),
   promptCurrent: vi.fn(() => Promise.resolve([])),
   promptAnswer: vi.fn(() => Promise.resolve(null)),
+  githubStatus: vi.fn(() => Promise.resolve({ set_up: false, connected: false, login: null, key_fingerprint: null, notice: null })),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const prompts = vi.hoisted(() => ({ map: new Map<string, Listener[]>() }));

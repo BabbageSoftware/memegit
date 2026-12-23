@@ -864,9 +864,7 @@ async fn a_command_whose_prompts_are_refused_never_reaches_the_helper() {
     let env = EnvSource::fixed(isolated_env(&repo));
     let s = setup_with(repo, env, Some(PathBuf::from("/opt/askpass-helper")));
     let mut command = cmd(&["-c", "alias.e=!env", "e"]);
-    command.prompts = memegit_core::write::runner::Prompts::Refuse {
-        ssh_configured: false,
-    };
+    command.prompts = memegit_core::write::runner::Prompts::Refuse;
     let out = s.writer.run(command).await.unwrap();
     let env = parse_env(&out.stdout);
     let no_answer = platform::no_answer_program();
@@ -874,7 +872,7 @@ async fn a_command_whose_prompts_are_refused_never_reaches_the_helper() {
     assert_eq!(env["GIT_ASKPASS"], no_answer);
     assert_eq!(env["SSH_ASKPASS"], no_answer);
     assert_eq!(env["GIT_TERMINAL_PROMPT"], "0");
-    assert!(env["GIT_SSH_COMMAND"].ends_with("-o BatchMode=yes"));
+    assert_eq!(env["GIT_SSH_COMMAND"], "ssh -o BatchMode=yes");
     assert!(!env.contains_key("MEMEGIT_ASKPASS_TOKEN"));
 }
 

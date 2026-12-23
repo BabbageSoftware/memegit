@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use crate::prompt::PromptOperation;
-use crate::write::remote_ops::NO_PROGRAM_TRANSPORTS;
+use crate::write::remote_ops::{NO_PROGRAM_TRANSPORTS, remote_addresses};
 use crate::write::runner::{Prompts, epoch_ms};
 use crate::write::{CancelToken, GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Result};
@@ -85,8 +85,8 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
         Err(e) if e.kind == ErrorKind::Cancelled => return BackgroundFetch::Cancelled,
         Err(e) => return BackgroundFetch::Failed(e),
     };
-    let ssh_configured = match turn.repo().gix_for_read() {
-        Ok(gix) => gix.config_snapshot().string("core.sshCommand").is_some(),
+    let addresses = match remote_addresses(turn, std::slice::from_ref(&active)) {
+        Ok(addresses) => addresses,
         Err(e) => return BackgroundFetch::Failed(e),
     };
     let before = match snapshot(turn) {
@@ -100,7 +100,8 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
         .collect();
     args.extend(["fetch", "--prune", "--progress", "--", active.as_str()].map(String::from));
     let mut cmd = GitCmd::new(args.clone());
-    cmd.prompts = Prompts::Refuse { ssh_configured };
+    cmd.prompts = Prompts::Refuse;
+    cmd.remote_addresses = addresses;
     cmd.unlogged = true;
     // Every exit code comes back as output, so a failure is logged with its code.
     cmd.ok_codes = (0..=255).collect();
@@ -150,9 +151,7 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
 /// remote` lists (run unlogged), by the in-process resolver. `None` with no usable remote.
 async fn active_remote(turn: &WriteTurn<'_>) -> Result<Option<String>> {
     let mut cmd = GitCmd::new(["remote"]);
-    cmd.prompts = Prompts::Refuse {
-        ssh_configured: true,
-    };
+    cmd.prompts = Prompts::Refuse;
     cmd.unlogged = true;
     let out = turn.run(cmd).await?;
     let remotes: Vec<String> = String::from_utf8_lossy(&out.stdout)

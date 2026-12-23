@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use memegit_core::github::GithubAccount;
 use memegit_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore};
 use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::GitLocation;
@@ -239,6 +240,9 @@ pub struct AppState {
     /// The folder the clone picker returned last in this run; a clone goes only there.
     /// Lock order: taken alone, and no other lock is taken while it is held.
     clone_dest: Mutex<Option<PathBuf>>,
+    /// The GitHub sign-in, made the first time the interface asks about it (never at
+    /// launch, so the Keychain is not read before the first window).
+    github: OnceLock<Arc<GithubAccount>>,
 }
 
 /// The open terminal sessions by their id, each with the tab it belongs to.
@@ -427,6 +431,7 @@ impl AppState {
             ops: Mutex::new(HashMap::new()),
             terminals: Mutex::new(Terminals::default()),
             clone_dest: Mutex::new(None),
+            github: OnceLock::new(),
             graphs: Mutex::new(Graphs::default()),
             graph_listener: Arc::new(OnceLock::new()),
             steps_listener: Arc::new(OnceLock::new()),
@@ -527,13 +532,11 @@ impl AppState {
             let (hub, askpass) = self.prompts.get().cloned().unzip();
             let runner = self.git().map(|git| {
                 let askpass = askpass.flatten();
-                Arc::new(GitRunner::new(
-                    git,
-                    env.clone(),
-                    oplog.clone(),
-                    askpass,
-                    hub,
-                ))
+                let runner = GitRunner::new(git, env.clone(), oplog.clone(), askpass, hub);
+                if let Some(dir) = self.github_key_dir() {
+                    runner.use_ssh_key(memegit_core::github::key::private_path(&dir));
+                }
+                Arc::new(runner)
             });
             Writes { oplog, runner, env }
         });
@@ -560,6 +563,55 @@ impl AppState {
             Arc::new(writer)
         });
         Ok(writer.clone())
+    }
+
+    /// The folder of the app's own SSH key, next to its settings; `None` in measurement
+    /// mode, which keeps no files.
+    fn github_key_dir(&self) -> Option<PathBuf> {
+        self.config_dir
+            .as_ref()
+            .map(|dir| dir.join(memegit_core::github::key::KEY_FOLDER))
+    }
+
+    /// The GitHub sign-in, made on first use: the token in the Keychain, each secret
+    /// registered with the operation log's redactions.
+    pub fn github(&self) -> Arc<GithubAccount> {
+        self.github
+            .get_or_init(|| {
+                let oplog = self.writes.get().map(|w| w.oplog.clone());
+                GithubAccount::new(
+                    memegit_core::github::GITHUB_CLIENT_ID,
+                    Box::new(memegit_core::platform::github::KeychainStore),
+                    self.github_key_dir(),
+                    move |secret| {
+                        if let Some(oplog) = &oplog {
+                            oplog.add_redaction(secret.to_string());
+                        }
+                    },
+                )
+            })
+            .clone()
+    }
+
+    /// Tests only: the sign-in [`AppState::github`] gives, with `client_id` and `store`
+    /// in place of the build's and the Keychain. Call before anything asks for it.
+    #[cfg(test)]
+    pub fn use_github_store(
+        &self,
+        client_id: &str,
+        store: Box<dyn memegit_core::github::SecretStore>,
+    ) {
+        let oplog = self.writes.get().map(|w| w.oplog.clone());
+        let _ = self.github.set(GithubAccount::new(
+            client_id,
+            store,
+            self.github_key_dir(),
+            move |secret| {
+                if let Some(oplog) = &oplog {
+                    oplog.add_redaction(secret.to_string());
+                }
+            },
+        ));
     }
 
     /// The runner every write shares, for a clone, which has no repository yet.
@@ -3357,5 +3409,50 @@ mod tests {
         rt.block_on(writer.stage(&["a.txt".to_string()])).unwrap();
 
         assert_eq!(*heard.lock().unwrap(), [id]);
+    }
+    /// The GitHub token is kept in the secret store only: not in the settings file, not
+    /// in any file under the app's folder, not in the log, from which it is redacted.
+    /// And nothing of GitHub's is made at launch.
+    #[test]
+    fn the_github_token_reaches_no_file_and_no_log() {
+        use memegit_core::github::{MemoryStore, SecretStore};
+        const TOKEN: &str = "gho_KNOWNtokenFORtests0123456789abcdef";
+        let f = Fixture::new();
+        let state = f.state();
+        state.start_writes(
+            memegit_core::write::EnvSource::fixed(std::env::vars().collect()),
+            |_| {},
+        );
+        assert!(
+            state.github.get().is_none(),
+            "nothing of GitHub's at launch"
+        );
+        let store = MemoryStore::default();
+        store
+            .save(&format!("memegit-github-v1\noctocat\n{TOKEN}"))
+            .unwrap();
+        state.use_github_store("client", Box::new(store));
+        let status = state.github().status();
+        assert!(status.connected);
+        assert!(!serde_json::to_string(&status).unwrap().contains(TOKEN));
+        state.set_theme(crate::settings::Theme::Dark).unwrap();
+        state.open(&f.repo("a")).unwrap();
+        let runner = state.runner().unwrap();
+        assert_eq!(runner.redact(&format!("x {TOKEN} y")), "x [redacted] y");
+        let mut files = vec![f.config()];
+        let mut seen = 0;
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                files.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            } else {
+                seen += 1;
+                let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+                assert!(!text.contains(TOKEN), "{}", path.display());
+            }
+        }
+        assert!(seen > 0, "the settings file was written");
+        for entry in state.oplog_list() {
+            assert!(!entry.command.contains(TOKEN) && !entry.output.contains(TOKEN));
+        }
     }
 }

@@ -108,6 +108,14 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::terminal::term_close,
             commands::auto_fetch::window_visible,
             commands::auto_fetch::fetch_status,
+            commands::github::github_status,
+            commands::github::github_connect_start,
+            commands::github::github_connect_status,
+            commands::github::github_connect_cancel,
+            commands::github::github_open_device_page,
+            commands::github::github_generate_key,
+            commands::github::github_remove_key,
+            commands::github::github_disconnect,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()
