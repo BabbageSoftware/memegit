@@ -207,9 +207,14 @@ export const commands = {
 	 * and Git asks for the password through the credential prompt instead.
 	 */
 	clone: (url: string, dest: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo_Serialize>("clone", { url, dest, opId }, options),
-	/** `git fetch --all --prune` in repository `id`. */
+	/** `git fetch --prune` of the active remote in repository `id`. */
 	fetch: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("fetch", { id, opId }, options),
-	/** `git pull` in repository `id`; the person's Git configuration chooses merge or rebase. */
+	/** `git fetch --all --prune` in repository `id`: every remote. */
+	fetchAll: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("fetch_all", { id, opId }, options),
+	/**
+	 * `git pull` in repository `id`, from the active remote; the person's Git configuration
+	 * chooses merge or rebase.
+	 */
 	pull: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull", { id, opId }, options),
 	/**
 	 * Pushes the current branch of repository `id`, setting its upstream when it has none.
@@ -229,6 +234,12 @@ export const commands = {
 	 * can be undone; nothing is fetched. A refused address or name runs no `git remote add`.
 	 */
 	remoteAdd: (id: RepoId, name: string, url: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_add", { id, name, url, opId }, options),
+	/**
+	 * Makes remote `name` the active remote of repository `id` (the one Fetch, Pull and Push
+	 * work with), as a step that can be undone. A name that is not a configured remote is
+	 * refused before anything is written.
+	 */
+	remoteSetActive: (id: RepoId, name: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_set_active", { id, name, opId }, options),
 	/**
 	 * Whether `url` can be added as a remote (the rule `remote_add` applies): the owner and
 	 * repository it names, or the refusal. Reads and runs nothing.
@@ -1165,7 +1176,7 @@ export type Person = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove";
+export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {
@@ -1302,7 +1313,7 @@ export type PushTarget = PushTarget_Serialize | PushTarget_Deserialize;
 
 /**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
 export type PushTarget_Deserialize = {
-	/**  The remote pushed to. */
+	/**  The remote pushed to: the active remote. */
 	remote: string,
 	/**  The branch on the remote, e.g. `main`. */
 	branch: string,
@@ -1320,7 +1331,7 @@ export type PushTarget_Deserialize = {
 
 /**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
 export type PushTarget_Serialize = {
-	/**  The remote pushed to. */
+	/**  The remote pushed to: the active remote. */
 	remote: string,
 	/**  The branch on the remote, e.g. `main`. */
 	branch: string,
@@ -1387,6 +1398,12 @@ export type Refs_Deserialize = {
 	 *  has been fetched (a remote added a moment ago has none).
 	 */
 	remote_names: string[],
+	/**
+	 *  The active remote, the one Fetch, Pull and Push work with: see
+	 *  [`choose_active_remote`](crate::write::remote_ops::choose_active_remote). `None`
+	 *  when there is no remote.
+	 */
+	active_remote?: string | null,
 };
 
 /**  Every reference the sidebar shows. Lists are sorted by name; stashes newest first. */
@@ -1401,6 +1418,12 @@ export type Refs_Serialize = {
 	 *  has been fetched (a remote added a moment ago has none).
 	 */
 	remote_names: string[],
+	/**
+	 *  The active remote, the one Fetch, Pull and Push work with: see
+	 *  [`choose_active_remote`](crate::write::remote_ops::choose_active_remote). `None`
+	 *  when there is no remote.
+	 */
+	active_remote: string | null,
 };
 
 /**  Something in repository `id` changed; the interface refetches the views `scopes` affect. */
@@ -1623,7 +1646,7 @@ export type StepInfo_Serialize = {
 };
 
 /**  What kind of write a step is. */
-export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "Undo";
+export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "Undo";
 
 /**  A repository's steps, newest first, and what Cmd+Z means. */
 export type StepList = StepList_Serialize | StepList_Deserialize;

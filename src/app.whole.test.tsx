@@ -51,6 +51,7 @@ beforeEach(() => {
       tags: [],
       stashes: [],
       remote_names: ["origin"],
+      active_remote: "origin",
     }),
   );
 });

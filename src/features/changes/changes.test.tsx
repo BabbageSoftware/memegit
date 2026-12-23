@@ -156,6 +156,7 @@ beforeEach(() => {
     tags: [],
     stashes: [],
     remote_names: [],
+    active_remote: null,
   });
   commands.commitDetails.mockResolvedValue({
     oid: HEAD,

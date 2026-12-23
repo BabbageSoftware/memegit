@@ -60,6 +60,10 @@ pub(crate) enum StepArgs {
         name: String,
         url: String,
     },
+    /// The remote made active, as given; empty when outside the remote-name rule.
+    RemoteSetActive {
+        name: String,
+    },
 }
 
 /// The step's title. `head`: where HEAD was when the step started; `op`: the operation in
@@ -132,6 +136,13 @@ pub(crate) fn title(
             StepArgs::RemoteAdd { name, .. } if !name.is_empty() => format!("Add remote {name}"),
             _ => "Add remote".into(),
         },
+        K::RemoteSetActive => match &spec.args {
+            // A name outside the rule is kept empty: see `RepoWriter::remote_set_active`.
+            StepArgs::RemoteSetActive { name } if !name.is_empty() => {
+                format!("Make {name} the active remote")
+            }
+            _ => "Change the active remote".into(),
+        },
         K::Undo => {
             let finish = matches!(spec.args, StepArgs::Undo { finish: true, .. });
             let undone = match (undone, &spec.args) {
@@ -203,9 +214,11 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("unstage_lines", &[StepKind::UnstageLines]),
     ("discard", &[StepKind::Discard]),
     ("fetch", &[StepKind::Fetch]),
+    ("fetch_all", &[StepKind::Fetch]),
     ("pull", &[StepKind::Pull]),
     ("push", &[StepKind::Push]),
     ("remote_add", &[StepKind::RemoteAdd]),
+    ("remote_set_active", &[StepKind::RemoteSetActive]),
     ("stash_save", &[StepKind::StashSave]),
     ("stash_apply", &[StepKind::StashApply]),
     ("stash_pop", &[StepKind::StashPop]),
@@ -231,20 +244,19 @@ pub fn step_lists() -> (Vec<&'static str>, Vec<&'static str>, Vec<&'static str>)
     )
 }
 
-/// The preview keys of the method that files `kind`: its main command is the first
-/// command that matches one of their templates.
-pub(crate) fn main_keys(kind: StepKind) -> &'static [PreviewKey] {
-    let Some(method) = STEPS
+/// The preview keys of the methods that file `kind` (`fetch` and `fetch_all` both file a
+/// fetch): its main command is the first command that matches one of their templates.
+pub(crate) fn main_keys(kind: StepKind) -> Vec<PreviewKey> {
+    STEPS
         .iter()
-        .find(|(_, kinds)| kinds.contains(&kind))
-        .map(|(name, _)| *name)
-    else {
-        return &[];
-    };
-    OPERATIONS
-        .iter()
-        .find(|(name, _)| *name == method)
-        .map_or(&[], |(_, keys)| *keys)
+        .filter(|(_, kinds)| kinds.contains(&kind))
+        .flat_map(|(method, _)| {
+            OPERATIONS
+                .iter()
+                .filter(move |(name, _)| name == method)
+                .flat_map(|(_, keys)| keys.iter().copied())
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -395,6 +407,24 @@ mod tests {
             ),
             "Add remote origin"
         );
+        assert_eq!(
+            t(
+                K::RemoteSetActive,
+                StepArgs::RemoteSetActive {
+                    name: "fork".into()
+                }
+            ),
+            "Make fork the active remote"
+        );
+        assert_eq!(
+            t(
+                K::RemoteSetActive,
+                StepArgs::RemoteSetActive {
+                    name: String::new()
+                }
+            ),
+            "Change the active remote"
+        );
         let undo = |finish| {
             title(
                 &spec(K::Undo, StepArgs::Undo { step: 4, finish }),
@@ -417,5 +447,9 @@ mod tests {
         // An undo's main command is its first action (`MainRule::FirstAction`); its keys
         // are the undo commands' templates.
         assert!(main_keys(StepKind::Undo).contains(&PreviewKey::UndoMoveBranch));
+        assert_eq!(
+            main_keys(StepKind::Fetch),
+            &[PreviewKey::Fetch, PreviewKey::FetchAll]
+        );
     }
 }

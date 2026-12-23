@@ -105,7 +105,7 @@ async fn clone_into(
     state.open(repo.workdir())
 }
 
-/// `git fetch --all --prune` in repository `id`.
+/// `git fetch --prune` of the active remote in repository `id`.
 #[tauri::command]
 pub async fn fetch(
     app: AppHandle,
@@ -122,7 +122,25 @@ pub async fn fetch(
     result
 }
 
-/// `git pull` in repository `id`; the person's Git configuration chooses merge or rebase.
+/// `git fetch --all --prune` in repository `id`: every remote.
+#[tauri::command]
+pub async fn fetch_all(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    op_id: String,
+) -> Result<(), CoreError> {
+    let op = state.op_begin(&op_id)?;
+    let writer = state.writer(id)?;
+    let result = writer
+        .fetch_all(Some(op.id()), op_progress(&app, &op_id), op.cancel_token())
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    result
+}
+
+/// `git pull` in repository `id`, from the active remote; the person's Git configuration
+/// chooses merge or rebase.
 #[tauri::command]
 pub async fn pull(
     app: AppHandle,
@@ -194,6 +212,25 @@ pub async fn remote_add(
     let writer = state.writer(id)?;
     let result = state
         .run_as_op(op_id.as_deref(), writer.remote_add(&name, &url))
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    result
+}
+
+/// Makes remote `name` the active remote of repository `id` (the one Fetch, Pull and Push
+/// work with), as a step that can be undone. A name that is not a configured remote is
+/// refused before anything is written.
+#[tauri::command]
+pub async fn remote_set_active(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    name: String,
+    op_id: Option<String>,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.remote_set_active(&name))
         .await;
     repo_changed(&app, id, vec![ChangeScope::Refs]);
     result

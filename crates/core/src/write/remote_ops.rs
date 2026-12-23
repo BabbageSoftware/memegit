@@ -276,9 +276,39 @@ fn claim_destination(dest: &Path, claim_name: ClaimName) -> Result<Claim> {
 }
 
 impl RepoWriter {
+    /// `git fetch --prune -- <active>`: fetches the active remote (see
+    /// [`choose_active_remote`]) and removes its remote branches that are gone from it. A
+    /// repository with no remotes succeeds having done nothing.
+    pub async fn fetch(
+        &self,
+        op_id: Option<&str>,
+        on_progress: impl Fn(Progress) + Send + 'static,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        let spec = StepSpec {
+            kind: StepKind::Fetch,
+            args: StepArgs::None,
+        };
+        self.step_cancellable(spec, cancel, async |turn| {
+            let remotes = remote_names(turn, cancel).await?;
+            let Some(active) = active_remote(turn, &remotes, cancel).await? else {
+                return Ok(());
+            };
+            let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
+            args.extend(["fetch", "--prune", "--progress", "--", active.as_str()]);
+            let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+            let result = turn
+                .run_as(cmd, PromptOperation::Fetch, op_id, cancel)
+                .await;
+            flush(&pacer);
+            result.map(|_| ())
+        })
+        .await
+    }
+
     /// `git fetch --all --prune`: fetches every remote and removes remote branches that
     /// are gone from it. A repository with no remotes succeeds having done nothing.
-    pub async fn fetch(
+    pub async fn fetch_all(
         &self,
         op_id: Option<&str>,
         on_progress: impl Fn(Progress) + Send + 'static,
@@ -304,16 +334,21 @@ impl RepoWriter {
         .await
     }
 
-    /// `git pull --progress`: the person's configuration (`pull.rebase`, `pull.ff`)
-    /// decides between merge, rebase and fast-forward only; with none set and diverged
-    /// histories, Git's own message is returned. `Conflicts` when it stops with
-    /// conflicted paths; a stop without one is `GitFailed`, the operation left in
-    /// progress as Git left it.
+    /// Pulls into the current branch. A branch whose upstream is on the active remote
+    /// (see [`choose_active_remote`]) runs `git pull --progress`, as configured; any other
+    /// branch (no upstream, an upstream on another remote, a local upstream) pulls the
+    /// branch of its own name from the active remote (`git pull --progress -- <active>
+    /// refs/heads/<branch>`), its upstream setting untouched. With no remote at all, a
+    /// branch with an upstream (a local one) pulls it as configured.
     ///
-    /// Refused before Git runs on a detached HEAD, on a branch with no upstream
-    /// (`branch.<name>.remote` and `.merge`), and while a merge, rebase, cherry-pick or
-    /// revert is in progress. A branch with no commits yet whose upstream is set (a clone
-    /// of an empty repository) pulls like any other.
+    /// The person's configuration (`pull.rebase`, `pull.ff`) decides between merge,
+    /// rebase and fast-forward only; with none set and diverged histories, Git's own
+    /// message is returned. `Conflicts` when it stops with conflicted paths; a stop
+    /// without one is `GitFailed`, the operation left in progress as Git left it.
+    ///
+    /// Refused before Git runs on a detached HEAD, on a branch with no upstream when there
+    /// is no remote, and while a merge, rebase, cherry-pick or revert is in progress. A
+    /// branch with no commits yet (a clone of an empty repository) pulls like any other.
     pub async fn pull(
         &self,
         op_id: Option<&str>,
@@ -335,17 +370,25 @@ impl RepoWriter {
                     ));
                 }
             };
-            let remote = config_value(turn, &format!("branch.{branch}.remote"), cancel).await?;
-            let merge = config_value(turn, &format!("branch.{branch}.merge"), cancel).await?;
-            if remote.is_none() || merge.is_none() {
-                return Err(refused(format!(
-                    "The branch {branch:?} has no upstream branch to pull from. Push it first, \
-                     or set its upstream."
-                )));
-            }
+            let remotes = remote_names(turn, cancel).await?;
+            let active = active_remote(turn, &remotes, cancel).await?;
+            let upstream = upstream_of(turn, &branch, cancel).await?;
+            let from_active = match (&active, &upstream) {
+                (Some(active), Some(up)) if up.remote == *active => None,
+                (Some(active), _) => Some((active.clone(), format!("refs/heads/{branch}"))),
+                (None, Some(_)) => None,
+                (None, None) => {
+                    return Err(refused(
+                        "There is no remote to pull from. Add a remote first.",
+                    ));
+                }
+            };
             ensure_not_stopped(turn).await?;
             let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
             args.extend(["pull", "--progress"]);
+            if let Some((remote, refspec)) = &from_active {
+                args.extend(["--", remote.as_str(), refspec.as_str()]);
+            }
             let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
             let result = run_may_stop_as(turn, cmd, PromptOperation::Pull, op_id, cancel).await;
             flush(&pacer);
@@ -354,13 +397,12 @@ impl RepoWriter {
         .await
     }
 
-    /// Pushes the current branch; never tags.
-    ///
-    /// The remote is `branch.<name>.pushRemote`, else `remote.pushDefault`, else the
-    /// upstream's remote, else `origin`, else the only remote; with none of these it fails
-    /// with "no remote to push to". To the upstream's remote the branch goes to the
-    /// upstream branch; to any other remote, to the branch of the same name. With no
-    /// upstream, the push also sets one (`-u`). [`RepoWriter::push_target`] says which.
+    /// Pushes the current branch to the active remote (see [`choose_active_remote`]);
+    /// never tags. With no remote it fails with "no remote to push to". A branch whose
+    /// upstream is on the active remote goes to the upstream branch; any other, to the
+    /// branch of the same name. With no upstream, the push also sets one (`-u`); an
+    /// upstream elsewhere is left as it is. `remote.pushDefault` and
+    /// `branch.<name>.pushRemote` are not read. [`RepoWriter::push_target`] says which.
     ///
     /// `lease`: force the push, replacing the remote branch only if it is still at that
     /// commit id (`--force-with-lease=<remote ref>:<lease>`), the id the person saw when
@@ -527,6 +569,89 @@ impl RepoWriter {
         })
         .await
     }
+
+    /// Makes remote `name` the active remote: writes it to `memegit.activeRemote` in the
+    /// repository's own configuration (every earlier value of the key replaced). Refused
+    /// before Git writes anything unless `name` is, byte for byte, one of the names `git
+    /// remote` lists, and when it starts with `-`. A name outside [`is_remote_name`] is not
+    /// kept in the step (whose title is then `Change the active remote`) and, when it
+    /// could hold a secret ([`may_hold_a_secret`]), not quoted in the refusal.
+    pub async fn remote_set_active(&self, name: &str) -> Result<()> {
+        let spec = StepSpec {
+            kind: StepKind::RemoteSetActive,
+            args: StepArgs::RemoteSetActive {
+                // Only a name inside the rule, which holds no password or token.
+                name: if is_remote_name(name) {
+                    name.into()
+                } else {
+                    String::new()
+                },
+            },
+        };
+        self.step(spec, async |turn| {
+            let remotes = remote_names(turn, &CancelToken::new()).await?;
+            if name.starts_with('-') || !remotes.iter().any(|r| r == name) {
+                return Err(refused(if may_hold_a_secret(name) {
+                    "There is no remote with that name.".into()
+                } else {
+                    format!("There is no remote named {name:?}.")
+                }));
+            }
+            turn.run(GitCmd::new([
+                "config",
+                "--local",
+                "--replace-all",
+                "--",
+                ACTIVE_REMOTE_KEY,
+                name,
+            ]))
+            .await
+            .map(|_| ())
+        })
+        .await
+    }
+}
+
+/// The configuration key that holds the person's choice of active remote, in the
+/// repository's own configuration. Its value is never passed to Git: it is only compared
+/// with the configured remotes' names.
+pub const ACTIVE_REMOTE_KEY: &str = "memegit.activeRemote";
+
+/// The active remote among `names` (the configured remotes): `chosen` (the value of
+/// [`ACTIVE_REMOTE_KEY`]) when it is, byte for byte, one of them; else `origin` when
+/// configured; else the first by name, in byte order; else none. A name starting with `-`
+/// is never the active remote: Git could read it as an option.
+pub(crate) fn choose_active_remote(chosen: Option<&str>, names: &[String]) -> Option<String> {
+    let usable = || {
+        names
+            .iter()
+            .filter(|n| !n.is_empty() && !n.starts_with('-'))
+    };
+    chosen
+        .and_then(|chosen| usable().find(|n| *n == chosen))
+        .or_else(|| usable().find(|n| *n == "origin"))
+        .or_else(|| usable().min())
+        .cloned()
+}
+
+/// The active remote among `remotes` (from [`remote_names`], in this turn), the choice
+/// read with `git config --local` (see [`choose_active_remote`]).
+async fn active_remote(
+    turn: &WriteTurn<'_>,
+    remotes: &[String],
+    cancel: &CancelToken,
+) -> Result<Option<String>> {
+    if remotes.is_empty() {
+        return Ok(None);
+    }
+    let mut cmd = GitCmd::new(["config", "--local", "-z", "--get", ACTIVE_REMOTE_KEY]);
+    cmd.ok_codes = vec![0, 1];
+    let out = turn.run_cancellable(cmd, cancel).await?;
+    let value = out.stdout.strip_suffix(b"\0").unwrap_or(&out.stdout);
+    let chosen = (out.code == 0)
+        .then(|| std::str::from_utf8(value).ok())
+        .flatten();
+    Ok(choose_active_remote(chosen, remotes))
 }
 
 /// The longest remote name accepted, in bytes: the name is a folder's name under
@@ -541,7 +666,7 @@ const SHOWN_NAME_CHARS: usize = 40;
 /// or `.lock`, without `..`, and not `HEAD` in any letter case. Git accepts more (`]`,
 /// `"`, `@`, format characters), but `git remote remove` cannot remove a name with `]`,
 /// and the others read like revisions or hide what they are in a list.
-fn is_remote_name(name: &str) -> bool {
+pub(crate) fn is_remote_name(name: &str) -> bool {
     (1..=MAX_REMOTE_NAME_BYTES).contains(&name.len())
         && name
             .bytes()
@@ -604,7 +729,7 @@ async fn check_remote_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
 /// Where a push of the current branch goes: see [`RepoWriter::push_target`].
 #[derive(serde::Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub struct PushTarget {
-    /// The remote pushed to.
+    /// The remote pushed to: the active remote.
     pub remote: String,
     /// The branch on the remote, e.g. `main`.
     pub branch: String,
@@ -630,7 +755,8 @@ struct PushPlan {
     sets_upstream: bool,
 }
 
-/// Chooses the remote and branch [`RepoWriter::push`] pushes the current branch to.
+/// Chooses the remote (the active one) and branch [`RepoWriter::push`] pushes the
+/// current branch to.
 async fn push_plan(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<PushPlan> {
     let branch = match turn.repo().head()? {
         HeadState::Branch(name) => name,
@@ -646,27 +772,11 @@ async fn push_plan(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<PushPla
             )));
         }
     };
-    let upstream = upstream_of(turn, &branch, cancel).await?;
     let remotes = remote_names(turn, cancel).await?;
-    let push_remote = config_value(turn, &format!("branch.{branch}.pushRemote"), cancel)
+    let remote = active_remote(turn, &remotes, cancel)
         .await?
-        .or(config_value(turn, "remote.pushDefault", cancel).await?);
-    let remote = push_remote
-        // `.` (a local upstream) is not a remote to push to.
-        .or_else(|| {
-            upstream
-                .as_ref()
-                .filter(|u| u.remote != ".")
-                .map(|u| u.remote.clone())
-        })
-        .or_else(|| remotes.iter().find(|r| *r == "origin").cloned())
-        .or_else(|| (remotes.len() == 1).then(|| remotes[0].clone()))
         .ok_or_else(|| refused("There is no remote to push to. Add a remote first."))?;
-    if !remotes.contains(&remote) {
-        return Err(refused(format!(
-            "There is no remote named {remote:?} to push to."
-        )));
-    }
+    let upstream = upstream_of(turn, &branch, cancel).await?;
     let source = format!("refs/heads/{branch}");
     let (target, tracking) = match &upstream {
         Some(up) if up.remote == remote => (up.merge.clone(), up.tracking.clone()),
@@ -810,19 +920,6 @@ async fn remote_names(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<Vec<
         .filter(|l| !l.is_empty())
         .map(str::to_string)
         .collect())
-}
-
-/// The value of configuration `key`, from `git config --get`; `None` when unset.
-async fn config_value(
-    turn: &WriteTurn<'_>,
-    key: &str,
-    cancel: &CancelToken,
-) -> Result<Option<String>> {
-    let mut cmd = GitCmd::new(["config", "--get", key]);
-    cmd.ok_codes = vec![0, 1];
-    let out = turn.run_cancellable(cmd, cancel).await?;
-    let value = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
-    Ok((out.code == 0 && !value.is_empty()).then_some(value))
 }
 
 /// The commit id reference `full_name` points at now; `None` when it does not exist.

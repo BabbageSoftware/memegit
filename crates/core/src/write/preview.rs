@@ -87,11 +87,15 @@ pub enum PreviewKey {
     UndoStashStore,
     RemoteAdd,
     UndoRemoteRemove,
+    FetchAll,
+    PullFrom,
+    RemoteSetActive,
+    UndoActiveRemoteUnset,
 }
 
 impl PreviewKey {
     /// Every key, in declaration order.
-    pub const ALL: [PreviewKey; 63] = [
+    pub const ALL: [PreviewKey; 67] = [
         PreviewKey::Fetch,
         PreviewKey::Pull,
         PreviewKey::Push,
@@ -155,14 +159,20 @@ impl PreviewKey {
         PreviewKey::UndoStashStore,
         PreviewKey::RemoteAdd,
         PreviewKey::UndoRemoteRemove,
+        PreviewKey::FetchAll,
+        PreviewKey::PullFrom,
+        PreviewKey::RemoteSetActive,
+        PreviewKey::UndoActiveRemoteUnset,
     ];
 
     /// The logged command with its variable arguments as placeholders (S1).
     pub fn template(self) -> &'static str {
         match self {
             // remote_ops
-            PreviewKey::Fetch => remote!("fetch --all --prune --progress"),
+            PreviewKey::Fetch => remote!("fetch --prune --progress -- <remote>"),
+            PreviewKey::FetchAll => remote!("fetch --all --prune --progress"),
             PreviewKey::Pull => remote!("pull --progress"),
+            PreviewKey::PullFrom => remote!("pull --progress -- <remote> <refspec>"),
             PreviewKey::Push => {
                 remote!("push --progress --porcelain --no-follow-tags -- <remote> <refspec>")
             }
@@ -262,6 +272,12 @@ impl PreviewKey {
             // remote_ops (configuration)
             PreviewKey::RemoteAdd => "git remote add -- <name> <url>",
             PreviewKey::UndoRemoteRemove => "git remote remove -- <name>",
+            PreviewKey::RemoteSetActive => {
+                "git config --local --replace-all -- memegit.activeRemote <name>"
+            }
+            PreviewKey::UndoActiveRemoteUnset => {
+                "git config --local --unset-all -- memegit.activeRemote"
+            }
         }
     }
 }
@@ -442,7 +458,8 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
     ("clone", &[PreviewKey::Clone]),
     ("clone_with_start", &[PreviewKey::Clone]),
     ("fetch", &[PreviewKey::Fetch]),
-    ("pull", &[PreviewKey::Pull]),
+    ("fetch_all", &[PreviewKey::FetchAll]),
+    ("pull", &[PreviewKey::Pull, PreviewKey::PullFrom]),
     (
         "push",
         &[
@@ -460,6 +477,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
     ("stash_pop", &[PreviewKey::StashPop]),
     ("stash_drop", &[PreviewKey::StashDrop]),
     ("remote_add", &[PreviewKey::RemoteAdd]),
+    ("remote_set_active", &[PreviewKey::RemoteSetActive]),
     (
         "undo_run",
         &[
@@ -473,6 +491,8 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
             PreviewKey::UndoStashPop,
             PreviewKey::UndoStashStore,
             PreviewKey::UndoRemoteRemove,
+            PreviewKey::RemoteSetActive,
+            PreviewKey::UndoActiveRemoteUnset,
             PreviewKey::BranchDeleteForce,
             PreviewKey::BranchRename,
             PreviewKey::BranchCreate,
@@ -524,13 +544,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 63);
+        assert_eq!(t.len(), 67);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            63
+            67
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }

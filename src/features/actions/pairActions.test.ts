@@ -39,6 +39,7 @@ const REFS: Refs_Serialize = {
   tags: [{ name: "v1", oid: oid("f") }],
   stashes: [{ index: 0, message: "WIP", oid: oid("e") }],
   remote_names: ["origin"],
+  active_remote: "origin",
 };
 const bench: Workbench = {
   repoId: 9,

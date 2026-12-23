@@ -66,7 +66,7 @@ export function resetBindings(): void {
   }
   commands.appVersion.mockResolvedValue("0.0.0-test");
   commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [], notices: [], seq: 1 });
-  commands.refsList.mockResolvedValue({ head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] });
+  commands.refsList.mockResolvedValue({ head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null });
   commands.graphLen.mockResolvedValue({ generation: 0, known: 0, complete: true });
   commands.graphRows.mockResolvedValue({ generation: 0, rows: [] });
   commands.graphIndexOf.mockResolvedValue({ generation: 0, index: null });

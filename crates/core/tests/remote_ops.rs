@@ -696,9 +696,12 @@ async fn fetch_prunes_deleted_remote_branches() {
     assert!(!has_ref(&local, "refs/remotes/origin/gone"));
     assert!(has_ref(&local, "refs/remotes/origin/new"));
     let fetch = last_command(&oplog, " fetch ");
+    // Changed on purpose (active remote design): "Fetch fetches the active remote and
+    // prunes its gone branches"; `--all` is Fetch all remotes' now.
     assert!(
         fetch.ends_with(
-            "-c protocol.ext.allow=never -c protocol.fd.allow=never fetch --all --prune --progress"
+            "-c protocol.ext.allow=never -c protocol.fd.allow=never fetch --prune --progress \
+             -- origin"
         ),
         "{fetch}"
     );
@@ -727,6 +730,9 @@ async fn cancelled_fetch_leaves_the_queue_usable() {
         "silent",
         &format!("http://127.0.0.1:{port}/x.git"),
     ]);
+    // Fetch fetches the active remote only (active remote design), so the silent one is
+    // made active; once it is removed, `origin` is active again.
+    local.git(&["config", "memegit.activeRemote", "silent"]);
     let (writer, _) = local.writer();
     let cancel = CancelToken::new();
     let (result, ()) = tokio::join!(writer.fetch(None, ignore(), &cancel), async {
@@ -826,12 +832,28 @@ async fn pull_is_refused_on_a_detached_head_without_an_upstream_or_mid_merge() {
         .unwrap_err();
     assert_refused(&err, "detached");
 
+    // Changed on purpose (active remote design): "Any other branch pulls the branch of
+    // its own name from the active remote"; a branch with no upstream is no longer refused
+    // before Git runs, and Git's answer (the remote has no such branch) is the error.
     ours.git(&["switch", "-q", "-c", "local-only"]);
     let err = writer
         .pull(None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
-    assert_refused(&err, "no upstream");
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert!(
+        oplog.list().iter().any(|e| e
+            .command
+            .ends_with(" pull --progress -- origin refs/heads/local-only")),
+        "{err:?}"
+    );
+    let pulls = |log: &OpLog| {
+        log.list()
+            .iter()
+            .filter(|e| e.command.contains(" pull"))
+            .count()
+    };
+    let pulled = pulls(&oplog);
 
     ours.write("a.txt", b"side\n");
     ours.commit("side");
@@ -844,7 +866,7 @@ async fn pull_is_refused_on_a_detached_head_without_an_upstream_or_mid_merge() {
         .await
         .unwrap_err();
     assert_refused(&err, "in progress");
-    assert!(oplog.list().iter().all(|e| !e.command.contains(" pull")));
+    assert_eq!(pulls(&oplog), pulled, "no pull ran after the refusals");
 }
 
 // ---- push ----
@@ -913,8 +935,11 @@ async fn push_goes_to_the_upstream_branch_even_under_another_name() {
     assert!(!has_ref(&remote, "refs/heads/mine"));
 }
 
+/// Changed on purpose (active remote design): "Push pushes the current branch to the
+/// active remote", and "Git's own `remote.pushDefault` and `branch.<name>.pushRemote` are
+/// no longer read by Push". Before, b3 went to `pd` and b4 to `pr`.
 #[tokio::test(flavor = "current_thread")]
-async fn push_chooses_push_remote_then_push_default_then_origin_then_the_only_remote() {
+async fn push_goes_to_the_only_remote_then_origin_and_reads_neither_push_default_nor_push_remote() {
     let solo = TestRepo::new_bare();
     let origin = TestRepo::new_bare();
     let default = TestRepo::new_bare();
@@ -939,31 +964,36 @@ async fn push_chooses_push_remote_then_push_default_then_origin_then_the_only_re
     local.git(&["remote", "add", "pd", &default.url()]);
     local.git(&["config", "remote.pushDefault", "pd"]);
     push("b3").await.unwrap();
-    assert!(has_ref(&default, "refs/heads/b3"));
+    assert!(has_ref(&origin, "refs/heads/b3"));
+    assert!(!has_ref(&default, "refs/heads/b3"));
 
     local.git(&["remote", "add", "pr", &chosen.url()]);
     local.git(&["config", "branch.b4.pushRemote", "pr"]);
     push("b4").await.unwrap();
-    assert!(has_ref(&chosen, "refs/heads/b4"));
-    for other in [&solo, &origin, &default] {
+    assert!(has_ref(&origin, "refs/heads/b4"));
+    for other in [&solo, &default, &chosen] {
         assert!(!has_ref(other, "refs/heads/b4"));
     }
 }
 
+/// Changed on purpose (active remote design): with no choice and no `origin`, "the first
+/// remote by name" is active, so Push goes there; before, it was refused with "There is
+/// no remote to push to".
 #[tokio::test(flavor = "current_thread")]
-async fn push_with_several_remotes_and_no_origin_is_refused() {
+async fn push_with_several_remotes_and_no_origin_goes_to_the_first_by_name() {
     let one = TestRepo::new_bare();
     let two = TestRepo::new_bare();
     let local = TestRepo::new();
     local.commit("base");
-    local.git(&["remote", "add", "one", &one.url()]);
     local.git(&["remote", "add", "two", &two.url()]);
+    local.git(&["remote", "add", "one", &one.url()]);
     let (writer, _) = local.writer();
-    let err = writer
+    writer
         .push(None, None, ignore(), &CancelToken::new())
         .await
-        .unwrap_err();
-    assert_refused(&err, "no remote to push to");
+        .unwrap();
+    assert!(has_ref(&one, "refs/heads/main"));
+    assert!(!has_ref(&two, "refs/heads/main"));
 }
 
 #[tokio::test(flavor = "current_thread")]

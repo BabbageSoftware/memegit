@@ -53,6 +53,7 @@ const refs: Refs_Serialize = {
   tags: [],
   stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
   remote_names: [],
+  active_remote: null,
 };
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));

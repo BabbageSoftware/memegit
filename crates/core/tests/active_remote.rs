@@ -1,0 +1,658 @@
+//! The active remote: which remote it is (the references read and the push target must
+//! agree), choosing it as a step and undoing that, and Fetch, Push and Pull working with
+//! it. Remotes are local bare repositories over `file://`, or addresses never contacted.
+
+mod common;
+
+use common::{TestRepo, newest, undo_newest};
+use memegit_core::oplog::OpLog;
+use memegit_core::read::refs;
+use memegit_core::steps::{CannotUndo, StepKind, UndoState};
+use memegit_core::write::progress::Progress;
+use memegit_core::write::{CancelToken, OpOutcome};
+use memegit_core::{CoreError, ErrorKind};
+
+const KEY: &str = "memegit.activeRemote";
+
+fn ignore() -> impl Fn(Progress) + Send + 'static {
+    |_| {}
+}
+
+/// The key in the repository's own configuration; `None` when unset.
+fn key(repo: &TestRepo) -> Option<String> {
+    repo.try_git(&["config", "--local", "--get", KEY])
+        .then(|| repo.git(&["config", "--local", "--get", KEY]))
+}
+
+/// Writes `value` into the key by hand, as a person could.
+fn set_key(repo: &TestRepo, value: &str) {
+    repo.git(&["config", "--local", "--replace-all", "--", KEY, value]);
+}
+
+/// The active remote as the references read says it.
+fn active(repo: &TestRepo) -> Option<String> {
+    refs::list(&repo.repo()).unwrap().active_remote
+}
+
+/// The active remote as the references read says it, checked against the remote a push
+/// goes to (which must agree), for a repository whose HEAD is on a branch with commits.
+async fn active_both(repo: &TestRepo) -> Option<String> {
+    let read = active(repo);
+    let (writer, _) = repo.writer();
+    match writer.push_target(&CancelToken::new()).await {
+        Ok(target) => assert_eq!(Some(target.remote), read, "push target and read"),
+        Err(err) => {
+            assert_eq!(read, None, "{err:?}");
+            assert_eq!(
+                err.message,
+                "There is no remote to push to. Add a remote first."
+            );
+        }
+    }
+    read
+}
+
+/// A repository with one commit on `main` and remotes `names` at addresses never contacted.
+fn with_remotes(names: &[&str]) -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    for name in names {
+        repo.git(&[
+            "config",
+            &format!("remote.{name}.url"),
+            &format!("https://github.com/o/{name}.git"),
+        ]);
+    }
+    repo
+}
+
+fn logged(oplog: &OpLog) -> String {
+    oplog
+        .list()
+        .iter()
+        .map(|e| format!("{}\n{}\n", e.command, e.output))
+        .collect()
+}
+
+fn last_command(oplog: &OpLog, needle: &str) -> String {
+    oplog
+        .list()
+        .into_iter()
+        .rev()
+        .map(|e| e.command)
+        .find(|c| c.contains(needle))
+        .unwrap_or_else(|| panic!("no command with {needle:?}"))
+}
+
+fn assert_refused(err: &CoreError, message: &str) {
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert_eq!(err.message, message);
+}
+
+fn has_ref(repo: &TestRepo, name: &str) -> bool {
+    repo.try_git(&["rev-parse", "--verify", "--quiet", name])
+}
+
+fn rev(repo: &TestRepo, name: &str) -> String {
+    repo.git(&["rev-parse", name])
+}
+
+// ---- which remote is active ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_chosen_remote_is_active_while_it_is_configured() {
+    let repo = with_remotes(&["a", "origin", "z"]);
+    assert_eq!(active_both(&repo).await.as_deref(), Some("origin"));
+    set_key(&repo, "z");
+    assert_eq!(active_both(&repo).await.as_deref(), Some("z"));
+    set_key(&repo, "a");
+    assert_eq!(active_both(&repo).await.as_deref(), Some("a"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_chosen_remote_that_was_removed_falls_back_to_origin_then_the_first_by_name() {
+    let repo = with_remotes(&["origin", "b", "a", "Z"]);
+    set_key(&repo, "gone");
+    assert_eq!(active_both(&repo).await.as_deref(), Some("origin"));
+    repo.git(&["remote", "remove", "origin"]);
+    // Byte order: `Z` before `a`.
+    assert_eq!(active_both(&repo).await.as_deref(), Some("Z"));
+    repo.git(&["remote", "remove", "Z"]);
+    assert_eq!(active_both(&repo).await.as_deref(), Some("a"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn no_remotes_no_active_remote() {
+    let repo = with_remotes(&[]);
+    assert_eq!(active_both(&repo).await, None);
+    set_key(&repo, "origin");
+    assert_eq!(active_both(&repo).await, None);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_the_repositorys_own_setting_counts() {
+    let repo = with_remotes(&["origin", "other"]);
+    // Git's processes see the test's global file (the in-process read: its own binary,
+    // `active_remote_global.rs`).
+    repo.git(&["config", "--global", KEY, "other"]);
+    assert_eq!(active_both(&repo).await.as_deref(), Some("origin"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_bad_value_falls_back_and_nothing_of_it_reaches_git() {
+    let remote = TestRepo::new_bare();
+    let local = TestRepo::clone_from(&remote);
+    local.write("a.txt", b"base\n");
+    local.commit("base");
+    local.git(&["push", "-q", "-u", "origin", "main"]);
+    // A remote whose name starts with `-` is configured, but never active; `b` is what
+    // the values below look like.
+    local.git(&["config", "remote.-x.url", "https://github.com/o/x.git"]);
+    local.git(&["config", "remote.b.url", "https://github.com/o/b.git"]);
+    for value in ["-x", "", "b\n", " b", "B", "-", "--all"] {
+        set_key(&local, value);
+        assert_eq!(
+            active_both(&local).await.as_deref(),
+            Some("origin"),
+            "{value:?}"
+        );
+        let (writer, oplog) = local.writer();
+        writer
+            .fetch(None, ignore(), &CancelToken::new())
+            .await
+            .unwrap();
+        assert!(
+            last_command(&oplog, " fetch ").ends_with(" fetch --prune --progress -- origin"),
+            "{value:?}: {}",
+            logged(&oplog)
+        );
+        writer
+            .push(None, None, ignore(), &CancelToken::new())
+            .await
+            .unwrap();
+        assert!(
+            last_command(&oplog, " push ").ends_with(
+                " push --progress --porcelain --no-follow-tags -- origin \
+                 refs/heads/main:refs/heads/main"
+            ),
+            "{value:?}: {}",
+            logged(&oplog)
+        );
+    }
+    // With no `origin`, the first by name (byte order) that does not start with `-`.
+    local.git(&["remote", "remove", "origin"]);
+    set_key(&local, "-x");
+    assert_eq!(active_both(&local).await.as_deref(), Some("b"));
+}
+
+// ---- choosing it ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn making_a_remote_active_writes_the_key_as_a_step() {
+    let repo = with_remotes(&["origin", "upstream"]);
+    let (writer, oplog) = repo.writer();
+    writer.remote_set_active("upstream").await.unwrap();
+    assert_eq!(key(&repo).as_deref(), Some("upstream"));
+    assert_eq!(active(&repo).as_deref(), Some("upstream"));
+    let step = newest(&writer);
+    assert_eq!(step.kind, StepKind::RemoteSetActive);
+    assert_eq!(step.title, "Make upstream the active remote");
+    assert!(step.ok);
+    assert_eq!(step.undo, UndoState::CanBeUndone);
+    assert_eq!(
+        step.main_command.as_deref(),
+        Some("git config --local --replace-all -- memegit.activeRemote upstream")
+    );
+    // Several values written by hand are replaced by the one.
+    repo.git(&["config", "--local", "--add", KEY, "origin"]);
+    writer.remote_set_active("origin").await.unwrap();
+    assert_eq!(repo.git(&["config", "--local", "--get-all", KEY]), "origin");
+    assert!(!logged(&oplog).contains("fetch"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_name_that_is_not_a_remote_is_refused_and_nothing_changes() {
+    let repo = with_remotes(&["origin", "Upstream"]);
+    // Configured, but starting with `-`: never passed to Git.
+    repo.git(&["config", "remote.-x.url", "https://github.com/o/x.git"]);
+    let long = "a".repeat(41);
+    let cases: Vec<(&str, String)> = vec![
+        ("nope", r#"There is no remote named "nope"."#.into()),
+        ("-x", r#"There is no remote named "-x"."#.into()),
+        ("", r#"There is no remote named ""."#.into()),
+        ("upstream", r#"There is no remote named "upstream"."#.into()),
+        ("origin ", "There is no remote with that name.".into()),
+        ("a\"b", r#"There is no remote named "a\"b"."#.into()),
+        (long.as_str(), "There is no remote with that name.".into()),
+        (
+            "o\u{202e}x",
+            r#"There is no remote named "o\u{202e}x"."#.into(),
+        ),
+    ];
+    for (name, message) in cases {
+        let (writer, oplog) = repo.writer();
+        let err = writer.remote_set_active(name).await.unwrap_err();
+        assert_refused(&err, &message);
+        assert_eq!(key(&repo), None, "{name:?}");
+        assert!(
+            oplog.list().iter().all(|e| !e.command.contains(" config")),
+            "{name:?}: {}",
+            logged(&oplog)
+        );
+        let step = newest(&writer);
+        assert_eq!(step.kind, StepKind::RemoteSetActive);
+        assert!(!step.ok);
+        assert_eq!(step.undo, UndoState::Cannot(CannotUndo::NothingToUndo));
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_token_shaped_name_reaches_no_log_no_step_and_no_error() {
+    let repo = with_remotes(&["origin"]);
+    let secrets = ["ghp_abc", "u:p", "s3cret"];
+    for name in [
+        "https://ghp_abc@github.com/o/r",
+        "https://u:p@github.com/o/r",
+        "ssh://git:s3cret@github.com/o/r",
+        "git@github.com:o/r@s3cret",
+    ] {
+        let (writer, oplog) = repo.writer();
+        let err = writer.remote_set_active(name).await.unwrap_err();
+        assert_refused(&err, "There is no remote with that name.");
+        let step = newest(&writer);
+        assert_eq!(step.title, "Change the active remote", "{name}");
+        let shown = format!(
+            "{}\n{}\n{}\n{:?}",
+            err.message,
+            err.detail.as_deref().unwrap_or(""),
+            logged(&oplog),
+            writer.steps()
+        );
+        assert!(!shown.contains(name), "{name} in {shown}");
+        for secret in secrets {
+            assert!(!shown.contains(secret), "{name}: {secret} in {shown}");
+        }
+        assert_eq!(key(&repo), None);
+    }
+}
+
+// ---- undoing the choice ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_restores_no_choice_and_the_earlier_choice() {
+    let repo = with_remotes(&["a", "b", "origin"]);
+    let (writer, oplog) = repo.writer();
+    writer.remote_set_active("a").await.unwrap();
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    assert_eq!(
+        plan.commands,
+        ["git config --local --unset-all -- memegit.activeRemote"]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(key(&repo), None);
+    assert_eq!(active(&repo).as_deref(), Some("origin"));
+
+    writer.remote_set_active("a").await.unwrap();
+    writer.remote_set_active("b").await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(key(&repo).as_deref(), Some("a"));
+    assert!(
+        last_command(&oplog, " config ")
+            .ends_with("config --local --replace-all -- memegit.activeRemote a")
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_is_refused_once_the_key_was_changed_by_hand() {
+    let repo = with_remotes(&["a", "b", "origin"]);
+    let (writer, _) = repo.writer();
+    writer.remote_set_active("a").await.unwrap();
+    for (by_hand, expected) in [(Some("b"), Some("b")), (None, None)] {
+        match by_hand {
+            Some(value) => set_key(&repo, value),
+            None => {
+                repo.git(&["config", "--local", "--unset-all", KEY]);
+            }
+        }
+        let plan = writer.undo_plan().await.unwrap();
+        assert_eq!(
+            plan.refusal.as_deref(),
+            Some(
+                "The active remote was changed since this step (memegit.activeRemote in this \
+                 repository's settings); undoing it would lose that change."
+            ),
+            "{by_hand:?}"
+        );
+        assert!(undo_newest(&writer).await.is_err());
+        assert_eq!(key(&repo).as_deref(), expected);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_is_refused_once_the_chosen_remote_was_removed() {
+    let repo = with_remotes(&["a", "origin"]);
+    let (writer, _) = repo.writer();
+    writer.remote_set_active("a").await.unwrap();
+    repo.git(&["config", "--remove-section", "remote.a"]);
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(
+        plan.refusal.as_deref(),
+        Some("There is no remote named a now; it is no longer the active remote.")
+    );
+    assert!(undo_newest(&writer).await.is_err());
+    assert_eq!(key(&repo).as_deref(), Some("a"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_is_refused_once_the_earlier_remote_was_removed() {
+    let repo = with_remotes(&["a", "b", "origin"]);
+    let (writer, oplog) = repo.writer();
+    writer.remote_set_active("a").await.unwrap();
+    writer.remote_set_active("b").await.unwrap();
+    repo.git(&["config", "--remove-section", "remote.a"]);
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(
+        plan.refusal.as_deref(),
+        Some("There is no remote named a now; it cannot be the active remote again.")
+    );
+    let before = oplog.list().len();
+    assert!(undo_newest(&writer).await.is_err());
+    assert_eq!(key(&repo).as_deref(), Some("b"));
+    assert!(
+        oplog.list()[before..]
+            .iter()
+            .all(|e| !e.command.contains(" config "))
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_earlier_value_outside_the_name_rule_is_not_kept_and_the_step_is_not_undone() {
+    let repo = with_remotes(&["a", "origin"]);
+    for earlier in ["https://ghp_abc@github.com/o/r", "-x"] {
+        set_key(&repo, earlier);
+        let (writer, oplog) = repo.writer();
+        writer.remote_set_active("a").await.unwrap();
+        let plan = writer.undo_plan().await.unwrap();
+        assert!(plan.refusal.is_some(), "{earlier:?}: {plan:?}");
+        assert!(undo_newest(&writer).await.is_err());
+        assert_eq!(key(&repo).as_deref(), Some("a"));
+        let shown = format!("{}\n{:?}\n{plan:?}", logged(&oplog), writer.steps());
+        assert!(!shown.contains("ghp_abc"), "{shown}");
+    }
+}
+
+// ---- fetch ----
+
+/// `origin` (a bare remote with one commit on `main`), `fork` (a bare remote with the same
+/// `main`), and a clone of `origin` that has `fork` too, fetched, `main` tracking
+/// `origin/main`.
+fn two_remotes() -> (TestRepo, TestRepo, TestRepo) {
+    let origin = TestRepo::new_bare();
+    let seed = TestRepo::clone_from(&origin);
+    seed.write("a.txt", b"base\n");
+    seed.commit("base");
+    seed.git(&["push", "-q", "origin", "main"]);
+    let fork = TestRepo::new_bare();
+    seed.git(&["push", "-q", &fork.url(), "main"]);
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["remote", "add", "fork", &fork.url()]);
+    local.git(&["fetch", "-q", "fork"]);
+    (origin, fork, local)
+}
+
+/// A new commit on `branch` of `remote` (made in a clone), its id.
+fn advance(remote: &TestRepo, branch: &str, file: &str) -> String {
+    let other = TestRepo::clone_from(remote);
+    if !has_ref(&other, &format!("refs/remotes/origin/{branch}")) {
+        other.git(&["switch", "-q", "-c", branch]);
+    } else if branch != "main" {
+        other.git(&["switch", "-q", branch]);
+    }
+    other.write(file, b"new\n");
+    let id = other.commit(file);
+    other.git(&["push", "-q", "origin", branch]);
+    id
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn fetch_fetches_only_the_active_remote_and_fetch_all_every_remote() {
+    let (origin, fork, local) = two_remotes();
+    let (writer, oplog) = local.writer();
+    writer.remote_set_active("fork").await.unwrap();
+    let origin_was = rev(&local, "refs/remotes/origin/main");
+    let on_origin = advance(&origin, "main", "o.txt");
+    let on_fork = advance(&fork, "main", "f.txt");
+
+    writer
+        .fetch(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&local, "refs/remotes/fork/main"), on_fork);
+    assert_eq!(rev(&local, "refs/remotes/origin/main"), origin_was);
+    assert!(
+        last_command(&oplog, " fetch ").ends_with(
+            "-c protocol.ext.allow=never -c protocol.fd.allow=never fetch --prune --progress \
+             -- fork"
+        ),
+        "{}",
+        logged(&oplog)
+    );
+
+    writer
+        .fetch_all(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&local, "refs/remotes/origin/main"), on_origin);
+    assert!(last_command(&oplog, " fetch ").ends_with(
+        "-c protocol.ext.allow=never -c protocol.fd.allow=never fetch --all --prune \
+             --progress"
+    ));
+    let step = newest(&writer);
+    assert_eq!(step.kind, StepKind::Fetch);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn fetch_all_with_no_remotes_does_nothing() {
+    let repo = with_remotes(&[]);
+    let (writer, oplog) = repo.writer();
+    writer
+        .fetch_all(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert!(oplog.list().iter().all(|e| !e.command.contains(" fetch ")));
+}
+
+// ---- push ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_tracking_another_remote_pushes_to_its_name_on_the_active_one() {
+    let (origin, fork, local) = two_remotes();
+    let (writer, oplog) = local.writer();
+    writer.remote_set_active("fork").await.unwrap();
+    local.write("m.txt", b"m\n");
+    let tip = local.commit("mine");
+    let origin_main = rev(&origin, "refs/heads/main");
+
+    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    assert_eq!(target.remote, "fork");
+    assert_eq!(target.branch, "main");
+    assert_eq!(target.tracking, "fork/main");
+    assert!(!target.sets_upstream);
+
+    writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&fork, "refs/heads/main"), tip);
+    assert_eq!(rev(&origin, "refs/heads/main"), origin_main);
+    assert!(
+        last_command(&oplog, " push ").ends_with(
+            " push --progress --porcelain --no-follow-tags -- fork \
+             refs/heads/main:refs/heads/main"
+        ),
+        "{}",
+        logged(&oplog)
+    );
+    assert_eq!(local.git(&["config", "branch.main.remote"]), "origin");
+    assert_eq!(
+        local.git(&["config", "branch.main.merge"]),
+        "refs/heads/main"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn with_two_remotes_and_no_origin_the_first_by_name_is_pushed_to() {
+    let a = TestRepo::new_bare();
+    let b = TestRepo::new_bare();
+    let local = TestRepo::new();
+    local.write("a.txt", b"base\n");
+    let tip = local.commit("base");
+    local.git(&["remote", "add", "b", &b.url()]);
+    local.git(&["remote", "add", "a", &a.url()]);
+    let (writer, _) = local.writer();
+    writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&a, "refs/heads/main"), tip);
+    assert!(!has_ref(&b, "refs/heads/main"));
+    assert_eq!(local.git(&["config", "branch.main.remote"]), "a");
+    assert_eq!(
+        local.git(&["config", "branch.main.merge"]),
+        "refs/heads/main"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn gits_push_default_and_push_remote_are_not_read() {
+    let a = TestRepo::new_bare();
+    let b = TestRepo::new_bare();
+    let local = TestRepo::new();
+    local.write("a.txt", b"base\n");
+    let tip = local.commit("base");
+    local.git(&["remote", "add", "a", &a.url()]);
+    local.git(&["remote", "add", "b", &b.url()]);
+    local.git(&["config", "remote.pushDefault", "b"]);
+    local.git(&["config", "branch.main.pushRemote", "b"]);
+    let (writer, _) = local.writer();
+    assert_eq!(
+        writer
+            .push_target(&CancelToken::new())
+            .await
+            .unwrap()
+            .remote,
+        "a"
+    );
+    writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&a, "refs/heads/main"), tip);
+    assert!(!has_ref(&b, "refs/heads/main"));
+}
+
+// ---- pull ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_whose_upstream_is_on_the_active_remote_pulls_as_before() {
+    let (origin, _fork, local) = two_remotes();
+    let new = advance(&origin, "main", "o.txt");
+    let (writer, oplog) = local.writer();
+    let outcome = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
+    assert_eq!(rev(&local, "HEAD"), new);
+    assert!(
+        last_command(&oplog, " pull").ends_with(" pull --progress"),
+        "{}",
+        logged(&oplog)
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_whose_upstream_is_elsewhere_pulls_its_name_from_the_active_remote() {
+    let (origin, fork, local) = two_remotes();
+    advance(&origin, "main", "o.txt");
+    let new = advance(&fork, "main", "f.txt");
+    let (writer, oplog) = local.writer();
+    writer.remote_set_active("fork").await.unwrap();
+    let outcome = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
+    assert_eq!(rev(&local, "HEAD"), new);
+    assert!(
+        last_command(&oplog, " pull").ends_with(" pull --progress -- fork refs/heads/main"),
+        "{}",
+        logged(&oplog)
+    );
+    assert_eq!(local.git(&["config", "branch.main.remote"]), "origin");
+    assert_eq!(
+        local.git(&["config", "branch.main.merge"]),
+        "refs/heads/main"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_with_no_upstream_or_a_local_one_pulls_its_name_from_the_active_remote() {
+    let (origin, _fork, local) = two_remotes();
+    local.git(&["switch", "-q", "-c", "feature"]);
+    let new = advance(&origin, "feature", "x.txt");
+    let (writer, oplog) = local.writer();
+    let outcome = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
+    assert_eq!(rev(&local, "HEAD"), new);
+    assert!(
+        last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/feature")
+    );
+    assert!(!local.try_git(&["config", "branch.feature.remote"]));
+
+    // A local upstream (`remote = .`) counts as "elsewhere".
+    local.git(&["config", "branch.feature.remote", "."]);
+    local.git(&["config", "branch.feature.merge", "refs/heads/main"]);
+    let newer = advance(&origin, "feature", "y.txt");
+    writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&local, "HEAD"), newer);
+    assert!(
+        last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/feature")
+    );
+    assert_eq!(local.git(&["config", "branch.feature.remote"]), ".");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn with_no_remote_a_branch_without_upstream_is_refused_and_a_local_upstream_pulls() {
+    let repo = with_remotes(&[]);
+    let (writer, oplog) = repo.writer();
+    let err = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_refused(&err, "There is no remote to pull from. Add a remote first.");
+    assert!(oplog.list().iter().all(|e| !e.command.contains(" pull")));
+
+    // A local upstream with no remote pulls it, as before.
+    repo.git(&["switch", "-q", "-c", "side"]);
+    repo.write("s.txt", b"s\n");
+    let side = repo.commit("side");
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["config", "branch.main.remote", "."]);
+    repo.git(&["config", "branch.main.merge", "refs/heads/side"]);
+    let outcome = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
+    assert_eq!(rev(&repo, "HEAD"), side);
+    assert!(last_command(&oplog, " pull").ends_with(" pull --progress"));
+}
