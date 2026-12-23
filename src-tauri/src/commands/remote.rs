@@ -227,11 +227,18 @@ pub async fn push(
             op.cancel_token(),
         )
         .await;
-    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    after_push(&app, id, result.is_ok());
+    result
+}
+
+/// What follows a push of repository `id`, whether it succeeded (`ok`) or not, for
+/// [`push`] and for the push of one tag (`commands::flow::push_tag`): the interface is
+/// told its references may have changed, and auto fetch's interval restarts.
+pub(crate) fn after_push(app: &AppHandle, id: RepoId, ok: bool) {
+    repo_changed(app, id, vec![ChangeScope::Refs]);
     // A push fetches nothing, but restarts the interval as the design asks; one that
     // reached the remote ends a failure streak.
-    crate::auto_fetch::by_hand(&app, id, ByHand::push(result.is_ok()));
-    result
+    crate::auto_fetch::by_hand(app, id, ByHand::push(ok));
 }
 
 /// Where a push of `branch` of repository `id` (`None`: the current branch) would go, and

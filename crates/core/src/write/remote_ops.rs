@@ -1022,9 +1022,7 @@ async fn push_plan(
             )));
         }
     };
-    let remotes = remote_names(turn, cancel).await?;
-    let remote = active_remote(turn, &remotes)?
-        .ok_or_else(|| refused("There is no remote to push to. Add a remote first."))?;
+    let remote = push_remote(turn, cancel).await?;
     // Decided from the settings alone, not from whether Git resolves them: an upstream on a
     // remote that is gone, given as an address, or outside the remote's fetch refspec is
     // still the person's, and `--set-upstream` would rewrite it.
@@ -1055,6 +1053,15 @@ async fn push_plan(
         tracking,
         sets_upstream: !configured,
     })
+}
+
+/// The remote a push goes to: the active one (see [`choose_active_remote`]); refused when
+/// there is none. Shared by [`RepoWriter::push`] and
+/// [`RepoWriter::push_tag`](crate::write::RepoWriter::push_tag).
+pub(crate) async fn push_remote(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<String> {
+    let remotes = remote_names(turn, cancel).await?;
+    active_remote(turn, &remotes)?
+        .ok_or_else(|| refused("There is no remote to push to. Add a remote first."))
 }
 
 /// This repository's copy of branch `target` (a full `refs/heads/` name) of remote
@@ -1324,7 +1331,7 @@ const MAX_SUMMARY_CHARS: usize = 300;
 /// line break in the remote's URL, which Git prints as `To <url>` (so a forged line
 /// comes before Git's). Either way there are then two lines for the pair, and nothing is
 /// decided from them.
-fn status_line(stdout: &[u8], source: &str, target: &str) -> Option<(String, String)> {
+pub(crate) fn status_line(stdout: &[u8], source: &str, target: &str) -> Option<(String, String)> {
     let text = String::from_utf8_lossy(stdout);
     let prefix = format!("{source}:{target}\t");
     let mut found = text.split('\n').filter_map(|line| {
@@ -1351,7 +1358,7 @@ fn classify(flag: &str, summary: &str) -> Option<PushStatus> {
 
 /// `summary` as an error's detail shows it: it may hold the server's text, so control and
 /// format characters are dropped and it is cut at [`MAX_SUMMARY_CHARS`] characters.
-fn shown_summary(summary: &str) -> String {
+pub(crate) fn shown_summary(summary: &str) -> String {
     let clean: String = summary
         .chars()
         .filter(|c| !c.is_control() && !crate::write::clone_url::is_format_char(*c))
@@ -1428,11 +1435,11 @@ async fn ref_id(
 }
 
 /// Paces the progress updates of one command; shared with its stderr callback.
-type Pacer<F> = Arc<Mutex<Throttle<F>>>;
+pub(crate) type Pacer<F> = Arc<Mutex<Throttle<F>>>;
 
 /// `cmd` with its standard error read as progress, delivered to `on_progress` through a
 /// [`Throttle`]. Call [`flush`] on the result once the command has ended.
-fn with_progress<F: Fn(Progress) + Send + 'static>(
+pub(crate) fn with_progress<F: Fn(Progress) + Send + 'static>(
     mut cmd: GitCmd,
     on_progress: F,
 ) -> (GitCmd, Pacer<F>) {
@@ -1447,7 +1454,7 @@ fn with_progress<F: Fn(Progress) + Send + 'static>(
 }
 
 /// Delivers the last progress update held back.
-fn flush<F: Fn(Progress)>(pacer: &Mutex<Throttle<F>>) {
+pub(crate) fn flush<F: Fn(Progress)>(pacer: &Mutex<Throttle<F>>) {
     pacer.lock().unwrap_or_else(|e| e.into_inner()).flush();
 }
 

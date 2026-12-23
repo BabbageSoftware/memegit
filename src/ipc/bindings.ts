@@ -142,6 +142,19 @@ export const commands = {
 	 * Every tab of the repository is told its references changed.
 	 */
 	flowSetup: (id: RepoId, settings: FlowSettings, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("flow_setup", { id, settings, opId }, options),
+	/**
+	 * Makes the annotated tag `name` in repository `id` on the commit `target` (a branch,
+	 * remote branch, tag or full commit id) resolves to now, with `message`: a step, `Tag
+	 * BRANCH as NAME`, that undo deletes while the tag is still where it put it. The name is
+	 * untrusted: the core checks it before any Git command sees it.
+	 */
+	tagCreate: (id: RepoId, name: string, target: string, message: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("tag_create", { id, name, target, message, opId }, options),
+	/**
+	 * Pushes tag `name` of repository `id` to the active remote, never forced: a Push step,
+	 * `Push tag NAME`, that cannot be undone and ends undo for the steps before it. Its
+	 * progress, cancelling and what follows it are those of `commands::remote::push`.
+	 */
+	pushTag: (id: RepoId, name: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push_tag", { id, name, opId }, options),
 	/** Repository `id`'s steps, newest first, and what Cmd+Z means there. */
 	stepsList: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<StepList_Serialize>("steps_list", { id }, options),
 	/** What undoing the step Cmd+Z means would do, every check run; or why it cannot be done. */
@@ -1579,7 +1592,7 @@ export type Person = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig";
+export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {
@@ -2236,7 +2249,7 @@ export type StepInfo_Serialize = {
 };
 
 /**  What kind of write a step is. */
-export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "WorktreeAdd" | "WorktreeRemove" | "FlowSetup" | "Undo";
+export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "WorktreeAdd" | "WorktreeRemove" | "FlowSetup" | "Tag" | "Undo";
 
 /**  A repository's steps, newest first, and what Cmd+Z means. */
 export type StepList = StepList_Serialize | StepList_Deserialize;

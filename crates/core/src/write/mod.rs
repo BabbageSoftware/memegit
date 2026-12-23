@@ -20,6 +20,7 @@ pub mod remote_manage;
 pub mod remote_ops;
 pub mod runner;
 pub mod stash_ops;
+pub mod tag_ops;
 mod undo_ops;
 pub mod worktree_ops;
 

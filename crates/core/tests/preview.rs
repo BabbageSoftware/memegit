@@ -120,6 +120,10 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::UndoSymbolicRef,
     // flow_operations_run_their_templates
     PreviewKey::FlowConfig,
+    // tag_operations_run_their_templates
+    PreviewKey::TagCreate,
+    PreviewKey::PushTag,
+    PreviewKey::UndoTagDelete,
 ];
 
 thread_local! {
@@ -867,6 +871,32 @@ async fn flow_operations_run_their_templates() {
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::FlowConfig);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn tag_operations_run_their_templates() {
+    let never = CancelToken::new();
+    let remote = remote_with_commit();
+    let ours = TestRepo::clone_from(&remote);
+    ours.git(&["config", "tag.gpgSign", "false"]);
+    let (writer, oplog) = ours.writer();
+    writer
+        .tag_create("1.4.0", "refs/heads/main", "Release 1.4.0")
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::TagCreate);
+    writer
+        .push_tag(None, "1.4.0", ignore(), &never)
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::PushTag);
+    writer
+        .tag_create("1.5.0", "refs/heads/main", "Release 1.5.0")
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::TagCreate);
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoTagDelete);
 }
 
 #[test]

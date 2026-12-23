@@ -1,4 +1,5 @@
-//! Git flow: setting it up. The settings are Git's own `gitflow.*` keys in the
+//! Git flow: setting it up, and the two writes a release's finish needs, making an
+//! annotated tag and pushing one tag. The settings are Git's own `gitflow.*` keys in the
 //! repository's configuration; the core writes them as a step.
 
 use memegit_core::CoreError;
@@ -7,8 +8,9 @@ use memegit_core::watch::ChangeScope;
 use memegit_core::write::flow_ops::FlowSettings;
 use tauri::{AppHandle, State};
 
+use super::remote::after_push;
 use super::repo::off_main;
-use crate::events::repo_changed;
+use crate::events::{op_progress, repo_changed};
 use crate::settings::MAX_PRIORITY_BRANCHES;
 use crate::state::{AppState, RepoId, check_priority_names};
 
@@ -58,6 +60,56 @@ pub async fn flow_setup(
         repo_changed(&app, tab, vec![ChangeScope::Refs]);
     }
     Ok(())
+}
+
+/// Makes the annotated tag `name` in repository `id` on the commit `target` (a branch,
+/// remote branch, tag or full commit id) resolves to now, with `message`: a step, `Tag
+/// BRANCH as NAME`, that undo deletes while the tag is still where it put it. The name is
+/// untrusted: the core checks it before any Git command sees it.
+#[tauri::command]
+pub async fn tag_create(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    name: String,
+    target: String,
+    message: String,
+    op_id: Option<String>,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(
+            op_id.as_deref(),
+            writer.tag_create(&name, &target, &message),
+        )
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    result
+}
+
+/// Pushes tag `name` of repository `id` to the active remote, never forced: a Push step,
+/// `Push tag NAME`, that cannot be undone and ends undo for the steps before it. Its
+/// progress, cancelling and what follows it are those of `commands::remote::push`.
+#[tauri::command]
+pub async fn push_tag(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    name: String,
+    op_id: String,
+) -> Result<(), CoreError> {
+    let op = state.op_begin(&op_id)?;
+    let writer = state.writer(id)?;
+    let result = writer
+        .push_tag(
+            Some(op.id()),
+            &name,
+            op_progress(&app, &op_id),
+            op.cancel_token(),
+        )
+        .await;
+    after_push(&app, id, result.is_ok());
+    result
 }
 
 /// Adds `after` (the production branch, then the development branch, as just set up) at

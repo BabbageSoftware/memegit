@@ -98,6 +98,16 @@ pub(crate) enum StepArgs {
     /// The branch a push or a pull of a named branch acts on, as given; empty when there
     /// was no such branch when the step started.
     Branch(String),
+    /// An annotated tag: its name, as given, empty when it is not a tag name (see
+    /// [`is_tag_name`](crate::is_tag_name)); and what it tags, as given.
+    Tag {
+        name: String,
+        target: String,
+    },
+    /// A push of one tag: its name, as given; empty when it is not a tag name.
+    PushTag {
+        name: String,
+    },
 }
 
 /// The step's title. `head`: where HEAD was when the step started; `op`: the operation in
@@ -175,6 +185,9 @@ pub(crate) fn title(
             // A named branch: the branch pushed, not HEAD's.
             StepArgs::Branch(name) if !name.is_empty() => format!("Push {name}"),
             StepArgs::Branch(_) => "Push a branch".into(),
+            // A name outside the rule is kept empty: see `RepoWriter::push_tag`.
+            StepArgs::PushTag { name } if !name.is_empty() => format!("Push tag {name}"),
+            StepArgs::PushTag { .. } => "Push a tag".into(),
             _ => format!("Push {b}"),
         },
         K::RemoteAdd => match &spec.args {
@@ -217,6 +230,13 @@ pub(crate) fn title(
             _ => "Remove worktree".into(),
         },
         K::FlowSetup => "Set up git flow".into(),
+        K::Tag => match &spec.args {
+            // A name outside the rule is kept empty: see `RepoWriter::tag_create`.
+            StepArgs::Tag { name, target } if !name.is_empty() => {
+                format!("Tag {} as {name}", rev(target))
+            }
+            _ => "Make a tag".into(),
+        },
         K::Undo => {
             let finish = matches!(spec.args, StepArgs::Undo { finish: true, .. });
             let undone = match (undone, &spec.args) {
@@ -304,6 +324,8 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("worktree_add", &[StepKind::WorktreeAdd]),
     ("worktree_remove", &[StepKind::WorktreeRemove]),
     ("flow_setup", &[StepKind::FlowSetup]),
+    ("tag_create", &[StepKind::Tag]),
+    ("push_tag", &[StepKind::Push]),
     ("undo_run", &[StepKind::Undo]),
 ];
 
@@ -550,6 +572,18 @@ mod tests {
         assert_eq!(t(K::RemoteRemove, remote("origin")), "Remove remote origin");
         assert_eq!(t(K::RemoteRemove, remote("")), "Remove a remote");
         assert_eq!(t(K::FlowSetup, StepArgs::None), "Set up git flow");
+        let tag = |name: &str, target: &str| StepArgs::Tag {
+            name: name.into(),
+            target: target.into(),
+        };
+        assert_eq!(
+            t(K::Tag, tag("1.4.0", "refs/heads/main")),
+            "Tag main as 1.4.0"
+        );
+        assert_eq!(t(K::Tag, tag("", "refs/heads/main")), "Make a tag");
+        let push_tag = |name: &str| StepArgs::PushTag { name: name.into() };
+        assert_eq!(t(K::Push, push_tag("1.4.0")), "Push tag 1.4.0");
+        assert_eq!(t(K::Push, push_tag("")), "Push a tag");
         let undo = |finish| {
             title(
                 &spec(K::Undo, StepArgs::Undo { step: 4, finish }),

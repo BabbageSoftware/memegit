@@ -152,6 +152,9 @@ pub(crate) fn record(
         (K::BranchCreate, StepArgs::Create { name, .. }) => {
             names.push(format!("refs/heads/{name}"));
         }
+        (K::Tag, StepArgs::Tag { name, .. }) if !name.is_empty() => {
+            names.push(format!("refs/tags/{name}"));
+        }
         (K::Switch, StepArgs::Switch { name }) => {
             names.push(format!("refs/heads/{name}"));
             // A remote branch: the switch may create its local branch.
@@ -1277,6 +1280,7 @@ pub(crate) fn plan(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         K::WorktreeAdd => super::worktrees::undo_add(ctx),
         K::WorktreeRemove => super::worktrees::undo_remove(ctx),
         K::PullBranch => undo_pull_branch(ctx),
+        K::Tag => undo_tag(ctx),
         _ => not_supported(),
     }
 }
@@ -1523,6 +1527,28 @@ fn undo_create(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     actions.push(delete_branch(name, made));
     lines.push(line(format!("Deletes the branch {name}.")));
     Ok(planned(lines, actions))
+}
+
+/// Tag: the tag deleted with `update-ref`, only while it is still the tag object the step
+/// made (the record keeps the tag object, not the commit it points at).
+fn undo_tag(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    let StepArgs::Tag { name, .. } = &ctx.spec.args else {
+        return not_supported();
+    };
+    let full = format!("refs/tags/{name}");
+    let Some(made) = ctx.after.refs.value(&full) else {
+        return not_supported();
+    };
+    let reason = reason(ctx);
+    let run = git(
+        PreviewKey::UndoTagDelete,
+        &["update-ref", "-m", &reason, "-d", &full, &made.to_string()],
+    );
+    let actions = vec![action(run, ref_at(full, Some(made)))];
+    Ok(planned(
+        vec![line(format!("Deletes the tag {name}."))],
+        actions,
+    ))
 }
 
 /// Switch, check out: back to where HEAD was; a branch the switch created is deleted.

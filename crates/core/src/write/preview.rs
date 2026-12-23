@@ -107,11 +107,14 @@ pub enum PreviewKey {
     UndoRefsCreate,
     UndoSymbolicRef,
     FlowConfig,
+    TagCreate,
+    PushTag,
+    UndoTagDelete,
 }
 
 impl PreviewKey {
     /// Every key, in declaration order.
-    pub const ALL: [PreviewKey; 82] = [
+    pub const ALL: [PreviewKey; 85] = [
         PreviewKey::Fetch,
         PreviewKey::Pull,
         PreviewKey::Push,
@@ -194,6 +197,9 @@ impl PreviewKey {
         PreviewKey::UndoRefsCreate,
         PreviewKey::UndoSymbolicRef,
         PreviewKey::FlowConfig,
+        PreviewKey::TagCreate,
+        PreviewKey::PushTag,
+        PreviewKey::UndoTagDelete,
     ];
 
     /// The logged command with its variable arguments as placeholders (S1).
@@ -331,6 +337,15 @@ impl PreviewKey {
             PreviewKey::UndoWorktreeAddDetach => "git worktree add --detach -- <folder> <commit>",
             // flow_ops
             PreviewKey::FlowConfig => "git config --local --replace-all -- <key> <value>",
+            // tag_ops
+            PreviewKey::TagCreate => "git tag -a -F - --end-of-options <name> <commit>",
+            PreviewKey::PushTag => remote!(
+                "push --progress --porcelain --no-follow-tags -- <remote> \
+                 refs/tags/<name>:refs/tags/<name>"
+            ),
+            PreviewKey::UndoTagDelete => {
+                "git update-ref -m <reason> -d refs/tags/<name> <tag-object>"
+            }
         }
     }
 }
@@ -559,6 +574,8 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
         ],
     ),
     ("flow_setup", &[PreviewKey::FlowConfig]),
+    ("tag_create", &[PreviewKey::TagCreate]),
+    ("push_tag", &[PreviewKey::PushTag]),
     (
         "undo_run",
         &[
@@ -587,6 +604,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
             PreviewKey::UndoRemoteConfigAdd,
             PreviewKey::UndoRefsCreate,
             PreviewKey::UndoSymbolicRef,
+            PreviewKey::UndoTagDelete,
         ],
     ),
 ];
@@ -634,13 +652,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 82);
+        assert_eq!(t.len(), 85);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            82
+            85
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }
