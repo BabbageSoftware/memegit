@@ -949,24 +949,16 @@ mod flow {
         }
     }
 
-    /// Names the repository [`global_configuration_in_isolation`] reads.
+    /// Names the repository an isolated child test reads: see [`in_isolated_child`].
     const FLOW_REPO: &str = "MEMEGIT_TEST_FLOW_REPO";
 
-    /// The keys only in the test's global configuration count. Checked in a child of
-    /// this test binary whose environment points Git's global configuration at the
-    /// test's file: the core reads configuration in this process, so setting the
-    /// variable here would change every other test running beside this one.
-    #[test]
-    fn the_global_configuration_counts() {
-        let t = with_branches();
-        set_up(&t, &["--global"]);
-        assert!(!t.try_git(&["config", "--local", "--get", "gitflow.branch.master"]));
+    /// Runs the ignored test `child` in a child of this test binary whose environment
+    /// points Git's global configuration at `t`'s file and names `t` in [`FLOW_REPO`]:
+    /// the core reads configuration in this process, so setting the variables here would
+    /// change every other test running beside this one. Panics if the child's check fails.
+    fn in_isolated_child(child: &str, t: &TestRepo) {
         let out = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "flow::global_configuration_in_isolation",
-                "--exact",
-                "--ignored",
-            ])
+            .args([child, "--exact", "--ignored"])
             .envs(t.isolation_env())
             .env(FLOW_REPO, t.path())
             .output()
@@ -977,19 +969,63 @@ mod flow {
         assert!(stdout.contains("1 passed"), "{stdout}");
     }
 
+    /// The settings of the repository [`FLOW_REPO`] names, read in the isolated child.
+    /// `None` outside one: the caller then runs its whole check itself, so a run of the
+    /// ignored tests by hand never passes having checked nothing.
+    fn flow_in_isolation() -> Option<Flow> {
+        let path = std::env::var_os(FLOW_REPO)?;
+        let repo = Repo::open(std::path::Path::new(&path)).unwrap();
+        Some(
+            refs::list(&repo)
+                .unwrap()
+                .flow
+                .expect("the settings are read"),
+        )
+    }
+
+    /// The keys only in the test's global configuration count.
+    #[test]
+    fn the_global_configuration_counts() {
+        let t = with_branches();
+        set_up(&t, &["--global"]);
+        assert!(!t.try_git(&["config", "--local", "--get", "gitflow.branch.master"]));
+        in_isolated_child("flow::global_configuration_in_isolation", &t);
+    }
+
     #[test]
     #[ignore = "run by the_global_configuration_counts in an isolated child"]
     fn global_configuration_in_isolation() {
-        let Some(path) = std::env::var_os(FLOW_REPO) else {
-            return;
+        let Some(flow) = flow_in_isolation() else {
+            return the_global_configuration_counts();
         };
-        let repo = Repo::open(std::path::Path::new(&path)).unwrap();
-        let flow = refs::list(&repo)
-            .unwrap()
-            .flow
-            .expect("the global settings");
         assert_eq!(flow.state, FlowState::Ready);
         assert_eq!(flow.production, "main");
         assert_eq!(flow.development, "develop");
+    }
+
+    /// The last value wins across scopes: the repository's own value overrides the
+    /// global one. The global development branch does not exist and the global feature
+    /// prefix is another; the repository's own values make it ready.
+    #[test]
+    fn the_repository_value_overrides_the_global_one() {
+        let t = with_branches();
+        set_up(&t, &["--global"]);
+        t.git(&["config", "--global", "gitflow.branch.develop", "missing"]);
+        t.git(&["config", "--global", "gitflow.prefix.feature", "f/"]);
+        t.git(&["config", "gitflow.branch.develop", "develop"]);
+        t.git(&["config", "gitflow.prefix.feature", "feature/"]);
+        in_isolated_child("flow::repository_value_in_isolation", &t);
+    }
+
+    #[test]
+    #[ignore = "run by the_repository_value_overrides_the_global_one in an isolated child"]
+    fn repository_value_in_isolation() {
+        let Some(flow) = flow_in_isolation() else {
+            return the_repository_value_overrides_the_global_one();
+        };
+        assert_eq!(flow.state, FlowState::Ready);
+        assert_eq!(flow.development, "develop");
+        assert_eq!(flow.feature, "feature/");
+        assert_eq!(flow.production, "main");
     }
 }

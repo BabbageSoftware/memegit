@@ -1025,6 +1025,9 @@ export type Flow = {
 	state: FlowState,
 };
 
+/**  The kinds of branch git flow starts and finishes. */
+export type FlowKind = "Feature" | "Release" | "Hotfix";
+
 /**  What the git flow settings make of a repository. */
 export type FlowState = 
 /**

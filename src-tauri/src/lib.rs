@@ -130,6 +130,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()
+        .typ::<memegit_core::read::flow::FlowKind>()
 }
 
 /// Sends each graph's progress to the interface and hands it to the state, which logs
