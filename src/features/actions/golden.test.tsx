@@ -1244,6 +1244,12 @@ test("tab bar with settings", () => {
         "danger": false,
         "disabled": false,
         "text": "",
+        "title": "Notifications",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "",
         "title": "Settings",
       },
     ]

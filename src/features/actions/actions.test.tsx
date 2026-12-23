@@ -41,6 +41,7 @@ import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { commitMenuEntries } from "./commitActions";
 import { useProvideWorkspace, workspaceContext, type AppContext, type WorkspaceContext } from "./context";
 import { paletteActions } from "./paletteActions";
+import { closeInbox, inboxOpen } from "../notify/Inbox";
 import { refMenuEntries, refPickers } from "./refActions";
 import { viewActions } from "./appActions";
 import { toolbarActions } from "./repoActions";
@@ -185,7 +186,20 @@ test("paletteActions lists the fixed order first", () => {
 });
 
 test("with no workspace only the app actions are listed", () => {
-  expect(labels(paletteActions(app, null))).toEqual(["Open a repository…", "New repository…", "Clone a repository…", "Settings"]);
+  expect(labels(paletteActions(app, null))).toEqual(["Open a repository…", "New repository…", "Clone a repository…", "Settings", "Show notifications"]);
+});
+
+test("Show notifications opens the inbox, with or without a workspace", () => {
+  for (const ws of [null, workspace()]) {
+    act(() => closeInbox());
+    const entry = byLabel(paletteActions(app, ws), "Show notifications") as Action;
+    expect(entry.id).toBe("notifications.show");
+    expect(entry.disabled).toBeNull();
+    expect(entry.preview).toBeNull();
+    act(() => entry.run());
+    expect(inboxOpen()).toBe(true);
+  }
+  act(() => closeInbox());
 });
 
 test("commit actions are listed only with a selected commit", () => {
@@ -299,6 +313,7 @@ test("every action names the preview key of what it runs", () => {
     ["repo.new", null],
     ["repo.clone", "Clone"],
     ["app.settings", null],
+    ["notifications.show", null],
     ["repo.close", null],
     ...VIEW,
   ]);

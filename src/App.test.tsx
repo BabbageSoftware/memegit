@@ -60,7 +60,7 @@ vi.mock("./features/terminal/sessions", async (importOriginal) => {
 });
 
 import App from "./App";
-import { clearNotices } from "./features/oplog/Notice";
+import { clearNotices, notifyError, notifyInfo } from "./features/oplog/Notice";
 import { CommitBox } from "./features/changes/CommitBox";
 import { clearDrafts, getDraft, setDraft } from "./features/conflicts/drafts";
 import { runWrite } from "./features/layout/writeGate";
@@ -106,6 +106,28 @@ test("the window's right-click guard is on: no browser menu on the app's name, a
   expect(fireEvent.contextMenu(name)).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Open…" }), { ctrlKey: true });
   expect(commands.repoOpenDialog).not.toHaveBeenCalled();
+});
+
+test("no notification mounts anything in the app's column: nothing between the tab bar and the workspace moves", async () => {
+  const { container } = render(<App />);
+  await screen.findByText("9.8.7");
+  const root = container.firstElementChild!;
+  const column = () => [...root.children].map((c) => c.tagName);
+  const before = column();
+  expect(root.querySelector("nav")!.nextElementSibling!.tagName).toBe("MAIN");
+  act(() => notifyError({ kind: "Io", message: "disk full", detail: "ENOSPC" }));
+  act(() => notifyInfo("Undone: Stage a"));
+  expect(screen.getByRole("alert").textContent).toContain("disk full");
+  expect(screen.getByRole("status").textContent).toContain("Undone: Stage a");
+  expect(column()).toEqual(before);
+  expect(root.querySelector("nav")!.nextElementSibling!.tagName).toBe("MAIN");
+  // The cards are outside the app's column.
+  expect(root.contains(screen.getByRole("alert"))).toBe(false);
+  // The inbox too.
+  fireEvent.click(screen.getByRole("button", { name: /^Notifications/ }));
+  const inbox = screen.getByRole("dialog", { name: "Notifications" });
+  expect(root.contains(inbox)).toBe(false);
+  expect(column()).toEqual(before);
 });
 
 test("a failed startup check fills the window and names Git 2.35", async () => {

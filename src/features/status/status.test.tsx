@@ -2,7 +2,7 @@
  * The status bar: the active branch with its ahead and behind counts, and the receipt of
  * the last Git command, which opens that command in the operation log.
  */
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({
@@ -15,6 +15,8 @@ const commands = vi.hoisted(() => ({
 }));
 type Listener = (e: { payload: unknown }) => void;
 const listeners = vi.hoisted(() => ({ map: new Map<string, Listener[]>() }));
+// The steps store listens once per module, so its listener is kept across tests.
+const stepsChanged = vi.hoisted(() => ({ listeners: [] as Listener[] }));
 vi.mock("../../ipc/bindings", () => {
   const event = (name: string) => ({
     listen: (cb: Listener) => {
@@ -25,7 +27,12 @@ vi.mock("../../ipc/bindings", () => {
   return {
     commands,
     events: {
-      stepsChanged: { listen: () => Promise.resolve(() => {}) },
+      stepsChanged: {
+        listen: (cb: Listener) => {
+          stepsChanged.listeners.push(cb);
+          return Promise.resolve(() => {});
+        },
+      },
       opLogAdded: event("opLogAdded"),
       opProgress: event("progress"),
       clonePasswordIgnored: event("passwordIgnored"),
@@ -46,6 +53,10 @@ import { branchText } from "./head";
 import { resetStepsForTests, type StepInfo, type StepList } from "../steps/store";
 import { middleCut, stepReceipt } from "./receipt";
 import { StatusBar } from "./StatusBar";
+import { readFileSync } from "node:fs";
+import { clearNotices, notifyError } from "../oplog/Notice";
+import { Toasts } from "../notify/Toasts";
+import { dismissCard, markAllRead, notifications } from "../notify/store";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 
@@ -73,6 +84,7 @@ let lists = new Map<number, StepList>();
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearNotices();
   listeners.map = new Map();
   resetStepsForTests();
   lists = new Map();
@@ -81,6 +93,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetOpsForTests();
+  vi.useRealTimers();
 });
 
 test("branch text: ahead and behind, no upstream, detached, unborn, none", () => {
@@ -212,4 +225,122 @@ test("a failed step whose main command succeeded says failed, not exit 0", async
   // A non-zero exit and a command that did not finish are said as before.
   expect(stepReceipt({ steps: [step(7, { ok: false, main_command: "git pull", main_exit_code: 128 })], target: NOTHING })?.status).toBe("exit 128");
   expect(stepReceipt({ steps: [step(8, { ok: false, main_command: "git pull", main_exit_code: null })], target: NOTHING })?.status).toBe("did not finish");
+});
+
+// The newest result: a step's receipt, or a newer unread error.
+
+/** Repository 1's steps change to `list`, as the core tells it. */
+async function stepsNow(list: StepList) {
+  lists.set(1, list);
+  await act(async () => stepsChanged.listeners.forEach((l) => l({ payload: { id: 1 } })));
+  await settle();
+}
+
+const receipt = () => screen.getByRole("contentinfo", { name: "Status bar" }).querySelector("button")!;
+const popover = () => screen.queryByRole("dialog", { name: "Failure" });
+
+test("a failed step's receipt carries the cross mark and opens its failure's card, also after the toast was dismissed", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(1_700_000_010_000);
+  lists.set(1, { steps: [step(5, { title: "Push main", ok: false, main_entry: 41, main_command: "git push", main_exit_code: 1, started_ms: 1_700_000_000_000 })], target: NOTHING });
+  render(
+    <>
+      <StatusBar repoId={1} head={{ Branch: "main" }} refs={null} />
+      <Toasts />
+    </>,
+  );
+  await settle();
+  act(() => notifyError({ kind: "GitFailed", message: "The push was refused.", detail: "! [rejected]", log_entry: 41 }));
+  // Read in the inbox: the receipt shows again, the step's own.
+  act(() => markAllRead());
+  const b = receipt();
+  expect(b.querySelector("[data-mark=error]")).toBeTruthy();
+  expect(b.className).toContain("text-danger");
+  expect(b.textContent).toBe("git push · exit 1");
+  expect(b.getAttribute("aria-label")).toBe("Last step: Push main, exit 1. Show the failure.");
+  expect(b.getAttribute("aria-expanded")).toBe("false");
+  act(() => dismissCard(notifications()[0].id));
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(b);
+  const card = popover()!;
+  expect(card.textContent).toContain("The push was refused.");
+  expect(within(card).getByRole("button", { name: "Show in operation log" })).toBeTruthy();
+  // The popover is not live: the failure was announced once, on its toast.
+  expect(card.querySelector("[role=alert],[role=status],[aria-live]")).toBeNull();
+  expect(b.getAttribute("aria-expanded")).toBe("true");
+  expect(showStep).not.toHaveBeenCalled();
+  // Escape closes it and focus goes back to the receipt.
+  expect(card.contains(document.activeElement)).toBe(true);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(popover()).toBeNull();
+  expect(document.activeElement).toBe(b);
+  // A press outside closes it too.
+  fireEvent.click(b);
+  expect(popover()).toBeTruthy();
+  fireEvent.pointerDown(document.body);
+  expect(popover()).toBeNull();
+});
+
+test("a refusal that ran no step shows there when newer than the last step; a later successful step replaces it", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(1_700_000_005_000);
+  lists.set(1, { steps: [step(3, { title: "Stage a", started_ms: 1_700_000_000_000, duration_ms: 31, main_command: "git add a" })], target: NOTHING });
+  render(<StatusBar repoId={1} head={{ Branch: "main" }} refs={null} />);
+  await settle();
+  expect(receipt().textContent).toBe("git add a · 31 ms");
+  act(() => notifyError({ kind: "Internal", message: "There is no commit to amend yet.", detail: null }));
+  const b = receipt();
+  expect(b.querySelector("[data-mark=error]")).toBeTruthy();
+  expect(b.className).toContain("text-danger");
+  expect(b.textContent).toBe("There is no commit to amend yet.");
+  expect(b.getAttribute("aria-label")).toBe("Error: There is no commit to amend yet. Show the failure.");
+  fireEvent.click(b);
+  expect(popover()!.textContent).toContain("There is no commit to amend yet.");
+  fireEvent.click(within(popover()!).getByRole("button", { name: "Dismiss" }));
+  expect(popover()).toBeNull();
+  // Dismissed from the popover, it is read: the receipt is back.
+  expect(receipt().textContent).toBe("git add a · 31 ms");
+
+  act(() => notifyError({ kind: "Internal", message: "Nothing to commit.", detail: null }));
+  expect(receipt().textContent).toBe("Nothing to commit.");
+  // A step that ran after it replaces it, and opens the log as before.
+  vi.setSystemTime(1_700_000_009_000);
+  await stepsNow({ steps: [step(4, { title: "Commit", started_ms: 1_700_000_008_000, duration_ms: 50, main_command: "git commit" }), step(3)], target: NOTHING });
+  const c = receipt();
+  expect(c.textContent).toBe("git commit · 50 ms");
+  expect(c.querySelector("[data-mark]")).toBeNull();
+  expect(c.className).not.toContain("text-danger");
+  fireEvent.click(c);
+  expect(showStep).toHaveBeenCalledWith(1, 4);
+  expect(popover()).toBeNull();
+});
+
+test("an error shows with no repository open too", () => {
+  render(<StatusBar repoId={null} head={null} refs={null} />);
+  act(() => notifyError({ kind: "Internal", message: "could not read the session", detail: null }));
+  expect(receipt().textContent).toBe("could not read the session");
+});
+
+test("a failure flashes once as it arrives; none for one already there, and the flash stops under reduced motion", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(1_700_000_010_000);
+  lists.set(1, { steps: [step(5, { title: "Push main", ok: false, main_command: "git push", main_exit_code: 1, started_ms: 1_700_000_000_000 })], target: NOTHING });
+  render(<StatusBar repoId={1} head={{ Branch: "main" }} refs={null} />);
+  await settle();
+  // Already there when shown: no flash.
+  expect(receipt().className).not.toMatch(/mg-flash/);
+  act(() => notifyError({ kind: "Internal", message: "Nothing to commit.", detail: null }));
+  expect(receipt().className).toMatch(/\bmg-flash-a\b/);
+  // The same failure again flashes again: the other of the two names restarts the animation.
+  act(() => notifyError({ kind: "Internal", message: "Nothing to commit.", detail: null }));
+  expect(receipt().className).toMatch(/\bmg-flash-b\b/);
+  expect(receipt().className).not.toMatch(/\bmg-flash-a\b/);
+
+  // A solid flash (danger behind surface-coloured text), with no frames in between, and none under reduced motion.
+  const css = readFileSync("src/styles/theme.css", "utf8");
+  for (const name of ["mg-flash-a", "mg-flash-b"]) {
+    expect(css).toMatch(new RegExp(`\\.${name}\\s*\\{[^}]*animation:\\s*${name}\\s`));
+    expect(css).toMatch(new RegExp(`@keyframes ${name}\\s*\\{\\s*from,\\s*to\\s*\\{[^}]*background-color:\\s*var\\(--mg-danger\\);[^}]*color:\\s*var\\(--mg-surface\\)`));
+  }
+  expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.mg-flash-a,\s*\.mg-flash-b\s*\{\s*animation:\s*none/);
 });

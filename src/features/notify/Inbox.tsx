@@ -1,0 +1,171 @@
+/**
+ * The inbox: a panel under the bell (`TabBar`) listing every notification of this session,
+ * newest first, each with its time, its repository's name when known, and the same card as
+ * its toast; `Dismiss` here removes it, and `Clear all` empties the list. It is not a live
+ * region.
+ *
+ * Opening it marks everything read (and what arrives while it is open). It closes with
+ * Escape (focus goes back to what had it when it opened), with a press outside it, with
+ * the bell, and when a dialog opens. Opened, it takes the focus itself, so a screen reader
+ * says its name and Tab goes on to its buttons.
+ *
+ * It is a portal, fixed under the top-right corner: opening it moves nothing.
+ */
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
+import { reachable, subscribeLayers, topLayer } from "../layout/layers";
+import { oneLine } from "../oplog/text";
+import { Card } from "./Card";
+import { clearAll, markAllRead, removeNotification, useNotifications } from "./store";
+
+let open = false;
+/** What had focus when the inbox opened. */
+let opener: HTMLElement | null = null;
+const listeners = new Set<() => void>();
+
+function emit() {
+  for (const l of [...listeners]) l();
+}
+
+function subscribe(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+}
+
+export function inboxOpen(): boolean {
+  return open;
+}
+
+export function useInboxOpen(): boolean {
+  return useSyncExternalStore(subscribe, inboxOpen);
+}
+
+/** Opens the inbox (the bell, `+N more`, the palette); marks everything read. */
+export function openInbox(): void {
+  if (open) return;
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  opener = active instanceof HTMLElement && active !== document.body ? active : null;
+  open = true;
+  markAllRead();
+  emit();
+}
+
+/** Closes the inbox; with `restore`, focus goes back to what had it when it opened. */
+export function closeInbox(restore = false): void {
+  if (!open) return;
+  const back = opener;
+  open = false;
+  opener = null;
+  emit();
+  if (restore && reachable(back)) back.focus();
+}
+
+/** The bell. */
+export function toggleInbox(): void {
+  if (open) closeInbox();
+  else openInbox();
+}
+
+/** Marks the buttons that open or close the inbox themselves: a press on one is not "outside". */
+export const INBOX_TOGGLE = "data-mg-inbox-toggle";
+
+/** `at` as the inbox writes a time: hours and minutes, 24-hour (`16:26`). */
+export function clockTime(at: number): string {
+  const d = new Date(at);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+export function Inbox() {
+  const isOpen = useInboxOpen();
+  if (!isOpen) return null;
+  return <Panel />;
+}
+
+function Panel() {
+  const all = useNotifications();
+  const panel = useRef<HTMLDivElement>(null);
+
+  // What arrives while it is open is seen.
+  useEffect(() => {
+    if (all.some((n) => n.unread)) markAllRead();
+  }, [all]);
+
+  useLayoutEffect(() => {
+    panel.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    const press = (e: Event) => {
+      const t = e.target instanceof Element ? e.target : null;
+      if (t && (panel.current?.contains(t) || t.closest(`[${INBOX_TOGGLE}]`))) return;
+      closeInbox();
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeInbox(true);
+    };
+    const layers = subscribeLayers(() => topLayer() !== null && closeInbox());
+    document.addEventListener("pointerdown", press, true);
+    document.addEventListener("keydown", key, true);
+    return () => {
+      layers();
+      document.removeEventListener("pointerdown", press, true);
+      document.removeEventListener("keydown", key, true);
+    };
+  }, []);
+
+  return createPortal(
+    <div
+      ref={panel}
+      role="dialog"
+      aria-label="Notifications"
+      tabIndex={-1}
+      className="fixed top-10 right-2 z-[75] flex max-h-[70vh] w-96 flex-col overflow-hidden rounded-md border border-border bg-surface text-sm text-fg shadow-lg outline-none"
+    >
+      <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5">
+        <h2 className="flex-1 font-semibold">Notifications</h2>
+        {all.length > 0 && (
+          <button
+            type="button"
+            className="rounded px-1.5 text-xs text-accent hover:underline"
+            onClick={() => {
+              clearAll();
+              panel.current?.focus();
+            }}
+          >
+            Clear all
+          </button>
+        )}
+      </div>
+      {all.length === 0 ? (
+        <p className="px-3 py-4 text-center text-fg-muted">No notifications.</p>
+      ) : (
+        <ul className="min-h-0 overflow-y-auto">
+          {all.map((n) => (
+            <li key={n.id}>
+              <Card
+                n={n}
+                live={false}
+                look="row"
+                header={
+                  <div className="mb-0.5 flex gap-2 text-xs text-fg-muted">
+                    <span>{clockTime(n.at)}</span>
+                    {n.repoName !== null && <span className="min-w-0 truncate">{oneLine(n.repoName)}</span>}
+                  </div>
+                }
+                beforeAction={() => closeInbox(true)}
+                onDismiss={() => {
+                  removeNotification(n.id);
+                  panel.current?.focus();
+                }}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>,
+    document.body,
+  );
+}

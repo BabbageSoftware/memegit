@@ -9,12 +9,14 @@ after seeing it: a file's diff opening over the graph (section 18), the hover ca
 branch column (19), dropping on a branch (20), adding a remote (21), double-clicking a
 branch (22), the highlighted current branch and the arrow cursor (18 and 22), the
 tab strip's drawn icons (12), a right-click that knows where it lands (23), the active
-remote (24), and a merge that makes a merge commit by default (25). It takes about a
-hundred and thirty minutes. Tick each box when you see what it describes. If something
-looks different, write down what you saw next to the step.
+remote (24), a merge that makes a merge commit by default (25), and notifications in the
+corner, the status bar and an inbox (26). It takes about a hundred and forty minutes. Tick
+each box when you see what it describes. If something looks different, write down what you
+saw next to the step.
 
-Each step is one thing to do and one thing to see. Sections 1 to 25 are in the dark theme;
-section 26 repeats the ones named there in the light theme. Section 27 is the gates.
+Each step is one thing to do and one thing to see. Sections 1 to 26 are in the dark theme
+(section 26 ends with its own look at the light theme); section 27 repeats the ones named
+there in the light theme. Section 28 is the gates.
 
 You need:
 
@@ -22,11 +24,11 @@ You need:
   `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
-- The large fixture for section 27: in the project folder, `npm run fixtures` (it builds
+- The large fixture for section 28: in the project folder, `npm run fixtures` (it builds
   `target/fixtures/history`). Do not change anything in it.
 - A window 1440 x 900 for most sections, and 1280 x 800 for section 10. To set it, drag
   the window's corner; the size does not need to be exact to the pixel.
-- VoiceOver (Cmd+F5) for section 14 and for section 21, step 2.
+- VoiceOver (Cmd+F5) for section 14, for section 21, step 2, and for section 26, step 10.
 - For section 21: a network connection and an empty repository on GitHub that you can
   push to (create it on github.com with no README before you start).
 - **System Settings → Appearance → Show scroll bars**: write down what it is now, to put
@@ -701,7 +703,86 @@ Open `ff` in memegit (**Open…**). Keep a Terminal open in `~/Desktop/memegit-s
    **Fast-forward merges when possible** is still ticked. Untick it, close Settings, and
    close `ff`'s tab.
 
-## 26. The light theme
+## 26. Notifications
+
+Notifications no longer appear as a band at the top of the window. A notification raises a
+card in the bottom-right corner, the status bar's right end shows the newest failure, and
+the bell in the top-right corner opens an inbox of every notification of this session.
+
+In Terminal run these lines: `notes` has an `origin` that will reject its push.
+
+```sh
+cd ~/Desktop/memegit-smoke-11
+git init -q --bare -b main note-origin.git
+git init -q -b main notes && cd notes
+git config user.name "Smoke Me" && git config user.email me@example.com
+git remote add origin ../note-origin.git
+echo one > n.txt && git add n.txt && git commit -qm "Start" && git push -q -u origin main
+cd .. && git clone -q note-origin.git note-other && cd note-other
+git -c user.name=Ann -c user.email=ann@example.com commit -q --allow-empty -m "Ann's note"
+git push -q origin main
+cd ../notes && git commit -q --allow-empty -m "Mine"
+```
+
+Open `notes` in memegit (**Open…**). The bell (a drawn bell, between `⌘K` and ⚙) has no
+count on it.
+
+1. [ ] **A failure, in the corner.** Look at the top of the graph's first row, then press
+   **Push**. The push is rejected. Nothing appears at the top of the window and the first
+   row has not moved. A card appears in the bottom-right corner, just above the status
+   bar, floating over the window: a red cross in a ring, the message in red naming `notes`
+   and `main`, Git's output in grey (at most three lines, with `Show more` when there is
+   more; `Show more` shows all of it and becomes `Show less`), an accent
+   `Show in operation log`, a `Force push…` button, and a small × at the top right whose
+   tip reads `Dismiss`. The bell now carries `1`.
+2. [ ] **The status bar.** At the same moment the right end of the status bar showed the
+   failure: the cross mark and the message in red, and its background flashed red once,
+   briefly, with the text still readable. It does not keep flashing.
+3. [ ] **The same failure again.** Press **Push** again. There is still one card, now with
+   `×2` beside its message, and the status bar flashes once more. The bell still says `1`.
+4. [ ] **Dismissed, and opened from the status bar.** Press the card's ×: the card goes,
+   and nothing else in the window moves. Click the failure in the status bar: the same card
+   opens upward from it, with the same buttons. Press **Esc**: it closes, and the focus
+   ring is on the status bar's failure. Click it again, then click in the graph: it closes.
+5. [ ] **Information leaves by itself.** In Terminal run `echo two >> n.txt`. In the right
+   panel stage `n.txt`, then press ⌘Z and confirm if asked. A card `Undone: …` appears
+   above the corner, with a cyan dot in a ring instead of the cross, and goes by itself
+   after about six seconds. Do it again (stage, ⌘Z) and keep the pointer on the new card:
+   it stays while the pointer is on it, and goes about six seconds after the pointer leaves.
+6. [ ] **The inbox.** Click the bell. A panel opens under it, over the graph's top right,
+   titled `Notifications`, with a `Clear all` button. It lists every notification of this
+   session, newest first: the `Undone: …` lines and the refused push, each with its time
+   (hours and minutes, as `16:26`); the refused push also names `notes` and still offers
+   `Force push…` and `Show in operation log`. The count on the bell has gone. Press
+   **Esc**: the panel closes and the focus ring is on the bell. Open it again and click in
+   the graph: it closes.
+7. [ ] **Removing and clearing.** Open the inbox. Press the × of one `Undone: …` line: that
+   line goes (it does not come back as a card). Press `Clear all`: the panel says
+   `No notifications.`. Click the bell to close it.
+8. [ ] **The palette.** Press ⌘K, type `notif`, and choose `Show notifications`: the inbox
+   opens. Press **Esc**.
+9. [ ] **With a dialog open.** Press **Push** (a card appears), then the card's
+   `Force push…`: the confirmation opens and the window behind it dims. The card stays in
+   the bottom-right corner, above the dimming, not dimmed. Click the card's ×: the card
+   goes and the confirmation still has the focus (press **Tab**: the focus moves between
+   the dialog's own buttons). Press **Cancel**.
+10. [ ] **VoiceOver.** Turn VoiceOver on (Cmd+F5). Press **Push**: VoiceOver reads the
+    refusal once. Move to the bell with VoiceOver: it is read as `Notifications, 1 unread`
+    (or the number there is). Open the inbox and the status bar's card: VoiceOver reads
+    them when you move through them, and does not announce the failure again by itself.
+    Turn VoiceOver off.
+11. [ ] **Reduced motion.** Open the inbox once (so the failure is read) and close it. Turn
+    on **System Settings → Accessibility → Display → Reduce motion**. Press **Push**: the
+    status bar shows the cross and the red message without any flash. Turn
+    **Reduce motion** off again.
+12. [ ] **The light theme.** In **Settings** (⚙) choose **Light** and close Settings. Press
+    **Push**: the card's red message, grey output and cyan links are easy to read on it, and
+    so is the status bar's flash. Open the inbox: its lines and the count on the bell
+    (before opening) are easy to read. Choose **Dark** again in Settings.
+
+Close `notes`'s tab.
+
+## 27. The light theme
 
 In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
 
@@ -726,7 +807,7 @@ In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
 
 Choose the theme you had in Settings.
 
-## 27. The gates
+## 28. The gates
 
 Quit memegit (Cmd+Q) and close every other app you can, so the machine is quiet. In
 Terminal, in the project folder, run each script below once and write its last lines next

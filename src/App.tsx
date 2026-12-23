@@ -4,7 +4,7 @@ import { toCoreError } from "./ipc/errors";
 import { TabBar } from "./features/tabs/TabBar";
 import { Workspace } from "./features/layout/Workspace";
 import { ConfirmDialog } from "./features/confirm/ConfirmDialog";
-import { checkStartupNotices, forgetNotices, notifyError, Notices } from "./features/oplog/Notice";
+import { checkStartupNotices, forgetNotices, notifyError, notifyInfo } from "./features/oplog/Notice";
 import { oneLine, visibleText } from "./features/oplog/text";
 import { forgetCommitDraft } from "./features/changes/CommitBox";
 import { BottomPanel } from "./features/layout/BottomPanel";
@@ -28,6 +28,9 @@ import { openPalette } from "./features/palette/store";
 import { installUndoShortcut } from "./features/undo/shortcut";
 import { UndoDialog } from "./features/undo/UndoDialog";
 import { forgetSteps } from "./features/steps/store";
+import { Inbox } from "./features/notify/Inbox";
+import { setRepoNames } from "./features/notify/store";
+import { Toasts } from "./features/notify/Toasts";
 
 const SettingsDialog = lazy(() => import("./features/settings/SettingsDialog"));
 
@@ -39,7 +42,6 @@ export default function App() {
   const [tabs, setTabs] = useState<RepoInfo[]>([]);
   const [activeId, setActiveId] = useState<RepoId | null>(null);
   const [recent, setRecent] = useState<string[]>([]);
-  const [notices, setNotices] = useState<string[]>([]);
   // The clone dialog: closed, or open with what it starts from.
   const [cloning, setCloning] = useState<CloneRequest | null>(null);
   const [settings, setSettings] = useState(false);
@@ -73,6 +75,8 @@ export default function App() {
   // answers session reads concurrently); one older than this is dropped, so a late read
   // can never take away a tab a newer one showed.
   const appliedSeq = useRef(-1);
+  // The session's notices already told (as information), so each is said once.
+  const said = useRef(new Set<string>());
 
   /** The core owns tabs, the active tab and the recent list: show exactly what it returns. */
   function applySession(s: SessionState) {
@@ -80,7 +84,11 @@ export default function App() {
     // shown from whichever answer carries them, even one too old for its tabs (two
     // reads can overlap at launch), kept across later reads, and each said once.
     const added = [...s.dropped.map((p) => `${p} is no longer a repository, so its tab was removed.`), ...(s.notices ?? [])];
-    if (added.length > 0) setNotices((list) => [...list, ...added.filter((n) => !list.includes(n))]);
+    for (const n of added) {
+      if (said.current.has(n)) continue;
+      said.current.add(n);
+      notifyInfo(n);
+    }
     if (typeof s.seq === "number") {
       if (s.seq < appliedSeq.current) return;
       appliedSeq.current = s.seq;
@@ -99,6 +107,8 @@ export default function App() {
     const now = tabs.map((t) => t.id);
     for (const id of shownTabs.current) if (!now.includes(id)) forgetTab(id);
     shownTabs.current = now;
+    // A notification about a repository names it.
+    setRepoNames(new Map(tabs.map((t) => [t.id, t.name])));
   }, [tabs]);
 
   /** Re-reads the session after any command that changes it. */
@@ -216,8 +226,8 @@ export default function App() {
         onSettings={() => setSettings(true)}
         onPalette={openPalette}
       />
-      <Messages notices={notices} onDismissNotice={(i) => setNotices((l) => l.filter((_, j) => j !== i))} />
-      <Notices />
+      <Toasts />
+      <Inbox />
       <ConfirmDialog />
       <PromptLayer />
       <ProgressToast />
@@ -308,26 +318,4 @@ function forgetTab(id: RepoId) {
   forgetCommitDraft(id);
   forgetNotices(id);
   forgetSteps(id);
-}
-
-type MessagesProps = {
-  notices: string[];
-  onDismissNotice: (index: number) => void;
-};
-
-/** Informational notices, each dismissible. Failures go to `notifyError`. */
-function Messages({ notices, onDismissNotice }: MessagesProps) {
-  if (notices.length === 0) return null;
-  return (
-    <ul role="status" className="border-b border-line bg-surface px-3 py-1 text-sm">
-      {notices.map((text, i) => (
-        <li key={i} className="flex justify-between gap-2">
-          <span>{text}</span>
-          <button aria-label="Dismiss" onClick={() => onDismissNotice(i)}>
-            ×
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
 }

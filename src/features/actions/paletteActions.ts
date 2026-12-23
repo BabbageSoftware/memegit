@@ -3,12 +3,13 @@
  * first, then the working changes', the stopped operation's, the running write's
  * cancel, undo of the newest step, adding a remote, fetching every remote, the reference pickers (choosing the active
  * remote first), the selected commit's, the repositories' and the
- * view's. With no workspace shown, only opening, creating, cloning and Settings.
+ * view's. With no workspace shown, only opening, creating, cloning, Settings and showing the
+ * notifications.
  */
 import { runningWrite } from "../layout/writeGate";
 import { remoteOps } from "../remotes/ops";
 import { stepsOf } from "../steps/store";
-import { closeTabAction, tabBarActions, viewActions } from "./appActions";
+import { closeTabAction, notificationsAction, tabBarActions, viewActions } from "./appActions";
 import { commitMenuEntries } from "./commitActions";
 import type { AppContext, WorkspaceContext } from "./context";
 import { refPickers } from "./refActions";
@@ -27,7 +28,7 @@ import { busyTitle, type Action, type PaletteEntry } from "./types";
 import { undoAction } from "./undoAction";
 
 export function paletteActions(app: AppContext | null, ws: WorkspaceContext | null): PaletteEntry[] {
-  const repos = app ? tabBarActions(app) : [];
+  const repos = app ? [...tabBarActions(app), notificationsAction()] : [];
   if (!ws) return repos;
 
   const bench = ws.bench;

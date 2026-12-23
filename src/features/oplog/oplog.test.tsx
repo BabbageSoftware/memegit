@@ -286,7 +286,9 @@ test("an informational notice is shown and announced politely, outside the error
   act(() => notifyInfo("That commit is older than the newest 1,000 commits loaded."));
   const info = screen.getByRole("status");
   expect(info.textContent).toContain("That commit is older than the newest 1,000 commits loaded.");
-  expect(screen.getByRole("list", { name: "Errors" }).contains(info)).toBe(false);
+  // One stack of cards holds both; the information is in no alert.
+  expect(info.closest("[role=alert]")).toBeNull();
+  expect(screen.getAllByRole("alert").some((a) => a.contains(info))).toBe(false);
   expect(screen.getAllByRole("alert").map((a) => a.textContent)).toEqual([expect.stringContaining("disk full")]);
   // The same information again while shown is not added twice.
   act(() => notifyInfo("That commit is older than the newest 1,000 commits loaded."));

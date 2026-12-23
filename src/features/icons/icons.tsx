@@ -224,6 +224,42 @@ export function SettingsIcon({ className }: IconProps) {
   );
 }
 
+/**
+ * A bell: a dome on straight sides standing on a wide base, with a short clapper under it:
+ * the notifications.
+ */
+export function BellIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M4.25 11.5V7.25a3.75 3.75 0 0 1 7.5 0v4.25" />
+      <path d="M2.75 11.5h10.5" />
+      <path d="M6.75 13.75h2.5" />
+      <path d="M8 2v1.5" />
+    </Svg>
+  );
+}
+
+/** A ring with a cross in it: a failure's mark. */
+export function ErrorMarkIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <circle cx="8" cy="8" r="5.75" />
+      <path d="M6 6l4 4" />
+      <path d="M10 6l-4 4" />
+    </Svg>
+  );
+}
+
+/** A ring with a filled dot in it: information's mark. */
+export function InfoMarkIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <circle cx="8" cy="8" r="5.75" />
+      <circle cx="8" cy="8" r="1.75" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
 /** Two crossing strokes: add one more. */
 export function PlusIcon({ className }: IconProps) {
   return (
