@@ -13,9 +13,16 @@
  *
  * Items run what they were built with when the menu opened: the menu never rebuilds its
  * subject from a newer list.
+ *
+ * A button that opens and closes a menu carries `MENU_TOGGLE` and has the focus when it
+ * opens it: a press on that button is not a press outside its own menu, so its click closes
+ * the menu (as `POPOVER_TOGGLE` does for the popover). For any other menu it is outside.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { subscribeLayers, topLayer } from "../layout/layers";
+
+/** The attribute of a button that toggles a menu: a press on it does not close the menu as outside. */
+export const MENU_TOGGLE = "data-mg-menu-toggle";
 
 export type MenuItem =
   | {
@@ -65,7 +72,10 @@ export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
     before.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     (buttons()[0] ?? el)?.focus();
     const outside = (e: PointerEvent) => {
-      if (!box.current?.contains(e.target as Node)) close.current();
+      const t = e.target instanceof Element ? e.target : null;
+      const toggle = t?.closest(`[${MENU_TOGGLE}]`) ?? null;
+      if (box.current?.contains(e.target as Node) || (toggle !== null && toggle === before.current)) return;
+      close.current();
     };
     const blur = () => close.current();
     document.addEventListener("pointerdown", outside, true);

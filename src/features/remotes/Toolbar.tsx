@@ -1,7 +1,8 @@
 /**
  * The repository toolbar: the repository and HEAD, then Undo, Fetch, Pull and Push, then
- * Branch (a new branch at HEAD), Stash (save every change, untracked files included, with
- * an optional message) and Pop (the newest stash), then Terminal. Its dialogs are mounted
+ * Branch (a new branch at HEAD), Git flow (a menu: set up, start, settings), Stash (save
+ * every change, untracked files included, with an optional message) and Pop (the newest
+ * stash), then Terminal. Its dialogs are mounted
  * only while open. Every button but Terminal waits while another write of the
  * repository runs, a fetch, pull or push included (see `ops.ts`); that run's progress
  * and Cancel are in the progress display.
@@ -17,15 +18,16 @@
  * references read of its own, not the workspace's). A forced push that fails is never
  * offered again as is.
  */
-import { useSyncExternalStore, type ComponentType } from "react";
+import { useState, useSyncExternalStore, type ComponentType, type MouseEvent } from "react";
 import { commands, type HeadState, type Refs_Serialize } from "../../ipc/bindings";
 import { toolbarActions } from "../actions/repoActions";
-import type { Action } from "../actions/types";
+import { toMenuItem, type Action } from "../actions/types";
 import { undoAction } from "../actions/undoAction";
 import {
   BranchIcon,
   ChevronRightIcon,
   FetchIcon,
+  FlowIcon,
   PopIcon,
   PullIcon,
   PushIcon,
@@ -33,7 +35,9 @@ import {
   TerminalIcon,
   UndoIcon,
 } from "../icons/icons";
+import { flowMenuEntries } from "../flow/flowActions";
 import { chooseMember } from "../layout/panelState";
+import { MENU_TOGGLE, Menu } from "../menu/Menu";
 import { write, type Workbench } from "../refs/actions";
 import { NameDialog } from "../refs/BranchDialog";
 import { useBusyTitle } from "../refs/RefMenu";
@@ -67,6 +71,8 @@ const button =
  * status bar by one read. Terminal shows the bottom panel's terminal; it is not a write and never waits.
  * Fetch's tip ends with `Last fetched HH:MM` once the repository has been fetched in this
  * run, by hand or automatically (`autoFetch.ts`).
+ * Git flow opens its menu under the button, held here; it closes on a choice, Escape, a
+ * press elsewhere or a second press of the button, and the button has the focus again.
  */
 export function Toolbar({ bench, refs, name, head }: Props) {
   const repoId = bench.repoId;
@@ -75,6 +81,7 @@ export function Toolbar({ bench, refs, name, head }: Props) {
   const undo = undoAction(repoId, steps, busy);
   const [fetchAction, pull, push, branch, stash, pop] = toolbarActions(bench, refs, name, busy);
   const lastFetched = useFetchState(repoId).lastFetchedMs;
+  const [flowMenu, setFlowMenu] = useState<{ x: number; y: number } | null>(null);
   const fetch = fetchAction.title ? { ...fetchAction, title: withLastFetched(fetchAction.title, lastFetched) } : fetchAction;
   const terminal: Action = {
     kind: "run",
@@ -91,6 +98,16 @@ export function Toolbar({ bench, refs, name, head }: Props) {
       <span className="text-[11px] leading-none">{text}</span>
     </button>
   );
+  const openFlowMenu = (e: MouseEvent<HTMLButtonElement>) => {
+    if (flowMenu !== null) {
+      setFlowMenu(null);
+      return;
+    }
+    // Focused first, so the menu gives the focus back to it (a click alone does not focus a button in WebKit).
+    e.currentTarget.focus();
+    const box = e.currentTarget.getBoundingClientRect();
+    setFlowMenu({ x: box.left, y: box.bottom });
+  };
   const divider = <span aria-hidden="true" className="mx-1 h-6 w-px shrink-0 bg-line" />;
   return (
     <div role="toolbar" aria-label="Repository" className={bar}>
@@ -102,12 +119,27 @@ export function Toolbar({ bench, refs, name, head }: Props) {
         {draw(push, PushIcon)}
         {divider}
         {draw(branch, BranchIcon)}
+        <button
+          className={button}
+          aria-haspopup="menu"
+          {...{ [MENU_TOGGLE]: "" }}
+          aria-expanded={flowMenu !== null}
+          disabled={busy !== null}
+          title={busy ?? "Git flow"}
+          onClick={openFlowMenu}
+        >
+          <FlowIcon className="shrink-0" />
+          <span className="text-[11px] leading-none">Git flow</span>
+        </button>
         {draw(stash, StashIcon)}
         {draw(pop, PopIcon)}
         {divider}
         {draw(terminal, TerminalIcon)}
       </div>
       <div className="flex-1 basis-0" />
+      {flowMenu && (
+        <Menu label="Git flow" x={flowMenu.x} y={flowMenu.y} items={flowMenuEntries(bench, busy).map((e) => (e === "separator" ? e : toMenuItem(e)))} onClose={() => setFlowMenu(null)} />
+      )}
     </div>
   );
 }

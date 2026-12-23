@@ -294,6 +294,7 @@ test("every action names the preview key of what it runs", () => {
     ["remote.fetchAll", "FetchAll"],
     ["worktree.add", "WorktreeAdd"],
     ["branch.priority", null],
+    ["flow.setup", null],
     ["remote.setActive", "RemoteSetActive"],
     ["remote.rename", "RemoteRename"],
     ["remote.setAddress", "RemoteSetAddress"],
@@ -334,6 +335,22 @@ test("every action names the preview key of what it runs", () => {
   // Configured, but its tracking reference is gone (pruned): the core pushes without
   // setting the upstream, so the row names plain Push.
   expect(pushOf(pruned)).toBe("Push");
+
+  // Git flow: set up until it is, then its settings and the three starts, after the priority branches.
+  const flowAfterPriority = (refs: Refs_Serialize) => {
+    const list = paletteActions(app, workspace({ bench: { ...bench, refs: () => refs } }));
+    const at = list.findIndex((a) => a.id === "branch.priority");
+    return list.slice(at + 1).filter((a) => a.id.startsWith("flow.")).map((a) => [a.id, a.label, a.preview]);
+  };
+  expect(flowAfterPriority(REFS)).toEqual([["flow.setup", "Git flow: set up…", null]]);
+  const FLOW = { production: "main", development: "develop", feature: "feature/", release: "release/", hotfix: "hotfix/", version_tag: "", state: "Ready" as const };
+  expect(flowAfterPriority({ ...REFS, flow: FLOW })).toEqual([
+    ["flow.setup", "Git flow: settings…", null],
+    ["flow.start.feature", "Git flow: start a feature…", null],
+    ["flow.start.release", "Git flow: start a release…", null],
+    ["flow.start.hotfix", "Git flow: start a hotfix…", null],
+  ]);
+  expect(flowAfterPriority({ ...REFS, flow: { ...FLOW, state: { MissingBranch: "develop" } } })).toEqual([["flow.setup", "Git flow: settings…", null]]);
 
   // An unborn HEAD: Unstage all is the unborn variant, and nothing merges or rebases.
   const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: REFS.remotes, tags: REFS.tags, stashes: [], remote_names: [], active_remote: null, unborn_upstream: null, worktrees: [] };
