@@ -1609,3 +1609,50 @@ async fn the_tracking_copy_on_the_active_remote_follows_its_fetch_refspec() {
     );
     assert_eq!(main_settings(&local), settings);
 }
+
+// ---- a remote named `.` ----
+
+/// A hand-written `[remote "."]` (Git refuses to add one) is never the active remote, so a
+/// local upstream (`branch.main.remote = .`) is never taken for an upstream on it: Pull
+/// takes `main` from the active remote. Making it active is refused.
+#[tokio::test(flavor = "current_thread")]
+async fn a_remote_named_dot_is_never_the_active_remote() {
+    let (_origin, fork, local) = two_remotes();
+    local.git(&["remote", "remove", "origin"]);
+    append_config(
+        &local,
+        format!(
+            "[remote \".\"]\n\turl = {}\n\tfetch = +refs/heads/*:refs/remotes/dot/*\n",
+            fork.url()
+        )
+        .as_bytes(),
+    );
+    assert_eq!(remote_list(&local), [".", "fork"]);
+    local.git(&["switch", "-q", "-c", "side"]);
+    local.git(&["switch", "-q", "main"]);
+    local.git(&["config", "branch.main.remote", "."]);
+    local.git(&["config", "branch.main.merge", "refs/heads/side"]);
+    assert_eq!(active_both(&local).await.as_deref(), Some("fork"));
+    set_key(&local, ".");
+    assert_eq!(active_both(&local).await.as_deref(), Some("fork"));
+
+    let (writer, oplog) = local.writer();
+    let new = advance(&fork, "main", "f.txt");
+    writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&local, "HEAD"), new);
+    assert!(
+        last_command(&oplog, " pull").ends_with(" pull --progress -- fork refs/heads/main"),
+        "{}",
+        logged(&oplog)
+    );
+
+    let err = writer.remote_set_active(".").await.unwrap_err();
+    assert_refused(
+        &err,
+        "The remote \".\" cannot be used: Git reads \".\" as this repository.",
+    );
+    assert_eq!(key(&local).as_deref(), Some("."));
+}

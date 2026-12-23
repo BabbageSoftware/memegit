@@ -618,7 +618,8 @@ impl RepoWriter {
     /// repository's own configuration (every earlier value of the key replaced). Refused
     /// before Git writes anything unless `name` is, byte for byte, one of the names `git
     /// remote` lists (`There is no remote named "NAME".`), and when it starts with `-`
-    /// (`The remote "NAME" cannot be used: its name starts with "-".`). A name outside [`is_remote_name`] is not
+    /// (`The remote "NAME" cannot be used: its name starts with "-".`), and for `.`, which
+    /// [`is_usable_remote`] leaves out. A name outside [`is_remote_name`] is not
     /// kept in the step (whose title is then `Change the active remote`) and, when it
     /// could hold a secret ([`may_hold_a_secret`]), not quoted in the refusal.
     pub async fn remote_set_active(&self, name: &str) -> Result<()> {
@@ -650,6 +651,12 @@ impl RepoWriter {
                     format!("The remote {name:?} cannot be used: its name starts with \"-\".")
                 }));
             }
+            // Configured by hand (Git refuses to add it), but read as this repository.
+            if !is_usable_remote(name) {
+                return Err(refused(
+                    "The remote \".\" cannot be used: Git reads \".\" as this repository.",
+                ));
+            }
             turn.run(GitCmd::new([
                 "config",
                 "--local",
@@ -670,16 +677,21 @@ impl RepoWriter {
 /// with the configured remotes' names.
 pub const ACTIVE_REMOTE_KEY: &str = "memegit.activeRemote";
 
+/// Whether configured remote `name` can be the active remote: not empty, not starting with
+/// `-` (Git could read it as an option), and not `.` (Git reads `branch.<b>.remote = .` as
+/// this repository, so it would be taken for a local upstream). The read and the writes
+/// decide from this one rule, through [`choose_active_remote`] and
+/// [`RepoWriter::remote_set_active`].
+pub(crate) fn is_usable_remote(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('-') && name != "."
+}
+
 /// The active remote among `names` (the configured remotes): `chosen` (the value of
 /// [`ACTIVE_REMOTE_KEY`]) when it is, byte for byte, one of them; else `origin` when
-/// configured; else the first by name, in byte order; else none. A name starting with `-`
-/// is never the active remote: Git could read it as an option.
+/// configured; else the first by name, in byte order; else none. Only a name
+/// [`is_usable_remote`] accepts is ever the active remote.
 pub(crate) fn choose_active_remote(chosen: Option<&str>, names: &[String]) -> Option<String> {
-    let usable = || {
-        names
-            .iter()
-            .filter(|n| !n.is_empty() && !n.starts_with('-'))
-    };
+    let usable = || names.iter().filter(|n| is_usable_remote(n));
     chosen
         .and_then(|chosen| usable().find(|n| *n == chosen))
         .or_else(|| usable().find(|n| *n == "origin"))
