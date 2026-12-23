@@ -56,7 +56,7 @@ import { workspaceContext } from "../actions/context";
 import { ROW_HEIGHT } from "../graph/draw";
 import { gatedWrite } from "./gatedWrite";
 import { bottomPanelState, resetBottomPanel, setCollapsed } from "./panelState";
-import { resetViews, viewOf } from "./viewState";
+import { resetViews, saveView, viewOf } from "./viewState";
 import { writeInFlight } from "./writeGate";
 import { Workspace } from "./Workspace";
 
@@ -860,4 +860,106 @@ test("the diff's bar is a first bar with the file's path and what it compares, i
   fireEvent.click(await screen.findByRole("button", { name: /f\.txt/ }));
   await screen.findByText("line of 9000");
   check("f.txt", "Compared with an empty tree: this is the first commit");
+});
+
+/** The layer over the History section that holds an open diff. */
+const cover = () => history().lastElementChild as HTMLElement;
+const coverShown = () => !cover().hidden;
+
+/** A promise and its resolve, for answers held back. */
+function held<T>() {
+  let resolve: (v: T) => void = () => {};
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+const STATUS = { staged: [], unstaged: [{ path: "w.txt", old_path: null, kind: "Modified" }], conflicted: [], in_progress: null };
+
+test("back on a tab whose changes' file was open, the graph is covered from the first paint", async () => {
+  commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+  const status = held<typeof STATUS>();
+  commands.status.mockReturnValue(status.promise);
+  saveView(5, { changesFile: { side: "Unstaged", path: "w.txt" } });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByRole("region", { name: "History" });
+  // Nothing is read yet, and the graph is already covered.
+  expect(screen.queryByText("w.txt")).toBeNull();
+  expect(coverShown()).toBe(true);
+  expect(covered()).toBe(true);
+  // A first bar stands in until the diff is there.
+  expect((cover().firstElementChild as HTMLElement).style.height).toBe("30px");
+  await act(async () => status.resolve(STATUS));
+  expect((await screen.findByTestId("diff-editor")).textContent).toBe("worktree line");
+  expect(coverShown()).toBe(true);
+  expect(covered()).toBe(true);
+  expect(cover().querySelectorAll('[style*="height: 30px"]')).toHaveLength(1);
+});
+
+test("back on a tab whose commit's file was open, the graph is covered from the first paint", async () => {
+  const read = commands.commitDetails.getMockImplementation()!;
+  const details = held<void>();
+  commands.commitDetails.mockImplementation(async (id: number, oid: string) => {
+    await details.promise;
+    return read(id, oid);
+  });
+  saveView(5, { selectedOid: oidOf(9_000), commitFile: { oid: oidOf(9_000), path: "f.txt" } });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByRole("region", { name: "History" });
+  expect(screen.queryByText("message of 9000")).toBeNull();
+  expect(coverShown()).toBe(true);
+  expect(covered()).toBe(true);
+  await act(async () => details.resolve());
+  expect((await screen.findByTestId("diff-editor")).textContent).toBe("line of 9000");
+  expect(covered()).toBe(true);
+});
+
+test("a remembered file that is no longer there uncovers the graph once the panel has read", async () => {
+  const status = held<typeof STATUS>();
+  commands.status.mockReturnValue(status.promise);
+  saveView(5, { changesFile: { side: "Unstaged", path: "gone.txt" } });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByRole("region", { name: "History" });
+  expect(coverShown()).toBe(true);
+  await act(async () => status.resolve(STATUS));
+  await screen.findByText("w.txt");
+  expect(coverShown()).toBe(false);
+  expect(covered()).toBe(false);
+  expect(diffRegion()).toBeNull();
+});
+
+test("a remembered commit file the commit does not have uncovers the graph once the commit is read", async () => {
+  const read = commands.commitDetails.getMockImplementation()!;
+  const details = held<void>();
+  commands.commitDetails.mockImplementation(async (id: number, oid: string) => {
+    await details.promise;
+    return read(id, oid);
+  });
+  saveView(5, { selectedOid: oidOf(9_000), commitFile: { oid: oidOf(9_000), path: "nope.txt" } });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByRole("region", { name: "History" });
+  expect(coverShown()).toBe(true);
+  await act(async () => details.resolve());
+  expect(await screen.findByText("message of 9000")).toBeTruthy();
+  expect(coverShown()).toBe(false);
+  expect(covered()).toBe(false);
+});
+
+test("a diff that opens while the focus is in the graph takes the focus; one opened from the file list leaves it there", async () => {
+  commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("w.txt");
+  await frame();
+  graph().focus();
+  expect(document.activeElement).toBe(graph());
+  act(() => workspaceContext()!.showFileDiff("Unstaged", "w.txt"));
+  await screen.findByTestId("diff-editor");
+  expect(document.activeElement).toBe(diffRegion());
+  // Keys now reach the diff: Escape closes it.
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(diffRegion()).toBeNull();
+
+  const line = within(screen.getByRole("list", { name: "Unstaged changes" })).getByText("w.txt").closest("button")!;
+  line.focus();
+  fireEvent.click(line);
+  await screen.findByTestId("diff-editor");
+  expect(document.activeElement).toBe(line);
 });

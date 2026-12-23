@@ -37,6 +37,7 @@ import { onRepoChanged } from "../../ipc/events";
 import { confirm } from "../confirm/confirm";
 import type { TextHandle } from "../diff/DiffEditor";
 import { LazyTextEditor, loadedEditor, loadEditor } from "../diff/editorChunk";
+import { FIRST_BAR } from "../layout/bars";
 import { gatedWrite } from "../layout/gatedWrite";
 import { runningWrite, useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
@@ -409,8 +410,10 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   const takeHelp = `Taking a side replaces the file with that side's version, whole, and marks it resolved (the file is deleted if that side deleted it).`;
 
   return (
-    <section aria-label={`Resolve ${path}`} className="flex h-full min-h-0 flex-col">
-      <header className="flex h-7 shrink-0 items-center gap-2 border-b border-line bg-surface pr-1 pl-3 text-xs">
+    // Focusable, so focus can be put in it when it covers what had focus (`Workspace`).
+    <section aria-label={`Resolve ${path}`} tabIndex={-1} className="flex h-full min-h-0 flex-col outline-none">
+      {/* A first bar, like the diff's: it sits in the same place, over the History section. */}
+      <header style={{ height: FIRST_BAR }} className="flex shrink-0 items-center gap-2 border-b border-line bg-surface pr-1 pl-3 text-xs">
         <span className="truncate font-medium" title={path}>
           {path}
         </span>
@@ -438,7 +441,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
               Mark resolved as it is
             </button>
           )}
-          <button aria-label="Close editor" className="rounded px-1.5 hover:bg-bg hover:text-fg" onClick={close}>
+          <button aria-label="Close editor" className="rounded px-1.5 hover:bg-raised hover:text-fg" onClick={close}>
             ×
           </button>
         </span>
