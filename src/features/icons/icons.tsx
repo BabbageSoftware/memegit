@@ -211,14 +211,15 @@ export function CloseIcon({ className }: IconProps) {
   );
 }
 
-/** A wheel with eight teeth around a hub: the app's settings. */
+/**
+ * A gear: one outline of a wheel (root radius 5) with six flat-topped teeth (tip radius 6.5)
+ * about as wide as the gaps between them, around a hub: the app's settings.
+ */
 export function SettingsIcon({ className }: IconProps) {
   return (
     <Svg className={className}>
-      <circle cx="8" cy="8" r="4.25" />
-      <circle cx="8" cy="8" r="1.75" />
-      <path d="M8 1.75v2M8 12.25v2M1.75 8h2M12.25 8h2" />
-      <path d="M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4" />
+      <path d="M6.79 3.15L6.87 1.6 9.13 1.6 9.21 3.15A5 5 0 0 1 11.6 4.53L12.98 3.82 14.11 5.78 12.81 6.62A5 5 0 0 1 12.81 9.38L14.11 10.22 12.98 12.18 11.6 11.47A5 5 0 0 1 9.21 12.85L9.13 14.4 6.87 14.4 6.79 12.85A5 5 0 0 1 4.4 11.47L3.02 12.18 1.89 10.22 3.19 9.38A5 5 0 0 1 3.19 6.62L1.89 5.78 3.02 3.82 4.4 4.53Z" />
+      <circle cx="8" cy="8" r="2" />
     </Svg>
   );
 }

@@ -139,7 +139,8 @@ test("the palette and settings buttons show 18 px icons; their names are unchang
   expect(palette.textContent).toBe("⌘K");
   // The key text sits in a kbd-like box at text-sm.
   const key = within(palette).getByText("⌘K");
-  for (const c of ["text-sm", "rounded-sm", "border", "border-border", "px-1", "leading-none"]) expect(key.className.split(" ")).toContain(c);
+  const keyCap = ["text-sm", "rounded-sm", "border", "border-border", "px-1", "leading-none"];
+  for (const c of keyCap) expect(key.className.split(" ")).toContain(c);
 
   const settings = screen.getByRole("button", { name: "Settings" });
   expect(settings.querySelectorAll("svg")).toHaveLength(1);
@@ -147,10 +148,17 @@ test("the palette and settings buttons show 18 px icons; their names are unchang
   expect(settings.textContent).toBe("");
   expect(settings.getAttribute("title")).toBe("Settings");
 
+  // Muted until hovered, with the tabs' accent focus outline.
+  const corner = [
+    "text-fg-muted",
+    "hover:text-fg",
+    "hover:bg-raised",
+    "focus-visible:outline-2",
+    "focus-visible:-outline-offset-2",
+    "focus-visible:outline-accent",
+  ];
   for (const b of [palette, settings]) {
-    for (const c of ["text-fg-muted", "hover:text-fg", "hover:bg-raised", "focus-visible:outline-2", "focus-visible:-outline-offset-2", "focus-visible:outline-accent"]) {
-      expect(b.className.split(" ")).toContain(c);
-    }
+    for (const c of corner) expect(b.className.split(" ")).toContain(c);
   }
 });
 
