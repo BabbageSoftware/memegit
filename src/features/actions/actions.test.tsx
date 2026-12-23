@@ -527,6 +527,13 @@ describe("the active remote", () => {
     expect(tips(null).slice(0, 2)).toEqual(before);
     expect(tips(null)[2]).toEqual(["Push the current branch", "Push"]);
     expect(tips(withActive(null, { remote_names: [] })).slice(0, 2)).toEqual(before);
+    // No remote, and an upstream configured that resolves to no reference (a local upstream
+    // whose branch was deleted, or a removed remote's name: the core reads it so).
+    const unresolved = withActive(null, {
+      remote_names: [],
+      locals: REFS.locals.map((b) => (b.is_head ? { ...b, upstream: null, upstream_configured: true, upstream_remote: ".", upstream_branch: "deleted" } : b)),
+    });
+    expect(tips(unresolved)[2]).toEqual(["Push main to its configured upstream", "Push"]);
     // Detached: no branch to name in Pull's tip; Fetch still names the remote.
     const detached = tips(withActive("origin", { head: { Detached: oid("a") } }));
     expect(detached[0]).toEqual([FETCH("origin"), "Fetch"]);

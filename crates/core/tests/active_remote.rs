@@ -1193,3 +1193,21 @@ fn the_references_read_reports_an_unborn_branchs_upstream_as_the_pull_decides() 
     born.git(&["config", "branch.main.merge", "refs/heads/main"]);
     assert_eq!(refs::list(&born.repo()).unwrap().unborn_upstream, None);
 }
+
+/// With no remote, a branch whose upstream is configured but resolves to no reference (a
+/// local upstream whose branch was deleted, or a removed remote's name): no active remote,
+/// the upstream configured, no tracking name. The toolbar's Push tip then says "its
+/// configured upstream".
+#[test]
+fn with_no_remote_a_configured_upstream_with_no_reference_is_read_as_configured_only() {
+    for remote in [".", "gone"] {
+        let repo = with_remotes(&[]);
+        repo.git(&["config", "branch.main.remote", remote]);
+        repo.git(&["config", "branch.main.merge", "refs/heads/deleted"]);
+        let refs = refs::list(&repo.repo()).unwrap();
+        assert_eq!(refs.active_remote, None, "{remote}");
+        let main = refs.locals.iter().find(|b| b.name == "main").unwrap();
+        assert!(main.upstream_configured, "{remote}");
+        assert_eq!(main.upstream, None, "{remote}");
+    }
+}
