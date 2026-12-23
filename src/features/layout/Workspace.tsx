@@ -464,7 +464,8 @@ type ResizerProps = {
 
 /**
  * A draggable divider between panes, a 1 px line with a 5 px grab area (its padding,
- * over the panes beside it); Left and Right arrows also move it.
+ * over the panes beside it), all 5 px of it filled with the accent while it has the
+ * keyboard's focus; Left and Right arrows also move it.
  */
 function Resizer({ label, value, onChange, invert }: ResizerProps) {
   const drag = useRef<{ x: number; width: number } | null>(null);
@@ -479,7 +480,7 @@ function Resizer({ label, value, onChange, invert }: ResizerProps) {
       aria-valuemin={MIN_PANE}
       aria-valuemax={MAX_PANE}
       tabIndex={0}
-      className="relative z-10 -mx-0.5 w-[5px] shrink-0 cursor-col-resize bg-line bg-clip-content px-0.5 outline-none hover:bg-accent focus-visible:bg-accent"
+      className="relative z-10 -mx-0.5 w-[5px] shrink-0 cursor-col-resize bg-line bg-clip-content px-0.5 outline-none hover:bg-accent focus-visible:bg-accent focus-visible:bg-clip-border"
       onPointerDown={(e: PointerEvent<HTMLDivElement>) => {
         e.currentTarget.setPointerCapture(e.pointerId);
         drag.current = { x: e.clientX, width: value };

@@ -29,7 +29,11 @@ const META = `${CAPTION} in-data-[meta=off]:hidden`;
 /** Where the author's and the date's columns start, from the right edge, as the graph draws them. */
 const AUTHOR_FROM_RIGHT = PAD + DATE_WIDTH + PAD + AUTHOR_WIDTH;
 const DATE_FROM_RIGHT = PAD + DATE_WIDTH;
-/** The divider's grab area, centred on the branch column's edge. */
+/**
+ * The divider's grab area, centred on the branch column's edge: a 1 px line at rest (the
+ * background clipped inside 2 px of padding each side, as a pane divider), all 5 px of
+ * accent on hover and focus.
+ */
 const GRAB = 5;
 
 export function GraphHeader({ refsWidth, onRefsWidth }: Props) {
@@ -70,7 +74,7 @@ export function GraphHeader({ refsWidth, onRefsWidth }: Props) {
         aria-valuemax={REFS_MAX}
         tabIndex={0}
         style={{ left: refsWidth - (GRAB - 1) / 2, width: GRAB }}
-        className="absolute top-0 bottom-0 cursor-col-resize outline-none hover:bg-accent focus-visible:bg-accent"
+        className="absolute top-0 bottom-0 cursor-col-resize bg-line bg-clip-content px-0.5 outline-none hover:bg-accent hover:bg-clip-border focus-visible:bg-accent focus-visible:bg-clip-border"
         onPointerDown={(e: PointerEvent<HTMLDivElement>) => {
           e.currentTarget.setPointerCapture(e.pointerId);
           drag.current = { x: e.clientX, width: refsWidth };

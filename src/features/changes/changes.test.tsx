@@ -1027,3 +1027,14 @@ test("a focused row is not hidden under a sticky heading", async () => {
   const scroller = screen.getByRole("list", { name: "Unstaged changes" }).closest("[data-file-scroller]") as HTMLElement;
   expect(scroller.style.scrollPaddingTop).toBe("26px");
 });
+
+test("the commit fields show focus as the filter does: the accent outline, not defeated by outline-none", async () => {
+  await show();
+  for (const field of [summary(), description()]) {
+    const classes = field.className.split(" ");
+    expect(classes, field.getAttribute("aria-label")!).toContain("focus-visible:outline-2");
+    expect(classes, field.getAttribute("aria-label")!).toContain("focus-visible:outline-accent");
+    expect(classes, field.getAttribute("aria-label")!).not.toContain("outline-none");
+  }
+  await settle();
+});

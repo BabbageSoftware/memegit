@@ -632,3 +632,27 @@ test("the search field and the filter are one kind of field: raised, 22 px, 12 p
     }
   }
 });
+
+test("every text field shows the same focus mark, and a focused divider fills its 5 px with the accent", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  await frame();
+  for (const name of ["Filter references", "Search commits"]) {
+    const classes = screen.getByRole("searchbox", { name }).className.split(" ");
+    expect(classes, name).toContain("focus-visible:outline-2");
+    expect(classes, name).toContain("focus-visible:outline-accent");
+    expect(classes, name).not.toContain("outline-none");
+  }
+  // At rest each divider is a 1 px line (its background clipped to the content box).
+  for (const name of ["Resize references", "Resize details", "Resize branch column"]) {
+    const classes = screen.getByRole("separator", { name }).className.split(" ");
+    expect(classes, name).toContain("bg-line");
+    expect(classes, name).toContain("bg-clip-content");
+    expect(classes, name).toContain("focus-visible:bg-accent");
+    expect(classes, name).toContain("focus-visible:bg-clip-border");
+  }
+  // The branch column's divider fills its 5 px on hover too.
+  const branch = screen.getByRole("separator", { name: "Resize branch column" }).className.split(" ");
+  expect(branch).toContain("hover:bg-accent");
+  expect(branch).toContain("hover:bg-clip-border");
+});

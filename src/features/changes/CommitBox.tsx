@@ -16,6 +16,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
+import { FIELD_FOCUS } from "../layout/bars";
 import { notifyError } from "../oplog/Notice";
 import { joinMessage, splitMessage } from "./message";
 import { onChangesRequest } from "./requests";
@@ -162,7 +163,7 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
             e.preventDefault();
             descriptionBox.current?.focus();
           }}
-          className="w-full rounded border border-border bg-raised py-1 pr-9 pl-2 text-fg outline-none placeholder:text-fg-muted focus:border-accent"
+          className={`w-full rounded border border-border bg-raised py-1 pr-9 pl-2 text-fg placeholder:text-fg-muted ${FIELD_FOCUS}`}
         />
         <span
           aria-hidden="true"
@@ -184,7 +185,7 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
         value={draft.description}
         spellCheck
         onChange={(e) => setDraft({ ...draftNow.current, description: e.target.value })}
-        className="min-h-16 resize-y rounded border border-border bg-raised px-2 py-1 text-fg outline-none placeholder:text-fg-muted focus:border-accent"
+        className={`min-h-16 resize-y rounded border border-border bg-raised px-2 py-1 text-fg placeholder:text-fg-muted ${FIELD_FOCUS}`}
       />
       <button
         disabled={disabled}
