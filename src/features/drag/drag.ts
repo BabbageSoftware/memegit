@@ -1,6 +1,7 @@
 /**
- * Dragging a branch, a tag or a commit onto the working row, with pointer events and
- * pointer capture (not HTML drag and drop, so the window's own file drop stays as it is).
+ * Dragging a branch, a tag or a commit onto the working row or a local branch's name,
+ * with pointer events and pointer capture (not HTML drag and drop, so the window's own
+ * file drop stays as it is).
  *
  * A press is watched from its `pointerdown` (the primary button, no modifier key). Its
  * `mousedown`'s default is cancelled, so WebKit starts no text selection, whose scrolling
@@ -11,13 +12,18 @@
  * selection is off on the body, and the chip appears. Nothing listens for pointer movement
  * before a press nor after it ends.
  *
- * "Over the working row" is the pointer's position inside the row's rectangle, tested on
- * each move (a captured pointer sends the row no enter or leave events). Over it, the ghost
- * of the pair's first action that is not disabled shows; leaving it clears the ghost.
- * Dropped there, the workspace is handed what was dragged and opens the drop menu, which
- * keeps the ghost; a drop never runs anything. Ended anywhere else, by `pointercancel`,
- * Escape, the window losing focus or a move with no button down (its release was lost),
- * the drag does nothing and the ghost is cleared.
+ * Where a drop lands is known by identity (`DropAt`): the working row, or a local branch
+ * by name. On each move during a drag (a captured pointer sends no enter or leave events)
+ * the repository's surfaces are asked what is at the point: the working row's rectangle
+ * first, then the surfaces that show names (the graph, the branch list), in the order
+ * they registered; the first answer wins. The dragged branch is not its own target, and a
+ * target whose pair has no actions is not one either. Over the working row or the
+ * current branch's name, the ghost of the pair's first action that is not disabled
+ * shows; over anything else it is cleared. Dropped on a target, the workspace is handed
+ * what was dragged and where, and opens the drop menu, which keeps the ghost; a drop
+ * never runs anything. Ended anywhere else, by `pointercancel`, Escape, the window losing
+ * focus or a move with no button down (its release was lost), the drag does nothing and
+ * the ghost is cleared.
  *
  * The click a browser may send after a drag (to the capture target, to the element under
  * the pointer, or none at all) is stopped wherever it lands. The stopping starts when the
@@ -28,7 +34,8 @@
  *
  * What is dragged is held by name and commit id, never by row or line, so the graph or
  * the list changing under a drag changes nothing. The drag's state changes only when it
- * starts, enters or leaves the row, and ends; the chip is moved by writing its style.
+ * starts, when the target under it changes (its kind and name), and when it ends; the
+ * chip is moved by writing its style.
  */
 import { useCallback, useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import type { RepoId } from "../../ipc/bindings";
@@ -52,16 +59,23 @@ const THRESHOLD = 4;
 /** How long the click after a drag is waited for. */
 const SWALLOW_MS = 300;
 
-/** A repository's working row as a drop target: the workspace that shows it registers it. */
+/** Where a drop lands: the working row, or a local branch by name (`current`: HEAD is on it). */
+export type DropAt = { kind: "Working" } | { kind: "Branch"; name: string; current: boolean };
+
+/** A repository's drop handling, with its working row: the workspace that shows it registers it. */
 export type DropTarget = {
   /** For the pair's actions and the current branch's name. */
   bench: Workbench;
   row: () => HTMLElement | null;
-  /** Something was dropped on the row at a point in the window, and the pair has actions. */
-  drop: (source: DragSource, x: number, y: number) => void;
+  /** Something was dropped on `at` at a point in the window, and the pair has actions. */
+  drop: (source: DragSource, at: DropAt, x: number, y: number) => void;
 };
 
+/** Part of the window that shows names: what takes a drop at a point in the window, or null. */
+export type DropSurface = { hit: (x: number, y: number) => DropAt | null };
+
 const targets = new Map<RepoId, DropTarget>();
+const surfaces = new Map<RepoId, DropSurface[]>();
 
 /** Makes `target` the drop target of `repoId`; returns the function that removes it. */
 export function setDropTarget(repoId: RepoId, target: DropTarget): () => void {
@@ -76,28 +90,69 @@ export function useDropTarget(
   repoId: RepoId,
   bench: Workbench,
   row: RefObject<HTMLElement | null>,
-  drop: (source: DragSource, x: number, y: number) => void,
+  drop: (source: DragSource, at: DropAt, x: number, y: number) => void,
 ): void {
   const onDrop = useRef(drop);
   onDrop.current = drop;
   useEffect(
-    () => setDropTarget(repoId, { bench, row: () => row.current, drop: (source, x, y) => onDrop.current(source, x, y) }),
+    () => setDropTarget(repoId, { bench, row: () => row.current, drop: (source, at, x, y) => onDrop.current(source, at, x, y) }),
     [repoId, bench, row],
   );
 }
 
-/** A drag as the working row and the chip draw it. */
+/** Adds `surface` to those of `repoId`, asked after those before it; returns the function that removes it. */
+export function addDropSurface(repoId: RepoId, surface: DropSurface): () => void {
+  surfaces.set(repoId, [...(surfaces.get(repoId) ?? []), surface]);
+  return () => {
+    const left = (surfaces.get(repoId) ?? []).filter((s) => s !== surface);
+    if (left.length > 0) surfaces.set(repoId, left);
+    else surfaces.delete(repoId);
+  };
+}
+
+/** What is at a point in the window, as the surfaces of `repoId` answer: the working row first, then each surface in order. */
+export function dropAt(repoId: RepoId, x: number, y: number): DropAt | null {
+  const box = targets.get(repoId)?.row()?.getBoundingClientRect();
+  if (box !== undefined && x >= box.left && x < box.right && y >= box.top && y < box.bottom) return WORKING;
+  for (const surface of surfaces.get(repoId) ?? []) {
+    const at = surface.hit(x, y);
+    if (at !== null) return at;
+  }
+  return null;
+}
+
+const WORKING: DropAt = { kind: "Working" };
+
+/** Whether two answers name the same target: kind and name. */
+function same(a: DropAt | null, b: DropAt | null): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.kind === "Working" || b.kind === "Working") return a.kind === b.kind;
+  return a.name === b.name;
+}
+
+/** Whether `at` takes a drop of `source`: not the dragged branch itself, and the pair has actions. */
+function offers(repoId: RepoId, source: DragSource, at: DropAt): boolean {
+  const target = targets.get(repoId);
+  if (target === undefined) return false;
+  if (at.kind === "Branch" && source.kind === "Ref" && source.target.kind === "Local" && source.target.name === at.name) return false;
+  return pairEntries(target.bench, source, busyTitle(repoId), at.kind === "Branch" ? { name: at.name } : undefined).length > 0;
+}
+
+/** The working row and the current branch's name show the ghost of the pair's first action. */
+const ghostly = (at: DropAt | null) => at !== null && (at.kind === "Working" || at.current);
+
+/** A drag as the working row, the names and the chip draw it. */
 export type Drag = {
   repoId: RepoId;
   source: DragSource;
   /** X, on one line. */
   name: string;
-  /** B, on one line. */
+  /** B, the current branch, on one line. */
   branch: string;
-  /** The pair has actions: the row reacts to the drag. */
+  /** The pair with the current branch has actions: the working row reacts to the drag. */
   offered: boolean;
-  /** The pointer is on the working row. */
-  over: boolean;
+  /** The target under the pointer that takes the drop; null when there is none. */
+  over: DropAt | null;
 };
 
 let drag: Drag | null = null;
@@ -113,15 +168,16 @@ export function currentDrag(): Drag | null {
   return drag;
 }
 
-function subscribe(listener: () => void): () => void {
+/** Calls `listener` whenever the drag changes (starts, changes target, ends), in any repository. */
+export function subscribeDrag(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-/** The drag in `repoId`, rendering when it starts, enters or leaves the row, and ends. */
+/** The drag in `repoId`, rendering when it starts, changes target, and ends. */
 export function useDrag(repoId: RepoId): Drag | null {
   const get = useCallback(() => (drag?.repoId === repoId ? drag : null), [repoId]);
-  return useSyncExternalStore(subscribe, get);
+  return useSyncExternalStore(subscribeDrag, get);
 }
 
 /** The chip, while it is in the document; it is moved by its style. */
@@ -146,6 +202,8 @@ type Press = {
   y: number;
   capture: Element;
   source: DragSource;
+  /** What the surfaces last answered, whether or not it takes the drop. */
+  at: DropAt | null;
   /** Set once it is a drag: the body's text selection before it. */
   started: { userSelect: string; webkitUserSelect: string } | null;
   stop: () => void;
@@ -167,7 +225,7 @@ export function watchPress(repoId: RepoId, e: PointerEvent, capture: Element, so
   end("cancel");
   unswallow?.();
   unwait?.();
-  const p: Press = { repoId, pointerId: e.pointerId, x: e.clientX, y: e.clientY, capture, source: what, started: null, stop: () => {} };
+  const p: Press = { repoId, pointerId: e.pointerId, x: e.clientX, y: e.clientY, capture, source: what, at: null, started: null, stop: () => {} };
   const move = (ev: PointerEvent) => {
     if (ev.pointerId !== p.pointerId) return;
     // No button down: its pointer-up was lost (released outside the window, say).
@@ -219,11 +277,14 @@ function moved(p: Press, e: PointerEvent) {
   }
   placeChip();
   const d = drag;
-  if (d === null || !d.offered) return;
-  const over = onRow(p.repoId, e.clientX, e.clientY);
-  if (over === d.over) return;
+  if (d === null) return;
+  const at = dropAt(p.repoId, e.clientX, e.clientY);
+  if (same(at, p.at)) return;
+  p.at = at;
+  const over = at !== null && offers(p.repoId, p.source, at) ? at : null;
+  if (same(over, d.over)) return;
   setDrag({ ...d, over });
-  showGhost(p.repoId, over ? (firstEnabled(p) ?? null) : null);
+  if (ghostly(over) !== ghostly(d.over)) showGhost(p.repoId, ghostly(over) ? (firstEnabled(p) ?? null) : null);
 }
 
 function start(p: Press) {
@@ -237,14 +298,13 @@ function start(p: Press) {
   body.userSelect = "none";
   body.setProperty("-webkit-user-select", "none");
   const target = targets.get(p.repoId);
-  const offered = target !== undefined && pairEntries(target.bench, p.source, busyTitle(p.repoId)).length > 0;
   setDrag({
     repoId: p.repoId,
     source: p.source,
     name: oneLine(dragName(p.source)),
     branch: oneLine(headName(target?.bench.refs()?.head)),
-    offered,
-    over: false,
+    offered: offers(p.repoId, p.source, WORKING),
+    over: null,
   });
 }
 
@@ -253,11 +313,6 @@ function firstEnabled(p: Press) {
   const target = targets.get(p.repoId);
   if (!target) return null;
   return pairEntries(target.bench, p.source, busyTitle(p.repoId)).find((a) => !a.disabled)?.ghost;
-}
-
-function onRow(repoId: RepoId, x: number, y: number): boolean {
-  const box = targets.get(repoId)?.row()?.getBoundingClientRect();
-  return box !== undefined && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
 }
 
 /**
@@ -283,9 +338,13 @@ function end(how: "up" | "cancel" | "held", x = 0, y = 0) {
   if (how === "held") swallowAfterRelease(p.pointerId);
   else swallowNextClick();
   const target = targets.get(p.repoId);
-  // A drop on the row: the drop menu takes the ghost over (its first item has the focus).
-  if (how === "up" && d !== null && d.offered && target && onRow(p.repoId, x, y)) target.drop(p.source, x, y);
-  else showGhost(p.repoId, null);
+  // Asked again where it was released: a wheel may have moved the names under a still pointer.
+  const at = how === "up" && d !== null && target ? dropAt(p.repoId, x, y) : null;
+  if (at !== null && offers(p.repoId, p.source, at)) {
+    // The drop menu takes the ghost over (its first item has the focus); another branch has none.
+    if (!ghostly(at)) showGhost(p.repoId, null);
+    target!.drop(p.source, at, x, y);
+  } else showGhost(p.repoId, null);
 }
 
 let unswallow: (() => void) | null = null;

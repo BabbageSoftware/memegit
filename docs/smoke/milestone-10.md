@@ -219,8 +219,8 @@ held until the step says to let go.
    `v-side and main` (**Merge v-side into main**, **Rebase main onto v-side**). Press
    **Esc**.
 10. [ ] **The current branch's pill.** Press on the `main` pill in the row Main 3 and drag
-    a little. The chip shows Main 3's 7 characters and `Main 3`: the current branch's
-    pill drags its commit. Press **Esc** to end the drag.
+    a little. The chip reads `main`: the current branch's pill drags its name. The working
+    row neither invites the drop nor takes it. Press **Esc** to end the drag.
 11. [ ] **Choosing from the drop menu.** Drag the commit row Main 3 (press on its summary)
     onto the working row and let go. In the menu, click **Reset main here: hard…** once.
     A confirmation dialog opens: the single click was enough, it was not eaten. Click
@@ -238,11 +238,13 @@ held until the step says to let go.
     window: no chip, no outline, no sentence, no menu. Click the commit row Main 2: it is
     selected.
 16. [ ] **No click after a drag.** Drag `ahead` down the branch list itself and let go on
-    the line `side`. No menu opens, the graph does not jump to Side 2, and the selected
-    row in the graph does not change.
+    the tag line `v-side`. No menu opens, the graph does not jump to Side 2, and the
+    selected row in the graph does not change. (A tag and a remote branch take no drop; a
+    local branch's line and pill now do, and open a menu: milestone 11, section 20.)
 17. [ ] **A commit dropped on a commit.** Click the commit row Main 2, then drag the commit
-    row Side 1 (press on its summary) and let go on the commit row Main 1. The selection
-    does not change: Main 2 is still selected.
+    row Side 1 (press on its summary) and let go on the commit row Main 1, away from its
+    pills. No menu opens and the selection does not change: Main 2 is still selected. (A
+    commit row takes no drop; a local branch's pill on it does.)
 18. [ ] **No text selected.** Drag `ahead` from the branch list across the right pane and
     the bottom panel, and let go there. No text anywhere in the window is highlighted.
 19. [ ] **A merge commit.** In Terminal run
@@ -265,7 +267,8 @@ held until the step says to let go.
 5. [ ] Right-click `ahead` in the branch list and drag the pointer while the right button
    is held. No chip appears; the menu is open. Press **Esc**.
 6. [ ] Hold **Cmd** and press on `ahead`, then drag. No chip appears.
-7. [ ] Press on `main` in the branch list (the current branch) and drag. No chip appears.
+7. [ ] Press on `main` in the branch list (the current branch) and drag. The chip reads
+   `main`, and the working row does not invite the drop. Press **Esc** and let go.
 8. [ ] Open `target/fixtures/history` in a second tab and wait for the graph. Press on the
    graph's scrollbar thumb (the rightmost strip of the graph) and drag it down. The graph
    scrolls and no chip appears.

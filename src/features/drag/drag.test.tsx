@@ -39,7 +39,8 @@ import type { CommitTarget, Workbench } from "../refs/actions";
 import type { RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 import { WorkingRow } from "../working/WorkingRow";
-import { dragName, useDropTarget, type DragSource } from "./drag";
+import { currentGhost } from "../ghost/ghostStore";
+import { addDropSurface, currentDrag, dragName, setDropTarget, useDrag, useDropTarget, watchPress, type DropAt, type DragSource } from "./drag";
 import { DragChip } from "./DragChip";
 import { DropMenu } from "./DropMenu";
 
@@ -144,15 +145,15 @@ function Harness({ spies, handle }: { spies: Spies; handle: RefObject<RefsHandle
     [],
   );
   const row = useRef<HTMLButtonElement>(null);
-  const [drop, setDrop] = useState<{ source: DragSource; x: number; y: number } | null>(null);
-  useDropTarget(1, bench, row, (source, x, y) => setDrop({ source, x, y }));
+  const [drop, setDrop] = useState<{ source: DragSource; at: DropAt; x: number; y: number } | null>(null);
+  useDropTarget(1, bench, row, (source, at, x, y) => setDrop({ source, at, x, y }));
   return (
     <>
       <RefsPanel ref={handle} repoId={1} onJump={spies.onJump} onRefs={(r) => (refsNow.current = r)} />
       <WorkingRow ref={row} repoId={1} selected={false} onChoose={spies.onChoose} onDown={() => {}} />
       <GraphCanvas repoId={1} selectedOid={null} onSelect={spies.onSelect} refs={bench.refs} />
       <DragChip repoId={1} />
-      {drop && <DropMenu bench={bench} source={drop.source} x={drop.x} y={drop.y} onClose={() => setDrop(null)} />}
+      {drop && <DropMenu bench={bench} source={drop.source} at={drop.at} x={drop.x} y={drop.y} onClose={() => setDrop(null)} />}
     </>
   );
 }
@@ -432,5 +433,171 @@ describe("dragging onto the working row", () => {
     fireEvent.pointerUp(nav(), { ...ON_ROW, pointerId: 1 });
     await settle();
     expect(screen.getByRole("menu", { name: "feature and main" })).toBeTruthy();
+  });
+});
+
+// ---- Dropping on a branch: surfaces that name targets, asked in order.
+
+describe("dropping on a branch", () => {
+  const three: Refs_Serialize = {
+    ...refs,
+    locals: [...refs.locals, { name: "release", oid: oid("c"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false }],
+  };
+  /** Bands of the window, 20 px tall, each answered by the first surface. */
+  const RELEASE = 210;
+  const MAIN = 230;
+  const SELF = 250;
+  const GONE = 270;
+  const NOTHING = 400;
+  const branch = (name: string, current = false): DropAt => ({ kind: "Branch", name, current });
+  let stops: (() => void)[];
+  let dropped: Mock<(source: DragSource, at: DropAt, x: number, y: number) => void>;
+  let from: HTMLElement;
+  let source: DragSource;
+  let changes: number;
+
+  function Watcher() {
+    const drag = useDrag(1);
+    const last = useRef(drag);
+    if (last.current !== drag) {
+      last.current = drag;
+      changes++;
+    }
+    return <DragChip repoId={1} />;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+    commands.forecast.mockResolvedValue("Unknown");
+    const row = document.createElement("div");
+    row.getBoundingClientRect = () => new DOMRect(0, ROW_TOP, 800, ROW_HEIGHT);
+    document.body.append(row);
+    dropped = vi.fn();
+    stops = [
+      setDropTarget(1, { bench: benchOf(three), row: () => row, drop: dropped }),
+      addDropSurface(1, {
+        hit: (_x, y) =>
+          y >= 200 && y < 220
+            ? branch("release")
+            : y >= 220 && y < 240
+              ? branch("main", true)
+              : y >= 240 && y < 260
+                ? branch("feature")
+                : y >= 260 && y < 280
+                  ? branch("gone")
+                  : null,
+      }),
+      // A second surface: asked only where the first answers nothing.
+      addDropSurface(1, { hit: (_x, y) => (y >= 200 && y < 300 ? branch("main", true) : null) }),
+      () => row.remove(),
+    ];
+    source = feature;
+    from = document.createElement("div");
+    from.addEventListener("pointerdown", (e) => watchPress(1, e, from, () => source));
+    document.body.append(from);
+    changes = 0;
+    render(<Watcher />);
+  });
+  afterEach(() => {
+    fireEvent.blur(window);
+    fireEvent.pointerDown(document.body);
+    for (const stop of stops) stop();
+    from.remove();
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  const over = () => (currentDrag()?.over ?? null) as DropAt | null;
+  async function start() {
+    fireEvent.pointerDown(from, { button: 0, clientX: 10, clientY: 500, pointerId: 1 });
+    fireEvent.pointerMove(from, { clientX: 10, clientY: 520, pointerId: 1, buttons: 1 });
+    await settle();
+  }
+  async function move(y: number) {
+    fireEvent.pointerMove(from, { clientX: 40, clientY: y, pointerId: 1, buttons: 1 });
+    await settle();
+  }
+  const chip = () => document.querySelector<HTMLElement>("[data-drag-chip]")?.textContent;
+
+  test("over a branch the drag is over it; the same target again changes nothing; the first surface wins", async () => {
+    await start();
+    expect(over()).toBeNull();
+    const before = changes;
+    await move(RELEASE);
+    expect(over()).toEqual(branch("release"));
+    expect(changes).toBe(before + 1);
+    await move(RELEASE + 5);
+    await move(RELEASE + 9);
+    expect(changes).toBe(before + 1);
+    expect(chip()).toBe("feature → release");
+    await move(NOTHING);
+    expect(over()).toBeNull();
+    expect(chip()).toBe("feature");
+    // Where only the second surface answers.
+    await move(290);
+    expect(over()).toEqual(branch("main", true));
+  });
+
+  test("the dragged branch itself, and a target that offers nothing, are not targets", async () => {
+    await start();
+    await move(SELF);
+    expect(over()).toBeNull();
+    await move(GONE);
+    expect(over()).toBeNull();
+    expect(chip()).toBe("feature");
+    fireEvent.pointerUp(from, { clientX: 40, clientY: GONE, pointerId: 1 });
+    expect(dropped).not.toHaveBeenCalled();
+  });
+
+  test("a release over a branch drops there, with the target", async () => {
+    await start();
+    await move(RELEASE);
+    fireEvent.pointerUp(from, { clientX: 40, clientY: RELEASE, pointerId: 1 });
+    expect(dropped).toHaveBeenCalledWith(feature, branch("release"), 40, RELEASE);
+  });
+
+  test("a release over the working row drops there as before", async () => {
+    await start();
+    await move(ROW_TOP + 5);
+    expect(over()).toEqual({ kind: "Working" });
+    fireEvent.pointerUp(from, { clientX: 40, clientY: ROW_TOP + 5, pointerId: 1 });
+    expect(dropped).toHaveBeenCalledWith(feature, { kind: "Working" }, 40, ROW_TOP + 5);
+  });
+
+  test("over the current branch's name the ghost shows as over the working row; over another branch it is cleared", async () => {
+    await start();
+    await move(MAIN);
+    expect(over()).toEqual(branch("main", true));
+    expect(commands.forecast).toHaveBeenCalledWith(1, "Merge", "refs/heads/feature");
+    expect(currentGhost(1)).not.toBeNull();
+    await move(RELEASE);
+    expect(currentGhost(1)).toBeNull();
+    await move(ROW_TOP + 5);
+    expect(currentGhost(1)).not.toBeNull();
+    await move(RELEASE);
+    expect(currentGhost(1)).toBeNull();
+  });
+
+  test("the current branch dragged: nothing over the working row or its own name; another branch takes it", async () => {
+    source = { kind: "Ref", target: { kind: "Local", name: "main", oid: oid("a"), isHead: true } };
+    await start();
+    await move(ROW_TOP + 5);
+    expect(over()).toBeNull();
+    await move(MAIN);
+    expect(over()).toBeNull();
+    await move(RELEASE);
+    expect(over()).toEqual(branch("release"));
+    expect(chip()).toBe("main → release");
+  });
+
+  test("a commit over another branch: the chip names the commit and the branch", async () => {
+    source = { kind: "Commit", commit };
+    await start();
+    await move(RELEASE);
+    expect(over()).toEqual(branch("release"));
+    expect(chip()).toBe("ddddddd → release");
   });
 });

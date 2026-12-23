@@ -11,6 +11,9 @@ import type { Action, Entry, GhostAsk } from "./types";
 
 type Item = Omit<Action, "kind" | "disabled">;
 
+/** Why cherry-pick and revert are disabled for a merge commit. */
+export const MERGE_COMMIT = "memegit cannot do this with a merge commit: it needs a choice of parent";
+
 export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: string | null): Entry[] {
   const refs = bench.refs();
   // In titles, shown as repository text.
@@ -18,7 +21,7 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
   const shown = oneLine(branch);
   const unborn = refs !== null && "Unborn" in refs.head && refs.head.Unborn !== undefined;
   const id = short(commit.oid);
-  const merge = commit.isMerge ? "memegit cannot do this with a merge commit: it needs a choice of parent" : null;
+  const merge = commit.isMerge ? MERGE_COMMIT : null;
   const noHead = unborn ? "There is no commit on the current branch yet" : null;
   const item = (i: Item, why: string | null = null): Action => ({ kind: "run", disabled: busy ?? why, ...i });
   const ask = (kind: ForecastKind): GhostAsk => ({ kind, rev: commit.oid, name: id, branch });

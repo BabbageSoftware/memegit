@@ -6,11 +6,16 @@
  * A reference's menu opens with a right click, the context-menu key or Shift+F10; the
  * owner is handed the reference as it is now, and shows the menu.
  *
- * A branch that is not the current one, a remote branch and a tag that names a commit can
- * be dragged (`drag/drag.ts`): a press on its line is watched, and the list's own element,
- * which outlives the lines (they leave the document as the list scrolls), holds the
- * pointer while dragging. What is dragged is the reference as it was when pressed. Such a
- * press cancels its `mousedown`'s default, so no text selection scrolls the list.
+ * A local branch (the current one included), a remote branch and a tag that names a commit
+ * can be dragged (`drag/drag.ts`): a press on its line is watched, and the list's own
+ * element, which outlives the lines (they leave the document as the list scrolls), holds
+ * the pointer while dragging. What is dragged is the reference as it was when pressed. Such
+ * a press cancels its `mousedown`'s default, so no text selection scrolls the list.
+ *
+ * During a drag the list is one of the repository's drop surfaces: a local branch's line
+ * takes the drop, found by arithmetic from the point through the same layout the lines are
+ * drawn with (`layout`: folds and filter included); headings, the other sections and
+ * HEAD's own line do not. The line the drag is over is marked.
  *
  * A filter field above the list keeps the lines whose name (a stash's message) contains
  * its text, letter case ignored; the kept lists are made once per change of the text or
@@ -30,7 +35,7 @@ import {
   type Ref,
 } from "react";
 import { commands, type RepoId, type Refs_Serialize } from "../../ipc/bindings";
-import { watchPress } from "../drag/drag";
+import { addDropSurface, useDrag, watchPress, type DropAt } from "../drag/drag";
 import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
 import { ChevronDownIcon, ChevronRightIcon, LocalIcon, RemoteIcon, StashesIcon, TagIcon } from "../icons/icons";
 import type { RefTarget } from "./RefMenu";
@@ -53,6 +58,28 @@ const ICONS: Record<SectionName, (props: { className?: string }) => ReactNode> =
 
 /** One line's content, made only when the line is in view. */
 type Line = () => ReactNode;
+
+/** The mark of the line a drag is over. */
+const DROP_MARK = "outline-2 -outline-offset-2 outline-accent bg-(--mg-selection)";
+
+/** A section as laid out: its heading's line, whether it is open, and how many lines it has. */
+type Placed = { name: SectionName; top: number; open: boolean; count: number };
+
+/** Where each section is, in order, and the lines in all: each heading takes a line, an open section its lines too. */
+function layout(sections: Record<SectionName, Line[]> | null, folded: ReadonlySet<SectionName>): { placed: Placed[]; total: number } {
+  let at = 0;
+  const placed: Placed[] = [];
+  for (const name of SECTIONS) {
+    const count = sections?.[name].length ?? 0;
+    const open = !folded.has(name);
+    placed.push({ name, top: at, open, count });
+    at += 1 + (open ? count : 0);
+  }
+  return { placed, total: at };
+}
+
+/** How many lines of the Local section come before its branches: HEAD's own (detached or unborn), or none. */
+const headLines = (sections: Record<SectionName, Line[]>, refs: Refs_Serialize) => sections.Local.length - refs.locals.length;
 
 /** Opens the menu of `target` at a point in the window. */
 type OpenMenu = (target: RefTarget, x: number, y: number) => void;
@@ -125,6 +152,10 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
     return () => watch.disconnect();
   }, []);
 
+  // The local branch a drag is over: its line is marked.
+  const drag = useDrag(repoId);
+  const dropOn = drag?.over?.kind === "Branch" ? drag.over.name : null;
+
   const press: Press = (target) => (e) => {
     const list = scroller.current;
     if (list) watchPress(repoId, e.nativeEvent, list, () => ({ kind: "Ref", target }));
@@ -140,16 +171,35 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
   const folded = text ? closedFiltered : closed;
   const setFolded = text ? setClosedFiltered : setClosed;
   const sections = kept ? lines(kept, onJump, press, onMenu) : null;
+  const { placed, total } = layout(sections, folded);
+  // What the drop surface reads: the lines as drawn now.
+  const drawn = useRef({ kept, sections, placed });
+  drawn.current = { kept, sections, placed };
+  useEffect(
+    () =>
+      addDropSurface(repoId, {
+        hit: (x: number, y: number): DropAt | null => {
+          const nav = scroller.current;
+          const { kept, sections, placed } = drawn.current;
+          if (!nav || !kept || !sections) return null;
+          const box = nav.getBoundingClientRect();
+          if (x < box.left || x >= box.right || y < box.top || y >= box.bottom) return null;
+          const local = placed[0];
+          const i = Math.floor((y - box.top + nav.scrollTop) / LINE_HEIGHT) - local.top - 1;
+          if (!local.open || i < 0 || i >= local.count) return null;
+          const b = kept.locals[i - headLines(sections, kept)];
+          return b ? { kind: "Branch", name: b.name, current: b.is_head } : null;
+        },
+      }),
+    [repoId],
+  );
   const first = Math.max(0, Math.floor(scrollTop / LINE_HEIGHT) - OVERSCAN);
   const last = Math.ceil((scrollTop + view) / LINE_HEIGHT) + OVERSCAN;
-  let at = 0;
   const groups: ReactNode[] = [];
-  for (const name of SECTIONS) {
+  for (const { name, top, open } of placed) {
     const items = sections?.[name] ?? [];
-    const open = !folded.has(name);
-    const top = at;
-    at += 1 + (open ? items.length : 0);
-    if (!sections || at <= first || top >= last) continue;
+    const end = top + 1 + (open ? items.length : 0);
+    if (!sections || end <= first || top >= last) continue;
     const shown: ReactNode[] = [];
     if (top >= first) {
       const Icon = ICONS[name];
@@ -178,9 +228,12 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
     if (open) {
       const from = Math.max(0, first - top - 1);
       const to = Math.min(items.length, last - top - 1);
+      // The branch the drag is over, by its line in this section.
+      const found = name === "Local" && dropOn !== null && kept ? kept.locals.findIndex((b) => b.name === dropOn) : -1;
+      const mark = found < 0 ? -1 : found + headLines(sections, kept!);
       for (let i = from; i < to; i++) {
         shown.push(
-          <div key={i} style={{ top: (top + 1 + i) * LINE_HEIGHT, height: LINE_HEIGHT }} className="absolute inset-x-0">
+          <div key={i} style={{ top: (top + 1 + i) * LINE_HEIGHT, height: LINE_HEIGHT }} className={`absolute inset-x-0 ${i === mark ? DROP_MARK : ""}`}>
             {items[i]()}
           </div>,
         );
@@ -220,7 +273,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
         className="min-h-0 flex-1 overflow-y-auto text-sm select-none"
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
       >
-        <div className="relative" style={{ height: at * LINE_HEIGHT }}>
+        <div className="relative" style={{ height: total * LINE_HEIGHT }}>
           {groups}
         </div>
         {nothing && <p className="px-3 py-2 text-fg-muted">No reference matches.</p>}
@@ -284,7 +337,7 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press
       <Item
         current={b.is_head}
         onClick={() => onJump(b.oid)}
-        onPress={b.is_head ? undefined : press(target)}
+        onPress={press(target)}
         onMenu={menu(target)}
         menuLabel={`Actions for ${b.name}`}
         title={b.upstream ?? undefined}

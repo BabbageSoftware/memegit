@@ -106,6 +106,8 @@ export type DrawInput = {
   refsWidth: number;
   /** The current local branch; null when HEAD is detached or unborn. */
   current: CurrentBranch | null;
+  /** The local branch a drag is over, ringed on its commit's row; null when there is none. */
+  target: { oid: string; name: string } | null;
 };
 
 /** The current local branch and the text of its pill, `✓ name`: built when the branch changes, never per frame. */
@@ -287,7 +289,7 @@ export function fullLabels(row: GraphRow, current: CurrentBranch | null): { labe
 }
 
 export function drawGraph(input: DrawInput): DrawResult {
-  const { ctx, width, height, dpr, scrollTop, rowCount, row, selectedOid, theme, now, text, ghost, refsWidth, current } = input;
+  const { ctx, width, height, dpr, scrollTop, rowCount, row, selectedOid, theme, now, text, ghost, refsWidth, current, target } = input;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
   ctx.font = theme.font;
@@ -413,12 +415,18 @@ export function drawGraph(input: DrawInput): DrawResult {
   let cy = 0;
   let labels: RefLabel[] = [];
   let laneColour = "";
+  // The row in hand holds the drag's target: its pill gets the ring.
+  let ringed = false;
   const place: Place = (k, shown, x, w, ticked) => {
     if (k === GHOST) drawGhostLabel(ctx, theme, shown, x, w, cy);
     else if (k === COUNT) {
       ctx.fillStyle = theme.muted;
       ctx.fillText(shown, x, cy);
-    } else drawLabel(ctx, theme, shown, ticked ? "Head" : labels[k].kind, laneColour, x, w, cy);
+    } else {
+      const kind = ticked ? "Head" : labels[k].kind;
+      drawLabel(ctx, theme, shown, kind, laneColour, x, w, cy);
+      if (ringed && labels[k].kind === "Local" && labels[k].name === target!.name) drawRing(ctx, theme, kind, x, w, cy);
+    }
   };
   for (let i = first; i < last; i++) {
     const r = row(i);
@@ -432,6 +440,8 @@ export function drawGraph(input: DrawInput): DrawResult {
     cy = y(i) + ROW_HEIGHT / 2;
     labels = r.refs;
     laneColour = colour(r.color);
+    // One comparison, on a labelled row, and only during a drag over a branch.
+    ringed = target !== null && labels.length > 0 && r.oid === target.oid;
     const x = placeLabels(r.refs, i === ghostRow ? ghost!.label!.text : null, current, labelEnd, text, place);
     if (x > PAD) {
       // To the dot's left edge (a merge's ring is wider), never into the message column.
@@ -511,6 +521,15 @@ function drawGhostLabel(ctx: CanvasRenderingContext2D, theme: Theme, shown: stri
   ctx.setLineDash(NO_DASH);
   ctx.fillStyle = theme.accent;
   ctx.fillText(shown, x + 4, cy);
+}
+
+/** The drag's target: an accent ring 1.5 px wide, 2 px outside the pill, its corners' radius 2 more. */
+function drawRing(ctx: CanvasRenderingContext2D, theme: Theme, kind: RefKind, x: number, w: number, cy: number) {
+  ctx.strokeStyle = theme.accent;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(x - 2, cy - PILL_HEIGHT / 2 - 2, w + 4, PILL_HEIGHT + 4, PILL_STYLES[kind].radius + 2);
+  ctx.stroke();
 }
 
 /** A theme colour a pill is painted with, or `lane`: its row's lane colour. */
