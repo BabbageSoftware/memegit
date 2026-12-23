@@ -364,7 +364,8 @@ export const commands = {
 	windowVisible: (visible: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("window_visible", { visible }, options),
 	/**
 	 * Whether repository `id`'s background fetches are failing, and when it was last
-	 * fetched; changes arrive as `FetchStatusChanged`.
+	 * fetched (before any fetch of this run: `FETCH_HEAD`'s modification time, the same
+	 * time the timer measures from); changes arrive as `FetchStatusChanged`.
 	 */
 	fetchStatus: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<FetchStatus_Serialize>("fetch_status", { id }, options),
 	/** What the GitHub section shows. The first call reads the Keychain. */
@@ -871,6 +872,11 @@ export type FetchStatus_Deserialize = {
 	 *  since the Unix epoch. A plain TypeScript `number`: never near 2^53.
 	 */
 	last_fetched_ms?: number | null,
+	/**
+	 *  While failing: the operation log line of the streak's last failure, which the
+	 *  streak's notification opens.
+	 */
+	log_entry?: number | null,
 };
 
 /**  What the interface shows of a repository's fetches. */
@@ -882,6 +888,11 @@ export type FetchStatus_Serialize = {
 	 *  since the Unix epoch. A plain TypeScript `number`: never near 2^53.
 	 */
 	last_fetched_ms: number | null,
+	/**
+	 *  While failing: the operation log line of the streak's last failure, which the
+	 *  streak's notification opens.
+	 */
+	log_entry: number | null,
 };
 
 /**

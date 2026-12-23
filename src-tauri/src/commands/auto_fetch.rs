@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use tauri::State;
 
-use crate::auto_fetch::{AutoFetch, FetchStatus};
-use crate::state::RepoId;
+use crate::auto_fetch::{AutoFetch, FetchStatus, epoch_ms_of, fetch_head_modified};
+use crate::state::{AppState, RepoId};
 
 /// The window was shown (`true`) or hidden or minimised (`false`): background fetches
 /// pause while it is hidden, and one that fell due meanwhile runs once it is shown.
@@ -17,8 +17,21 @@ pub fn window_visible(timer: State<'_, Arc<AutoFetch>>, visible: bool) {
 }
 
 /// Whether repository `id`'s background fetches are failing, and when it was last
-/// fetched; changes arrive as `FetchStatusChanged`.
+/// fetched (before any fetch of this run: `FETCH_HEAD`'s modification time, the same
+/// time the timer measures from); changes arrive as `FetchStatusChanged`.
 #[tauri::command]
-pub fn fetch_status(timer: State<'_, Arc<AutoFetch>>, id: RepoId) -> FetchStatus {
-    timer.status(id)
+pub fn fetch_status(
+    timer: State<'_, Arc<AutoFetch>>,
+    state: State<'_, AppState>,
+    id: RepoId,
+) -> FetchStatus {
+    let mut status = timer.status(id);
+    if status.last_fetched_ms.is_none() {
+        status.last_fetched_ms = state
+            .repo(id)
+            .ok()
+            .and_then(|repo| fetch_head_modified(repo.git_dir()))
+            .and_then(epoch_ms_of);
+    }
+    status
 }

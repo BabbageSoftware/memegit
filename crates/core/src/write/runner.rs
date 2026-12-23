@@ -101,7 +101,8 @@ pub enum Prompts {
     #[default]
     Ask,
     /// Nobody: every prompt is refused at once. Git and SSH get the program that
-    /// answers nothing as their askpass, the hub is never told, and SSH runs in batch
+    /// answers nothing as their askpass, the hub is never told, Git Credential Manager is
+    /// told `GCM_INTERACTIVE=never`, and a command that contacts a remote runs SSH in batch
     /// mode (`-o BatchMode=yes`) unless the person has an SSH command of their own,
     /// which is kept as it is (see [`GitRunner::ssh_command`]); its prompts still go to
     /// the program that answers nothing.
@@ -300,6 +301,8 @@ impl GitRunner {
         let askpass = match prompts {
             Prompts::Ask => &self.askpass,
             Prompts::Refuse => {
+                // Git Credential Manager ignores askpass: told so, it opens no window.
+                extra_env.push(("GCM_INTERACTIVE".to_string(), "never".to_string()));
                 no_answer = platform::no_answer_program();
                 &no_answer
             }
@@ -425,7 +428,13 @@ impl GitRunner {
     /// [`GithubRemote::parse`]. `None` when neither applies, or when the person has chosen
     /// an SSH command of their own (`GIT_SSH_COMMAND` or `GIT_SSH` in the environment,
     /// `core.sshCommand` in the configuration Git reads there or in `args`): the
-    /// environment is then exactly what it was without the app.
+    /// environment is then exactly what it was without the app. `None` at once, with no
+    /// process started, for a command that contacts no remote (`addresses` empty).
+    ///
+    /// `core.sshCommand` is asked of Git itself (one `git config` process) and not read
+    /// in-process: the child runs with the login shell's environment, whose `HOME`,
+    /// `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_NOSYSTEM` can name other
+    /// configuration files than the app's own environment does.
     ///
     /// [`GithubRemote::parse`]: crate::write::github_remote::GithubRemote::parse
     async fn ssh_command(
@@ -436,7 +445,8 @@ impl GitRunner {
         addresses: &[String],
         batch: bool,
     ) -> Option<(String, String)> {
-        if own_ssh_command(env, args) {
+        // A command that contacts no remote starts no SSH: nothing to add, no probe.
+        if addresses.is_empty() || own_ssh_command(env, args) {
             return None;
         }
         let identity = self

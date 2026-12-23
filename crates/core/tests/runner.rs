@@ -865,6 +865,7 @@ async fn a_command_whose_prompts_are_refused_never_reaches_the_helper() {
     let s = setup_with(repo, env, Some(PathBuf::from("/opt/askpass-helper")));
     let mut command = cmd(&["-c", "alias.e=!env", "e"]);
     command.prompts = memegit_core::write::runner::Prompts::Refuse;
+    command.remote_addresses = vec!["git@example.com:o/r.git".into()];
     let out = s.writer.run(command).await.unwrap();
     let env = parse_env(&out.stdout);
     let no_answer = platform::no_answer_program();
@@ -873,7 +874,35 @@ async fn a_command_whose_prompts_are_refused_never_reaches_the_helper() {
     assert_eq!(env["SSH_ASKPASS"], no_answer);
     assert_eq!(env["GIT_TERMINAL_PROMPT"], "0");
     assert_eq!(env["GIT_SSH_COMMAND"], "ssh -o BatchMode=yes");
+    // Git Credential Manager, which ignores askpass, opens no window of its own.
+    assert_eq!(env["GCM_INTERACTIVE"], "never");
     assert!(!env.contains_key("MEMEGIT_ASKPASS_TOKEN"));
+}
+
+#[tokio::test]
+async fn a_refused_command_that_contacts_no_remote_gets_no_ssh_command() {
+    let repo = TestRepo::new();
+    let env = EnvSource::fixed(isolated_env(&repo));
+    let s = setup_with(repo, env, None);
+    let mut command = cmd(&["-c", "alias.e=!env", "e"]);
+    command.prompts = memegit_core::write::runner::Prompts::Refuse;
+    let out = s.writer.run(command).await.unwrap();
+    let env = parse_env(&out.stdout);
+    assert!(!env.contains_key("GIT_SSH_COMMAND"));
+    assert_eq!(env["GCM_INTERACTIVE"], "never");
+}
+
+#[tokio::test]
+async fn a_command_whose_prompts_are_asked_leaves_gcm_alone() {
+    let repo = TestRepo::new();
+    let env = EnvSource::fixed(isolated_env(&repo));
+    let s = setup_with(repo, env, None);
+    let out = s
+        .writer
+        .run(cmd(&["-c", "alias.e=!env", "e"]))
+        .await
+        .unwrap();
+    assert!(!parse_env(&out.stdout).contains_key("GCM_INTERACTIVE"));
 }
 
 #[tokio::test]
