@@ -656,4 +656,12 @@ test("the conflict editor's header is a first bar: 30 px on surface over a line,
   expect(close.className).toMatch(/\bhover:bg-raised\b/);
   expect(close.className).not.toMatch(/\bhover:bg-bg\b/);
   expect(close.textContent).toBe("×");
+  // Take and Save show their hover on the surface bar too.
+  const actions = within(header).getAllByRole("button").filter((b) => b !== close);
+  expect(actions.map((b) => b.textContent)).toEqual(expect.arrayContaining(["Save", "Save and mark resolved"]));
+  expect(actions.filter((b) => b.textContent!.startsWith("Take "))).toHaveLength(2);
+  for (const b of actions) {
+    expect(b.className, b.textContent!).toMatch(/\bhover:bg-raised\b/);
+    expect(b.className, b.textContent!).not.toMatch(/\bhover:bg-surface\b/);
+  }
 });

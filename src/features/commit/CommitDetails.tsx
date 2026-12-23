@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import { saveView, viewOf } from "../layout/viewState";
 import { commands, type ChangeKind, type CommitDetails as Details, type FileDiff, type RepoId } from "../../ipc/bindings";
 import { FileList } from "../changes/FileList";
-import { closeOnEscape, DiffBar } from "../diff/DiffBar";
+import { closeOnEscape, DiffBar, type CentreShown } from "../diff/DiffBar";
 import { DiffView } from "../diff/DiffView";
 
 type Props = {
@@ -23,8 +23,8 @@ type Props = {
   onError: (e: unknown) => void;
   /** Where the diff is shown; below the files when absent. */
   diffHost?: HTMLElement | null;
-  /** Told when a diff comes into view, with a function that closes it, and `null` when it goes. */
-  onDiffOpen?: (close: (() => void) | null) => void;
+  /** Told what the centre shows whenever that changes (see `CentreShown`). */
+  onDiffOpen?: (shown: CentreShown) => void;
 };
 
 /** `details` is null when reading them failed. */
@@ -43,11 +43,14 @@ export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Pr
   const tellOpen = useRef(onDiffOpen);
   tellOpen.current = onDiffOpen;
   const root = useRef<HTMLDivElement>(null);
+  // The remembered file of this commit, until its details are in (or the restore is given up).
+  const [restoring, setRestoring] = useState<string | null>(() => keptFor(repoId, oid));
 
   useEffect(() => {
     let current = true;
     diffRequest.current++;
     setShown(null);
+    setRestoring(keptFor(repoId, oid));
     commands.commitDetails(repoId, oid).then(
       (details) => {
         if (!current) return;
@@ -55,12 +58,11 @@ export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Pr
         // The file whose diff was open when this tab was last shown.
         const kept = viewOf(repoId).commitFile;
         if (kept?.oid === oid && details.files.some((f) => f.path === kept.path)) show(kept.path);
-        // Read, and nothing to open: the workspace's cover, if it waited for one, goes.
-        else tellOpen.current?.(null);
+        setRestoring(null);
       },
       (e) => {
         if (!current) return;
-        tellOpen.current?.(null);
+        setRestoring(null);
         setLoaded({ oid, details: null });
         report.current(e);
       },
@@ -86,10 +88,12 @@ export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Pr
     );
   }
 
+  /** Closes the diff, or gives up a restore not yet done; the file is forgotten either way. */
   function close() {
     diffRequest.current++;
     saveView(repoId, { commitFile: null });
     setShown(null);
+    setRestoring(null);
   }
 
   /** The person closed the diff (its button or Escape): focus goes to the file's line. */
@@ -107,12 +111,12 @@ export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Pr
   const showing = current !== null;
   const closeNow = useRef(close);
   closeNow.current = close;
-  // Before paint, so the graph is never shown covered without being inert, or the reverse.
+  // The one place the workspace hears what the centre shows. Before paint, so the graph
+  // is never shown covered without being inert, or the reverse.
   useLayoutEffect(() => {
-    if (!showing) return;
-    tellOpen.current?.(() => closeNow.current());
-    return () => tellOpen.current?.(null);
-  }, [showing]);
+    tellOpen.current?.(showing || restoring !== null ? { close: () => closeNow.current(), waiting: showing ? null : restoring } : null);
+  }, [showing, restoring]);
+  useLayoutEffect(() => () => tellOpen.current?.(null), []);
 
   const diffPanel = current && (
     <section
@@ -181,6 +185,12 @@ export function CommitDetails({ repoId, oid, onError, diffHost, onDiffOpen }: Pr
       {diffPanel && (diffHost ? createPortal(diffPanel, diffHost) : <div className="h-1/2 shrink-0 border-t border-line">{diffPanel}</div>)}
     </div>
   );
+}
+
+/** The path of `oid`'s file that was open when this tab was last shown, if any. */
+function keptFor(repoId: RepoId, oid: string): string | null {
+  const kept = viewOf(repoId).commitFile;
+  return kept?.oid === oid ? kept.path : null;
 }
 
 /** One letter per kind of change, as the file lists show it. */

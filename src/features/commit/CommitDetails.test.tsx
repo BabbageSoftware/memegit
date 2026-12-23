@@ -249,8 +249,9 @@ test("choosing a file shows its diff in the host and leaves the bottom panel as 
   await screen.findByTestId("diff-editor");
   expect(screen.getByTestId("host").contains(screen.getByTestId("diff-editor"))).toBe(true);
   expect(pressed("Operation log")).toBe(true);
-  // Once read with nothing to open: null; then the chosen file's diff, with how to close it.
+  // Mounted with nothing remembered: null; then the chosen file's diff, with how to close it.
   expect(told.mock.calls[0]).toEqual([null]);
+  expect(told.mock.calls[1][0]).toEqual({ close: expect.any(Function), waiting: null });
   expect(told).toHaveBeenCalledTimes(2);
 
   fireEvent.click(screen.getByRole("button", { name: "Collapse the bottom panel" }));
@@ -260,7 +261,7 @@ test("choosing a file shows its diff in the host and leaves the bottom panel as 
   expect(screen.getByTestId("diff-editor").textContent).toBe("a:src/b.ts");
   expect(told).toHaveBeenCalledTimes(2);
 
-  act(() => (told.mock.calls[1][0] as () => void)());
+  act(() => (told.mock.calls[1][0].close as () => void)());
   expect(screen.queryByRole("region", { name: "Diff" })).toBeNull();
   expect(told).toHaveBeenLastCalledWith(null);
 });

@@ -534,13 +534,13 @@ test("choosing a file shows its diff in the host and leaves the bottom panel as 
 test("the workspace is told when a diff comes into view and goes, with how to close it", async () => {
   told.mockClear();
   await showWithPanel();
-  // The first status is in and nothing is open: said once, so a waiting cover goes.
+  // Mounted with nothing remembered: nothing in the centre, said once.
   expect(told.mock.calls).toEqual([[null]]);
   fireEvent.click(screen.getByText("b.txt"));
   await settle();
   expect(told).toHaveBeenCalledTimes(2);
-  const close = told.mock.calls[1][0] as () => void;
-  expect(close).toBeTypeOf("function");
+  expect(told.mock.calls[1][0]).toEqual({ close: expect.any(Function), waiting: null });
+  const close = told.mock.calls[1][0].close as () => void;
   // Another file: still shown, nothing new to say.
   fireEvent.click(within(screen.getByRole("list", { name: "Staged changes" })).getByText("a.txt"));
   await settle();
