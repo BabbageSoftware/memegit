@@ -608,7 +608,6 @@ async fn pull_of_a_branch_is_refused_in_words_before_git_runs() {
             "There is no such branch now: it may have been renamed or deleted.",
         );
     }
-    // Detached HEAD: another branch still pulls; HEAD's commit is not a branch.
     assert!(!ran(&oplog, " fetch "), "Git never fetched");
     assert_eq!(newest(&writer).title, "Pull a branch");
 }
@@ -697,5 +696,140 @@ async fn pull_of_a_branch_already_up_to_date_succeeds_and_moves_nothing() {
         .await
         .unwrap();
     assert_eq!(ours.git(&["rev-parse", "refs/heads/feat"]), at);
+    assert!(!ran(&oplog, " update-ref "));
+}
+
+// ---- fix round 1 ----
+
+const SYMBOLIC: &str = "The branch \"alias\" is a link to another branch (a symbolic reference), so it is not pushed or pulled from here.";
+
+/// `refs/heads/alias` is a symbolic reference to the checked-out `main`: a pull or push of
+/// it is refused in words, and `main` never moves under the working tree.
+#[tokio::test(flavor = "current_thread")]
+async fn a_symbolic_branch_is_refused_and_the_branch_it_names_never_moves() {
+    let (_remote, ours, theirs, _) = feat_on_both();
+    theirs.write("t.txt", b"t\n");
+    theirs.commit("t");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    ours.git(&["symbolic-ref", "refs/heads/alias", "refs/heads/main"]);
+    ours.git(&["config", "branch.alias.remote", "origin"]);
+    ours.git(&["config", "branch.alias.merge", "refs/heads/main"]);
+    let before = here(&ours);
+    let (writer, oplog) = ours.writer();
+    let never = CancelToken::new();
+    let err = writer
+        .pull_branch(None, "alias", ignore(), &never)
+        .await
+        .unwrap_err();
+    assert_refused(&err, SYMBOLIC);
+    let err = writer
+        .push(None, Some("alias"), None, ignore(), &never)
+        .await
+        .unwrap_err();
+    assert_refused(&err, SYMBOLIC);
+    let err = writer.push_target(Some("alias"), &never).await.unwrap_err();
+    assert_refused(&err, SYMBOLIC);
+    assert_eq!(here(&ours), before, "main did not move");
+    assert!(!ran(&oplog, " fetch "));
+    assert!(!ran(&oplog, " push "));
+    assert!(!ran(&oplog, " update-ref "));
+}
+
+/// The pull's move and its undo never follow a symbolic reference: both run `update-ref
+/// --no-deref`, and the undo is refused once the branch has become a link.
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_pull_and_its_undo_never_follow_a_symbolic_reference() {
+    let (_remote, ours, theirs, _) = feat_on_both();
+    let new = branch_with_commit_on(&theirs, "feat");
+    theirs.git(&["push", "-q", "origin", "feat"]);
+    let (writer, oplog) = ours.writer();
+    writer
+        .pull_branch(None, "feat", ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert!(
+        last_command(&oplog, " update-ref ").contains(" update-ref --no-deref -m "),
+        "{}",
+        last_command(&oplog, " update-ref ")
+    );
+    // `feat` becomes a link to `main`, which is at the commit the pull left `feat` at.
+    ours.git(&["reset", "-q", "--hard", &new]);
+    ours.git(&["symbolic-ref", "refs/heads/feat", "refs/heads/main"]);
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(
+        plan.refusal.as_deref(),
+        Some("feat is now a link to another branch (a symbolic reference); it is not moved back."),
+        "{plan:?}"
+    );
+    assert_eq!(ours.git(&["rev-parse", "refs/heads/main"]), new);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn push_of_the_unborn_current_branch_named_is_refused() {
+    let remote = TestRepo::new_bare();
+    let local = TestRepo::new();
+    local.git(&["remote", "add", "origin", &remote.url()]);
+    let (writer, oplog) = local.writer();
+    let err = writer
+        .push(None, Some("main"), None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_refused(
+        &err,
+        "The branch \"main\" has no commits yet, so there is nothing to push.",
+    );
+    assert!(!ran(&oplog, " push "));
+}
+
+/// The choice "is NAME the checked-out branch" is made inside the write turn: a switch
+/// while the pull waits for its turn never makes it pull another branch.
+#[tokio::test(flavor = "current_thread")]
+async fn a_switch_while_the_pull_waits_its_turn_never_pulls_another_branch() {
+    let (_remote, ours, theirs, at) = feat_on_both();
+    theirs.write("t.txt", b"t\n");
+    theirs.commit("t");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    branch_with_commit_on(&theirs, "feat");
+    theirs.git(&["push", "-q", "origin", "feat"]);
+    let main_was = ours.git(&["rev-parse", "main"]);
+    let (writer, oplog) = ours.writer();
+    let wait = std::time::Duration::from_millis(100);
+    let never = CancelToken::new();
+
+    // Asked for main while main is checked out; then feat is checked out before its turn.
+    let held = writer.turn().await.unwrap();
+    let pull = writer.pull_branch(None, "main", ignore(), &never);
+    tokio::pin!(pull);
+    assert!(
+        tokio::time::timeout(wait, &mut pull).await.is_err(),
+        "waits for its turn"
+    );
+    ours.git(&["switch", "-q", "feat"]);
+    drop(held);
+    let err = pull.await.unwrap_err();
+    assert_refused(
+        &err,
+        "main is no longer the current branch, so it was not pulled. Pull again.",
+    );
+    assert_eq!(ours.git(&["rev-parse", "feat"]), at, "feat was not pulled");
+    assert_eq!(ours.git(&["rev-parse", "main"]), main_was);
+    assert!(!ran(&oplog, " pull "));
+
+    // Asked for main while feat is checked out; then main is checked out before its turn.
+    let held = writer.turn().await.unwrap();
+    let pull = writer.pull_branch(None, "main", ignore(), &never);
+    tokio::pin!(pull);
+    assert!(
+        tokio::time::timeout(wait, &mut pull).await.is_err(),
+        "waits for its turn"
+    );
+    ours.git(&["switch", "-q", "main"]);
+    drop(held);
+    let err = pull.await.unwrap_err();
+    assert_refused(
+        &err,
+        "main became the current branch while the pull waited its turn. Pull again.",
+    );
+    assert_eq!(ours.git(&["rev-parse", "main"]), main_was);
     assert!(!ran(&oplog, " update-ref "));
 }
