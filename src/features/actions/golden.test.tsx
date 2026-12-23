@@ -155,6 +155,18 @@ test("reference menus, idle", () => {
         {
           "danger": false,
           "disabled": false,
+          "text": "Pull main",
+          "title": "Pull main from origin into main, as your Git settings say (merge or rebase)",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Push main",
+          "title": "Push main to origin/main",
+        },
+        {
+          "danger": false,
+          "disabled": false,
           "text": "New branch from main…",
           "title": null,
         },
@@ -183,6 +195,18 @@ test("reference menus, idle", () => {
           "disabled": false,
           "text": "Rebase main onto feat",
           "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Pull feat",
+          "title": "Pull feat from origin into feat (fast-forward only)",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Push feat",
+          "title": "Push feat to origin and make the remote branch its upstream",
         },
         {
           "danger": false,
@@ -303,6 +327,18 @@ test("reference menus, while a write runs", async () => {
         {
           "danger": false,
           "disabled": true,
+          "text": "Pull main",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Push main",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
           "text": "New branch from main…",
           "title": "Wait for “Merging feat” to finish",
         },
@@ -330,6 +366,18 @@ test("reference menus, while a write runs", async () => {
           "danger": false,
           "disabled": true,
           "text": "Rebase main onto feat",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Pull feat",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Push feat",
           "title": "Wait for “Merging feat” to finish",
         },
         {
@@ -451,6 +499,18 @@ test("reference menus, on an unborn branch", () => {
         {
           "danger": false,
           "disabled": false,
+          "text": "Pull main",
+          "title": "Pull main from origin into main, as your Git settings say (merge or rebase)",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Push main",
+          "title": "Push main to origin and make the remote branch its upstream",
+        },
+        {
+          "danger": false,
+          "disabled": false,
           "text": "New branch from main…",
           "title": null,
         },
@@ -467,6 +527,18 @@ test("reference menus, on an unborn branch", () => {
           "disabled": false,
           "text": "Switch to feat",
           "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Pull feat",
+          "title": "Pull feat from origin into feat (fast-forward only)",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Push feat",
+          "title": "Push feat to origin and make the remote branch its upstream",
         },
         {
           "danger": false,

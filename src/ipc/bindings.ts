@@ -231,7 +231,17 @@ export const commands = {
 	 */
 	pull: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull", { id, opId }, options),
 	/**
-	 * Pushes the current branch of repository `id`, setting its upstream when it has none.
+	 * Pulls local branch `branch` of repository `id` from the active remote: the current
+	 * branch as `pull` does; any other by a fast-forward only, as a step that can be undone,
+	 * with no checkout. The name is untrusted: the core finds `refs/heads/<branch>` before any
+	 * Git command sees it, and refuses in words otherwise (no such branch, checked out in
+	 * another worktree, diverged, already ahead).
+	 */
+	pullBranch: (id: RepoId, branch: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull_branch", { id, branch, opId }, options),
+	/**
+	 * Pushes `branch` of repository `id` (`None`: the current branch), setting its upstream
+	 * when it has none. A named branch need not be checked out; the name is untrusted: the
+	 * core finds `refs/heads/<branch>` before any Git command sees it.
 	 * `forced`: force the push with `--force-with-lease`, replacing the remote branch only if
 	 * it is still at the lease, the `tracking_oid` of `push_target` the person saw, and only
 	 * to the remote and branch of that `push_target`, from its `source` at its `source_oid`
@@ -239,12 +249,13 @@ export const commands = {
 	 * confirms first. `PushRejected` when a push that is not forced is refused because the
 	 * remote branch has commits this one does not.
 	 */
-	push: (id: RepoId, forced: ForcedPush | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push", { id, forced, opId }, options),
+	push: (id: RepoId, branch: string | null, forced: ForcedPush | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push", { id, branch, forced, opId }, options),
 	/**
-	 * Where a push of repository `id`'s current branch would go, and where its remote
-	 * branch was at the last fetch: what a force push confirmation shows and leases on.
+	 * Where a push of `branch` of repository `id` (`None`: the current branch) would go, and
+	 * where its remote branch was at the last fetch: what a force push confirmation shows and
+	 * leases on.
 	 */
-	pushTarget: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PushTarget_Serialize>("push_target", { id }, options),
+	pushTarget: (id: RepoId, branch: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PushTarget_Serialize>("push_target", { id, branch }, options),
 	/**
 	 * Adds remote `name` to repository `id` with the GitHub address `url`, as a step that
 	 * can be undone; nothing is fetched. A refused address or name runs no `git remote add`.
@@ -1347,7 +1358,7 @@ export type Person = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset";
+export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "PullBranchFetch" | "PullBranchMove";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {
@@ -1479,12 +1490,18 @@ export type PromptWithdrawn = {
 	prompt_id: number,
 };
 
-/**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
+/**
+ *  Where a push of a branch (the current one when none is named) goes: see
+ *  [`RepoWriter::push_target`].
+ */
 export type PushTarget = PushTarget_Serialize | PushTarget_Deserialize;
 
-/**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
+/**
+ *  Where a push of a branch (the current one when none is named) goes: see
+ *  [`RepoWriter::push_target`].
+ */
 export type PushTarget_Deserialize = {
-	/**  The local branch pushed: the current branch, e.g. `main`. */
+	/**  The local branch pushed, e.g. `main`: the one named, else the current branch. */
 	source: string,
 	/**  The commit `source` is at: what the push sends. */
 	source_oid: string,
@@ -1507,9 +1524,12 @@ export type PushTarget_Deserialize = {
 	sets_upstream: boolean,
 };
 
-/**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
+/**
+ *  Where a push of a branch (the current one when none is named) goes: see
+ *  [`RepoWriter::push_target`].
+ */
 export type PushTarget_Serialize = {
-	/**  The local branch pushed: the current branch, e.g. `main`. */
+	/**  The local branch pushed, e.g. `main`: the one named, else the current branch. */
 	source: string,
 	/**  The commit `source` is at: what the push sends. */
 	source_oid: string,
@@ -1852,7 +1872,7 @@ export type StepInfo_Serialize = {
 };
 
 /**  What kind of write a step is. */
-export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "Undo";
+export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "Undo";
 
 /**  A repository's steps, newest first, and what Cmd+Z means. */
 export type StepList = StepList_Serialize | StepList_Deserialize;

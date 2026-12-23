@@ -567,7 +567,7 @@ test("Enter on a reference row: switch, reveal, or its actions", async () => {
 
   enterOn("main", "main");
   expect(live()).toBe("main: choose an action");
-  expect(labels()).toEqual(["New branch from main…", "Rename main…"]);
+  expect(labels()).toEqual(["Pull main", "Push main", "New branch from main…", "Rename main…"]);
   key("Escape");
   key("Escape");
 
