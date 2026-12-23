@@ -267,9 +267,10 @@ it goes, so every pill of Third shows.
    the chip reads `topic → target`. Move onto `v1` under `TAGS`: the mark goes and the chip
    reads `topic`. Press **Esc** and let go.
 3. [ ] Drag `topic` onto `target` in the left panel again and let go there. A menu opens
-   at the pointer, named `topic and target`, with two items:
-   **Switch to target, then merge topic into it** and
-   **Switch to target, then rebase it onto topic**. Rest the pointer on the first: its
+   at the pointer, named `topic and target`, with three items:
+   **Switch to target, then merge topic into it**,
+   **Switch to target, then rebase it onto topic** and
+   **Switch to target, then merge main into it**. Rest the pointer on the first: its
    tooltip reads `Two steps: the switch and the action. Each can be undone on its own.`
    In Terminal, `git branch --show-current` prints `main`: the drop ran nothing.
 4. [ ] Choose **Switch to target, then merge topic into it**. Two receipts follow, one for
@@ -295,6 +296,17 @@ it goes, so every pill of Third shows.
    its dashed marks, as when held over the working row. Let go: the menu is named
    `topic and main` (**Merge topic into main**, **Rebase main onto topic**) and the
    sentence stays. Press **Esc**.
+10. [ ] **Merging the current branch into the target.** In Terminal run
+   `git commit -q --allow-empty -m "Main 1"`, so `main` is one commit past `target`. Drag
+   `topic` onto `target` in the left panel and let go: three items, the third
+   **Switch to target, then merge main into it**. Choose it. Two receipts follow, one for
+   the switch to `target` and one for the merge of `main`. `git branch --show-current`
+   prints `target`; `git log --oneline -1` prints `Main 1`; `git log --oneline -1 topic`
+   still prints `Topic 1`. Press **Cmd+Z** twice, confirming each undo:
+   `git branch --show-current` prints `main`. Drag `main` itself onto `target` and let go:
+   two items, no third. Press **Esc**. In Terminal run `git switch -q --detach main`, drag
+   `topic` onto `target` and let go: two items, no third. Press **Esc**, then run
+   `git switch -q main && git reset -q --hard HEAD~1`.
 
 Drag the divider back to where it was. In Terminal run
 `git branch -q -D topic target changed && echo two >> a.txt`.
