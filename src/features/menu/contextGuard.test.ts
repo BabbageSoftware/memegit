@@ -97,7 +97,7 @@ test("a Control-click's click and double-click reach no handler outside text ent
   expect(fieldClicks).toBe(1);
 });
 
-test("a plain click right after a Control-click is the series' second: it and the double-click that follows reach no handler", () => {
+test("a plain click right after a Control-click is the series' second: it reaches its handler, the double-click that follows does not", () => {
   const el = place("<button>feat/x</button>");
   const seen: string[] = [];
   el.addEventListener("click", (e) => seen.push(`click ${e.detail}`));
@@ -105,9 +105,26 @@ test("a plain click right after a Control-click is the series' second: it and th
   prevented(el, "mousedown", { button: 0, ctrlKey: true, detail: 1 });
   prevented(el, "click", { ctrlKey: true, detail: 1 });
   prevented(el, "mousedown", { button: 0, detail: 2 });
-  expect(prevented(el, "click", { detail: 2 })).toBe(true);
+  expect(prevented(el, "click", { detail: 2 })).toBe(false);
   expect(prevented(el, "dblclick", { detail: 2 })).toBe(true);
-  expect(seen).toEqual([]);
+  expect(seen).toEqual(["click 2"]);
+});
+
+test("a quick click after a right press reaches a menu's entry and an ordinary button; only the series' double-click is stopped", () => {
+  const menu = place('<div role="menu"><button role="menuitem">Rename main…</button></div>');
+  const entry = menu.querySelector("button")!;
+  const button = place("<button>Stage</button>");
+  const seen: string[] = [];
+  entry.addEventListener("click", (e) => seen.push(`entry ${e.detail}`));
+  button.addEventListener("click", (e) => seen.push(`button ${e.detail}`));
+  button.addEventListener("dblclick", () => seen.push("dblclick"));
+  for (const target of [entry, button]) {
+    prevented(place("<div>row</div>"), "mousedown", { button: 2, detail: 1 });
+    prevented(target, "mousedown", { button: 0, detail: 2 });
+    expect(prevented(target, "click", { detail: 2 })).toBe(false);
+  }
+  expect(prevented(button, "dblclick", { detail: 2 })).toBe(true);
+  expect(seen).toEqual(["entry 2", "button 2"]);
 });
 
 test("after a right press, a fresh double-click (its first press counted 1) goes through", () => {

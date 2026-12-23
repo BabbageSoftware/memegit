@@ -13,9 +13,10 @@
  * macOS counts a Control-click in the click count as it counts any left press, so a plain
  * click soon after one arrives as the second of a series (`detail` 2) and is followed by a
  * `dblclick` without `ctrlKey`. A series begun by a secondary or a Control-press outside
- * text entry is therefore marked: while it is, a `dblclick`, and a `click` with `detail`
- * above 1, are stopped too. The next plain primary press with `detail` 1 (any new series)
- * clears the mark.
+ * text entry is therefore marked: while it is, its `dblclick` is stopped too. Its plain
+ * clicks are not, whatever their count: a quick click on an entry of the menu the right
+ * click opened must still choose it. The next plain primary press with `detail` 1 (any new
+ * series) clears the mark.
  *
  * Text entry is `TEXT_ENTRY`, the selector of the cursor rule set's text cursor
  * (`styles/theme.css`, `@layer base`); a test pins the two equal. As there, a button or a
@@ -71,7 +72,7 @@ export function installContextGuard(): () => void {
     e.preventDefault();
   };
   const click = (e: MouseEvent) => {
-    const ofRightSeries = rightSeries && (e.type === "dblclick" || e.detail > 1);
+    const ofRightSeries = rightSeries && e.type === "dblclick";
     if ((!e.ctrlKey && !ofRightSeries) || keepsSystemMenu(e.target)) return;
     e.preventDefault();
     e.stopPropagation();

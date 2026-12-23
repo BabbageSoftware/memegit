@@ -505,9 +505,15 @@ right as it goes, so every pill of Third shows.
     the system's Cut, Copy and Paste menu. Press **Esc**. Then Control-click
     `typo-for-play-gy` under `LOCAL` and at once click it once without Control (its menu
     closes): nothing switches (no receipt, and `git branch --show-current` prints `main`).
+    Do the same with a two-finger click (a true right-click) in place of the Control-click:
+    nothing switches either.
 12. [ ] **The keyboard, as before.** Click `typo-for-play-gy` under `LOCAL` and press
     **Shift+F10**: its menu opens under the line. Press **Esc**. Click Third in the graph
     and press **Shift+F10**: the commit's menu opens under the row. Press **Esc**.
+13. [ ] **A quick click on an entry.** Right-click `typo-for-play-gy` under `LOCAL` and at
+    once, without moving the pointer, click the menu's first entry (`Switch to
+    typo-for-play-gy`): the entry runs (one receipt, and `git branch --show-current` prints
+    `typo-for-play-gy`). Run `git switch -q main`.
 
 Drag the divider in the heading line back to where it was.
 
