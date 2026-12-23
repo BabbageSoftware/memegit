@@ -225,14 +225,19 @@ pub(crate) fn active_remote(gix: &gix::Repository, names: &[String]) -> Option<S
     if names.is_empty() {
         return None;
     }
+    choose_active_remote(chosen_remote(gix).as_deref(), names)
+}
+
+/// The value of [`ACTIVE_REMOTE_KEY`] the resolver reads ([`active_remote`]) when it is
+/// UTF-8. Untrusted: only compared with the configured remotes' names.
+pub(crate) fn chosen_remote(gix: &gix::Repository) -> Option<String> {
     let chosen = gix
         .config_snapshot()
         .plumbing()
         .string_filter(ACTIVE_REMOTE_KEY, |meta| {
             meta.source == gix::config::Source::Local && meta.level == 0
-        });
-    let chosen = chosen.as_ref().and_then(|v| std::str::from_utf8(v).ok());
-    choose_active_remote(chosen, names)
+        })?;
+    String::from_utf8(chosen.into()).ok()
 }
 
 /// `settings.remote` as [`BranchInfo::upstream_remote`] carries it: when it is, byte for
@@ -250,7 +255,7 @@ fn carried_remote(settings: &UpstreamSettings, remote_names: &[String]) -> Optio
 }
 
 /// The configured remotes' names, sorted; one that is not text is left out.
-fn remote_names(gix: &gix::Repository) -> Vec<String> {
+pub(crate) fn remote_names(gix: &gix::Repository) -> Vec<String> {
     gix.remote_names()
         .into_iter()
         .filter_map(|name| std::str::from_utf8(name.as_ref()).ok().map(str::to_string))

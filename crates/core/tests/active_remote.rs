@@ -1509,3 +1509,45 @@ async fn the_undo_of_an_add_that_kept_the_active_remote_is_refused_once_the_key_
     assert_eq!(key(&repo).as_deref(), Some("fork"));
     assert_eq!(remote_list(&repo), ["fork", "upstream"]);
 }
+
+// ---- the undo of an add that removes the chosen remote ----
+
+/// The remote the undo of `Add remote` removes is the one the key names (set by hand
+/// after the add): its plan says so and names the remote active once it is removed.
+#[tokio::test(flavor = "current_thread")]
+async fn the_undo_of_an_add_says_when_it_removes_the_chosen_remote() {
+    let lines = |plan: memegit_core::steps::UndoPlan| {
+        assert_eq!(plan.refusal, None, "{plan:?}");
+        plan.lines.into_iter().map(|l| l.text).collect::<Vec<_>>()
+    };
+    let repo = with_remotes(&["origin", "a"]);
+    let (writer, _) = repo.writer();
+    writer.remote_add("zfork", &github("zfork")).await.unwrap();
+    assert_eq!(
+        lines(writer.undo_plan().await.unwrap()),
+        ["Removes the remote zfork."]
+    );
+    set_key(&repo, "zfork");
+    assert_eq!(
+        lines(writer.undo_plan().await.unwrap()),
+        [
+            "Removes the remote zfork.",
+            "zfork is the active remote now; once it is removed, origin is the active remote.",
+        ]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(active(&repo).as_deref(), Some("origin"));
+
+    // No other remote: none is active after.
+    let repo = with_remotes(&[]);
+    let (writer, _) = repo.writer();
+    writer.remote_add("fork", &github("fork")).await.unwrap();
+    set_key(&repo, "fork");
+    assert_eq!(
+        lines(writer.undo_plan().await.unwrap()),
+        [
+            "Removes the remote fork.",
+            "fork is the active remote now; once it is removed, there is no remote.",
+        ]
+    );
+}

@@ -25,7 +25,7 @@ use crate::steps::spec::{StepArgs, StepSpec, rev};
 use crate::steps::{CannotUndo, StepKind, UndoLine};
 use crate::write::branch_ops::local_name_for_remote;
 use crate::write::preview::PreviewKey;
-use crate::write::remote_ops::{ACTIVE_REMOTE_KEY, is_remote_name};
+use crate::write::remote_ops::{ACTIVE_REMOTE_KEY, choose_active_remote, is_remote_name};
 use crate::write::stash_ops::stash_ids;
 use crate::{Repo, Result};
 
@@ -1490,9 +1490,33 @@ fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         );
         actions.push(action(unset, active_remote_at(after.clone())));
         lines.push(line(format!("{kept} stays the active remote.")));
+    } else if let Some(next) = removes_the_chosen_remote(ctx.repo, name) {
+        lines.push(line(next));
     }
     actions.push(action(remove, all(remove_checks)));
     Ok(planned(lines, actions))
+}
+
+/// The undo of an add's line when the remote it removes, `name`, is the one
+/// `memegit.activeRemote` names now: the remote that is active once it is removed, from the
+/// resolver over the other configured remotes. `None` otherwise.
+fn removes_the_chosen_remote(repo: &Repo, name: &str) -> Option<String> {
+    let gix = repo.gix_for_read().ok()?;
+    if crate::read::refs::chosen_remote(&gix)?.as_bytes() != name.as_bytes() {
+        return None;
+    }
+    let others: Vec<String> = crate::read::refs::remote_names(&gix)
+        .into_iter()
+        .filter(|n| n != name)
+        .collect();
+    Some(match choose_active_remote(Some(name), &others) {
+        Some(next) => format!(
+            "{name} is the active remote now; once it is removed, {next} is the active remote."
+        ),
+        None => {
+            format!("{name} is the active remote now; once it is removed, there is no remote.")
+        }
+    })
 }
 
 /// Make a remote active: `memegit.activeRemote` back to what it was before (unset, or its
