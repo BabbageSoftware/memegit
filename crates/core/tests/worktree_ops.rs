@@ -769,3 +769,69 @@ async fn a_folder_with_a_space_is_added_listed_and_removed() {
     assert!(linked(&t).is_empty());
     assert!(!has_branch(&t, "spaced"));
 }
+
+// ----- final fix wave -----
+
+#[tokio::test]
+async fn undo_of_add_says_the_folder_goes_with_everything_in_it() {
+    let t = based();
+    let w = writer(&t).await;
+    let folder = beside(&t, "wt");
+    w.worktree_add(&text(&folder), "fresh", Some("main"))
+        .await
+        .unwrap();
+    let plan = w.undo_plan().await.unwrap();
+    let lines: Vec<&str> = plan.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(
+        lines.contains(
+            &format!(
+                "Removes the worktree at {}, with everything in it.",
+                text(&folder)
+            )
+            .as_str()
+        ),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn undo_of_a_removal_says_its_submodules_do_not_come_back() {
+    let sub = based();
+    let t = based();
+    t.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        &text(sub.path()),
+        "sub",
+    ]);
+    t.git(&["commit", "-q", "-m", "sub"]);
+    let folder = beside(&t, "wt");
+    add_linked(&t, "work", &folder);
+    in_worktree(
+        &t,
+        &folder,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "-q",
+            "--init",
+        ],
+    );
+    let w = writer(&t).await;
+    let seen = look(&t, &folder);
+    w.worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap();
+    let plan = w.undo_plan().await.unwrap();
+    assert!(
+        plan.lines
+            .iter()
+            .any(|l| l.text == "1 submodule checked out in it does not come back."),
+        "{plan:?}"
+    );
+}

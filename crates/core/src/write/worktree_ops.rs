@@ -389,6 +389,7 @@ impl RepoWriter {
                 branch: branch.clone(),
                 delete_branch: delete_branch && branch.is_some(),
                 changed: confirmed.changed,
+                submodules: confirmed.submodules,
             },
         };
         self.step(spec, async |turn| {
