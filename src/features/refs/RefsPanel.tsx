@@ -27,9 +27,9 @@
  *
  * Under WORKTREES each worktree of the repository has a line: the main one first, then the
  * linked ones by folder name (the core's order). It shows the folder's name and the branch
- * checked out there (the short commit id when there is none), with chips: `here` on the
- * worktree this tab shows, `locked`, and `missing` when its folder is gone; its tip is the
- * full path. Like a remote's line it has a menu and a double-click (opens it in a tab), no
+ * checked out there (the short commit id when there is none), with chips: `main worktree`
+ * on the main one, `here` on the worktree this tab shows, `locked`, and `missing` when its
+ * folder is gone; its tip is the full path (the main one's adds that it cannot be removed). Like a remote's line it has a menu and a double-click (opens it in a tab), no
  * click, and is neither dragged nor dropped on. A local branch checked out in another
  * worktree has a worktree mark, and its tip says where.
  *
@@ -458,9 +458,10 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press
     )),
     Worktrees: refs.worktrees.map((w) => {
       const target = worktreeTarget(w);
-      const chips = [w.is_current && "here", w.locked && "locked", w.missing && "missing"].filter((c): c is string => c !== false);
+      const chips = [w.is_main && "main worktree", w.is_current && "here", w.locked && "locked", w.missing && "missing"].filter((c): c is string => c !== false);
+      const tip = w.is_main ? `${visibleText(w.path)}\nThe main worktree cannot be removed.` : visibleText(w.path);
       return () => (
-        <Item onDoubleClick={switchTo(target)} onMenu={menu(target)} menuLabel={`Actions for worktree ${oneLine(w.name)}`} title={visibleText(w.path)}>
+        <Item onDoubleClick={switchTo(target)} onMenu={menu(target)} menuLabel={`Actions for worktree ${oneLine(w.name)}`} title={tip}>
           <span className="truncate">{oneLine(w.name)}</span>
           <span className="truncate text-xs text-fg-muted">{w.branch === null ? (w.head?.slice(0, 7) ?? "") : oneLine(w.branch)}</span>
           {chips.map((c, i) => (
@@ -649,7 +650,7 @@ function ActiveMark() {
   );
 }
 
-/** A worktree's chip (`here`, `locked`, `missing`): the active remote's ring, in muted text; the first one is pushed to the line's end. */
+/** A worktree's chip (`main worktree`, `here`, `locked`, `missing`): the active remote's ring, in muted text; the first one is pushed to the line's end. */
 function Chip({ text, first }: { text: string; first: boolean }) {
   return (
     <span className={`${first ? "ml-auto" : ""} shrink-0 rounded-sm px-1 text-[10px] leading-4 font-semibold text-fg-muted ring-1 ring-border ring-inset`}>
