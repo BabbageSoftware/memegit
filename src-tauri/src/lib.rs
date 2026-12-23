@@ -103,6 +103,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::terminal::term_resize,
             commands::terminal::term_ack,
             commands::terminal::term_close,
+            commands::worktree::worktree_look,
+            commands::worktree::worktree_add,
+            commands::worktree::worktree_remove,
+            commands::worktree::worktree_open,
+            commands::worktree::worktree_pick_folder,
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()

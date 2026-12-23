@@ -1,0 +1,122 @@
+//! Worktrees: the look the removal dialog takes, adding and removing one, opening one in a
+//! tab, and the folder picker of `New worktree…`.
+
+use std::path::Path;
+
+use memegit_core::read::worktrees;
+use memegit_core::watch::ChangeScope;
+use memegit_core::write::worktree_ops::{self, WorktreeLook};
+use memegit_core::{CoreError, ErrorKind};
+use tauri::{AppHandle, State};
+
+use crate::events::repo_changed;
+use crate::state::{AppState, RepoId, RepoInfo};
+
+/// What removing the linked worktree at `path` would lose, looked at now: its uncommitted
+/// files and the commits only its branch has. Takes no write turn.
+#[tauri::command]
+pub async fn worktree_look(
+    state: State<'_, AppState>,
+    id: RepoId,
+    path: String,
+) -> Result<WorktreeLook, CoreError> {
+    let repo = state.repo(id)?;
+    let git = state.runner()?.git_status();
+    off_runtime(move || worktree_ops::look(&repo, &git, &path)).await
+}
+
+/// Adds a linked worktree at `folder` with `branch` checked out (made at `start` when
+/// given), as a step; its path, to open in a tab.
+#[tauri::command]
+pub async fn worktree_add(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    folder: String,
+    branch: String,
+    start: Option<String>,
+    op_id: Option<String>,
+) -> Result<String, CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(
+            op_id.as_deref(),
+            writer.worktree_add(&folder, &branch, start.as_deref()),
+        )
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    result
+}
+
+/// Removes the linked worktree at `path`, and its branch when `delete_branch`, as one
+/// step; refused when the worktree changed since `confirmed` was looked at.
+#[tauri::command]
+pub async fn worktree_remove(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    path: String,
+    delete_branch: bool,
+    confirmed: WorktreeLook,
+    op_id: Option<String>,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(
+            op_id.as_deref(),
+            writer.worktree_remove(&path, delete_branch, &confirmed),
+        )
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    result
+}
+
+/// Opens the worktree at `path` of tab `id`'s repository in a tab (the tab it is already
+/// open in, if any). Only a path the worktree list gives, byte for byte.
+#[tauri::command]
+pub async fn worktree_open(
+    app: AppHandle,
+    id: RepoId,
+    path: String,
+) -> Result<RepoInfo, CoreError> {
+    super::repo::off_main(app, move |state| {
+        let gix = state.repo(id)?.gix_for_read()?;
+        let listed = worktrees::list(&gix).into_iter().any(|w| w.path == path);
+        if !listed {
+            return Err(CoreError::new(
+                ErrorKind::GitFailed,
+                format!("There is no worktree at {path} now."),
+            ));
+        }
+        state.open(Path::new(&path))
+    })
+    .await
+}
+
+/// Asks for a new worktree's folder with the native dialog. `None` when cancelled.
+#[tauri::command]
+pub async fn worktree_pick_folder(app: AppHandle) -> Result<Option<String>, CoreError> {
+    let Some(path) = super::repo::pick_folder(app, "Choose the New Worktree's Folder").await?
+    else {
+        return Ok(None);
+    };
+    path.to_str().map(|p| Some(p.to_owned())).ok_or_else(|| {
+        CoreError::new(
+            ErrorKind::Io,
+            "The chosen folder's path cannot be used: it is not valid UTF-8.",
+        )
+    })
+}
+
+async fn off_runtime<T: Send + 'static>(
+    read: impl FnOnce() -> Result<T, CoreError> + Send + 'static,
+) -> Result<T, CoreError> {
+    tauri::async_runtime::spawn_blocking(read)
+        .await
+        .map_err(|e| CoreError {
+            kind: ErrorKind::Internal,
+            message: "A repository read stopped unexpectedly.".into(),
+            detail: Some(e.to_string()),
+            log_entry: None,
+        })?
+}

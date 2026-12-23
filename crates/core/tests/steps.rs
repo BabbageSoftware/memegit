@@ -151,6 +151,8 @@ fn every_kind_has_a_planner_or_a_reason() {
         MarkResolved,
         RemoteAdd,
         RemoteSetActive,
+        WorktreeAdd,
+        WorktreeRemove,
     ];
     let without = [Continue, Skip, Abort, Fetch, Push, Undo];
     let with = steps::kinds_with_a_planner();

@@ -27,6 +27,7 @@ pub(crate) mod record;
 pub mod refs;
 pub(crate) mod scope;
 pub(crate) mod spec;
+mod worktrees;
 mod wrap;
 
 pub use engine::kinds_with_a_planner;
@@ -85,6 +86,8 @@ pub enum StepKind {
     Push,
     RemoteAdd,
     RemoteSetActive,
+    WorktreeAdd,
+    WorktreeRemove,
     Undo,
 }
 

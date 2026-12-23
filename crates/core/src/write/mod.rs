@@ -17,6 +17,7 @@ pub mod remote_ops;
 pub mod runner;
 pub mod stash_ops;
 mod undo_ops;
+pub mod worktree_ops;
 
 pub use conflict_ops::ConflictSide;
 pub use env::EnvSource;

@@ -1,0 +1,563 @@
+//! Adding and removing worktrees, the look the removal dialog takes, and the branch
+//! refusals that come from the worktree list. Every repository and worktree is made in a
+//! temporary folder of the test's own.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::{TestRepo, newest, undo_newest};
+use memegit_core::read::refs;
+use memegit_core::read::status::GitStatus;
+use memegit_core::steps::{CannotUndo, StepKind, UndoState};
+use memegit_core::write::worktree_ops::{self, WorktreeLook};
+use memegit_core::write::{EnvSource, RepoWriter};
+use memegit_core::{ErrorKind, Repo};
+
+const STALE: &str = "The worktree changed since you confirmed. Open the dialog again.";
+
+fn based() -> TestRepo {
+    let t = TestRepo::new();
+    t.write("a.txt", b"a\n");
+    t.commit("first");
+    t
+}
+
+fn beside(t: &TestRepo, name: &str) -> PathBuf {
+    t.path().parent().unwrap().join(name)
+}
+
+fn text(path: &Path) -> String {
+    path.to_str().unwrap().to_string()
+}
+
+fn status_reader() -> GitStatus {
+    GitStatus {
+        git: memegit_core::platform::locate_git().expect("locate git"),
+        env: EnvSource::fixed(std::env::vars().collect()),
+    }
+}
+
+fn look(t: &TestRepo, path: &Path) -> WorktreeLook {
+    worktree_ops::look(&t.repo(), &status_reader(), &text(path)).expect("look")
+}
+
+/// The paths of the linked worktrees `git worktree list` shows.
+fn linked(t: &TestRepo) -> Vec<String> {
+    t.git(&["worktree", "list", "--porcelain"])
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .skip(1)
+        .map(str::to_string)
+        .collect()
+}
+
+fn has_branch(t: &TestRepo, name: &str) -> bool {
+    t.try_git(&["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")])
+}
+
+/// A linked worktree on a new branch `branch` at `folder`, made with Git.
+fn add_linked(t: &TestRepo, branch: &str, folder: &Path) {
+    t.git(&["worktree", "add", "-q", "-b", branch, &text(folder)]);
+}
+
+fn in_worktree(t: &TestRepo, folder: &Path, args: &[&str]) -> String {
+    let mut all = vec!["-C", folder.to_str().unwrap()];
+    all.extend_from_slice(args);
+    t.git(&all)
+}
+
+async fn writer(t: &TestRepo) -> RepoWriter {
+    t.writer().0
+}
+
+// ----- add -----
+
+#[tokio::test]
+async fn add_with_an_existing_branch_checks_it_out_in_a_new_folder() {
+    let t = based();
+    t.git(&["branch", "feature/login"]);
+    let w = writer(&t).await;
+    let folder = beside(&t, "repo feature-login");
+    let path = w
+        .worktree_add(&text(&folder), "feature/login", None)
+        .await
+        .unwrap();
+    assert_eq!(path, text(&folder));
+    assert_eq!(linked(&t), [text(&folder)]);
+    assert_eq!(
+        in_worktree(&t, &folder, &["symbolic-ref", "HEAD"]),
+        "refs/heads/feature/login"
+    );
+    let step = newest(&w);
+    assert_eq!(step.kind, StepKind::WorktreeAdd);
+    assert_eq!(step.title, "Add worktree repo feature-login");
+
+    // Undo removes the worktree; the branch was there before and stays.
+    undo_newest(&w).await.unwrap();
+    assert!(linked(&t).is_empty());
+    assert!(!folder.exists());
+    assert!(has_branch(&t, "feature/login"));
+}
+
+#[tokio::test]
+async fn add_with_a_new_branch_makes_it_at_the_start_and_undo_deletes_it() {
+    let t = based();
+    let first = t.git(&["rev-parse", "HEAD"]);
+    t.commit("second");
+    let w = writer(&t).await;
+    let folder = beside(&t, "repo-fresh");
+    w.worktree_add(&text(&folder), "fresh", Some(&first))
+        .await
+        .unwrap();
+    assert_eq!(t.git(&["rev-parse", "fresh"]), first);
+    assert_eq!(in_worktree(&t, &folder, &["rev-parse", "HEAD"]), first);
+
+    undo_newest(&w).await.unwrap();
+    assert!(linked(&t).is_empty());
+    assert!(!has_branch(&t, "fresh"));
+}
+
+#[tokio::test]
+async fn add_refuses_before_git_runs() {
+    let t = based();
+    t.git(&["branch", "free"]);
+    let busy = beside(&t, "busy");
+    add_linked(&t, "taken", &busy);
+    let w = writer(&t).await;
+    let refused = async |folder: &str, branch: &str, start: Option<&str>| {
+        w.worktree_add(folder, branch, start)
+            .await
+            .unwrap_err()
+            .message
+    };
+
+    let full = beside(&t, "full");
+    std::fs::create_dir(&full).unwrap();
+    std::fs::write(full.join("x"), b"x").unwrap();
+    assert_eq!(
+        refused(&text(&full), "free", None).await,
+        format!("{} exists and is not empty.", text(&full))
+    );
+    assert_eq!(
+        refused(&text(&t.path().join("inside")), "free", None).await,
+        "Choose a folder outside the repository."
+    );
+    assert_eq!(
+        refused("relative/folder", "free", None).await,
+        "\"relative/folder\" is not a full path."
+    );
+    assert_eq!(
+        refused(&text(&beside(&t, "x")), "taken", None).await,
+        format!("taken is checked out in the worktree at {}.", text(&busy))
+    );
+    assert_eq!(
+        refused(&text(&beside(&t, "x")), "main", None).await,
+        format!("main is checked out in the worktree at {}.", text(t.path()))
+    );
+    assert_eq!(
+        refused(&text(&beside(&t, "x")), "bad..name", Some("main")).await,
+        "\"bad..name\" is not a valid branch name."
+    );
+    assert_eq!(
+        refused(&text(&beside(&t, "x")), "free", Some("main")).await,
+        "A branch named free exists."
+    );
+    assert_eq!(
+        refused(&text(&beside(&t, "x")), "nothing", None).await,
+        "There is no branch named \"nothing\"."
+    );
+    // Nothing was made, and none of it is a step that changed something.
+    assert_eq!(linked(&t), [text(&busy)]);
+    assert!(!beside(&t, "x").exists());
+}
+
+#[tokio::test]
+async fn an_empty_existing_folder_is_used() {
+    let t = based();
+    let folder = beside(&t, "empty");
+    std::fs::create_dir(&folder).unwrap();
+    let w = writer(&t).await;
+    w.worktree_add(&text(&folder), "fresh", Some("main"))
+        .await
+        .unwrap();
+    assert_eq!(linked(&t), [text(&folder)]);
+}
+
+#[tokio::test]
+async fn undo_of_add_is_refused_once_the_worktree_has_changes_or_moved() {
+    let t = based();
+    let w = writer(&t).await;
+    let folder = beside(&t, "wt");
+    w.worktree_add(&text(&folder), "fresh", Some("main"))
+        .await
+        .unwrap();
+    std::fs::write(folder.join("new.txt"), b"new\n").unwrap();
+    let err = undo_newest(&w).await.unwrap_err();
+    assert_eq!(
+        err.message,
+        format!(
+            "The worktree at {} has changes that are not committed; undo would lose them.",
+            text(&folder)
+        )
+    );
+    assert_eq!(linked(&t), [text(&folder)]);
+
+    std::fs::remove_file(folder.join("new.txt")).unwrap();
+    in_worktree(
+        &t,
+        &folder,
+        &["commit", "-q", "--allow-empty", "-m", "moved"],
+    );
+    let err = undo_newest(&w).await.unwrap_err();
+    assert!(
+        err.message.starts_with("fresh has moved since this step"),
+        "{}",
+        err.message
+    );
+    assert_eq!(linked(&t), [text(&folder)]);
+    assert!(has_branch(&t, "fresh"));
+}
+
+// ----- look -----
+
+#[tokio::test]
+async fn the_look_counts_changed_files_and_commits_on_no_other_branch() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "feature", &folder);
+    let none = look(&t, &folder);
+    assert_eq!(
+        (none.changed, none.commits, none.commits_more),
+        (0, 0, false)
+    );
+
+    in_worktree(&t, &folder, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    in_worktree(&t, &folder, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    std::fs::write(folder.join("a.txt"), b"changed\n").unwrap();
+    std::fs::write(folder.join("new.txt"), b"new\n").unwrap();
+    std::fs::create_dir(folder.join("dir")).unwrap();
+    std::fs::write(folder.join("dir/x"), b"x\n").unwrap();
+    let seen = look(&t, &folder);
+    assert_eq!(seen.changed, 3);
+    assert_eq!(seen.commits, 2);
+    assert_eq!(
+        seen.head,
+        Some(in_worktree(&t, &folder, &["rev-parse", "HEAD"]))
+    );
+
+    // On another branch (or a remote-tracking one), they are not lost.
+    t.git(&["update-ref", "refs/remotes/origin/feature", "feature"]);
+    assert_eq!(look(&t, &folder).commits, 0);
+}
+
+#[tokio::test]
+async fn the_look_at_a_path_that_is_not_a_linked_worktree_is_refused() {
+    let t = based();
+    let err = worktree_ops::look(&t.repo(), &status_reader(), &text(t.path())).unwrap_err();
+    assert_eq!(
+        err.message,
+        format!("There is no linked worktree at {} now.", text(t.path()))
+    );
+}
+
+// ----- remove -----
+
+#[tokio::test]
+async fn remove_takes_the_worktree_then_its_branch_and_undo_brings_both_back() {
+    let t = based();
+    let folder = beside(&t, "repo-login");
+    add_linked(&t, "feature/login", &folder);
+    in_worktree(
+        &t,
+        &folder,
+        &["commit", "-q", "--allow-empty", "-m", "work"],
+    );
+    let tip = t.git(&["rev-parse", "feature/login"]);
+    t.git(&["config", "branch.feature/login.description", "the login"]);
+    let w = writer(&t).await;
+    let seen = look(&t, &folder);
+    w.worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap();
+    assert!(linked(&t).is_empty());
+    assert!(!folder.exists());
+    assert!(!has_branch(&t, "feature/login"));
+    let step = newest(&w);
+    assert_eq!(step.kind, StepKind::WorktreeRemove);
+    assert_eq!(step.title, "Remove worktree repo-login");
+    assert_eq!(step.undo, UndoState::CanBeUndone);
+
+    let plan = w.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    let lines: Vec<String> = plan.lines.into_iter().map(|l| l.text).collect();
+    assert_eq!(
+        lines,
+        [
+            format!(
+                "Brings back the branch feature/login at {}, with its settings.",
+                &tip[..7]
+            ),
+            format!("Adds the worktree at {} again.", text(&folder)),
+        ]
+    );
+    undo_newest(&w).await.unwrap();
+    assert_eq!(linked(&t), [text(&folder)]);
+    assert_eq!(t.git(&["rev-parse", "feature/login"]), tip);
+    assert_eq!(
+        in_worktree(&t, &folder, &["symbolic-ref", "HEAD"]),
+        "refs/heads/feature/login"
+    );
+    assert_eq!(
+        t.git(&["config", "branch.feature/login.description"]),
+        "the login"
+    );
+}
+
+#[tokio::test]
+async fn remove_without_the_branch_keeps_it() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "keep", &folder);
+    let w = writer(&t).await;
+    w.worktree_remove(&text(&folder), false, &look(&t, &folder))
+        .await
+        .unwrap();
+    assert!(linked(&t).is_empty());
+    assert!(has_branch(&t, "keep"));
+    undo_newest(&w).await.unwrap();
+    assert_eq!(linked(&t), [text(&folder)]);
+}
+
+#[tokio::test]
+async fn a_dirty_worktree_is_removed_by_force_once_confirmed_and_undo_says_the_files_are_gone() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "dirty", &folder);
+    std::fs::write(folder.join("a.txt"), b"changed\n").unwrap();
+    std::fs::write(folder.join("new.txt"), b"new\n").unwrap();
+    let w = writer(&t).await;
+    let seen = look(&t, &folder);
+    assert_eq!(seen.changed, 2);
+    w.worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap();
+    assert!(!folder.exists());
+    let plan = w.undo_plan().await.unwrap();
+    assert!(
+        plan.lines
+            .iter()
+            .any(|l| l.text == "Files that were not committed in it do not come back."),
+        "{plan:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_stale_confirmation_deletes_nothing() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "work", &folder);
+    let w = writer(&t).await;
+    let seen = look(&t, &folder);
+    // More changed files than the dialog named.
+    std::fs::write(folder.join("new.txt"), b"new\n").unwrap();
+    let err = w
+        .worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, STALE);
+    assert!(folder.join("new.txt").exists());
+    // HEAD moved.
+    let seen = look(&t, &folder);
+    in_worktree(
+        &t,
+        &folder,
+        &["commit", "-q", "--allow-empty", "-m", "moved"],
+    );
+    let err = w
+        .worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, STALE);
+    assert_eq!(linked(&t), [text(&folder)]);
+    assert!(has_branch(&t, "work"));
+}
+
+#[tokio::test]
+async fn a_locked_worktree_is_refused_in_words() {
+    let t = based();
+    let folder = beside(&t, "locked-one");
+    add_linked(&t, "held", &folder);
+    t.git(&["worktree", "lock", &text(&folder)]);
+    let w = writer(&t).await;
+    let err = w
+        .worktree_remove(&text(&folder), true, &look(&t, &folder))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.message,
+        "locked-one is locked. Unlock it with git worktree unlock, then remove it."
+    );
+    assert!(folder.exists() && has_branch(&t, "held"));
+}
+
+#[tokio::test]
+async fn a_missing_worktree_is_removed_with_its_branch() {
+    let t = based();
+    let folder = beside(&t, "gone");
+    add_linked(&t, "old-idea", &folder);
+    std::fs::remove_dir_all(&folder).unwrap();
+    let w = writer(&t).await;
+    let seen = look(&t, &folder);
+    assert_eq!(seen.changed, 0);
+    w.worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap();
+    assert!(linked(&t).is_empty());
+    assert!(!has_branch(&t, "old-idea"));
+    assert!(!folder.exists());
+}
+
+#[tokio::test]
+async fn only_a_linked_worktree_just_listed_is_removed() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "x", &folder);
+    let w = writer(&t).await;
+    let seen = look(&t, &folder);
+    let refused = async |path: &str| {
+        w.worktree_remove(path, true, &seen)
+            .await
+            .unwrap_err()
+            .message
+    };
+    assert_eq!(
+        refused(&text(t.path())).await,
+        format!("There is no linked worktree at {} now.", text(t.path()))
+    );
+    // Byte for byte: a trailing slash or another spelling is not the listed path.
+    let slash = format!("{}/", text(&folder));
+    assert_eq!(
+        refused(&slash).await,
+        format!("There is no linked worktree at {slash} now.")
+    );
+    assert_eq!(linked(&t), [text(&folder)]);
+
+    // From the worktree's own tab.
+    let own = RepoWriter::new(
+        Repo::open(&folder).unwrap(),
+        std::sync::Arc::new(memegit_core::write::GitRunner::new(
+            memegit_core::platform::locate_git().unwrap(),
+            EnvSource::fixed(std::env::vars().chain(t.isolation_env()).collect()),
+            std::sync::Arc::new(memegit_core::oplog::OpLog::new(|_| {})),
+            None,
+            None,
+        )),
+        2,
+    );
+    let err = own
+        .worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.message,
+        "This tab shows this worktree. Remove it from another tab."
+    );
+}
+
+#[tokio::test]
+async fn a_removal_that_fails_leaves_the_branch() {
+    let t = based();
+    let folder = beside(&t, "stuck");
+    add_linked(&t, "stays", &folder);
+    // A folder Git cannot empty.
+    let sub = folder.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("f"), b"f\n").unwrap();
+    in_worktree(&t, &folder, &["add", "sub/f"]);
+    in_worktree(&t, &folder, &["commit", "-q", "-m", "sub"]);
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let w = writer(&t).await;
+    let seen = look(&t, &folder);
+    let result = w.worktree_remove(&text(&folder), true, &seen).await;
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let err = result.unwrap_err();
+    // Git's own failure, not a refusal before it ran.
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert!(err.log_entry.is_some(), "{err:?}");
+    assert!(has_branch(&t, "stays"));
+}
+
+#[tokio::test]
+async fn removing_from_a_linked_tab_never_offers_the_main_worktree() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "x", &folder);
+    let refs = refs::list(&Repo::open(&folder).unwrap()).unwrap();
+    let main = refs.worktrees.iter().find(|w| w.is_main).unwrap();
+    let err = worktree_ops::look(&Repo::open(&folder).unwrap(), &status_reader(), &main.path)
+        .unwrap_err();
+    assert_eq!(
+        err.message,
+        format!("There is no linked worktree at {} now.", main.path)
+    );
+}
+
+// ----- the branch refusals -----
+
+#[tokio::test]
+async fn deleting_or_switching_to_a_branch_checked_out_elsewhere_is_refused_in_words() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "feature/x", &folder);
+    let w = writer(&t).await;
+    let err = w.branch_delete("feature/x", true).await.unwrap_err();
+    assert_eq!(
+        err.message,
+        format!(
+            "feature/x is checked out in the worktree at {}. Remove that worktree with its branch instead.",
+            text(&folder)
+        )
+    );
+    let err = w.branch_switch("feature/x").await.unwrap_err();
+    assert_eq!(
+        err.message,
+        format!(
+            "feature/x is checked out in the worktree at {}.",
+            text(&folder)
+        )
+    );
+    assert!(has_branch(&t, "feature/x"));
+
+    // From the linked tab, the main worktree's branch.
+    let linked_tab = RepoWriter::new(
+        Repo::open(&folder).unwrap(),
+        std::sync::Arc::new(memegit_core::write::GitRunner::new(
+            memegit_core::platform::locate_git().unwrap(),
+            EnvSource::fixed(std::env::vars().chain(t.isolation_env()).collect()),
+            std::sync::Arc::new(memegit_core::oplog::OpLog::new(|_| {})),
+            None,
+            None,
+        )),
+        2,
+    );
+    let err = linked_tab.branch_delete("main", true).await.unwrap_err();
+    assert_eq!(
+        err.message,
+        format!(
+            "main is checked out in the main worktree at {}. Switch that worktree to another branch first.",
+            text(t.path())
+        )
+    );
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+}
+
+#[tokio::test]
+async fn a_failed_step_kind_is_not_undoable() {
+    let t = based();
+    let w = writer(&t).await;
+    let _ = w.worktree_add("relative", "x", Some("main")).await;
+    let step = newest(&w);
+    assert_eq!(step.undo, UndoState::Cannot(CannotUndo::NothingToUndo));
+}

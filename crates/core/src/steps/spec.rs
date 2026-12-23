@@ -6,6 +6,7 @@ use crate::steps::StepKind;
 use crate::steps::record::HeadRecord;
 use crate::write::history_ops::op_name;
 use crate::write::preview::{OPERATIONS, PreviewKey};
+use crate::write::worktree_ops::folder_name;
 
 /// One call of a write method: what kind of step it is and what it was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +66,21 @@ pub(crate) enum StepArgs {
     /// The remote made active, as given; empty when outside the remote-name rule.
     RemoteSetActive {
         name: String,
+    },
+    /// A new worktree's folder (resolved, as listed once added), its branch, and whether
+    /// the step makes that branch.
+    WorktreeAdd {
+        folder: String,
+        branch: String,
+        created: bool,
+    },
+    /// The linked worktree removed, as listed; its branch then, whether the step deletes
+    /// it, and how many uncommitted files the confirmation named (lost for good).
+    WorktreeRemove {
+        path: String,
+        branch: Option<String>,
+        delete_branch: bool,
+        changed: u32,
     },
 }
 
@@ -148,6 +164,18 @@ pub(crate) fn title(
             }
             _ => "Change the active remote".into(),
         },
+        K::WorktreeAdd => match &spec.args {
+            StepArgs::WorktreeAdd { folder, .. } => {
+                format!("Add worktree {}", folder_name(folder))
+            }
+            _ => "Add worktree".into(),
+        },
+        K::WorktreeRemove => match &spec.args {
+            StepArgs::WorktreeRemove { path, .. } => {
+                format!("Remove worktree {}", folder_name(path))
+            }
+            _ => "Remove worktree".into(),
+        },
         K::Undo => {
             let finish = matches!(spec.args, StepArgs::Undo { finish: true, .. });
             let undone = match (undone, &spec.args) {
@@ -228,6 +256,8 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("stash_apply", &[StepKind::StashApply]),
     ("stash_pop", &[StepKind::StashPop]),
     ("stash_drop", &[StepKind::StashDrop]),
+    ("worktree_add", &[StepKind::WorktreeAdd]),
+    ("worktree_remove", &[StepKind::WorktreeRemove]),
     ("undo_run", &[StepKind::Undo]),
 ];
 

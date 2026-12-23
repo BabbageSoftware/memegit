@@ -101,6 +101,12 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::PullFrom,
     PreviewKey::RemoteSetActive,
     PreviewKey::UndoActiveRemoteUnset,
+    // worktree_operations_run_their_templates
+    PreviewKey::WorktreeAdd,
+    PreviewKey::WorktreeAddCreate,
+    PreviewKey::WorktreeRemove,
+    PreviewKey::WorktreeRemoveForce,
+    PreviewKey::UndoWorktreeAddDetach,
 ];
 
 thread_local! {
@@ -702,6 +708,56 @@ async fn remote_add_runs_its_template() {
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::RemoteAdd);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn worktree_operations_run_their_templates() {
+    use memegit_core::write::worktree_ops;
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("first");
+    repo.git(&["branch", "existing"]);
+    let (writer, oplog) = repo.writer();
+    let beside = |name: &str| {
+        let path = repo.path().parent().unwrap().join(name);
+        path.to_str().unwrap().to_string()
+    };
+    let status = memegit_core::read::status::GitStatus {
+        git: memegit_core::platform::locate_git().unwrap(),
+        env: memegit_core::write::EnvSource::fixed(std::env::vars().collect()),
+    };
+    let look = |path: &str| worktree_ops::look(&repo.repo(), &status, path).unwrap();
+
+    let existing = writer
+        .worktree_add(&beside("existing"), "existing", None)
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::WorktreeAdd);
+    let fresh = writer
+        .worktree_add(&beside("fresh"), "fresh", Some("main"))
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::WorktreeAddCreate);
+    writer
+        .worktree_remove(&existing, true, &look(&existing))
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::WorktreeRemove);
+    std::fs::write(std::path::Path::new(&fresh).join("new.txt"), b"new\n").unwrap();
+    writer
+        .worktree_remove(&fresh, false, &look(&fresh))
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::WorktreeRemoveForce);
+
+    let detached = beside("detached");
+    repo.git(&["worktree", "add", "-q", "--detach", &detached]);
+    writer
+        .worktree_remove(&detached, true, &look(&detached))
+        .await
+        .unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoWorktreeAddDetach);
 }
 
 #[test]

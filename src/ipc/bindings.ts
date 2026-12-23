@@ -318,6 +318,28 @@ export const commands = {
 	termAck: (term: number, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("term_ack", { term, bytes }, options),
 	/** Ends session `term` and everything its shell started. */
 	termClose: (term: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("term_close", { term }, options),
+	/**
+	 * What removing the linked worktree at `path` would lose, looked at now: its uncommitted
+	 * files and the commits only its branch has. Takes no write turn.
+	 */
+	worktreeLook: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<WorktreeLook_Serialize>("worktree_look", { id, path }, options),
+	/**
+	 * Adds a linked worktree at `folder` with `branch` checked out (made at `start` when
+	 * given), as a step; its path, to open in a tab.
+	 */
+	worktreeAdd: (id: RepoId, folder: string, branch: string, start: string | null, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("worktree_add", { id, folder, branch, start, opId }, options),
+	/**
+	 * Removes the linked worktree at `path`, and its branch when `delete_branch`, as one
+	 * step; refused when the worktree changed since `confirmed` was looked at.
+	 */
+	worktreeRemove: (id: RepoId, path: string, deleteBranch: boolean, confirmed: WorktreeLook_Deserialize, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("worktree_remove", { id, path, deleteBranch, confirmed, opId }, options),
+	/**
+	 * Opens the worktree at `path` of tab `id`'s repository in a tab (the tab it is already
+	 * open in, if any). Only a path the worktree list gives, byte for byte.
+	 */
+	worktreeOpen: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo_Serialize>("worktree_open", { id, path }, options),
+	/** Asks for a new worktree's folder with the native dialog. `None` when cancelled. */
+	worktreePickFolder: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("worktree_pick_folder", undefined, options),
 };
 
 /** Events */
@@ -1241,7 +1263,7 @@ export type Person = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset";
+export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {
@@ -1747,7 +1769,7 @@ export type StepInfo_Serialize = {
 };
 
 /**  What kind of write a step is. */
-export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "Undo";
+export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "WorktreeAdd" | "WorktreeRemove" | "Undo";
 
 /**  A repository's steps, newest first, and what Cmd+Z means. */
 export type StepList = StepList_Serialize | StepList_Deserialize;
@@ -1966,6 +1988,54 @@ export type WorktreeInfo_Serialize = {
 	locked: boolean,
 	/**  Its folder is gone. */
 	missing: boolean,
+};
+
+/**
+ *  What a removal would lose, from a look at a linked worktree made when the dialog
+ *  opens; the removal is given it back and refuses when the worktree changed since.
+ */
+export type WorktreeLook = WorktreeLook_Serialize | WorktreeLook_Deserialize;
+
+/**
+ *  What a removal would lose, from a look at a linked worktree made when the dialog
+ *  opens; the removal is given it back and refuses when the worktree changed since.
+ */
+export type WorktreeLook_Deserialize = {
+	/**
+	 *  Files with changes that are not committed (staged, unstaged, untracked, in
+	 *  conflict); an untracked folder counts once. 0 for a worktree whose folder is gone.
+	 */
+	changed: number,
+	/**
+	 *  Commits on its branch that are on no other local branch and no remote-tracking
+	 *  branch; 0 when it has no branch.
+	 */
+	commits: number,
+	/**  The count stopped at [`LOOK_COMMIT_LIMIT`]: there are more. */
+	commits_more: boolean,
+	/**  The commit its HEAD is at. */
+	head?: string | null,
+};
+
+/**
+ *  What a removal would lose, from a look at a linked worktree made when the dialog
+ *  opens; the removal is given it back and refuses when the worktree changed since.
+ */
+export type WorktreeLook_Serialize = {
+	/**
+	 *  Files with changes that are not committed (staged, unstaged, untracked, in
+	 *  conflict); an untracked folder counts once. 0 for a worktree whose folder is gone.
+	 */
+	changed: number,
+	/**
+	 *  Commits on its branch that are on no other local branch and no remote-tracking
+	 *  branch; 0 when it has no branch.
+	 */
+	commits: number,
+	/**  The count stopped at [`LOOK_COMMIT_LIMIT`]: there are more. */
+	commits_more: boolean,
+	/**  The commit its HEAD is at. */
+	head: string | null,
 };
 
 /**  Which pair a working-tree diff compares. */

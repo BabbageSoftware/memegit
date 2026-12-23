@@ -8,3 +8,4 @@ pub mod remote;
 pub mod repo;
 pub mod steps;
 pub mod terminal;
+pub mod worktree;
