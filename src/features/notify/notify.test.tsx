@@ -25,6 +25,7 @@ import { cloneRepo, resetOpsForTests } from "../remotes/ops";
 import { TabBar } from "../tabs/TabBar";
 import { closeInbox, Inbox, inboxOpen, openInbox } from "./Inbox";
 import { notifications, setRepoNames, type NoticeAction } from "./store";
+import { setOverflowCheck } from "./measure";
 import { INFO_LEAVES_MS, Toasts } from "./Toasts";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
@@ -37,6 +38,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setOverflowCheck(null);
   resetOpsForTests();
   vi.useRealTimers();
 });
@@ -167,7 +169,7 @@ test("dismissing a card keeps the notification for the inbox", () => {
   expect(notifications()[0].card).toBe(false);
 });
 
-test("a card shows the mark, Git's output in three lines with Show more, the log link and its action", async () => {
+test("a card shows the mark, Git's output cut to three lines, the log link and its action", async () => {
   render(<Toasts />);
   const run = vi.fn((dismiss: () => void) => dismiss());
   const long = ["one", "two", "three", "four", "five"].join("\n");
@@ -177,10 +179,6 @@ test("a card shows the mark, Git's output in three lines with Show more, the log
   const pre = card.querySelector("pre")!;
   expect(pre.textContent).toBe(long);
   expect(pre.className).toContain("line-clamp-3");
-  fireEvent.click(within(card).getByRole("button", { name: "Show more" }));
-  expect(pre.className).not.toContain("line-clamp-3");
-  fireEvent.click(within(card).getByRole("button", { name: "Show less" }));
-  expect(pre.className).toContain("line-clamp-3");
   expect(within(card).getByRole("button", { name: "Show in operation log" })).toBeTruthy();
   fireEvent.click(within(card).getByRole("button", { name: "Force push…" }));
   expect(run).toHaveBeenCalledTimes(1);
@@ -188,11 +186,61 @@ test("a card shows the mark, Git's output in three lines with Show more, the log
   expect(screen.queryByRole("alert")).toBeNull();
   expect(notifications()[0]).toMatchObject({ action: null, card: false });
 
-  // Short output has no Show more; information has the dot.
-  fail("short", { detail: "fatal: no" });
+  // Information has the dot.
   act(() => notifyInfo("Undone: Stage a"));
-  expect(within(cards()[1]).queryByRole("button", { name: "Show more" })).toBeNull();
   expect(cards()[0].querySelector("[data-mark=info]")).toBeTruthy();
+});
+
+test("Show more is offered when the output is cut, as measured after layout, in the toast, the inbox and the status bar's card", () => {
+  // jsdom lays nothing out: the measurement is replaced. Measured as cut:
+  setOverflowCheck(() => true);
+  render(
+    <>
+      <Toasts />
+      <Inbox />
+    </>,
+  );
+  // One line, about 104 characters: it wraps in a card and is cut; no count of lines or characters decides.
+  const detail = "fatal: unable to access 'https://github.com/octocat/Hello-World.git/': Could not resolve host: github.com";
+  fail("fetch failed", { detail });
+  const card = cards()[0];
+  const pre = card.querySelector("pre")!;
+  fireEvent.click(within(card).getByRole("button", { name: "Show more" }));
+  expect(pre.className).not.toContain("line-clamp-3");
+  fireEvent.click(within(card).getByRole("button", { name: "Show less" }));
+  expect(pre.className).toContain("line-clamp-3");
+  act(() => openInbox());
+  expect(within(inbox()).getByRole("button", { name: "Show more" })).toBeTruthy();
+  act(() => closeInbox());
+  cleanup();
+
+  // Measured as not cut: no toggle, even for five lines.
+  setOverflowCheck(() => false);
+  render(<Toasts />);
+  fail("five lines", { detail: ["one", "two", "three", "four", "five"].join("\n") });
+  expect(within(cards()[0]).queryByRole("button", { name: "Show more" })).toBeNull();
+});
+
+test("the cut is measured again when the card's width changes", () => {
+  const resized: (() => void)[] = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(cb: () => void) {
+        resized.push(cb);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  setOverflowCheck(() => false);
+  render(<Toasts />);
+  fail("narrow", { detail: "fatal: something long enough to wrap once the card is narrower" });
+  expect(within(cards()[0]).queryByRole("button", { name: "Show more" })).toBeNull();
+  setOverflowCheck(() => true);
+  act(() => resized.forEach((cb) => cb()));
+  expect(within(cards()[0]).getByRole("button", { name: "Show more" })).toBeTruthy();
+  vi.unstubAllGlobals();
 });
 
 test("Git's text is shown as text, with its invisible characters as code points", () => {
