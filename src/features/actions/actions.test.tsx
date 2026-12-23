@@ -292,6 +292,7 @@ test("every action names the preview key of what it runs", () => {
     ["undo.newest", null],
     ["remote.add", "RemoteAdd"],
     ["remote.fetchAll", "FetchAll"],
+    ["worktree.add", "WorktreeAdd"],
     ["remote.setActive", "RemoteSetActive"],
     ["ref.switch", "SwitchLocal"],
     ["ref.merge", "Merge"],
@@ -346,6 +347,7 @@ test("every action names the preview key of what it runs", () => {
     ["ref.merge", "Merge"],
     ["ref.rebase", "Rebase"],
     ["ref.branch", "BranchCreateSwitch"],
+    ["ref.newWorktree", "WorktreeAdd"],
     ["ref.rename", "BranchRename"],
     ["ref.delete", "BranchDelete"],
   ]);
@@ -374,6 +376,11 @@ test("every action names the preview key of what it runs", () => {
     ["stash.apply", "StashApply"],
     ["stash.pop", "StashPop"],
     ["stash.drop", "StashDrop"],
+  ]);
+  const worktree = { kind: "Worktree", path: "/r/a-b", name: "a-b", branch: "b", isMain: false, isCurrent: false, locked: false, missing: false } as const;
+  expect(menu(worktree)).toEqual([
+    ["worktree.open", null],
+    ["worktree.remove", "WorktreeRemove"],
   ]);
 
   // Each kind of stopped operation.

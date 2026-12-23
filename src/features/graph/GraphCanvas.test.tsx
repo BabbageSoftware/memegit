@@ -1960,6 +1960,23 @@ describe("dragging from the graph", () => {
     expect(onSwitch).not.toHaveBeenCalled();
   });
 
+  test("another worktree's pill shows its folder's name; a double-click asks for that worktree, a press drags the commit", async () => {
+    const linked = { path: "/r/app-feat", name: "app-feat", branch: "feature", head: row(3).oid, is_main: false, is_current: false, locked: false, missing: false };
+    const refs = () => ({ ...refsOf("main"), worktrees: [linked] });
+    await showGraph(refs, 360, [
+      { name: "feature", kind: "Local" },
+      { name: "/r/app-feat", kind: "Worktree" },
+    ]);
+    expect(textsOn(3).slice(0, 2)).toEqual(["feature", "app-feat"]);
+    const [, pill] = pillsOn(3);
+    doubleClick(pill.x + 2, at(3));
+    expect(onSwitch.mock.calls).toEqual([
+      [{ kind: "Worktree", path: "/r/app-feat", name: "app-feat", branch: "feature", isMain: false, isCurrent: false, locked: false, missing: false }],
+    ]);
+    press(pill.x + 2, at(3), 10);
+    expect(source()).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
+  });
+
   test("a drag, its release, then a double-click 400 ms later: the click after the drag is eaten, the double-click is not", async () => {
     await showGraph();
     const [, feature] = pillsOn(3);
@@ -2413,6 +2430,19 @@ describe("hovering the branch column", () => {
     }
   });
 
+  test("a worktree's pill in the card says Worktree at PATH and its branch", async () => {
+    const linked = { path: `/r/${LONG}`, name: LONG, branch: "feature", head: row(3).oid, is_main: false, is_current: false, locked: false, missing: false };
+    core.rowAt = (i) => (i === 3 ? { ...row(3), refs: [{ name: `/r/${LONG}`, kind: "Worktree" }, { name: "dev", kind: "Local" }] } : row(i));
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onRefMenu={onRefMenu} refs={() => ({ ...refsOf("main"), worktrees: [linked] })} refsWidth={160} />);
+    await frame();
+    await frame();
+    await frame();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    move(40, at(3));
+    await wait(120);
+    expect(pills().map((p) => p.textContent)).toEqual([`Worktree at /r/${LONG}, on feature`, "dev"]);
+  });
+
   test("a secondary click on a card's pill opens that reference's menu at the pointer and hides the card; on its empty part, the row's", async () => {
     await show();
     move(40, at(3));
@@ -2752,9 +2782,9 @@ describe("right-clicking the graph", () => {
     fireEvent.pointerDown(document.body);
   });
 
-  async function showGraph(refs: () => Refs_Serialize | null = () => refsOf("main"), refsWidth = 360) {
+  async function showGraph(refs: () => Refs_Serialize | null = () => refsOf("main"), refsWidth = 360, shown: RefLabel[] = labels) {
     recordCalls();
-    core.rowAt = (i) => (i === 3 ? { ...row(3), refs: labels } : row(i));
+    core.rowAt = (i) => (i === 3 ? { ...row(3), refs: shown } : row(i));
     render(
       <GraphCanvas
         repoId={3}
@@ -2795,6 +2825,22 @@ describe("right-clicking the graph", () => {
     expect(onRefMenu).toHaveBeenLastCalledWith({ kind: "Tag", name: "v1", oid: row(3).oid }, tag.x + 2, at(3));
     expect(onRefMenu).toHaveBeenCalledTimes(4);
     expect(onMenu).not.toHaveBeenCalled();
+  });
+
+  test("another worktree's pill opens that worktree's menu; one no longer listed opens nothing", async () => {
+    const linked = { path: "/r/app-feat", name: "app-feat", branch: null, head: row(3).oid, is_main: false, is_current: false, locked: true, missing: false };
+    let listed = true;
+    await showGraph(() => ({ ...refsOf("main"), worktrees: listed ? [linked] : [] }), 360, [{ name: "/r/app-feat", kind: "Worktree" }]);
+    const [pill] = pillsOn(3);
+    rightClick(pill.x + 2, at(3));
+    expect(onRefMenu).toHaveBeenLastCalledWith(
+      { kind: "Worktree", path: "/r/app-feat", name: "app-feat", branch: null, isMain: false, isCurrent: false, locked: true, missing: false },
+      pill.x + 2,
+      at(3),
+    );
+    listed = false;
+    rightClick(pill.x + 2, at(3));
+    expect(onRefMenu).toHaveBeenCalledTimes(1);
   });
 
   test("beside the pills, the row's message and a row with no labels open the commit's menu at the pointer", async () => {

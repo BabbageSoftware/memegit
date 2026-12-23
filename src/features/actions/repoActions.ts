@@ -238,6 +238,21 @@ export function addRemoteAction(bench: Workbench): Action {
   };
 }
 
+/**
+ * New worktree…: opens the dialog that adds one. Not disabled while a write runs, as the
+ * plus beside WORKTREES is not: the dialog says which write it waits for.
+ */
+export function newWorktreeAction(bench: Workbench): Action {
+  return {
+    kind: "run",
+    id: "worktree.add",
+    label: "New worktree…",
+    disabled: null,
+    preview: "WorktreeAdd",
+    run: () => bench.openDialog({ kind: "NewWorktree" }),
+  };
+}
+
 /** The working changes panel that started a whole-file write, if one did. */
 export type PanelHooks = {
   /** Whether the panel is still there: a panel gone meanwhile moves and reads nothing. */

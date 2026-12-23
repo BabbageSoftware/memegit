@@ -923,6 +923,7 @@ function withHistory() {
     stashes: [],
     remote_names: [],
     active_remote: null,
+    worktrees: [],
   });
   commands.commitDetails.mockImplementation((_id: number, id: string) =>
     Promise.resolve({ oid: id, message: "last", author: { name: "a", email: "a@x" }, committer: { name: "a", email: "a@x" }, time: 0, parents: [], files: [] }),

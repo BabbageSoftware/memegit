@@ -605,11 +605,11 @@ describe("the list as a place to drop", () => {
     render(<RefsPanel repoId={2} onJump={() => {}} onAddRemote={() => {}} />);
     await screen.findByText("no branches yet");
     nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 400);
-    // 0 Local, 1 feat/x, 2 main, 3 Remote (fold and plus), 4 origin: no branches yet, 5 Tags, 6 v1.0, 7 on-a-blob, 8 Stashes, 9 the stash.
+    // 0 Local, 1 feat/x, 2 main, 3 Remote (fold and plus), 4 origin: no branches yet, 5 Tags, 6 v1.0, 7 on-a-blob, 8 Stashes, 9 the stash, 10 Worktrees.
     const top = (text: string) => screen.getByText(text).closest<HTMLElement>("div.absolute")!.style.top;
     expect(top("no branches yet")).toBe(`${4 * 26}px`);
     expect(top("v1.0")).toBe(`${6 * 26}px`);
-    expect(nav().firstElementChild!.getAttribute("style")).toContain(`height: ${10 * 26}px`);
+    expect(nav().firstElementChild!.getAttribute("style")).toContain(`height: ${11 * 26}px`);
     expect(dropAt(2, 50, lineY(1))).toEqual(branch("feat/x"));
     expect(dropAt(2, 50, lineY(2))).toEqual(branch("main", true));
     for (const i of [3, 4, 5, 6, 9]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();

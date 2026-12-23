@@ -55,6 +55,8 @@ import { BranchDialog } from "../refs/BranchDialog";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 import { AddRemoteDialog } from "../remotes/AddRemoteDialog";
+import { NewWorktreeDialog } from "../worktrees/NewWorktreeDialog";
+import { RemoveWorktreeDialog } from "../worktrees/RemoveWorktreeDialog";
 import { StashDialog, Toolbar, ToolbarShell } from "../remotes/Toolbar";
 import { BottomPanel } from "./BottomPanel";
 import { saveView, viewOf } from "./viewState";
@@ -79,6 +81,8 @@ function stillThere(target: RefTarget, refs: Refs_Serialize): boolean {
       return refs.tags.some((t) => t.name === target.name);
     case "Stash":
       return refs.stashes[target.index]?.oid === target.oid;
+    case "Worktree":
+      return refs.worktrees.some((w) => w.path === target.path);
   }
 }
 
@@ -304,6 +308,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       return (target !== null && !stillThere(target, r)) || (onto !== null && !r.locals.some((b) => b.name === onto)) ? null : m;
     });
     setDialog((d) => (d?.kind === "RenameBranch" && !r.locals.some((b) => b.name === d.name) ? null : d));
+    // A worktree to remove that is no longer listed (removed elsewhere): its dialog goes.
+    setDialog((d) => (d?.kind === "RemoveWorktree" && !r.worktrees.some((w) => w.path === d.path) ? null : d));
   }
 
   useEffect(() => {
@@ -431,6 +437,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
             onRefs={takeRefs}
             onMenu={(target, x, y) => setMenu({ kind: "Ref", target, x, y })}
             onAddRemote={() => setDialog({ kind: "AddRemote" })}
+            onAddWorktree={() => setDialog({ kind: "NewWorktree" })}
             onSwitch={(target) => switchOnDoubleClick(bench, target)}
           />
         </aside>
@@ -531,6 +538,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       )}
       {dialog?.kind === "Stash" && <StashDialog bench={bench} onClose={() => setDialog(null)} />}
       {dialog?.kind === "AddRemote" && <AddRemoteDialog bench={bench} taken={refsShown?.remote_names ?? []} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "NewWorktree" && <NewWorktreeDialog bench={bench} branch={dialog.branch} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "RemoveWorktree" && <RemoveWorktreeDialog bench={bench} path={dialog.path} from={dialog.from} onClose={() => setDialog(null)} />}
     </div>
   );
 }

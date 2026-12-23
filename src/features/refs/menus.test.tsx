@@ -241,7 +241,7 @@ test("merge and rebase of a reference carry the forecast to ask for; no other re
   ];
   for (const target of targets) {
     const name = target.kind === "Stash" ? "" : target.name;
-    const full = { Local: "refs/heads/", Remote: "refs/remotes/", Tag: "refs/tags/", Stash: "", RemoteRepo: "" }[target.kind] + name;
+    const full = { Local: "refs/heads/", Remote: "refs/remotes/", Tag: "refs/tags/", Stash: "", RemoteRepo: "", Worktree: "" }[target.kind] + name;
     const entries = actions(refMenuEntries(bench, target, null));
     expect(entries.find((a) => a.id === "ref.merge")?.ghost).toEqual({ kind: "Merge", rev: full, name, branch: "main" });
     expect(entries.find((a) => a.id === "ref.rebase")?.ghost).toEqual({ kind: "Rebase", rev: full, name, branch: "main" });

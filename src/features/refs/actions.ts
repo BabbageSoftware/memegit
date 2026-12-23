@@ -30,7 +30,14 @@ export type DialogRequest =
   | { kind: "RenameBranch"; name: string; oid: string }
   | { kind: "Stash" }
   /** Adding a remote. */
-  | { kind: "AddRemote" };
+  | { kind: "AddRemote" }
+  /** A new worktree; with `branch`, that existing local branch checked out in it. */
+  | { kind: "NewWorktree"; branch?: string }
+  /**
+   * Removing the linked worktree at `path` and (by default) its branch: asked from the
+   * worktree's side (`Remove worktree…`) or from its branch's (`Delete NAME`).
+   */
+  | { kind: "RemoveWorktree"; path: string; from: "Worktree" | "Branch" };
 
 /** What actions need from the workspace they run in. */
 export type Workbench = {

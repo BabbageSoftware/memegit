@@ -24,7 +24,18 @@ export type RefTarget =
   /** A configured remote itself (its line under REMOTE), not one of its branches. */
   | { kind: "RemoteRepo"; name: string }
   | { kind: "Tag"; name: string; oid: string }
-  | { kind: "Stash"; index: number; oid: string; message: string };
+  | { kind: "Stash"; index: number; oid: string; message: string }
+  /** A worktree of the repository (its line under WORKTREES, its pill in the graph): `name` is its folder's name. */
+  | {
+      kind: "Worktree";
+      path: string;
+      name: string;
+      branch: string | null;
+      isMain: boolean;
+      isCurrent: boolean;
+      locked: boolean;
+      missing: boolean;
+    };
 
 type Props = {
   bench: Workbench;

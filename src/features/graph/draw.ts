@@ -161,6 +161,26 @@ type Place = (index: number, shown: string, x: number, w: number, ticked: boolea
 const GHOST = -1;
 const COUNT = -2;
 
+/** Room a worktree's pill keeps before its text for its mark: the mark's 8 px and a 3 px gap. */
+const MARK_ROOM = 11;
+/** The folder names of worktree labels (whose names are paths), made once per path, not per frame. */
+const folderNames = new Map<string, string>();
+
+/** The text a label's pill shows: a worktree's folder name (its label's name is its path), else the name. */
+export function labelText(label: RefLabel): string {
+  if (label.kind !== "Worktree") return label.name;
+  let name = folderNames.get(label.name);
+  if (name === undefined) {
+    if (folderNames.size > 1000) folderNames.clear();
+    name = label.name.slice(label.name.lastIndexOf("/") + 1) || label.name;
+    folderNames.set(label.name, name);
+  }
+  return name;
+}
+
+/** The room a label's pill keeps beside its text: a worktree's for its mark. */
+const markRoom = (label: RefLabel) => (label.kind === "Worktree" ? MARK_ROOM : 0);
+
 /**
  * The index of the current branch's local label in `refs` when HEAD's label is there too
  * (then its pill is ticked and HEAD's is left out); -1 otherwise. Allocates nothing.
@@ -201,6 +221,7 @@ function placeLabels(refs: RefLabel[], ghost: string | null, current: CurrentBra
   for (let j = -2; j < refs.length; j++) {
     let k = j;
     let name: string;
+    let extra = 0;
     if (j === -2) {
       if (ghost === null) continue;
       k = GHOST;
@@ -211,17 +232,18 @@ function placeLabels(refs: RefLabel[], ghost: string | null, current: CurrentBra
       name = current!.text;
     } else {
       if (tick >= 0 && (j === tick || refs[j].kind === "Head")) continue;
-      name = refs[j].name;
+      name = labelText(refs[j]);
+      extra = markRoom(refs[j]);
     }
     const rest = k >= 0 ? left - 1 : left;
     let shown = name;
     let w: number;
     if (first) {
-      const room = end - x - 8 - (rest > 0 ? 4 + text.width(countText(rest)) : 0);
+      const room = end - x - 8 - extra - (rest > 0 ? 4 + text.width(countText(rest)) : 0);
       shown = text.fit(name, room);
-      w = text.width(shown) + 8;
+      w = text.width(shown) + 8 + extra;
     } else {
-      w = text.width(name) + 8;
+      w = text.width(name) + 8 + extra;
       if (x + w > end || (rest > 0 && x + w + 4 + text.width(countText(rest)) > end)) break;
     }
     first = false;
@@ -285,7 +307,7 @@ export function pillAt(
 export function hiddenLabels(row: GraphRow, refsWidth: number, current: CurrentBranch | null, text: TextFitter): boolean {
   let hidden = false;
   placeLabels(row.refs, null, current, refsWidth - PAD, text, (k, shown, _x, _w, ticked) => {
-    if (k === COUNT || (k >= 0 && shown !== (ticked ? current!.text : row.refs[k].name))) hidden = true;
+    if (k === COUNT || (k >= 0 && shown !== (ticked ? current!.text : labelText(row.refs[k])))) hidden = true;
   });
   return hidden;
 }
@@ -589,7 +611,30 @@ function drawLabel(ctx: CanvasRenderingContext2D, theme: Theme, shown: string, k
     ctx.stroke();
   }
   ctx.fillStyle = paintColour(style.text, theme, laneColour);
+  if (kind === "Worktree") {
+    drawWorktreeMark(ctx, paintColour(style.text, theme, laneColour), x + 4, cy);
+    ctx.fillText(shown, x + 4 + MARK_ROOM, cy);
+    return;
+  }
   ctx.fillText(shown, x + 4, cy);
+}
+
+/**
+ * A worktree's mark, 8 px wide and centred on `cy`: a folder's outline, its tab on the
+ * left, as the panel's worktree icon draws it.
+ */
+function drawWorktreeMark(ctx: CanvasRenderingContext2D, colour: string, x: number, cy: number) {
+  ctx.beginPath();
+  ctx.moveTo(x, cy - 3);
+  ctx.lineTo(x + 3, cy - 3);
+  ctx.lineTo(x + 4, cy - 2);
+  ctx.lineTo(x + 8, cy - 2);
+  ctx.lineTo(x + 8, cy + 3);
+  ctx.lineTo(x, cy + 3);
+  ctx.closePath();
+  ctx.strokeStyle = colour;
+  ctx.lineWidth = 1;
+  ctx.stroke();
 }
 
 /** "45s", "12m", "3h", "6d"; older than four weeks, the date. */

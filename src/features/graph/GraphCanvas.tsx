@@ -72,6 +72,8 @@ import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
 import { notifyInfo } from "../oplog/Notice";
 import type { CommitTarget } from "../refs/actions";
 import type { RefTarget } from "../refs/RefMenu";
+import { oneLine } from "../oplog/text";
+import { worktreeAt, worktreeTarget } from "../worktrees/worktrees";
 import {
   BAR_WIDTH,
   currentBranch,
@@ -398,7 +400,7 @@ function HoverCard({ view, target, repoId }: { view: GraphView; target: HoverTar
       {labels.map(({ label, ticked }, i) => {
         const style = PILL_STYLES[ticked ? "Head" : label.kind];
         const fill = style.fill === null ? "transparent" : paintColour(style.fill, theme, lane);
-        const name = ticked ? card.tick : label.name;
+        const name = ticked ? card.tick : view.cardText(label);
         return (
           <span
             key={i}
@@ -1056,6 +1058,16 @@ class GraphView {
     };
   }
 
+  /**
+   * A label's text in the card: its name in full; for a worktree, `Worktree at PATH` and the
+   * branch checked out there.
+   */
+  cardText(label: RefLabel): string {
+    if (label.kind !== "Worktree") return label.name;
+    const branch = worktreeAt(this.hooks.current.refs?.() ?? null, label.name)?.branch ?? null;
+    return `Worktree at ${oneLine(label.name)}${branch === null ? "" : `, on ${oneLine(branch)}`}`;
+  }
+
   /** A press on the card: as a press on that label's pill in the row (`label`), or on the row (null). */
   pressCard(e: globalThis.PointerEvent, target: HoverTarget, label: { label: RefLabel; ticked: boolean } | null) {
     const row = this.cache.get(target.index);
@@ -1095,6 +1107,12 @@ class GraphView {
   private switchTo(row: GraphRow, label: RefLabel): boolean {
     const { name, kind } = label;
     const oid = row.oid;
+    // Another worktree's pill opens its tab.
+    if (kind === "Worktree") {
+      const target = this.refTarget(row, label);
+      if (target) this.hooks.current.onSwitch?.(target);
+      return target !== null;
+    }
     if (kind === "Local") {
       const isHead = name === this.headBranch();
       this.hooks.current.onSwitch?.({ kind, name, oid, isHead });
@@ -1167,18 +1185,24 @@ class GraphView {
   /** What a press on `row` drags: `label`'s reference when it may be dragged, else the commit. */
   private sourceFor(row: GraphRow, label: RefLabel | null): DragSource {
     const target = label && this.refTarget(row, label);
-    return target ? { kind: "Ref", target } : { kind: "Commit", commit: { oid: row.oid, summary: row.summary, isMerge: row.is_merge } };
+    // A worktree's pill is not dragged: the press drags the commit.
+    return target && target.kind !== "Worktree" ? { kind: "Ref", target } : { kind: "Commit", commit: { oid: row.oid, summary: row.summary, isMerge: row.is_merge } };
   }
 
   /**
    * The reference a pill on `row` stands for, which it drags and whose menu it opens: a
-   * local branch (the current one included), a remote branch or a tag; null for HEAD's.
+   * local branch (the current one included), a remote branch, a tag, or another worktree
+   * (its menu only: it is not dragged); null for HEAD's, and for a worktree no longer listed.
    */
   private refTarget(row: GraphRow, label: RefLabel): RefTarget | null {
     const { name, kind } = label;
     const oid = row.oid;
     if (kind === "Local") return { kind, name, oid, isHead: name === this.headBranch() };
     if (kind === "Remote" || kind === "Tag") return { kind, name, oid };
+    if (kind === "Worktree") {
+      const w = worktreeAt(this.hooks.current.refs?.() ?? null, name);
+      return w && worktreeTarget(w);
+    }
     return null;
   }
 

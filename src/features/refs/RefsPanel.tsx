@@ -25,8 +25,17 @@
  * drawn with (`layout`: folds and filter included); headings, the other sections and
  * HEAD's own line do not. The line the drag is over is marked.
  *
+ * Under WORKTREES each worktree of the repository has a line: the main one first, then the
+ * linked ones by folder name (the core's order). It shows the folder's name and the branch
+ * checked out there (the short commit id when there is none), with chips: `here` on the
+ * worktree this tab shows, `locked`, and `missing` when its folder is gone; its tip is the
+ * full path. Like a remote's line it has a menu and a double-click (opens it in a tab), no
+ * click, and is neither dragged nor dropped on. A local branch checked out in another
+ * worktree has a worktree mark, and its tip says where.
+ *
  * A filter field above the list keeps the lines whose name (a stash's message) contains
- * its text, letter case ignored (a remote's line also when one of its branches is kept);
+ * its text, letter case ignored (a remote's line also when one of its branches is kept; a
+ * worktree's by its folder's name or its branch's);
  * the kept lists are made once per change of the text or the references, never per line
  * drawn. While the field has text every section starts
  * open, and its headings fold their sections; emptying it brings back the folds of before.
@@ -46,7 +55,9 @@ import {
 import { commands, type RepoId, type Refs_Serialize } from "../../ipc/bindings";
 import { addDropSurface, useDrag, watchPress, type DropAt } from "../drag/drag";
 import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
-import { ChevronDownIcon, ChevronRightIcon, LocalIcon, PlusIcon, RemoteIcon, StashesIcon, TagIcon } from "../icons/icons";
+import { ChevronDownIcon, ChevronRightIcon, LocalIcon, PlusIcon, RemoteIcon, StashesIcon, TagIcon, WorktreeIcon } from "../icons/icons";
+import { visibleText } from "../oplog/text";
+import { checkedOutAt, worktreeTarget } from "../worktrees/worktrees";
 import type { RefTarget } from "./RefMenu";
 import { remoteOf } from "./remoteOf";
 
@@ -57,13 +68,14 @@ const OVERSCAN = 12;
 /** Assumed view height until the panel has been measured. */
 const DEFAULT_VIEW = 800;
 
-const SECTIONS = ["Local", "Remote", "Tags", "Stashes"] as const;
+const SECTIONS = ["Local", "Remote", "Tags", "Stashes", "Worktrees"] as const;
 type SectionName = (typeof SECTIONS)[number];
 const ICONS: Record<SectionName, (props: { className?: string }) => ReactNode> = {
   Local: LocalIcon,
   Remote: RemoteIcon,
   Tags: TagIcon,
   Stashes: StashesIcon,
+  Worktrees: WorktreeIcon,
 };
 
 /** One line's content, made only when the line is in view. */
@@ -125,12 +137,14 @@ type Props = {
   onMenu?: OpenMenu;
   /** The `Remote` heading's plus was pressed: add a remote. */
   onAddRemote: () => void;
-  /** A local or a remote branch's line, or a remote's own line, was double-clicked. */
+  /** The `Worktrees` heading's plus was pressed: a new worktree. */
+  onAddWorktree?: () => void;
+  /** A local or a remote branch's line, a remote's own line, or a worktree's line was double-clicked. */
   onSwitch?: OnSwitch;
   ref?: Ref<RefsHandle>;
 };
 
-export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote, onSwitch, ref }: Props) {
+export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote, onAddWorktree, onSwitch, ref }: Props) {
   const [refs, setRefs] = useState<Refs_Serialize | null>(null);
   const latest = useRef(0);
   const report = useRef(onError);
@@ -269,6 +283,16 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
               <PlusIcon className="size-3.5" />
             </button>
           )}
+          {name === "Worktrees" && onAddWorktree && (
+            <button
+              aria-label="New worktree…"
+              title="New worktree…"
+              className="col-start-2 row-start-1 flex items-center px-1.5 text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+              onClick={onAddWorktree}
+            >
+              <PlusIcon className="size-3.5" />
+            </button>
+          )}
         </div>,
       );
     }
@@ -361,6 +385,7 @@ function keep(refs: Refs_Serialize, text: string): Refs_Serialize {
     remote_names: refs.remote_names.filter((n) => has(n) || owners.has(n)),
     tags: refs.tags.filter((t) => has(t.name)),
     stashes: refs.stashes.filter((st) => has(st.message)),
+    worktrees: refs.worktrees.filter((w) => has(w.name) || (w.branch !== null && has(w.branch))),
   };
 }
 
@@ -399,9 +424,10 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press
         onPress={press(target)}
         onMenu={menu(target)}
         menuLabel={`Actions for ${b.name}`}
-        title={b.upstream ?? undefined}
+        title={[b.upstream, b.worktree == null ? null : checkedOutAt(b.worktree)].filter((t) => t != null).join("\n") || undefined}
       >
         <span className="truncate">{b.name}</span>
+        {b.worktree != null && <WorktreeMark />}
         {(b.ahead > 0 || b.behind > 0) && (
           <span
             // On the current branch's tint secondary text is fg: fg-muted would not keep 4.5:1.
@@ -430,6 +456,19 @@ function lines(refs: Refs_Serialize, onJump: (oid: string) => void, press: Press
         <span className="truncate">{t.name}</span>
       </Item>
     )),
+    Worktrees: refs.worktrees.map((w) => {
+      const target = worktreeTarget(w);
+      const chips = [w.is_current && "here", w.locked && "locked", w.missing && "missing"].filter((c): c is string => c !== false);
+      return () => (
+        <Item onDoubleClick={switchTo(target)} onMenu={menu(target)} menuLabel={`Actions for worktree ${w.name}`} title={visibleText(w.path)}>
+          <span className="truncate">{w.name}</span>
+          <span className="truncate text-xs text-fg-muted">{w.branch ?? w.head?.slice(0, 7) ?? ""}</span>
+          {chips.map((c, i) => (
+            <Chip key={c} text={c} first={i === 0} />
+          ))}
+        </Item>
+      );
+    }),
     Stashes: refs.stashes.map((st) => () => (
       <Item
         onClick={() => onJump(st.oid)}
@@ -607,6 +646,25 @@ function HeadMark() {
 function ActiveMark() {
   return (
     <span className="ml-auto shrink-0 rounded-sm px-1 text-[10px] leading-4 font-semibold text-accent ring-1 ring-accent ring-inset">active</span>
+  );
+}
+
+/** A worktree's chip (`here`, `locked`, `missing`): the active remote's ring, in muted text; the first one is pushed to the line's end. */
+function Chip({ text, first }: { text: string; first: boolean }) {
+  return (
+    <span className={`${first ? "ml-auto" : ""} shrink-0 rounded-sm px-1 text-[10px] leading-4 font-semibold text-fg-muted ring-1 ring-border ring-inset`}>
+      {text}
+    </span>
+  );
+}
+
+/** The mark of a local branch checked out in another worktree; its line's tip says where. */
+function WorktreeMark() {
+  return (
+    <span className="flex shrink-0 items-center text-fg-muted">
+      <WorktreeIcon className="size-3" />
+      <span className="sr-only">checked out in another worktree</span>
+    </span>
   );
 }
 
