@@ -473,3 +473,26 @@ branch is not highlighted. cursor should always be default one UNLESS its an inp
 - My call, without the owner: a divider that resizes a panel or a column keeps its resize
   cursor. It is the only sign that the divider can be dragged, and it is what macOS itself
   shows on a split view.
+
+## Asked by the owner after seeing it: the right-click menu knows where it is
+
+The owner's words: "right click context menu has to be aware of where we click. it must never
+bring up inspect element or reload. if there is nothing to click, there should be no context
+menu".
+
+- **The browser's own menu never shows** (the one with `Reload` and `Inspect Element`), anywhere
+  in the window, in the development window and in the built app alike.
+- **A right-click on a thing that has a menu opens that thing's menu, at the pointer.** Every
+  thing whose menu can be opened today by a `⋯` button, a key or a right-click somewhere:
+  a commit's row, a branch, tag or stash label in the graph and in the hover card, a line of the
+  left panel (branch, remote branch, tag, stash), and whatever else the survey finds. The menu
+  is the same one, with the same entries, as its other way in.
+- **A right-click anywhere else does nothing**: empty space, headings, toolbars, bars, the diff,
+  panels' backgrounds, a disabled thing. No menu, no selection change, no focus change.
+- **Where the click lands decides**: a right-click on a branch label in a commit's row opens the
+  label's menu, not the commit's; on the row beside the label, the commit's; on the working
+  changes row, nothing unless it has a menu of its own.
+- My call, without the owner: **text entry keeps the system's edit menu** (Cut, Copy, Paste) on a
+  right-click: text fields, the commit box, the conflict editor's editable side, the terminal.
+  Those are things to click. In the development window the system adds `Inspect Element` to
+  that menu; the built app has no such entry.
