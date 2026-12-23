@@ -699,3 +699,42 @@ async fn pull_of_a_branch_already_up_to_date_succeeds_and_moves_nothing() {
     assert_eq!(ours.git(&["rev-parse", "refs/heads/feat"]), at);
     assert!(!ran(&oplog, " update-ref "));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn pull_of_a_branch_a_bare_main_repository_names_in_its_head_is_not_checked_out() {
+    // A bare main repository has no worktree of its own: its HEAD naming `feat` checks
+    // nothing out, so a linked worktree's tab may pull `feat`.
+    let (_remote, ours, theirs, _) = feat_on_both();
+    let new = branch_with_commit_on(&theirs, "feat");
+    theirs.git(&["push", "-q", "origin", "feat"]);
+    let other = tempfile::tempdir().unwrap();
+    let at = other.path().canonicalize().unwrap().join("wt");
+    ours.git(&["switch", "-q", "--detach"]);
+    ours.git(&["worktree", "add", "-q", "--detach", at.to_str().unwrap()]);
+    ours.git(&["config", "core.bare", "true"]);
+    ours.git(&["symbolic-ref", "HEAD", "refs/heads/feat"]);
+    let runner = memegit_core::write::GitRunner::new(
+        memegit_core::platform::locate_git().unwrap(),
+        memegit_core::write::EnvSource::fixed(
+            std::env::vars().chain(ours.isolation_env()).collect(),
+        ),
+        std::sync::Arc::new(OpLog::new(|_| {})),
+        None,
+        None,
+    );
+    let linked = memegit_core::write::RepoWriter::new(
+        memegit_core::Repo::open(&at).unwrap(),
+        std::sync::Arc::new(runner),
+        2,
+    );
+    linked
+        .pull_branch(None, "feat", ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(ours.git(&["rev-parse", "refs/heads/feat"]), new);
+    // Its worktree list has no main worktree either.
+    let gix = gix::open(&at).unwrap();
+    let listed = memegit_core::read::worktrees::list(&gix);
+    assert_eq!(listed.len(), 1);
+    assert!(!listed[0].is_main);
+}

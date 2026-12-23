@@ -36,6 +36,9 @@ pub(crate) struct Worktree {
     pub info: WorktreeInfo,
     /// The folder, as Git recorded it (canonical when it exists).
     pub folder: PathBuf,
+    /// The branch a rebase in progress there is rebasing (its HEAD is detached meanwhile):
+    /// Git counts it as checked out there too.
+    pub rebasing: Option<String>,
 }
 
 /// Every worktree of `gix`'s repository: the main one first (when the repository has one),
@@ -43,6 +46,16 @@ pub(crate) struct Worktree {
 /// be read is left out, as `git worktree list` leaves it out.
 pub fn list(gix: &gix::Repository) -> Vec<WorktreeInfo> {
     read(gix).into_iter().map(|w| w.info).collect()
+}
+
+/// The worktree branch `name` is checked out in, as Git refuses to move or check out a
+/// branch twice: its HEAD is on it, or a rebase there is rebasing it. The one way the core
+/// knows where a branch is checked out. A bare main repository is no worktree: its HEAD
+/// checks nothing out.
+pub(crate) fn holding(gix: &gix::Repository, name: &str) -> Option<Worktree> {
+    read(gix)
+        .into_iter()
+        .find(|w| w.info.branch.as_deref() == Some(name) || w.rebasing.as_deref() == Some(name))
 }
 
 pub(crate) fn read(gix: &gix::Repository) -> Vec<Worktree> {
@@ -87,6 +100,11 @@ fn main_folder(gix: &gix::Repository, common: &Path) -> Option<PathBuf> {
     if gix.kind() != gix::repository::Kind::LinkedWorkTree {
         return gix.workdir().map(canonical);
     }
+    // Seen from a linked worktree: the shared configuration says whether the main
+    // repository is bare (its `.git`-named folder then holds no working folder).
+    if gix.config_snapshot().boolean("core.bare") == Some(true) {
+        return None;
+    }
     if common.file_name().is_some_and(|n| n == ".git") {
         return common.parent().map(Path::to_path_buf);
     }
@@ -103,6 +121,7 @@ fn describe(
     locked: bool,
 ) -> Worktree {
     let (branch, head) = head_of(gix, &git_dir);
+    let rebasing = rebasing_in(&git_dir);
     let name = match folder.file_name() {
         Some(name) => name.to_string_lossy().into_owned(),
         None => folder.to_string_lossy().into_owned(),
@@ -119,7 +138,21 @@ fn describe(
             missing: folder.symlink_metadata().is_err(),
         },
         folder,
+        rebasing,
     }
+}
+
+/// The branch a rebase in progress in `git_dir` is rebasing, from its `head-name` file.
+fn rebasing_in(git_dir: &Path) -> Option<String> {
+    ["rebase-merge/head-name", "rebase-apply/head-name"]
+        .iter()
+        .find_map(|f| std::fs::read(git_dir.join(f)).ok())
+        .and_then(|bytes| {
+            bytes
+                .trim()
+                .strip_prefix(b"refs/heads/")
+                .map(|short| lossy(short.as_bstr()))
+        })
 }
 
 /// The branch and commit of the HEAD file in `git_dir`, read as a file: the branch when it

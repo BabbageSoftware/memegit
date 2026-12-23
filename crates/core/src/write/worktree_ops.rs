@@ -142,18 +142,14 @@ fn linked_at(gix: &gix::Repository, path: &str) -> Result<Worktree> {
 /// The other worktree branch `name` is checked out in, if any: `(path, is_main)`.
 pub(crate) fn checked_out_elsewhere(repo: &Repo, name: &str) -> Result<Option<(String, bool)>> {
     let gix = repo.gix_for_read()?;
-    Ok(worktrees::list(&gix)
-        .into_iter()
-        .find(|w| !w.is_current && w.branch.as_deref() == Some(name))
-        .map(|w| (w.path, w.is_main)))
+    Ok(worktrees::holding(&gix, name)
+        .filter(|w| !w.info.is_current)
+        .map(|w| (w.info.path, w.info.is_main)))
 }
 
 /// The worktree branch `name` is checked out in, this one included: its path.
 fn checked_out_anywhere(gix: &gix::Repository, name: &str) -> Option<String> {
-    worktrees::list(gix)
-        .into_iter()
-        .find(|w| w.branch.as_deref() == Some(name))
-        .map(|w| w.path)
+    worktrees::holding(gix, name).map(|w| w.info.path)
 }
 
 /// The folder's name, for titles and sentences.

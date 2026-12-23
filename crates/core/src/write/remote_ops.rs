@@ -29,6 +29,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::platform::{self, DirIdentity};
 use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
 use crate::read::refs::{upstream_branch, upstream_on, upstream_settings};
+use crate::read::worktrees;
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
 pub use crate::write::github_remote::GithubRemote;
 use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_as};
@@ -1160,24 +1161,12 @@ pub(crate) enum CheckedOut {
 
 /// Whether branch `full` (`refs/heads/<name>`) is checked out in a worktree of the
 /// repository, as Git itself refuses to move one: some worktree's HEAD is on it, or a
-/// rebase there is rebasing it. Read from the files, in-process.
+/// rebase there is rebasing it. Read from the worktree list ([`worktrees::holding`]),
+/// in-process; a bare main repository's HEAD checks nothing out.
 pub(crate) fn checked_out(gix: &gix::Repository, full: &str) -> Option<CheckedOut> {
-    let own = std::fs::canonicalize(gix.git_dir()).ok();
-    let common = gix.common_dir();
-    let mut dirs = vec![common.to_path_buf()];
-    if let Ok(entries) = std::fs::read_dir(common.join("worktrees")) {
-        dirs.extend(entries.flatten().map(|e| e.path()));
-    }
-    let symref = format!("ref: {full}");
-    let read = |path: PathBuf| std::fs::read(path).ok();
-    let names = |dir: &Path| {
-        read(dir.join("HEAD")).is_some_and(|h| h.trim_ascii_end() == symref.as_bytes())
-            || ["rebase-merge/head-name", "rebase-apply/head-name"]
-                .iter()
-                .any(|f| read(dir.join(f)).is_some_and(|h| h.trim_ascii_end() == full.as_bytes()))
-    };
-    let dir = dirs.into_iter().find(|dir| names(dir))?;
-    Some(if std::fs::canonicalize(&dir).ok() == own {
+    let name = full.strip_prefix("refs/heads/")?;
+    let holder = worktrees::holding(gix, name)?;
+    Some(if holder.info.is_current {
         CheckedOut::Here
     } else {
         CheckedOut::Elsewhere
