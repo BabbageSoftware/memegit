@@ -96,7 +96,7 @@ A second paragraph, with <i>tags</i> that stay as text.'
 
 ## Diffs
 
-- [ ] 9. Click `notes.txt`. A diff panel opens along the bottom of the window. It
+- [ ] 9. Click `notes.txt`. Its diff opens in the centre, over the graph. It
   shows `there` as an added line (tinted, with a `+` and a line number on the
   right-hand number column only), and `hello` and `world` as unchanged lines
   with both line numbers. The tint and the numbers follow Light and Dark
@@ -107,15 +107,16 @@ A second paragraph, with <i>tags</i> that stay as text.'
   gives its size (about 9.1 MB), with no editor.
 - [ ] 12. Click `many-lines.txt`. The panel says only the first 20,000 lines are
   shown; the lines below that notice scroll smoothly to line 20,000.
-- [ ] 13. Click the **×** at the top right of the diff panel. The panel closes
-  and the graph takes the space back.
-- [ ] 14. Open a diff again, then click a different commit in the graph. The diff
-  panel closes and the right-hand pane shows only the new commit's files.
+- [ ] 13. Click the **×** at the top right of the diff, which covers the graph. The
+  diff closes and the graph shows again as it was.
+- [ ] 14. Open a diff again, then click a branch or tag in the left panel that is on a
+  different commit (the graph is covered while a diff is open). The diff closes and
+  the right-hand pane shows only the new commit's files.
 
 ## Selecting quickly
 
 - [ ] 15. In the large repository, click a commit, click one of its files so its
-  diff shows, then click in the graph and hold the Down arrow key for a few
+  diff shows, then press Esc to close it, click in the graph and hold the Down arrow key for a few
   seconds, then release it. While the selection moves, the right-hand pane never
   shows the files of a commit other than the one highlighted, and no diff from
   an earlier commit appears. After you release the key, the pane shows the
@@ -123,12 +124,13 @@ A second paragraph, with <i>tags</i> that stay as text.'
 - [ ] 16. In the large repository, select a commit that changes a big file (in
   the history fixture, the commit tagged `fixture/diff-2000` and its file
   `data/big.txt`; elsewhere, any commit with a file of thousands of changed
-  lines). Click the file and press Down immediately, before its diff appears.
+  lines). Click the file and, immediately, before its diff appears, click a branch
+  or tag in the left panel that is on another commit.
   No diff appears for the newly selected commit (its files are listed and none
   is chosen), and the previous commit's diff is never shown under it, not even
   for an instant. Repeat three times.
-- [ ] 17. Press Up and Down quickly, alternating, about ten times while a diff
-  is open. The panel ends showing nothing stale: either no diff, or the diff of
+- [ ] 17. With a diff open, click two branches or tags in the left panel quickly,
+  alternating, about ten times. The panel ends showing nothing stale: either no diff, or the diff of
   a file you clicked in the commit now highlighted.
 
 ## A repository folder that disappears

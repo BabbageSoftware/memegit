@@ -488,47 +488,64 @@ test("a closed tab's commit message draft is forgotten", () => {
   expect(box().value).toBe("");
 });
 
-/** The working changes with the workspace's bottom panel as their diff host. */
+/** The working changes with a host element for their diff, as the workspace gives them, beside the bottom panel. */
 async function showWithPanel() {
   function WithPanel() {
     const [host, setHost] = useState<HTMLElement | null>(null);
     return (
       <>
-        <ChangesPanel repoId={1} diffHost={host} />
-        <BottomPanel repoId={1} onDiffHost={setHost} />
+        <ChangesPanel repoId={1} diffHost={host} onDiffOpen={told} />
+        <div ref={setHost} data-testid="host" />
+        <BottomPanel repoId={1} />
       </>
     );
   }
   render(<WithPanel />);
   await settle();
 }
+const told = vi.fn();
 const pressed = (name: string) => screen.getByRole("button", { name }).getAttribute("aria-pressed") === "true";
-const diffVisible = () => screen.getByTestId("diff-editor").closest("[hidden]") === null;
 
-test("choosing a file while the log is shown or the panel is collapsed shows its diff", async () => {
+test("choosing a file shows its diff in the host and leaves the bottom panel as it is", async () => {
   await showWithPanel();
+  expect(pressed("Terminal")).toBe(false);
+  expect(pressed("Operation log")).toBe(false);
   fireEvent.click(screen.getByText("b.txt"));
   await settle();
-  expect(pressed("Diff")).toBe(true);
-  expect(diffVisible()).toBe(true);
+  expect(screen.getByTestId("host").contains(screen.getByTestId("diff-editor"))).toBe(true);
+  expect(pressed("Terminal")).toBe(false);
+  expect(pressed("Operation log")).toBe(false);
 
   fireEvent.click(screen.getByRole("button", { name: "Operation log" }));
   await settle();
-  expect(pressed("Diff")).toBe(false);
-  expect(diffVisible()).toBe(false);
-  // Another file: the diff is shown again.
-  fireEvent.click(screen.getByText("a.txt"));
+  fireEvent.click(within(screen.getByRole("list", { name: "Staged changes" })).getByText("a.txt"));
   await settle();
-  expect(pressed("Diff")).toBe(true);
-  expect(diffVisible()).toBe(true);
+  expect(pressed("Operation log")).toBe(true);
+  expect(screen.getByTestId("diff-editor")).toBeTruthy();
 
-  // The same file again, with the panel collapsed: it expands on the diff.
+  // A collapsed panel stays collapsed.
   fireEvent.click(screen.getByRole("button", { name: "Collapse the bottom panel" }));
-  expect(diffVisible()).toBe(false);
-  fireEvent.click(screen.getByText("a.txt"));
+  fireEvent.click(within(screen.getByRole("list", { name: "Unstaged changes" })).getByText("b.txt"));
   await settle();
-  expect(pressed("Diff")).toBe(true);
-  expect(diffVisible()).toBe(true);
+  expect(screen.getByRole("button", { name: "Expand the bottom panel" })).toBeTruthy();
+  expect(screen.getByTestId("diff-editor")).toBeTruthy();
+});
+
+test("the workspace is told when a diff comes into view and goes, with how to close it", async () => {
+  told.mockClear();
+  await showWithPanel();
+  expect(told).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("b.txt"));
+  await settle();
+  expect(told).toHaveBeenCalledTimes(1);
+  const close = told.mock.calls[0][0] as () => void;
+  // Another file: still shown, nothing new to say.
+  fireEvent.click(within(screen.getByRole("list", { name: "Staged changes" })).getByText("a.txt"));
+  await settle();
+  expect(told).toHaveBeenCalledTimes(1);
+  act(() => close());
+  expect(screen.queryByRole("region", { name: "Diff" })).toBeNull();
+  expect(told).toHaveBeenLastCalledWith(null);
 });
 
 test("a refresh that reads the chosen diff again does not switch the panel away from the log", async () => {
@@ -541,7 +558,7 @@ test("a refresh that reads the chosen diff again does not switch the panel away 
   await emit("changed", { id: 1, scopes: ["Worktree", "Index"] });
   expect(commands.diffWorktreeFile).toHaveBeenCalledTimes(2);
   expect(pressed("Operation log")).toBe(true);
-  expect(pressed("Diff")).toBe(false);
+  expect(pressed("Terminal")).toBe(false);
 });
 
 const many = (n: number, prefix: string) =>

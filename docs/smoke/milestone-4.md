@@ -100,7 +100,7 @@ Open `memegit-smoke-4` with **Open…**.
   “Current branch” and “Incoming change”, buttons **Continue** (disabled; its
   tooltip says to resolve 1 conflicted file first) and **Abort**. No **Skip**.
 - [ ] 11. In the working changes, **Conflicted** lists `story.txt`. Click it: the
-  conflict editor opens in the bottom panel, with the markers highlighted and a
+  conflict editor opens in the centre, over the graph, with the markers highlighted and a
   note saying which part is “Current branch” and which “Incoming change”.
 - [ ] 12. Take a side: click **Take Current branch**. The file leaves the
   Conflicted list without a question (you had not edited it, and nothing changed

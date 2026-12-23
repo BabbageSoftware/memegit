@@ -229,37 +229,72 @@ test("a late rejection of an older request changes nothing on screen", async () 
   expect(screen.getByText("src/z.ts")).toBeTruthy();
 });
 
-test("choosing a file while the log is shown or the panel is collapsed shows its diff", async () => {
+test("choosing a file shows its diff in the host and leaves the bottom panel as it is", async () => {
+  const told = vi.fn();
   function WithPanel() {
     const [host, setHost] = useState<HTMLElement | null>(null);
     return (
       <>
-        <CommitDetails repoId={3} oid={A} onError={() => {}} diffHost={host} />
-        <BottomPanel repoId={3} onDiffHost={setHost} />
+        <CommitDetails repoId={3} oid={A} onError={() => {}} diffHost={host} onDiffOpen={told} />
+        <div ref={setHost} data-testid="host" />
+        <BottomPanel repoId={3} />
       </>
     );
   }
   render(<WithPanel />);
   const pressed = (name: string) => screen.getByRole("button", { name }).getAttribute("aria-pressed") === "true";
-  const diffVisible = () => screen.getByTestId("diff-editor").closest("[hidden]") === null;
+  fireEvent.click(await screen.findByRole("button", { name: "Operation log" }));
+  await settle();
   fireEvent.click(await screen.findByRole("button", { name: /src\/a\.ts/ }));
   await screen.findByTestId("diff-editor");
-  expect(diffVisible()).toBe(true);
-
-  fireEvent.click(screen.getByRole("button", { name: "Operation log" }));
-  await settle();
-  expect(diffVisible()).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: /src\/b\.ts/ }));
-  await settle();
-  expect(pressed("Diff")).toBe(true);
-  expect(diffVisible()).toBe(true);
-  expect(screen.getByTestId("diff-editor").textContent).toBe("a:src/b.ts");
+  expect(screen.getByTestId("host").contains(screen.getByTestId("diff-editor"))).toBe(true);
+  expect(pressed("Operation log")).toBe(true);
+  expect(told).toHaveBeenCalledTimes(1);
 
   fireEvent.click(screen.getByRole("button", { name: "Collapse the bottom panel" }));
   fireEvent.click(screen.getByRole("button", { name: /src\/b\.ts/ }));
   await settle();
-  expect(pressed("Diff")).toBe(true);
-  expect(diffVisible()).toBe(true);
+  expect(screen.getByRole("button", { name: "Expand the bottom panel" })).toBeTruthy();
+  expect(screen.getByTestId("diff-editor").textContent).toBe("a:src/b.ts");
+  expect(told).toHaveBeenCalledTimes(1);
+
+  act(() => (told.mock.calls[0][0] as () => void)());
+  expect(screen.queryByRole("region", { name: "Diff" })).toBeNull();
+  expect(told).toHaveBeenLastCalledWith(null);
+});
+
+test("Escape in the diff closes it and puts focus on the file's line; an Escape the editor used does not", async () => {
+  render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: /src\/a\.ts/ }));
+  const editor = await screen.findByTestId("diff-editor");
+  editor.addEventListener("keydown", (e) => e.preventDefault(), { once: true });
+  fireEvent.keyDown(editor, { key: "Escape" });
+  expect(screen.getByRole("region", { name: "Diff" })).toBeTruthy();
+  fireEvent.keyDown(editor, { key: "Escape" });
+  expect(screen.queryByRole("region", { name: "Diff" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: /src\/a\.ts/ }));
+});
+
+test("the diff's bar names the file, then what is compared; a failed read names the file once", async () => {
+  commands.diffCommitFile.mockRejectedValueOnce({ kind: "Io", message: "gone", detail: null });
+  render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: /src\/a\.ts/ }));
+  await screen.findByText("Could not read this diff.");
+  const bar = screen.getByRole("button", { name: "Close diff" }).parentElement!;
+  expect(bar.style.height).toBe("30px");
+  expect(bar.textContent).toBe("src/a.ts×");
+  expect(within(screen.getByRole("region", { name: "Diff" })).getAllByText("src/a.ts")).toHaveLength(1);
+
+  fireEvent.click(screen.getByRole("button", { name: /src\/b\.ts/ }));
+  await screen.findByTestId("diff-editor");
+  const [path, sentence] = [...screen.getByRole("button", { name: "Close diff" }).parentElement!.children];
+  expect(path.textContent).toBe("src/b.ts");
+  expect(path.getAttribute("title")).toBe("src/b.ts");
+  expect(sentence.textContent).toMatch(/^Compared with /);
+  // The button closes it, and focus goes to the file's line.
+  fireEvent.click(screen.getByRole("button", { name: "Close diff" }));
+  expect(screen.queryByRole("region", { name: "Diff" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: /src\/b\.ts/ }));
 });
 
 test("a commit of 10,000 files renders a bounded number of rows", async () => {

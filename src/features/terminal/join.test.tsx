@@ -236,7 +236,6 @@ test("the terminal's code loads, and its shell starts, only when the terminal is
   await settle();
   expect(made).toHaveLength(0);
   expect(commands.termOpen).not.toHaveBeenCalled();
-  fireEvent.click(button("Diff"));
   fireEvent.click(button("Operation log"));
   await settle();
   expect(made).toHaveLength(0);
@@ -262,7 +261,6 @@ test("switching members or collapsing keeps the session, its screen and its ackn
   act(() => channels[0].onmessage(new Uint8Array([33, 33, 33]).buffer));
   await waitFor(() => expect(commands.termAck).toHaveBeenLastCalledWith(7, 3));
 
-  fireEvent.click(button("Diff"));
   fireEvent.click(button("Collapse the bottom panel"));
   act(() => channels[0].onmessage(new Uint8Array([10]).buffer));
   await waitFor(() => expect(commands.termAck).toHaveBeenLastCalledWith(7, 1));
@@ -283,7 +281,7 @@ test("a hidden terminal is never fitted to nothing, and is fitted again when sho
   expect(term().cols).toBe(40);
   const fits = term().fits;
 
-  fireEvent.click(button("Diff"));
+  fireEvent.click(button("Operation log"));
   await settle();
   // The window changes while the terminal is hidden; nothing it observed is still watched.
   width = 600;
@@ -323,12 +321,20 @@ test("choosing the terminal puts focus in it, and its keys stay in it", async ()
   expect(document.activeElement).toBe(term().textarea);
 });
 
-test("choosing a file while the terminal is shown brings up the diff and keeps the session", async () => {
-  await showTerminal();
-  act(() => chooseMember("diff", 1));
-  expect(pressed("Diff")).toBe(true);
-  expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
-  expect(commands.termClose).not.toHaveBeenCalled();
+test("the strip has the terminal and the operation log; a tab with nothing chosen shows only the strip and starts no shell", async () => {
+  const { container } = render(<BottomPanel repoId={1} />);
+  await settle();
+  expect(screen.getAllByRole("button", { pressed: false }).map((b) => b.textContent)).toEqual(["Terminal", "Operation log"]);
+  expect(screen.queryByRole("button", { name: "Diff" })).toBeNull();
+  expect(container.firstElementChild!.children).toHaveLength(1);
+  expect(commands.termOpen).not.toHaveBeenCalled();
+  // The operation log still shows when chosen, and the terminal after it.
+  act(() => chooseMember("oplog", 1));
+  await settle();
+  expect(pressed("Operation log")).toBe(true);
+  fireEvent.click(button("Terminal"));
+  await waitFor(() => expect(commands.termOpen).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole("region", { name: "Terminal" })).toBeTruthy();
 });
 
 test("each tab chooses its own member: showing one tab's terminal starts no shell in another", async () => {
@@ -336,7 +342,8 @@ test("each tab chooses its own member: showing one tab's terminal starts no shel
   cleanup();
   render(<BottomPanel repoId={2} />);
   await settle();
-  expect(pressed("Diff")).toBe(true);
+  expect(pressed("Terminal")).toBe(false);
+  expect(pressed("Operation log")).toBe(false);
   expect(commands.termOpen).toHaveBeenCalledTimes(1);
   cleanup();
   render(<BottomPanel repoId={1} />);

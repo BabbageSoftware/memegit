@@ -58,8 +58,8 @@ printf '<b>not bold</b>\n' > 'name with spaces.txt'
 
 ## Staging lines
 
-- [ ] 8. Click `numbers.txt`. Its diff opens in the bottom panel, headed "Not
-  staged". **Stage selected lines** is greyed out. Drag over the two lines of
+- [ ] 8. Click `numbers.txt`. Its diff opens in the centre, over the graph, headed
+  `numbers.txt` and "Not staged". **Stage selected lines** is greyed out. Drag over the two lines of
   the first change (−3, +three) only, and press **Stage selected lines**. The
   button greys out briefly; then Staged lists `numbers.txt`, Unstaged still
   lists it, and the open diff now shows only the second change.

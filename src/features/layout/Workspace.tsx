@@ -2,8 +2,11 @@
  * One open repository's window (§7.8): references on the left, the commit graph in the
  * centre, on the right the selected commit's details or, when no commit is selected,
  * the working changes (also chosen with the working row pinned above the graph), and
- * along the bottom the collapsible panel (`BottomPanel`) with the chosen file's diff or
- * the operation log. The side panes are resizable; the graph has its scope chips and
+ * along the bottom the collapsible panel (`BottomPanel`) with the terminal or the
+ * operation log. A file chosen on the right opens its diff in the centre, on a layer over
+ * the whole History section; the graph stays mounted at its size under it, inert, and is
+ * as it was when the diff closes. `Search commits` closes an open diff first. The side
+ * panes are resizable; the graph has its scope chips and
  * search box above it, then its heading line, whose divider resizes the graph's branch
  * column. That width is set on the History section as `--mg-refs-col`; the graph sets the
  * graph column's width there as `--mg-graph-col` itself, with no render. Above them: the toolbar, the banner of a stopped merge, rebase,
@@ -22,7 +25,8 @@
  * A branch, tag or commit dragged from the list or the graph onto the working row opens
  * the drop menu there (`drag/`); the drag itself renders only the row and its chip.
  */
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { flushSync } from "react-dom";
 import { commands, type HeadState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { onScrollMeasured, runDiffScript } from "../../measure/measure";
@@ -134,8 +138,16 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   // The question whether the folder is gone failed; Retry asks again.
   const [goneUnknown, setGoneUnknown] = useState(false);
   const [goneAsk, setGoneAsk] = useState(0);
-  // The bottom panel the commit details put the diff in; hidden while it is empty.
+  // The layer over the History section that the commit details and the working changes
+  // put a diff (or the conflict editor) into; shown only while one is there, and the graph
+  // under it inert. They say when one is shown, with how to close it.
   const [diffHost, setDiffHost] = useState<HTMLElement | null>(null);
+  const [diffOpen, setDiffOpen] = useState(false);
+  const closeDiff = useRef<(() => void) | null>(null);
+  const onDiffOpen = useCallback((close: (() => void) | null) => {
+    closeDiff.current = close;
+    setDiffOpen(close !== null);
+  }, []);
   const [refsShown, setRefsShown] = useState<Refs_Serialize | null>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [dialog, setDialog] = useState<DialogRequest | null>(null);
@@ -209,7 +221,18 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
         selectNone();
         askChanges(repoId, { kind: "amend" });
       },
-      focusCommitSearch: () => searchInput.current?.focus(),
+      // The search acts on the graph: an open diff closes first, so the search is no longer inert.
+      focusCommitSearch: () => {
+        const close = closeDiff.current;
+        if (close) {
+          closeDiff.current = null;
+          flushSync(() => {
+            close();
+            setDiffOpen(false);
+          });
+        }
+        searchInput.current?.focus();
+      },
       backToWorkingChanges: selectNone,
       cancelRunning: () => cancelNow.current(),
     };
@@ -382,41 +405,46 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
           ref={historyRef}
           aria-label="History"
           style={{ "--mg-refs-col": `${refsCol}px` } as CSSProperties}
-          className="flex min-w-0 flex-1 flex-col"
+          className="relative isolate flex min-w-0 flex-1 flex-col"
         >
-          <SearchBox
-            repoId={repoId}
-            graph={graph}
-            inputRef={searchInput}
-            before={<ScopeChips info={graphInfo} onChoose={(scope) => graph.current?.setScope(scope)} />}
-          />
-          <GraphHeader refsWidth={refsCol} onRefsWidth={setRefsCol} />
-          <WorkingRow
-            ref={workingRow}
-            repoId={repoId}
-            selected={selectedOid === null}
-            onChoose={() => setSelectedOid(null)}
-            onDown={() => graph.current?.focus()}
-          />
-          <GraphCanvas
-            ref={graph}
-            repoId={repoId}
-            selectedOid={selectedOid}
-            onSelect={setSelectedOid}
-            scrollTop={initial.scrollTop}
-            onScrolled={(top) => saveView(repoId, { scrollTop: top })}
-            onInfo={setGraphInfo}
-            onError={onError}
-            onMenu={(commit, x, y) => setMenu({ kind: "Commit", commit, x, y })}
-            refs={bench.refs}
-            head={head}
-            refsWidth={refsCol}
-            onGraphWidth={showGraphWidth}
-            onLeaveTop={() => {
-              setSelectedOid(null);
-              workingRow.current?.focus();
-            }}
-          />
+          {/* The graph and its bars: under an open diff, laid out as ever and inert. */}
+          <div inert={diffOpen} className="flex min-h-0 flex-1 flex-col">
+            <SearchBox
+              repoId={repoId}
+              graph={graph}
+              inputRef={searchInput}
+              before={<ScopeChips info={graphInfo} onChoose={(scope) => graph.current?.setScope(scope)} />}
+            />
+            <GraphHeader refsWidth={refsCol} onRefsWidth={setRefsCol} />
+            <WorkingRow
+              ref={workingRow}
+              repoId={repoId}
+              selected={selectedOid === null}
+              onChoose={() => setSelectedOid(null)}
+              onDown={() => graph.current?.focus()}
+            />
+            <GraphCanvas
+              ref={graph}
+              repoId={repoId}
+              selectedOid={selectedOid}
+              onSelect={setSelectedOid}
+              scrollTop={initial.scrollTop}
+              onScrolled={(top) => saveView(repoId, { scrollTop: top })}
+              onInfo={setGraphInfo}
+              onError={onError}
+              onMenu={(commit, x, y) => setMenu({ kind: "Commit", commit, x, y })}
+              refs={bench.refs}
+              head={head}
+              refsWidth={refsCol}
+              onGraphWidth={showGraphWidth}
+              onLeaveTop={() => {
+                setSelectedOid(null);
+                workingRow.current?.focus();
+              }}
+            />
+          </div>
+          {/* Filled by the commit details or the working changes. */}
+          <div ref={setDiffHost} hidden={!diffOpen} className="absolute inset-0 z-10 flex flex-col bg-bg" />
         </section>
         <Resizer label="Resize details" value={right} onChange={setRight} invert />
         <aside
@@ -433,16 +461,15 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
                 {back.short ?? back.label}
               </button>
               <div className="min-h-0 flex-1">
-                <CommitDetails repoId={repoId} oid={selectedOid} onError={onError} diffHost={diffHost} />
+                <CommitDetails repoId={repoId} oid={selectedOid} onError={onError} diffHost={diffHost} onDiffOpen={onDiffOpen} />
               </div>
             </>
           ) : (
-            <ChangesPanel repoId={repoId} diffHost={diffHost} head={refsShown?.head ?? head} />
+            <ChangesPanel repoId={repoId} diffHost={diffHost} onDiffOpen={onDiffOpen} head={refsShown?.head ?? head} />
           )}
         </aside>
       </div>
-      {/* Its diff host is filled by the commit details or the working changes. */}
-      <BottomPanel repoId={repoId} onDiffHost={setDiffHost} />
+      <BottomPanel repoId={repoId} />
       {menu?.kind === "Ref" && <RefMenu bench={bench} target={menu.target} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />}
       {menu?.kind === "Commit" && (
         <CommitMenu bench={bench} commit={menu.commit} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />

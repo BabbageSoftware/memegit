@@ -81,8 +81,8 @@ that was force-quit) may already be there. You may remove old ones with
 
 1. [ ] In the cloned repository, the graph shows branch and tag labels on their commits.
 2. [ ] Click a commit. The right side shows its message, author and changed files.
-3. [ ] Click a changed file. Its diff opens in the bottom panel, with **Diff** pressed in
-   the panel's strip.
+3. [ ] Click a changed file. Its diff opens in the centre, over the graph; the bottom
+   panel's strip does not change.
 
 ## 3. Working changes
 
@@ -179,7 +179,7 @@ that was force-quit) may already be there. You may remove old ones with
 10. [ ] Press ⌘Esc. Focus leaves the terminal (pressing Tab now moves
    through the app's controls).
 11. [ ] Click **Terminal** (pressed) to collapse the panel, then again to show
-   it. Click **Diff**, then **Operation log**, then **Terminal**. Each time the
+   it. Click **Operation log**, then **Terminal**. Each time the
    same session is there, with its earlier output.
 12. [ ] Type `exit` and press Return. The panel says **The shell has
    exited.** and offers **Start a new session**; nothing restarts by itself.
@@ -222,8 +222,9 @@ that was force-quit) may already be there. You may remove old ones with
    leftovers command from the top of this file (Processes): it prints no line beyond
    the baseline of step 0.
 20. [ ] With the terminal shown, click a changed file in the working changes (or in a
-   commit's details). The panel switches to **Diff** and shows that file's diff. Click
-   **Operation log**, then click another file: the diff comes up again.
+   commit's details). Its diff opens in the centre, over the graph; the bottom panel
+   still shows the terminal with its session. Click **Operation log**, then click another
+   file: the log stays shown and the diff in the centre shows the other file.
 20a. [ ] The terminal takes no key while a dialog is open: in the terminal run `cat`
    (it echoes what you type). Click **Branch** in the toolbar so the name dialog opens,
    type `abc` and press Escape. The dialog closes; the terminal shows nothing new

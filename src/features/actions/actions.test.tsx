@@ -184,7 +184,7 @@ test("a busy repository disables every write with the menus' reason", async () =
   expect(byLabel(entries, "Merge into main…")!.disabled).toBe(reason);
   expect(byLabel(entries, "Stage all")!.disabled).toBe(reason);
   expect(byLabel(entries, "Commit…")!.disabled).toBeNull();
-  for (const label of ["Show diff", "Show terminal", "Show operation log", "Search commits"]) {
+  for (const label of ["Show terminal", "Show operation log", "Search commits"]) {
     expect(byLabel(entries, label)!.disabled).toBeNull();
   }
 });
@@ -237,7 +237,6 @@ const keysOf = (entries: (Entry | PaletteEntry)[]) => entries.filter((e): e is A
 test("every action names the preview key of what it runs", () => {
   const ws = workspace({ selected: () => ({ oid: oid("d"), summary: "Fix it", isMerge: false }) });
   const VIEW = [
-    ["view.diff", null],
     ["view.terminal", null],
     ["view.oplog", null],
     ["view.collapse", null],
