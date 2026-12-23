@@ -408,6 +408,8 @@ fn first_state(
         StepKind::Push if ok => return cannot(CannotUndo::LeftThisMachine),
         StepKind::Push | StepKind::Fetch => return cannot(CannotUndo::NothingToUndo),
         StepKind::Undo => return cannot(CannotUndo::UndoOfUndo),
+        // Its settings are changed again in the Git flow settings dialog.
+        StepKind::FlowSetup => return cannot(CannotUndo::ChangedInSettings),
         // Not joined: no open step of this operation.
         StepKind::Continue | StepKind::Skip | StepKind::Abort => {
             return cannot(match before_record.in_progress {

@@ -273,6 +273,7 @@ pub(crate) fn records_run(kind: StepKind) -> bool {
             | StepKind::Continue
             | StepKind::Skip
             | StepKind::Abort
+            | StepKind::FlowSetup
     )
 }
 

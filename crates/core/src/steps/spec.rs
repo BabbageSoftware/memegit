@@ -216,6 +216,7 @@ pub(crate) fn title(
             }
             _ => "Remove worktree".into(),
         },
+        K::FlowSetup => "Set up git flow".into(),
         K::Undo => {
             let finish = matches!(spec.args, StepArgs::Undo { finish: true, .. });
             let undone = match (undone, &spec.args) {
@@ -302,6 +303,7 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("stash_drop", &[StepKind::StashDrop]),
     ("worktree_add", &[StepKind::WorktreeAdd]),
     ("worktree_remove", &[StepKind::WorktreeRemove]),
+    ("flow_setup", &[StepKind::FlowSetup]),
     ("undo_run", &[StepKind::Undo]),
 ];
 
@@ -547,6 +549,7 @@ mod tests {
         );
         assert_eq!(t(K::RemoteRemove, remote("origin")), "Remove remote origin");
         assert_eq!(t(K::RemoteRemove, remote("")), "Remove a remote");
+        assert_eq!(t(K::FlowSetup, StepArgs::None), "Set up git flow");
         let undo = |finish| {
             title(
                 &spec(K::Undo, StepArgs::Undo { step: 4, finish }),

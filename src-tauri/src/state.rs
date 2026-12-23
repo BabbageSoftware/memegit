@@ -1755,17 +1755,17 @@ fn term_closed() -> CoreError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::process::Command;
 
     /// A temp folder holding a config dir and real repositories made with `git init`.
-    struct Fixture {
+    pub(crate) struct Fixture {
         root: tempfile::TempDir,
     }
 
     impl Fixture {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             Self {
                 root: tempfile::tempdir().unwrap(),
             }
@@ -1776,7 +1776,7 @@ mod tests {
         fn config(&self) -> PathBuf {
             self.base().join("config")
         }
-        fn repo(&self, name: &str) -> PathBuf {
+        pub(crate) fn repo(&self, name: &str) -> PathBuf {
             let dir = self.base().join(name);
             std::fs::create_dir_all(&dir).unwrap();
             let ok = Command::new("git")
@@ -1788,7 +1788,7 @@ mod tests {
             assert!(ok);
             dir
         }
-        fn state(&self) -> AppState {
+        pub(crate) fn state(&self) -> AppState {
             AppState::new(self.config(), memegit_core::platform::locate_git())
         }
     }

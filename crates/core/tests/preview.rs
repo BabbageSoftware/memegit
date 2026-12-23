@@ -13,6 +13,7 @@ use memegit_core::ErrorKind;
 use memegit_core::oplog::OpLog;
 use memegit_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
 use memegit_core::read::status::OpKind;
+use memegit_core::write::flow_ops::FlowSettings;
 use memegit_core::write::patch::LineSelection;
 use memegit_core::write::preview::{NO_PREVIEW, OPERATIONS, PreviewKey, matches};
 use memegit_core::write::progress::Progress;
@@ -117,6 +118,8 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::UndoRemoteConfigAdd,
     PreviewKey::UndoRefsCreate,
     PreviewKey::UndoSymbolicRef,
+    // flow_operations_run_their_templates
+    PreviewKey::FlowConfig,
 ];
 
 thread_local! {
@@ -843,6 +846,27 @@ async fn remote_management_runs_its_templates() {
             key.template()
         );
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn flow_operations_run_their_templates() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("first");
+    repo.git(&["branch", "develop"]);
+    let (writer, oplog) = repo.writer();
+    writer
+        .flow_setup(&FlowSettings {
+            production: "main".into(),
+            development: "develop".into(),
+            feature: "feature/".into(),
+            release: "release/".into(),
+            hotfix: "hotfix/".into(),
+            version_tag: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::FlowConfig);
 }
 
 #[test]

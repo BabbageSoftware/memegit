@@ -106,11 +106,12 @@ pub enum PreviewKey {
     UndoRemoteConfigAdd,
     UndoRefsCreate,
     UndoSymbolicRef,
+    FlowConfig,
 }
 
 impl PreviewKey {
     /// Every key, in declaration order.
-    pub const ALL: [PreviewKey; 81] = [
+    pub const ALL: [PreviewKey; 82] = [
         PreviewKey::Fetch,
         PreviewKey::Pull,
         PreviewKey::Push,
@@ -192,6 +193,7 @@ impl PreviewKey {
         PreviewKey::UndoRemoteConfigAdd,
         PreviewKey::UndoRefsCreate,
         PreviewKey::UndoSymbolicRef,
+        PreviewKey::FlowConfig,
     ];
 
     /// The logged command with its variable arguments as placeholders (S1).
@@ -327,6 +329,8 @@ impl PreviewKey {
             PreviewKey::WorktreeRemove => "git worktree remove -- <folder>",
             PreviewKey::WorktreeRemoveForce => "git worktree remove --force -- <folder>",
             PreviewKey::UndoWorktreeAddDetach => "git worktree add --detach -- <folder> <commit>",
+            // flow_ops
+            PreviewKey::FlowConfig => "git config --local --replace-all -- <key> <value>",
         }
     }
 }
@@ -554,6 +558,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
             PreviewKey::BranchDeleteForce,
         ],
     ),
+    ("flow_setup", &[PreviewKey::FlowConfig]),
     (
         "undo_run",
         &[
@@ -629,13 +634,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 81);
+        assert_eq!(t.len(), 82);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            81
+            82
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }

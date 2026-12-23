@@ -94,6 +94,7 @@ pub enum StepKind {
     RemoteRemove,
     WorktreeAdd,
     WorktreeRemove,
+    FlowSetup,
     Undo,
 }
 
@@ -131,6 +132,9 @@ pub enum CannotUndo {
     /// A remote's address (or another of its settings) held a password or a token, so it
     /// was not kept: a change of address or a removal of the remote.
     AddressHeldPassword,
+    /// Set up git flow: its settings are changed in the Git flow settings dialog, not
+    /// undone.
+    ChangedInSettings,
 }
 
 /// Where a step stands.
