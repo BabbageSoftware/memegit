@@ -376,6 +376,34 @@ test("the gone state says what to do next", async () => {
   expect(screen.getByText(/close this tab/i)).toBeTruthy();
 });
 
+/** The bar of a state before the panes: the repository's name and the tab's head, no buttons. */
+function expectNameBar(container: HTMLElement) {
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("alpha");
+  expect(container.querySelector("header p")!.textContent).toBe("trunk (no commits yet)");
+  expect(container.querySelector("header")!.parentElement!.className).toContain("h-12");
+  expect(screen.queryByRole("toolbar")).toBeNull();
+}
+
+test("while the check of whether the repository is still there runs, the name and head line show", () => {
+  commands.repoGone.mockReturnValue(new Promise(() => {}));
+  const { container } = render(<Workspace repoId={5} name="alpha" head={{ Unborn: "trunk" }} onError={() => {}} />);
+  expectNameBar(container);
+});
+
+test("when the check failed, the name and head line show above Retry", async () => {
+  commands.repoGone.mockRejectedValueOnce({ kind: "Io", message: "no answer", detail: null });
+  const { container } = render(<Workspace repoId={5} name="alpha" head={{ Unborn: "trunk" }} onError={() => {}} />);
+  await screen.findByRole("button", { name: "Retry" });
+  expectNameBar(container);
+});
+
+test("a gone repository keeps its name and head line", async () => {
+  const { container } = render(<Workspace repoId={5} name="alpha" head={{ Unborn: "trunk" }} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  await emit("gone", { id: 5 });
+  expectNameBar(container);
+});
+
 test("the running band offers Cancel for a local write; a cancelled commit frees the gate and is not called a failure", async () => {
   const onError = vi.fn();
   render(<Workspace repoId={5} onError={onError} />);

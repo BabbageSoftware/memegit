@@ -1,7 +1,8 @@
 /**
- * The active tab's references, the one read the header and the status bar both show:
- * read when the active tab changes and again on each change to its references. Only the
- * newest answer is kept, and only for the tab it was asked for.
+ * The active tab's references, the read the status bar shows (and the toolbar's head line
+ * until the workspace's own read arrives): read when the active tab changes and again on
+ * each change to its references. Only the newest answer is kept, and only for the tab it
+ * was asked for.
  */
 import { useEffect, useRef, useState } from "react";
 import { commands, type Refs_Serialize, type RepoId } from "../../ipc/bindings";

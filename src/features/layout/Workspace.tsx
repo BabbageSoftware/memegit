@@ -45,7 +45,7 @@ import type { CommitTarget, DialogRequest, Watch, Workbench } from "../refs/acti
 import { BranchDialog } from "../refs/BranchDialog";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
-import { StashDialog, Toolbar } from "../remotes/Toolbar";
+import { StashDialog, Toolbar, ToolbarShell } from "../remotes/Toolbar";
 import { BottomPanel } from "./BottomPanel";
 import { saveView, viewOf } from "./viewState";
 import { cancelOp, useRepoOp } from "../remotes/ops";
@@ -290,19 +290,30 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
 
   if (gone === null && goneUnknown) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-8 text-sm text-fg-muted">
-        <p>memegit could not check whether this repository is still available.</p>
-        <button className="rounded border border-border px-3 py-1 text-fg hover:bg-surface" onClick={() => setGoneAsk((n) => n + 1)}>
-          Retry
-        </button>
-      </div>
+      <>
+        <ToolbarShell name={name} head={head} />
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-8 text-sm text-fg-muted">
+          <p>memegit could not check whether this repository is still available.</p>
+          <button className="rounded border border-border px-3 py-1 text-fg hover:bg-surface" onClick={() => setGoneAsk((n) => n + 1)}>
+            Retry
+          </button>
+        </div>
+      </>
     );
   }
-  if (gone === null) return <div className="min-h-0 flex-1" />;
+  if (gone === null) {
+    return (
+      <>
+        <ToolbarShell name={name} head={head} />
+        <div className="min-h-0 flex-1" />
+      </>
+    );
+  }
   if (gone) {
     // The panes are gone with their requests; the tab can still be closed.
     return (
       <div className="flex min-h-0 flex-1 flex-col">
+        <ToolbarShell name={name} head={head} />
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 p-8 text-center text-sm text-fg-muted">
           <p role="status">This repository is no longer available.</p>
           <p>Its folder was moved or deleted. Close this tab; if the folder is somewhere else now, open it from there.</p>
