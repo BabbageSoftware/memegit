@@ -149,7 +149,7 @@ function Harness({ spies, handle }: { spies: Spies; handle: RefObject<RefsHandle
   useDropTarget(1, bench, row, (source, at, x, y) => setDrop({ source, at, x, y }));
   return (
     <>
-      <RefsPanel ref={handle} repoId={1} onJump={spies.onJump} onRefs={(r) => (refsNow.current = r)} />
+      <RefsPanel onAddRemote={() => {}} ref={handle} repoId={1} onJump={spies.onJump} onRefs={(r) => (refsNow.current = r)} />
       <WorkingRow ref={row} repoId={1} selected={false} onChoose={spies.onChoose} onDown={() => {}} />
       <GraphCanvas repoId={1} selectedOid={null} onSelect={spies.onSelect} refs={bench.refs} />
       <DragChip repoId={1} />

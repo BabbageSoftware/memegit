@@ -48,7 +48,7 @@ const REFS: Refs_Serialize = {
   remotes: [{ name: "origin/main", oid: oid("a") }],
   tags: [{ name: "v1", oid: oid("f") }],
   stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
-  remote_names: [],
+  remote_names: ["origin"],
 };
 const STATUS: Status = {
   staged: [{ path: "src/s.ts", old_path: null, kind: "Modified" }],
@@ -261,6 +261,18 @@ test("empty query starts with the fixed actions", async () => {
   await settle();
   pressK();
   expect(labels().slice(0, 6)).toEqual(["Fetch", "Pull", "Push", "Commit…", "New branch…", "Stash changes…"]);
+});
+
+test("Add a remote… opens the add-remote dialog", async () => {
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  type("add a remote");
+  const row = optionNamed("Add a remote…")!;
+  expect(row.getAttribute("aria-disabled")).toBe("false");
+  fireEvent.click(row);
+  await settle();
+  expect(bench.openDialog).toHaveBeenLastCalledWith({ kind: "AddRemote" });
 });
 
 test("typing filters and marks the matched characters", async () => {
