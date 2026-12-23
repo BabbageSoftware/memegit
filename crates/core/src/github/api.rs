@@ -59,7 +59,8 @@ pub fn user_login(endpoints: &Endpoints, token: &Secret) -> Result<Option<String
             )));
         }
     }
-    let user: User = serde_json::from_slice(&answer.body)
+    let body = answer.body.map_err(http_failure)?;
+    let user: User = serde_json::from_slice(&body)
         .map_err(|_| ApiError::Failed(CoreError::new(ErrorKind::Internal, FAILED)))?;
     Ok(user.login.filter(|l| is_login(l)))
 }
@@ -76,7 +77,9 @@ struct FieldError {
     message: Option<String>,
 }
 
-/// Adds `public_key` to the account as `title`.
+/// Adds `public_key` to the account as `title`. A `201` means it was added, whatever the
+/// answer's body (which is then not needed); only another status reads the body for
+/// GitHub's reason.
 pub fn add_key(
     endpoints: &Endpoints,
     token: &Secret,
@@ -93,8 +96,10 @@ pub fn add_key(
         status => {
             // GitHub's reason, as plain text: the field error ("key is already in use")
             // when there is one, else its message.
-            let reason = serde_json::from_slice::<Refusal>(&answer.body)
+            let reason = answer
+                .body
                 .ok()
+                .and_then(|body| serde_json::from_slice::<Refusal>(&body).ok())
                 .and_then(|r| r.errors.into_iter().find_map(|e| e.message).or(r.message))
                 .map(|r| shown_text(&r))
                 .filter(|r| !r.is_empty());
@@ -142,6 +147,18 @@ mod tests {
             user_login(&Endpoints::local(&server.base), &token()).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn a_201_means_the_key_was_added_whatever_its_body() {
+        for body in [vec![b'x'; 100 * 1024], b"not json".to_vec(), Vec::new()] {
+            let server = TestServer::start(vec![Reply {
+                status: 201,
+                body,
+                headers: vec![],
+            }]);
+            add_key(&Endpoints::local(&server.base), &token(), "t", "k").unwrap();
+        }
     }
 
     #[test]

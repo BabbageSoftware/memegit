@@ -57,10 +57,11 @@ pub(crate) enum Failure {
     TooLarge,
 }
 
-/// An answer: its status and its body, at most [`MAX_BODY`] bytes.
+/// An answer: its status, and its body (at most [`MAX_BODY`] bytes) or why the body
+/// could not be read. A caller that decides on the status alone need not read it.
 pub(crate) struct Answer {
     pub status: u16,
-    pub body: Vec<u8>,
+    pub body: Result<Vec<u8>, Failure>,
 }
 
 impl Endpoints {
@@ -130,14 +131,15 @@ fn read(sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<A
     if (300..400).contains(&status) {
         return Err(Failure::Redirect);
     }
-    match response
+    let body = match response
         .body_mut()
         .with_config()
         .limit(MAX_BODY)
         .read_to_vec()
     {
-        Ok(body) => Ok(Answer { status, body }),
+        Ok(body) => Ok(body),
         Err(ureq::Error::BodyExceedsLimit(_)) => Err(Failure::TooLarge),
         Err(_) => Err(Failure::Network),
-    }
+    };
+    Ok(Answer { status, body })
 }
