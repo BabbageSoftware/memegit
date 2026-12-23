@@ -49,8 +49,8 @@ const REFS: Refs_Serialize = {
   ],
   tags: [{ name: "v1", oid: oid("f") }],
   stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
-  remote_names: [],
-  active_remote: null,
+  remote_names: ["origin"],
+  active_remote: "origin",
 };
 
 const bench: Workbench = {
@@ -382,10 +382,12 @@ test("titles and busy reasons that hold repository text show it with its marks",
 test("a pruned upstream: Push neither sets the upstream nor says it will, as the core decides", () => {
   const [, , push] = toolbarActions({ ...bench, refs: () => pruned }, pruned, "alpha", null);
   expect(push.preview).toBe("Push");
-  expect(push.title).toBe("Push main to its configured upstream");
+  // With `origin` configured it is the active remote: the words are the active remote's
+  // (before: "Push main to its configured upstream", a state with no remote configured).
+  expect(push.title).toBe("Push main to origin/main");
   const [, , none] = toolbarActions(bench, { ...REFS, locals: REFS.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null })) }, "alpha", null);
   expect(none.preview).toBe("PushSetUpstream");
-  expect(none.title).toBe("Push main and make the remote branch its upstream");
+  expect(none.title).toBe("Push main to origin and make the remote branch its upstream");
 });
 
 // The graph's scope.

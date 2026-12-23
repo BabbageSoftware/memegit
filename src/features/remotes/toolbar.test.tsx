@@ -30,8 +30,8 @@ const REFS: Refs_Serialize = {
   remotes: [{ name: "origin/main", oid: "a".repeat(40) }],
   tags: [],
   stashes: [],
-  remote_names: [],
-  active_remote: null,
+  remote_names: ["origin"],
+  active_remote: "origin",
 };
 const STASHED: Refs_Serialize = {
   ...REFS,
