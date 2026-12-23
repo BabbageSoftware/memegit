@@ -590,12 +590,6 @@ async fn pull_of_a_branch_is_refused_in_words_before_git_runs() {
     let (writer, oplog) = ours.writer();
     let never = CancelToken::new();
 
-    // The current branch: the window was stale; the ordinary Pull is the way.
-    let err = writer
-        .pull_branch(None, "main", ignore(), &never)
-        .await
-        .unwrap_err();
-    assert_refused(&err, "main is the current branch now: use Pull to pull it.");
     let err = writer
         .pull_branch(None, "-x", ignore(), &never)
         .await
@@ -617,6 +611,32 @@ async fn pull_of_a_branch_is_refused_in_words_before_git_runs() {
     // Detached HEAD: another branch still pulls; HEAD's commit is not a branch.
     assert!(!ran(&oplog, " fetch "), "Git never fetched");
     assert_eq!(newest(&writer).title, "Pull a branch");
+}
+
+/// The current branch (named by its entry, or by a window that had not seen the switch to
+/// it): the ordinary Pull, as the person's Git settings say, never a move under the
+/// working tree.
+#[tokio::test(flavor = "current_thread")]
+async fn pull_of_the_current_branch_is_the_ordinary_pull() {
+    let (_remote, ours, theirs, _) = feat_on_both();
+    theirs.write("t.txt", b"t\n");
+    let tip = theirs.commit("t");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    let (writer, oplog) = ours.writer();
+    let outcome = writer
+        .pull_branch(None, "main", ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(outcome, memegit_core::write::OpOutcome::Done);
+    assert_eq!(ours.git(&["rev-parse", "HEAD"]), tip);
+    assert!(ours.path().join("t.txt").exists());
+    assert!(ran(&oplog, " pull --progress"));
+    assert!(!ran(&oplog, " update-ref "));
+    let step = newest(&writer);
+    assert_eq!(
+        (step.kind, step.title.as_str()),
+        (StepKind::Pull, "Pull main")
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

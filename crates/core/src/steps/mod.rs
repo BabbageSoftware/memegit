@@ -64,7 +64,7 @@ pub enum StepKind {
     BranchDelete,
     Merge,
     Pull,
-    /// A fast-forward of a branch that is not checked out (`pull_branch`).
+    // A fast-forward of a branch that is not checked out (`pull_branch`).
     PullBranch,
     Rebase,
     CherryPick,

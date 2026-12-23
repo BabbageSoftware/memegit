@@ -412,7 +412,10 @@ impl RepoWriter {
         .await
     }
 
-    /// Pulls `branch`, a local branch that is not checked out, by a fast-forward only:
+    /// Pulls local branch `branch`. When it is the current branch, this is
+    /// [`RepoWriter::pull`], unchanged (its step is a `Pull`): so an entry that names the
+    /// current branch, or one whose window had not yet seen the switch to it, pulls that
+    /// branch and never another. Any other branch is pulled by a fast-forward only:
     /// fetches the branch it pulls from (`git fetch --progress --write-fetch-head --
     /// <active> refs/heads/<from>`), then moves `branch` to what was fetched with `git
     /// update-ref -m <reason> refs/heads/<branch> <new> <old>`, which fails if the branch
@@ -428,17 +431,23 @@ impl RepoWriter {
     /// switching to it: it and REMOTE/BRANCH have each got commits the other lacks. Switch to
     /// NAME, then pull.` Already there: succeeds and moves nothing.
     ///
-    /// Refused before Git runs when there is no such branch (see [`find_branch`]), when it is
-    /// the current branch (the ordinary [`RepoWriter::pull`] pulls that), when it is checked
-    /// out in another worktree or being rebased here (looked at again just before the move),
-    /// and when there is no remote.
+    /// Refused before Git runs when there is no such branch (see [`find_branch`]), when it
+    /// became the current branch after the choice of path, when it is checked out in another
+    /// worktree or being rebased here (looked at again just before the move), and when there
+    /// is no remote.
     pub async fn pull_branch(
         &self,
         op_id: Option<&str>,
         branch: &str,
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
-    ) -> Result<()> {
+    ) -> Result<OpOutcome> {
+        if matches!(
+            self.repo().head(),
+            Ok(HeadState::Branch(current) | HeadState::Unborn(current)) if current == branch
+        ) {
+            return self.pull(op_id, on_progress, cancel).await;
+        }
         let spec = StepSpec {
             kind: StepKind::PullBranch,
             args: StepArgs::Branch(kept_branch(self.repo(), branch)),
@@ -480,7 +489,7 @@ impl RepoWriter {
             let (_, old) = find_branch(&gix, branch)?;
             let old = old.to_string();
             if old == fetched {
-                return Ok(());
+                return Ok(OpOutcome::Done);
             }
             let remote_branch = format!("{remote}/{from}");
             if !is_ancestor(turn, &old, &fetched, cancel).await? {
@@ -508,7 +517,7 @@ impl RepoWriter {
                 old.as_str(),
             ]))
             .await
-            .map(|_| ())
+            .map(|_| OpOutcome::Done)
         })
         .await
     }
@@ -1171,7 +1180,7 @@ fn not_moved_here(
         && current == name
     {
         return Err(refused(format!(
-            "{name} is the current branch now: use Pull to pull it."
+            "{name} became the current branch while the pull waited its turn. Pull again."
         )));
     }
     match checked_out(gix, full) {

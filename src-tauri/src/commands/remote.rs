@@ -161,10 +161,10 @@ pub async fn pull(
     result
 }
 
-/// Pulls local branch `branch` of repository `id`, which is not checked out, by a
-/// fast-forward only from the active remote, as a step that can be undone; no checkout.
-/// The name is untrusted: the core finds `refs/heads/<branch>` before any Git command sees
-/// it, and refuses in words otherwise (no such branch, the current one, checked out in
+/// Pulls local branch `branch` of repository `id` from the active remote: the current
+/// branch as `pull` does; any other by a fast-forward only, as a step that can be undone,
+/// with no checkout. The name is untrusted: the core finds `refs/heads/<branch>` before any
+/// Git command sees it, and refuses in words otherwise (no such branch, checked out in
 /// another worktree, diverged, already ahead).
 #[tauri::command]
 pub async fn pull_branch(
@@ -173,7 +173,7 @@ pub async fn pull_branch(
     id: RepoId,
     branch: String,
     op_id: String,
-) -> Result<(), CoreError> {
+) -> Result<OpOutcome, CoreError> {
     let op = state.op_begin(&op_id)?;
     let writer = state.writer(id)?;
     let result = writer
@@ -184,7 +184,11 @@ pub async fn pull_branch(
             op.cancel_token(),
         )
         .await;
-    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    repo_changed(
+        &app,
+        id,
+        vec![ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs],
+    );
     result
 }
 
