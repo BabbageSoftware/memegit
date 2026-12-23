@@ -225,6 +225,14 @@ export const pushRepo = (repoId: RepoId, name: string, branch: string | null, fo
   repoOp("Push", repoId, forced ? `Force pushing ${name}` : `Pushing ${name}`, (opId) => commands.push(repoId, branch, forced, opId), handled);
 
 /**
+ * Pushes tag `name` of `repoId` to the active remote, never forced: a Push step that cannot
+ * be undone and ends undo for the steps before it. A tag the remote refuses is the core's
+ * failure, in Git's words.
+ */
+export const pushTagRepo = (repoId: RepoId, name: string): Promise<RemoteResult<null>> =>
+  repoOp("Push", repoId, `Pushing tag ${name}`, (opId) => commands.pushTag(repoId, name, opId));
+
+/**
  * Clones `url` into a new folder inside `dest`. The core opens the result in a tab;
  * resolves with it, or null when the clone failed (shown as a notice) or was cancelled.
  * The notice of a failure (the core refusing the address, or Git failing) offers

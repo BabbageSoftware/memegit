@@ -30,6 +30,7 @@ import { installUndoShortcut } from "./features/undo/shortcut";
 import { UndoDialog } from "./features/undo/UndoDialog";
 import { forgetSteps } from "./features/steps/store";
 import { forgetPriority } from "./features/priority/priority";
+import { forgetFinish } from "./features/flow/finish";
 import { Inbox } from "./features/notify/Inbox";
 import { setRepoNames } from "./features/notify/store";
 import { Toasts } from "./features/notify/Toasts";
@@ -321,5 +322,6 @@ function forgetTab(id: RepoId) {
   forgetNotices(id);
   forgetSteps(id);
   forgetPriority(id);
+  forgetFinish(id);
   forgetFetchState(id);
 }

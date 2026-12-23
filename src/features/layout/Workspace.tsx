@@ -22,6 +22,9 @@
  * withdrawn when a references read shows that subject gone (the branch deleted or
  * renamed, the stash list changed), and with everything else when the repository goes.
  *
+ * The finish dialog asked for by a stopped finish's notice (`flow/finish.ts`) opens here when
+ * this repository's view is shown.
+ *
  * The repository's priority branches are read once the repository is known to be there and
  * again on every references read (a save in any tab of the repository sends a references
  * change); the app forgets them when the tab closes. The left panel orders its branches by them.
@@ -29,7 +32,7 @@
  * A branch, tag or commit dragged from the list or the graph onto the working row opens
  * the drop menu there (`drag/`); the drag itself renders only the row and its chip.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { commands, type HeadState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
@@ -65,14 +68,18 @@ import { RemoteFieldDialog } from "../remotes/RemoteFieldDialog";
 import { RemoveRemoteDialog } from "../remotes/RemoveRemoteDialog";
 import { NewWorktreeDialog } from "../worktrees/NewWorktreeDialog";
 import { flowOf, ready } from "../flow/flow";
-import { FlowSetupDialog } from "../flow/FlowSetupDialog";
-import { FlowStartDialog } from "../flow/FlowStartDialog";
+import { onFinishRequest } from "../flow/finish";
 import { RemoveWorktreeDialog } from "../worktrees/RemoveWorktreeDialog";
 import { StashDialog, Toolbar, ToolbarShell } from "../remotes/Toolbar";
 import { BottomPanel } from "./BottomPanel";
 import { saveView, viewOf } from "./viewState";
 import { cancelOp, useRepoOp } from "../remotes/ops";
 import { cancelWrite, useRunningWrite } from "./writeGate";
+
+// The git flow dialogs load when first opened: they are not needed to show a repository.
+const FlowSetupDialog = lazy(() => import("../flow/FlowSetupDialog").then((m) => ({ default: m.FlowSetupDialog })));
+const FlowStartDialog = lazy(() => import("../flow/FlowStartDialog").then((m) => ({ default: m.FlowStartDialog })));
+const FlowFinishDialog = lazy(() => import("../flow/FlowFinishDialog").then((m) => ({ default: m.FlowFinishDialog })));
 
 type OpenMenu =
   | { kind: "Ref"; target: RefTarget; x: number; y: number }
@@ -297,6 +304,12 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   useEffect(() => {
     if (gone === false) void loadPriority(repoId);
   }, [gone, repoId]);
+  // The finish dialog asked for from a notice (a finish that stopped), here or in another
+  // tab: opened while the repository's own view is shown; one kept until then.
+  useEffect(() => {
+    if (gone !== false) return;
+    return onFinishRequest(repoId, (branch) => bench.openDialog({ kind: "FlowFinish", branch }));
+  }, [gone, repoId, bench]);
 
   useEffect(() => {
     const life = new AbortController();
@@ -334,6 +347,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     setDialog((d) => ((d?.kind === "RenameRemote" || d?.kind === "RemoteAddress" || d?.kind === "RemoveRemote") && !r.remote_names.includes(d.name) ? null : d));
     // A start once git flow is no longer set up (changed elsewhere): its dialog goes.
     setDialog((d) => (d?.kind === "FlowStart" && !ready(flowOf(r)) ? null : d));
+    // A finish whose branch is gone (finished, deleted or renamed elsewhere): its dialog goes.
+    setDialog((d) => (d?.kind === "FlowFinish" && !r.locals.some((b) => b.name === d.branch) ? null : d));
   }
 
   useEffect(() => {
@@ -570,8 +585,11 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       )}
       {dialog?.kind === "RemoveRemote" && <RemoveRemoteDialog key={dialog.name} bench={bench} name={dialog.name} onClose={() => setDialog(null)} />}
       {dialog?.kind === "PriorityBranches" && <PriorityDialog repoId={repoId} locals={refsShown?.locals ?? []} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "FlowSetup" && <FlowSetupDialog bench={bench} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "FlowStart" && <FlowStartDialog key={dialog.flow} bench={bench} flow={dialog.flow} onClose={() => setDialog(null)} />}
+      <Suspense fallback={null}>
+        {dialog?.kind === "FlowSetup" && <FlowSetupDialog bench={bench} onClose={() => setDialog(null)} />}
+        {dialog?.kind === "FlowStart" && <FlowStartDialog key={dialog.flow} bench={bench} flow={dialog.flow} onClose={() => setDialog(null)} />}
+        {dialog?.kind === "FlowFinish" && <FlowFinishDialog key={dialog.branch} bench={bench} branch={dialog.branch} refs={refsShown} onClose={() => setDialog(null)} />}
+      </Suspense>
     </div>
   );
 }

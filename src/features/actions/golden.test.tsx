@@ -409,6 +409,12 @@ test("reference menus, idle", () => {
           "text": "Check out v1",
           "title": "Detaches HEAD at the tag's commit",
         },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Push tag v1",
+          "title": null,
+        },
       ],
     }
   `);
@@ -677,6 +683,12 @@ test("reference menus, while a write runs", async () => {
           "text": "Check out v1",
           "title": "Wait for “Merging feat” to finish",
         },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Push tag v1",
+          "title": "Wait for “Merging feat” to finish",
+        },
       ],
     }
   `);
@@ -908,6 +920,12 @@ test("reference menus, on an unborn branch", () => {
           "disabled": false,
           "text": "Check out v1",
           "title": "Detaches HEAD at the tag's commit",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Push tag v1",
+          "title": null,
         },
       ],
     }

@@ -234,6 +234,13 @@ test("a focused menu item shows a visible outline", () => {
   expect(item.className).not.toContain("outline-none");
 });
 
+test("a tag's whole menu: bring it in, branch from it, check it out, and push it behind a separator", () => {
+  showRefMenu({ kind: "Tag", name: "v1", oid: oid("e") });
+  const menu = screen.getByRole("menu");
+  const shown = [...menu.querySelectorAll("[role=menuitem], [role=separator]")].map((el) => (el.getAttribute("role") === "separator" ? "—" : el.textContent));
+  expect(shown).toEqual(["Merge v1 into main", "Rebase main onto v1", "—", "New branch from v1…", "Check out v1", "—", "Push tag v1"]);
+});
+
 const actions = (entries: (Action | "separator")[]) => entries.filter((e): e is Action => e !== "separator");
 
 test("merge and rebase of a reference carry the forecast to ask for; no other reference entry does", () => {
