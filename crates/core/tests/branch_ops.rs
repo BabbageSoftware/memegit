@@ -322,7 +322,10 @@ async fn operations_on_detached_head_work() {
     let (writer, _) = repo.writer();
 
     // Merge into a detached HEAD: fast-forwards and stays detached.
-    let outcome = writer.merge("feature").await.unwrap();
+    let outcome = writer
+        .merge("feature", memegit_core::write::FastForward::WhenPossible)
+        .await
+        .unwrap();
     assert_eq!(outcome, memegit_core::write::OpOutcome::Done);
     assert_eq!(head(&repo), HeadState::Detached(feature.clone()));
 

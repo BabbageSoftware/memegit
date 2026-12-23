@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use memegit_core::Repo;
 use memegit_core::read::forecast::{Forecast, ForecastKind, WALK_LIMIT, forecast};
+use memegit_core::write::FastForward;
 
 const RUNS: usize = 21;
 const WARMUP: usize = 2;
@@ -49,15 +50,18 @@ fn main() {
     println!("walk limit: {WALK_LIMIT} commits");
 
     let near_ms = measure("forecast near", || {
-        let f = forecast(&repo, ForecastKind::Merge, &near).expect("forecast near");
+        let f =
+            forecast(&repo, ForecastKind::Merge, &near, FastForward::Never).expect("forecast near");
         assert_eq!(f, Forecast::Nothing, "HEAD already contains HEAD~50");
     });
     let far_merge_ms = measure("forecast far merge", || {
-        let f = forecast(&repo, ForecastKind::Merge, &root).expect("forecast far merge");
+        let f = forecast(&repo, ForecastKind::Merge, &root, FastForward::Never)
+            .expect("forecast far merge");
         assert_eq!(f, Forecast::Unknown, "the root is past the walk's limit");
     });
     let far_pick_ms = measure("forecast far cherry-pick", || {
-        let f = forecast(&repo, ForecastKind::CherryPick, &root).expect("forecast far pick");
+        let f = forecast(&repo, ForecastKind::CherryPick, &root, FastForward::Never)
+            .expect("forecast far pick");
         assert_eq!(f, Forecast::Unknown, "the root is past the walk's limit");
     });
 

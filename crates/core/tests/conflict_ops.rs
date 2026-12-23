@@ -7,7 +7,7 @@ use common::{TestRepo, is_executable, symlink, write_executable};
 use memegit_core::read;
 use memegit_core::read::diff::MAX_DIFF_BYTES;
 use memegit_core::read::status::{OpKind, Status};
-use memegit_core::write::{ConflictSide, OpOutcome};
+use memegit_core::write::{ConflictSide, FastForward, OpOutcome};
 use memegit_core::{ErrorKind, HeadState};
 
 fn status_of(repo: &TestRepo) -> Status {
@@ -82,7 +82,7 @@ async fn stopped(kind: OpKind) -> Stopped {
     let before_content = read_file(&repo, "a.txt");
     let (writer, _) = repo.writer();
     let outcome = match kind {
-        OpKind::Merge => writer.merge("other").await,
+        OpKind::Merge => writer.merge("other", FastForward::Never).await,
         OpKind::Rebase => writer.rebase("other").await,
         OpKind::CherryPick => writer.cherry_pick(&repo.git(&["rev-parse", "other"])).await,
         OpKind::Revert => writer.revert(&repo.git(&["rev-parse", "HEAD~1"])).await,
@@ -230,7 +230,10 @@ async fn abort_of_a_merge_keeps_uncommitted_changes_made_before_it_started() {
     repo.write("z.txt", b"local edit\n");
     repo.write("untracked.txt", b"mine\n");
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.merge("other", FastForward::Never).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     writer.op_abort().await.unwrap();
     assert_eq!(head(&repo), before);
     assert_eq!(read_file(&repo, "a.txt"), b"main\n");

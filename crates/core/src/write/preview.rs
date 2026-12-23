@@ -39,7 +39,9 @@ pub enum PreviewKey {
     BranchRename,
     BranchDelete,
     BranchDeleteForce,
+    // `FastForward::Never` and `FastForward::WhenPossible`.
     Merge,
+    MergeFastForward,
     Rebase,
     CherryPick,
     Revert,
@@ -95,7 +97,7 @@ pub enum PreviewKey {
 
 impl PreviewKey {
     /// Every key, in declaration order.
-    pub const ALL: [PreviewKey; 67] = [
+    pub const ALL: [PreviewKey; 68] = [
         PreviewKey::Fetch,
         PreviewKey::Pull,
         PreviewKey::Push,
@@ -112,6 +114,7 @@ impl PreviewKey {
         PreviewKey::BranchDelete,
         PreviewKey::BranchDeleteForce,
         PreviewKey::Merge,
+        PreviewKey::MergeFastForward,
         PreviewKey::Rebase,
         PreviewKey::CherryPick,
         PreviewKey::Revert,
@@ -198,7 +201,8 @@ impl PreviewKey {
             PreviewKey::BranchDelete => "git branch -d --end-of-options <branch>",
             PreviewKey::BranchDeleteForce => "git branch -D --end-of-options <branch>",
             // history_ops
-            PreviewKey::Merge => "git merge --no-edit --end-of-options <branch>",
+            PreviewKey::Merge => "git merge --no-ff --no-edit --end-of-options <branch>",
+            PreviewKey::MergeFastForward => "git merge --ff --no-edit --end-of-options <branch>",
             PreviewKey::Rebase => "git rebase --end-of-options <branch>",
             PreviewKey::CherryPick => "git cherry-pick --end-of-options <commit>",
             PreviewKey::Revert => "git revert --no-edit --end-of-options <commit>",
@@ -431,7 +435,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
         ],
     ),
     ("conflict_mark_resolved", &[PreviewKey::MarkResolved]),
-    ("merge", &[PreviewKey::Merge]),
+    ("merge", &[PreviewKey::Merge, PreviewKey::MergeFastForward]),
     ("rebase", &[PreviewKey::Rebase]),
     ("cherry_pick", &[PreviewKey::CherryPick]),
     ("revert", &[PreviewKey::Revert]),
@@ -544,13 +548,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 67);
+        assert_eq!(t.len(), 68);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            67
+            68
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }

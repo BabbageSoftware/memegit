@@ -8,6 +8,7 @@ use std::process::Command;
 
 use common::TestRepo;
 use memegit_core::read::forecast::{Forecast, ForecastKind, WALK_LIMIT, forecast};
+use memegit_core::write::{FastForward, OpOutcome};
 
 const KINDS: [ForecastKind; 5] = [
     ForecastKind::Merge,
@@ -17,8 +18,13 @@ const KINDS: [ForecastKind; 5] = [
     ForecastKind::Reset,
 ];
 
+/// The forecast with a merge never fast-forwarding, the app's default.
 fn ask(t: &TestRepo, kind: ForecastKind, rev: &str) -> Forecast {
-    forecast(&t.repo(), kind, rev).unwrap()
+    ask_ff(t, kind, rev, FastForward::Never)
+}
+
+fn ask_ff(t: &TestRepo, kind: ForecastKind, rev: &str, ff: FastForward) -> Forecast {
+    forecast(&t.repo(), kind, rev, ff).unwrap()
 }
 
 fn moves(to: &str, leaves: u32, joins: u32) -> Forecast {
@@ -97,27 +103,28 @@ fn merge_between_case(t: &TestRepo) -> (String, u32) {
 // ---- Merge ----
 
 #[test]
-fn merge_of_a_branch_ahead_moves_forward() {
+fn merge_of_a_branch_ahead_moves_forward_when_fast_forwarding_when_possible() {
     let t = TestRepo::new();
     let (_, f) = fast_forward_case(&t);
     assert_eq!(
-        ask(&t, ForecastKind::Merge, "refs/heads/f"),
+        ask_ff(
+            &t,
+            ForecastKind::Merge,
+            "refs/heads/f",
+            FastForward::WhenPossible
+        ),
         moves(&f, 0, 2)
     );
 }
 
 #[test]
-fn merge_with_fast_forward_off_adds_a_merge_commit() {
-    for value in ["false", "no"] {
-        let t = TestRepo::new();
-        let (a, f) = fast_forward_case(&t);
-        t.git(&["config", "merge.ff", value]);
-        assert_eq!(
-            ask(&t, ForecastKind::Merge, "refs/heads/f"),
-            adds(&[&a, &f], 2),
-            "merge.ff={value}"
-        );
-    }
+fn merge_of_a_branch_ahead_adds_a_merge_commit_when_never_fast_forwarding() {
+    let t = TestRepo::new();
+    let (a, f) = fast_forward_case(&t);
+    assert_eq!(
+        ask_ff(&t, ForecastKind::Merge, "refs/heads/f", FastForward::Never),
+        adds(&[&a, &f], 2)
+    );
 }
 
 #[test]
@@ -126,31 +133,26 @@ fn merge_of_an_ancestor_changes_nothing() {
     commits(&t, "base", 1);
     t.git(&["branch", "f"]);
     commits(&t, "main", 2);
-    assert_eq!(
-        ask(&t, ForecastKind::Merge, "refs/heads/f"),
-        Forecast::Nothing
-    );
+    for ff in [FastForward::Never, FastForward::WhenPossible] {
+        assert_eq!(
+            ask_ff(&t, ForecastKind::Merge, "refs/heads/f", ff),
+            Forecast::Nothing,
+            "{ff:?}"
+        );
+    }
 }
 
 #[test]
 fn merge_of_a_diverged_branch_adds_a_merge_commit() {
     let t = TestRepo::new();
     let (main, f) = diverged_case(&t);
-    assert_eq!(
-        ask(&t, ForecastKind::Merge, "refs/heads/f"),
-        adds(&[&main, &f], 3)
-    );
-}
-
-#[test]
-fn merge_of_a_diverged_branch_with_fast_forward_only_is_unknown() {
-    let t = TestRepo::new();
-    diverged_case(&t);
-    t.git(&["config", "merge.ff", "only"]);
-    assert_eq!(
-        ask(&t, ForecastKind::Merge, "refs/heads/f"),
-        Forecast::Unknown
-    );
+    for ff in [FastForward::Never, FastForward::WhenPossible] {
+        assert_eq!(
+            ask_ff(&t, ForecastKind::Merge, "refs/heads/f", ff),
+            adds(&[&main, &f], 3),
+            "{ff:?}"
+        );
+    }
 }
 
 #[test]
@@ -178,12 +180,16 @@ fn merge_with_signatures_verified_is_unknown() {
 #[test]
 fn merge_of_an_annotated_tag_follows_it_to_its_commit() {
     let t = TestRepo::new();
-    let (_, f) = fast_forward_case(&t);
+    let (a, f) = fast_forward_case(&t);
     t.git(&["tag", "-a", "v1", "-m", "annotated", &f]);
     assert!(matches!(
-        ask(&t, ForecastKind::Merge, "refs/tags/v1"),
+        ask_ff(&t, ForecastKind::Merge, "refs/tags/v1", FastForward::WhenPossible),
         Forecast::Moves { to, .. } if to == f
     ));
+    assert_eq!(
+        ask_ff(&t, ForecastKind::Merge, "refs/tags/v1", FastForward::Never),
+        adds(&[&a, &f], 2)
+    );
 }
 
 /// `fast_forward_case`, then an annotated tag `v1` at `f`'s commit renamed to `renamed`
@@ -198,24 +204,128 @@ fn renamed_tag_case(t: &TestRepo) -> (String, String) {
 }
 
 #[test]
-fn merge_of_a_renamed_annotated_tag_that_would_move_is_unknown() {
+fn merge_of_a_renamed_annotated_tag_that_could_move_is_unknown_or_a_merge_commit() {
     let t = TestRepo::new();
-    renamed_tag_case(&t);
+    let (a, f) = renamed_tag_case(&t);
     assert_eq!(
-        ask(&t, ForecastKind::Merge, "refs/tags/renamed"),
+        ask_ff(
+            &t,
+            ForecastKind::Merge,
+            "refs/tags/renamed",
+            FastForward::WhenPossible
+        ),
         Forecast::Unknown
+    );
+    assert_eq!(
+        ask_ff(
+            &t,
+            ForecastKind::Merge,
+            "refs/tags/renamed",
+            FastForward::Never
+        ),
+        adds(&[&a, &f], 2)
     );
 }
 
-#[test]
-fn merge_with_fast_forward_only_and_nothing_ahead_moves() {
-    let t = TestRepo::new();
-    let (_, f) = fast_forward_case(&t);
-    t.git(&["config", "merge.ff", "only"]);
-    assert_eq!(
-        ask(&t, ForecastKind::Merge, "refs/heads/f"),
-        moves(&f, 0, 2)
-    );
+/// The shapes of the merge matrix: `f` against `main`.
+#[derive(Clone, Copy, Debug)]
+enum Shape {
+    /// `f` two commits ahead: a merge could fast-forward.
+    Ahead,
+    /// `f` an ancestor of `main`: nothing to merge.
+    Merged,
+    /// Both have commits of their own, in different files.
+    Diverged,
+    /// Both changed the same line of `a.txt`.
+    Conflicting,
+}
+
+/// Builds `shape` in `t`; returns `main`'s commit, `f`'s, and how many commits `f` brings in.
+fn shape(t: &TestRepo, shape: Shape) -> (String, String, u32) {
+    match shape {
+        Shape::Ahead => {
+            let (a, f) = fast_forward_case(t);
+            (a, f, 2)
+        }
+        Shape::Merged => {
+            let f = commits(t, "base", 1).remove(0);
+            t.git(&["branch", "f"]);
+            let main = commits(t, "main", 2).remove(1);
+            (main, f, 0)
+        }
+        Shape::Diverged => {
+            let (main, f) = diverged_case(t);
+            (main, f, 3)
+        }
+        Shape::Conflicting => {
+            t.write("a.txt", b"base\n");
+            t.commit("base");
+            t.git(&["checkout", "-q", "-b", "f"]);
+            t.write("a.txt", b"theirs\n");
+            let f = t.commit("theirs");
+            t.git(&["checkout", "-q", "main"]);
+            t.write("a.txt", b"ours\n");
+            let main = t.commit("ours");
+            (main, f, 1)
+        }
+    }
+}
+
+/// Every shape, under every `merge.ff` a repository may set (which the app no longer
+/// reads) and both ways of treating a fast-forward: the forecast is what the app's own
+/// merge then does.
+#[tokio::test(flavor = "current_thread")]
+async fn merge_forecasts_what_the_merge_then_does() {
+    let shapes = [
+        Shape::Ahead,
+        Shape::Merged,
+        Shape::Diverged,
+        Shape::Conflicting,
+    ];
+    for config in [
+        None,
+        Some("true"),
+        Some("false"),
+        Some("only"),
+        Some("nonsense"),
+    ] {
+        for ff in [FastForward::Never, FastForward::WhenPossible] {
+            for case in shapes {
+                let at = format!("{case:?}, {ff:?}, merge.ff={config:?}");
+                let t = TestRepo::new();
+                let (main, f, joins) = shape(&t, case);
+                if let Some(value) = config {
+                    t.git(&["config", "merge.ff", value]);
+                }
+                let expected = match (case, ff) {
+                    (Shape::Merged, _) => Forecast::Nothing,
+                    (Shape::Ahead, FastForward::WhenPossible) => moves(&f, 0, joins),
+                    _ => adds(&[&main, &f], joins),
+                };
+                let forecast = ask_ff(&t, ForecastKind::Merge, "refs/heads/f", ff);
+                assert_eq!(forecast, expected, "{at}");
+
+                let (writer, _) = t.writer();
+                let outcome = writer.merge("f", ff).await.unwrap();
+                match forecast {
+                    Forecast::Nothing => assert_eq!(head(&t), main, "{at}"),
+                    Forecast::Moves { to, .. } => assert_eq!(head(&t), to, "{at}"),
+                    Forecast::Adds { parents, .. } if outcome == OpOutcome::Conflicts => {
+                        // Stopped on the conflict: committing the resolution makes that commit.
+                        assert_eq!(head(&t), parents[0], "{at}");
+                        assert_eq!(t.git(&["rev-parse", "MERGE_HEAD"]), parents[1], "{at}");
+                    }
+                    Forecast::Adds { parents, .. } => {
+                        assert_ne!(head(&t), main, "{at}: a new commit");
+                        assert_eq!(head_parents(&t), parents, "{at}");
+                    }
+                    other => panic!("{at}: {other:?}"),
+                }
+                let stops = matches!(case, Shape::Conflicting);
+                assert_eq!(outcome == OpOutcome::Conflicts, stops, "{at}");
+            }
+        }
+    }
 }
 
 // ---- Rebase ----
@@ -428,7 +538,13 @@ fn a_merge_across_the_edge_of_a_shallow_clone_is_unknown() {
     );
     let repo = memegit_core::Repo::open(&clone).unwrap();
     assert_eq!(
-        forecast(&repo, ForecastKind::Merge, "refs/heads/f").unwrap(),
+        forecast(
+            &repo,
+            ForecastKind::Merge,
+            "refs/heads/f",
+            FastForward::Never
+        )
+        .unwrap(),
         Forecast::Unknown
     );
 }
@@ -438,7 +554,10 @@ fn merge_of_a_descendant_from_a_detached_head_moves() {
     let t = TestRepo::new();
     let (a, f) = fast_forward_case(&t);
     t.git(&["checkout", "-q", "--detach", &a]);
-    assert_eq!(ask(&t, ForecastKind::Merge, &f), moves(&f, 0, 2));
+    assert_eq!(
+        ask_ff(&t, ForecastKind::Merge, &f, FastForward::WhenPossible),
+        moves(&f, 0, 2)
+    );
 }
 
 #[test]
@@ -450,7 +569,7 @@ fn a_rev_that_is_a_tree_or_names_nothing_is_an_error() {
     for kind in KINDS {
         for rev in [tree.as_str(), missing.as_str(), "refs/heads/nope", ""] {
             assert!(
-                forecast(&t.repo(), kind, rev).is_err(),
+                forecast(&t.repo(), kind, rev, FastForward::Never).is_err(),
                 "{kind:?} of {rev:?}"
             );
         }
@@ -506,12 +625,12 @@ fn head_parents(t: &TestRepo) -> Vec<String> {
         .collect()
 }
 
-/// Runs the app's own command for `kind` on `rev` and checks that what Git did is in the
-/// class of `forecast`.
-fn check_truth(t: &TestRepo, kind: ForecastKind, rev: &str, forecast: &Forecast) {
+/// Runs the app's own command for `kind` on `rev` (a merge treating a fast-forward as
+/// `ff` says) and checks that what Git did is in the class of `forecast`.
+fn check_truth(t: &TestRepo, kind: ForecastKind, rev: &str, ff: FastForward, forecast: &Forecast) {
     let before = head(t);
     let args: Vec<&str> = match kind {
-        ForecastKind::Merge => vec!["merge", "--no-edit", "--end-of-options", rev],
+        ForecastKind::Merge => vec!["merge", ff.flag(), "--no-edit", "--end-of-options", rev],
         ForecastKind::Rebase => vec!["rebase", "--end-of-options", rev],
         ForecastKind::CherryPick => vec!["cherry-pick", "--end-of-options", rev],
         ForecastKind::Revert => vec!["revert", "--no-edit", "--end-of-options", rev],
@@ -553,27 +672,41 @@ fn check_truth(t: &TestRepo, kind: ForecastKind, rev: &str, forecast: &Forecast)
     }
 }
 
-/// Asks the forecast, checks it is `expected` in class, and runs Git to check it.
+/// Asks the forecast, checks it is `expected` in class, and runs Git to check it. A merge
+/// never fast-forwards, the app's default.
 fn truth(t: &TestRepo, kind: ForecastKind, rev: &str, expected: fn(&Forecast) -> bool) {
-    let f = ask(t, kind, rev);
-    assert!(expected(&f), "{kind:?} of {rev}: {f:?}");
-    check_truth(t, kind, rev, &f);
+    truth_ff(t, kind, rev, FastForward::Never, expected);
+}
+
+fn truth_ff(
+    t: &TestRepo,
+    kind: ForecastKind,
+    rev: &str,
+    ff: FastForward,
+    expected: fn(&Forecast) -> bool,
+) {
+    let f = ask_ff(t, kind, rev, ff);
+    assert!(expected(&f), "{kind:?} of {rev}, {ff:?}: {f:?}");
+    check_truth(t, kind, rev, ff, &f);
 }
 
 #[test]
-fn truth_merge_moves() {
+fn truth_merge_moves_when_fast_forwarding_when_possible() {
     let t = TestRepo::new();
     fast_forward_case(&t);
-    truth(&t, ForecastKind::Merge, "refs/heads/f", |f| {
-        matches!(f, Forecast::Moves { .. })
-    });
+    truth_ff(
+        &t,
+        ForecastKind::Merge,
+        "refs/heads/f",
+        FastForward::WhenPossible,
+        |f| matches!(f, Forecast::Moves { .. }),
+    );
 }
 
 #[test]
-fn truth_merge_adds_with_fast_forward_off() {
+fn truth_merge_adds_when_never_fast_forwarding() {
     let t = TestRepo::new();
     fast_forward_case(&t);
-    t.git(&["config", "merge.ff", "false"]);
     truth(&t, ForecastKind::Merge, "refs/heads/f", |f| {
         matches!(f, Forecast::Adds { .. })
     });
@@ -584,9 +717,13 @@ fn truth_merge_of_an_annotated_tag_in_its_own_place_moves() {
     let t = TestRepo::new();
     let (_, f) = fast_forward_case(&t);
     t.git(&["tag", "-a", "v1", "-m", "annotated", &f]);
-    truth(&t, ForecastKind::Merge, "refs/tags/v1", |f| {
-        matches!(f, Forecast::Moves { .. })
-    });
+    truth_ff(
+        &t,
+        ForecastKind::Merge,
+        "refs/tags/v1",
+        FastForward::WhenPossible,
+        |f| matches!(f, Forecast::Moves { .. }),
+    );
     assert_eq!(head(&t), f, "HEAD's commit is the tag's commit");
 }
 
@@ -594,7 +731,7 @@ fn truth_merge_of_an_annotated_tag_in_its_own_place_moves() {
 fn truth_merge_of_a_renamed_annotated_tag_makes_a_merge_commit() {
     let t = TestRepo::new();
     let (a, f) = renamed_tag_case(&t);
-    assert!(t.try_git(&["merge", "--no-edit", "--end-of-options", "renamed"]));
+    assert!(t.try_git(&["merge", "--ff", "--no-edit", "--end-of-options", "renamed"]));
     assert_eq!(head_parents(&t), vec![a, f], "a commit with two parents");
 }
 
@@ -692,11 +829,14 @@ fn truth_merge_of_an_unrelated_history_changes_nothing() {
     let t = TestRepo::new();
     unrelated_case(&t);
     let before = head(&t);
-    t.try_git(&[
-        "merge",
-        "--no-edit",
-        "--end-of-options",
-        "refs/heads/orphan",
-    ]);
+    for flag in ["--no-ff", "--ff"] {
+        t.try_git(&[
+            "merge",
+            flag,
+            "--no-edit",
+            "--end-of-options",
+            "refs/heads/orphan",
+        ]);
+    }
     assert_eq!(head(&t), before, "Git refuses unrelated histories");
 }
