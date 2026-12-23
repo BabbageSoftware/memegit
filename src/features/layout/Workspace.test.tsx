@@ -26,6 +26,8 @@ const commands = vi.hoisted(() => ({
   forecast: vi.fn(),
   fileRead: vi.fn(),
   githubRemoteCheck: vi.fn(),
+  // Not connected to GitHub: no `Choose from GitHub…` in the address dialogs.
+  githubStatus: vi.fn(() => Promise.resolve(null)),
   remoteAdd: vi.fn(),
   remoteSetActive: vi.fn(),
   remoteLook: vi.fn(),

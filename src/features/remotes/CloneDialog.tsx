@@ -7,12 +7,14 @@
  * re-reads the tabs. On failure or cancel the core leaves nothing behind.
  *
  * The address is sent with surrounding spaces trimmed and otherwise as typed. Mounted
- * only while open. When the clone fails, its notice offers to open this dialog again
+ * only while open. `Choose from GitHub…` (when connected with the permission) fills the
+ * address as typing would. When the clone fails, its notice offers to open this dialog again
  * with the same address and folder (`onRetry`), so nothing has to be typed again.
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
+import { ChooseFromGithub } from "../github/ChooseFromGithub";
 import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
 import { cloneRepo } from "./ops";
@@ -129,7 +131,8 @@ export function CloneDialog({ onClose, onCloned, initial, onRetry }: Props) {
         <h2 id={titleId} className="font-semibold">
           Clone a repository
         </h2>
-        <label className="flex flex-col gap-1">
+        <div className="flex items-end gap-2">
+        <label className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="text-xs text-fg-muted">Address (https://, ssh://, git://, file:// or user@host:path)</span>
           <input
             ref={input}
@@ -143,6 +146,8 @@ export function CloneDialog({ onClose, onCloned, initial, onRetry }: Props) {
             className="rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent"
           />
         </label>
+        <ChooseFromGithub onPick={setAddress} />
+        </div>
         {shape !== "none" && (
           <p id={hintId} className="text-xs text-fg-muted">
             {shape === "password"

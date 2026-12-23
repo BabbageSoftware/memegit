@@ -4,7 +4,11 @@
  * - Not set up in this build (no client id): one sentence, nothing offered.
  * - Not connected: `Connect to GitHub`, which opens the connect dialog; a notice when
  *   GitHub stopped accepting the last sign-in.
- * - Connected: `Connected as LOGIN` and `Disconnect`; with no key, `Generate an SSH key
+ * - Connected: `Connected as LOGIN` and `Disconnect`; under them, when the sign-in
+ *   cannot list repositories (connected before memegit asked for `repo`, or GitHub
+ *   refused a listing for want of it), `memegit cannot list your repositories yet.` and
+ *   `Connect again`, which runs the same connect: the old sign-in stays until the new one
+ *   arrives, and cancelling keeps it. With no key, `Generate an SSH key
  *   and add it to GitHub`; with one, `SSH key added to GitHub`, its fingerprint and
  *   `Remove key`. The key stays (and is shown) after a disconnect.
  *
@@ -19,9 +23,10 @@ import { notifyError } from "../oplog/Notice";
 import { ConnectDialog } from "./ConnectDialog";
 
 export const NOT_SET_UP = "GitHub sign-in is not set up in this build.";
+export const CANNOT_LIST = "memegit cannot list your repositories yet.";
 export const KEY_REMOVED = "The key is still listed on GitHub. Delete it there: github.com/settings/keys.";
 
-type Status = Pick<GithubStatus, "set_up" | "connected" | "login" | "key_fingerprint" | "notice">;
+type Status = Pick<GithubStatus, "set_up" | "connected" | "login" | "key_fingerprint" | "notice" | "can_list">;
 
 /** Only the fields the section shows, whatever else arrives. */
 function pick(s: GithubStatus): Status {
@@ -31,6 +36,7 @@ function pick(s: GithubStatus): Status {
     login: s.login ?? null,
     key_fingerprint: s.key_fingerprint ?? null,
     notice: s.notice ?? null,
+    can_list: s.can_list === true,
   };
 }
 
@@ -100,6 +106,14 @@ export function GithubSection({ top }: { top: boolean }) {
             <div>
               <button type="button" className={button} onClick={() => top && setConnecting(true)}>
                 Connect to GitHub
+              </button>
+            </div>
+          )}
+          {status.connected && !status.can_list && (
+            <div className="flex items-center gap-2">
+              <span className="flex-1 text-xs text-fg-muted">{CANNOT_LIST}</span>
+              <button type="button" className={button} disabled={busy} onClick={() => top && setConnecting(true)}>
+                Connect again
               </button>
             </div>
           )}

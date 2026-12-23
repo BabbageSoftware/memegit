@@ -16,16 +16,19 @@ const notices = vi.hoisted(() => ({ errors: [] as unknown[] }));
 vi.mock("../../ipc/bindings", () => ({ commands }));
 vi.mock("../oplog/Notice", () => ({ notifyError: (e: unknown) => notices.errors.push(e) }));
 
-import { NOT_SET_UP, KEY_REMOVED, GithubSection } from "./GithubSection";
+import { NOT_SET_UP, KEY_REMOVED, CANNOT_LIST, GithubSection } from "./GithubSection";
 import { ConnectDialog, POLL_MS, STOPPED } from "./ConnectDialog";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
-const status = (s: Partial<{ set_up: boolean; connected: boolean; login: string | null; key_fingerprint: string | null; notice: string | null }>) => ({
+const status = (
+  s: Partial<{ set_up: boolean; connected: boolean; login: string | null; key_fingerprint: string | null; notice: string | null; can_list: boolean }>,
+) => ({
   set_up: true,
   connected: false,
   login: null,
   key_fingerprint: null,
   notice: null,
+  can_list: false,
   ...s,
 });
 const FP = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
@@ -233,4 +236,33 @@ test("a refused start says why in the dialog", async () => {
   await settle();
   expect(screen.getByRole("alert").textContent).toBe(NOT_SET_UP);
   expect(commands.githubConnectStatus).not.toHaveBeenCalled();
+});
+
+test("connected without the repo permission: the sentence and Connect again, which runs the connect flow", async () => {
+  commands.githubStatus.mockResolvedValue(status({ connected: true, login: "octocat" }));
+  commands.githubConnectStatus.mockResolvedValue("Starting");
+  render(<GithubSection top />);
+  await settle();
+  expect(CANNOT_LIST).toBe("memegit cannot list your repositories yet.");
+  const line = screen.getByText(CANNOT_LIST);
+  // Under `Connected as LOGIN`.
+  expect(screen.getByText("Connected as octocat").compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Connect again" }));
+  await settle();
+  expect(commands.githubConnectStart).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("dialog", { name: "Connect to GitHub" })).toBeTruthy();
+  // Cancelling keeps the sign-in: still connected, nothing disconnected.
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(commands.githubConnectCancel).toHaveBeenCalledWith(7);
+  expect(commands.githubDisconnect).not.toHaveBeenCalled();
+  expect(screen.getByText("Connected as octocat")).toBeTruthy();
+});
+
+test("connected with the repo permission: no sentence, no Connect again", async () => {
+  commands.githubStatus.mockResolvedValue(status({ connected: true, login: "octocat", can_list: true }));
+  render(<GithubSection top />);
+  await settle();
+  expect(screen.queryByText(CANNOT_LIST)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Connect again" })).toBeNull();
 });
