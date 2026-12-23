@@ -78,3 +78,19 @@ test("the background is the cool slate of each theme", () => {
   expect(theme("dark")["--mg-bg"]).toBe("#1b1e25");
   expect(theme("light")["--mg-bg"]).toBe("#f7f8fa");
 });
+
+test("the root keeps the browser's 16 px, so Tailwind's rem sizes keep their pixels", () => {
+  const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const m of rules.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selectors = m[1].split(",").map((s) => s.trim());
+    if (selectors.some((s) => s === "html" || s === ":root")) {
+      expect(m[2], `${m[1].trim()} sets a font size`).not.toMatch(/font-size/);
+    }
+  }
+});
+
+test("the UI's 13 px comes from the type scale: text-sm is 13 px on a 20 px line", () => {
+  expect(css).toMatch(/--text-sm:\s*0\.8125rem\s*;/);
+  expect(css).toMatch(/--text-sm--line-height:\s*calc\(1\.25 \/ 0\.8125\)\s*;/);
+  expect(css).toMatch(/body\s*\{[^}]*font-size:\s*0\.8125rem\s*;/);
+});

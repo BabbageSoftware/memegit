@@ -16,6 +16,12 @@
   --color-ok: var(--mg-ok);
 }
 
+/* text-sm is the UI's 13 px on a 20 px line; text-xs keeps Tailwind's 12 px. */
+@theme {
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: calc(1.25 / 0.8125);
+}
+
 :root[data-theme="light"] {
   color-scheme: light;
   --mg-bg: #f7f8fa;
@@ -71,10 +77,13 @@
   --mg-diff-del: color-mix(in srgb, var(--mg-lane-5) 16%, transparent);
 }
 
-/* The interface's type: the system face at 13 px. */
+/* The interface's type: the system face. The root keeps the browser's 16 px, because
+   Tailwind's sizes are in rem; the UI's 13 px comes from the type scale and the body. */
 html {
   font-family: var(--mg-font-ui);
-  font-size: 13px;
+}
+body {
+  font-size: 0.8125rem;
 }
 
 /* Operation log rows: off-screen rows skip layout and painting, for up to the 500
