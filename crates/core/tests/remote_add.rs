@@ -109,46 +109,73 @@ async fn the_same_name_again_is_refused_and_nothing_changes() {
     assert_changed_nothing(&writer);
 }
 
+/// The refusal of a name outside the rule, the name shown as `shown`.
+fn invalid(shown: &str) -> String {
+    format!("{shown} is not a valid remote name: use letters, digits, \".\", \"_\" and \"-\".")
+}
+
 #[tokio::test(flavor = "current_thread")]
-async fn a_name_that_is_an_option_or_a_path_is_refused_before_git_runs() {
+async fn a_name_outside_the_rule_is_refused_before_git_runs() {
     let long = "a".repeat(300);
-    let names = [
-        "-f",
-        "--mirror=push",
-        "a/b",
-        "..",
-        "",
-        long.as_str(),
-        ".hidden",
-        "a..b",
-        "a b",
-        "a\nb",
-        "a:b",
-        "a~1",
-        "x.lock",
-        "--",
-        "-",
+    let cut = format!("\"{}…\"", "a".repeat(40));
+    let names: Vec<(&str, String)> = vec![
+        ("a]b", r#""a]b""#.into()),
+        ("x\"]", r#""x\"]""#.into()),
+        ("a[b", r#""a[b""#.into()),
+        ("a b", r#""a b""#.into()),
+        ("a\"b", r#""a\"b""#.into()),
+        ("a\\b", r#""a\\b""#.into()),
+        ("a\nb", r#""a\nb""#.into()),
+        ("a\tb", r#""a\tb""#.into()),
+        ("o\u{202e}x", r#""o\u{202e}x""#.into()),
+        ("HEAD", r#""HEAD""#.into()),
+        ("head", r#""head""#.into()),
+        ("@", r#""@""#.into()),
+        ("origin.", r#""origin.""#.into()),
+        (".x", r#"".x""#.into()),
+        ("x.lock", r#""x.lock""#.into()),
+        ("a..b", r#""a..b""#.into()),
+        ("-f", r#""-f""#.into()),
+        ("--mirror=push", r#""--mirror=push""#.into()),
+        ("a/b", r#""a/b""#.into()),
+        ("..", r#""..""#.into()),
+        ("", r#""""#.into()),
+        (long.as_str(), cut),
+        (".hidden", r#"".hidden""#.into()),
+        ("a:b", r#""a:b""#.into()),
+        ("a~1", r#""a~1""#.into()),
+        ("--", r#""--""#.into()),
+        ("-", r#""-""#.into()),
+        ("é", r#""é""#.into()),
     ];
-    for name in names {
+    for (name, shown) in names {
         let repo = TestRepo::new();
         let (writer, oplog) = repo.writer();
         let err = writer.remote_add(name, URL).await.unwrap_err();
-        assert!(
-            err.message.ends_with('.') && err.message.contains("remote name"),
-            "{name:?}: {err:?}"
-        );
+        assert_eq!(err.message, invalid(&shown), "{name:?}");
         assert_eq!(remotes(&repo), Vec::<String>::new(), "{name:?}");
         assert_eq!(remote_config(&repo), "", "{name:?}");
         assert!(
-            !oplog
-                .list()
-                .iter()
-                .any(|e| e.command.contains("remote add")),
-            "{name:?}: {}",
+            oplog.list().is_empty(),
+            "{name:?}: no Git command runs: {}",
             logged(&oplog)
         );
         assert_changed_nothing(&writer);
         assert_eq!(writer.steps().steps.len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn every_name_the_rule_accepts_can_be_added_and_undone() {
+    let longest = "a".repeat(255);
+    for name in ["origin", "my.remote_2-x", "A1.b-c_d", longest.as_str()] {
+        let repo = TestRepo::new();
+        let (writer, _) = repo.writer();
+        writer.remote_add(name, URL).await.unwrap();
+        assert_eq!(remotes(&repo), [name], "{name:?}");
+        common::undo_newest(&writer).await.unwrap();
+        assert_eq!(remotes(&repo), Vec::<String>::new(), "{name:?}");
+        assert_eq!(remote_config(&repo), "", "{name:?}");
     }
 }
 
