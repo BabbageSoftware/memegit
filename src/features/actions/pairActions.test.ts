@@ -95,6 +95,19 @@ describe("pairEntries with a target", () => {
     }
   });
 
+  test("a tag named like a local branch says tag NAME in the first two entries; nothing else changes", () => {
+    const named: DragSource = { kind: "Ref", target: { kind: "Tag", name: "main", oid: oid("f") } };
+    const withTag: Workbench = { ...bench, refs: () => ({ ...REFS, tags: [...REFS.tags, { name: "main", oid: oid("f") }] }) };
+    expect(pairEntries(withTag, named, null, { name: "release" }).map((a) => a.label)).toEqual([
+      "Switch to release, then merge tag main into it",
+      "Switch to release, then rebase it onto tag main",
+      "Switch to release, then merge main into it",
+    ]);
+    // A tag no local branch is named like, and a branch, keep their words.
+    expect(pairEntries(withTag, tag, null, { name: "release" }).map((a) => a.label)[0]).toBe("Switch to release, then merge v1 into it");
+    expect(pairEntries(withTag, feature, null, { name: "release" }).map((a) => a.label)[0]).toBe("Switch to release, then merge feature into it");
+  });
+
   test("the current branch onto another branch: its two entries, no third", () => {
     expect(pairEntries(bench, main, null, { name: "release" }).map(shown)).toEqual([
       { id: "pair.switch.merge", label: "Switch to release, then merge main into it", title: TITLE, disabled: null, ghost: undefined, preview: null },

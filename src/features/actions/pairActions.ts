@@ -81,9 +81,12 @@ function switchFirst(bench: Workbench, source: DragSource, busy: string | null, 
   const a = source.target;
   if (a.kind === "Stash" || (a.kind === "Local" && a.name === b)) return [];
   const full = fullName(a)!;
+  // A tag named like a local branch says so, or the first entry and the third (merging
+  // that branch) would read the same.
+  const shown = a.kind === "Tag" && (bench.refs()?.locals.some((l) => l.name === a.name) ?? false) ? `tag ${a.name}` : a.name;
   const entries = [
-    entry("pair.switch.merge", `Switch to ${b}, then merge ${a.name} into it`, null, writeLabels.merge(a.name), () => mergeInto(bench, full, a.name)),
-    entry("pair.switch.rebase", `Switch to ${b}, then rebase it onto ${a.name}`, null, writeLabels.rebase(a.name), () => rebaseOnto(bench, full, a.name)),
+    entry("pair.switch.merge", `Switch to ${b}, then merge ${shown} into it`, null, writeLabels.merge(a.name), () => mergeInto(bench, full, a.name)),
+    entry("pair.switch.rebase", `Switch to ${b}, then rebase it onto ${shown}`, null, writeLabels.rebase(a.name), () => rebaseOnto(bench, full, a.name)),
   ];
   // The current branch C merged into B, whatever was dragged: absent with no current branch
   // (detached or unborn), and when the dragged thing is C (the first entry already says it).
