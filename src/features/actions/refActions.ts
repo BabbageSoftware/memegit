@@ -26,6 +26,9 @@ import { checkedOutAt, goneText, HERE, lockedText, mainBranchText, openWorktree,
 import { oneLine } from "../oplog/text";
 import { MAX_PRIORITY, priorityOf, setPriority } from "../priority/priority";
 import { mergePreview } from "../settings/fastForward";
+import { finishAction } from "../flow/flowActions";
+import { flowOf, kindOf, ready } from "../flow/flow";
+import { pushTagRepo } from "../remotes/ops";
 import type { WorkspaceContext } from "./context";
 import { branchRemoteActions, remoteDisabled } from "./repoActions";
 import type { Action, Entry, RefPicker } from "./types";
@@ -113,7 +116,9 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
   if (target.kind === "Local") {
     // Pull NAME and Push NAME, on the current branch too.
     const remote = branchRemoteActions(bench, name, busy);
-    const priority = priorityEntries(bench, name);
+    // Finish feature NAME… on a flow branch, before the priority entries, in each shape.
+    const finish = finishAction(bench, name, busy);
+    const priority: Entry[] = [...(finish ? ["separator" as const, finish] : []), ...priorityEntries(bench, name)];
     if (target.isHead) return [...remote, "separator", newBranch, rename(), ...priority];
     // Checked out in another worktree, as the references read says: known before Git runs.
     const elsewhere = refs?.locals.find((b) => b.name === name)?.worktree ?? null;
@@ -198,6 +203,15 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       preview: "CheckoutDetached",
       run: () => checkout(bench, oid, name),
     }),
+    "separator",
+    {
+      kind: "run",
+      id: "tag.push",
+      label: `Push tag ${name}`,
+      disabled: remoteDisabled(refs, busy),
+      preview: "PushTag",
+      run: () => void pushTagRepo(bench.repoId, name),
+    },
   ];
 }
 
@@ -346,6 +360,7 @@ export function refPickers(ws: WorkspaceContext, busy: string | null): RefPicker
   // Lists the configured remotes; with none, there is nothing to choose, as Fetch says.
   const overRemotes = (p: RefPicker): RefPicker => ({ ...p, disabled: remoteDisabled(bench.refs(), busy), over: "remotes" });
   const isRemote = (t: RefTarget) => t.kind === "RemoteRepo";
+  const flowReady = ready(flowOf(bench.refs()));
 
   return [
     overRemotes(picker("remote.setActive", "Set the active remote…", "Set the active remote: choose a remote", "RemoteSetActive", isRemote)),
@@ -370,7 +385,11 @@ export function refPickers(ws: WorkspaceContext, busy: string | null): RefPicker
     picker("ref.branch", "New branch from…", "New branch from: choose a reference", "BranchCreateSwitch", (t) => t.kind !== "Stash" && t.kind !== "RemoteRepo" && t.kind !== "Worktree"),
     picker("ref.rename", "Rename a branch…", "Rename: choose a branch", "BranchRename", (t) => t.kind === "Local"),
     picker("ref.delete", "Delete a branch…", "Delete: choose a branch", "BranchDelete", (t) => t.kind === "Local" && !isCurrent(t), true),
+    ...(flowReady
+      ? [picker("flow.finish", "Git flow: finish a branch…", "Finish: choose a branch", null, (t) => t.kind === "Local" && kindOf(flowOf(bench.refs()), t.name) !== null)]
+      : []),
     picker("ref.checkout", "Check out a tag…", "Check out: choose a tag", "CheckoutDetached", (t) => t.kind === "Tag"),
+    { ...picker("tag.push", "Push a tag…", "Push: choose a tag", "PushTag", (t) => t.kind === "Tag"), disabled: remoteDisabled(bench.refs(), busy) },
     picker("stash.apply", "Apply a stash…", "Apply: choose a stash", "StashApply", (t) => t.kind === "Stash"),
     picker("stash.pop", "Pop a stash…", "Pop: choose a stash", "StashPop", (t) => t.kind === "Stash"),
     picker("stash.drop", "Drop a stash…", "Drop: choose a stash", "StashDrop", (t) => t.kind === "Stash", true),

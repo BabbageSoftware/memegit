@@ -3,11 +3,15 @@
  * from the same entries, under their own labels (`Start a feature…` in the menu,
  * `Git flow: start a feature…` in the palette). Each opens a dialog, so none has a
  * preview; each waits while a write of the repository runs, as the toolbar's buttons do.
+ * `Finish feature NAME…` is the same entry in a flow branch's menu and in the toolbar's.
  */
 import type { FlowKind } from "../../ipc/bindings";
 import type { Action, Entry } from "../actions/types";
-import type { Workbench } from "../refs/actions";
-import { FIRST_COMMIT, KIND_WORD, KINDS, flowOf, missingBranch, ready } from "./flow";
+import { currentStatus } from "../changes/statusStore";
+import { headName, type Workbench } from "../refs/actions";
+import { checkedOutAt } from "../worktrees/worktrees";
+import { finishBlocked } from "./finish";
+import { FIRST_COMMIT, KIND_WORD, KINDS, flowOf, kindOf, missingBranch, ready } from "./flow";
 
 /** Set up, or the settings once set up (`flow.setup` both times); waits for a first commit. */
 function setupAction(bench: Workbench, busy: string | null, label: string): Action {
@@ -34,6 +38,26 @@ function startAction(bench: Workbench, busy: string | null, kind: FlowKind, labe
   };
 }
 
+/**
+ * `Finish feature NAME…` (release, hotfix) for local branch `branch`, or null when it is not
+ * a flow branch. Waits while a write runs; refused, with the reason, when the branch is
+ * checked out in another worktree or `finishBlocked` says so. Opens the finish dialog.
+ */
+export function finishAction(bench: Workbench, branch: string, busy: string | null): Action | null {
+  const refs = bench.refs();
+  const kind = kindOf(flowOf(refs), branch);
+  if (kind === null) return null;
+  const elsewhere = refs?.locals.find((b) => b.name === branch)?.worktree ?? null;
+  return {
+    kind: "run",
+    id: "flow.finish",
+    label: `Finish ${KIND_WORD[kind.kind]} ${kind.name}…`,
+    disabled: busy ?? (elsewhere !== null ? checkedOutAt(elsewhere) : finishBlocked(refs, currentStatus(bench.repoId))),
+    preview: null,
+    run: () => bench.openDialog({ kind: "FlowFinish", branch }),
+  };
+}
+
 /** The toolbar's `Git flow` menu: set up; or the missing branch and the settings; or the starts and the settings. */
 export function flowMenuEntries(bench: Workbench, busy: string | null): Entry[] {
   const flow = flowOf(bench.refs());
@@ -43,10 +67,13 @@ export function flowMenuEntries(bench: Workbench, busy: string | null): Entry[] 
     return [{ kind: "run", id: "flow.missing", label, disabled: busy ?? label, preview: null, run: () => {} }, setupAction(bench, busy, "Git flow settings…")];
   }
   if (!ready(flow)) return [setupAction(bench, busy, "Set up git flow…")];
+  const head = bench.refs()?.head;
+  const onBranch = head !== undefined && "Branch" in head && head.Branch !== undefined;
+  const finish = onBranch ? finishAction(bench, headName(head), busy) : null;
   return [
     ...KINDS.map((k) => startAction(bench, busy, k, `Start a ${KIND_WORD[k]}…`)),
     "separator",
-    // Task 6: Finish feature NAME… goes here, when the current branch is a flow branch.
+    ...(finish ? [finish] : []),
     setupAction(bench, busy, "Git flow settings…"),
   ];
 }

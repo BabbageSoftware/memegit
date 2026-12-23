@@ -308,6 +308,7 @@ test("every action names the preview key of what it runs", () => {
     ["ref.rename", "BranchRename"],
     ["ref.delete", "BranchDelete"],
     ["ref.checkout", "CheckoutDetached"],
+    ["tag.push", "PushTag"],
     ["stash.apply", "StashApply"],
     ["stash.pop", "StashPop"],
     ["stash.drop", "StashDrop"],
@@ -336,7 +337,7 @@ test("every action names the preview key of what it runs", () => {
   // setting the upstream, so the row names plain Push.
   expect(pushOf(pruned)).toBe("Push");
 
-  // Git flow: set up until it is, then its settings and the three starts, after the priority branches.
+  // Git flow: set up until it is, then its settings, the three starts and the finish picker, after the priority branches.
   const flowAfterPriority = (refs: Refs_Serialize) => {
     const list = paletteActions(app, workspace({ bench: { ...bench, refs: () => refs } }));
     const at = list.findIndex((a) => a.id === "branch.priority");
@@ -349,6 +350,7 @@ test("every action names the preview key of what it runs", () => {
     ["flow.start.feature", "Git flow: start a feature…", null],
     ["flow.start.release", "Git flow: start a release…", null],
     ["flow.start.hotfix", "Git flow: start a hotfix…", null],
+    ["flow.finish", "Git flow: finish a branch…", null],
   ]);
   expect(flowAfterPriority({ ...REFS, flow: { ...FLOW, state: { MissingBranch: "develop" } } })).toEqual([["flow.setup", "Git flow: settings…", null]]);
 
@@ -402,6 +404,7 @@ test("every action names the preview key of what it runs", () => {
     ["ref.rebase", "Rebase"],
     ["ref.branch", "BranchCreateSwitch"],
     ["ref.checkout", "CheckoutDetached"],
+    ["tag.push", "PushTag"],
   ]);
   expect(menu(TARGETS[4])).toEqual([
     ["stash.apply", "StashApply"],
