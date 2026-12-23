@@ -95,6 +95,22 @@ function pullFrom(refs: Refs_Serialize | null, branch: string | null = null): { 
 }
 
 /**
+ * The Pull tip for local branch `branch`; null: the current branch, the toolbar's Pull (as
+ * Git's settings say, merge or rebase), whose words the current branch's `Pull NAME` shows
+ * too. Any other branch is pulled by a fast-forward only.
+ */
+function pullTitle(refs: Refs_Serialize | null, branch: string | null = null): string {
+  const pull = pullFrom(refs, branch);
+  if (branch === null) {
+    return pull
+      ? `Pull ${oneLine(pull.branch)} from ${oneLine(pull.remote)} into the current branch, as your Git settings say (merge or rebase)`
+      : "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)";
+  }
+  const name = oneLine(branch);
+  return pull ? `Pull ${oneLine(pull.branch)} from ${oneLine(pull.remote)} into ${name} (fast-forward only)` : `Pull into ${name} (fast-forward only)`;
+}
+
+/**
  * The command a remote action runs, filled in: the core's own template for `key` with its
  * `<remote>` and `<refspec>` replaced by the values the core will use (the interface adds
  * no argument of its own). Null before the templates are in.
@@ -169,9 +185,7 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       kind: "run",
       id: "remote.pull",
       label: "Pull",
-      title: pull
-        ? `Pull ${oneLine(pull.branch)} from ${oneLine(pull.remote)} into the current branch, as your Git settings say (merge or rebase)`
-        : "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)",
+      title: pullTitle(refs),
       disabled: needsRemote,
       preview: pull?.fromActive ? "PullFrom" : "Pull",
       command: pullCommand(pull),
@@ -234,19 +248,12 @@ export function branchRemoteActions(bench: Workbench, branch: string, busy: stri
   const current = head !== undefined && headName(head) === branch && !("Detached" in head && head.Detached !== undefined);
   const pull = pullFrom(refs, branch);
   const push = pushPreview(refs, branch);
-  const name = oneLine(branch);
   return [
     {
       kind: "run",
       id: "ref.pull",
       label: `Pull ${branch}`,
-      title: current
-        ? pull
-          ? `Pull ${oneLine(pull.branch)} from ${oneLine(pull.remote)} into ${name}, as your Git settings say (merge or rebase)`
-          : `Pull the upstream branch into ${name}, as your Git settings say (merge or rebase)`
-        : pull
-          ? `Pull ${oneLine(pull.branch)} from ${oneLine(pull.remote)} into ${name} (fast-forward only)`
-          : `Pull into ${name} (fast-forward only)`,
+      title: pullTitle(refs, current ? null : branch),
       disabled,
       preview: current ? (pull?.fromActive ? "PullFrom" : "Pull") : "PullBranchFetch",
       command: current ? pullCommand(pull) : pull && filled("PullBranchFetch", pull.remote, `refs/heads/${pull.branch}`),

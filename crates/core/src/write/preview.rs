@@ -184,7 +184,7 @@ impl PreviewKey {
                 remote!("fetch --progress --write-fetch-head -- <remote> <refspec>")
             }
             PreviewKey::PullBranchMove => {
-                "git update-ref -m <reason> <ref> <new-commit> <old-commit>"
+                "git update-ref --no-deref -m <reason> <ref> <new-commit> <old-commit>"
             }
             PreviewKey::Push => {
                 remote!("push --progress --porcelain --no-follow-tags -- <remote> <refspec>")
@@ -517,6 +517,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
             PreviewKey::BranchRename,
             PreviewKey::BranchCreate,
             PreviewKey::DiscardTracked,
+            PreviewKey::PullBranchMove,
         ],
     ),
 ];

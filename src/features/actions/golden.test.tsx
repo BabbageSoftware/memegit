@@ -156,7 +156,7 @@ test("reference menus, idle", () => {
           "danger": false,
           "disabled": false,
           "text": "Pull main",
-          "title": "Pull main from origin into main, as your Git settings say (merge or rebase)",
+          "title": "Pull main from origin into the current branch, as your Git settings say (merge or rebase)",
         },
         {
           "danger": false,
@@ -500,7 +500,7 @@ test("reference menus, on an unborn branch", () => {
           "danger": false,
           "disabled": false,
           "text": "Pull main",
-          "title": "Pull main from origin into main, as your Git settings say (merge or rebase)",
+          "title": "Pull main from origin into the current branch, as your Git settings say (merge or rebase)",
         },
         {
           "danger": false,

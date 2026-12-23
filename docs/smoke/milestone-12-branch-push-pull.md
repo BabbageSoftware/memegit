@@ -54,7 +54,9 @@ Open `bpp` in memegit (**Open…**). Keep a Terminal open in `~/Desktop/memegit-
    - `Pull feat`: `Pull feat from origin into feat (fast-forward only)`;
    - `Push solo`: `Push solo to origin and make the remote branch its upstream`;
    - `Push other`: `Push other to origin/other; its upstream stays fork/other`;
-   - `Pull main` and `Push main`: the same words as the toolbar's `Pull` and `Push` tips.
+   - `Pull main`: `Pull main from origin into the current branch, as your Git settings say
+     (merge or rebase)`, the toolbar's `Pull` tip, word for word;
+   - `Push main`: `Push main to origin/main`, the toolbar's `Push` tip, word for word.
 5. [ ] **The palette.** Press **Cmd+K** and type `push a`: `Push a branch…` is listed. Press
    **Enter**: the list offers only the local branches (`feat`, `main`, `other`, `solo`).
    Press **Esc** twice.
