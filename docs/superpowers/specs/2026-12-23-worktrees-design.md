@@ -26,7 +26,7 @@ WORKTREES                         +
 - Chips: `main worktree` on the main one; `here` on the worktree this tab shows; `locked`; `missing` when its folder is gone. The line's tip is the full path; the main worktree's adds `The main worktree cannot be removed.`
 - The filter keeps a line by folder name or by branch name. The heading counts the lines.
 - Double-click: opens that worktree in a tab (goes to the tab when it is already open). A single click does nothing. A worktree line is neither dragged nor a drop target.
-- Menu (the `⋯` button, right-click, the context-menu key): `Open in a tab`, `Remove worktree…`. On the `here` line: only a disabled `Remove worktree…` with the reason `This tab shows this worktree. Remove it from another tab.` The main worktree has no `Remove worktree…`: it cannot be removed.
+- Menu (the `⋯` button, right-click, the context-menu key): `Open in a tab`, `Remove worktree…`. On the `here` line of a linked worktree: only a disabled `Remove worktree…` with the reason `This tab shows this worktree. Remove it from another tab.` The main worktree has no `Remove worktree…` in any tab: it cannot be removed; in its own tab its menu is a disabled `Open in a tab` (`This tab shows this worktree.`).
 - The heading's `+` opens `New worktree…`.
 
 ### New worktree
