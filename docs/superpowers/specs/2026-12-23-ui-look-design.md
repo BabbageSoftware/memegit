@@ -379,3 +379,30 @@ The five parts were built side by side; the review of the whole found what no pa
   captions; text glyphs (`×`, `⋯`, `↺ + −`) beside the drawn icons; Pull/Stash and
   Push/Pop looking alike without their captions; a covered sticky heading's button can
   hold the focus unseen.
+
+## Asked by the owner after seeing it: a file opens in the main panel
+
+The owner's words: "when file is opened, it has to be opened in main panel."
+
+- **Where.** A file chosen in the changes lists or in a commit's changed files shows its
+  diff in the centre pane, over the whole History section (search bar, heading line,
+  working row and graph). The side panels stay as they are, so the next file is one
+  press away and the chosen line stays marked.
+- **The graph underneath** stays mounted at its size and keeps its scroll position and
+  selection; it is inert while covered (no focus, no pointer). Closing the diff shows it
+  as it was, with no reload and no re-layout.
+- **The diff's bar** is a first bar like the others (30 px on `surface`, `line` under
+  it): the file's path, then the sentence it has today (`Not staged: …`, `Staged: …`,
+  `Compared with the first parent`, …), then `Close diff` at the right.
+- **Closing.** The close button; Escape while the focus is in the diff and the editor
+  did not use the key; choosing the chosen file again if that closes it today. Anything
+  that already closes a diff (another commit selected, the file gone from the status)
+  still does. `Search commits` (its key or the palette) closes an open diff first, since
+  the search acts on the graph.
+- **The bottom panel** no longer has a `Diff` member: the terminal and the operation log
+  remain. With nothing chosen it shows only its strip, as the window without a
+  repository always did; nothing starts a shell that the person did not ask for.
+- **Unchanged:** which file is open is remembered per tab as today; staging by line and
+  hunk; the words of every action; the timing mark the diff gate reads.
+- My call, without the owner: the diff covers the search bar and heading line too, not
+  only the rows. Cost: no search while a file is open (one key closes it).
