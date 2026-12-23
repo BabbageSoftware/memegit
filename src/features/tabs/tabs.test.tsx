@@ -107,9 +107,9 @@ test("each tab shows the repository icon before its name; the active one has the
     expect(icon.getAttribute("aria-hidden")).toBe("true");
   }
   const [inactive, active] = tabs.map((t) => t.parentElement!);
-  expect(active.className).toMatch(/\bborder-accent\b/);
+  expect(active.className).toMatch(/\bborder-t-accent\b/);
   expect(active.className).toMatch(/\bborder-t-2\b/);
-  expect(inactive.className).not.toMatch(/\bborder-accent\b/);
+  expect(inactive.className).not.toMatch(/\bborder-t-accent\b/);
   expect(inactive.className).toMatch(/\bborder-t-2\b/);
   expect(inactive.className).toMatch(/\bborder-t-transparent\b/);
   expect(screen.getByRole("navigation").className).toMatch(/\bborder-line\b/);
