@@ -5,7 +5,7 @@
  * region.
  *
  * Opening it marks everything read (and what arrives while it is open). It closes with
- * Escape (focus goes back to what had it when it opened), with a press outside it, with
+ * Escape while focus is in it or on nothing (focus goes back to what had it when it opened), with a press outside it, with
  * the bell, and when a dialog opens. Opened, it takes the focus itself, so a screen reader
  * says its name and Tab goes on to its buttons.
  *
@@ -102,6 +102,10 @@ function Panel() {
     };
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      // Only with focus inside it, or on nothing: an Escape meant for a field or a menu
+      // elsewhere goes there.
+      const at = document.activeElement;
+      if (!(at === null || at === document.body || panel.current?.contains(at))) return;
       e.preventDefault();
       e.stopPropagation();
       closeInbox(true);

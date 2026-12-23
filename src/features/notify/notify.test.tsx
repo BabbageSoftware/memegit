@@ -407,6 +407,27 @@ test("Escape closes the inbox and focus returns to the bell; a press outside clo
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+test("an Escape meant for something else, with focus outside the inbox, goes there and leaves the inbox open", () => {
+  const searched = vi.fn();
+  render(
+    <>
+      <TabBar tabs={[]} activeId={null} onActivate={() => {}} onClose={() => {}} onOpen={() => {}} onInit={() => {}} onClone={() => {}} />
+      <input aria-label="Search commits" onKeyDown={(e) => e.key === "Escape" && searched()} />
+      <Inbox />
+    </>,
+  );
+  fireEvent.click(bell());
+  const search = screen.getByLabelText("Search commits");
+  act(() => search.focus());
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(searched).toHaveBeenCalledTimes(1);
+  expect(inbox()).toBeTruthy();
+  // With focus on nothing (the page), Escape closes it.
+  act(() => search.blur());
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 test("an action in the inbox runs once; withdrawn, its button goes from the card and the inbox at once", () => {
   const run = vi.fn();
   const offer: NoticeAction = { label: "Force push…", repoId: 3, run };

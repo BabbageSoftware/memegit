@@ -2,8 +2,8 @@
  * A failure's card opened upward from the status bar: the same card as its toast, shown
  * also when the toast was dismissed, not live (it was announced once, on its toast).
  *
- * Opened, it takes the focus. It closes with Escape (focus goes back to the status bar's
- * button), with a press outside it, with the button again, when its notification goes, and
+ * Opened, it takes the focus. It closes with Escape while focus is in it or on nothing
+ * (focus goes back to the status bar's button), with a press outside it, with the button again, when its notification goes, and
  * when a dialog opens. `Dismiss` here dismisses the card and marks the failure read, so the
  * status bar shows the last step's receipt again.
  *
@@ -49,6 +49,10 @@ export function FailurePopover({ id, anchor, onClose }: Props) {
     };
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      // Only with focus inside it, or on nothing: an Escape meant for a field or a menu
+      // elsewhere goes there.
+      const at = document.activeElement;
+      if (!(at === null || at === document.body || box.current?.contains(at))) return;
       e.preventDefault();
       e.stopPropagation();
       close(true);
