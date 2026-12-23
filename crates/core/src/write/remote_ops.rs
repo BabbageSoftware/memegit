@@ -828,31 +828,49 @@ async fn push_plan(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<PushPla
     let name = branch.as_bytes().as_bstr();
     let configured = upstream_settings(&gix, name).configured();
     let source = format!("refs/heads/{branch}");
-    let (target, tracking) = match upstream_on(&gix, name, &remote) {
-        // Only a validated NAME reaches Git; the tracking reference is where the remote's
-        // fetch refspec keeps it (in-process), or the usual place when it keeps none.
-        Some(up) => {
-            let mapped = gix::refs::FullName::try_from(source.as_str())
-                .ok()
-                .and_then(|full| {
-                    gix.branch_remote_tracking_ref_name(
-                        full.as_ref(),
-                        gix::remote::Direction::Fetch,
-                    )
-                })
-                .and_then(|r| r.ok())
-                .map(|r| r.as_bstr().to_string());
-            let tracking = mapped.unwrap_or_else(|| format!("refs/remotes/{remote}/{up}"));
-            (format!("refs/heads/{up}"), tracking)
-        }
-        None => (source.clone(), format!("refs/remotes/{remote}/{branch}")),
-    };
+    // Only a validated NAME reaches Git.
+    let on_remote = upstream_on(&gix, name, &remote).unwrap_or_else(|| branch.clone());
+    let target = format!("refs/heads/{on_remote}");
+    let tracking = tracking_ref(&gix, &remote, &target);
     Ok(PushPlan {
         remote,
         source,
         target,
         tracking,
         sets_upstream: !configured,
+    })
+}
+
+/// This repository's copy of branch `target` (a full `refs/heads/` name) of remote
+/// `remote`: where the first of the remote's fetch refspecs that maps it keeps it, read
+/// in-process; `refs/remotes/<remote>/<branch>` when none does or the remote cannot be
+/// read. Both of [`push_plan`]'s arms take it from here.
+fn tracking_ref(gix: &gix::Repository, remote: &str, target: &str) -> String {
+    let mapped = gix
+        .try_find_remote(remote.as_bytes().as_bstr())
+        .and_then(|found| found.ok())
+        .and_then(|found| {
+            let group = gix::refspec::MatchGroup {
+                specs: found
+                    .refspecs(gix::remote::Direction::Fetch)
+                    .iter()
+                    .map(|spec| spec.to_ref())
+                    .filter(|spec| spec.source().is_some() && spec.destination().is_some())
+                    .collect(),
+            };
+            let item = gix::refspec::match_group::Item {
+                full_ref_name: target.as_bytes().as_bstr(),
+                target: None,
+                object: None,
+            };
+            let out = group.match_lhs(std::iter::once(item));
+            let rhs = out.mappings.into_iter().next()?.rhs?;
+            let full = gix::refs::FullName::try_from(rhs.into_owned()).ok()?;
+            Some(full.as_bstr().to_string())
+        });
+    mapped.unwrap_or_else(|| {
+        let branch = target.strip_prefix("refs/heads/").unwrap_or(target);
+        format!("refs/remotes/{remote}/{branch}")
     })
 }
 

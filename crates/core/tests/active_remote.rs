@@ -1551,3 +1551,61 @@ async fn the_undo_of_an_add_says_when_it_removes_the_chosen_remote() {
         ]
     );
 }
+
+// ---- the tracking copy of a branch that is not the upstream's ----
+
+/// The active remote `fork` keeps its branches under `refs/remotes/mirror/` (its fetch
+/// refspec), and `main`'s upstream is on `origin`: the tracking copy of `fork`'s `main` is
+/// found through that refspec, so a rejected push offers a forced one, with the lease on
+/// that copy's commit; `origin` and the upstream settings are left alone.
+#[tokio::test(flavor = "current_thread")]
+async fn the_tracking_copy_on_the_active_remote_follows_its_fetch_refspec() {
+    let (origin, fork, local) = two_remotes();
+    local.git(&[
+        "config",
+        "--replace-all",
+        "remote.fork.fetch",
+        "+refs/heads/*:refs/remotes/mirror/*",
+    ]);
+    local.git(&["fetch", "-q", "fork"]);
+    let seen = rev(&local, "refs/remotes/mirror/main");
+    set_key(&local, "fork");
+    local.git(&["commit", "-q", "--amend", "-m", "rewritten"]);
+    let settings = main_settings(&local);
+    let origin_main = rev(&origin, "refs/heads/main");
+    let (writer, oplog) = local.writer();
+
+    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    assert_eq!(
+        (target.remote.as_str(), target.branch.as_str()),
+        ("fork", "main")
+    );
+    assert_eq!(target.tracking, "mirror/main");
+    assert_eq!(target.tracking_oid.as_deref(), Some(seen.as_str()));
+    let err = writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::PushRejected, "{err:?}");
+
+    writer
+        .push(
+            None,
+            target.tracking_oid.as_deref(),
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rev(&fork, "refs/heads/main"), rev(&local, "HEAD"));
+    assert_eq!(rev(&origin, "refs/heads/main"), origin_main);
+    assert!(
+        last_command(&oplog, " push ").ends_with(&format!(
+            " push --progress --porcelain --no-follow-tags \
+             --force-with-lease=refs/heads/main:{seen} -- fork refs/heads/main:refs/heads/main"
+        )),
+        "{}",
+        logged(&oplog)
+    );
+    assert_eq!(main_settings(&local), settings);
+}
