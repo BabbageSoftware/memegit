@@ -914,15 +914,15 @@ mod tests {
         let fetched = "crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()))";
         let pushed = "after_push(&app, id, result.is_ok())";
         for (source, command, call) in [
-            (remote, "fn fetch(", fetched),
-            (remote, "fn fetch_all(", fetched),
-            (remote, "fn pull(", fetched),
-            (remote, "fn pull_branch(", fetched),
-            (remote, "fn push(", pushed),
-            (flow, "fn push_tag(", pushed),
+            (remote, "pub async fn fetch(", fetched),
+            (remote, "pub async fn fetch_all(", fetched),
+            (remote, "pub async fn pull(", fetched),
+            (remote, "pub async fn pull_branch(", fetched),
+            (remote, "pub async fn push(", pushed),
+            (flow, "pub async fn push_tag(", pushed),
             (
                 remote,
-                "fn after_push(",
+                "pub(crate) fn after_push(",
                 "crate::auto_fetch::by_hand(app, id, ByHand::push(ok))",
             ),
         ] {

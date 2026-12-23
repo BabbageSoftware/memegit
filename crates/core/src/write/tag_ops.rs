@@ -4,9 +4,9 @@
 //! A tag's name comes from the interface and is checked in-process
 //! ([`is_tag_name`]) before any Git command runs: it never begins with `-`, and it is
 //! passed after `--end-of-options` or inside a full reference name. What a tag tags is
-//! passed as [`revision_arg`] gives it, after `--end-of-options`.
+//! passed as [`revision_arg`] gives it, followed by `^{commit}`, after
+//! `--end-of-options`.
 
-use crate::prompt::PromptOperation;
 use crate::repo::is_tag_name;
 use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};
@@ -15,8 +15,7 @@ use crate::write::commit_ops::explain;
 use crate::write::history_ops::{refused, revision_arg};
 use crate::write::progress::Progress;
 use crate::write::remote_ops::{
-    NO_PROGRAM_TRANSPORTS, flush, push_remote, remote_addresses, shown_summary, status_line,
-    with_progress,
+    NO_PROGRAM_TRANSPORTS, PushRefused, push_remote, run_push, shown_summary,
 };
 use crate::write::{CancelToken, GitCmd, RepoWriter};
 use crate::{CoreError, ErrorKind, Result};
@@ -26,7 +25,9 @@ impl RepoWriter {
     ///
     /// `target` is a branch, remote branch, tag or full commit id, passed to Git as
     /// [`revision_arg`] gives it (a full `refs/heads/main` as `main` when that leads back to
-    /// it). The message goes on standard input. No signing flag is passed: Git's own
+    /// it) followed by `^{commit}`, so a tag as the target gives a tag on its commit. The
+    /// message goes on standard input and is kept as written (`--cleanup=whitespace`: only
+    /// blank space around it and trailing blank space on its lines go). No signing flag is passed: Git's own
     /// `tag.gpgSign` decides, and a signing failure gets the pinentry hint commit gives.
     ///
     /// Refused before Git runs: a name that is not a tag name (`“NAME” is not a valid tag
@@ -50,10 +51,14 @@ impl RepoWriter {
             if message.trim().is_empty() {
                 return Err(refused("A tag needs a message."));
             }
-            let target = revision_arg(turn.repo(), target)?;
+            // On the commit, also when the target is a tag: never a tag of a tag.
+            let target = format!("{}^{{commit}}", revision_arg(turn.repo(), target)?);
             let mut cmd = GitCmd::new([
                 "tag",
                 "-a",
+                // What the person wrote is what the tag says: only blank space around it
+                // goes. Git's default for tags, `strip`, would drop lines starting with `#`.
+                "--cleanup=whitespace",
                 "-F",
                 "-",
                 "--end-of-options",
@@ -108,43 +113,29 @@ impl RepoWriter {
                 .map(String::from),
             );
             args.extend([remote.clone(), format!("{full}:{full}")]);
-            let mut cmd = GitCmd::new(args.clone());
-            // 1: the tag was not updated. Its status line is read before failing.
-            cmd.ok_codes = vec![0, 1];
-            cmd.remote_addresses = remote_addresses(turn, std::slice::from_ref(&remote))?;
-            let (cmd, pacer) = with_progress(cmd, on_progress);
-            let result = turn.run_as(cmd, PromptOperation::Push, op_id, cancel).await;
-            flush(&pacer);
-            let out = result?;
-            if out.code == 0 {
+            let Some(PushRefused { err, line }) = run_push(
+                turn,
+                args,
+                &remote,
+                (&full, &full),
+                op_id,
+                on_progress,
+                cancel,
+            )
+            .await?
+            else {
                 return Ok(());
-            }
-            let err = turn.failure(&out, &args);
-            if err.kind != ErrorKind::GitFailed {
-                return Err(err);
-            }
-            let Some((flag, summary)) = status_line(&out.stdout, &full, &full) else {
+            };
+            let Some((_, summary)) = line.filter(|(flag, _)| flag == "!") else {
                 return Err(err);
             };
-            // The one line's summary joins the detail, as Push adds it: text from the server.
-            let note = format!("Git's status for {full}: {}", shown_summary(&summary));
-            let detail = match err.detail {
-                Some(detail) if !detail.is_empty() => format!("{detail}\n{note}"),
-                _ => note,
-            };
-            if flag != "!" {
-                return Err(CoreError {
-                    detail: Some(detail),
-                    ..err
-                });
-            }
             Err(CoreError {
                 kind: ErrorKind::GitFailed,
                 message: format!(
                     "The remote refused tag {name}: {}",
                     shown_summary(reason(&summary))
                 ),
-                detail: Some(detail),
+                detail: err.detail,
                 log_entry: err.log_entry,
             })
         })

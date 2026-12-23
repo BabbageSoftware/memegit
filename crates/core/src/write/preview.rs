@@ -338,7 +338,9 @@ impl PreviewKey {
             // flow_ops
             PreviewKey::FlowConfig => "git config --local --replace-all -- <key> <value>",
             // tag_ops
-            PreviewKey::TagCreate => "git tag -a -F - --end-of-options <name> <commit>",
+            PreviewKey::TagCreate => {
+                "git tag -a --cleanup=whitespace -F - --end-of-options <name> <rev>^{commit}"
+            }
             PreviewKey::PushTag => remote!(
                 "push --progress --porcelain --no-follow-tags -- <remote> \
                  refs/tags/<name>:refs/tags/<name>"

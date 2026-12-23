@@ -84,7 +84,7 @@ async fn a_tag_is_annotated_on_the_branch_tip_with_its_message() {
     let commands: Vec<String> = oplog.list().into_iter().map(|e| e.command).collect();
     assert_eq!(
         commands,
-        ["git tag -a -F - --end-of-options 1.4.0 main"],
+        ["git tag -a --cleanup=whitespace -F - --end-of-options 1.4.0 'main^{commit}'"],
         "{commands:?}"
     );
 }
@@ -96,7 +96,7 @@ async fn a_tag_is_refused_when_its_name_or_message_will_not_do() {
     let before = all_refs(&repo);
     let (writer, oplog) = repo.writer();
 
-    for name in ["-x", "a..b", ""] {
+    for name in ["-x", "a..b", "", "a:b", "*"] {
         let err = writer
             .tag_create(name, "refs/heads/main", "Release")
             .await
@@ -123,6 +123,8 @@ async fn a_tag_is_refused_when_its_name_or_message_will_not_do() {
         [
             "Tag main as 1.4.0",
             "Tag main as 1.3.0",
+            "Make a tag",
+            "Make a tag",
             "Make a tag",
             "Make a tag",
             "Make a tag",
@@ -252,6 +254,16 @@ async fn a_tag_the_remote_has_elsewhere_is_refused_in_gits_words() {
     assert_eq!(err.message, "The remote refused tag 1.4.0: already exists");
     assert!(err.detail.is_some_and(|d| !d.is_empty()));
     assert_eq!(remote.git(&["rev-parse", "refs/tags/1.4.0"]), on_remote);
+    // A push that failed leaves undo alone: nothing to undo, and nothing waits on it.
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::NothingToUndo)
+    );
+    assert!(
+        !matches!(writer.steps().target, UndoTarget::Blocked { .. }),
+        "{:?}",
+        writer.steps().target
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -286,4 +298,70 @@ async fn pushing_a_tag_needs_a_remote_and_a_tag() {
     let titles: Vec<String> = writer.steps().steps.into_iter().map(|s| s.title).collect();
     assert_eq!(titles, ["Push a tag", "Push tag 9.9.9"]);
     assert!(!has_ref(&remote, "refs/tags/9.9.9"));
+}
+
+/// The message the tag `name` of `repo` holds, as stored (after its header).
+fn stored_message(repo: &TestRepo, name: &str) -> String {
+    let object = String::from_utf8(repo.git_bytes(&["cat-file", "tag", name])).unwrap();
+    let (_, message) = object.split_once("\n\n").expect("a tag message");
+    message.to_string()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_tag_says_what_was_written_with_only_surrounding_blank_space_gone() {
+    let repo = one_commit();
+    let (writer, _) = repo.writer();
+    writer
+        .tag_create("1.4.0", "refs/heads/main", "#42 fixed\nRelease 1.4.0\n\n\n")
+        .await
+        .unwrap();
+    assert_eq!(stored_message(&repo, "1.4.0"), "#42 fixed\nRelease 1.4.0\n");
+    writer
+        .tag_create("1.5.0", "refs/heads/main", "# only")
+        .await
+        .unwrap();
+    assert_eq!(stored_message(&repo, "1.5.0"), "# only\n");
+    let err = writer
+        .tag_create("1.6.0", "refs/heads/main", " \n  \n")
+        .await
+        .unwrap_err();
+    assert_refused(&err, "A tag needs a message.");
+    assert!(!has_ref(&repo, "refs/tags/1.6.0"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_tag_whose_target_is_a_tag_is_put_on_that_tags_commit() {
+    let repo = one_commit();
+    let main = repo.git(&["rev-parse", "main"]);
+    repo.git(&["tag", "-a", "-m", "old", "1.3.0"]);
+    let (writer, _) = repo.writer();
+    writer
+        .tag_create("1.4.0", "refs/tags/1.3.0", "Release 1.4.0")
+        .await
+        .unwrap();
+    let object = repo.git(&["cat-file", "-p", "1.4.0"]);
+    assert!(object.contains("\ntype commit\n"), "{object}");
+    assert!(object.starts_with(&format!("object {main}\n")), "{object}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_tag_named_with_a_plus_is_pushed_alone() {
+    let never = CancelToken::new();
+    let remote = remote_with_commit();
+    let ours = clone_of(&remote);
+    ours.git(&["tag", "-a", "-m", "plus", "v+1"]);
+    ours.git(&["tag", "-a", "-m", "other", "v1"]);
+    let before = all_refs(&remote);
+    let (writer, _) = ours.writer();
+    writer
+        .push_tag(None, "v+1", ignore(), &never)
+        .await
+        .unwrap();
+    let object = ours.git(&["rev-parse", "refs/tags/v+1"]);
+    let mut expected: Vec<String> = before.lines().map(String::from).collect();
+    expected.push(format!("refs/tags/v+1 {object}"));
+    expected.sort();
+    let mut after: Vec<String> = all_refs(&remote).lines().map(String::from).collect();
+    after.sort();
+    assert_eq!(after, expected);
 }
