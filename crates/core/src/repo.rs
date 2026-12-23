@@ -254,6 +254,15 @@ pub fn is_branch_name(name: &str) -> bool {
         && gix::refs::FullName::try_from(format!("refs/heads/{name}")).is_ok()
 }
 
+/// Whether `name` can be a tag's short name, checked in-process without Git:
+/// `refs/tags/<name>` is a valid reference name, and `name` is not empty and does not
+/// start with `-` (Git could read it as an option).
+pub fn is_tag_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && gix::refs::FullName::try_from(format!("refs/tags/{name}")).is_ok()
+}
+
 /// Where HEAD points in `repo`.
 pub(crate) fn head_state(repo: &gix::Repository) -> Result<HeadState> {
     let head = repo.head().map_err(|e| CoreError {
@@ -288,5 +297,20 @@ fn io_error(path: &Path, e: std::io::Error) -> CoreError {
         message: format!("Could not access {}.", path.display()),
         detail: Some(e.to_string()),
         log_entry: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_tag_name;
+
+    #[test]
+    fn a_tag_name_is_a_reference_name_git_cannot_read_as_an_option() {
+        assert!(is_tag_name("v1.4.0"));
+        assert!(is_tag_name("release/1.0"));
+        assert!(!is_tag_name("-x"));
+        assert!(!is_tag_name(""));
+        assert!(!is_tag_name("a..b"));
+        assert!(!is_tag_name("a b"));
     }
 }

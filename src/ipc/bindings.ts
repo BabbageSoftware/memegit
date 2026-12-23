@@ -1007,6 +1007,40 @@ export type FileDiff_Serialize = {
 	stamp: string,
 };
 
+/**  The git flow settings of a repository, as set, with what they make of it. */
+export type Flow = {
+	/**  `gitflow.branch.master`, as set; empty when unset. */
+	production: string,
+	/**  `gitflow.branch.develop`, as set; empty when unset. */
+	development: string,
+	/**  `gitflow.prefix.feature`, as set; empty when unset. */
+	feature: string,
+	/**  `gitflow.prefix.release`, as set; empty when unset. */
+	release: string,
+	/**  `gitflow.prefix.hotfix`, as set; empty when unset. */
+	hotfix: string,
+	/**  `gitflow.prefix.versiontag`; empty when unset or set to nothing. */
+	version_tag: string,
+	/**  Whether the settings are complete and their branches exist. */
+	state: FlowState,
+};
+
+/**  What the git flow settings make of a repository. */
+export type FlowState = 
+/**
+ *  Both branches are set, differ and exist; the feature, release and hotfix prefixes
+ *  are set, none begins with another; every name and prefix can be a reference name
+ *  Git cannot read as an option.
+ */
+"Ready" | 
+/**
+ *  All of `Ready` holds except that this branch does not exist (the production branch
+ *  when neither does).
+ */
+{ MissingBranch: string } | 
+/**  Anything else, with at least one branch key set. */
+"Incomplete";
+
 /**  A forced push, as the person confirmed it: see [`RepoWriter::push`]. */
 export type ForcedPush = {
 	/**
@@ -1780,6 +1814,11 @@ export type Refs_Deserialize = {
 	 *  references read built by hand may leave it out.
 	 */
 	remote_addresses?: RemoteAddress_Deserialize[],
+	/**
+	 *  The git flow settings: see [`flow`](super::flow). `None` when neither of its branch keys
+	 *  is set. Left out when `None`, so a references read built by hand may leave it out.
+	 */
+	flow?: Flow | null,
 };
 
 /**  Every reference the sidebar shows. Lists are sorted by name; stashes newest first. */
@@ -1815,6 +1854,11 @@ export type Refs_Serialize = {
 	 *  references read built by hand may leave it out.
 	 */
 	remote_addresses?: RemoteAddress_Serialize[],
+	/**
+	 *  The git flow settings: see [`flow`](super::flow). `None` when neither of its branch keys
+	 *  is set. Left out when `None`, so a references read built by hand may leave it out.
+	 */
+	flow?: Flow,
 };
 
 /**  Where a configured remote points, for its line's tip and the `Change address…` dialog. */

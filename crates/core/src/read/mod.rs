@@ -11,6 +11,7 @@
 pub mod commits;
 pub mod diff;
 mod file;
+pub mod flow;
 pub mod forecast;
 pub mod refs;
 pub mod renames;

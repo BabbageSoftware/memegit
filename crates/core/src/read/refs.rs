@@ -8,6 +8,7 @@ use gix::refs::FullNameRef;
 use gix::revwalk::graph::Commit;
 use serde::Serialize;
 
+use super::flow::{self, Flow};
 use super::worktrees::{self, WorktreeInfo};
 use super::{lossy, read_error};
 use crate::write::remote_ops::{ACTIVE_REMOTE_KEY, choose_active_remote};
@@ -109,6 +110,10 @@ pub struct Refs {
     /// references read built by hand may leave it out.
     #[specta(optional)]
     pub remote_addresses: Vec<RemoteAddress>,
+    /// The git flow settings: see [`flow`](super::flow). `None` when neither of its branch keys
+    /// is set. Left out when `None`, so a references read built by hand may leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<Flow>,
 }
 
 /// Where a configured remote points, for its line's tip and the `Change address…` dialog.
@@ -241,8 +246,11 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         _ => None,
     };
 
+    let flow = flow::read(&gix, |name| locals.iter().any(|b| b.name == name));
+
     Ok(Refs {
         head,
+        flow,
         unborn_upstream,
         locals,
         remotes,
