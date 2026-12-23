@@ -425,3 +425,28 @@ async fn the_flow_delete_refuses_a_branch_that_is_no_flow_branch() {
     assert!(has_branch(&repo, "develop"));
     assert!(oplog.list().is_empty(), "no Git command ran");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_flow_delete_refuses_on_the_first_target_it_is_not_merged_into() {
+    // A release merged into develop but not into main.
+    let repo = with_flow_branch("release/1.4.0");
+    repo.git(&["switch", "-q", "develop"]);
+    repo.git(&["merge", "-q", "--no-ff", "--no-edit", "release/1.4.0"]);
+    let (writer, oplog) = repo.writer();
+    let e = writer.flow_delete("release/1.4.0").await.unwrap_err();
+    assert_eq!(e.message, "release/1.4.0 is not merged into main yet.");
+    assert!(has_branch(&repo, "release/1.4.0"));
+    assert!(oplog.list().is_empty(), "no Git command ran");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_flow_delete_deletes_a_branch_with_no_commits_of_its_own_on_an_ancestor() {
+    let repo = main_and_develop();
+    configure(&repo);
+    repo.git(&["switch", "-q", "develop"]);
+    repo.commit("develop's own");
+    repo.git(&["branch", "feature/empty", "main"]);
+    let (writer, _) = repo.writer();
+    writer.flow_delete("feature/empty").await.unwrap();
+    assert!(!has_branch(&repo, "feature/empty"));
+}

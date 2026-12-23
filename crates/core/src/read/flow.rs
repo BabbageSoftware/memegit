@@ -11,6 +11,7 @@ use super::commits::ChangeKind;
 use super::refs::{self, WalkLimits, walk};
 use super::status::{self, GitStatus};
 use super::{lossy, worktrees};
+use crate::repo::head_state;
 use crate::repo::{is_branch_name, is_tag_name};
 use crate::write::branch_ops::{checked_out_in, no_such_branch};
 use crate::write::history_ops::{refused, stopped};
@@ -210,12 +211,17 @@ const CONTAINS_LIMIT: usize = 10_000;
 /// The plan for finishing `branch`: see [`FinishPlan`]. Refused with `NAME is not a
 /// feature, release or hotfix branch.` when the settings are not complete (a branch they
 /// name may be missing: the plan then says so as its refusal) or `branch` is no flow
-/// branch; refused when `branch` does not exist. Reads the references and the status
-/// (`git` runs only as [`status::status`] says), and starts no write.
+/// branch; refused when `branch` does not exist. Starts no write.
+///
+/// It reads only what the finish touches, so its cost does not grow with the number of
+/// branches: the settings; HEAD; the tips of `branch` and of the branches it is merged
+/// into, and the one tag; the worktrees, for the branches it must name; the status (`git`
+/// runs only as [`status::status`] says); and the upstream of each branch a listed merge
+/// goes into, counted as the references read counts it ([`refs::upstream_counts`]).
 pub fn finish_plan(repo: &Repo, git: &GitStatus, branch: &str) -> Result<FinishPlan> {
-    let read = refs::list(repo)?;
-    let flow = read
-        .flow
+    let gix = repo.gix_for_read()?;
+    let settings = read_settings(&gix);
+    let flow = settings
         .as_ref()
         .filter(|flow| flow.state != FlowState::Incomplete)
         .ok_or_else(|| not_a_flow_branch(branch))?;
@@ -223,9 +229,9 @@ pub fn finish_plan(repo: &Repo, git: &GitStatus, branch: &str) -> Result<FinishP
         .then(|| kind_by_prefix(flow, branch))
         .flatten()
         .ok_or_else(|| not_a_flow_branch(branch))?;
-    let gix = repo.gix_for_read()?;
     let tip = local_tip(&gix, branch).ok_or_else(|| no_such_branch(branch))?;
-    let head = match &read.head {
+    let head_state = head_state(&gix)?;
+    let head = match &head_state {
         HeadState::Branch(name) => Some(name.as_str()),
         _ => None,
     };
@@ -234,6 +240,9 @@ pub fn finish_plan(repo: &Repo, git: &GitStatus, branch: &str) -> Result<FinishP
 
     let mut steps = Vec::new();
     let mut done = Vec::new();
+    // Whether the switch to the production branch is listed: the switch to the
+    // development branch then stays, wherever HEAD is.
+    let mut switches_to_production = false;
     for (target, merged) in merged_into(&gix, flow, kind, tip)? {
         let switch = FinishStep::Switch {
             branch: target.clone(),
@@ -246,6 +255,7 @@ pub fn finish_plan(repo: &Repo, git: &GitStatus, branch: &str) -> Result<FinishP
             Some(tag) if target == flow.production => {
                 let tagged = tag_exists(&gix, tag);
                 if (!merged || !tagged) && head != Some(target.as_str()) {
+                    switches_to_production = true;
                     steps.push(switch);
                 }
                 if merged {
@@ -264,9 +274,8 @@ pub fn finish_plan(repo: &Repo, git: &GitStatus, branch: &str) -> Result<FinishP
                 }
             }
             _ => {
-                // The development branch: the switch stays after a switch to production.
-                let switched = matches!(steps.first(), Some(FinishStep::Switch { .. }));
-                if switched || head != Some(target.as_str()) {
+                // The development branch.
+                if switches_to_production || head != Some(target.as_str()) {
                     steps.push(switch);
                 }
                 if merged {
@@ -300,19 +309,20 @@ pub fn finish_plan(repo: &Repo, git: &GitStatus, branch: &str) -> Result<FinishP
         FlowKind::Release => "release",
         FlowKind::Hotfix => "hotfix",
     };
+    let cache = gix.commit_graph_if_enabled().ok().flatten();
+    let mut graph = gix.revision_graph::<Commit<u8>>(cache.as_ref());
     let notes = steps
         .iter()
         .filter_map(|step| match step {
-            FinishStep::Merge { into, .. } => read.locals.iter().find(|b| b.name == *into),
+            FinishStep::Merge { into, .. } => Some(into),
             _ => None,
         })
-        .filter_map(|b| {
-            let upstream = b.upstream.as_ref().filter(|_| b.behind > 0)?;
-            let commits = if b.behind == 1 { "commit" } else { "commits" };
+        .filter_map(|into| {
+            let (upstream, behind) = behind_upstream(&gix, &mut graph, into)?;
+            let commits = if behind == 1 { "commit" } else { "commits" };
             Some(format!(
-                "{0} is {1} {commits} behind {upstream}. Pull it first, or the {word} is merged \
-                 into an old {0}.",
-                b.name, b.behind
+                "{into} is {behind} {commits} behind {upstream}. Pull it first, or the {word} is \
+                 merged into an old {into}."
             ))
         })
         .collect();
@@ -400,6 +410,22 @@ pub(crate) fn local_tip(gix: &gix::Repository, name: &str) -> Option<ObjectId> {
         .try_find_reference(format!("refs/heads/{name}").as_str())
         .ok()??;
     reference.peel_to_id().ok().map(|id| id.detach())
+}
+
+/// Local branch `name`'s upstream and how many commits it is behind it, when it is behind:
+/// the numbers the references read shows for the branch ([`refs::upstream_counts`]).
+fn behind_upstream(
+    gix: &gix::Repository,
+    graph: &mut gix::revwalk::Graph<'_, '_, Commit<u8>>,
+    name: &str,
+) -> Option<(String, u32)> {
+    let id = local_tip(gix, name)?;
+    let full = gix::refs::FullName::try_from(format!("refs/heads/{name}")).ok()?;
+    let settings = refs::upstream_settings(gix, name.as_bytes().as_bstr());
+    match refs::upstream_counts(gix, graph, full.as_ref(), &settings, id) {
+        (Some(upstream), _, behind) if behind > 0 => Some((upstream, behind)),
+        _ => None,
+    }
 }
 
 /// Whether tag `name` exists.

@@ -179,22 +179,11 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         };
         let name = short(reference.name());
         let settings = upstream_settings(&gix, reference.name().shorten());
-        // Gix panics on a remote's name that is not UTF-8: such a value is never given to it.
-        let tracking = settings
-            .remote_is_text
-            .then(|| tracking_name(&gix, reference.name()))
-            .flatten();
         let upstream_configured = settings.configured();
         let upstream_remote = carried_remote(&settings, &remote_names);
         let upstream_branch = upstream_branch(&gix, reference.name().shorten());
-        let (upstream, ahead, behind) = match tracking.and_then(|t| upstream_at(&gix, &t)) {
-            Some((upstream_name, upstream_id)) => {
-                // A commit that cannot be read leaves this one branch uncounted.
-                let (ahead, behind) = ahead_behind(&mut graph, id, upstream_id).unwrap_or((0, 0));
-                (Some(upstream_name), ahead, behind)
-            }
-            None => (None, 0, 0),
-        };
+        let (upstream, ahead, behind) =
+            upstream_counts(&gix, &mut graph, reference.name(), &settings, id);
         locals.push(BranchInfo {
             is_head: head_branch == Some(name.as_str()),
             worktree: elsewhere(&name),
@@ -442,6 +431,36 @@ pub(crate) fn upstream_settings(gix: &gix::Repository, name: &BStr) -> UpstreamS
         remote: remotes.and_then(|mut v| v.pop()),
         remote_is_text,
         merge: plumbing.string_by("branch", Some(name), "merge"),
+    }
+}
+
+/// Where local branch `branch` (its full name, at commit `id`, its upstream configured as
+/// `settings` say) stands against its upstream, as the branch list shows it: the
+/// upstream's short name, the commits ahead and the commits behind. `(None, 0, 0)` when no
+/// upstream is configured or its reference does not exist; a commit that cannot be read
+/// leaves the counts at 0. The one way the core counts a branch's distance from its
+/// upstream: the references read and the finish plan's notes both ask it.
+///
+/// `graph` caches decoded commits between calls; its flags are reset here.
+pub(crate) fn upstream_counts(
+    gix: &gix::Repository,
+    graph: &mut gix::revwalk::Graph<'_, '_, Commit<u8>>,
+    branch: &FullNameRef,
+    settings: &UpstreamSettings,
+    id: ObjectId,
+) -> (Option<String>, u32, u32) {
+    // Gix panics on a remote's name that is not UTF-8: such a value is never given to it.
+    let tracking = settings
+        .remote_is_text
+        .then(|| tracking_name(gix, branch))
+        .flatten();
+    match tracking.and_then(|t| upstream_at(gix, &t)) {
+        Some((upstream_name, upstream_id)) => {
+            // A commit that cannot be read leaves this one branch uncounted.
+            let (ahead, behind) = ahead_behind(graph, id, upstream_id).unwrap_or((0, 0));
+            (Some(upstream_name), ahead, behind)
+        }
+        None => (None, 0, 0),
     }
 }
 

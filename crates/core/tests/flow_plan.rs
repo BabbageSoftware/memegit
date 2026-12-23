@@ -10,6 +10,7 @@ mod common;
 
 use common::TestRepo;
 use memegit_core::read::flow::{self, FinishPlan, FinishStep, FlowKind};
+use memegit_core::read::refs;
 use memegit_core::read::status::GitStatus;
 use memegit_core::write::EnvSource;
 
@@ -352,5 +353,64 @@ fn a_branch_that_is_not_a_flow_branch_has_no_plan() {
     assert_eq!(
         e.message,
         "release/1.4.0 is not a feature, release or hotfix branch."
+    );
+}
+
+#[test]
+fn the_plan_reads_only_what_the_finish_touches() {
+    let repo = flow_repo("release/1.4.0");
+    // A stash reflog that cannot be read fails the whole references read; the plan does
+    // not make that read, so it is not stopped by it.
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["update-ref", "refs/stash", &head]);
+    repo.write(".git/logs/refs/stash", b"not a reflog line\n");
+    assert!(refs::list(&repo.repo()).is_err());
+    let plan = plan(&repo, "release/1.4.0").unwrap();
+    assert_eq!(plan.steps, six_steps("release/1.4.0", "1.4.0"));
+    assert_eq!(plan.refusal, None);
+}
+
+#[test]
+fn a_branch_with_no_commits_of_its_own_on_an_ancestor_is_merged() {
+    let repo = flow_repo("feature/login");
+    // A feature made at main, before develop's own commit, with nothing of its own.
+    repo.git(&["switch", "-q", "develop"]);
+    repo.commit("develop's own");
+    repo.git(&["branch", "feature/empty", "main"]);
+    let plan = plan(&repo, "feature/empty").unwrap();
+    assert_eq!(plan.steps, [delete("feature/empty")]);
+    assert_eq!(plan.done, ["merged into develop"]);
+}
+
+#[test]
+fn changes_refuse_before_a_worktree_does() {
+    let repo = flow_repo("release/1.4.0");
+    let main_at = repo.path().parent().unwrap().join("wt-main");
+    repo.git(&["worktree", "add", "-q", main_at.to_str().unwrap(), "main"]);
+    repo.write("a.txt", b"changed\n");
+    let plan = plan(&repo, "release/1.4.0").unwrap();
+    assert_eq!(
+        plan.refusal.as_deref(),
+        Some("Commit or stash your changes first.")
+    );
+}
+
+#[test]
+fn a_hotfix_says_hotfix_in_its_note() {
+    let remote = TestRepo::new_bare();
+    let repo = flow_repo("hotfix/1.4.1");
+    repo.git(&["remote", "add", "origin", &remote.url()]);
+    repo.git(&["push", "-q", "-u", "origin", "main"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit("main 0");
+    repo.git(&["push", "-q"]);
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    repo.git(&["switch", "-q", "hotfix/1.4.1"]);
+    let plan = plan(&repo, "hotfix/1.4.1").unwrap();
+    assert_eq!(
+        plan.notes,
+        [
+            "main is 1 commit behind origin/main. Pull it first, or the hotfix is merged into an old main."
+        ]
     );
 }
