@@ -8,6 +8,7 @@ use gix::revwalk::graph::Commit;
 use serde::Serialize;
 
 use super::{lossy, read_error};
+use crate::write::remote_ops::{ACTIVE_REMOTE_KEY, choose_active_remote};
 use crate::{HeadState, Repo, Result};
 
 /// What a reference label stands for.
@@ -75,6 +76,10 @@ pub struct Refs {
     /// The names of the configured remotes, sorted, whether or not any of their branches
     /// has been fetched (a remote added a moment ago has none).
     pub remote_names: Vec<String>,
+    /// The active remote, the one Fetch, Pull and Push work with: see
+    /// [`choose_active_remote`](crate::write::remote_ops::choose_active_remote). `None`
+    /// when there is no remote.
+    pub active_remote: Option<String>,
 }
 
 /// Reads HEAD, the local branches with their upstream counts, remote branches, tags and stashes.
@@ -151,14 +156,33 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         });
     }
 
+    let remote_names = remote_names(&gix);
     Ok(Refs {
         head,
         locals,
         remotes,
         tags,
         stashes: stashes(&gix)?,
-        remote_names: remote_names(&gix),
+        active_remote: active_remote(&gix, &remote_names),
+        remote_names,
     })
+}
+
+/// The active remote among `names`, the choice read from the repository's own
+/// configuration file only (as `git config --local --get` reads it: not the global or
+/// system files, nor files it includes).
+fn active_remote(gix: &gix::Repository, names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let chosen = gix
+        .config_snapshot()
+        .plumbing()
+        .string_filter(ACTIVE_REMOTE_KEY, |meta| {
+            meta.source == gix::config::Source::Local && meta.level == 0
+        });
+    let chosen = chosen.as_ref().and_then(|v| std::str::from_utf8(v).ok());
+    choose_active_remote(chosen, names)
 }
 
 /// The configured remotes' names, sorted; one that is not text is left out.

@@ -101,6 +101,7 @@ const REFS: Refs_Serialize = {
   tags: [],
   stashes: [],
   remote_names: ["origin"],
+  active_remote: "origin",
 };
 
 /** Subjects watched by repository 1's actions, as the workspace keeps them. */
@@ -880,7 +881,7 @@ test("a fetch's operation id is the write's own, so Cancel in the toast and in t
 describe("Fetch, Pull and Push with no remote", () => {
   const NO_REMOTE = "Add a remote first: the plus beside REMOTE";
   const bench: Workbench = { repoId: 1, refs: () => null, watch: () => ({ signal: new AbortController().signal, stop: () => {} }), openDialog: () => {} };
-  const bare: Refs_Serialize = { ...REFS, locals: [{ ...REFS.locals[0], upstream: null, upstream_configured: false }], remotes: [], remote_names: [] };
+  const bare: Refs_Serialize = { ...REFS, locals: [{ ...REFS.locals[0], upstream: null, upstream_configured: false }], remotes: [], remote_names: [], active_remote: null };
   const three = () => ["Fetch", "Pull", "Push"].map(button);
 
   test("with the references read and no remote, they are disabled and say to add one", () => {
@@ -894,7 +895,7 @@ describe("Fetch, Pull and Push with no remote", () => {
   });
 
   test("with a remote, even one with no branches yet, they are as before", () => {
-    render(<Toolbar bench={bench} refs={{ ...bare, remote_names: ["origin"] }} name="app" head={bare.head} />);
+    render(<Toolbar bench={bench} refs={{ ...bare, remote_names: ["origin"], active_remote: "origin" }} name="app" head={bare.head} />);
     expect(three().map((b) => [b.disabled, b.title])).toEqual([
       [false, "Fetch every remote and remove remote branches that are gone from it"],
       [false, "Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)"],

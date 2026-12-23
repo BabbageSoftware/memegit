@@ -25,6 +25,7 @@ use crate::steps::spec::{StepArgs, StepSpec, rev};
 use crate::steps::{CannotUndo, StepKind, UndoLine};
 use crate::write::branch_ops::local_name_for_remote;
 use crate::write::preview::PreviewKey;
+use crate::write::remote_ops::{ACTIVE_REMOTE_KEY, is_remote_name};
 use crate::write::stash_ops::stash_ids;
 use crate::{Repo, Result};
 
@@ -46,6 +47,10 @@ pub(crate) struct RefsRecord {
     /// `RemoteAdd`: the `remote.<name>.<var>` entries of the repository's config file, in
     /// file order; `None` for a setting written without a value.
     pub remote_config: Vec<(String, Option<String>)>,
+    /// `RemoteSetActive`: the values of `memegit.activeRemote` in the repository's config
+    /// file, in file order; one outside the remote-name rule (which could hold a password
+    /// or a token) is kept as `None`, as is a setting written without a value.
+    pub active_remote: Vec<Option<String>>,
     /// Stash kinds: the entries, newest first (commit, message).
     pub stash: Vec<(ObjectId, String)>,
     /// The kinds the published check covers: the full name of the upstream of HEAD's
@@ -149,6 +154,11 @@ pub(crate) fn record(
             record.remote_config = section_config(&gix, "remote", name)?;
             opened = Some(gix);
         }
+        (K::RemoteSetActive, _) => {
+            let gix = repo.gix_for_read()?;
+            record.active_remote = active_remote_values(&gix)?;
+            opened = Some(gix);
+        }
         (K::StashSave | K::StashApply | K::StashPop | K::StashDrop, _) => {
             names.push(STASH.into());
             let gix = repo.gix_for_read()?;
@@ -195,6 +205,7 @@ pub(crate) fn changed(before: &RefsRecord, after: &RefsRecord) -> bool {
         || before.stash != after.stash
         || before.branch_config != after.branch_config
         || before.remote_config != after.remote_config
+        || before.active_remote != after.active_remote
 }
 
 /// The value of reference `full_name` (`None`: absent). A reference that points at an
@@ -266,6 +277,22 @@ fn section_config(gix: &gix::Repository, section_name: &str, name: &str) -> Resu
     Ok(settings
         .into_iter()
         .map(|s| (format!("{section_name}.{name}.{}", s.var), s.value))
+        .collect())
+}
+
+/// The values of `memegit.activeRemote` in the repository's own config file, in file
+/// order: see [`RefsRecord::active_remote`].
+fn active_remote_values(gix: &gix::Repository) -> Result<Vec<Option<String>>> {
+    let (section, var) = ACTIVE_REMOTE_KEY
+        .split_once('.')
+        .expect("the key has a section");
+    let settings = local_config(gix, |name, sub| {
+        name.eq_ignore_ascii_case(section.as_bytes()) && sub.is_none()
+    })?;
+    Ok(settings
+        .into_iter()
+        .filter(|s| s.var.eq_ignore_ascii_case(var))
+        .map(|s| s.value.filter(|v| is_remote_name(v)))
         .collect())
 }
 
@@ -529,6 +556,39 @@ fn not_an_upstream(name: String) -> Shared {
             )));
         }
         Ok(())
+    })
+}
+
+/// `memegit.activeRemote` in the repository's own config file still holds `expected`, what
+/// the step wrote: the undo replaces it, so a change made since would be lost.
+fn active_remote_at(expected: Vec<Option<String>>) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        if active_remote_values(&gix).map_err(failed)? == expected {
+            return Ok(());
+        }
+        Err(Refusal::Moved(
+            "The active remote was changed since this step (memegit.activeRemote in this \
+             repository's settings); undoing it would lose that change."
+                .into(),
+        ))
+    })
+}
+
+/// Remote `name` is configured, byte for byte: the one the step made active (else it is no
+/// longer what the step left), and the one the undo makes active again (a value read from
+/// the configuration reaches Git only when it names a configured remote).
+fn remote_configured(name: String, gone: fn(&str) -> String) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        if gix
+            .remote_names()
+            .iter()
+            .any(|n| n.as_bytes() == name.as_bytes())
+        {
+            return Ok(());
+        }
+        Err(Refusal::Moved(gone(&name)))
     })
 }
 
@@ -1142,6 +1202,7 @@ pub(crate) fn plan(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         K::StashSave => undo_stash(ctx),
         K::StashDrop => undo_drop(ctx),
         K::RemoteAdd => undo_remote_add(ctx),
+        K::RemoteSetActive => undo_remote_set_active(ctx),
         _ => not_supported(),
     }
 }
@@ -1411,6 +1472,61 @@ fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         vec![line(format!("Removes the remote {name}."))],
         vec![action(run, check)],
     ))
+}
+
+/// Make a remote active: `memegit.activeRemote` back to what it was before (unset, or its
+/// one earlier value), once it still holds what the step wrote and that remote is still
+/// configured. Not supported when the earlier value was outside the remote-name rule (not
+/// recorded) or there were several.
+fn undo_remote_set_active(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    let StepArgs::RemoteSetActive { name } = &ctx.spec.args else {
+        return not_supported();
+    };
+    let written = vec![Some(name.clone())];
+    if name.is_empty() || ctx.after.refs.active_remote != written {
+        return not_supported();
+    }
+    let mut checks = vec![
+        active_remote_at(written.clone()),
+        remote_configured(name.clone(), |name| {
+            format!("There is no remote named {name} now; it is no longer the active remote.")
+        }),
+    ];
+    let (run, text) = match ctx.before.refs.active_remote.as_slice() {
+        [] => (
+            git(
+                PreviewKey::UndoActiveRemoteUnset,
+                &["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY],
+            ),
+            "Removes the choice of active remote: the active remote is then origin, or the \
+             first remote by name."
+                .to_string(),
+        ),
+        [Some(earlier)] => {
+            checks.push(remote_configured(earlier.clone(), |earlier| {
+                format!(
+                    "There is no remote named {earlier} now; it cannot be the active remote \
+                     again."
+                )
+            }));
+            (
+                git(
+                    PreviewKey::RemoteSetActive,
+                    &[
+                        "config",
+                        "--local",
+                        "--replace-all",
+                        "--",
+                        ACTIVE_REMOTE_KEY,
+                        earlier,
+                    ],
+                ),
+                format!("Makes {earlier} the active remote again."),
+            )
+        }
+        _ => return not_supported(),
+    };
+    Ok(planned(vec![line(text)], vec![action(run, all(checks))]))
 }
 
 /// Stash: `git stash pop --index` of the entry the step made, once its paths are as the

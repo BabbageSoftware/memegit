@@ -105,6 +105,7 @@ beforeEach(() => {
     ],
     stashes: [],
     remote_names: [],
+    active_remote: null,
   });
   commands.graphLen.mockResolvedValue({ generation: 0, known: 100_000, complete: true });
   commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
@@ -277,7 +278,7 @@ test("a branch's menu is withdrawn when a references read no longer lists the br
   render(<Workspace repoId={5} onError={() => {}} />);
   fireEvent.contextMenu(await screen.findByRole("button", { name: "feat/x" }), { clientX: 20, clientY: 30 });
   expect(screen.getByRole("menu", { name: "feat/x" })).toBeTruthy();
-  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] });
+  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null });
   await emit("changed", { id: 5, scopes: ["Refs"] });
   await act(async () => new Promise((r) => setTimeout(r, 0)));
   expect(screen.queryByRole("menu")).toBeNull();
@@ -315,7 +316,7 @@ test("a double-click on a branch's pill in the graph switches to it, through its
 });
 
 test("the plus beside REMOTE opens Add a remote with the remotes' names taken; a successful add closes it", async () => {
-  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: ["origin"] });
+  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: ["origin"], active_remote: "origin" });
   commands.githubRemoteCheck.mockResolvedValue({ owner: "o", repo: "r" });
   commands.remoteAdd.mockResolvedValue(null);
   render(<Workspace repoId={5} onError={() => {}} />);
@@ -510,7 +511,7 @@ test("a branch dragged from the list onto the working row opens the drop menu, r
   expect(workingRow.textContent).toContain("Merge:");
   expect(commands.merge).not.toHaveBeenCalled();
 
-  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] });
+  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null });
   await emit("changed", { id: 5, scopes: ["Refs"] });
   await act(async () => {});
   expect(screen.queryByRole("menu")).toBeNull();
@@ -555,7 +556,7 @@ describe("dropping on a branch", () => {
     vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
     vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
     commands.forecast.mockResolvedValue("Unknown");
-    commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [local("a", 1), local("b", 2), local("main", 0, true)], remotes: [], tags: [], remote_names: [], stashes: [] });
+    commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [local("a", 1), local("b", 2), local("main", 0, true)], remotes: [], tags: [], remote_names: [], active_remote: null, stashes: [] });
   });
   afterEach(() => {
     fireEvent.blur(window);

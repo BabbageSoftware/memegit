@@ -143,7 +143,8 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
         | K::Revert
         | K::StashSave
         | K::StashDrop
-        | K::RemoteAdd => Some(refs::plan),
+        | K::RemoteAdd
+        | K::RemoteSetActive => Some(refs::plan),
         K::Stage
         | K::Unstage
         | K::StageLines
@@ -158,7 +159,7 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
 }
 
 /// Every kind, in declaration order.
-const ALL_KINDS: [StepKind; 34] = {
+const ALL_KINDS: [StepKind; 35] = {
     use StepKind as K;
     [
         K::Stage,
@@ -194,6 +195,7 @@ const ALL_KINDS: [StepKind; 34] = {
         K::Fetch,
         K::Push,
         K::RemoteAdd,
+        K::RemoteSetActive,
         K::Undo,
     ]
 };
@@ -371,7 +373,8 @@ fn head_free(spec: &StepSpec) -> bool {
         StepKind::BranchRename
         | StepKind::BranchDelete
         | StepKind::StashDrop
-        | StepKind::RemoteAdd => true,
+        | StepKind::RemoteAdd
+        | StepKind::RemoteSetActive => true,
         _ => false,
     }
 }

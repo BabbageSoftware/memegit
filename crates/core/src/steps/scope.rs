@@ -16,7 +16,7 @@ tokio::task_local! {
 pub(crate) enum MainRule {
     /// The first Git command that matches one of these templates: the method's
     /// `preview::OPERATIONS` list.
-    Keys(&'static [PreviewKey]),
+    Keys(Vec<PreviewKey>),
     /// The first entry an undo action records, Git or in-process.
     FirstAction,
 }
@@ -88,7 +88,7 @@ pub(crate) fn current() -> Option<Arc<StepScope>> {
 /// The tag of a Git command logged as `display` in repository `repo`.
 pub(crate) fn tag_command(repo: Option<u32>, display: &str) -> EntryTag {
     tag(repo, |scope| match scope.rule {
-        MainRule::Keys(keys) => keys
+        MainRule::Keys(ref keys) => keys
             .iter()
             .any(|key| preview::matches(key.template(), display)),
         MainRule::FirstAction => scope.acting.load(Ordering::SeqCst),

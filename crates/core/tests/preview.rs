@@ -95,6 +95,11 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::UndoRemoteRemove,
     // remote_add_runs_its_template
     PreviewKey::RemoteAdd,
+    // active_remote_operations_run_their_templates
+    PreviewKey::FetchAll,
+    PreviewKey::PullFrom,
+    PreviewKey::RemoteSetActive,
+    PreviewKey::UndoActiveRemoteUnset,
 ];
 
 thread_local! {
@@ -253,6 +258,37 @@ async fn remote_operations_run_their_templates() {
         .await
         .unwrap();
     assert_logged(&clone_log, PreviewKey::Clone);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn active_remote_operations_run_their_templates() {
+    let never = CancelToken::new();
+    let remote = remote_with_commit();
+    let ours = TestRepo::clone_from(&remote);
+    let (writer, oplog) = ours.writer();
+    writer.fetch_all(None, ignore(), &never).await.unwrap();
+    assert_logged(&oplog, PreviewKey::FetchAll);
+
+    // A branch with no upstream pulls its name from the active remote.
+    ours.git(&["switch", "-q", "-c", "other"]);
+    ours.git(&["push", "-q", "origin", "other"]);
+    assert_eq!(
+        writer.pull(None, ignore(), &never).await.unwrap(),
+        OpOutcome::Done
+    );
+    assert_logged(&oplog, PreviewKey::PullFrom);
+
+    writer.remote_set_active("origin").await.unwrap();
+    assert_logged(&oplog, PreviewKey::RemoteSetActive);
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoActiveRemoteUnset);
+    // The undo of a second choice writes the first back.
+    ours.git(&["remote", "add", "fork", &remote.url()]);
+    writer.remote_set_active("origin").await.unwrap();
+    writer.remote_set_active("fork").await.unwrap();
+    assert_logged(&oplog, PreviewKey::RemoteSetActive);
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::RemoteSetActive);
 }
 
 #[tokio::test(flavor = "current_thread")]

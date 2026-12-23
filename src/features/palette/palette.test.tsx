@@ -49,6 +49,7 @@ const REFS: Refs_Serialize = {
   tags: [{ name: "v1", oid: oid("f") }],
   stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
   remote_names: ["origin"],
+  active_remote: "origin",
 };
 const STATUS: Status = {
   staged: [{ path: "src/s.ts", old_path: null, kind: "Modified" }],
@@ -825,6 +826,7 @@ function withHistory() {
     tags: [],
     stashes: [],
     remote_names: [],
+    active_remote: null,
   });
   commands.commitDetails.mockImplementation((_id: number, id: string) =>
     Promise.resolve({ oid: id, message: "last", author: { name: "a", email: "a@x" }, committer: { name: "a", email: "a@x" }, time: 0, parents: [], files: [] }),

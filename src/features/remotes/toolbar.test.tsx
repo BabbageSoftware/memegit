@@ -31,6 +31,7 @@ const REFS: Refs_Serialize = {
   tags: [],
   stashes: [],
   remote_names: [],
+  active_remote: null,
 };
 const STASHED: Refs_Serialize = {
   ...REFS,

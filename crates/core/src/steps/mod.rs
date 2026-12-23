@@ -84,6 +84,7 @@ pub enum StepKind {
     Fetch,
     Push,
     RemoteAdd,
+    RemoteSetActive,
     Undo,
 }
 

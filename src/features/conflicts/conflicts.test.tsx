@@ -104,6 +104,7 @@ beforeEach(() => {
     tags: [],
     stashes: [],
     remote_names: [],
+    active_remote: null,
   });
   commands.fileWrite.mockResolvedValue(null);
   commands.conflictMarkResolved.mockResolvedValue(null);

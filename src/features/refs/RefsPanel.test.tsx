@@ -36,6 +36,7 @@ const refs: Refs_Serialize = {
   ],
   stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
   remote_names: [],
+  active_remote: null,
 };
 
 beforeEach(() => {
@@ -117,7 +118,7 @@ test("a double-click on a tag, a stash, a line's menu button, a heading or the p
 });
 
 test("a double-click on the detached HEAD's line or a remote's no-branches line asks for nothing", async () => {
-  commands.refsList.mockResolvedValue({ ...refs, head: { Detached: oid("e") }, remotes: [], remote_names: ["origin"] });
+  commands.refsList.mockResolvedValue({ ...refs, head: { Detached: oid("e") }, remotes: [], remote_names: ["origin"], active_remote: "origin" });
   const onSwitch = vi.fn();
   render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onSwitch={onSwitch} onMenu={() => {}} />);
   fireEvent.doubleClick(await screen.findByRole("button", { name: /detached at eeeeeee/ }));
@@ -431,7 +432,7 @@ describe("dragging from the list", () => {
 });
 
 describe("the Remote heading's plus and a remote with no branches", () => {
-  const bare: Refs_Serialize = { ...refs, remotes: [], remote_names: ["origin"] };
+  const bare: Refs_Serialize = { ...refs, remotes: [], remote_names: ["origin"], active_remote: "origin" };
 
   test("the fold button keeps its name, state and folding; the plus beside it adds a remote and does not fold", async () => {
     const onAddRemote = vi.fn();
@@ -481,7 +482,7 @@ describe("the Remote heading's plus and a remote with no branches", () => {
   });
 
   test("a remote with a branch has no such line", async () => {
-    commands.refsList.mockResolvedValue({ ...refs, remote_names: ["origin"] });
+    commands.refsList.mockResolvedValue({ ...refs, remote_names: ["origin"], active_remote: "origin" });
     render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
     const group = await screen.findByRole("group", { name: "Remote (1)" });
     expect(within(group).getByText("origin/main")).toBeTruthy();
@@ -489,7 +490,7 @@ describe("the Remote heading's plus and a remote with no branches", () => {
   });
 
   test("among two remotes, only the one with no branch has the line, in name order", async () => {
-    commands.refsList.mockResolvedValue({ ...refs, remote_names: ["origin", "upstream"] });
+    commands.refsList.mockResolvedValue({ ...refs, remote_names: ["origin", "upstream"], active_remote: "origin" });
     render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
     const group = await screen.findByRole("group", { name: "Remote (1)" });
     expect(group.textContent).toBe("Remote 1origin/mainupstreamno branches yet");
@@ -594,7 +595,7 @@ describe("the list as a place to drop", () => {
   });
 
   test("a remote with no branches is one line of Remote: local lines answer as before, it and the plus answer nothing", async () => {
-    commands.refsList.mockResolvedValue({ ...refs, remotes: [], remote_names: ["origin"] });
+    commands.refsList.mockResolvedValue({ ...refs, remotes: [], remote_names: ["origin"], active_remote: "origin" });
     render(<RefsPanel repoId={2} onJump={() => {}} onAddRemote={() => {}} />);
     await screen.findByText("no branches yet");
     nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 400);
@@ -671,7 +672,7 @@ describe("the list as a place to drop", () => {
 
     test("over a remote with no branches nothing is marked; the Remote heading's fold and plus still work after", async () => {
       const onAddRemote = vi.fn();
-      commands.refsList.mockResolvedValue({ ...refs, remotes: [], remote_names: ["origin"] });
+      commands.refsList.mockResolvedValue({ ...refs, remotes: [], remote_names: ["origin"], active_remote: "origin" });
       render(<RefsPanel repoId={2} onJump={() => {}} onAddRemote={onAddRemote} />);
       await screen.findByText("no branches yet");
       nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 400);
