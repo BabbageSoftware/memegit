@@ -295,6 +295,8 @@ test("every action names the preview key of what it runs", () => {
     ["ref.switch", "SwitchLocal"],
     ["ref.merge", "Merge"],
     ["ref.rebase", "Rebase"],
+    ["ref.pull", "PullBranchFetch"],
+    ["ref.push", "Push"],
     ["ref.branch", "BranchCreateSwitch"],
     ["ref.rename", "BranchRename"],
     ["ref.delete", "BranchDelete"],
@@ -344,11 +346,15 @@ test("every action names the preview key of what it runs", () => {
     ["ref.switch", "SwitchLocal"],
     ["ref.merge", "Merge"],
     ["ref.rebase", "Rebase"],
+    ["ref.pull", "PullBranchFetch"],
+    ["ref.push", "PushSetUpstream"],
     ["ref.branch", "BranchCreateSwitch"],
     ["ref.rename", "BranchRename"],
     ["ref.delete", "BranchDelete"],
   ]);
   expect(menu(TARGETS[1])).toEqual([
+    ["ref.pull", "Pull"],
+    ["ref.push", "Push"],
     ["ref.branch", "BranchCreateSwitch"],
     ["ref.rename", "BranchRename"],
   ]);

@@ -209,12 +209,20 @@ export const pullRepo = (repoId: RepoId, name: string) =>
   repoOp("Pull", repoId, `Pulling into ${name}`, (opId) => commands.pull(repoId, opId));
 
 /**
- * Pushes `repoId`'s current branch; with `forced`, forced with `--force-with-lease` on its
- * lease, and only to the remote and branch confirmed (the core refuses otherwise).
- * `handled` may take the failure (a rejection, to offer force).
+ * Pulls local branch `branch` of `repoId`: the current branch as Pull does, any other by a
+ * fast-forward only, without a checkout (the core decides which, and refuses in words).
  */
-export const pushRepo = (repoId: RepoId, name: string, forced: ForcedPush | null, handled?: (e: CoreError) => boolean) =>
-  repoOp("Push", repoId, forced ? `Force pushing ${name}` : `Pushing ${name}`, (opId) => commands.push(repoId, forced, opId), handled);
+export const pullBranchRepo = (repoId: RepoId, branch: string) =>
+  repoOp("Pull", repoId, `Pulling ${branch}`, (opId) => commands.pullBranch(repoId, branch, opId));
+
+/**
+ * Pushes `branch` of `repoId` (null: its current branch), running under `name`; with
+ * `forced`, forced with `--force-with-lease` on its lease, and only to the remote and branch
+ * confirmed, from the branch and commit confirmed (the core refuses otherwise). `handled`
+ * may take the failure (a rejection, to offer force).
+ */
+export const pushRepo = (repoId: RepoId, name: string, branch: string | null, forced: ForcedPush | null, handled?: (e: CoreError) => boolean) =>
+  repoOp("Push", repoId, forced ? `Force pushing ${name}` : `Pushing ${name}`, (opId) => commands.push(repoId, branch, forced, opId), handled);
 
 /**
  * Clones `url` into a new folder inside `dest`. The core opens the result in a tab;
