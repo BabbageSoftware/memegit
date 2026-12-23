@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { GraphRow, RefLabel } from "../../ipc/bindings";
-import { currentBranch, drawGraph, fullLabels, hiddenLabels, ROW_HEIGHT, TextFitter, type CurrentBranch } from "./draw";
+import { currentBranch, drawGraph, fullLabels, hiddenLabels, paintColour, PILL_STYLES, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme } from "./draw";
 
 const local = (name: string): RefLabel => ({ name, kind: "Local" });
 const HEAD: RefLabel = { name: "HEAD", kind: "Head" };
@@ -116,4 +116,29 @@ test("fullLabels keeps HEAD when nothing is ticked", () => {
     { label: HEAD, ticked: false },
     { label: remote("main"), ticked: false },
   ]);
+});
+
+test("PILL_STYLES and paintColour give each kind the look drawLabel gave it before the table", () => {
+  const theme: Theme = { bg: "#bg", fg: "#fg", muted: "#muted", accent: "#accent", selection: "#sel", lanes: ["#lane"], font: "13px x" };
+  const lane = "#lane";
+  const look = (kind: keyof typeof PILL_STYLES) => {
+    const s = PILL_STYLES[kind];
+    return {
+      fill: s.fill === null ? null : paintColour(s.fill, theme, lane),
+      stroke: s.stroke === null ? null : paintColour(s.stroke, theme, lane),
+      text: paintColour(s.text, theme, lane),
+      radius: s.radius,
+    };
+  };
+  // As f4a2d29's drawLabel: HEAD filled with the accent, a local branch with its lane, both
+  // with text in the background colour; a remote branch outlined in its lane with muted text;
+  // a tag outlined and lettered in the foreground, with corners of 1 px; the others round (9).
+  expect(look("Head")).toEqual({ fill: "#accent", stroke: null, text: "#bg", radius: 9 });
+  expect(look("Local")).toEqual({ fill: "#lane", stroke: null, text: "#bg", radius: 9 });
+  expect(look("Remote")).toEqual({ fill: null, stroke: "#lane", text: "#muted", radius: 9 });
+  expect(look("Tag")).toEqual({ fill: null, stroke: "#fg", text: "#fg", radius: 1 });
+  // The current branch's ticked pill is drawn, and shown on the card, as HEAD's.
+  const ticked = fullLabels(row([HEAD, local("main")]), currentBranch("main"))[0];
+  expect(ticked.ticked).toBe(true);
+  expect(look(ticked.ticked ? "Head" : ticked.label.kind)).toEqual({ fill: "#accent", stroke: null, text: "#bg", radius: 9 });
 });
