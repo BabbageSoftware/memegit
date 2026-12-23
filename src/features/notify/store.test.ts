@@ -93,6 +93,25 @@ test("only the newest 50 are kept", () => {
   expect(notifications()[49].message).toBe("failure 4");
 });
 
+test("over 50, the oldest read one goes first, then unread information; an unread error only when all are unread errors", () => {
+  // A read one goes before an unread error, however old.
+  error("read long ago");
+  markAllRead();
+  const kept = error("unread, card showing");
+  for (let i = 1; i <= 49; i++) error(`newer ${i}`);
+  expect(notifications()).toHaveLength(50);
+  expect(notifications().some((n) => n.message === "read long ago")).toBe(false);
+  expect(notifications().some((n) => n.id === kept)).toBe(true);
+
+  // Unread information goes before an unread error.
+  clearAll();
+  const error1 = error("the oldest, an unread error");
+  for (let i = 1; i <= 55; i++) addNotification({ kind: "info", message: `Undone: ${i}`, detail: null });
+  expect(notifications()).toHaveLength(50);
+  expect(notifications()[49].id).toBe(error1);
+  expect(notifications()[48].message).toBe("Undone: 7");
+});
+
 test("everything is unread until the inbox marks it read", () => {
   error("a");
   addNotification({ kind: "info", message: "b", detail: null });

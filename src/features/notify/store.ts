@@ -5,6 +5,7 @@
  * `notifyInfo`, …) as thin calls into this module.
  *
  * A notification is kept for the session, newest first, at most {@link MAX_NOTIFICATIONS}.
+ * When more arrive, read ones go first and an unread error last (`bounded`).
  * Dismissing its card (`dismissCard`) does not delete it: it stays in the inbox until the
  * inbox removes it or clears all. The same notification again while it is unread (the same
  * kind, message and detail) is not a second one: it moves to the top, its count goes up
@@ -126,8 +127,28 @@ export function addNotification(n: NewNotification): number {
     card: true,
     leaves: n.leaves ?? n.kind === "info",
   };
-  set([added, ...list].slice(0, MAX_NOTIFICATIONS));
+  set(bounded([added, ...list]));
   return added.id;
+}
+
+/**
+ * `next` (newest first) cut to {@link MAX_NOTIFICATIONS}: the oldest read one goes first,
+ * then the oldest unread information; an unread error, whose card may still be up, goes
+ * only when every one left is an unread error (then the oldest).
+ */
+function bounded(next: Notification[]): Notification[] {
+  const out = [...next];
+  while (out.length > MAX_NOTIFICATIONS) {
+    const oldest = (pick: (n: Notification) => boolean) => {
+      for (let i = out.length - 1; i >= 0; i--) if (pick(out[i])) return i;
+      return -1;
+    };
+    let at = oldest((n) => !n.unread);
+    if (at < 0) at = oldest((n) => n.kind === "info");
+    if (at < 0) at = out.length - 1;
+    out.splice(at, 1);
+  }
+  return out;
 }
 
 function update(pick: (n: Notification) => boolean, change: (n: Notification) => Notification): void {
