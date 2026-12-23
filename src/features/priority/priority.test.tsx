@@ -6,7 +6,7 @@ const notices = vi.hoisted(() => ({ notifyError: vi.fn() }));
 vi.mock("../oplog/Notice", async (actual) => ({ ...(await actual<typeof import("../oplog/Notice")>()), notifyError: notices.notifyError }));
 
 import { commands, resetBindings } from "../../test/bindings";
-import { byPriority, forgetPriority, loadPriority, priorityOf, ranked, setPriority } from "./priority";
+import { byPriority, forgetPriority, loadPriority, priorityOf, ranked, setPriority, usePriority } from "./priority";
 import { PriorityDialog } from "./PriorityDialog";
 
 const REPO = 3;
@@ -194,6 +194,26 @@ test("after a move the focus stays on the moved name's buttons", async () => {
   await flush();
   // Now first: its up is disabled, so its down has the focus.
   expect(document.activeElement).toBe(button("Move develop down"));
+});
+
+test("an answer equal to the list shown tells no one and keeps the very list", async () => {
+  await hold(["main", "develop"]);
+  const shown = priorityOf(REPO);
+  let renders = 0;
+  function Reader() {
+    usePriority(REPO);
+    renders++;
+    return null;
+  }
+  render(<Reader />);
+  const before = renders;
+  // Every references read asks again; the same answer re-renders nothing.
+  await hold(["main", "develop"]);
+  expect(priorityOf(REPO)).toBe(shown);
+  expect(renders).toBe(before);
+  await hold(["develop"]);
+  expect(priorityOf(REPO)).toEqual(["develop"]);
+  expect(renders).toBe(before + 1);
 });
 
 describe("presses faster than the core answers", () => {

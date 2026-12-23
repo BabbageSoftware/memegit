@@ -48,6 +48,11 @@ function tell() {
   for (const l of [...listeners]) l();
 }
 
+/** Whether `a` and `b` hold the same names in the same order. */
+function same(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((name, i) => name === b[i]);
+}
+
 function entryOf(repoId: RepoId): Entry {
   let e = entries.get(repoId);
   if (!e) entries.set(repoId, (e = { list: NONE, confirmed: NONE, asked: 0, applied: 0, running: 0 }));
@@ -57,7 +62,10 @@ function entryOf(repoId: RepoId): Entry {
 /**
  * Asks the core with `run`, showing `shown` meanwhile when given (a save). The answer is
  * confirmed unless a newer one is; the newest ask's answer is shown, and once nothing runs
- * the confirmed list is. A tab that has closed since (its entry dropped) ignores it all.
+ * the confirmed list is. A list with the same names as the one shown is not shown again:
+ * the shown list stays the very same array and no one is told (every references read
+ * asks, and nearly every answer is the list already shown). A tab that has closed since
+ * (its entry dropped) ignores it all.
  */
 function ask(repoId: RepoId, run: () => Promise<string[]>, shown?: readonly string[]): Promise<void> {
   const e = entryOf(repoId);
@@ -77,7 +85,7 @@ function ask(repoId: RepoId, run: () => Promise<string[]>, shown?: readonly stri
     let next = e.list;
     if (e.running === 0) next = e.confirmed;
     else if (n === e.asked) next = answer ?? e.confirmed;
-    if (next !== e.list) {
+    if (!same(next, e.list)) {
       e.list = next;
       tell();
     }
