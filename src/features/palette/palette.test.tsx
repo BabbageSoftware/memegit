@@ -275,6 +275,23 @@ test("Add a remote… opens the add-remote dialog", async () => {
   expect(bench.openDialog).toHaveBeenLastCalledWith({ kind: "AddRemote" });
 });
 
+test("Add a remote… is not disabled while a write runs: the dialog says so itself", async () => {
+  let release: (() => void) | null = null;
+  render(<Harness app={makeApp()} ws={workspace()} />);
+  await settle();
+  pressK();
+  act(() => {
+    runWrite(1, "Pushing alpha", () => new Promise<void>((r) => (release = r)));
+  });
+  type("add a remote");
+  const row = optionNamed("Add a remote…")!;
+  expect(row.getAttribute("aria-disabled")).toBe("false");
+  fireEvent.click(row);
+  await settle();
+  expect(bench.openDialog).toHaveBeenLastCalledWith({ kind: "AddRemote" });
+  await act(async () => release!());
+});
+
 test("typing filters and marks the matched characters", async () => {
   render(<Harness app={makeApp()} ws={workspace()} />);
   await settle();
