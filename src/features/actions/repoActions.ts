@@ -22,17 +22,25 @@ import type { Action } from "./types";
 
 /**
  * Where Fetch, Pull and Push go for the current branch, as the core decides, once the
- * references are read with an active remote and HEAD on a branch with commits; null
- * otherwise (the tips are then those of before the active remote). The upstream is on the
- * active remote exactly when its configured remote (`upstream_remote`) is the active remote
- * and its configured branch (`upstream_branch`) is known; any other branch (no upstream, a
- * local one, one on another remote, or one only half configured) goes to the branch of its
- * own name on the active remote. Its tracking name (`upstream`) is never used to decide.
+ * references are read with an active remote and HEAD on a branch; null otherwise (the tips
+ * are then those of before the active remote). The upstream is on the active remote exactly
+ * when its configured remote (`upstream_remote`) is the active remote and its configured
+ * branch (`upstream_branch`) is known; any other branch (no upstream, a local one, one on
+ * another remote, or one only half configured) goes to the branch of its own name on the
+ * active remote. Its tracking name (`upstream`) is never used to decide. A branch with no
+ * commits yet is not in `locals`: its upstream is `unborn_upstream`, and without one the
+ * core refuses to pull it, so it has no destination either.
  */
 function destination(refs: Refs_Serialize | null): { remote: string; name: string; branch: BranchInfo | null; upstreamBranch: string | null } | null {
   const remote = refs?.active_remote ?? null;
   const head = refs?.head;
-  if (!refs || remote === null || !head || !("Branch" in head) || head.Branch === undefined) return null;
+  if (!refs || remote === null || !head) return null;
+  if ("Unborn" in head && head.Unborn !== undefined) {
+    const up = refs.unborn_upstream;
+    if (!up) return null;
+    return { remote, name: head.Unborn, branch: null, upstreamBranch: up.remote === remote ? up.branch : null };
+  }
+  if (!("Branch" in head) || head.Branch === undefined) return null;
   const name = head.Branch;
   const branch = refs.locals.find((b) => b.name === name) ?? null;
   const onActive = branch !== null && branch.upstream_remote === remote && branch.upstream_branch !== null;

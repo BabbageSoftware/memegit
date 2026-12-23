@@ -84,7 +84,7 @@ afterEach(() => {
 });
 
 test("branch text: ahead and behind, no upstream, detached, unborn, none", () => {
-  const refs = (upstream: string | null) => ({ head: { Branch: "main" }, locals: [{ name: "main", oid: "a".repeat(40), upstream, upstream_configured: upstream !== null, upstream_remote: upstream && "origin", upstream_branch: upstream && "main", ahead: 2, behind: 0, is_head: true }], remotes: [], tags: [], stashes: [], remote_names: upstream ? ["origin"] : [], active_remote: upstream && "origin" });
+  const refs = (upstream: string | null) => ({ head: { Branch: "main" }, locals: [{ name: "main", oid: "a".repeat(40), upstream, upstream_configured: upstream !== null, upstream_remote: upstream && "origin", upstream_branch: upstream && "main", ahead: 2, behind: 0, is_head: true }], remotes: [], tags: [], stashes: [], remote_names: upstream ? ["origin"] : [], active_remote: upstream && "origin", unborn_upstream: null });
   expect(branchText({ Branch: "main" }, refs("origin/main"))).toBe("main ↑2 ↓0");
   expect(branchText({ Branch: "main" }, refs(null))).toBe("main");
   expect(branchText({ Detached: "abcdef1234" + "0".repeat(30) }, null)).toBe("detached at abcdef1");
@@ -125,7 +125,7 @@ test("the progress toast's corner placement sits above the status bar", async ()
 });
 
 test("the counts are said in words to a screen reader; the visible text is unchanged", () => {
-  const refs = { head: { Branch: "main" }, locals: [{ name: "main", oid: "a".repeat(40), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 2, behind: 0, is_head: true }], remotes: [], tags: [], stashes: [], remote_names: ["origin"], active_remote: "origin" };
+  const refs = { head: { Branch: "main" }, locals: [{ name: "main", oid: "a".repeat(40), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 2, behind: 0, is_head: true }], remotes: [], tags: [], stashes: [], remote_names: ["origin"], active_remote: "origin", unborn_upstream: null };
   const { container } = render(<StatusBar repoId={null} head={{ Branch: "main" }} refs={refs} />);
   const visible = container.querySelector("[aria-hidden=true]")!;
   expect(visible.textContent).toBe("main ↑2 ↓0");

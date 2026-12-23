@@ -1586,7 +1586,7 @@ test("the frame's cost: bands and bars are batched by colour; text adds only the
   expect(count("fillText")).toBe(pillsOn(0).length + 1 + 3);
 });
 
-const refsOn = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null });
+const refsOn = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null });
 
 test("a switch between two branches at one commit redraws the tick", async () => {
   recordCalls();
@@ -1725,6 +1725,7 @@ describe("dragging from the graph", () => {
     stashes: [],
     remote_names: [],
     active_remote: null,
+    unborn_upstream: null,
   });
   let dropped: Mock<(source: DragSource, at: DropAt, x: number, y: number) => void>;
   let stopTarget: () => void;
@@ -2229,7 +2230,7 @@ test("pills are 18 px tall in the 28 px row: round, a tag's square, a ghost's ro
 });
 
 describe("hovering the branch column", () => {
-  const refsOf = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null });
+  const refsOf = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null });
   const LONG = "2026-12-21-memegit-look";
   /** Row 3 (and 20, near the bottom): the ticked `main`, then more than 160 px holds. */
   const many: RefLabel[] = [
@@ -2690,7 +2691,7 @@ describe("hovering the branch column, when the graph is resized", () => {
         disconnect() {}
       },
     );
-    const refs: Refs_Serialize = { head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null };
+    const refs: Refs_Serialize = { head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null };
     core.rowAt = (i) => (i === 3 ? { ...row(3), refs: [{ name: "2026-12-21-memegit-look-hover", kind: "Local" }] } : row(i));
     render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={() => refs} refsWidth={160} />);
     await frame();
@@ -2720,7 +2721,7 @@ describe("hovering the branch column, when the graph is resized", () => {
 });
 
 describe("right-clicking the graph", () => {
-  const refsOf = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null });
+  const refsOf = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null });
   const labels: RefLabel[] = [
     { name: "HEAD", kind: "Head" },
     { name: "feature", kind: "Local" },

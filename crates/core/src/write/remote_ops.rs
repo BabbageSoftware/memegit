@@ -26,7 +26,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::platform::{self, DirIdentity};
 use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
-use crate::read::refs::{upstream_branch, upstream_on, upstream_settings};
+use crate::read::refs::{unborn_has_upstream, upstream_branch, upstream_on, upstream_settings};
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
 pub use crate::write::github_remote::GithubRemote;
 use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_as};
@@ -383,8 +383,7 @@ impl RepoWriter {
                 // A valid upstream branch, `refs/heads/NAME`: Git's own `pull` reads the same
                 // settings, so a plain `git pull` takes it.
                 let named = upstream_branch(&gix, name).is_some();
-                let has_remote = settings.remote.as_deref().is_some_and(|r| !r.is_empty());
-                if unborn && !(has_remote && named) {
+                if unborn && !unborn_has_upstream(&gix, name) {
                     // As before the active remote: a branch with no commits and no upstream.
                     // With one, it follows the rule of any other branch below.
                     return Err(refused(format!(

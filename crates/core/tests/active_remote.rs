@@ -1140,3 +1140,56 @@ async fn a_branch_with_no_commits_and_an_empty_or_invalid_merge_has_no_upstream(
         );
     }
 }
+
+/// The references read reports a branch with no commits yet's upstream from the decision the
+/// pull refuses by: `Some` exactly when the pull would not refuse it for having none, its
+/// remote carried only when it is a configured remote's name or `.`.
+#[test]
+fn the_references_read_reports_an_unborn_branchs_upstream_as_the_pull_decides() {
+    use memegit_core::read::refs::UnbornUpstream;
+    let read = |remote: Option<&str>, merge: Option<&str>| {
+        let ours = TestRepo::new();
+        ours.git(&["remote", "add", "origin", "https://github.com/acme/r.git"]);
+        if let Some(r) = remote {
+            ours.git(&["config", "branch.main.remote", r]);
+        }
+        if let Some(m) = merge {
+            ours.git(&["config", "branch.main.merge", m]);
+        }
+        refs::list(&ours.repo()).unwrap().unborn_upstream
+    };
+    let up = |remote: Option<&str>, branch: &str| {
+        Some(UnbornUpstream {
+            remote: remote.map(str::to_string),
+            branch: branch.to_string(),
+        })
+    };
+    assert_eq!(
+        read(Some("origin"), Some("refs/heads/other")),
+        up(Some("origin"), "other")
+    );
+    assert_eq!(
+        read(Some("."), Some("refs/heads/side")),
+        up(Some("."), "side")
+    );
+    // Set and valid, but naming no configured remote: not carried, and the pull goes to the
+    // active remote.
+    for raw in RAW_REMOTES {
+        assert_eq!(
+            read(Some(raw), Some("refs/heads/main")),
+            up(None, "main"),
+            "{raw:?}"
+        );
+    }
+    // What the pull refuses.
+    assert_eq!(read(None, None), None);
+    assert_eq!(read(None, Some("refs/heads/main")), None);
+    assert_eq!(read(Some(""), Some("refs/heads/main")), None);
+    assert_eq!(read(Some("origin"), Some("")), None);
+    assert_eq!(read(Some("origin"), None), None);
+    // A branch with commits is in `locals`, not here.
+    let born = with_remotes(&["origin"]);
+    born.git(&["config", "branch.main.remote", "origin"]);
+    born.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    assert_eq!(refs::list(&born.repo()).unwrap().unborn_upstream, None);
+}

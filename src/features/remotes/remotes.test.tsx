@@ -103,6 +103,7 @@ const REFS: Refs_Serialize = {
   stashes: [],
   remote_names: ["origin"],
   active_remote: "origin",
+  unborn_upstream: null,
 };
 
 /** Subjects watched by repository 1's actions, as the workspace keeps them. */

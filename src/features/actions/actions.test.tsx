@@ -51,6 +51,7 @@ const REFS: Refs_Serialize = {
   stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
   remote_names: ["origin"],
   active_remote: "origin",
+  unborn_upstream: null,
 };
 
 const bench: Workbench = {
@@ -297,7 +298,7 @@ test("every action names the preview key of what it runs", () => {
   expect(pushOf(pruned)).toBe("Push");
 
   // An unborn HEAD: Unstage all is the unborn variant, and nothing merges or rebases.
-  const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: REFS.remotes, tags: REFS.tags, stashes: [], remote_names: [], active_remote: null };
+  const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: REFS.remotes, tags: REFS.tags, stashes: [], remote_names: [], active_remote: null, unborn_upstream: null };
   const unbornBench = { ...bench, refs: () => unborn };
   const unbornKeys = keysOf(paletteActions(app, workspace({ bench: unbornBench })));
   expect(unbornKeys).toContainEqual(["changes.unstageAll", "UnstageUnborn"]);
@@ -503,12 +504,19 @@ describe("the active remote", () => {
     }
   });
 
-  test("on an unborn branch, the tips of Pull and Push are as before", () => {
-    const unborn = withActive("origin", { head: { Unborn: "main" }, locals: [] });
-    const [fetch, pull, push] = tips(unborn);
+  test("on an unborn branch, Pull's tip and preview follow its upstream as the core decides; Push's are as before", () => {
+    const unborn = (active: string, up: Refs_Serialize["unborn_upstream"]) =>
+      withActive(active, { head: { Unborn: "main" }, locals: [], unborn_upstream: up });
+    // No upstream the core accepts: it refuses, and the tip is as before.
+    const [fetch, pull, push] = tips(unborn("origin", null));
     expect(fetch).toEqual([FETCH("origin"), "Fetch"]);
     expect(pull).toEqual(["Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)", "Pull"]);
     expect(push[0]).toBe("Push the current branch");
+    // Its upstream on the active remote: `git pull`, of that branch.
+    expect(tips(unborn("origin", { remote: "origin", branch: "other" }))[1]).toEqual([PULL("other", "origin"), "Pull"]);
+    // On another remote, or on a removed one: its own name from the active remote (fix round 3).
+    expect(tips(unborn("fork", { remote: "origin", branch: "other" }))[1]).toEqual([PULL("main", "fork"), "PullFrom"]);
+    expect(tips(unborn("origin", { remote: null, branch: "other" }))[1]).toEqual([PULL("main", "origin"), "PullFrom"]);
   });
 
   test("before the references are read, or with no active remote, the tips are as before", () => {
