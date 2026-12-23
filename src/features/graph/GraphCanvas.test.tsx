@@ -1984,7 +1984,7 @@ test("pills are 18 px tall in the 28 px row: round, a tag's square, a ghost's ro
 });
 
 describe("hovering the branch column", () => {
-  const refsOf = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [] });
+  const refsOf = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] });
   const LONG = "2026-12-21-memegit-look";
   /** Row 3 (and 20, near the bottom): the ticked `main`, then more than 160 px holds. */
   const many: RefLabel[] = [
@@ -2289,7 +2289,7 @@ describe("hovering the branch column, when the graph is resized", () => {
         disconnect() {}
       },
     );
-    const refs: Refs_Serialize = { head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [] };
+    const refs: Refs_Serialize = { head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] };
     core.rowAt = (i) => (i === 3 ? { ...row(3), refs: [{ name: "2026-12-21-memegit-look-hover", kind: "Local" }] } : row(i));
     render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={() => refs} refsWidth={160} />);
     await frame();
