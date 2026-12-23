@@ -104,10 +104,12 @@ You need:
 ## 5. An address that held a token
 
 1. [ ] Open `Change address…` of `tokened`. The field holds
-   `https://github.com/example/tok.git`, with no token.
+   `https://github.com/example/tok.git`, with no token. Above the buttons, in the danger
+   colour: `The stored address holds a password. Saving removes it, and this cannot be
+   undone.` The same dialog for `origin` has no such line.
 2. [ ] Change it to `https://github.com/example/tok2.git` and confirm.
-3. [ ] The newest step, `Change address of tokened`, cannot be undone, and says why: the
-   old address held a password, which was not kept. Cmd+Z does nothing to it.
+3. [ ] The newest step, `Change address of tokened`, cannot be undone, and says why: `The
+   old address held a password. It was not kept.` Cmd+Z does nothing to it.
 4. [ ] Open the operation log. No entry shows `ghp_madeUpToken123`.
 
 ## 6. Remove

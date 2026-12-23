@@ -14,12 +14,12 @@ use memegit_core::write::remote_manage::{self, RemoteLook, STALE};
 
 const URL: &str = "https://github.com/o/r.git";
 
-/// A repository on `main` with one commit and remote `origin` (a GitHub address) whose
-/// branches `main` and `feat` and symbolic `HEAD` are there as if fetched; `main` tracks
-/// `origin/main`. Returns the repository and the commit.
 /// A refused call: its two arguments, what the repository gets first, and the refusal.
 type Case<'a> = (&'a str, &'a str, &'a dyn Fn(&TestRepo), String);
 
+/// A repository on `main` with one commit and remote `origin` (a GitHub address) whose
+/// branches `main` and `feat` and symbolic `HEAD` are there as if fetched; `main` tracks
+/// `origin/main`. Returns the repository and the commit.
 fn with_origin() -> (TestRepo, String) {
     let repo = TestRepo::new();
     repo.write("a.txt", b"a\n");
@@ -113,23 +113,33 @@ fn the_references_read_gives_each_remote_its_address_cut_of_secrets() {
         "+refs/heads/*:refs/remotes/i-no-url/*",
     ]);
     let read = refs::list(&repo.repo()).unwrap();
-    let address = |name: &str, address: Option<&str>, separate_push: bool| RemoteAddress {
-        name: name.into(),
-        address: address.map(str::to_string),
-        separate_push,
+    // `holds_secret`: the stored address holds a password or token, which the one shown
+    // leaves out (a change of address removes it).
+    let address = |name: &str, address: Option<&str>, separate_push: bool, holds_secret: bool| {
+        RemoteAddress {
+            name: name.into(),
+            address: address.map(str::to_string),
+            separate_push,
+            holds_secret,
+        }
     };
     assert_eq!(
         read.remote_addresses,
         [
-            address("a-plain", Some("https://github.com/o/r.git"), true),
-            address("b-token", Some("https://github.com/o/r.git"), false),
-            address("c-password", Some("https://github.com/o/r.git"), false),
-            address("d-scp", Some("git@github.com:o/r.git"), false),
-            address("e-ssh", Some("ssh://git@github.com/o/r.git"), false),
-            address("f-query", Some("https://github.com/o/r.git"), false),
-            address("g-scp-password", Some("github.com:o/r.git"), false),
-            address("h-ssh-user", Some("ssh://example.com/r.git"), false),
-            address("i-no-url", None, false),
+            address("a-plain", Some("https://github.com/o/r.git"), true, false),
+            address("b-token", Some("https://github.com/o/r.git"), false, true),
+            address(
+                "c-password",
+                Some("https://github.com/o/r.git"),
+                false,
+                true
+            ),
+            address("d-scp", Some("git@github.com:o/r.git"), false, false),
+            address("e-ssh", Some("ssh://git@github.com/o/r.git"), false, false),
+            address("f-query", Some("https://github.com/o/r.git"), false, true),
+            address("g-scp-password", Some("github.com:o/r.git"), false, true),
+            address("h-ssh-user", Some("ssh://example.com/r.git"), false, false),
+            address("i-no-url", None, false, false),
         ]
     );
     let shown = format!("{read:?}");
@@ -222,6 +232,36 @@ async fn the_active_remote_follows_the_rename_and_undo_puts_the_choice_back() {
         refs::list(&repo.repo()).unwrap().remote_names,
         ["fork", "upstream"]
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_a_rename_that_rewrote_an_active_remote_it_cannot_restore_refuses_in_words() {
+    // memegit gives back to Git only one value naming a configured remote; any other
+    // earlier setting (several values, or one naming no remote) stops the undo, and the
+    // key is left as the rename left it.
+    let refusal = "Before this step, memegit.activeRemote was set by hand in a way memegit does \
+                   not put back; this step cannot be undone.";
+    for earlier in [&["fork", "origin"][..], &["nope"][..]] {
+        let (repo, _) = with_origin();
+        repo.git(&["remote", "add", "fork", "https://github.com/f/r.git"]);
+        for value in earlier {
+            repo.git(&["config", "--add", "memegit.activeRemote", value]);
+        }
+        let (writer, _) = repo.writer();
+        writer.remote_rename("origin", "zz").await.unwrap();
+        assert_eq!(
+            repo.git(&["config", "memegit.activeRemote"]),
+            "zz",
+            "{earlier:?}"
+        );
+        assert_eq!(undo_refusal(&writer).await, refusal, "{earlier:?}");
+        assert!(undo_newest(&writer).await.is_err());
+        assert_eq!(repo.git(&["config", "memegit.activeRemote"]), "zz");
+        assert_eq!(
+            refs::list(&repo.repo()).unwrap().remote_names,
+            ["fork", "zz"]
+        );
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -366,6 +406,66 @@ async fn a_remote_outside_this_repositorys_settings_or_starting_with_a_dash_is_r
     for entry in oplog.list() {
         assert_eq!(entry.command, "git remote", "{}", logged(&oplog));
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_remote_from_a_file_the_repositorys_settings_include_is_refused() {
+    // Git lists it, and `git remote rename/set-url/remove` say it does not exist: the
+    // section is not in the repository's own file.
+    let (repo, _) = with_origin();
+    let extra = repo.path().join(".git").join("extra.config");
+    std::fs::write(
+        &extra,
+        "[remote \"inc\"]\n\turl = https://github.com/i/r.git\n",
+    )
+    .unwrap();
+    repo.git(&["config", "include.path", "extra.config"]);
+    assert!(repo.git(&["remote"]).lines().any(|l| l == "inc"));
+    let (writer, oplog) = repo.writer();
+    let before = (
+        all_refs(&repo),
+        local_config(&repo),
+        std::fs::read(&extra).unwrap(),
+    );
+    let outside = "The remote \"inc\" is set up outside this repository's own settings; \
+                   memegit changes only this repository's.";
+    assert_eq!(
+        writer.remote_rename("inc", "i2").await.unwrap_err().message,
+        outside
+    );
+    assert_eq!(
+        writer
+            .remote_set_address("inc", "https://github.com/i/x")
+            .await
+            .unwrap_err()
+            .message,
+        outside
+    );
+    let seen = look(&repo, "inc");
+    assert_eq!(
+        writer
+            .remote_remove("inc", &seen)
+            .await
+            .unwrap_err()
+            .message,
+        outside
+    );
+    assert_eq!(
+        (
+            all_refs(&repo),
+            local_config(&repo),
+            std::fs::read(&extra).unwrap()
+        ),
+        before
+    );
+    for entry in oplog.list() {
+        assert_eq!(entry.command, "git remote", "{}", logged(&oplog));
+    }
+    // Each step failed and has nothing to undo; the newest is the removal.
+    assert_changed_nothing(&writer, StepKind::RemoteRemove);
+    let steps = writer.steps().steps;
+    assert_eq!(steps.len(), 3);
+    assert!(steps.iter().all(|s| !s.ok), "{steps:?}");
 }
 
 #[tokio::test(flavor = "current_thread")]

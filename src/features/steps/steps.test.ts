@@ -186,7 +186,7 @@ test("state words for every state", () => {
   expect(cannotText("LeftThisMachine")).toBe("left this machine");
   expect(cannotText("NothingToUndo")).toBe("nothing to undo");
   expect(cannotText("UndoOfUndo")).toBe("an undo cannot be undone");
-  expect(cannotText("AddressHeldPassword")).toBe("the old address held a password, which was not kept");
+  expect(cannotText("AddressHeldPassword")).toBe("The old address held a password. It was not kept.");
   expect(cannotText({ PartOfFinished: "Rebase" })).toBe("part of the finished rebase");
   expect(cannotText({ Aborted: "Merge" })).toBe("aborted: nothing to undo");
   expect(cannotText({ EndedBy: { title: "another program" } })).toBe("ended by another program");

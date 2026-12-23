@@ -121,6 +121,10 @@ pub struct RemoteAddress {
     pub address: Option<String>,
     /// It has a separate push address (`remote.<name>.pushurl`).
     pub separate_push: bool,
+    /// Its stored address holds a password or a token, which `address` leaves out: a
+    /// change of address removes it, and cannot be undone. Never the secret, nor its
+    /// length.
+    pub holds_secret: bool,
 }
 
 /// The upstream of the branch HEAD is on when it has no commits yet: see
@@ -260,15 +264,17 @@ fn remote_addresses(gix: &gix::Repository, names: &[String]) -> Vec<RemoteAddres
         .iter()
         .map(|name| {
             let sub = name.as_bytes().as_bstr();
-            let address = config
+            let stored = config
                 .strings_by("remote", Some(sub), "url")
                 .and_then(|urls| urls.into_iter().next())
-                .and_then(|url| String::from_utf8(url.into()).ok())
-                .map(|url| crate::write::remote_address::cut(&url));
+                .and_then(|url| String::from_utf8(url.into()).ok());
             RemoteAddress {
                 name: name.clone(),
-                address,
+                address: stored.as_deref().map(crate::write::remote_address::cut),
                 separate_push: config.strings_by("remote", Some(sub), "pushurl").is_some(),
+                holds_secret: stored
+                    .as_deref()
+                    .is_some_and(crate::write::remote_address::holds_secret),
             }
         })
         .collect()

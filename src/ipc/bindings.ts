@@ -1831,6 +1831,12 @@ export type RemoteAddress_Deserialize = {
 	address?: string | null,
 	/**  It has a separate push address (`remote.<name>.pushurl`). */
 	separate_push: boolean,
+	/**
+	 *  Its stored address holds a password or a token, which `address` leaves out: a
+	 *  change of address removes it, and cannot be undone. Never the secret, nor its
+	 *  length.
+	 */
+	holds_secret: boolean,
 };
 
 /**  Where a configured remote points, for its line's tip and the `Change address…` dialog. */
@@ -1844,6 +1850,12 @@ export type RemoteAddress_Serialize = {
 	address: string | null,
 	/**  It has a separate push address (`remote.<name>.pushurl`). */
 	separate_push: boolean,
+	/**
+	 *  Its stored address holds a password or a token, which `address` leaves out: a
+	 *  change of address removes it, and cannot be undone. Never the secret, nor its
+	 *  length.
+	 */
+	holds_secret: boolean,
 };
 
 /**
