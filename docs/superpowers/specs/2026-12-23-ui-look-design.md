@@ -454,3 +454,22 @@ The owner's words: "double click on branch must checkout that branch if possible
   `HEAD` pill or a `+N` count does nothing new.
 - My call, without the owner: tags are left out (checking out a tag detaches HEAD, which
   nobody should do by a slip of the finger); the menu has it.
+
+## Asked by the owner after seeing it: the current branch is highlighted; the cursor is the arrow
+
+The owner's words, with a picture of the left panel: "in the side menu branch, current active
+branch is not highlighted. cursor should always be default one UNLESS its an input field".
+
+- **The current branch's line in the left panel** is highlighted along its whole width: an
+  accent tint behind it (`accent` at 15 %) and a 2 px `accent` bar on its left edge, drawn
+  inside the line so nothing moves. Its name stays semibold in `fg`; the `HEAD` chip stays.
+  The highlight is the line's resting state; hover, keyboard focus and the drop mark still
+  show on top of it and stay tellable from it. With HEAD detached no branch is highlighted
+  (the detached-HEAD line is not a branch). Both themes; text on the tint keeps 4.5:1.
+- **The cursor** is the arrow everywhere: over buttons, lines, tabs, links, the graph, labels
+  and any text that is not being typed into, and during a drag. The text cursor shows only
+  where text is typed: text fields, text areas, the commit box, the filter, the palette's
+  field, the conflict editor's editable side, and the terminal.
+- My call, without the owner: a divider that resizes a panel or a column keeps its resize
+  cursor. It is the only sign that the divider can be dragged, and it is what macOS itself
+  shows on a split view.
