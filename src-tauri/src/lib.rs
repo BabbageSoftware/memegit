@@ -50,6 +50,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::misc::settings_get,
             commands::misc::settings_set_theme,
             commands::misc::settings_set_graph_commit_limit,
+            commands::misc::settings_set_merge_fast_forward,
             commands::misc::shell_env_fallback,
             commands::misc::prompt_helper_missing,
             commands::misc::preview_templates,

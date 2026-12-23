@@ -117,7 +117,8 @@ pub async fn branch_delete(
     result
 }
 
-/// Merges `rev` (branch, remote branch, tag or full commit id) into HEAD.
+/// Merges `rev` (branch, remote branch, tag or full commit id) into HEAD, fast-forwarding
+/// or not as the settings say.
 #[tauri::command]
 pub async fn merge(
     app: AppHandle,
@@ -127,7 +128,10 @@ pub async fn merge(
     op_id: Option<String>,
 ) -> Result<OpOutcome, CoreError> {
     let writer = state.writer(id)?;
-    let result = state.run_as_op(op_id.as_deref(), writer.merge(&rev)).await;
+    let fast_forward = state.fast_forward();
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.merge(&rev, fast_forward))
+        .await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }

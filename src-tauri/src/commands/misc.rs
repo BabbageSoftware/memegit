@@ -23,6 +23,8 @@ pub struct Settings {
     pub theme: Theme,
     /// The most commits each repository's graph loads, newest first (100 to 100,000).
     pub graph_commit_limit: u32,
+    /// Whether a merge fast-forwards when it can; off: every merge makes a merge commit.
+    pub merge_fast_forward: bool,
 }
 
 /// The current settings.
@@ -31,6 +33,7 @@ pub fn settings_get(state: State<'_, AppState>) -> Settings {
     Settings {
         theme: state.theme(),
         graph_commit_limit: state.graph_commit_limit(),
+        merge_fast_forward: state.merge_fast_forward(),
     }
 }
 
@@ -39,6 +42,13 @@ pub fn settings_get(state: State<'_, AppState>) -> Settings {
 #[tauri::command]
 pub async fn settings_set_graph_commit_limit(app: AppHandle, limit: u32) -> Result<(), CoreError> {
     off_main(app, move |state| state.set_graph_commit_limit(limit)).await
+}
+
+/// Saves whether a merge fast-forwards when it can. The next merge and the next forecast
+/// read it from the app's state; the interface never passes it with a merge.
+#[tauri::command]
+pub async fn settings_set_merge_fast_forward(app: AppHandle, on: bool) -> Result<(), CoreError> {
+    off_main(app, move |state| state.set_merge_fast_forward(on)).await
 }
 
 /// Saves `theme` and gives the window's own appearance the same theme, so the web

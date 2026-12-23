@@ -37,7 +37,7 @@ export const commands = {
 	/**
 	 * What a merge, rebase, cherry-pick, revert or reset of `rev` would do to the current
 	 * branch, worked out without running Git. `rev` is a full reference name or a full
-	 * commit id.
+	 * commit id. A merge is forecast as the settings say it runs: fast-forwarding or not.
 	 */
 	forecast: (id: RepoId, kind: ForecastKind, rev: string, options?: InvokeOptions) => __TAURI_INVOKE<Forecast>("forecast", { id, kind, rev }, options),
 	/** One commit's message, people, parents and changed files. `oid` is a full 40-character id. */
@@ -96,6 +96,11 @@ export const commands = {
 	 */
 	settingsSetGraphCommitLimit: (limit: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_graph_commit_limit", { limit }, options),
 	/**
+	 * Saves whether a merge fast-forwards when it can. The next merge and the next forecast
+	 * read it from the app's state; the interface never passes it with a merge.
+	 */
+	settingsSetMergeFastForward: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_merge_fast_forward", { on }, options),
+	/**
 	 * Waits for the login shell's environment lookup to finish, then says why Git runs
 	 * with the environment memegit was started with instead, or `None` when it does not.
 	 * The reason names the shell and what went wrong; it never holds a variable's value.
@@ -140,7 +145,10 @@ export const commands = {
 	branchRename: (id: RepoId, old: string, _new: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_rename", { id, old, new: _new, opId }, options),
 	/** Deletes local branch `name`; `NotMerged` when it is unmerged and `force` is false. */
 	branchDelete: (id: RepoId, name: string, force: boolean, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("branch_delete", { id, name, force, opId }, options),
-	/** Merges `rev` (branch, remote branch, tag or full commit id) into HEAD. */
+	/**
+	 * Merges `rev` (branch, remote branch, tag or full commit id) into HEAD, fast-forwarding
+	 * or not as the settings say.
+	 */
 	merge: (id: RepoId, rev: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("merge", { id, rev, opId }, options),
 	/** Rebases the current branch onto `onto` (branch, remote branch, tag or full commit id). */
 	rebase: (id: RepoId, onto: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("rebase", { id, onto, opId }, options),
@@ -1218,7 +1226,7 @@ export type Person = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset";
+export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {
@@ -1615,6 +1623,8 @@ export type Settings = {
 	theme: Theme,
 	/**  The most commits each repository's graph loads, newest first (100 to 100,000). */
 	graph_commit_limit: number,
+	/**  Whether a merge fast-forwards when it can; off: every merge makes a merge commit. */
+	merge_fast_forward: boolean,
 };
 
 /**  One entry of the stash, `stash@{index}`. */

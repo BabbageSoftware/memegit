@@ -10,7 +10,7 @@ use memegit_core::platform::GitLocation;
 use memegit_core::prompt::{PromptHub, PromptRequest};
 use memegit_core::terminal::{OUTPUT_WINDOW, OutputWindow, TermSession};
 use memegit_core::watch::{ChangeScope, Watcher};
-use memegit_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
+use memegit_core::write::{CancelToken, EnvSource, FastForward, GitRunner, RepoWriter};
 use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result};
 use serde::{Deserialize, Serialize};
 
@@ -1084,6 +1084,38 @@ impl AppState {
         Ok(())
     }
 
+    /// Whether a merge fast-forwards when it can, from the settings.
+    pub fn merge_fast_forward(&self) -> bool {
+        self.lock().settings.merge_fast_forward
+    }
+
+    /// What every merge the app runs, and its forecast, are told about fast-forwards: the
+    /// one source for both, so the preview and the result cannot disagree.
+    pub fn fast_forward(&self) -> FastForward {
+        if self.merge_fast_forward() {
+            FastForward::WhenPossible
+        } else {
+            FastForward::Never
+        }
+    }
+
+    /// Saves whether a merge fast-forwards when it can; the next merge and the next
+    /// forecast use it. Without a settings file (measurement mode) it is kept for this run
+    /// only.
+    pub fn set_merge_fast_forward(&self, on: bool) -> Result<()> {
+        let mut session = self.lock();
+        if session.settings.merge_fast_forward == on {
+            return Ok(());
+        }
+        let mut next = session.settings.clone();
+        next.merge_fast_forward = on;
+        if let Some(dir) = &self.config_dir {
+            settings::save(dir, &next, true)?;
+        }
+        session.settings = next;
+        Ok(())
+    }
+
     /// The theme in the settings.
     pub fn theme(&self) -> Theme {
         self.lock().settings.theme
@@ -1871,6 +1903,27 @@ mod tests {
         assert_eq!(saved.theme, Theme::Dark);
         assert_eq!(saved.open_tabs.len(), 1);
         assert_eq!(f.state().theme(), Theme::Dark);
+    }
+
+    #[test]
+    fn whether_merges_fast_forward_is_saved_with_the_settings() {
+        let f = Fixture::new();
+        let state = f.state();
+        assert!(!state.merge_fast_forward());
+        assert_eq!(state.fast_forward(), FastForward::Never);
+        state.set_merge_fast_forward(true).unwrap();
+        assert!(state.merge_fast_forward());
+        assert_eq!(state.fast_forward(), FastForward::WhenPossible);
+        assert!(settings::load(&f.config()).merge_fast_forward);
+        // The same value again saves nothing.
+        std::fs::remove_file(f.config().join("settings.json")).unwrap();
+        state.set_merge_fast_forward(true).unwrap();
+        assert!(!f.config().join("settings.json").exists());
+        // A later start uses the saved value.
+        state.set_merge_fast_forward(false).unwrap();
+        state.set_merge_fast_forward(true).unwrap();
+        drop(state);
+        assert!(f.state().merge_fast_forward());
     }
 
     #[test]
