@@ -60,7 +60,7 @@ You need:
    `notes/`) and lists the commands it runs in a mono font. Press **Enter**: the folder
    is back with both files (check in Finder). Press **Cmd+Z**, **Enter** twice more:
    `new.txt`, then the edit, are back, byte for byte. A notice says "Undone: Discard …"
-   each time.
+   each time (it leaves by itself after 6 seconds and waits in the inbox under the bell).
 2. [ ] Commit, then undo. Stage a change, write the message `smoke: undo me`, commit.
    Leave the message box empty, press **Cmd+Z** with focus on the graph: the dialog
    says "Moves main back to …; the changes stay staged." and that the message goes back

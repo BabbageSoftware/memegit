@@ -328,7 +328,8 @@ These are only visible in the real window.
    the field still shows `100001`. Close the dialog; the limit stays 250.
 9. [ ] Click a reference (in the references list) whose commit is older than the
    newest 250 commits. A notice says it is older than the newest 250 commits
-   loaded and to raise the limit in Settings. Quit memegit, start it again, and
+   loaded and to raise the limit in Settings (it leaves by itself after 6 seconds and
+   waits in the inbox under the bell). Quit memegit, start it again, and
    open the settings dialog. The field shows `250`. Type `1000` and press Enter.
 
 ## 13. Nothing left running

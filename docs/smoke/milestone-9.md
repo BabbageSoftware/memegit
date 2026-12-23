@@ -181,14 +181,16 @@ newest N" changes nothing in steps 1 to 4; steps 5 to 7 check the limit.
 1. [ ] In `work`, click **Current branch**. In the branch list at the left, click
    `other` (under Local). The chosen chip changes to **All** by itself, the graph shows
    all seven commits, Bob on other is selected and in view, and a notice says "Showing all
-   commits to show this one." It happens once: the chip stays on **All**.
+   commits to show this one." (it leaves by itself after 6 seconds and waits in the inbox
+   under the bell). It happens once: the chip stays on **All**.
 2. [ ] Click **Current branch** again, then click `main` in the branch list: the scope
    stays **Current branch** and no notice appears (Local work is in it).
 3. [ ] **A tag far older than the limit, while in Current branch.** Go to the `long` tab
    (the limit is 100 since section 2, step 7). Click **Current branch**. In the branch list click
    the tag `ancient` (under Tags). The chosen chip changes to **All**, then a notice says
    "That commit is older than the newest 100 commits loaded. Raise the limit in Settings
-   to show it." No commit is selected. Wait ten seconds: nothing else changes, the chip
+   to show it." (it leaves by itself after 6 seconds and waits in the inbox under the
+   bell). No commit is selected. Wait ten seconds: nothing else changes, the chip
    stays on **All**, and no second notice appears.
 4. [ ] Do the same with the branch `old-line` (under Local): click **Current branch**,
    then `old-line`: the same, once.
