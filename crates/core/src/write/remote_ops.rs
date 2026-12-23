@@ -350,7 +350,8 @@ impl RepoWriter {
     ///
     /// Refused before Git runs on a detached HEAD, on a branch with no upstream when there
     /// is no remote, and while a merge, rebase, cherry-pick or revert is in progress. A
-    /// branch with no commits yet (a clone of an empty repository) pulls like any other.
+    /// branch with no commits yet (a clone of an empty repository) pulls as before the
+    /// active remote: its configured upstream (`git pull`), refused when it has none.
     pub async fn pull(
         &self,
         op_id: Option<&str>,
@@ -362,9 +363,10 @@ impl RepoWriter {
             args: StepArgs::None,
         };
         self.step_cancellable(spec, cancel, async |turn| {
-            let branch = match turn.repo().head()? {
+            let (branch, unborn) = match turn.repo().head()? {
+                HeadState::Branch(name) => (name, false),
                 // A branch with no commits yet (a clone of an empty repository) can pull too.
-                HeadState::Branch(name) | HeadState::Unborn(name) => name,
+                HeadState::Unborn(name) => (name, true),
                 HeadState::Detached(_) => {
                     return Err(refused(
                         "HEAD is detached (not on a branch), so there is no upstream to pull \
@@ -372,17 +374,33 @@ impl RepoWriter {
                     ));
                 }
             };
-            let remotes = remote_names(turn, cancel).await?;
-            let active = active_remote(turn, &remotes)?;
-            let upstream = upstream_of(turn, &branch, cancel).await?;
-            let from_active = match (&active, &upstream) {
-                (Some(active), Some(up)) if up.remote == *active => None,
-                (Some(active), _) => Some((active.clone(), format!("refs/heads/{branch}"))),
-                (None, Some(_)) => None,
-                (None, None) => {
-                    return Err(refused(
-                        "There is no remote to pull from. Add a remote first.",
-                    ));
+            let from_active = if unborn {
+                // As before the active remote: Git cannot resolve the upstream of a branch
+                // with no commits, so its settings decide, and it pulls them as configured.
+                let gix = turn.repo().gix_for_read()?;
+                let settings = upstream_settings(&gix, branch.as_bytes().as_bstr());
+                if settings.remote.is_none_or(|r| r.is_empty())
+                    || settings.merge.is_none_or(|m| m.is_empty())
+                {
+                    return Err(refused(format!(
+                        "The branch {branch:?} has no upstream branch to pull from. Push it \
+                         first, or set its upstream."
+                    )));
+                }
+                None
+            } else {
+                let remotes = remote_names(turn, cancel).await?;
+                let active = active_remote(turn, &remotes)?;
+                let upstream = upstream_of(turn, &branch, cancel).await?;
+                match (&active, &upstream) {
+                    (Some(active), Some(up)) if up.remote == *active => None,
+                    (Some(active), _) => Some((active.clone(), format!("refs/heads/{branch}"))),
+                    (None, Some(_)) => None,
+                    (None, None) => {
+                        return Err(refused(
+                            "There is no remote to pull from. Add a remote first.",
+                        ));
+                    }
                 }
             };
             ensure_not_stopped(turn).await?;

@@ -778,3 +778,54 @@ async fn half_an_upstream_counts_as_configured() {
     })
     .await;
 }
+
+// ---- a branch with no commits yet ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_with_no_commits_yet_pulls_its_configured_upstream_as_before() {
+    let remote = TestRepo::new_bare();
+    let theirs = TestRepo::clone_from(&remote);
+    theirs.write("a.txt", b"first\n");
+    theirs.commit("first");
+    theirs.git(&["push", "-q", "origin", "main"]);
+    theirs.git(&["switch", "-q", "-c", "other"]);
+    theirs.write("b.txt", b"other\n");
+    let other = theirs.commit("other");
+    theirs.git(&["push", "-q", "origin", "other"]);
+
+    // A branch with no commits whose upstream is `origin/other`, while `fork` is active:
+    // `git pull` as configured, as before this feature.
+    let ours = TestRepo::new();
+    ours.git(&["remote", "add", "origin", &remote.url()]);
+    ours.git(&["remote", "add", "fork", &remote.url()]);
+    ours.git(&["config", "memegit.activeRemote", "fork"]);
+    ours.git(&["config", "branch.main.remote", "origin"]);
+    ours.git(&["config", "branch.main.merge", "refs/heads/other"]);
+    let (writer, oplog) = ours.writer();
+    let outcome = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
+    assert_eq!(rev(&ours, "main"), other);
+    assert!(
+        last_command(&oplog, " pull").ends_with(" pull --progress"),
+        "{}",
+        logged(&oplog)
+    );
+
+    // Without an upstream it is refused, as before.
+    let bare = TestRepo::new();
+    bare.git(&["remote", "add", "origin", &remote.url()]);
+    let (writer, oplog) = bare.writer();
+    let err = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_refused(
+        &err,
+        "The branch \"main\" has no upstream branch to pull from. Push it first, or set its \
+         upstream.",
+    );
+    assert!(oplog.list().iter().all(|e| !e.command.contains(" pull")));
+}
