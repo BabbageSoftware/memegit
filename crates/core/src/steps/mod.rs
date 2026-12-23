@@ -25,7 +25,7 @@ pub mod mixed;
 pub(crate) mod record;
 #[doc(hidden)]
 pub mod refs;
-mod remotes;
+pub(crate) mod remotes;
 pub(crate) mod scope;
 pub(crate) mod spec;
 mod worktrees;
@@ -137,6 +137,12 @@ pub enum CannotUndo {
     /// Set up git flow: its settings are changed in the Git flow settings dialog, not
     /// undone.
     ChangedInSettings,
+    /// The remote's name is outside memegit's name rule (Git allows `team/fork`), so the
+    /// step kept no name to undo it by.
+    NameOutsideRule,
+    /// A setting of the remote, or of a branch tracking it, is not text, so it could not
+    /// be kept as it is.
+    SettingNotText,
 }
 
 /// Where a step stands.

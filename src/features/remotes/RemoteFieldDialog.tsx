@@ -6,12 +6,15 @@
  * address that is not GitHub's) keeps the dialog open and is shown under the field, in the
  * core's words; any other failure is the usual notice, and the dialog stays open. The
  * address shown and prefilled is the one the core gives, with any user, password or token
- * cut out; a separate push address is said in one line and left alone. Escape or Cancel
+ * cut out; a separate push address is said in one line and left alone. `Choose from
+ * GitHub…` (when connected with the permission) fills the address as typing would and
+ * changes nothing else. Escape or Cancel
  * closes it; focus returns to what had it before.
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands, type CoreError } from "../../ipc/bindings";
 import { busyText } from "../actions/types";
+import { ChooseFromGithub } from "../github/ChooseFromGithub";
 import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { oneLine, visibleText } from "../oplog/text";
@@ -109,7 +112,8 @@ export function RemoteFieldDialog({ bench, name, what, onClose }: Props) {
             {what === "Rename" ? `Rename the remote ${shown}` : `Change the address of ${shown}`}
           </h2>
           <div className="flex flex-col gap-1">
-            <label className="flex flex-col gap-1">
+            <div className="flex items-end gap-2">
+            <label className="flex min-w-0 flex-1 flex-col gap-1">
               <span className="text-xs text-fg-muted">{what === "Rename" ? "Name" : "GitHub address"}</span>
               <input
                 ref={input}
@@ -128,6 +132,16 @@ export function RemoteFieldDialog({ bench, name, what, onClose }: Props) {
                 className="rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent"
               />
             </label>
+            {what === "Address" && (
+              <ChooseFromGithub
+                field={() => input.current}
+                onPick={(picked) => {
+                  setValue(picked);
+                  setError(null);
+                }}
+              />
+            )}
+            </div>
             {error && (
               <p id={errorId} className="text-xs break-words text-danger">
                 {error}

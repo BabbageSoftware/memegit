@@ -16,6 +16,8 @@ const commands = vi.hoisted(() => ({
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   pickDirectory: vi.fn(),
   clone: vi.fn(),
+  // Not connected to GitHub: no `Choose from GitHub…` in the address dialogs.
+  githubStatus: vi.fn(() => Promise.resolve(null)),
   promptAnswer: vi.fn(() => Promise.resolve(null)),
   promptCurrent: vi.fn(() => Promise.resolve([])),
   opCancel: vi.fn(() => Promise.resolve(null)),

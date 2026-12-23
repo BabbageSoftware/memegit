@@ -32,6 +32,10 @@ export function cannotText(reason: CannotUndo): string {
       case "ChangedInSettings":
         // Set up git flow: the core's refusal is the whole sentence; here a phrase.
         return "change it in Git flow settings";
+      case "NameOutsideRule":
+        return "the remote's name is outside memegit's name rule, so memegit kept nothing to undo it by";
+      case "SettingNotText":
+        return "a setting of the remote is not text, so memegit could not keep it as it is";
     }
   }
   const { PartOfFinished, Aborted, EndedBy, MadeDuringOperation, NotStartedHere, TooManyFiles, TooLarge } = reason;

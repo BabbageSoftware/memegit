@@ -69,6 +69,11 @@ pub(crate) enum ActionRun {
         args: Vec<String>,
         stdin: Option<Vec<u8>>,
         literal: bool,
+        /// How the plan shows it and the log records it, when not as run: a command that
+        /// puts a stored value back shows the value as `<value>`, so the log, the plan and
+        /// any error name the key only. The command then runs unlogged, and this line is
+        /// logged with its exit code and output.
+        logged_as: Option<String>,
     },
     /// Work done in-process, logged as one line of `words`; the work's answer is the
     /// line's output.
@@ -86,6 +91,10 @@ impl Action {
     /// The action as the plan shows it: `git …` as logged, or the in-process words.
     pub fn shown(&self) -> String {
         match &self.run {
+            ActionRun::Git {
+                logged_as: Some(shown),
+                ..
+            } => shown.clone(),
             ActionRun::Git { args, .. } => display_command(args),
             ActionRun::InProcess { words, .. } => words.clone(),
         }
@@ -298,6 +307,16 @@ fn cannot_sentence(reason: &CannotUndo) -> String {
         }
         CannotUndo::ChangedInSettings => {
             "Cannot be undone here: change it in Git flow settings.".into()
+        }
+        CannotUndo::NameOutsideRule => {
+            "Cannot be undone: the remote's name is outside memegit's name rule, so memegit \
+             kept nothing to undo it by."
+                .into()
+        }
+        CannotUndo::SettingNotText => {
+            "Cannot be undone: a setting of the remote is not text, so memegit could not keep \
+             it as it is."
+                .into()
         }
     }
 }
@@ -583,16 +602,10 @@ impl RepoWriter {
         let (limit, file_limit) = (self.steps.store.limit(), self.steps.store.file_limit());
         let asked = request.clone();
         let cover = blocking(move || -> Result<Cover> {
-            if let Some(kind) = in_progress(repo.git_dir()) {
+            if let Some(reason) = no_undo_here(&repo)? {
                 return Ok(Cover {
                     undoable: false,
-                    reason: Some(CannotUndo::MadeDuringOperation(kind)),
-                });
-            }
-            if unsupported(&repo)? {
-                return Ok(Cover {
-                    undoable: false,
-                    reason: Some(CannotUndo::NotSupported),
+                    reason: Some(reason),
                 });
             }
             match &asked {
@@ -773,6 +786,7 @@ async fn run_action(turn: &WriteTurn<'_>, action: &Action) -> std::result::Resul
             args,
             stdin,
             literal,
+            logged_as,
             ..
         } => {
             let mut cmd = GitCmd::new(args.iter().cloned());
@@ -781,10 +795,30 @@ async fn run_action(turn: &WriteTurn<'_>, action: &Action) -> std::result::Resul
                 cmd.extra_env
                     .push(("GIT_LITERAL_PATHSPECS".into(), "1".into()));
             }
-            turn.run(cmd)
-                .await
-                .map(|_| ())
-                .map_err(WorkFailed::unchanged)
+            let Some(shown) = logged_as else {
+                return turn
+                    .run(cmd)
+                    .await
+                    .map(|_| ())
+                    .map_err(WorkFailed::unchanged);
+            };
+            // Run unlogged with every exit code back, then logged as shown.
+            cmd.unlogged = true;
+            cmd.ok_codes = (0..=255).collect();
+            let out = turn.run(cmd).await.map_err(WorkFailed::unchanged)?;
+            let output = format!("{}{}", String::from_utf8_lossy(&out.stdout), out.stderr);
+            let seq = turn.log_line(shown, Some(out.code), &output, true).await;
+            if out.code == 0 {
+                return Ok(());
+            }
+            // The arguments name the subcommand only; the output is Git's, redacted.
+            Err(WorkFailed::unchanged(turn.runner().failure(
+                args,
+                Some(out.code),
+                &out.stderr,
+                false,
+                Some(seq),
+            )))
         }
         ActionRun::InProcess { words, work } => {
             let (work, repo) = (work.clone(), turn.repo().clone());
@@ -846,6 +880,19 @@ async fn recapture(repo: &Repo, rest: &[Action]) -> Vec<Action> {
             })
             .collect()
     })
+}
+
+/// Why no write made now in `repo` could be undone, whatever its kind: an operation in
+/// progress, or a sparse checkout or split index. What a confirmation and the removal's
+/// look ask before the press; the step is filed so (see `wrap::undo_state`).
+pub(crate) fn no_undo_here(repo: &Repo) -> Result<Option<CannotUndo>> {
+    if let Some(kind) = in_progress(repo.git_dir()) {
+        return Ok(Some(CannotUndo::MadeDuringOperation(kind)));
+    }
+    if unsupported(repo)? {
+        return Ok(Some(CannotUndo::NotSupported));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

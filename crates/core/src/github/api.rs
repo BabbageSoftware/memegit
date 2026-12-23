@@ -33,7 +33,9 @@ impl ApiError {
 
 fn http_failure(f: Failure) -> ApiError {
     ApiError::Failed(match f {
-        Failure::Network => CoreError::new(ErrorKind::Io, super::device_flow::NETWORK),
+        Failure::Network | Failure::Timeout => {
+            CoreError::new(ErrorKind::Io, super::device_flow::NETWORK)
+        }
         Failure::Redirect | Failure::TooLarge => CoreError::new(ErrorKind::Internal, FAILED),
     })
 }

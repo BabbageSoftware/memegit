@@ -5,7 +5,9 @@
  * The look's numbers are what is confirmed: the core refuses, removing nothing, when the
  * remote's branches, the branches tracking it or the active remote changed since (the
  * refusal is the usual notice). Cancel has the focus when it opens; the danger button is
- * never the default (no Enter presses it). Names are shown as text only.
+ * never the default (no Enter presses it). When the look says the removal cannot be undone
+ * (a setting that may hold a password or is not text, a name outside the rule), its last
+ * line before the buttons says so. Names are shown as text only.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { commands, type RemoteLook_Serialize as RemoteLook } from "../../ipc/bindings";
@@ -34,6 +36,9 @@ export function trackingLine(names: string[]): string | null {
   const list = names.length > NAMED ? `${shown} and ${names.length - NAMED} more` : shown;
   return names.length === 1 ? `1 local branch loses its upstream: ${list}.` : `${names.length} local branches lose their upstream: ${list}.`;
 }
+
+/** The removal's last line when the core says it cannot be undone. */
+export const FINAL = "This cannot be undone.";
 
 /** What becomes of the active remote; null when the removed one is not it. */
 export function activeLine(look: Pick<RemoteLook, "active" | "next_active">): string | null {
@@ -102,7 +107,13 @@ export function RemoveRemoteDialog({ bench, name, onClose }: Props) {
           <div id={linesId} className="flex flex-col gap-2 break-words">
             {look === null ?
               <p className="text-fg-muted">Looking at the remote…</p>
-            : lines.map((l) => <p key={l}>{l}</p>)}
+            : <>
+                {lines.map((l) => (
+                  <p key={l}>{l}</p>
+                ))}
+                {!look.undoable && <p className="text-danger">{FINAL}</p>}
+              </>
+            }
           </div>
           {busy && <p className="text-xs text-fg-muted">{busy}.</p>}
           <div className="flex justify-end gap-2">

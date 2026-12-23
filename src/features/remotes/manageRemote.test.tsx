@@ -196,6 +196,7 @@ describe("Remove", () => {
     tracking: ["main", "feature/login"],
     active: false,
     next_active: null,
+    undoable: true,
     digest: "2:abc",
     ...over,
   });
@@ -228,6 +229,21 @@ describe("Remove", () => {
     expect(document.activeElement).toBe(button("Cancel"));
     expect(button("Remove remote").className).toContain("text-danger");
     expect(button("Remove remote").type).toBe("button");
+  });
+
+  test("a removal that cannot be undone says so as its last line before the buttons", async () => {
+    commands.remoteLook.mockResolvedValue(look({ undoable: false, active: true, next_active: "origin" }));
+    render(<RemoveRemoteDialog bench={bench} name="upstream" onClose={() => {}} />);
+    await flush();
+    const dialog = screen.getByRole("alertdialog", { name: "Remove the remote upstream?" });
+    const said = [...dialog.querySelectorAll(`#${CSS.escape(dialog.getAttribute("aria-describedby")!)} p`)].map((p) => p.textContent);
+    expect(said.at(-1)).toBe("This cannot be undone.");
+    expect(screen.getByText("This cannot be undone.").className).toContain("text-danger");
+    cleanup();
+    commands.remoteLook.mockResolvedValue(look());
+    render(<RemoveRemoteDialog bench={bench} name="upstream" onClose={() => {}} />);
+    await flush();
+    expect(screen.queryByText("This cannot be undone.")).toBeNull();
   });
 
   test("the active remote's removal names the next one, or says none is left", async () => {
@@ -284,5 +300,38 @@ describe("Remove", () => {
     await flush();
     expect(notices.notifyError).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Choose from GitHub… in Change address", () => {
+  const CONNECTED = { set_up: true, connected: true, login: "octocat", key_fingerprint: null, notice: null, can_list: true };
+  beforeEach(() => {
+    commands.githubStatus.mockResolvedValue(CONNECTED);
+    commands.githubReposStart.mockResolvedValue(1);
+    commands.githubReposRead.mockResolvedValue({
+      listing: 1,
+      repos: [{ owner: "octocat", name: "app", private: false }],
+      total: 1,
+      state: { Done: { truncated: false } },
+    });
+  });
+
+  test("picking only fills the field; the stored-password line stays", async () => {
+    render(<RemoteFieldDialog bench={bench} name="tokened" what="Address" onClose={() => {}} />);
+    await flush();
+    fireEvent.click(button("Choose from GitHub…"));
+    await flush();
+    await flush();
+    fireEvent.doubleClick(screen.getByTestId("github-repo"));
+    await flush();
+    expect(field("GitHub address").value).toBe("git@github.com:octocat/app.git");
+    expect(screen.getByText("The stored address holds a password. Saving removes it, and this cannot be undone.")).toBeTruthy();
+    expect(commands.remoteSetAddress).not.toHaveBeenCalled();
+  });
+
+  test("Rename has no such button", async () => {
+    render(<RemoteFieldDialog bench={bench} name="origin" what="Rename" onClose={() => {}} />);
+    await flush();
+    expect(screen.queryByRole("button", { name: "Choose from GitHub…" })).toBeNull();
   });
 });

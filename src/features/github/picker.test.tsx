@@ -1,0 +1,285 @@
+import { StrictMode, useRef } from "react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+const commands = vi.hoisted(() => ({
+  githubStatus: vi.fn(),
+  githubReposStart: vi.fn(),
+  githubReposRead: vi.fn(),
+  githubReposCancel: vi.fn(),
+}));
+const notices = vi.hoisted(() => ({ errors: [] as unknown[] }));
+vi.mock("../../ipc/bindings", () => ({ commands }));
+vi.mock("../oplog/Notice", () => ({ notifyError: (e: unknown) => notices.errors.push(e) }));
+
+import { ChooseFromGithub } from "./ChooseFromGithub";
+import { HELP, POLL_MS, RepoPicker, TRUNCATED, addressOf } from "./RepoPicker";
+
+type Repo = { owner: string; name: string; private: boolean };
+const repo = (owner: string, name: string, priv = false): Repo => ({ owner, name, private: priv });
+const page = (listing: number | null, repos: Repo[], total: number, state: unknown) => ({ listing, repos, total, state });
+const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+const filter = () => screen.getByRole("textbox", { name: "Filter repositories" }) as HTMLInputElement;
+const lines = () => screen.queryAllByTestId("github-repo").map((e) => e.textContent);
+const form = () => screen.getByRole("combobox", { name: "Address form" }) as HTMLSelectElement;
+
+const THREE = [repo("octocat", "app", true), repo("octocat", "dotfiles"), repo("some-org", "service", true)];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  notices.errors = [];
+  commands.githubReposStart.mockResolvedValue(1);
+  commands.githubReposCancel.mockResolvedValue(null);
+  commands.githubReposRead.mockResolvedValue(page(1, THREE, 3, { Done: { truncated: false } }));
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+async function open(onPick = vi.fn(), onClose = vi.fn()) {
+  render(<RepoPicker onPick={onPick} onClose={onClose} />);
+  await settle();
+  await settle();
+  return { onPick, onClose };
+}
+
+test("the addresses are built from the two names", () => {
+  expect(addressOf(repo("octocat", "app"), "SSH")).toBe("git@github.com:octocat/app.git");
+  expect(addressOf(repo("octocat", "app"), "HTTPS")).toBe("https://github.com/octocat/app.git");
+});
+
+test("its layout: title, Refresh, filter, lines with private, the help line, the switch and Cancel", async () => {
+  await open();
+  expect(commands.githubReposStart).toHaveBeenCalledWith(false);
+  expect(commands.githubReposRead).toHaveBeenCalledWith(0);
+  expect(screen.getByRole("dialog", { name: "Choose a repository" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Refresh" })).toBeTruthy();
+  expect(filter().placeholder).toBe("filter…");
+  expect(document.activeElement).toBe(filter());
+  expect(lines()).toEqual(["octocat/appprivate", "octocat/dotfiles", "some-org/serviceprivate"]);
+  expect(screen.getByText(HELP)).toBeTruthy();
+  expect(HELP).toBe("Repositories of an organisation that has not approved memegit are not listed.");
+  expect(form().value).toBe("SSH");
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+  expect(screen.queryByText(TRUNCATED)).toBeNull();
+});
+
+test("pages appear as they arrive, and the filter works while they do", async () => {
+  vi.useFakeTimers();
+  commands.githubReposRead
+    .mockResolvedValueOnce(page(1, THREE.slice(0, 2), 2, "Loading"))
+    .mockResolvedValueOnce(page(1, [THREE[2]], 3, { Done: { truncated: false } }));
+  render(<RepoPicker onPick={() => {}} onClose={() => {}} />);
+  await act(async () => {});
+  await act(async () => {});
+  expect(lines()).toHaveLength(2);
+  fireEvent.change(filter(), { target: { value: "ORG" } });
+  expect(lines()).toEqual([]);
+  await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS)));
+  // The next read asks from where the list ends.
+  expect(commands.githubReposRead).toHaveBeenLastCalledWith(2);
+  expect(lines()).toEqual(["some-org/serviceprivate"]);
+  await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS * 5)));
+  // Done: no more reads.
+  expect(commands.githubReposRead).toHaveBeenCalledTimes(2);
+});
+
+test("the filter narrows by any part of owner/name", async () => {
+  await open();
+  fireEvent.change(filter(), { target: { value: "cat/d" } });
+  expect(lines()).toEqual(["octocat/dotfiles"]);
+  fireEvent.change(filter(), { target: { value: "SERV" } });
+  expect(lines()).toEqual(["some-org/serviceprivate"]);
+  fireEvent.change(filter(), { target: { value: "nothing" } });
+  expect(lines()).toEqual([]);
+  expect(screen.getByText("No repository matches.")).toBeTruthy();
+});
+
+test("arrow keys and Enter pick, in the SSH form by default", async () => {
+  const { onPick } = await open();
+  fireEvent.keyDown(filter(), { key: "ArrowDown" });
+  fireEvent.keyDown(filter(), { key: "ArrowDown" });
+  fireEvent.keyDown(filter(), { key: "ArrowDown" });
+  fireEvent.keyDown(filter(), { key: "ArrowUp" });
+  fireEvent.keyDown(filter(), { key: "Enter" });
+  expect(onPick).toHaveBeenCalledWith("git@github.com:octocat/dotfiles.git");
+});
+
+test("a double-click picks; the HTTPS switch is remembered for the session", async () => {
+  const first = await open();
+  fireEvent.change(form(), { target: { value: "HTTPS" } });
+  fireEvent.doubleClick(screen.getAllByTestId("github-repo")[2]);
+  expect(first.onPick).toHaveBeenCalledWith("https://github.com/some-org/service.git");
+  cleanup();
+  const second = await open();
+  expect(form().value).toBe("HTTPS");
+  fireEvent.keyDown(filter(), { key: "Enter" });
+  expect(second.onPick).toHaveBeenCalledWith("https://github.com/octocat/app.git");
+  fireEvent.change(form(), { target: { value: "SSH" } });
+});
+
+test("a filter that narrows the list keeps the choice on a line that is shown", async () => {
+  const { onPick } = await open();
+  fireEvent.keyDown(filter(), { key: "ArrowDown" });
+  fireEvent.keyDown(filter(), { key: "ArrowDown" });
+  fireEvent.change(filter(), { target: { value: "app" } });
+  fireEvent.keyDown(filter(), { key: "Enter" });
+  expect(onPick).toHaveBeenCalledWith("git@github.com:octocat/app.git");
+});
+
+test("a list stopped at 1,000 says so", async () => {
+  const many = Array.from({ length: 1000 }, (_, i) => repo("o", `r${i}`));
+  commands.githubReposRead.mockResolvedValue(page(1, many, 1000, { Done: { truncated: true } }));
+  await open();
+  expect(screen.getByText(TRUNCATED)).toBeTruthy();
+  expect(TRUNCATED).toBe("Showing the first 1,000. Type the address for others.");
+  // Only the lines in view (and a margin) are in the document.
+  expect(lines().length).toBeLessThan(100);
+  fireEvent.change(filter(), { target: { value: "r999" } });
+  expect(lines()).toEqual(["o/r999"]);
+});
+
+test("Refresh asks again and replaces the list", async () => {
+  await open();
+  commands.githubReposStart.mockResolvedValue(2);
+  commands.githubReposRead.mockResolvedValue(page(2, [repo("octocat", "fresh")], 1, { Done: { truncated: false } }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await settle();
+  await settle();
+  expect(commands.githubReposStart).toHaveBeenLastCalledWith(true);
+  expect(lines()).toEqual(["octocat/fresh"]);
+});
+
+test("no network: one sentence and Retry, which asks again", async () => {
+  const message = "Could not reach GitHub. Check the connection and try again.";
+  commands.githubReposRead.mockResolvedValueOnce(page(1, [], 0, { Failed: { problem: "Network", message } }));
+  await open();
+  expect(screen.getByRole("alert").textContent).toBe(message);
+  commands.githubReposStart.mockResolvedValue(2);
+  commands.githubReposRead.mockResolvedValue(page(2, THREE, 3, { Done: { truncated: false } }));
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await settle();
+  await settle();
+  expect(commands.githubReposStart).toHaveBeenLastCalledWith(true);
+  expect(lines()).toHaveLength(3);
+});
+
+test("a refused sign-in or a missing permission: the sentence, and no Retry", async () => {
+  for (const [problem, message] of [
+    ["SignedOut", "GitHub no longer accepts this sign-in. Connect again."],
+    ["NoPermission", "memegit cannot list your repositories yet. Connect again in the GitHub section of Settings."],
+  ]) {
+    commands.githubReposRead.mockResolvedValueOnce(page(1, [], 0, { Failed: { problem, message } }));
+    await open();
+    expect(screen.getByRole("alert").textContent).toBe(message);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    cleanup();
+  }
+});
+
+test("names are shown as plain text", async () => {
+  commands.githubReposRead.mockResolvedValue(page(1, [repo("o", "<b>x</b>")], 1, { Done: { truncated: false } }));
+  await open();
+  expect(lines()).toEqual(["o/<b>x</b>"]);
+  expect(document.querySelector("b")).toBeNull();
+});
+
+test("closing stops the listing by its id; Escape and Cancel close", async () => {
+  const { onClose } = await open();
+  fireEvent.keyDown(filter(), { key: "Escape" });
+  expect(onClose).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(onClose).toHaveBeenCalledTimes(2);
+  cleanup();
+  await settle();
+  expect(commands.githubReposCancel).toHaveBeenCalledWith(1);
+});
+
+test("mounted twice (StrictMode): it follows the listing the core keeps", async () => {
+  commands.githubReposStart.mockResolvedValueOnce(1).mockResolvedValue(2);
+  commands.githubReposRead.mockImplementation(() => Promise.resolve(page(2, THREE, 3, { Done: { truncated: false } })));
+  render(
+    <StrictMode>
+      <RepoPicker onPick={() => {}} onClose={() => {}} />
+    </StrictMode>,
+  );
+  await settle();
+  await settle();
+  await settle();
+  expect(lines()).toHaveLength(3);
+});
+
+test("the button shows only when connected and able to list, and picking fills through onPick", async () => {
+  for (const [s, shown] of [
+    [null, false],
+    [{ set_up: true, connected: false, login: null, key_fingerprint: null, notice: null, can_list: false }, false],
+    [{ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: false }, false],
+    [{ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: true }, true],
+  ] as const) {
+    commands.githubStatus.mockResolvedValue(s);
+    const onPick = vi.fn();
+    render(<ChooseFromGithub onPick={onPick} />);
+    await settle();
+    const button = screen.queryByRole("button", { name: "Choose from GitHub…" });
+    expect(button !== null).toBe(shown);
+    if (button) {
+      fireEvent.click(button);
+      await settle();
+      await settle();
+      fireEvent.doubleClick(screen.getAllByTestId("github-repo")[1]);
+      expect(onPick).toHaveBeenCalledWith("git@github.com:octocat/dotfiles.git");
+      expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
+    }
+    cleanup();
+  }
+});
+
+test("after a listing fails part-way, the keys pick nothing: no line is shown", async () => {
+  vi.useFakeTimers();
+  const onPick = vi.fn();
+  commands.githubReposRead
+    .mockResolvedValueOnce(page(1, THREE.slice(0, 2), 2, "Loading"))
+    .mockResolvedValueOnce(page(1, [], 2, { Failed: { problem: "Network", message: "No network." } }));
+  render(<RepoPicker onPick={onPick} onClose={() => {}} />);
+  await act(async () => {});
+  await act(async () => {});
+  expect(lines()).toHaveLength(2);
+  await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS)));
+  expect(screen.getByRole("alert").textContent).toBe("No network.");
+  expect(lines()).toEqual([]);
+  fireEvent.keyDown(filter(), { key: "ArrowDown" });
+  fireEvent.keyDown(filter(), { key: "Enter" });
+  expect(onPick).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "Choose a repository" })).toBeTruthy();
+});
+
+test("after a pick, focus goes to the address field beneath; after Cancel, back to the button", async () => {
+  commands.githubStatus.mockResolvedValue({ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: true });
+  function Beneath() {
+    const field = useRef<HTMLInputElement>(null);
+    return (
+      <div>
+        <input ref={field} aria-label="Address" />
+        <ChooseFromGithub field={() => field.current} onPick={() => {}} />
+      </div>
+    );
+  }
+  render(<Beneath />);
+  await settle();
+  const button = screen.getByRole("button", { name: "Choose from GitHub…" });
+  button.focus();
+  fireEvent.click(button);
+  await settle();
+  await settle();
+  fireEvent.keyDown(filter(), { key: "Enter" });
+  await settle();
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Address" }));
+  screen.getByRole("button", { name: "Choose from GitHub…" }).focus();
+  fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+  await settle();
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Choose from GitHub…" }));
+});

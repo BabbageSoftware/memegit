@@ -282,7 +282,11 @@ pub(crate) fn records_run(kind: StepKind) -> bool {
 pub(crate) fn refuses_without_record(kind: StepKind) -> bool {
     matches!(
         kind,
-        StepKind::Discard | StepKind::ResetHard | StepKind::BranchDelete | StepKind::StashDrop
+        StepKind::Discard
+            | StepKind::ResetHard
+            | StepKind::BranchDelete
+            | StepKind::StashDrop
+            | StepKind::RemoteRemove
     )
 }
 

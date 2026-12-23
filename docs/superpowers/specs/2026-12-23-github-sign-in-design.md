@@ -33,7 +33,7 @@ The person's own agent and `~/.ssh/config` keep working exactly as today, with o
 
 ## How it works
 
-- Sign-in is GitHub's device flow: `POST https://github.com/login/device/code`, then polling `POST https://github.com/login/oauth/access_token` at the interval GitHub gives (slower when told `slow_down`), until approval, refusal or expiry. No callback address, no custom link scheme, no client secret. Scope asked for: `write:public_key`, nothing else. The login name comes from `GET https://api.github.com/user`.
+- Sign-in is GitHub's device flow: `POST https://github.com/login/device/code`, then polling `POST https://github.com/login/oauth/access_token` at the interval GitHub gives (slower when told `slow_down`), until approval, refusal or expiry. No callback address, no custom link scheme, no client secret. Scope asked for: `write:public_key`, nothing else. (Since `2026-12-23-remote-management-design.md`, Part 2: `write:public_key repo` in one request, `repo` used only to list the person's repositories.) The login name comes from `GET https://api.github.com/user`.
 - The client id is the public id of an OAuth App the owner registers on GitHub with "Enable Device Flow" ticked. It lives in one constant. While that constant is empty the section reads `GitHub sign-in is not set up in this build.` and offers nothing.
 - The token is kept in the Mac Keychain and nowhere else: not in settings, not in a file, not in the operation log, not in any error shown, and it never crosses to the interface, which is told only: connected or not, the login name, whether the app has a key and its fingerprint. A `401` from GitHub drops the token and the section says `GitHub no longer accepts this sign-in. Connect again.`
 - The key: `/usr/bin/ssh-keygen -t ed25519`, no passphrase, comment `memegit`, in a folder of the app's own (next to its settings), folder mode `0700`, private key `0600`. The public half goes up with `POST https://api.github.com/user/keys`, title `memegit (YYYY-MM-DD)`. If the upload fails the new key pair is deleted again.
@@ -50,7 +50,7 @@ The person's own agent and `~/.ssh/config` keep working exactly as today, with o
 
 ## Decided without the owner
 
-- Scope `write:public_key` only. Cost: HTTPS remotes still ask for a password or token as today; the app cannot delete its key on GitHub (that needs a wider permission), so `Remove key` points at GitHub's page.
+- Scope `write:public_key` only (now also `repo`, for listing repositories: see `2026-12-23-remote-management-design.md`). Cost: HTTPS remotes still ask for a password or token as today; the app cannot delete its key on GitHub (that needs a wider permission), so `Remove key` points at GitHub's page.
 - The key has no passphrase and sits in the app's folder, readable by the person's account only. Cost: anything that can read that folder as the person can use the key until it is deleted on GitHub.
 - No GitHub Enterprise, no "use an existing key" chooser, no repository or pull-request features. Cost: none for what was asked.
 - `Disconnect` keeps the key. Cost: two buttons to remove everything.

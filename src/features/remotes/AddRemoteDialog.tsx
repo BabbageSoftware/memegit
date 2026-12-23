@@ -10,7 +10,9 @@
  * (`Adding remote NAME`, or `Adding remote` when the name is not letters, digits, `.`, `_`
  * and `-`: it may be an address with a token, pasted into the wrong field). A refusal keeps the dialog open and is shown under the field it
  * is about, not as a notice: under the address when it is an address refusal (it starts
- * with their prefix), otherwise under `Name` (the name is not valid, or is taken). Any
+ * with their prefix), otherwise under `Name` (the name is not valid, or is taken).
+ * `Choose from GitHub…` (when connected with the permission) fills the address as typing
+ * would, and an empty name by the rule the dialog opens with (`origin` when free). Any
  * other failure is shown as the usual notice, and the dialog stays open. Escape or Cancel
  * closes it; focus returns to what had it before.
  */
@@ -18,6 +20,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent 
 import { commands, type CoreError, type GithubRepo } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { busyText } from "../actions/types";
+import { ChooseFromGithub } from "../github/ChooseFromGithub";
 import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { write, type Workbench } from "../refs/actions";
@@ -192,7 +195,8 @@ export function AddRemoteDialog({ bench, taken, onClose }: Props) {
             )}
           </div>
           <div className="flex flex-col gap-1">
-            <label className="flex flex-col gap-1">
+            <div className="flex items-end gap-2">
+            <label className="flex min-w-0 flex-1 flex-col gap-1">
               <span className="text-xs text-fg-muted">GitHub address</span>
               <input
                 ref={addressInput}
@@ -210,6 +214,15 @@ export function AddRemoteDialog({ bench, taken, onClose }: Props) {
                 className="rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent"
               />
             </label>
+            <ChooseFromGithub
+              field={() => addressInput.current}
+              onPick={(picked) => {
+                setAddress(picked);
+                setAddressError(null);
+                if (name.trim() === "" && prefilled) setName("origin");
+              }}
+            />
+            </div>
             <p id={hintId} className={`text-xs break-words ${hint.danger ? "text-danger" : "text-fg-muted"}`}>
               {hint.text}
             </p>

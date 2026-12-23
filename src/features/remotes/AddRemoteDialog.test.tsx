@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
 const notices = vi.hoisted(() => ({ notifyError: vi.fn() }));
@@ -348,4 +348,97 @@ test("while the check for a new address is pending the hint is the neutral one",
   expect(hint().textContent).toBe(EMPTY_HINT);
   await act(async () => answers["https://github.com/o/r.git"].accept());
   expect(hint().textContent).toBe("o/r on GitHub");
+});
+
+describe("Choose from GitHub…", () => {
+  const CONNECTED = { set_up: true, connected: true, login: "octocat", key_fingerprint: null, notice: null, can_list: true };
+  const listed = { listing: 1, repos: [{ owner: "octocat", name: "app", private: true }], total: 1, state: { Done: { truncated: false } } };
+
+  async function pickApp() {
+    fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+    await flush();
+    await flush();
+    fireEvent.doubleClick(screen.getByTestId("github-repo"));
+    await act(async () => vi.advanceTimersByTime(150));
+    await flush();
+  }
+
+  beforeEach(() => {
+    commands.githubStatus.mockResolvedValue(CONNECTED);
+    commands.githubReposStart.mockResolvedValue(1);
+    commands.githubReposRead.mockResolvedValue(listed);
+  });
+
+  test("not shown unless connected with the permission", async () => {
+    commands.githubStatus.mockResolvedValue({ ...CONNECTED, can_list: false });
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+    await flush();
+    expect(screen.queryByRole("button", { name: "Choose from GitHub…" })).toBeNull();
+  });
+
+  test("picking fills the address as typing would, and nothing else runs", async () => {
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+    await flush();
+    await pickApp();
+    expect(addressField().value).toBe("git@github.com:octocat/app.git");
+    expect(nameField().value).toBe("origin");
+    expect(commands.githubRemoteCheck).toHaveBeenLastCalledWith("git@github.com:octocat/app.git");
+    expect(commands.remoteAdd).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Add a remote" })).toBeTruthy();
+  });
+
+  test("Enter in the picker picks and never reaches Add remote beneath it", async () => {
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+    await flush();
+    // The address typed is the one the pick gives, and its check has not answered yet:
+    // an Enter reaching the dialog would be remembered and sent once it does.
+    commands.githubRemoteCheck.mockResolvedValue({ owner: "octocat", repo: "app" });
+    fireEvent.change(addressField(), { target: { value: "git@github.com:octocat/app.git" } });
+    fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+    await flush();
+    await flush();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Filter repositories" }), { key: "Enter" });
+    await flush();
+    expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
+    await act(async () => vi.advanceTimersByTime(150));
+    await flush();
+    await flush();
+    expect(addressField().value).toBe("git@github.com:octocat/app.git");
+    expect(commands.remoteAdd).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Add a remote" })).toBeTruthy();
+  });
+
+  test("Escape closes only the picker", async () => {
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+    await flush();
+    await flush();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Filter repositories" }), { key: "Escape" });
+    await flush();
+    expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Add a remote" })).toBeTruthy();
+    expect(commands.githubReposCancel).toHaveBeenCalledWith(1);
+  });
+
+  test("an empty name is filled by the rule for a new remote: origin when it is free", async () => {
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+    await flush();
+    fireEvent.change(nameField(), { target: { value: "" } });
+    await pickApp();
+    expect(nameField().value).toBe("origin");
+
+    cleanup();
+    render(<AddRemoteDialog bench={bench} taken={["origin"]} onClose={() => {}} />);
+    await flush();
+    await pickApp();
+    expect(nameField().value).toBe("");
+
+    cleanup();
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+    await flush();
+    fireEvent.change(nameField(), { target: { value: "mine" } });
+    await pickApp();
+    expect(nameField().value).toBe("mine");
+  });
 });

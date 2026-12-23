@@ -56,6 +56,11 @@ pub struct RemoteLook {
     /// When it is the active remote: the remote active once it is gone, by the usual
     /// rule; `None` when no remote is left, and when it is not the active one.
     pub next_active: Option<String>,
+    /// The removal can be undone: memegit can keep everything its undo puts back (see
+    /// [`kept_settings`](crate::steps::remotes::kept_settings)). False when a setting of
+    /// the remote, or one Git removes with it, may hold a password or token or is not
+    /// text, and for a name outside memegit's name rule. The dialog then says so.
+    pub undoable: bool,
     /// Identifies the set of references that go, to tell a different set with the same
     /// count. Compared only within one run of the app (look, then the press).
     pub digest: String,
@@ -64,10 +69,11 @@ pub struct RemoteLook {
 /// Looks at remote `name` (byte for byte as configured): what removing it takes away.
 /// In-process reads only; takes no write turn.
 pub fn look(repo: &Repo, name: &str) -> Result<RemoteLook> {
-    look_at(&repo.gix_for_read()?, name)
+    look_at(repo, name)
 }
 
-fn look_at(gix: &gix::Repository, name: &str) -> Result<RemoteLook> {
+fn look_at(repo: &Repo, name: &str) -> Result<RemoteLook> {
+    let gix = &repo.gix_for_read()?;
     use std::hash::{Hash, Hasher};
     let removed = removed_refs(gix, name)?;
     let branches = removed
@@ -91,6 +97,12 @@ fn look_at(gix: &gix::Repository, name: &str) -> Result<RemoteLook> {
         tracking: tracking(gix, name)?,
         active,
         next_active,
+        // Every reason the step would be filed as not undoable that is known before the
+        // press: none in this repository now (an operation in progress, a sparse checkout
+        // or split index), and what its record could not keep. A record that cannot be
+        // made at the press refuses the removal instead.
+        undoable: crate::steps::engine::no_undo_here(repo)?.is_none()
+            && crate::steps::remotes::kept_settings(gix, name)?.is_ok(),
         digest: format!("{}:{:016x}", names.len(), hasher.finish()),
     })
 }
@@ -443,7 +455,7 @@ impl RepoWriter {
         self.step(spec, async |turn| {
             configured(turn, name).await?;
             let gix = turn.repo().gix_for_read()?;
-            if look_at(&gix, name)? != *confirmed {
+            if look_at(turn.repo(), name)? != *confirmed {
                 return Err(refused(STALE));
             }
             let settings = local_config(&gix, |section, sub| {

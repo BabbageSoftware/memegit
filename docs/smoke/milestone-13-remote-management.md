@@ -6,8 +6,9 @@ an address that held a token, and a remote changed from outside while its dialog
 takes about thirty minutes. Tick each box when you see what it describes. If something looks
 different, write down what you saw next to the step.
 
-Each step is one thing to do and one thing to see. Nothing here contacts GitHub: no step
-fetches, pulls or pushes. The addresses are GitHub addresses only because memegit accepts no
+Each step is one thing to do and one thing to see. Sections 1 to 9 contact nothing: no step
+fetches, pulls or pushes. Sections 10 and 11 need a real GitHub sign-in and do contact
+GitHub; they are marked so. The addresses are GitHub addresses only because memegit accepts no
 others.
 
 You need:
@@ -160,3 +161,49 @@ You need:
 2. [ ] Open `Rename upstream…` and leave it open. In Terminal: `git remote rename upstream
    elsewhere`. Within a few seconds the dialog closes by itself, and REMOTE lists
    `elsewhere`.
+
+## 10. Connect again (needs a real GitHub sign-in; contacts GitHub)
+
+You need a GitHub account you may sign in with. If memegit was connected before this build,
+start at step 1; otherwise start at step 3.
+
+1. [ ] Open Settings. In the GitHub section, under `Connected as LOGIN`, one line reads
+   `memegit cannot list your repositories yet.` with `Connect again` beside it.
+2. [ ] Press `Connect again`, then Cancel in the dialog. The section still reads
+   `Connected as LOGIN` and the line is still there: the old sign-in was kept.
+3. [ ] Press `Connect again` (or `Connect to GitHub`) and approve on GitHub. GitHub's page
+   names two permissions: adding public SSH keys, and full control of private
+   repositories. The dialog closes by itself; the line `memegit cannot list your
+   repositories yet.` is gone.
+4. [ ] Open `Add remote…` (the plus beside REMOTE). A `Choose from GitHub…` button sits
+   beside the address field. Press Cancel.
+
+## 11. Choose from GitHub (needs a real GitHub sign-in with the permission; contacts GitHub)
+
+1. [ ] Open `Add remote…` and press `Choose from GitHub…`. A dialog `Choose a repository`
+   opens with `Refresh`, a filter with focus, your repositories most recently pushed first
+   (`owner/name`, `private` on the private ones), the line `Repositories of an
+   organisation that has not approved memegit are not listed.`, a switch reading `SSH` and
+   `Cancel`. Lines appear while the rest are still coming, and typing in the filter works
+   at once.
+2. [ ] Type part of a repository's name: the list narrows. Press the down arrow twice and
+   Enter. The picker closes; the address field holds `git@github.com:OWNER/NAME.git`, the
+   line under it reads `OWNER/NAME on GitHub`, and nothing was added: the dialog is still
+   open. If the name field was empty and no remote is named `origin`, it now reads
+   `origin`.
+3. [ ] Press `Choose from GitHub…` again. The list is there at once (no waiting). Switch
+   `SSH` to `HTTPS` and double-click a line: the field holds
+   `https://github.com/OWNER/NAME.git`. Press Cancel in `Add a remote`.
+4. [ ] Open `Change address…` of `tokened`. Press `Choose from GitHub…`: the switch still
+   reads `HTTPS`. Pick a line. The field holds its address; the line `The stored address
+   holds a password. Saving removes it, and this cannot be undone.` is still shown. Press
+   Cancel.
+5. [ ] Open `Clone…` and press `Choose from GitHub…`. Pick a line: the address field holds
+   its address; nothing is cloned until you choose a folder and press `Clone`. Press
+   Cancel.
+6. [ ] Open the picker and press `Refresh`: the list empties and comes again.
+7. [ ] Turn Wi-Fi off. Press `Refresh`: one sentence, `Could not reach GitHub. Check the
+   connection and try again.`, and `Retry`. Turn Wi-Fi on and press `Retry`: the list
+   comes back.
+8. [ ] Open the operation log: no line mentions GitHub's answer or a token.
+9. [ ] In Settings, press `Disconnect`. Open `Add remote…`: no `Choose from GitHub…`.

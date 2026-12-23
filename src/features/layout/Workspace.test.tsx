@@ -26,11 +26,16 @@ const commands = vi.hoisted(() => ({
   forecast: vi.fn(),
   fileRead: vi.fn(),
   githubRemoteCheck: vi.fn(),
+  // Not connected to GitHub: no `Choose from GitHub…` in the address dialogs.
+  githubStatus: vi.fn(() => Promise.resolve(null)),
   remoteAdd: vi.fn(),
   remoteSetActive: vi.fn(),
   remoteLook: vi.fn(),
   priorityBranches: vi.fn(),
   priorityBranchesSet: vi.fn(),
+  githubReposStart: vi.fn(),
+  githubReposRead: vi.fn(),
+  githubReposCancel: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -443,6 +448,34 @@ test("a remote's three dialogs open from its menu, and go when a references read
     await emit("changed", { id: 5, scopes: ["Refs"] });
     await act(async () => new Promise((r) => setTimeout(r, 0)));
     expect(screen.queryByRole(role)).toBeNull();
+  }
+});
+
+test("Change address… withdrawn while the repository picker is open over it: both go, and the listing stops", async () => {
+  const listed = (names: string[]) => ({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: names, active_remote: "origin", worktrees: [] });
+  commands.refsList.mockResolvedValue(listed(["fork", "origin"]));
+  commands.githubStatus.mockResolvedValue({ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: true } as never);
+  commands.githubReposStart.mockResolvedValue(9);
+  commands.githubReposRead.mockResolvedValue({ listing: 9, repos: [{ owner: "o", name: "r", private: false }], total: 1, state: "Loading" });
+  commands.githubReposCancel.mockResolvedValue(null);
+  try {
+    render(<Workspace repoId={5} onError={() => {}} />);
+    await screen.findByRole("button", { name: "Actions for remote fork" });
+    fireEvent.click(screen.getByRole("button", { name: "Actions for remote fork" }));
+    fireEvent.click(within(screen.getByRole("menu", { name: "fork" })).getByRole("menuitem", { name: "Change address…" }));
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(screen.getByRole("dialog", { name: "Choose a repository" })).toBeTruthy();
+    // Removed by another program: the references read no longer lists it.
+    commands.refsList.mockResolvedValue(listed(["origin"]));
+    await emit("changed", { id: 5, scopes: ["Refs"] });
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(screen.queryByRole("dialog", { name: "Change the address of fork" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
+    expect(commands.githubReposCancel).toHaveBeenCalledWith(9);
+  } finally {
+    commands.githubStatus.mockImplementation(() => Promise.resolve(null));
   }
 });
 

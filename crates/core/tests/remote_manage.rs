@@ -376,6 +376,7 @@ async fn a_remote_outside_this_repositorys_settings_or_starting_with_a_dash_is_r
         tracking: Vec::new(),
         active: false,
         next_active: None,
+        undoable: true,
         digest: String::new(),
     };
     assert_eq!(
@@ -901,12 +902,7 @@ async fn undo_of_a_removal_is_refused_once_the_name_or_a_branch_is_back() {
         "There is a branch named origin/feat now; this step had removed it."
     );
     repo.git(&["update-ref", "-d", "refs/remotes/origin/feat"]);
-    repo.git(&["config", "branch.main.remote", "elsewhere"]);
-    assert_eq!(
-        undo_refusal(&writer).await,
-        "The branch main has an upstream again (branch.main.remote); memegit does not put \
-         the old one back."
-    );
+    assert!(undo_newest(&writer).await.is_ok());
 }
 
 // ----- a background fetch gives way -----
@@ -981,4 +977,382 @@ async fn a_running_background_fetch_gives_way_to_each_of_the_three() {
     );
     assert!(matches!(outcome, BackgroundFetch::Cancelled), "{outcome:?}");
     removed.unwrap();
+}
+
+// ----- the final wave -----
+
+/// The words a step that cannot be undone gives in the step list, as the core says them.
+fn cannot(writer: &RepoWriter) -> CannotUndo {
+    match newest(writer).undo {
+        UndoState::Cannot(reason) => reason,
+        other => panic!("can be undone: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_look_says_whether_the_removal_can_be_undone_and_the_turn_compares_it() {
+    let (repo, _) = with_origin();
+    assert!(look(&repo, "origin").undoable);
+    let seen = look(&repo, "origin");
+    // A token arrives in another setting after the look: the snapshot no longer holds.
+    repo.git(&[
+        "config",
+        "remote.origin.pushurl",
+        "https://u:zq9@github.com/o/r.git",
+    ]);
+    assert!(!look(&repo, "origin").undoable);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer
+            .remote_remove("origin", &seen)
+            .await
+            .unwrap_err()
+            .message,
+        STALE
+    );
+    assert!(repo.try_git(&["config", "remote.origin.url"]));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_secret_in_any_setting_of_the_remote_makes_each_step_final_and_keeps_no_value() {
+    // Not shaped like an address: an option for the server with a token in it.
+    for (key, value) in [
+        ("remote.origin.proxy", "http://u:zq9@proxy.example/"),
+        (
+            "remote.origin.uploadpack",
+            "git-upload-pack --token=https://u:zq9@x/",
+        ),
+    ] {
+        let (repo, _) = with_origin();
+        repo.git(&["config", key, value]);
+        assert!(!look(&repo, "origin").undoable, "{key}");
+        let (writer, oplog) = repo.writer();
+        writer
+            .remote_set_address("origin", "https://github.com/o/new")
+            .await
+            .unwrap();
+        assert_eq!(cannot(&writer), CannotUndo::AddressHeldPassword, "{key}");
+        writer
+            .remote_remove("origin", &look(&repo, "origin"))
+            .await
+            .unwrap();
+        assert_eq!(cannot(&writer), CannotUndo::AddressHeldPassword, "{key}");
+        let mut shown = logged(&oplog);
+        for step in writer.steps().steps {
+            shown.push_str(&writer.step_records(step.number).unwrap());
+        }
+        assert!(!shown.contains("zq9"), "{shown}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_setting_that_is_not_text_makes_the_removal_final_in_words() {
+    let (repo, _) = with_origin();
+    let config = repo.path().join(".git/config");
+    let mut bytes = std::fs::read(&config).unwrap();
+    bytes.extend_from_slice(b"[remote \"origin\"]\n\tuploadpack = /opt/\xff/upload-pack\n");
+    std::fs::write(&config, bytes).unwrap();
+    assert!(!look(&repo, "origin").undoable);
+    let (writer, _) = repo.writer();
+    writer
+        .remote_remove("origin", &look(&repo, "origin"))
+        .await
+        .unwrap();
+    assert_eq!(cannot(&writer), CannotUndo::SettingNotText);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_remote_named_outside_the_name_rule_is_listed_and_its_steps_are_final_in_words() {
+    let (repo, _) = with_origin();
+    repo.git(&["remote", "add", "team/fork", "https://github.com/t/f.git"]);
+    assert!(
+        refs::list(&repo.repo())
+            .unwrap()
+            .remote_names
+            .contains(&"team/fork".to_string())
+    );
+    let seen = look(&repo, "team/fork");
+    assert!(!seen.undoable);
+    let (writer, _) = repo.writer();
+    writer
+        .remote_set_address("team/fork", "https://github.com/t/g")
+        .await
+        .unwrap();
+    assert_eq!(cannot(&writer), CannotUndo::NameOutsideRule);
+    writer.remote_rename("team/fork", "tf").await.unwrap();
+    assert_eq!(cannot(&writer), CannotUndo::NameOutsideRule);
+    repo.git(&["remote", "rename", "tf", "team/fork"]);
+    writer
+        .remote_remove("team/fork", &look(&repo, "team/fork"))
+        .await
+        .unwrap();
+    assert_eq!(cannot(&writer), CannotUndo::NameOutsideRule);
+    assert!(!repo.git(&["remote"]).contains("team/fork"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_change_or_removal_of_a_remote_with_a_token_has_nothing_to_undo() {
+    let repo = TestRepo::new();
+    repo.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://u:zq9@github.com/o/r.git",
+    ]);
+    let (writer, _) = repo.writer();
+    let err = writer
+        .remote_set_address("origin", "https://gitlab.com/o/r")
+        .await
+        .unwrap_err();
+    assert!(err.message.starts_with("This address cannot be added: "));
+    assert_changed_nothing(&writer, StepKind::RemoteSetAddress);
+    let mut stale = look(&repo, "origin");
+    stale.branches += 1;
+    writer.remote_remove("origin", &stale).await.unwrap_err();
+    assert_changed_nothing(&writer, StepKind::RemoteRemove);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_logs_the_keys_it_puts_back_and_never_their_stored_values() {
+    let (repo, _) = with_origin();
+    repo.git(&[
+        "config",
+        "remote.origin.proxy",
+        "http://proxy.internal:3128",
+    ]);
+    let (writer, oplog) = repo.writer();
+    writer
+        .remote_set_address("origin", "git@github.com:o/new.git")
+        .await
+        .unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["config", "remote.origin.url"]), URL);
+    writer
+        .remote_remove("origin", &look(&repo, "origin"))
+        .await
+        .unwrap();
+    let plan = writer.undo_plan().await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(
+        repo.git(&["config", "remote.origin.proxy"]),
+        "http://proxy.internal:3128"
+    );
+    assert_eq!(repo.git(&["config", "remote.origin.url"]), URL);
+    let shown = format!("{}\n{:?}\n{:?}", logged(&oplog), plan, writer.steps());
+    for stored in ["proxy.internal", "github.com/o/r"] {
+        assert!(!shown.contains(stored), "{stored} in {shown}");
+    }
+    assert!(
+        logged(&oplog).contains("git config --local --add -- remote.origin.proxy <value>"),
+        "{}",
+        logged(&oplog)
+    );
+    assert!(
+        logged(&oplog).contains("git remote set-url -- origin <value>"),
+        "{}",
+        logged(&oplog)
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_a_removal_gives_an_upstream_back_only_to_a_branch_still_there_without_one() {
+    let (repo, _) = with_origin();
+    repo.git(&["branch", "feat"]);
+    repo.git(&["config", "branch.feat.remote", "origin"]);
+    repo.git(&["config", "branch.feat.merge", "refs/heads/feat"]);
+    repo.git(&["branch", "gone"]);
+    repo.git(&["config", "branch.gone.remote", "origin"]);
+    repo.git(&["config", "branch.gone.merge", "refs/heads/gone"]);
+    let (writer, _) = repo.writer();
+    writer
+        .remote_remove("origin", &look(&repo, "origin"))
+        .await
+        .unwrap();
+    // Since: `gone` deleted; `main` given another upstream; `feat` untouched.
+    repo.git(&["branch", "-D", "gone"]);
+    repo.git(&["remote", "add", "fork", "https://github.com/f/r.git"]);
+    repo.git(&["config", "branch.main.remote", "fork"]);
+    repo.git(&["config", "branch.main.merge", "refs/heads/x"]);
+    let plan = writer.undo_plan().await.unwrap();
+    let lines: Vec<String> = plan.lines.iter().map(|l| l.text.clone()).collect();
+    assert!(
+        lines.contains(&"1 local branch gets its upstream back: feat.".to_string()),
+        "{lines:?}"
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["config", "branch.feat.remote"]), "origin");
+    assert_eq!(repo.git(&["config", "branch.main.remote"]), "fork");
+    assert_eq!(repo.git(&["config", "branch.main.merge"]), "refs/heads/x");
+    assert!(!repo.try_git(&["config", "branch.gone.remote"]));
+    assert!(!repo.try_git(&["config", "branch.gone.merge"]));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_a_removal_is_refused_through_the_active_remote_it_cannot_restore() {
+    let (repo, _) = with_origin();
+    repo.git(&["remote", "add", "fork", "https://github.com/f/r.git"]);
+    repo.git(&["config", "--add", "memegit.activeRemote", "fork"]);
+    repo.git(&["config", "--add", "memegit.activeRemote", "origin"]);
+    let (writer, _) = repo.writer();
+    writer
+        .remote_remove("origin", &look(&repo, "origin"))
+        .await
+        .unwrap();
+    assert!(!repo.try_git(&["config", "memegit.activeRemote"]));
+    let before = (all_refs(&repo), local_config(&repo));
+    assert_eq!(
+        undo_refusal(&writer).await,
+        "Before this step, memegit.activeRemote was set by hand in a way memegit does not \
+         put back; this step cannot be undone."
+    );
+    assert!(undo_newest(&writer).await.is_err());
+    assert_eq!((all_refs(&repo), local_config(&repo)), before);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_after_other_steps_works_newest_first() {
+    // Rename, then remove: both undone, newest first, back to the start.
+    let (repo, _) = with_origin();
+    let start = (all_refs(&repo), local_config(&repo));
+    let (writer, _) = repo.writer();
+    writer.remote_rename("origin", "up").await.unwrap();
+    writer
+        .remote_remove("up", &look(&repo, "up"))
+        .await
+        .unwrap();
+    undo_newest(&writer).await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_eq!((all_refs(&repo), local_config(&repo)), start);
+
+    // Change the address, then rename: both undone, newest first.
+    let (repo, _) = with_origin();
+    let start = (all_refs(&repo), local_config(&repo));
+    let (writer, _) = repo.writer();
+    writer
+        .remote_set_address("origin", "https://github.com/o/new")
+        .await
+        .unwrap();
+    writer.remote_rename("origin", "up").await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_eq!((all_refs(&repo), local_config(&repo)), start);
+
+    // Renamed by another program since the change: refused in words, nothing touched.
+    let (repo, _) = with_origin();
+    let (writer, _) = repo.writer();
+    writer
+        .remote_set_address("origin", "https://github.com/o/new")
+        .await
+        .unwrap();
+    repo.git(&["remote", "rename", "origin", "up"]);
+    let before = (all_refs(&repo), local_config(&repo));
+    assert_eq!(
+        undo_refusal(&writer).await,
+        "There is no remote named origin now."
+    );
+    assert!(undo_newest(&writer).await.is_err());
+    assert_eq!((all_refs(&repo), local_config(&repo)), before);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_removal_that_can_be_undone_keeps_automatic_gc_off() {
+    let (repo, _) = with_origin();
+    common::write_executable(
+        &repo.path().join(".git/hooks/pre-commit"),
+        "#!/bin/sh\n{ echo \"$(git config --get gc.auto)\"; \
+         echo \"$(git config --get maintenance.auto)\"; } > ../gc.txt\n",
+    );
+    let gc = repo.path().parent().unwrap().join("gc.txt");
+    let (writer, oplog) = repo.writer();
+    writer
+        .remote_remove("origin", &look(&repo, "origin"))
+        .await
+        .unwrap();
+    assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
+    assert!(
+        oplog.list().iter().any(|e| e.command
+            == "memegit keeps Git's automatic gc off in this repository while this step can be undone"),
+        "{}",
+        logged(&oplog)
+    );
+    repo.write("b.txt", b"b\n");
+    repo.git(&["add", "b.txt"]);
+    writer.commit("while held", false).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&gc).unwrap(), "0\nfalse\n");
+}
+
+// ----- follow-up: every reason a removal is final is in the look -----
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_look_knows_a_repository_where_no_step_can_be_undone() {
+    // Sparse checkout, split index: every step there is filed as not supported.
+    for key in ["core.sparseCheckout", "core.splitIndex"] {
+        let (repo, _) = with_origin();
+        let seen = look(&repo, "origin");
+        assert!(seen.undoable, "{key}");
+        repo.git(&["config", key, "true"]);
+        assert!(!look(&repo, "origin").undoable, "{key}");
+        let (writer, _) = repo.writer();
+        // The look from before no longer holds: compared at the press.
+        assert_eq!(
+            writer
+                .remote_remove("origin", &seen)
+                .await
+                .unwrap_err()
+                .message,
+            STALE,
+            "{key}"
+        );
+        writer
+            .remote_remove("origin", &look(&repo, "origin"))
+            .await
+            .unwrap();
+        assert_eq!(cannot(&writer), CannotUndo::NotSupported, "{key}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_look_knows_an_operation_in_progress() {
+    let (repo, commit) = with_origin();
+    let seen = look(&repo, "origin");
+    std::fs::write(repo.path().join(".git/MERGE_HEAD"), format!("{commit}\n")).unwrap();
+    assert!(!look(&repo, "origin").undoable);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer
+            .remote_remove("origin", &seen)
+            .await
+            .unwrap_err()
+            .message,
+        STALE
+    );
+    writer
+        .remote_remove("origin", &look(&repo, "origin"))
+        .await
+        .unwrap();
+    assert_eq!(
+        cannot(&writer),
+        CannotUndo::MadeDuringOperation(memegit_core::read::status::OpKind::Merge)
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_removal_whose_record_cannot_be_made_is_refused_and_removes_nothing() {
+    let (repo, _) = with_origin();
+    let memegit = repo.repo().git_dir().join("memegit");
+    std::fs::create_dir_all(&memegit).unwrap();
+    std::fs::write(memegit.join("undo"), b"in the way").unwrap();
+    let (writer, _) = repo.writer();
+    let before = (all_refs(&repo), local_config(&repo));
+    let err = writer
+        .remote_remove("origin", &look(&repo, "origin"))
+        .await
+        .unwrap_err();
+    assert!(
+        err.message
+            .starts_with("memegit could not keep what undo needs, so nothing was changed."),
+        "{err:?}"
+    );
+    assert_eq!((all_refs(&repo), local_config(&repo)), before);
+    assert!(writer.steps().steps.is_empty());
 }

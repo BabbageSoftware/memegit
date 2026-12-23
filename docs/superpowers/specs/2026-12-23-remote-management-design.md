@@ -58,7 +58,8 @@ origin becomes the active remote.
 - With no branches the first line reads `It has no branches in the list. Nothing on the server is touched.`
 - The second line appears only when it applies and names at most five branches, then `and N more`. The third appears only when the removed remote is the active one; with no other remote it reads `No remote is left. Push, Pull and Fetch will have nowhere to go.`
 - Runs `git remote remove`. A remote set up outside this repository's own settings (Git's global settings) is not renamed, changed or removed: Git says it does not exist.
-- A step, `Remove remote NAME`. Undo puts back the remote with its settings, its branches at the commits they were at, the upstream of the local branches, and the active remote. When the remote's address held a password or token, the step cannot be undone and says why.
+- A step, `Remove remote NAME`. Undo puts back the remote with its settings, its branches at the commits they were at, the upstream of the local branches that still exist and have no upstream of their own by then, and the active remote. Git's automatic gc is held off while it can be undone, as for a deleted branch.
+- When the removal cannot be undone, the dialog says so as its last line before the buttons: `This cannot be undone.` Two cases: a setting of the remote (or one Git removes with it) may hold a password or token, or is not text; and the remote's name is outside memegit's name rule (Git allows `team/fork`), so the step keeps no name to undo it by. It is also said in a repository where no step can be undone (a sparse checkout, a split index or a shared index) and while a merge, rebase, cherry-pick or revert is in progress. When the dialog said it can be undone but what undo needs cannot be kept at the press, nothing is removed: `memegit could not keep what undo needs, so nothing was changed.` The step then cannot be undone and says which: the password sentence only when a password was the reason. Whether it can be undone is part of the snapshot compared at the press.
 - The numbers are a snapshot. If the remote's branches or the branches tracking it changed between the dialog and the press, nothing is removed: `The remote changed since you confirmed. Open the dialog again.`
 
 ## Part 2: picking a repository from GitHub
@@ -90,11 +91,23 @@ Choose a repository                         [Refresh]
 - Not connected, or connected without the permission: the button is not shown in the dialogs (Settings is where that is fixed).
 - When it fails: no network → one sentence and `Retry`; GitHub no longer accepts the sign-in → the same sentence and state as today (`GitHub no longer accepts this sign-in. Connect again.`).
 - A help line under the list: `Repositories of an organisation that has not approved memegit are not listed.`
+- The other sentences the picker shows, as built:
+  - While the first page is coming: `Loading repositories…`; while later pages are: `Loading more…`.
+  - An empty list: `No repositories.`; a filter that matches nothing: `No repository matches.`
+  - No network: `Could not reach GitHub. Check the connection and try again.` (with `Retry`).
+  - The time limit: `GitHub took too long to answer. Try again.` (with `Retry`).
+  - A rate limit: `GitHub's limit on requests has been reached. Try again in N minutes.` (`in 1 minute.` for one; `Try again later.` when GitHub says no time) (with `Retry`).
+  - A refusal with no sign of why (GitHub's secondary limits can look so): `GitHub refused to list the repositories just now. Try again in a minute.` (with `Retry`; nothing about the sign-in changes).
+  - The permission missing (GitHub's `X-OAuth-Scopes` lacks `repo`): `memegit cannot list your repositories yet. Connect again in the GitHub section of Settings.` (no `Retry`; the button goes from the dialogs).
+  - No sign-in: `Connect to GitHub first, in Settings.`
+  - Anything else: `GitHub did not answer as expected. Try again later.` (with `Retry`).
+  - The list kept stopping underneath the picker: `The list stopped before it was complete. Try again.` (with `Retry`).
 
 ## Rules
 
 - The project's security rules hold. A remote's name reaches Git only when it is byte for byte one `git remote` lists and never when it starts with `-`; names and addresses go to Git after `--`; only `github.com` addresses are accepted; a password or token never reaches `git remote add`/`set-url`, the operation log, a step's record, a title, a label, an event or an error shown.
 - What the interface sends with a removal (the name and the snapshot) is untrusted: compared with a fresh look inside the write turn.
+- Undo puts a stored setting back as a value, after `--`: that is what restoring is. The operation log, the undo's commands as shown, a step's title, its events and any error name the key only, with `<value>` in place of the stored value. A value is kept only when no value of the remote's section, nor of the settings Git removes with it, may hold a password or token, and all are text; otherwise none is kept and the step cannot be undone, saying why. A change of address or removal refused before Git runs is filed as a refusal, with nothing to undo.
 - The GitHub token stays in the Mac Keychain and nowhere else, never crosses to the interface and never reaches Git. With `repo` it is worth more to a thief than before; nothing else about its handling changes.
 - What GitHub answers is untrusted: an owner or repository name that does not have the shape GitHub allows is dropped; the address is built by the app from the two names, never copied from the answer; all text is shown as plain text.
 - Requests go only to `api.github.com`, from Rust, off the main thread, with a time limit and a size limit, and stop when the picker closes. Nothing is requested at launch or before the picker is opened.

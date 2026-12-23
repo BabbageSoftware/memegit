@@ -53,6 +53,15 @@ impl std::fmt::Debug for DeviceCode {
     }
 }
 
+/// A token GitHub gave, and the scopes it says it granted: GitHub may grant fewer than
+/// were asked for. `scopes` is `None` when the answer has no `scope` field at all.
+#[derive(Debug)]
+pub(crate) struct Granted {
+    /// Its `Debug` prints nothing of the token.
+    pub token: Secret,
+    pub scopes: Option<Vec<String>>,
+}
+
 /// The fields of either answer memegit reads; the rest is ignored.
 #[derive(Deserialize, Default)]
 struct Reply {
@@ -61,6 +70,8 @@ struct Reply {
     expires_in: Option<u64>,
     interval: Option<u64>,
     access_token: Option<String>,
+    /// The token answer's granted scopes, comma-separated.
+    scope: Option<String>,
     error: Option<String>,
     error_description: Option<String>,
 }
@@ -71,7 +82,7 @@ fn failed(kind: ErrorKind, message: &str) -> CoreError {
 
 fn http_failure(f: Failure) -> CoreError {
     match f {
-        Failure::Network => failed(ErrorKind::Io, NETWORK),
+        Failure::Network | Failure::Timeout => failed(ErrorKind::Io, NETWORK),
         Failure::Redirect | Failure::TooLarge => failed(ErrorKind::Internal, UNEXPECTED),
     }
 }
@@ -144,6 +155,16 @@ pub(crate) fn request_code(endpoints: &Endpoints, client_id: &str) -> Result<Dev
     })
 }
 
+/// The scopes in a token answer's `scope`: separated by commas (GitHub's form) or spaces.
+fn scopes(scope: &str) -> Vec<String> {
+    scope
+        .split([',', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Asks for the token until GitHub gives it or the flow ends. `wait(d)` waits `d` before
 /// each request and returns false when the person cancelled; the time it is asked to wait
 /// counts towards the code's expiry.
@@ -152,7 +173,7 @@ pub(crate) fn wait_for_token(
     client_id: &str,
     code: &DeviceCode,
     wait: &mut dyn FnMut(Duration) -> bool,
-) -> Result<Secret> {
+) -> Result<Granted> {
     let url = format!("{}/login/oauth/access_token", endpoints.login);
     let mut interval = code.interval;
     let mut waited = Duration::ZERO;
@@ -182,7 +203,10 @@ pub(crate) fn wait_for_token(
                 if !is_opaque(token.expose()) {
                     return Err(failed(ErrorKind::Internal, UNEXPECTED));
                 }
-                return Ok(token);
+                return Ok(Granted {
+                    token,
+                    scopes: reply.scope.as_deref().map(scopes),
+                });
             }
             (_, Some("authorization_pending")) => {}
             (_, Some("slow_down")) => {
@@ -224,13 +248,22 @@ mod tests {
         R::json(
             200,
             &format!(
-                r#"{{"access_token":"{TOKEN}","token_type":"bearer","scope":"write:public_key"}}"#
+                r#"{{"access_token":"{TOKEN}","token_type":"bearer","scope":"repo,write:public_key"}}"#
             ),
         )
     }
 
-    /// Runs the whole flow against `replies`, recording each wait.
-    fn flow(replies: Vec<R>) -> (Result<String>, Vec<Duration>, TestServer) {
+    /// A flow's ending, each wait it asked for, and the server it asked.
+    type Flow<T> = (Result<T>, Vec<Duration>, TestServer);
+
+    /// Runs the whole flow against `replies`, recording each wait; the token's text.
+    fn flow(replies: Vec<R>) -> Flow<String> {
+        let (result, waits, server) = granted(replies);
+        (result.map(|(token, _)| token), waits, server)
+    }
+
+    /// Runs the whole flow against `replies`; the token's text and the scopes granted.
+    fn granted(replies: Vec<R>) -> Flow<(String, Option<Vec<String>>)> {
         let server = TestServer::start(replies);
         let endpoints = Endpoints::local(&server.base);
         let mut waits = Vec::new();
@@ -240,7 +273,7 @@ mod tests {
                 waits.push(d);
                 true
             })
-            .map(|t| t.expose().to_string())
+            .map(|g| (g.token.expose().to_string(), g.scopes))
         });
         (result, waits, server)
     }
@@ -258,7 +291,11 @@ mod tests {
         let seen = server.seen();
         assert_eq!(seen[0].method, "POST");
         assert_eq!(seen[0].path, "/login/device/code");
-        assert_eq!(seen[0].body, "client_id=client123&scope=write%3Apublic_key");
+        // Both permissions in one request, space-separated.
+        assert_eq!(
+            seen[0].body,
+            "client_id=client123&scope=write%3Apublic_key+repo"
+        );
         assert_eq!(seen[0].header("accept"), Some("application/json"));
         assert_eq!(seen[1].path, "/login/oauth/access_token");
         assert_eq!(
@@ -267,6 +304,36 @@ mod tests {
                 "client_id=client123&device_code={DEVICE}&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"
             )
         );
+    }
+
+    #[test]
+    fn the_scopes_granted_are_read_from_the_token_answer() {
+        let answer = |scope: Option<&str>| {
+            let scope = scope.map_or(String::new(), |s| format!(r#","scope":"{s}""#));
+            R::json(
+                200,
+                &format!(r#"{{"access_token":"{TOKEN}","token_type":"bearer"{scope}}}"#),
+            )
+        };
+        for (scope, expected) in [
+            (
+                Some("repo,write:public_key"),
+                vec!["repo", "write:public_key"],
+            ),
+            (
+                Some("write:public_key repo"),
+                vec!["write:public_key", "repo"],
+            ),
+            (Some("write:public_key"), vec!["write:public_key"]),
+            (Some(""), vec![]),
+        ] {
+            let expected: Vec<String> = expected.into_iter().map(String::from).collect();
+            let (result, _, _) = granted(vec![code_reply(), answer(scope)]);
+            assert_eq!(result.unwrap().1, Some(expected), "{scope:?}");
+        }
+        // No `scope` field: GitHub said nothing of what it granted.
+        let (result, _, _) = granted(vec![code_reply(), answer(None)]);
+        assert_eq!(result.unwrap().1, None);
     }
 
     #[test]
