@@ -54,11 +54,24 @@ pub(crate) struct RefsRecord {
     /// names a configured remote; any other (which could be a password or a token, even one
     /// shaped like a name) is kept as `None`, as is a setting written without a value.
     pub active_remote: Vec<Option<String>>,
+    /// `WorktreeAdd` and `WorktreeRemove`: the worktree the step adds or removes, as the
+    /// worktree list shows it; `None` when it is not listed.
+    pub worktree: Option<WorktreeRecord>,
     /// Stash kinds: the entries, newest first (commit, message).
     pub stash: Vec<(ObjectId, String)>,
     /// The kinds the published check covers: the full name of the upstream of HEAD's
     /// branch, whose value is in `refs`.
     pub upstream: Option<String>,
+}
+
+/// A worktree as a step recorded it: see [`RefsRecord::worktree`].
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct WorktreeRecord {
+    /// The branch checked out there; `None` when detached.
+    pub branch: Option<String>,
+    /// The commit its HEAD is at.
+    pub head: Option<ObjectId>,
+    pub locked: bool,
 }
 
 impl RefsRecord {
@@ -79,6 +92,7 @@ fn holds_gc(kind: StepKind) -> bool {
         K::StashDrop
             | K::StashPop
             | K::BranchDelete
+            | K::WorktreeRemove
             | K::ResetSoft
             | K::ResetMixed
             | K::ResetHard
@@ -162,6 +176,31 @@ pub(crate) fn record(
             record.active_remote = active_remote_values(&gix)?;
             opened = Some(gix);
         }
+        (K::WorktreeAdd, StepArgs::WorktreeAdd { folder, branch, .. }) => {
+            names.push(format!("refs/heads/{branch}"));
+            let gix = repo.gix_for_read()?;
+            record.worktree = super::worktrees::listed(&gix, folder);
+            opened = Some(gix);
+        }
+        (
+            K::WorktreeRemove,
+            StepArgs::WorktreeRemove {
+                path,
+                branch,
+                delete_branch,
+                ..
+            },
+        ) => {
+            let gix = repo.gix_for_read()?;
+            if let Some(branch) = branch {
+                names.push(format!("refs/heads/{branch}"));
+                if *delete_branch {
+                    record.branch_config = branch_config(&gix, branch)?;
+                }
+            }
+            record.worktree = super::worktrees::listed(&gix, path);
+            opened = Some(gix);
+        }
         (K::RemoteSetActive, _) => {
             let gix = repo.gix_for_read()?;
             record.active_remote = active_remote_values(&gix)?;
@@ -214,11 +253,12 @@ pub(crate) fn changed(before: &RefsRecord, after: &RefsRecord) -> bool {
         || before.branch_config != after.branch_config
         || before.remote_config != after.remote_config
         || before.active_remote != after.active_remote
+        || before.worktree != after.worktree
 }
 
 /// The value of reference `full_name` (`None`: absent). A reference that points at an
 /// object directly is not peeled, so a value whose object is gone still reads.
-fn ref_value(gix: &gix::Repository, full_name: &str) -> Result<Option<ObjectId>> {
+pub(super) fn ref_value(gix: &gix::Repository, full_name: &str) -> Result<Option<ObjectId>> {
     let found = gix
         .try_find_reference(full_name)
         .map_err(|e| read_error("Could not read the references.", e))?;
@@ -269,10 +309,10 @@ fn upstream_of(gix: &gix::Repository, b: &str) -> Option<String> {
 }
 
 /// A `<section>.<name>.<var>` setting, and its value (`None`: written without one).
-type Setting = (String, Option<String>);
+pub(super) type Setting = (String, Option<String>);
 
 /// The `branch.<name>.<var>` entries of the repository's own config file, in file order.
-fn branch_config(gix: &gix::Repository, name: &str) -> Result<Vec<Setting>> {
+pub(super) fn branch_config(gix: &gix::Repository, name: &str) -> Result<Vec<Setting>> {
     section_config(gix, "branch", name)
 }
 
@@ -421,9 +461,9 @@ type Outcome = std::result::Result<(), Refusal>;
 /// guard captures) when an undo that stopped half-way is finished. Each check here
 /// compares the repository with values the step recorded, which the earlier actions of
 /// the same undo never change, so the check captured later is the same check.
-type Shared = Arc<dyn Fn(&Repo) -> Outcome + Send + Sync>;
+pub(super) type Shared = Arc<dyn Fn(&Repo) -> Outcome + Send + Sync>;
 
-fn action(run: ActionRun, check: Shared) -> Action {
+pub(super) fn action(run: ActionRun, check: Shared) -> Action {
     let again = check.clone();
     Action {
         run,
@@ -435,7 +475,7 @@ fn action(run: ActionRun, check: Shared) -> Action {
     }
 }
 
-fn git(key: PreviewKey, args: &[&str]) -> ActionRun {
+pub(super) fn git(key: PreviewKey, args: &[&str]) -> ActionRun {
     ActionRun::Git {
         key,
         args: args.iter().map(|a| a.to_string()).collect(),
@@ -444,13 +484,13 @@ fn git(key: PreviewKey, args: &[&str]) -> ActionRun {
     }
 }
 
-fn all(checks: Vec<Shared>) -> Shared {
+pub(super) fn all(checks: Vec<Shared>) -> Shared {
     Arc::new(move |repo: &Repo| checks.iter().try_for_each(|check| check(repo)))
 }
 
 /// The repository's own config file holds no `branch.<name>.*` setting: the undo of a
 /// delete adds the saved ones, and would add them a second time.
-fn no_branch_settings(name: String) -> Shared {
+pub(super) fn no_branch_settings(name: String) -> Shared {
     Arc::new(move |repo: &Repo| {
         let gix = repo.gix_for_read().map_err(failed)?;
         if branch_config(&gix, &name).map_err(failed)?.is_empty() {
@@ -602,11 +642,11 @@ fn remote_configured(name: String, gone: fn(&str) -> String) -> Shared {
     })
 }
 
-fn nothing_to_check() -> Shared {
+pub(super) fn nothing_to_check() -> Shared {
     Arc::new(|_: &Repo| Ok(()))
 }
 
-fn failed(e: crate::CoreError) -> Refusal {
+pub(super) fn failed(e: crate::CoreError) -> Refusal {
     Refusal::Failed(e)
 }
 
@@ -614,11 +654,11 @@ fn unreadable(e: impl std::fmt::Display) -> Refusal {
     Refusal::Failed(read_error("Could not read the repository.", e))
 }
 
-fn short(id: &ObjectId) -> String {
+pub(super) fn short(id: &ObjectId) -> String {
     id.to_hex_with_len(7).to_string()
 }
 
-fn line(text: impl Into<String>) -> UndoLine {
+pub(super) fn line(text: impl Into<String>) -> UndoLine {
     UndoLine {
         text: text.into(),
         paths: Vec::new(),
@@ -644,7 +684,7 @@ fn moved_sentence(full: &str, was: Option<ObjectId>, now: Option<ObjectId>) -> S
 }
 
 /// Reference `full` is still at `expected` (`None`: still absent).
-fn ref_at(full: String, expected: Option<ObjectId>) -> Shared {
+pub(super) fn ref_at(full: String, expected: Option<ObjectId>) -> Shared {
     Arc::new(move |repo: &Repo| {
         let gix = repo.gix_for_read().map_err(failed)?;
         let now = ref_value(&gix, &full).map_err(failed)?;
@@ -688,7 +728,7 @@ fn stash_at(expected: Option<ObjectId>) -> Shared {
     })
 }
 
-fn data(ids: Vec<ObjectId>) -> Shared {
+pub(super) fn data(ids: Vec<ObjectId>) -> Shared {
     Arc::new(move |repo: &Repo| data_exists(repo, &ids))
 }
 
@@ -1028,7 +1068,9 @@ fn changed_paths(
 
 /// The status as memegit reads it: in-process, or through `git status` when the
 /// repository configures a filter driver.
-fn current_status(repo: &Repo) -> std::result::Result<crate::read::status::Status, Refusal> {
+pub(super) fn current_status(
+    repo: &Repo,
+) -> std::result::Result<crate::read::status::Status, Refusal> {
     match status_route(repo).map_err(failed)? {
         StatusRoute::InProcess => status_with_gix(repo).map_err(failed),
         StatusRoute::Git => {
@@ -1186,7 +1228,7 @@ pub(crate) fn moved_line(ctx: &PlanCtx<'_>) -> UndoLine {
 
 // ----- planners -----
 
-fn planned(lines: Vec<UndoLine>, actions: Vec<Action>) -> Planned {
+pub(super) fn planned(lines: Vec<UndoLine>, actions: Vec<Action>) -> Planned {
     Planned {
         lines,
         actions,
@@ -1195,7 +1237,7 @@ fn planned(lines: Vec<UndoLine>, actions: Vec<Action>) -> Planned {
     }
 }
 
-fn not_supported<T>() -> std::result::Result<T, Refusal> {
+pub(super) fn not_supported<T>() -> std::result::Result<T, Refusal> {
     Err(Refusal::Cannot(CannotUndo::NotSupported))
 }
 
@@ -1213,6 +1255,8 @@ pub(crate) fn plan(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         K::StashDrop => undo_drop(ctx),
         K::RemoteAdd => undo_remote_add(ctx),
         K::RemoteSetActive => undo_remote_set_active(ctx),
+        K::WorktreeAdd => super::worktrees::undo_add(ctx),
+        K::WorktreeRemove => super::worktrees::undo_remove(ctx),
         K::PullBranch => undo_pull_branch(ctx),
         _ => not_supported(),
     }

@@ -1572,3 +1572,82 @@ fn current_branch_reads_a_branch_remote_that_is_not_utf8_as_unset() {
         assert_eq!(rows[0].oid, tip, "exact: {exact}");
     }
 }
+
+#[test]
+fn every_other_worktree_has_a_label_on_its_head_and_a_detached_one_is_a_tip() {
+    let t = TestRepo::new();
+    let first = t.commit("first");
+    t.commit("second");
+    let parent = t.path().parent().unwrap().to_path_buf();
+    let on_branch = parent.join("on-branch");
+    let detached = parent.join("detached");
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "side",
+        on_branch.to_str().unwrap(),
+        &first,
+    ]);
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        detached.to_str().unwrap(),
+        &first,
+    ]);
+    // A commit reachable only from the detached worktree's HEAD.
+    t.git(&[
+        "-C",
+        detached.to_str().unwrap(),
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "only there",
+    ]);
+    let only = t.git(&["-C", detached.to_str().unwrap(), "rev-parse", "HEAD"]);
+
+    let store = complete(&t.repo());
+    let rows = all_rows(&store);
+    let label = |name: &Path| RefLabel {
+        name: name.to_str().unwrap().into(),
+        kind: RefKind::Worktree,
+    };
+    let row = |oid: &str| rows.iter().find(|r| r.oid == oid).expect("commit drawn");
+    assert_eq!(row(&only).refs, [label(&detached)]);
+    assert_eq!(
+        row(&first).refs,
+        [
+            RefLabel {
+                name: "side".into(),
+                kind: RefKind::Local
+            },
+            label(&on_branch),
+        ]
+    );
+    // This tab's own worktree has no such label.
+    assert!(
+        rows.iter()
+            .flat_map(|r| &r.refs)
+            .all(|l| l.name != t.path().to_str().unwrap())
+    );
+
+    // From the linked tab, the main worktree is the other one.
+    let store = complete(&Repo::open(&on_branch).unwrap());
+    let rows = all_rows(&store);
+    let main = t.git(&["rev-parse", "main"]);
+    let top = rows.iter().find(|r| r.oid == main).unwrap();
+    assert_eq!(
+        top.refs,
+        [
+            RefLabel {
+                name: "main".into(),
+                kind: RefKind::Local
+            },
+            label(t.path()),
+        ]
+    );
+}

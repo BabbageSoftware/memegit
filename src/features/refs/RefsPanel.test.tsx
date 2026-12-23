@@ -26,8 +26,8 @@ const oid = (c: string) => c.repeat(40);
 const refs: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat/x", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 2, behind: 1, is_head: true },
+    { name: "feat/x", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null },
+    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 2, behind: 1, is_head: true, worktree: null },
   ],
   remotes: [{ name: "origin/main", oid: oid("a") }],
   tags: [
@@ -38,6 +38,7 @@ const refs: Refs_Serialize = {
   remote_names: ["origin"],
   active_remote: "origin",
   unborn_upstream: null,
+  worktrees: [],
 };
 
 beforeEach(() => {
@@ -65,7 +66,7 @@ test("RefsPanel groups Local, Remote, Tags, Stashes and marks HEAD", async () =>
 test("ref names render as text", async () => {
   commands.refsList.mockResolvedValue({
     ...refs,
-    locals: [{ name: "<img src=x>", oid: oid("d"), upstream: null, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false }],
+    locals: [{ name: "<img src=x>", oid: oid("d"), upstream: null, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null }],
   });
   const { container } = render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
   expect(await screen.findByText("<img src=x>")).toBeTruthy();
@@ -174,7 +175,7 @@ test("on the current branch's line the counts and the menu button are fg; on ano
 });
 
 test("with HEAD detached no line is highlighted", async () => {
-  commands.refsList.mockResolvedValue({ ...refs, head: { Detached: oid("e") }, locals: refs.locals.map((b) => ({ ...b, is_head: false })) });
+  commands.refsList.mockResolvedValue({ ...refs, head: { Detached: oid("e") }, locals: refs.locals.map((b) => ({ ...b, is_head: false, worktree: null })) });
   render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
   await screen.findByText("feat/x");
   for (const name of [/detached at eeeeeee/, /^main/, /^feat\/x/]) expect(lit(lineBox(name)), String(name)).toBe(false);
@@ -604,11 +605,11 @@ describe("the list as a place to drop", () => {
     render(<RefsPanel repoId={2} onJump={() => {}} onAddRemote={() => {}} />);
     await screen.findByText("no branches yet");
     nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 400);
-    // 0 Local, 1 feat/x, 2 main, 3 Remote (fold and plus), 4 origin: no branches yet, 5 Tags, 6 v1.0, 7 on-a-blob, 8 Stashes, 9 the stash.
+    // 0 Local, 1 feat/x, 2 main, 3 Remote (fold and plus), 4 origin: no branches yet, 5 Tags, 6 v1.0, 7 on-a-blob, 8 Stashes, 9 the stash, 10 Worktrees.
     const top = (text: string) => screen.getByText(text).closest<HTMLElement>("div.absolute")!.style.top;
     expect(top("no branches yet")).toBe(`${4 * 26}px`);
     expect(top("v1.0")).toBe(`${6 * 26}px`);
-    expect(nav().firstElementChild!.getAttribute("style")).toContain(`height: ${10 * 26}px`);
+    expect(nav().firstElementChild!.getAttribute("style")).toContain(`height: ${11 * 26}px`);
     expect(dropAt(2, 50, lineY(1))).toEqual(branch("feat/x"));
     expect(dropAt(2, 50, lineY(2))).toEqual(branch("main", true));
     for (const i of [3, 4, 5, 6, 9]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
@@ -628,7 +629,7 @@ describe("the list as a place to drop", () => {
   });
 
   test("with HEAD detached its line answers nothing and the branches follow it", async () => {
-    await show({ ...refs, head: { Detached: oid("e") }, locals: refs.locals.map((b) => ({ ...b, is_head: false })) });
+    await show({ ...refs, head: { Detached: oid("e") }, locals: refs.locals.map((b) => ({ ...b, is_head: false, worktree: null })) });
     expect(dropAt(2, 50, lineY(1))).toBeNull();
     expect(dropAt(2, 50, lineY(2))).toEqual(branch("feat/x"));
     expect(dropAt(2, 50, lineY(3))).toEqual(branch("main"));

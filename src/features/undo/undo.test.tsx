@@ -408,7 +408,7 @@ test("undoing a commit puts its message in an empty commit box and leaves a writ
 
 const bench: Workbench = {
   repoId: 1,
-  refs: () => ({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null }),
+  refs: () => ({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null, worktrees: [] }),
   watch: () => ({ signal: new AbortController().signal, stop: () => {} }),
   openDialog: vi.fn(),
 };
@@ -661,4 +661,27 @@ test("the core's refusal to discard without its copy is shown as a write error",
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));
   await settle();
   expect(screen.getByRole("alert").textContent).toContain("memegit could not keep what undo needs, so nothing was changed.");
+});
+
+test("undoing Add worktree closes the tab that shows that worktree, as a removal does", async () => {
+  const closeTab = vi.fn();
+  const app = {
+    tabs: [
+      { id: 1, path: "/r/app" },
+      { id: 4, path: "/r/app-fix" },
+    ],
+    activeId: 1,
+    closeTab,
+  } as unknown as AppContext;
+  function App() {
+    useProvideApp(app);
+    return <Harness activeId={1} />;
+  }
+  commands.undoRun.mockResolvedValue({ title: "Add worktree app-fix", commit_message: null, removed_worktree: "/r/app-fix" });
+  render(<App />);
+  cmdZ();
+  await settle();
+  fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+  await settle();
+  expect(closeTab).toHaveBeenCalledExactlyOnceWith(4);
 });

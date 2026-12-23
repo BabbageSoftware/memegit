@@ -46,7 +46,7 @@ A dialog, reached from the section's `+`, from a local branch's menu (`Open NAME
 ```
 Remove the worktree memegit-login?
 
-The folder /Users/x/dev/memegit-login is deleted.
+The folder /Users/x/dev/memegit-login is deleted, with everything in it.
 The branch feature/login is deleted.            [x] Delete the branch too
 
 3 files in it have changes that are not committed. They are lost.
@@ -56,6 +56,9 @@ The branch feature/login is deleted.            [x] Delete the branch too
 ```
 
 - The two loss lines appear only when they apply. With uncommitted or untracked files the removal is forced; the button then reads `Remove and discard 3 files`.
+- With one: `1 file in it has changes that are not committed. It is lost.`, `1 commit on feature/login is on no other branch. It will no longer be on any branch.`, and the button `Remove and discard 1 file` (`Delete and discard 1 file` from the branch's side).
+- A worktree with no branch (HEAD detached) names the commits its HEAD reaches and no branch, remote-tracking branch or tag reaches: `N commits in it are on no branch. They will no longer be reachable.` (`1 commit in it is on no branch. It will no longer be reachable.`), whatever the tick box.
+- Submodules checked out in it are named, and the removal is then forced: `N submodules checked out in it are deleted with it.` (`1 submodule checked out in it is deleted with it.`).
 - `Delete the branch too` is ticked by default (the owner's rule); unticked, only the worktree goes and the button reads `Remove worktree`. A worktree with no branch has no such line.
 - A locked worktree is refused: `FOLDER is locked. Unlock it with git worktree unlock, then remove it.`
 - A `missing` worktree is removed the same way; nothing is deleted from disk.

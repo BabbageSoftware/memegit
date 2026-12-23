@@ -15,6 +15,7 @@ pub mod forecast;
 pub mod refs;
 pub mod renames;
 pub mod status;
+pub mod worktrees;
 
 pub use file::file_text;
 

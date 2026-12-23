@@ -66,8 +66,8 @@ const oid = (c: string) => c.repeat(40);
 const withUpstream: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 0, behind: 0, is_head: true },
+    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null },
+    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 0, behind: 0, is_head: true, worktree: null },
   ],
   remotes: [
     { name: "origin/main", oid: oid("a") },
@@ -78,12 +78,13 @@ const withUpstream: Refs_Serialize = {
   remote_names: ["origin"],
   active_remote: "origin",
   unborn_upstream: null,
+  worktrees: [],
 };
 const noUpstream: Refs_Serialize = {
   ...withUpstream,
   locals: withUpstream.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null })),
 };
-const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null };
+const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null, worktrees: [] };
 /** An unborn branch in a repository with remotes (a clone of an empty repository, then a second remote). */
 const unbornWithRemotes: Refs_Serialize = { ...unborn, remote_names: ["fork", "origin"], active_remote: "origin" };
 
@@ -104,6 +105,10 @@ const TARGETS: Record<string, RefTarget> = {
   // A remote's own line: the active one, and another.
   activeRemote: { kind: "RemoteRepo", name: "origin" },
   otherRemote: { kind: "RemoteRepo", name: "fork" },
+  // A worktree's line: the main one, a linked one, and the one this tab shows.
+  mainWorktree: { kind: "Worktree", path: "/r/app", name: "app", branch: "main", isMain: true, isCurrent: false, locked: false, missing: false },
+  linkedWorktree: { kind: "Worktree", path: "/r/app-feat", name: "app-feat", branch: "feat", isMain: false, isCurrent: false, locked: false, missing: false },
+  hereWorktree: { kind: "Worktree", path: "/r/app-here", name: "app-here", branch: "here", isMain: false, isCurrent: true, locked: false, missing: false },
 };
 
 let release: (() => void) | null = null;
@@ -177,6 +182,28 @@ test("reference menus, idle", () => {
           "title": null,
         },
       ],
+      "hereWorktree": [
+        {
+          "danger": true,
+          "disabled": true,
+          "text": "Remove worktree…",
+          "title": "This tab shows this worktree. Remove it from another tab.",
+        },
+      ],
+      "linkedWorktree": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Open in a tab",
+          "title": null,
+        },
+        {
+          "danger": true,
+          "disabled": false,
+          "text": "Remove worktree…",
+          "title": null,
+        },
+      ],
       "local": [
         {
           "danger": false,
@@ -217,6 +244,12 @@ test("reference menus, idle", () => {
         {
           "danger": false,
           "disabled": false,
+          "text": "Open feat in a new worktree…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
           "text": "Rename feat…",
           "title": null,
         },
@@ -224,6 +257,14 @@ test("reference menus, idle", () => {
           "danger": true,
           "disabled": false,
           "text": "Delete feat",
+          "title": null,
+        },
+      ],
+      "mainWorktree": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Open in a tab",
           "title": null,
         },
       ],
@@ -349,6 +390,28 @@ test("reference menus, while a write runs", async () => {
           "title": "Wait for “Merging feat” to finish",
         },
       ],
+      "hereWorktree": [
+        {
+          "danger": true,
+          "disabled": true,
+          "text": "Remove worktree…",
+          "title": "This tab shows this worktree. Remove it from another tab.",
+        },
+      ],
+      "linkedWorktree": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Open in a tab",
+          "title": null,
+        },
+        {
+          "danger": true,
+          "disabled": true,
+          "text": "Remove worktree…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+      ],
       "local": [
         {
           "danger": false,
@@ -389,6 +452,12 @@ test("reference menus, while a write runs", async () => {
         {
           "danger": false,
           "disabled": true,
+          "text": "Open feat in a new worktree…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
           "text": "Rename feat…",
           "title": "Wait for “Merging feat” to finish",
         },
@@ -397,6 +466,14 @@ test("reference menus, while a write runs", async () => {
           "disabled": true,
           "text": "Delete feat",
           "title": "Wait for “Merging feat” to finish",
+        },
+      ],
+      "mainWorktree": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Open in a tab",
+          "title": null,
         },
       ],
       "otherRemote": [
@@ -521,6 +598,28 @@ test("reference menus, on an unborn branch", () => {
           "title": null,
         },
       ],
+      "hereWorktree": [
+        {
+          "danger": true,
+          "disabled": true,
+          "text": "Remove worktree…",
+          "title": "This tab shows this worktree. Remove it from another tab.",
+        },
+      ],
+      "linkedWorktree": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Open in a tab",
+          "title": null,
+        },
+        {
+          "danger": true,
+          "disabled": false,
+          "text": "Remove worktree…",
+          "title": null,
+        },
+      ],
       "local": [
         {
           "danger": false,
@@ -549,6 +648,12 @@ test("reference menus, on an unborn branch", () => {
         {
           "danger": false,
           "disabled": false,
+          "text": "Open feat in a new worktree…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
           "text": "Rename feat…",
           "title": null,
         },
@@ -556,6 +661,14 @@ test("reference menus, on an unborn branch", () => {
           "danger": true,
           "disabled": false,
           "text": "Delete feat",
+          "title": null,
+        },
+      ],
+      "mainWorktree": [
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Open in a tab",
           "title": null,
         },
       ],

@@ -334,6 +334,38 @@ async fn a_pull_of_a_named_branch_stops_it_and_takes_the_turn() {
     assert_eq!(pull.unwrap_err().kind, ErrorKind::Cancelled);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn adding_and_removing_a_worktree_stop_it_and_go_ahead() {
+    let remote = remote_with_commit();
+    let local = hanging_fetch_and_real_push(&remote);
+    let (writer, _) = local.writer();
+    let never = CancelToken::new();
+    let folder = local.path().parent().unwrap().join("repo-feature");
+    let folder = folder.to_str().unwrap().to_string();
+    let (outcome, added) = tokio::join!(
+        writer.background_fetch(None, &never),
+        writer.worktree_add(&folder, "feature", None)
+    );
+    assert!(matches!(outcome, BackgroundFetch::Cancelled), "{outcome:?}");
+    let path = added.unwrap();
+    let look = memegit_core::write::worktree_ops::look(
+        &local.repo(),
+        &memegit_core::read::status::GitStatus {
+            git: memegit_core::platform::locate_git().unwrap(),
+            env: memegit_core::write::EnvSource::fixed(std::env::vars().collect()),
+        },
+        &path,
+    )
+    .unwrap();
+    let (outcome, removed) = tokio::join!(
+        writer.background_fetch(None, &never),
+        writer.worktree_remove(&path, false, &look)
+    );
+    assert!(matches!(outcome, BackgroundFetch::Cancelled), "{outcome:?}");
+    removed.unwrap();
+    assert!(!std::path::Path::new(&path).exists());
+}
+
 /// A writer for `repo` whose Git is a stand-in that notes each run (its first argument
 /// that is not a `-c` option) in `log`, then runs the real Git.
 fn counting_writer(

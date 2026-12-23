@@ -48,8 +48,8 @@ const oid = (c: string) => c.repeat(40);
 const refs: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true },
+    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null },
+    { name: "main", oid: oid("a"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true, worktree: null },
   ],
   remotes: [{ name: "origin/main", oid: oid("a") }],
   tags: [],
@@ -57,6 +57,7 @@ const refs: Refs_Serialize = {
   remote_names: [],
   active_remote: null,
   unborn_upstream: null,
+  worktrees: [],
 };
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
@@ -240,7 +241,7 @@ test("merge and rebase of a reference carry the forecast to ask for; no other re
   ];
   for (const target of targets) {
     const name = target.kind === "Stash" ? "" : target.name;
-    const full = { Local: "refs/heads/", Remote: "refs/remotes/", Tag: "refs/tags/", Stash: "", RemoteRepo: "" }[target.kind] + name;
+    const full = { Local: "refs/heads/", Remote: "refs/remotes/", Tag: "refs/tags/", Stash: "", RemoteRepo: "", Worktree: "" }[target.kind] + name;
     const entries = actions(refMenuEntries(bench, target, null));
     expect(entries.find((a) => a.id === "ref.merge")?.ghost).toEqual({ kind: "Merge", rev: full, name, branch: "main" });
     expect(entries.find((a) => a.id === "ref.rebase")?.ghost).toEqual({ kind: "Rebase", rev: full, name, branch: "main" });

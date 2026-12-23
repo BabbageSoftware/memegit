@@ -22,6 +22,7 @@ import {
   type Workbench,
 } from "../refs/actions";
 import { fullName, type RefTarget } from "../refs/RefMenu";
+import { checkedOutAt, goneText, HERE, lockedText, mainBranchText, openWorktree, worktreeAt, type WorktreeTarget } from "../worktrees/worktrees";
 import { oneLine } from "../oplog/text";
 import { mergePreview } from "../settings/fastForward";
 import type { WorkspaceContext } from "./context";
@@ -51,6 +52,8 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       },
     ];
   }
+
+  if (target.kind === "Worktree") return worktreeEntries(bench, target, busy);
 
   if (target.kind === "Stash") {
     const { index, oid, message } = target;
@@ -107,6 +110,41 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
     // Pull NAME and Push NAME, on the current branch too.
     const remote = branchRemoteActions(bench, name, busy);
     if (target.isHead) return [...remote, "separator", newBranch, rename()];
+    // Checked out in another worktree, as the references read says: known before Git runs.
+    const elsewhere = refs?.locals.find((b) => b.name === name)?.worktree ?? null;
+    const there = elsewhere === null ? null : worktreeAt(refs, elsewhere);
+    if (elsewhere !== null) {
+      // In a linked worktree: deleting it removes that worktree too, in its dialog. In the
+      // main one (seen from a linked worktree's tab): refused, as the core would.
+      const deleteEntry: Action =
+        there?.is_main ?
+          { ...w({ id: "ref.delete", label: `Delete ${name}`, danger: true, preview: "BranchDelete", run: () => {} }), disabled: busy ?? mainBranchText(name, elsewhere) }
+        : w({
+            id: "ref.delete",
+            label: `Delete ${name}`,
+            danger: true,
+            preview: "WorktreeRemove",
+            run: () => bench.openDialog({ kind: "RemoveWorktree", path: elsewhere, from: "Branch" }),
+          });
+      // Pull NAME would move the branch under that worktree's files: pulled there instead.
+      const [pull, push] = remote;
+      return [
+        { ...w({ id: "ref.switch", label: `Switch to ${name}`, preview: "SwitchLocal", run: () => {} }), disabled: checkedOutAt(elsewhere) },
+        {
+          ...w({ id: "ref.openWorktree", label: "Open its worktree", preview: null, run: () => openWorktree(bench.repoId, elsewhere) }),
+          // As the worktree's own Open in a tab: not for a folder that is gone.
+          disabled: there?.missing ? goneText(elsewhere) : null,
+        },
+        ...bringIn,
+        "separator",
+        { ...pull, disabled: checkedOutAt(elsewhere) },
+        push,
+        "separator",
+        newBranch,
+        rename(),
+        deleteEntry,
+      ];
+    }
     return [
       w({ id: "ref.switch", label: `Switch to ${name}`, preview: "SwitchLocal", run: () => switchTo(bench, name) }),
       ...bringIn,
@@ -114,6 +152,12 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       ...remote,
       "separator",
       newBranch,
+      w({
+        id: "ref.newWorktree",
+        label: `Open ${name} in a new worktree…`,
+        preview: "WorktreeAdd",
+        run: () => bench.openDialog({ kind: "NewWorktree", branch: name }),
+      }),
       rename(),
       w({ id: "ref.delete", label: `Delete ${name}`, danger: true, preview: "BranchDelete", run: () => deleteBranch(bench, name, oid) }),
     ];
@@ -151,6 +195,33 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
 }
 
 /**
+ * A worktree's menu (its line under WORKTREES, its pill in the graph): `Open in a tab` and
+ * `Remove worktree…`. The main worktree cannot be removed; the one this tab shows is removed
+ * from another tab; a locked one is refused in the words the core would use.
+ */
+function worktreeEntries(bench: Workbench, target: WorktreeTarget, busy: string | null): Entry[] {
+  const remove: Action = {
+    kind: "run",
+    id: "worktree.remove",
+    label: "Remove worktree…",
+    danger: true,
+    disabled: target.isCurrent ? HERE : (busy ?? (target.locked ? lockedText(target.name) : null)),
+    preview: "WorktreeRemove",
+    run: () => bench.openDialog({ kind: "RemoveWorktree", path: target.path, from: "Worktree" }),
+  };
+  if (target.isCurrent) return [remove];
+  const open: Action = {
+    kind: "run",
+    id: "worktree.open",
+    label: "Open in a tab",
+    disabled: target.missing ? goneText(target.path) : null,
+    preview: null,
+    run: () => openWorktree(bench.repoId, target.path),
+  };
+  return target.isMain ? [open] : [open, "separator", remove];
+}
+
+/**
  * A double-click on a remote's own line runs its menu's `remote.setActive`: nothing on the
  * active remote, whose entry is disabled.
  *
@@ -163,6 +234,16 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
  * the menu's switch does when run then.
  */
 export function switchOnDoubleClick(bench: Workbench, target: RefTarget): void {
+  // A worktree opens in a tab (the one it is open in, if any); this tab's own does nothing.
+  if (target.kind === "Worktree") {
+    if (!target.isCurrent && !target.missing) openWorktree(bench.repoId, target.path);
+    return;
+  }
+  // A branch checked out in another worktree: its worktree's tab, in place of a checkout.
+  if (target.kind === "Local" && !target.isHead) {
+    const elsewhere = bench.refs()?.locals.find((b) => b.name === target.name)?.worktree ?? null;
+    if (elsewhere !== null) return openWorktree(bench.repoId, elsewhere);
+  }
   // The local branch a remote branch switches to is the part after the remote's name; on
   // an unborn branch the switch is not a no-op (it makes the branch), so only a branch counts.
   const head = bench.refs()?.head;
@@ -232,7 +313,7 @@ export function refPickers(ws: WorkspaceContext, busy: string | null): RefPicker
       ...picker("ref.push", "Push a branch…", "Push: choose a branch", "Push", (t) => t.kind === "Local"),
       disabled: remoteDisabled(bench.refs(), busy),
     },
-    picker("ref.branch", "New branch from…", "New branch from: choose a reference", "BranchCreateSwitch", (t) => t.kind !== "Stash" && t.kind !== "RemoteRepo"),
+    picker("ref.branch", "New branch from…", "New branch from: choose a reference", "BranchCreateSwitch", (t) => t.kind !== "Stash" && t.kind !== "RemoteRepo" && t.kind !== "Worktree"),
     picker("ref.rename", "Rename a branch…", "Rename: choose a branch", "BranchRename", (t) => t.kind === "Local"),
     picker("ref.delete", "Delete a branch…", "Delete: choose a branch", "BranchDelete", (t) => t.kind === "Local" && !isCurrent(t), true),
     picker("ref.checkout", "Check out a tag…", "Check out: choose a tag", "CheckoutDetached", (t) => t.kind === "Tag"),

@@ -54,9 +54,9 @@ const oid = (c: string) => c.repeat(40);
 const REFS: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 0, behind: 0, is_head: true },
-    { name: "x", oid: oid("e"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
+    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null },
+    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 0, behind: 0, is_head: true, worktree: null },
+    { name: "x", oid: oid("e"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null },
   ],
   remotes: [
     { name: "origin/main", oid: oid("a") },
@@ -68,6 +68,7 @@ const REFS: Refs_Serialize = {
   remote_names: ["origin"],
   active_remote: "origin",
   unborn_upstream: null,
+  worktrees: [],
 };
 
 const bench: Workbench = {
@@ -291,6 +292,7 @@ test("every action names the preview key of what it runs", () => {
     ["undo.newest", null],
     ["remote.add", "RemoteAdd"],
     ["remote.fetchAll", "FetchAll"],
+    ["worktree.add", "WorktreeAdd"],
     ["remote.setActive", "RemoteSetActive"],
     ["ref.switch", "SwitchLocal"],
     ["ref.merge", "Merge"],
@@ -330,7 +332,7 @@ test("every action names the preview key of what it runs", () => {
   expect(pushOf(pruned)).toBe("Push");
 
   // An unborn HEAD: Unstage all is the unborn variant, and nothing merges or rebases.
-  const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: REFS.remotes, tags: REFS.tags, stashes: [], remote_names: [], active_remote: null, unborn_upstream: null };
+  const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: REFS.remotes, tags: REFS.tags, stashes: [], remote_names: [], active_remote: null, unborn_upstream: null, worktrees: [] };
   const unbornBench = { ...bench, refs: () => unborn };
   const unbornKeys = keysOf(paletteActions(app, workspace({ bench: unbornBench })));
   expect(unbornKeys).toContainEqual(["changes.unstageAll", "UnstageUnborn"]);
@@ -349,6 +351,7 @@ test("every action names the preview key of what it runs", () => {
     ["ref.pull", "PullBranchFetch"],
     ["ref.push", "PushSetUpstream"],
     ["ref.branch", "BranchCreateSwitch"],
+    ["ref.newWorktree", "WorktreeAdd"],
     ["ref.rename", "BranchRename"],
     ["ref.delete", "BranchDelete"],
   ]);
@@ -380,6 +383,11 @@ test("every action names the preview key of what it runs", () => {
     ["stash.pop", "StashPop"],
     ["stash.drop", "StashDrop"],
   ]);
+  const worktree = { kind: "Worktree", path: "/r/a-b", name: "a-b", branch: "b", isMain: false, isCurrent: false, locked: false, missing: false } as const;
+  expect(menu(worktree)).toEqual([
+    ["worktree.open", null],
+    ["worktree.remove", "WorktreeRemove"],
+  ]);
 
   // Each kind of stopped operation.
   const stopped = (op: OpKind) => keysOf(paletteActions(app, workspace({ status: () => ({ ...CHANGED, in_progress: op }) }))).filter(([id]) => String(id).startsWith("op."));
@@ -401,7 +409,7 @@ test("titles and busy reasons that hold repository text show it with its marks",
   const refs: Refs_Serialize = {
     ...REFS,
     head: { Branch: evil },
-    locals: [{ name: evil, oid: oid("a"), upstream: "origin/\u202Ex", upstream_configured: true, upstream_remote: "origin", upstream_branch: "\u202Ex", ahead: 0, behind: 0, is_head: true }],
+    locals: [{ name: evil, oid: oid("a"), upstream: "origin/\u202Ex", upstream_configured: true, upstream_remote: "origin", upstream_branch: "\u202Ex", ahead: 0, behind: 0, is_head: true, worktree: null }],
   };
   const evilBench = { ...bench, refs: () => refs };
   const titles = [

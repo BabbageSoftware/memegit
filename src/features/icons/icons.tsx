@@ -269,3 +269,14 @@ export function PlusIcon({ className }: IconProps) {
     </Svg>
   );
 }
+
+/** A folder holding a branch's fork: a working folder of the repository. */
+export function WorktreeIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />
+      <path d="M6.5 7.5v3.5" />
+      <path d="M6.5 9.25c0-1 .75-1.75 1.75-1.75h1.25" />
+    </Svg>
+  );
+}

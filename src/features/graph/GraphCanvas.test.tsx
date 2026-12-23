@@ -1586,7 +1586,7 @@ test("the frame's cost: bands and bars are batched by colour; text adds only the
   expect(count("fillText")).toBe(pillsOn(0).length + 1 + 3);
 });
 
-const refsOn = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null });
+const refsOn = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null, worktrees: [] });
 
 test("a switch between two branches at one commit redraws the tick", async () => {
   recordCalls();
@@ -1726,6 +1726,7 @@ describe("dragging from the graph", () => {
     remote_names: [],
     active_remote: null,
     unborn_upstream: null,
+    worktrees: [],
   });
   let dropped: Mock<(source: DragSource, at: DropAt, x: number, y: number) => void>;
   let stopTarget: () => void;
@@ -1959,6 +1960,23 @@ describe("dragging from the graph", () => {
     expect(onSwitch).not.toHaveBeenCalled();
   });
 
+  test("another worktree's pill shows its folder's name; a double-click asks for that worktree, a press drags the commit", async () => {
+    const linked = { path: "/r/app-feat", name: "app-feat", branch: "feature", head: row(3).oid, is_main: false, is_current: false, locked: false, missing: false };
+    const refs = () => ({ ...refsOf("main"), worktrees: [linked] });
+    await showGraph(refs, 360, [
+      { name: "feature", kind: "Local" },
+      { name: "/r/app-feat", kind: "Worktree" },
+    ]);
+    expect(textsOn(3).slice(0, 2)).toEqual(["feature", "app-feat"]);
+    const [, pill] = pillsOn(3);
+    doubleClick(pill.x + 2, at(3));
+    expect(onSwitch.mock.calls).toEqual([
+      [{ kind: "Worktree", path: "/r/app-feat", name: "app-feat", branch: "feature", isMain: false, isCurrent: false, locked: false, missing: false }],
+    ]);
+    press(pill.x + 2, at(3), 10);
+    expect(source()).toEqual({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } });
+  });
+
   test("a drag, its release, then a double-click 400 ms later: the click after the drag is eaten, the double-click is not", async () => {
     await showGraph();
     const [, feature] = pillsOn(3);
@@ -2130,8 +2148,8 @@ describe("dragging from the graph", () => {
       refs: () => ({
         ...refsOf("main"),
         locals: [
-          { name: "feature", oid: row(3).oid, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
-          { name: "main", oid: row(3).oid, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true },
+          { name: "feature", oid: row(3).oid, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null },
+          { name: "main", oid: row(3).oid, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true, worktree: null },
         ],
       }),
       watch: () => ({ signal: new AbortController().signal, stop() {} }),
@@ -2230,7 +2248,7 @@ test("pills are 18 px tall in the 28 px row: round, a tag's square, a ghost's ro
 });
 
 describe("hovering the branch column", () => {
-  const refsOf = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null });
+  const refsOf = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null, worktrees: [] });
   const LONG = "2026-12-21-memegit-look";
   /** Row 3 (and 20, near the bottom): the ticked `main`, then more than 160 px holds. */
   const many: RefLabel[] = [
@@ -2410,6 +2428,19 @@ describe("hovering the branch column", () => {
       expect(currentDrag()?.source, `pill ${which}`).toEqual(which < 0 ? commit : expected[which]);
       fireEvent.pointerUp(scroller(), { pointerId: 1 });
     }
+  });
+
+  test("a worktree's pill in the card says Worktree at PATH and its branch", async () => {
+    const linked = { path: `/r/${LONG}`, name: LONG, branch: "feature", head: row(3).oid, is_main: false, is_current: false, locked: false, missing: false };
+    core.rowAt = (i) => (i === 3 ? { ...row(3), refs: [{ name: `/r/${LONG}`, kind: "Worktree" }, { name: "dev", kind: "Local" }] } : row(i));
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={onSelect} onRefMenu={onRefMenu} refs={() => ({ ...refsOf("main"), worktrees: [linked] })} refsWidth={160} />);
+    await frame();
+    await frame();
+    await frame();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    move(40, at(3));
+    await wait(120);
+    expect(pills().map((p) => p.textContent)).toEqual([`Worktree at /r/${LONG}, on feature`, "dev"]);
   });
 
   test("a secondary click on a card's pill opens that reference's menu at the pointer and hides the card; on its empty part, the row's", async () => {
@@ -2691,7 +2722,7 @@ describe("hovering the branch column, when the graph is resized", () => {
         disconnect() {}
       },
     );
-    const refs: Refs_Serialize = { head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null };
+    const refs: Refs_Serialize = { head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null, worktrees: [] };
     core.rowAt = (i) => (i === 3 ? { ...row(3), refs: [{ name: "2026-12-21-memegit-look-hover", kind: "Local" }] } : row(i));
     render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={() => refs} refsWidth={160} />);
     await frame();
@@ -2721,7 +2752,7 @@ describe("hovering the branch column, when the graph is resized", () => {
 });
 
 describe("right-clicking the graph", () => {
-  const refsOf = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null });
+  const refsOf = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null, worktrees: [] });
   const labels: RefLabel[] = [
     { name: "HEAD", kind: "Head" },
     { name: "feature", kind: "Local" },
@@ -2751,9 +2782,9 @@ describe("right-clicking the graph", () => {
     fireEvent.pointerDown(document.body);
   });
 
-  async function showGraph(refs: () => Refs_Serialize | null = () => refsOf("main"), refsWidth = 360) {
+  async function showGraph(refs: () => Refs_Serialize | null = () => refsOf("main"), refsWidth = 360, shown: RefLabel[] = labels) {
     recordCalls();
-    core.rowAt = (i) => (i === 3 ? { ...row(3), refs: labels } : row(i));
+    core.rowAt = (i) => (i === 3 ? { ...row(3), refs: shown } : row(i));
     render(
       <GraphCanvas
         repoId={3}
@@ -2794,6 +2825,22 @@ describe("right-clicking the graph", () => {
     expect(onRefMenu).toHaveBeenLastCalledWith({ kind: "Tag", name: "v1", oid: row(3).oid }, tag.x + 2, at(3));
     expect(onRefMenu).toHaveBeenCalledTimes(4);
     expect(onMenu).not.toHaveBeenCalled();
+  });
+
+  test("another worktree's pill opens that worktree's menu; one no longer listed opens nothing", async () => {
+    const linked = { path: "/r/app-feat", name: "app-feat", branch: null, head: row(3).oid, is_main: false, is_current: false, locked: true, missing: false };
+    let listed = true;
+    await showGraph(() => ({ ...refsOf("main"), worktrees: listed ? [linked] : [] }), 360, [{ name: "/r/app-feat", kind: "Worktree" }]);
+    const [pill] = pillsOn(3);
+    rightClick(pill.x + 2, at(3));
+    expect(onRefMenu).toHaveBeenLastCalledWith(
+      { kind: "Worktree", path: "/r/app-feat", name: "app-feat", branch: null, isMain: false, isCurrent: false, locked: true, missing: false },
+      pill.x + 2,
+      at(3),
+    );
+    listed = false;
+    rightClick(pill.x + 2, at(3));
+    expect(onRefMenu).toHaveBeenCalledTimes(1);
   });
 
   test("beside the pills, the row's message and a row with no labels open the commit's menu at the pointer", async () => {

@@ -68,6 +68,7 @@ const branch = (name: string, over: object = {}) => ({
   ahead: 0,
   behind: 0,
   is_head: false,
+  worktree: null,
   ...over,
 });
 
@@ -91,6 +92,7 @@ const REFS: Refs_Serialize = {
   remote_names: ["fork", "origin"],
   active_remote: "origin",
   unborn_upstream: null,
+  worktrees: [],
 };
 
 let current: Refs_Serialize = REFS;
@@ -126,13 +128,14 @@ afterEach(() => {
 
 test("every local branch, current or not, has Pull NAME and Push NAME; no other reference has", () => {
   expect(ids(local("main"))).toEqual(["ref.pull", "ref.push", "-", "ref.branch", "ref.rename"]);
-  expect(ids(local("feat"))).toEqual(["ref.switch", "ref.merge", "ref.rebase", "-", "ref.pull", "ref.push", "-", "ref.branch", "ref.rename", "ref.delete"]);
+  expect(ids(local("feat"))).toEqual(["ref.switch", "ref.merge", "ref.rebase", "-", "ref.pull", "ref.push", "-", "ref.branch", "ref.newWorktree", "ref.rename", "ref.delete"]);
   expect([entry(local("feat"), "ref.pull")?.label, entry(local("feat"), "ref.push")?.label]).toEqual(["Pull feat", "Push feat"]);
   const others: RefTarget[] = [
     { kind: "Remote", name: "origin/feat", oid: oid("d") },
     { kind: "Tag", name: "v1", oid: oid("a") },
     { kind: "Stash", index: 0, oid: oid("e"), message: "WIP" },
     { kind: "RemoteRepo", name: "origin" },
+    { kind: "Worktree", path: "/r/a-feat", name: "a-feat", branch: "feat", isMain: false, isCurrent: false, locked: false, missing: false },
   ];
   for (const t of others) {
     expect(ids(t)).not.toContain("ref.pull");

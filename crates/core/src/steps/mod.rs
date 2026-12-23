@@ -27,6 +27,7 @@ pub(crate) mod record;
 pub mod refs;
 pub(crate) mod scope;
 pub(crate) mod spec;
+mod worktrees;
 mod wrap;
 
 pub use engine::kinds_with_a_planner;
@@ -87,6 +88,8 @@ pub enum StepKind {
     Push,
     RemoteAdd,
     RemoteSetActive,
+    WorktreeAdd,
+    WorktreeRemove,
     Undo,
 }
 
@@ -230,6 +233,9 @@ pub struct UndoDone {
     pub title: String,
     /// An undone commit's message, for the commit box.
     pub commit_message: Option<String>,
+    /// The worktree an undo of `Add worktree` removed, as listed when added: its tab is
+    /// closed, as after a removal.
+    pub removed_worktree: Option<String>,
 }
 
 /// A write a confirmation asks about before it runs.

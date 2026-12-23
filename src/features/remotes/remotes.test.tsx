@@ -97,13 +97,14 @@ const status = (over: object = {}) => ({ staged: [], unstaged: [], conflicted: [
 
 const REFS: Refs_Serialize = {
   head: { Branch: "main" },
-  locals: [{ name: "main", oid: LOCAL, upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 1, behind: 1, is_head: true }],
+  locals: [{ name: "main", oid: LOCAL, upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 1, behind: 1, is_head: true, worktree: null }],
   remotes: [{ name: "origin/main", oid: TRACKING }],
   tags: [],
   stashes: [],
   remote_names: ["origin"],
   active_remote: "origin",
   unborn_upstream: null,
+  worktrees: [],
 };
 
 /** Subjects watched by repository 1's actions, as the workspace keeps them. */
@@ -607,7 +608,7 @@ test("the force confirmation is withdrawn when HEAD, the branch or the remote-tr
     { ...REFS, locals: [{ ...REFS.locals[0], oid: "d".repeat(40) }] },
     { ...REFS, head: { Branch: "other" } },
     // HEAD switched to another branch at the same commit with the same upstream.
-    { ...REFS, head: { Branch: "other" }, locals: [{ ...REFS.locals[0], is_head: false }, { ...REFS.locals[0], name: "other" }] },
+    { ...REFS, head: { Branch: "other" }, locals: [{ ...REFS.locals[0], is_head: false, worktree: null }, { ...REFS.locals[0], name: "other" }] },
   ];
   for (const refs of moved) {
     commands.refsList.mockResolvedValue(REFS);

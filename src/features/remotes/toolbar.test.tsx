@@ -40,13 +40,14 @@ import { resetAutoFetchForTests, startAutoFetch } from "./autoFetch";
 
 const REFS: Refs_Serialize = {
   head: { Branch: "main" },
-  locals: [{ name: "main", oid: "a".repeat(40), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 0, behind: 0, is_head: true }],
+  locals: [{ name: "main", oid: "a".repeat(40), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 0, behind: 0, is_head: true, worktree: null }],
   remotes: [{ name: "origin/main", oid: "a".repeat(40) }],
   tags: [],
   stashes: [],
   remote_names: ["origin"],
   active_remote: "origin",
   unborn_upstream: null,
+  worktrees: [],
 };
 const STASHED: Refs_Serialize = {
   ...REFS,

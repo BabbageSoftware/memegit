@@ -145,7 +145,9 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
         | K::StashSave
         | K::StashDrop
         | K::RemoteAdd
-        | K::RemoteSetActive => Some(refs::plan),
+        | K::RemoteSetActive
+        | K::WorktreeAdd
+        | K::WorktreeRemove => Some(refs::plan),
         K::Stage
         | K::Unstage
         | K::StageLines
@@ -160,7 +162,7 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
 }
 
 /// Every kind, in declaration order.
-const ALL_KINDS: [StepKind; 36] = {
+const ALL_KINDS: [StepKind; 38] = {
     use StepKind as K;
     [
         K::Stage,
@@ -198,6 +200,8 @@ const ALL_KINDS: [StepKind; 36] = {
         K::Push,
         K::RemoteAdd,
         K::RemoteSetActive,
+        K::WorktreeAdd,
+        K::WorktreeRemove,
         K::Undo,
     ]
 };
@@ -376,7 +380,9 @@ fn head_free(spec: &StepSpec) -> bool {
         | StepKind::BranchDelete
         | StepKind::StashDrop
         | StepKind::RemoteAdd
-        | StepKind::RemoteSetActive => true,
+        | StepKind::RemoteSetActive
+        | StepKind::WorktreeAdd
+        | StepKind::WorktreeRemove => true,
         _ => false,
     }
 }
@@ -715,9 +721,14 @@ pub(crate) async fn run(writer: &RepoWriter, turn: &WriteTurn<'_>, step: u32) ->
             kept.remaining = None;
         }
     }
+    let removed_worktree = match &t.spec.args {
+        crate::steps::spec::StepArgs::WorktreeAdd { folder, .. } => Some(folder.clone()),
+        _ => None,
+    };
     Ok(UndoDone {
         title: t.title,
         commit_message: prepared.commit_message,
+        removed_worktree,
     })
 }
 

@@ -948,11 +948,33 @@ impl<'a> Walk<'a> {
             }
             labels.entry(id).or_default().push(RefLabel { name, kind });
         }
+        // Every other worktree's HEAD: a label, and a tip (a detached one may be the only
+        // way to its commits).
+        for worktree in crate::read::worktrees::list(&self.gix) {
+            let Some(id) = worktree
+                .head
+                .as_deref()
+                .and_then(|h| ObjectId::from_hex(h.as_bytes()).ok())
+            else {
+                continue;
+            };
+            if worktree.is_current {
+                continue;
+            }
+            if every_ref {
+                tips.push(id);
+            }
+            labels.entry(id).or_default().push(RefLabel {
+                name: worktree.path,
+                kind: RefKind::Worktree,
+            });
+        }
         let rank = |kind: &RefKind| match kind {
             RefKind::Head => 0,
             RefKind::Local => 1,
             RefKind::Remote => 2,
-            RefKind::Tag => 3,
+            RefKind::Worktree => 3,
+            RefKind::Tag => 4,
         };
         for list in labels.values_mut() {
             list.sort_by(|a, b| rank(&a.kind).cmp(&rank(&b.kind)).then(a.name.cmp(&b.name)));

@@ -4,11 +4,13 @@
 //! `git check-ref-format --branch` before the command that uses it runs; names are passed
 //! after `--end-of-options`, so none can be read as an option. Nothing here discards
 //! local changes: Git refuses a switch that would overwrite them. Each method holds one
-//! write turn for its checks and its command.
+//! write turn for its checks and its command. A branch checked out in another worktree is
+//! refused, in words, before Git runs: switching to it, or deleting it.
 
 use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::history_ops::{commit_id, refused, revision_arg};
+use crate::write::worktree_ops::checked_out_elsewhere;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, HeadState, Repo, Result};
 
@@ -157,6 +159,23 @@ impl RepoWriter {
                     "{name:?} is the branch checked out. Switch to another branch before deleting it."
                 )));
             }
+            // Known from the worktree list: the interface removes a linked worktree with
+            // its branch (`worktree_remove`); the main worktree's branch is never deleted.
+            match checked_out_elsewhere(repo, name)? {
+                Some((path, true)) => {
+                    return Err(refused(format!(
+                        "{name} is checked out in the main worktree at {path}. Switch that \
+                         worktree to another branch first."
+                    )));
+                }
+                Some((path, false)) => {
+                    return Err(refused(format!(
+                        "{name} is checked out in the worktree at {path}. Remove that worktree \
+                         with its branch instead."
+                    )));
+                }
+                None => {}
+            }
             let flag = if force { "-D" } else { "-d" };
             match turn
                 .run(GitCmd::new(["branch", flag, "--end-of-options", name]))
@@ -186,7 +205,14 @@ impl RepoWriter {
     }
 }
 
+/// Switches to local branch `name`; refused, before Git runs, when it is checked out in
+/// another worktree.
 async fn switch_to_local(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
+    if let Some((path, _)) = checked_out_elsewhere(turn.repo(), name)? {
+        return Err(refused(format!(
+            "{name} is checked out in the worktree at {path}."
+        )));
+    }
     turn.run(GitCmd::new([
         "switch",
         "--no-guess",
@@ -199,7 +225,7 @@ async fn switch_to_local(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
 
 /// Refuses a name for a branch about to be made: [`check_branch_name`], and not `HEAD`
 /// or a name that starts with `refs/`.
-async fn check_new_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
+pub(crate) async fn check_new_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
     if name == "HEAD" || name.starts_with("refs/") {
         return Err(invalid_name(name, None));
     }
@@ -208,7 +234,7 @@ async fn check_new_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
 
 /// Refuses `name` unless `git check-ref-format --branch` accepts it unchanged (it
 /// expands `@{-1}` and the like, which are refused) and it does not start with `-`.
-async fn check_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
+pub(crate) async fn check_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
     if name.is_empty() || name.starts_with('-') {
         return Err(invalid_name(name, None));
     }
@@ -224,7 +250,7 @@ async fn check_branch_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
 }
 
 /// Whether the reference `full_name` exists.
-fn has_ref(repo: &Repo, full_name: &str) -> bool {
+pub(crate) fn has_ref(repo: &Repo, full_name: &str) -> bool {
     repo.gix_for_read()
         .is_ok_and(|gix| matches!(gix.try_find_reference(full_name), Ok(Some(_))))
 }

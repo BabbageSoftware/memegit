@@ -31,9 +31,9 @@ const oid = (c: string) => c.repeat(40);
 const REFS: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feature", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true },
-    { name: "release", oid: oid("c"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
+    { name: "feature", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null },
+    { name: "main", oid: oid("a"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true, worktree: null },
+    { name: "release", oid: oid("c"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null },
   ],
   remotes: [{ name: "origin/main", oid: oid("a") }],
   tags: [{ name: "v1", oid: oid("f") }],
@@ -41,6 +41,7 @@ const REFS: Refs_Serialize = {
   remote_names: ["origin"],
   active_remote: "origin",
   unborn_upstream: null,
+  worktrees: [],
 };
 const bench: Workbench = {
   repoId: 9,
