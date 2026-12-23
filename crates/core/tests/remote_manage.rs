@@ -1280,3 +1280,79 @@ async fn a_removal_that_can_be_undone_keeps_automatic_gc_off() {
     writer.commit("while held", false).await.unwrap();
     assert_eq!(std::fs::read_to_string(&gc).unwrap(), "0\nfalse\n");
 }
+
+// ----- follow-up: every reason a removal is final is in the look -----
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_look_knows_a_repository_where_no_step_can_be_undone() {
+    // Sparse checkout, split index: every step there is filed as not supported.
+    for key in ["core.sparseCheckout", "core.splitIndex"] {
+        let (repo, _) = with_origin();
+        let seen = look(&repo, "origin");
+        assert!(seen.undoable, "{key}");
+        repo.git(&["config", key, "true"]);
+        assert!(!look(&repo, "origin").undoable, "{key}");
+        let (writer, _) = repo.writer();
+        // The look from before no longer holds: compared at the press.
+        assert_eq!(
+            writer
+                .remote_remove("origin", &seen)
+                .await
+                .unwrap_err()
+                .message,
+            STALE,
+            "{key}"
+        );
+        writer
+            .remote_remove("origin", &look(&repo, "origin"))
+            .await
+            .unwrap();
+        assert_eq!(cannot(&writer), CannotUndo::NotSupported, "{key}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_look_knows_an_operation_in_progress() {
+    let (repo, commit) = with_origin();
+    let seen = look(&repo, "origin");
+    std::fs::write(repo.path().join(".git/MERGE_HEAD"), format!("{commit}\n")).unwrap();
+    assert!(!look(&repo, "origin").undoable);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer
+            .remote_remove("origin", &seen)
+            .await
+            .unwrap_err()
+            .message,
+        STALE
+    );
+    writer
+        .remote_remove("origin", &look(&repo, "origin"))
+        .await
+        .unwrap();
+    assert_eq!(
+        cannot(&writer),
+        CannotUndo::MadeDuringOperation(memegit_core::read::status::OpKind::Merge)
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_removal_whose_record_cannot_be_made_is_refused_and_removes_nothing() {
+    let (repo, _) = with_origin();
+    let memegit = repo.repo().git_dir().join("memegit");
+    std::fs::create_dir_all(&memegit).unwrap();
+    std::fs::write(memegit.join("undo"), b"in the way").unwrap();
+    let (writer, _) = repo.writer();
+    let before = (all_refs(&repo), local_config(&repo));
+    let err = writer
+        .remote_remove("origin", &look(&repo, "origin"))
+        .await
+        .unwrap_err();
+    assert!(
+        err.message
+            .starts_with("memegit could not keep what undo needs, so nothing was changed."),
+        "{err:?}"
+    );
+    assert_eq!((all_refs(&repo), local_config(&repo)), before);
+    assert!(writer.steps().steps.is_empty());
+}

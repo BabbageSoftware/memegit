@@ -595,16 +595,10 @@ impl RepoWriter {
         let (limit, file_limit) = (self.steps.store.limit(), self.steps.store.file_limit());
         let asked = request.clone();
         let cover = blocking(move || -> Result<Cover> {
-            if let Some(kind) = in_progress(repo.git_dir()) {
+            if let Some(reason) = no_undo_here(&repo)? {
                 return Ok(Cover {
                     undoable: false,
-                    reason: Some(CannotUndo::MadeDuringOperation(kind)),
-                });
-            }
-            if unsupported(&repo)? {
-                return Ok(Cover {
-                    undoable: false,
-                    reason: Some(CannotUndo::NotSupported),
+                    reason: Some(reason),
                 });
             }
             match &asked {
@@ -879,6 +873,19 @@ async fn recapture(repo: &Repo, rest: &[Action]) -> Vec<Action> {
             })
             .collect()
     })
+}
+
+/// Why no write made now in `repo` could be undone, whatever its kind: an operation in
+/// progress, or a sparse checkout or split index. What a confirmation and the removal's
+/// look ask before the press; the step is filed so (see `wrap::undo_state`).
+pub(crate) fn no_undo_here(repo: &Repo) -> Result<Option<CannotUndo>> {
+    if let Some(kind) = in_progress(repo.git_dir()) {
+        return Ok(Some(CannotUndo::MadeDuringOperation(kind)));
+    }
+    if unsupported(repo)? {
+        return Ok(Some(CannotUndo::NotSupported));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

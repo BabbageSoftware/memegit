@@ -69,10 +69,11 @@ pub struct RemoteLook {
 /// Looks at remote `name` (byte for byte as configured): what removing it takes away.
 /// In-process reads only; takes no write turn.
 pub fn look(repo: &Repo, name: &str) -> Result<RemoteLook> {
-    look_at(&repo.gix_for_read()?, name)
+    look_at(repo, name)
 }
 
-fn look_at(gix: &gix::Repository, name: &str) -> Result<RemoteLook> {
+fn look_at(repo: &Repo, name: &str) -> Result<RemoteLook> {
+    let gix = &repo.gix_for_read()?;
     use std::hash::{Hash, Hasher};
     let removed = removed_refs(gix, name)?;
     let branches = removed
@@ -96,7 +97,12 @@ fn look_at(gix: &gix::Repository, name: &str) -> Result<RemoteLook> {
         tracking: tracking(gix, name)?,
         active,
         next_active,
-        undoable: crate::steps::remotes::kept_settings(gix, name)?.is_ok(),
+        // Every reason the step would be filed as not undoable that is known before the
+        // press: none in this repository now (an operation in progress, a sparse checkout
+        // or split index), and what its record could not keep. A record that cannot be
+        // made at the press refuses the removal instead.
+        undoable: crate::steps::engine::no_undo_here(repo)?.is_none()
+            && crate::steps::remotes::kept_settings(gix, name)?.is_ok(),
         digest: format!("{}:{:016x}", names.len(), hasher.finish()),
     })
 }
@@ -449,7 +455,7 @@ impl RepoWriter {
         self.step(spec, async |turn| {
             configured(turn, name).await?;
             let gix = turn.repo().gix_for_read()?;
-            if look_at(&gix, name)? != *confirmed {
+            if look_at(turn.repo(), name)? != *confirmed {
                 return Err(refused(STALE));
             }
             let settings = local_config(&gix, |section, sub| {
