@@ -423,11 +423,12 @@ impl RepoWriter {
     /// `forced`: force the push, replacing the remote branch only if it is still at the
     /// lease, the commit id the person saw when they confirmed
     /// (`--force-with-lease=<remote ref>:<lease>`, see [`PushTarget::tracking_oid`]). Never
-    /// `--force`. It also carries the remote and the branch that were confirmed: the push is
-    /// planned afresh and refused, with nothing pushed, when the plan's remote or branch is
-    /// not those (`The push's destination changed since you confirmed it. Push again to see
-    /// where it goes now.`). Those two are only compared: never passed to Git, logged or
-    /// shown. A forced push the remote refuses because its branch moved fails as
+    /// `--force`. It also carries the remote and the branch that were confirmed, and the
+    /// local branch and its commit: the push is planned afresh and refused, with nothing
+    /// pushed, when the plan's remote, branch, local branch or that branch's commit is not
+    /// those (`The push changed since you confirmed it. Push again to see what it does
+    /// now.`). Those four are only compared: never passed to Git, logged or shown. The lease
+    /// and the confirmed commit are refused before Git runs unless both are object ids. A forced push the remote refuses because its branch moved fails as
     /// `GitFailed`, never `PushRejected`, so it is not offered again as is.
     ///
     /// `PushRejected` when a push that is not forced is refused because the remote
@@ -442,8 +443,8 @@ impl RepoWriter {
         cancel: &CancelToken,
     ) -> Result<()> {
         let lease = forced.map(|f| f.lease.as_str());
-        if let Some(lease) = lease
-            && !is_object_id(lease)
+        if let Some(forced) = forced
+            && !(is_object_id(&forced.lease) && is_object_id(&forced.source_oid))
         {
             return Err(refused(
                 "Cannot force push: the expected commit id is not valid.",
@@ -456,11 +457,13 @@ impl RepoWriter {
         self.step_cancellable(spec, cancel, async |turn| {
             let plan = push_plan(turn, cancel).await?;
             if let Some(forced) = forced
-                && (forced.remote != plan.remote || forced.branch != plan.branch())
+                && (forced.remote != plan.remote
+                    || forced.branch != plan.branch()
+                    || forced.source != plan.source_branch()
+                    || forced.source_oid != plan.source_oid)
             {
                 return Err(refused(
-                    "The push's destination changed since you confirmed it. Push again to see \
-                     where it goes now.",
+                    "The push changed since you confirmed it. Push again to see what it does now.",
                 ));
             }
             let mut args: Vec<String> = NO_PROGRAM_TRANSPORTS.map(String::from).to_vec();
@@ -552,6 +555,8 @@ impl RepoWriter {
         let plan = push_plan(&turn, cancel).await?;
         let tracking_oid = ref_id(&turn, &plan.tracking, cancel).await?;
         Ok(PushTarget {
+            source: plan.source_branch().to_string(),
+            source_oid: plan.source_oid.clone(),
             branch: plan.branch().to_string(),
             remote: plan.remote,
             tracking: plan
@@ -798,6 +803,10 @@ async fn check_remote_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
 /// Where a push of the current branch goes: see [`RepoWriter::push_target`].
 #[derive(serde::Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub struct PushTarget {
+    /// The local branch pushed: the current branch, e.g. `main`.
+    pub source: String,
+    /// The commit `source` is at: what the push sends.
+    pub source_oid: String,
     /// The remote pushed to: the active remote.
     pub remote: String,
     /// The branch on the remote, e.g. `main`.
@@ -823,6 +832,10 @@ pub struct ForcedPush {
     pub remote: String,
     /// The confirmed [`PushTarget::branch`]; only compared with where the push goes now.
     pub branch: String,
+    /// The confirmed [`PushTarget::source`]; only compared with what the push sends now.
+    pub source: String,
+    /// The confirmed [`PushTarget::source_oid`]; only compared with what the push sends now.
+    pub source_oid: String,
 }
 
 /// What [`push_plan`] decided.
@@ -830,6 +843,8 @@ struct PushPlan {
     remote: String,
     /// `refs/heads/<branch>`.
     source: String,
+    /// The commit `source` is at.
+    source_oid: String,
     /// The full name of the branch on the remote.
     target: String,
     /// The full name of the remote-tracking branch for `target`.
@@ -838,6 +853,13 @@ struct PushPlan {
 }
 
 impl PushPlan {
+    /// The local branch pushed, `source` without `refs/heads/`: [`PushTarget::source`].
+    fn source_branch(&self) -> &str {
+        self.source
+            .strip_prefix("refs/heads/")
+            .unwrap_or(&self.source)
+    }
+
     /// The branch on the remote, `target` without `refs/heads/`: [`PushTarget::branch`].
     fn branch(&self) -> &str {
         self.target
@@ -873,6 +895,17 @@ async fn push_plan(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<PushPla
     let name = branch.as_bytes().as_bstr();
     let configured = upstream_settings(&gix, name).configured();
     let source = format!("refs/heads/{branch}");
+    // Read in-process: no Git command, so nothing for the operation log to keep.
+    let source_oid = gix
+        .try_find_reference(source.as_str())
+        .ok()
+        .flatten()
+        .and_then(|mut r| r.peel_to_id().ok().map(|id| id.detach().to_string()))
+        .ok_or_else(|| {
+            refused(format!(
+                "The branch {branch:?} has no commits yet, so there is nothing to push."
+            ))
+        })?;
     // Only a validated NAME reaches Git.
     let on_remote = upstream_on(&gix, name, &remote).unwrap_or_else(|| branch.clone());
     let target = format!("refs/heads/{on_remote}");
@@ -880,6 +913,7 @@ async fn push_plan(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<PushPla
     Ok(PushPlan {
         remote,
         source,
+        source_oid,
         target,
         tracking,
         sets_upstream: !configured,

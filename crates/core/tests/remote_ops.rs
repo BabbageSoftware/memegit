@@ -1243,12 +1243,15 @@ async fn a_server_line_that_imitates_a_rejection_is_not_push_rejected() {
     assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
 }
 
-/// The forced push the person confirmed for `target`: its lease, remote and branch.
+/// The forced push the person confirmed for `target`: its lease, remote, branch and
+/// source.
 fn confirmed(target: &PushTarget) -> ForcedPush {
     ForcedPush {
         lease: target.tracking_oid.clone().expect("a copy to lease on"),
         remote: target.remote.clone(),
         branch: target.branch.clone(),
+        source: target.source.clone(),
+        source_oid: target.source_oid.clone(),
     }
 }
 
@@ -1368,6 +1371,8 @@ async fn a_lease_that_is_not_a_commit_id_is_refused_before_git_runs() {
             lease: lease.into(),
             remote: "origin".into(),
             branch: "main".into(),
+            source: "main".into(),
+            source_oid: local.git(&["rev-parse", "HEAD"]),
         };
         let err = writer
             .push(None, Some(&forced), ignore(), &CancelToken::new())

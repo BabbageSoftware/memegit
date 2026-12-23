@@ -99,12 +99,15 @@ fn rev(repo: &TestRepo, name: &str) -> String {
     repo.git(&["rev-parse", name])
 }
 
-/// The forced push the person confirmed for `target`: its lease, remote and branch.
+/// The forced push the person confirmed for `target`: its lease, remote, branch and
+/// source.
 fn confirmed(target: &PushTarget) -> ForcedPush {
     ForcedPush {
         lease: target.tracking_oid.clone().expect("a copy to lease on"),
         remote: target.remote.clone(),
         branch: target.branch.clone(),
+        source: target.source.clone(),
+        source_oid: target.source_oid.clone(),
     }
 }
 
@@ -1696,8 +1699,8 @@ async fn a_remote_named_dot_is_never_the_active_remote() {
 
 // ---- a forced push goes only where it was confirmed ----
 
-const DESTINATION_CHANGED: &str =
-    "The push's destination changed since you confirmed it. Push again to see where it goes now.";
+const PUSH_CHANGED: &str =
+    "The push changed since you confirmed it. Push again to see what it does now.";
 
 /// `two_remotes` with `main` rewritten (so a plain push is rejected on either remote), and
 /// `prepare` run on it; the push target, confirmed.
@@ -1719,7 +1722,7 @@ async fn assert_not_pushed(local: &TestRepo, remotes: &[&TestRepo], forced: &For
         .push(None, Some(forced), ignore(), &CancelToken::new())
         .await
         .unwrap_err();
-    assert_refused(&err, DESTINATION_CHANGED);
+    assert_refused(&err, PUSH_CHANGED);
     assert!(
         oplog.list().iter().all(|e| !e.command.contains(" push ")),
         "{}",
@@ -1795,7 +1798,7 @@ async fn a_confirmed_destination_is_only_compared() {
             &CancelToken::new(),
         )
         .await;
-    assert_nowhere(TOKEN, &oplog, &writer, DESTINATION_CHANGED);
+    assert_nowhere(TOKEN, &oplog, &writer, PUSH_CHANGED);
 }
 
 /// A forced push where the active remote is not the upstream's remote: the lease is on
@@ -1823,4 +1826,158 @@ async fn a_forced_push_to_an_active_remote_that_is_not_the_upstreams() {
         logged(&oplog)
     );
     assert_eq!(main_settings(&local), settings);
+}
+
+// ---- a forced push sends only what was confirmed ----
+
+/// The review's reproduction: confirmed for local `main` to `origin/main`, then HEAD
+/// switched from outside to `other`, which also tracks `origin/main`. The destination is
+/// the same; what would be sent is not.
+#[tokio::test(flavor = "current_thread")]
+async fn a_forced_push_is_refused_once_the_current_branch_changed() {
+    let (origin, fork, local, forced) = rewritten(|_| {}).await;
+    assert_eq!(
+        (
+            forced.source.as_str(),
+            forced.remote.as_str(),
+            forced.branch.as_str()
+        ),
+        ("main", "origin", "main")
+    );
+    local.git(&["switch", "-q", "-c", "other", "--track", "origin/main"]);
+    local.write("o.txt", b"other\n");
+    local.commit("other");
+    let (writer, _) = local.writer();
+    let now = writer.push_target(&CancelToken::new()).await.unwrap();
+    assert_eq!(
+        (
+            now.source.as_str(),
+            now.remote.as_str(),
+            now.branch.as_str()
+        ),
+        ("other", "origin", "main")
+    );
+    assert_eq!(now.tracking_oid.as_deref(), Some(forced.lease.as_str()));
+    assert_not_pushed(&local, &[&origin, &fork], &forced).await;
+}
+
+/// The same when the branch confirmed moved: a commit made from outside in between would
+/// change what lands.
+#[tokio::test(flavor = "current_thread")]
+async fn a_forced_push_is_refused_once_the_branch_confirmed_moved() {
+    let (origin, fork, local, forced) = rewritten(|_| {}).await;
+    local.write("m.txt", b"moved\n");
+    local.commit("moved");
+    assert_ne!(rev(&local, "HEAD"), forced.source_oid);
+    assert_not_pushed(&local, &[&origin, &fork], &forced).await;
+}
+
+/// The confirmed source is only compared: a value that is not what the push sends reaches
+/// no command, log line, step or error.
+#[tokio::test(flavor = "current_thread")]
+async fn a_confirmed_source_is_only_compared() {
+    const TOKEN: &str = "ghp_SECRETTOKEN123";
+    let (origin, fork, local, forced) = rewritten(|_| {}).await;
+    for source in ["-x", "main\nx", TOKEN, "refs/heads/main", "other"] {
+        let forced = ForcedPush {
+            source: source.into(),
+            ..forced.clone()
+        };
+        assert_not_pushed(&local, &[&origin, &fork], &forced).await;
+        let (writer, oplog) = local.writer();
+        let err = writer
+            .push(None, Some(&forced), ignore(), &CancelToken::new())
+            .await
+            .unwrap_err();
+        let shown = format!("{}\n{:?}", err.message, err.detail);
+        let all = format!("{shown}\n{}\n{:?}", logged(&oplog), writer.steps());
+        assert!(!all.contains(source), "{source:?} in {all}");
+    }
+    let (writer, oplog) = local.writer();
+    let _ = writer
+        .push(
+            None,
+            Some(&ForcedPush {
+                source: TOKEN.into(),
+                ..forced
+            }),
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await;
+    assert_nowhere(TOKEN, &oplog, &writer, PUSH_CHANGED);
+}
+
+/// A confirmed source commit that is not an object id is refused before Git runs, as a
+/// lease is; one that is an object id but not the branch's commit is only compared.
+#[tokio::test(flavor = "current_thread")]
+async fn a_confirmed_source_commit_is_validated_then_only_compared() {
+    let (origin, fork, local, forced) = rewritten(|_| {}).await;
+    for oid in ["", "HEAD", "--force", "abc123", "main"] {
+        let (writer, oplog) = local.writer();
+        let err = writer
+            .push(
+                None,
+                Some(&ForcedPush {
+                    source_oid: oid.into(),
+                    ..forced.clone()
+                }),
+                ignore(),
+                &CancelToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert_refused(
+            &err,
+            "Cannot force push: the expected commit id is not valid.",
+        );
+        assert!(oplog.list().is_empty(), "{oid:?}: {}", logged(&oplog));
+    }
+    let other = "0123456789abcdef0123456789abcdef01234567";
+    let forced = ForcedPush {
+        source_oid: other.into(),
+        ..forced
+    };
+    assert_not_pushed(&local, &[&origin, &fork], &forced).await;
+    let (writer, oplog) = local.writer();
+    let _ = writer
+        .push(None, Some(&forced), ignore(), &CancelToken::new())
+        .await;
+    assert_nowhere(other, &oplog, &writer, PUSH_CHANGED);
+}
+
+/// A forced push with the source confirmed still goes, from that branch, with the lease;
+/// a push without one is the same command as before.
+#[tokio::test(flavor = "current_thread")]
+async fn a_forced_push_with_the_source_confirmed_still_goes() {
+    let (origin, _fork, local, forced) = rewritten(|_| {}).await;
+    let seen = forced.lease.clone();
+    let (writer, oplog) = local.writer();
+    writer
+        .push(None, Some(&forced), ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&origin, "refs/heads/main"), forced.source_oid);
+    assert!(
+        last_command(&oplog, " push ").ends_with(&format!(
+            " push --progress --porcelain --no-follow-tags \
+             --force-with-lease=refs/heads/main:{seen} -- origin refs/heads/main:refs/heads/main"
+        )),
+        "{}",
+        logged(&oplog)
+    );
+    local.write("n.txt", b"next\n");
+    local.commit("next");
+    writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert!(
+        last_command(&oplog, " push ").ends_with(
+            " push --progress --porcelain --no-follow-tags \
+             -- origin refs/heads/main:refs/heads/main"
+        ),
+        "{}",
+        logged(&oplog)
+    );
 }

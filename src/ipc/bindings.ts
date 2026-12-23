@@ -228,9 +228,10 @@ export const commands = {
 	 * Pushes the current branch of repository `id`, setting its upstream when it has none.
 	 * `forced`: force the push with `--force-with-lease`, replacing the remote branch only if
 	 * it is still at the lease, the `tracking_oid` of `push_target` the person saw, and only
-	 * to the remote and branch of that `push_target` (refused when the push would now go
-	 * elsewhere); the interface confirms first. `PushRejected` when a push that is not forced
-	 * is refused because the remote branch has commits this one does not.
+	 * to the remote and branch of that `push_target`, from its `source` at its `source_oid`
+	 * (refused when the push would now go elsewhere or send something else); the interface
+	 * confirms first. `PushRejected` when a push that is not forced is refused because the
+	 * remote branch has commits this one does not.
 	 */
 	push: (id: RepoId, forced: ForcedPush | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push", { id, forced, opId }, options),
 	/**
@@ -787,6 +788,10 @@ export type ForcedPush = {
 	remote: string,
 	/**  The confirmed [`PushTarget::branch`]; only compared with where the push goes now. */
 	branch: string,
+	/**  The confirmed [`PushTarget::source`]; only compared with what the push sends now. */
+	source: string,
+	/**  The confirmed [`PushTarget::source_oid`]; only compared with what the push sends now. */
+	source_oid: string,
 };
 
 /**  What the action would do to the current branch. Ids are full 40-character ids. */
@@ -1363,6 +1368,10 @@ export type PushTarget = PushTarget_Serialize | PushTarget_Deserialize;
 
 /**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
 export type PushTarget_Deserialize = {
+	/**  The local branch pushed: the current branch, e.g. `main`. */
+	source: string,
+	/**  The commit `source` is at: what the push sends. */
+	source_oid: string,
 	/**  The remote pushed to: the active remote. */
 	remote: string,
 	/**  The branch on the remote, e.g. `main`. */
@@ -1384,6 +1393,10 @@ export type PushTarget_Deserialize = {
 
 /**  Where a push of the current branch goes: see [`RepoWriter::push_target`]. */
 export type PushTarget_Serialize = {
+	/**  The local branch pushed: the current branch, e.g. `main`. */
+	source: string,
+	/**  The commit `source` is at: what the push sends. */
+	source_oid: string,
 	/**  The remote pushed to: the active remote. */
 	remote: string,
 	/**  The branch on the remote, e.g. `main`. */
