@@ -200,6 +200,9 @@ test("a notice's message shows invisible characters as code points, and is bound
   expect(message.textContent).toContain("branch [U+202E]evil");
   expect(message.className).toContain("max-h-24");
   expect(message.className).toContain("overflow-y-auto");
+  // A failure is written in the danger colour, not the accent of the link under it.
+  expect(message.className).toContain("text-danger");
+  expect(message.className).not.toContain("text-accent");
   expect(oneLine("a\nb\tc\u2066d")).toBe("a[U+000A]b[U+0009]c[U+2066]d");
 });
 

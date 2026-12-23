@@ -81,7 +81,7 @@ import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { clearNotices, Notices } from "../oplog/Notice";
 import { ConflictBanner } from "./ConflictBanner";
 import { ConflictEditor } from "./ConflictEditor";
-import { clearDrafts } from "./drafts";
+import { clearDrafts, setDraft } from "./drafts";
 import { runWrite } from "../layout/writeGate";
 import { sideLabels } from "./labels";
 
@@ -616,4 +616,30 @@ test("a save refused because the file changed meanwhile keeps the text, says so,
   await settle();
   // The replacement is conditional on what was just read.
   expect(commands.fileWrite).toHaveBeenLastCalledWith(1, "a.txt", "mine\n", "someone else's\n", expect.any(String));
+});
+
+test("marks that ask for attention without being failures are in the warn colour; choices keep the accent", async () => {
+  commands.status.mockResolvedValue(status({ in_progress: "Merge", conflicted: ["a.txt"] }));
+  await showBanner();
+  const banner = screen.getByRole("region", { name: "Operation in progress" });
+  expect(banner.querySelector('[aria-hidden="true"]')!.className).toContain("text-warn");
+  expect(within(banner).getByRole("button", { name: "Continue" }).className).toContain("text-accent");
+  cleanup();
+
+  // The editor: its unsaved-edits mark, and the note that unsaved edits were restored.
+  await showEditor("x\n");
+  fireEvent.change(box(), { target: { value: "kept\n" } });
+  expect(screen.getByText("unsaved edits").className).toContain("text-warn");
+  cleanup();
+  await showEditor("x\n");
+  expect(screen.getByText(/unsaved edits are restored/i).className).toContain("text-warn");
+  cleanup();
+
+  // The conflicted list: a file with a draft, not open, says so.
+  setDraft(1, "b.txt", { base: "x\n", text: "edited\n" });
+  commands.status.mockResolvedValue(status({ in_progress: "Merge", conflicted: ["a.txt", "b.txt"] }));
+  render(<ChangesPanel repoId={1} />);
+  await settle();
+  const mark = within(screen.getByTitle("Resolve b.txt")).getByText("unsaved edits");
+  expect(mark.className).toContain("text-warn");
 });

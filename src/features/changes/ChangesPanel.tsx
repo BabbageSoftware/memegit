@@ -411,7 +411,7 @@ export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
                   </span>
                   <span className="truncate">{path}</span>
                   {conflict !== path && getDraft(repoId, path) && (
-                    <span className="ml-auto shrink-0 text-xs text-accent">unsaved edits</span>
+                    <span className="ml-auto shrink-0 text-xs text-warn">unsaved edits</span>
                   )}
                 </button>
               )}

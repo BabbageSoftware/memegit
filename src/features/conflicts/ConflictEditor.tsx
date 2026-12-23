@@ -414,7 +414,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
         <span className="truncate font-medium" title={path}>
           {path}
         </span>
-        {dirty && <span className="shrink-0 text-accent">unsaved edits</span>}
+        {dirty && <span className="shrink-0 text-warn">unsaved edits</span>}
         {diskChanged && <span className="shrink-0 text-danger">changed on disk</span>}
         <span className="ml-auto flex shrink-0 items-center gap-1">
           {phase.k !== "reading" && takeButtons}
@@ -456,7 +456,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
             deleted the file, there are no markers: take the side you want.
           </>
         )}
-        {phase.k === "text" && phase.note && <span className="block text-accent">{phase.note}</span>}
+        {phase.k === "text" && phase.note && <span className="block text-warn">{phase.note}</span>}
         {phase.k === "text" && diskChanged && !phase.note && (
           <span className="block text-danger">
             The file changed on disk since it was opened here. Your edits are kept; saving asks before it replaces the newer content.
