@@ -11,7 +11,7 @@
  * branch deleted or moved, the stash list changed, HEAD moved) or the workspace closes,
  * through `Workbench.watch`.
  */
-import { commands, type CoreError, type HeadState, type OpOutcome, type Refs_Serialize, type RepoId, type ResetMode } from "../../ipc/bindings";
+import { commands, type CoreError, type FlowKind, type HeadState, type OpOutcome, type Refs_Serialize, type RepoId, type ResetMode } from "../../ipc/bindings";
 import { confirm } from "../confirm/confirm";
 import { askCover } from "../confirm/cover";
 import type { CoverRequest } from "../steps/store";
@@ -45,7 +45,13 @@ export type DialogRequest =
   /** Removing remote `name`. */
   | { kind: "RemoveRemote"; name: string }
   /** Choosing and ordering the priority branches. */
-  | { kind: "PriorityBranches" };
+  | { kind: "PriorityBranches" }
+  /** Setting up git flow, or its settings once set up. */
+  | { kind: "FlowSetup" }
+  /** Starting a feature, release or hotfix branch. */
+  | { kind: "FlowStart"; flow: FlowKind }
+  /** Finishing the feature, release or hotfix branch `branch`. */
+  | { kind: "FlowFinish"; branch: string };
 
 /** What actions need from the workspace they run in. */
 export type Workbench = {

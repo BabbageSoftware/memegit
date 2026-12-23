@@ -64,6 +64,9 @@ import { AddRemoteDialog } from "../remotes/AddRemoteDialog";
 import { RemoteFieldDialog } from "../remotes/RemoteFieldDialog";
 import { RemoveRemoteDialog } from "../remotes/RemoveRemoteDialog";
 import { NewWorktreeDialog } from "../worktrees/NewWorktreeDialog";
+import { flowOf, ready } from "../flow/flow";
+import { FlowSetupDialog } from "../flow/FlowSetupDialog";
+import { FlowStartDialog } from "../flow/FlowStartDialog";
 import { RemoveWorktreeDialog } from "../worktrees/RemoveWorktreeDialog";
 import { StashDialog, Toolbar, ToolbarShell } from "../remotes/Toolbar";
 import { BottomPanel } from "./BottomPanel";
@@ -329,6 +332,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     setDialog((d) => (d?.kind === "RemoveWorktree" && !r.worktrees.some((w) => w.path === d.path) ? null : d));
     // A remote to rename, readdress or remove that is no longer listed (renamed or removed elsewhere): its dialog goes.
     setDialog((d) => ((d?.kind === "RenameRemote" || d?.kind === "RemoteAddress" || d?.kind === "RemoveRemote") && !r.remote_names.includes(d.name) ? null : d));
+    // A start once git flow is no longer set up (changed elsewhere): its dialog goes.
+    setDialog((d) => (d?.kind === "FlowStart" && !ready(flowOf(r)) ? null : d));
   }
 
   useEffect(() => {
@@ -565,6 +570,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       )}
       {dialog?.kind === "RemoveRemote" && <RemoveRemoteDialog key={dialog.name} bench={bench} name={dialog.name} onClose={() => setDialog(null)} />}
       {dialog?.kind === "PriorityBranches" && <PriorityDialog repoId={repoId} locals={refsShown?.locals ?? []} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "FlowSetup" && <FlowSetupDialog bench={bench} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "FlowStart" && <FlowStartDialog key={dialog.flow} bench={bench} flow={dialog.flow} onClose={() => setDialog(null)} />}
     </div>
   );
 }

@@ -1160,6 +1160,12 @@ test("toolbar, the head branch has an upstream", () => {
       {
         "danger": false,
         "disabled": false,
+        "text": "Git flow",
+        "title": "Git flow",
+      },
+      {
+        "danger": false,
+        "disabled": false,
         "text": "Stash",
         "title": "Save every change, untracked files included, and leave a clean working tree",
       },
@@ -1211,6 +1217,12 @@ test("toolbar, the head branch has no upstream", () => {
         "disabled": false,
         "text": "Branch",
         "title": "Create a branch at main",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Git flow",
+        "title": "Git flow",
       },
       {
         "danger": false,
@@ -1270,6 +1282,12 @@ test("toolbar, no commit yet", () => {
       {
         "danger": false,
         "disabled": false,
+        "text": "Git flow",
+        "title": "Git flow",
+      },
+      {
+        "danger": false,
+        "disabled": false,
         "text": "Stash",
         "title": "Save every change, untracked files included, and leave a clean working tree",
       },
@@ -1321,6 +1339,12 @@ test("toolbar, while a write runs", async () => {
         "danger": false,
         "disabled": true,
         "text": "Branch",
+        "title": "Wait for “Pushing alpha” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Git flow",
         "title": "Wait for “Pushing alpha” to finish",
       },
       {

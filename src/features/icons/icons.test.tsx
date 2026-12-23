@@ -8,6 +8,7 @@ const NAMES = [
   "PullIcon",
   "PushIcon",
   "BranchIcon",
+  "FlowIcon",
   "StashIcon",
   "PopIcon",
   "TerminalIcon",
