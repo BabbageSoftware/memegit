@@ -93,11 +93,13 @@ pub enum PreviewKey {
     PullFrom,
     RemoteSetActive,
     UndoActiveRemoteUnset,
+    PullBranchFetch,
+    PullBranchMove,
 }
 
 impl PreviewKey {
     /// Every key, in declaration order.
-    pub const ALL: [PreviewKey; 68] = [
+    pub const ALL: [PreviewKey; 70] = [
         PreviewKey::Fetch,
         PreviewKey::Pull,
         PreviewKey::Push,
@@ -166,6 +168,8 @@ impl PreviewKey {
         PreviewKey::PullFrom,
         PreviewKey::RemoteSetActive,
         PreviewKey::UndoActiveRemoteUnset,
+        PreviewKey::PullBranchFetch,
+        PreviewKey::PullBranchMove,
     ];
 
     /// The logged command with its variable arguments as placeholders (S1).
@@ -176,6 +180,12 @@ impl PreviewKey {
             PreviewKey::FetchAll => remote!("fetch --all --prune --progress"),
             PreviewKey::Pull => remote!("pull --progress"),
             PreviewKey::PullFrom => remote!("pull --progress -- <remote> <refspec>"),
+            PreviewKey::PullBranchFetch => {
+                remote!("fetch --progress --write-fetch-head -- <remote> <refspec>")
+            }
+            PreviewKey::PullBranchMove => {
+                "git update-ref -m <reason> <ref> <new-commit> <old-commit>"
+            }
             PreviewKey::Push => {
                 remote!("push --progress --porcelain --no-follow-tags -- <remote> <refspec>")
             }
@@ -465,6 +475,10 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
     ("fetch_all", &[PreviewKey::FetchAll]),
     ("pull", &[PreviewKey::Pull, PreviewKey::PullFrom]),
     (
+        "pull_branch",
+        &[PreviewKey::PullBranchFetch, PreviewKey::PullBranchMove],
+    ),
+    (
         "push",
         &[
             PreviewKey::Push,
@@ -548,13 +562,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 68);
+        assert_eq!(t.len(), 70);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            68
+            70
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }

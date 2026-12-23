@@ -1020,7 +1020,13 @@ async fn a_partly_undone_step_can_still_be_finished_after_a_push() {
     let (discard, before) = discard_stopped_half_way(&repo, &writer).await;
 
     writer
-        .push(None, None, |_| {}, &memegit_core::write::CancelToken::new())
+        .push(
+            None,
+            None,
+            None,
+            |_| {},
+            &memegit_core::write::CancelToken::new(),
+        )
         .await
         .unwrap();
     let target = writer.steps().target;
@@ -1109,7 +1115,13 @@ async fn after_a_half_way_stop_and_a_push_a_newer_stage_is_undone_first_and_then
     let (writer, _) = repo.writer();
     let (discard, before) = discard_stopped_half_way(&repo, &writer).await;
     writer
-        .push(None, None, |_| {}, &memegit_core::write::CancelToken::new())
+        .push(
+            None,
+            None,
+            None,
+            |_| {},
+            &memegit_core::write::CancelToken::new(),
+        )
         .await
         .unwrap();
 
