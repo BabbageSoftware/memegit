@@ -22,14 +22,15 @@ You need:
   git switch -q -c develop && git commit -q --allow-empty -m "develop 1"
   git switch -q -c feature/login && git commit -q --allow-empty -m "login 1"
   git switch -q develop && git commit -q --allow-empty -m "develop 2"
-  git switch -q main && git commit -q --allow-empty -m "main 1"
+  git switch -q main && git commit -q --allow-empty -m "main 1" && git push -q
   git switch -q feature/login && git commit -q --allow-empty -m "login 2"
   git worktree add -q ../work-develop develop
   cd ..
   ```
 
-  `work` is opened in memegit; `other` is where you push from to give `main` something new;
-  `work-develop` is a second worktree of the same repository.
+  `work` is opened in memegit, with `feature/login` checked out; `main` and `origin/main` are
+  at `main 1`. `other` is where you push from to give `main` something new; `work-develop`
+  is a second worktree of the same repository, with `develop` checked out.
 
 ## 1. Choosing two branches
 
@@ -44,8 +45,10 @@ You need:
   the second lane.
 - [ ] Right-click `main` again: the entry now reads `Remove main from the priority branches`.
   Close the menu with Escape.
-- [ ] On the current branch's highlighted line the number is as readable as the name (not
-  faded); on the other lines it is the muted colour of the ahead and behind counts.
+- [ ] Right-click `main` and choose `Switch to main`. On the current branch's highlighted
+  line (now `main`'s) the number is as readable as the name (not faded); on the other lines
+  it is the muted colour of the ahead and behind counts. Switch back to `feature/login` the
+  same way.
 - [ ] With VoiceOver on (Cmd+F5), move to `main`'s line: it is read as `Priority 1 main …`.
 
 ## 2. The dialog, and reordering
@@ -72,9 +75,18 @@ You need:
   leftmost lane and `develop` the second; `feature/login` is to their right.
 - [ ] Choose the `Current branch` chip above the graph, then `Mine`: in each, the priority
   branches shown keep their lanes, the first leftmost.
-- [ ] Back on `All`. In a terminal: `cd ~/pb-smoke/other && git pull -q && git commit -q
-  --allow-empty -m "main from other" && git push -q`. Press Fetch, then pull `main` (its menu,
-  `Pull main`): its new commit appears in the leftmost lane.
+- [ ] Back on `All`. Click the commit `develop 1` in the graph: it is selected and its
+  details show. Open the dialog and press `develop`'s up arrow: behind the dialog the graph
+  is rebuilt with `develop`'s lane leftmost, and `develop 1` is still the selected commit,
+  its details still shown. Press `main`'s up arrow, then `Done`: `develop 1` is still
+  selected.
+- [ ] In a terminal: `cd ~/pb-smoke/other && git pull -q && git commit -q --allow-empty -m
+  "main from other" && git push -q`. Press Fetch. `main`'s line under `LOCAL` shows `↓1`, and
+  the fetched commit `main from other` is already in the leftmost lane, in `main`'s colour,
+  above `main 1` (labelled `origin/main`, not `main`).
+- [ ] Right-click `main` and choose `Pull main` (its tip says fast-forward only: `main` is not
+  checked out here). The `main` label moves up onto `main from other`, the `↓1` is gone, and
+  the commit stays in the leftmost lane.
 - [ ] Open the dialog and remove both names. The panel is by name again with no number
   slot, and the graph is as it was before section 1 (the newest commit's branch leftmost).
 
