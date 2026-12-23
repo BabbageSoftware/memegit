@@ -404,7 +404,7 @@ fn a_push_prompt_names_its_repository_and_the_push() {
     let writer = RepoWriter::new(local.repo(), s.runner.clone(), 6);
     let push = on_thread(async move {
         writer
-            .push(Some("op-push"), None, |_| {}, &CancelToken::new())
+            .push(Some("op-push"), None, None, |_| {}, &CancelToken::new())
             .await
     });
     let asked = s.requested();

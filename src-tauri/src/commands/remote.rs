@@ -161,7 +161,40 @@ pub async fn pull(
     result
 }
 
-/// Pushes the current branch of repository `id`, setting its upstream when it has none.
+/// Pulls local branch `branch` of repository `id` from the active remote: the current
+/// branch as `pull` does; any other by a fast-forward only, as a step that can be undone,
+/// with no checkout. The name is untrusted: the core finds `refs/heads/<branch>` before any
+/// Git command sees it, and refuses in words otherwise (no such branch, checked out in
+/// another worktree, diverged, already ahead).
+#[tauri::command]
+pub async fn pull_branch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    branch: String,
+    op_id: String,
+) -> Result<OpOutcome, CoreError> {
+    let op = state.op_begin(&op_id)?;
+    let writer = state.writer(id)?;
+    let result = writer
+        .pull_branch(
+            Some(op.id()),
+            &branch,
+            op_progress(&app, &op_id),
+            op.cancel_token(),
+        )
+        .await;
+    repo_changed(
+        &app,
+        id,
+        vec![ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs],
+    );
+    result
+}
+
+/// Pushes `branch` of repository `id` (`None`: the current branch), setting its upstream
+/// when it has none. A named branch need not be checked out; the name is untrusted: the
+/// core finds `refs/heads/<branch>` before any Git command sees it.
 /// `forced`: force the push with `--force-with-lease`, replacing the remote branch only if
 /// it is still at the lease, the `tracking_oid` of `push_target` the person saw, and only
 /// to the remote and branch of that `push_target`, from its `source` at its `source_oid`
@@ -173,6 +206,7 @@ pub async fn push(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
+    branch: Option<String>,
     forced: Option<ForcedPush>,
     op_id: String,
 ) -> Result<(), CoreError> {
@@ -181,6 +215,7 @@ pub async fn push(
     let result = writer
         .push(
             Some(op.id()),
+            branch.as_deref(),
             forced.as_ref(),
             op_progress(&app, &op_id),
             op.cancel_token(),
@@ -190,13 +225,18 @@ pub async fn push(
     result
 }
 
-/// Where a push of repository `id`'s current branch would go, and where its remote
-/// branch was at the last fetch: what a force push confirmation shows and leases on.
+/// Where a push of `branch` of repository `id` (`None`: the current branch) would go, and
+/// where its remote branch was at the last fetch: what a force push confirmation shows and
+/// leases on.
 #[tauri::command]
-pub async fn push_target(state: State<'_, AppState>, id: RepoId) -> Result<PushTarget, CoreError> {
+pub async fn push_target(
+    state: State<'_, AppState>,
+    id: RepoId,
+    branch: Option<String>,
+) -> Result<PushTarget, CoreError> {
     let writer = state.writer(id)?;
     writer
-        .push_target(&memegit_core::write::CancelToken::new())
+        .push_target(branch.as_deref(), &memegit_core::write::CancelToken::new())
         .await
 }
 

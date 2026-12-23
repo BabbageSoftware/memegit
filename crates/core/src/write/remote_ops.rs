@@ -424,8 +424,122 @@ impl RepoWriter {
         .await
     }
 
-    /// Pushes the current branch to the active remote (see [`choose_active_remote`]);
-    /// never tags. With no remote it fails with "no remote to push to". A branch whose
+    /// Pulls local branch `branch`. When it is the current branch, this is
+    /// [`RepoWriter::pull`], unchanged (its step is a `Pull`): so an entry that names the
+    /// current branch, or one whose window had not yet seen the switch to it, pulls that
+    /// branch and never another. Any other branch is pulled by a fast-forward only:
+    /// fetches the branch it pulls from (`git fetch --progress --write-fetch-head --
+    /// <active> refs/heads/<from>`), then moves `branch` to what was fetched with `git
+    /// update-ref -m <reason> refs/heads/<branch> <new> <old>`, which fails if the branch
+    /// moved meanwhile. It pulls from the branch's upstream when that is on the active
+    /// remote (see [`upstream_on`]), else from the branch of its own name on the active
+    /// remote; its upstream setting is not changed. No checkout: HEAD, the index and the
+    /// working tree are not touched. What was fetched stays, whatever the outcome.
+    ///
+    /// Fetch, then compare, then `update-ref` (not `git fetch <remote> <src>:<dst>`), so the
+    /// refusals are the core's own words and never Git's text. When the fetched commit does
+    /// not contain the branch, nothing moves: `NAME is already ahead of REMOTE/BRANCH: there
+    /// is nothing to pull.` when the branch contains it, else `NAME cannot be pulled without
+    /// switching to it: it and REMOTE/BRANCH have each got commits the other lacks. Switch to
+    /// NAME, then pull.` Already there: succeeds and moves nothing.
+    ///
+    /// Refused before Git runs when there is no such branch (see [`find_branch`]), when it
+    /// became the current branch after the choice of path, when it is checked out in another
+    /// worktree or being rebased here (looked at again just before the move), and when there
+    /// is no remote.
+    pub async fn pull_branch(
+        &self,
+        op_id: Option<&str>,
+        branch: &str,
+        on_progress: impl Fn(Progress) + Send + 'static,
+        cancel: &CancelToken,
+    ) -> Result<OpOutcome> {
+        if matches!(
+            self.repo().head(),
+            Ok(HeadState::Branch(current) | HeadState::Unborn(current)) if current == branch
+        ) {
+            return self.pull(op_id, on_progress, cancel).await;
+        }
+        let spec = StepSpec {
+            kind: StepKind::PullBranch,
+            args: StepArgs::Branch(kept_branch(self.repo(), branch)),
+        };
+        self.step_cancellable(spec, cancel, async |turn| {
+            let (full, from, remote) = {
+                let gix = turn.repo().gix_for_read()?;
+                let (full, _) = find_branch(&gix, branch)?;
+                not_moved_here(turn, &gix, branch, &full)?;
+                let remotes = remote_names(turn, cancel).await?;
+                let remote = active_remote(turn, &remotes)?.ok_or_else(|| {
+                    refused("There is no remote to pull from. Add a remote first.")
+                })?;
+                // Only a validated NAME reaches Git.
+                let name = branch.as_bytes().as_bstr();
+                let from = upstream_on(&gix, name, &remote).unwrap_or_else(|| branch.to_string());
+                (full, from, remote)
+            };
+            let source = format!("refs/heads/{from}");
+            let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
+            args.extend([
+                "fetch",
+                "--progress",
+                "--write-fetch-head",
+                "--",
+                remote.as_str(),
+                source.as_str(),
+            ]);
+            let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+            let result = turn
+                .run_as(cmd, PromptOperation::Pull, op_id, cancel)
+                .await;
+            flush(&pacer);
+            result?;
+            let fetched = commit_id(turn, "FETCH_HEAD", cancel)
+                .await?
+                .ok_or_else(|| refused("The fetch brought no commit to pull."))?;
+            let gix = turn.repo().gix_for_read()?;
+            let (_, old) = find_branch(&gix, branch)?;
+            let old = old.to_string();
+            if old == fetched {
+                return Ok(OpOutcome::Done);
+            }
+            let remote_branch = format!("{remote}/{from}");
+            if !is_ancestor(turn, &old, &fetched, cancel).await? {
+                return Err(refused(
+                    if is_ancestor(turn, &fetched, &old, cancel).await? {
+                        format!("{branch} is already ahead of {remote_branch}: there is nothing to pull.")
+                    } else {
+                        format!(
+                            "{branch} cannot be pulled without switching to it: it and \
+                             {remote_branch} have each got commits the other lacks. Switch to \
+                             {branch}, then pull."
+                        )
+                    },
+                ));
+            }
+            // Someone may have checked it out while the fetch ran.
+            not_moved_here(turn, &gix, branch, &full)?;
+            let reason = format!("memegit: pull {branch} from {remote_branch} (fast-forward)");
+            turn.run(GitCmd::new([
+                "update-ref",
+                "-m",
+                reason.as_str(),
+                full.as_str(),
+                fetched.as_str(),
+                old.as_str(),
+            ]))
+            .await
+            .map(|_| OpOutcome::Done)
+        })
+        .await
+    }
+
+    /// Pushes `branch` (a local branch's name; `None`: the current branch) to the active
+    /// remote (see [`choose_active_remote`]); never tags. A branch that is not checked out
+    /// is pushed by the same rule, and HEAD, the index and the working tree are not
+    /// touched. A named branch is found as `refs/heads/<branch>` before any Git command
+    /// sees it (see [`find_branch`]); refused in words when there is none or its name
+    /// starts with `-`. With no remote it fails with "no remote to push to". A branch whose
     /// upstream is on the active remote goes to the upstream branch; any other, to the
     /// branch of the same name. With no upstream configured (neither `branch.<name>.remote`
     /// nor `.merge`), the push also sets one (`-u`); any other upstream, resolvable or not,
@@ -450,6 +564,7 @@ impl RepoWriter {
     pub async fn push(
         &self,
         op_id: Option<&str>,
+        branch: Option<&str>,
         forced: Option<&ForcedPush>,
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
@@ -464,10 +579,13 @@ impl RepoWriter {
         }
         let spec = StepSpec {
             kind: StepKind::Push,
-            args: StepArgs::None,
+            args: match branch {
+                Some(name) => StepArgs::Branch(kept_branch(self.repo(), name)),
+                None => StepArgs::None,
+            },
         };
         self.step_cancellable(spec, cancel, async |turn| {
-            let plan = push_plan(turn, cancel).await?;
+            let plan = push_plan(turn, branch, cancel).await?;
             if let Some(forced) = forced
                 && (forced.remote != plan.remote
                     || forced.branch != plan.branch()
@@ -560,12 +678,16 @@ impl RepoWriter {
         .await
     }
 
-    /// Where [`RepoWriter::push`] would push the current branch now, and the commit the
-    /// remote branch was at when this repository last fetched it. Refused as `push` is
-    /// (detached HEAD, no commits, no remote).
-    pub async fn push_target(&self, cancel: &CancelToken) -> Result<PushTarget> {
+    /// Where [`RepoWriter::push`] would push `branch` (`None`: the current branch) now, and
+    /// the commit the remote branch was at when this repository last fetched it. Refused
+    /// as `push` is (detached HEAD, no commits, no such branch, no remote).
+    pub async fn push_target(
+        &self,
+        branch: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<PushTarget> {
         let turn = self.turn_cancellable(cancel).await?;
-        let plan = push_plan(&turn, cancel).await?;
+        let plan = push_plan(&turn, branch, cancel).await?;
         let tracking_oid = ref_id(&turn, &plan.tracking, cancel).await?;
         Ok(PushTarget {
             source: plan.source_branch().to_string(),
@@ -813,10 +935,11 @@ async fn check_remote_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Where a push of the current branch goes: see [`RepoWriter::push_target`].
+/// Where a push of a branch (the current one when none is named) goes: see
+/// [`RepoWriter::push_target`].
 #[derive(serde::Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub struct PushTarget {
-    /// The local branch pushed: the current branch, e.g. `main`.
+    /// The local branch pushed, e.g. `main`: the one named, else the current branch.
     pub source: String,
     /// The commit `source` is at: what the push sends.
     pub source_oid: String,
@@ -881,18 +1004,37 @@ impl PushPlan {
     }
 }
 
-/// Chooses the remote (the active one) and branch [`RepoWriter::push`] pushes the
-/// current branch to.
-async fn push_plan(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<PushPlan> {
-    let branch = match turn.repo().head()? {
-        HeadState::Branch(name) => name,
-        HeadState::Detached(_) => {
+/// Chooses the remote (the active one) and branch [`RepoWriter::push`] pushes `branch` to
+/// (`None`: the current branch). One rule for every branch: the toolbar's Push is the
+/// case of the current one.
+async fn push_plan(
+    turn: &WriteTurn<'_>,
+    branch: Option<&str>,
+    cancel: &CancelToken,
+) -> Result<PushPlan> {
+    let head = turn.repo().head()?;
+    let branch = match (branch, head) {
+        (Some(name), head) => {
+            let gix = turn.repo().gix_for_read()?;
+            match find_branch(&gix, name) {
+                Ok(_) => name.to_string(),
+                // The current branch, with no commits yet.
+                Err(_) if head == HeadState::Unborn(name.to_string()) => {
+                    return Err(refused(format!(
+                        "The branch {name:?} has no commits yet, so there is nothing to push."
+                    )));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        (None, HeadState::Branch(name)) => name,
+        (None, HeadState::Detached(_)) => {
             return Err(refused(
                 "HEAD is detached (not on a branch), so there is no branch to push. \
                  Switch to a branch, or create one here, first.",
             ));
         }
-        HeadState::Unborn(name) => {
+        (None, HeadState::Unborn(name)) => {
             return Err(refused(format!(
                 "The branch {name:?} has no commits yet, so there is nothing to push."
             )));
@@ -964,6 +1106,141 @@ fn tracking_ref(gix: &gix::Repository, remote: &str, target: &str) -> String {
         let branch = target.strip_prefix("refs/heads/").unwrap_or(target);
         format!("refs/remotes/{remote}/{branch}")
     })
+}
+
+/// Local branch `name`, as the interface names it: its full name `refs/heads/<name>` and
+/// its commit, read in-process. Refused when that is not a valid reference name or there
+/// is no such branch (`There is no such branch now: it may have been renamed or
+/// deleted.`, which does not quote what was sent), and when the branch's name starts with
+/// `-` (Git could read it as an option). So only a branch that exists reaches Git, by its
+/// full name.
+pub(crate) fn find_branch(gix: &gix::Repository, name: &str) -> Result<(String, gix::ObjectId)> {
+    let gone = || refused("There is no such branch now: it may have been renamed or deleted.");
+    let full = format!("refs/heads/{name}");
+    if name.is_empty() || gix::refs::FullName::try_from(full.as_str()).is_err() {
+        return Err(gone());
+    }
+    let id = gix
+        .try_find_reference(full.as_str())
+        .ok()
+        .flatten()
+        .and_then(|mut r| r.peel_to_id().ok().map(|id| id.detach()))
+        .ok_or_else(gone)?;
+    if name.starts_with('-') {
+        return Err(refused(format!(
+            "The branch {name:?} cannot be used here: its name starts with \"-\"."
+        )));
+    }
+    Ok((full, id))
+}
+
+/// `name` as a step keeps it: only the name of a branch that exists now, which holds no
+/// password or token; empty otherwise.
+fn kept_branch(repo: &Repo, name: &str) -> String {
+    let found = repo
+        .gix_for_read()
+        .is_ok_and(|gix| find_branch(&gix, name).is_ok());
+    if found {
+        name.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Where a branch is checked out: see [`checked_out`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckedOut {
+    /// In this repository's own worktree (HEAD on it, or a rebase of it in progress).
+    Here,
+    /// In another worktree of the repository.
+    Elsewhere,
+}
+
+/// Whether branch `full` (`refs/heads/<name>`) is checked out in a worktree of the
+/// repository, as Git itself refuses to move one: some worktree's HEAD is on it, or a
+/// rebase there is rebasing it. Read from the files, in-process.
+pub(crate) fn checked_out(gix: &gix::Repository, full: &str) -> Option<CheckedOut> {
+    let own = std::fs::canonicalize(gix.git_dir()).ok();
+    let common = gix.common_dir();
+    let mut dirs = vec![common.to_path_buf()];
+    if let Ok(entries) = std::fs::read_dir(common.join("worktrees")) {
+        dirs.extend(entries.flatten().map(|e| e.path()));
+    }
+    let symref = format!("ref: {full}");
+    let read = |path: PathBuf| std::fs::read(path).ok();
+    let names = |dir: &Path| {
+        read(dir.join("HEAD")).is_some_and(|h| h.trim_ascii_end() == symref.as_bytes())
+            || ["rebase-merge/head-name", "rebase-apply/head-name"]
+                .iter()
+                .any(|f| read(dir.join(f)).is_some_and(|h| h.trim_ascii_end() == full.as_bytes()))
+    };
+    let dir = dirs.into_iter().find(|dir| names(dir))?;
+    Some(if std::fs::canonicalize(&dir).ok() == own {
+        CheckedOut::Here
+    } else {
+        CheckedOut::Elsewhere
+    })
+}
+
+/// Refuses to move branch `name` (`full`) under a worktree: when it is the current
+/// branch (with commits or not), being rebased here, or checked out in another worktree.
+fn not_moved_here(
+    turn: &WriteTurn<'_>,
+    gix: &gix::Repository,
+    name: &str,
+    full: &str,
+) -> Result<()> {
+    if let HeadState::Branch(current) | HeadState::Unborn(current) = turn.repo().head()?
+        && current == name
+    {
+        return Err(refused(format!(
+            "{name} became the current branch while the pull waited its turn. Pull again."
+        )));
+    }
+    match checked_out(gix, full) {
+        None => Ok(()),
+        Some(CheckedOut::Here) => Err(refused(format!(
+            "{name} is being rebased here: finish or abort the rebase first."
+        ))),
+        Some(CheckedOut::Elsewhere) => Err(refused(format!(
+            "{name} is checked out in another worktree, so it is not moved from here. Pull \
+             it there."
+        ))),
+    }
+}
+
+/// The commit `rev` names now (`<rev>^{commit}`); `None` when it names none.
+async fn commit_id(
+    turn: &WriteTurn<'_>,
+    rev: &str,
+    cancel: &CancelToken,
+) -> Result<Option<String>> {
+    let spec = format!("{rev}^{{commit}}");
+    let mut cmd = GitCmd::new([
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        spec.as_str(),
+    ]);
+    cmd.ok_codes = vec![0, 1];
+    let out = turn.run_cancellable(cmd, cancel).await?;
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok((out.code == 0 && is_object_id(&id)).then_some(id))
+}
+
+/// Whether commit `ancestor` is reachable from commit `of` (both full ids), from `git
+/// merge-base --is-ancestor`.
+async fn is_ancestor(
+    turn: &WriteTurn<'_>,
+    ancestor: &str,
+    of: &str,
+    cancel: &CancelToken,
+) -> Result<bool> {
+    let mut cmd = GitCmd::new(["merge-base", "--is-ancestor", ancestor, of]);
+    cmd.ok_codes = vec![0, 1];
+    let out = turn.run_cancellable(cmd, cancel).await?;
+    Ok(out.code == 0)
 }
 
 /// Why Git did not update the one ref a push sent, from its `--porcelain` status line.

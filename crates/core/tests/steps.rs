@@ -151,6 +151,7 @@ fn every_kind_has_a_planner_or_a_reason() {
         MarkResolved,
         RemoteAdd,
         RemoteSetActive,
+        PullBranch,
     ];
     let without = [Continue, Skip, Abort, Fetch, Push, Undo];
     let with = steps::kinds_with_a_planner();
@@ -200,7 +201,7 @@ async fn log_entries_carry_their_repository_step_and_main_command() {
 
     let before = oplog.list().len();
     // No remote to push to: refused after its helper commands ran.
-    let _ = writer.push_target(&CancelToken::new()).await;
+    let _ = writer.push_target(None, &CancelToken::new()).await;
     let helpers = &oplog.list()[before..];
     assert!(!helpers.is_empty());
     for entry in helpers {
@@ -604,7 +605,7 @@ async fn cmd_z_target_stops_at_a_push() {
     repo.write("a.txt", b"two\n");
     writer.stage(&paths(&["a.txt"])).await.unwrap();
     writer
-        .push(None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(
@@ -623,7 +624,7 @@ async fn cmd_z_target_stops_at_a_push() {
     repo.write("a.txt", b"four\n");
     writer.stage(&paths(&["a.txt"])).await.unwrap();
     writer
-        .push(None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     let list = writer.steps();
