@@ -84,6 +84,9 @@ impl Lines {
             limit,
             ..Lines::default()
         };
+        // One commit cache for every comparison: a commit two of them read is read once.
+        let cache = gix.commit_graph_if_enabled().ok().flatten();
+        let mut graph = None;
         for (i, name) in names.iter().enumerate().take(MOST) {
             if names[..i].contains(name) {
                 continue;
@@ -94,7 +97,12 @@ impl Lines {
             let start = match super::store::upstream_of(gix, full.as_ref()) {
                 Some(upstream)
                     if upstream != tip
-                        && only_behind(gix, tip, upstream, limit.min(UPSTREAM_READS)) =>
+                        && only_behind(
+                            graph.get_or_insert_with(|| gix.revision_graph(cache.as_ref())),
+                            tip,
+                            upstream,
+                            limit.min(UPSTREAM_READS),
+                        ) =>
                 {
                     upstream
                 }
@@ -243,15 +251,19 @@ impl Lines {
 }
 
 /// Whether `upstream` has commits `tip` lacks and `tip` none that `upstream` lacks,
-/// reading at most `limit` commits. `false` when that cannot be told.
-fn only_behind(gix: &gix::Repository, tip: ObjectId, upstream: ObjectId, limit: usize) -> bool {
-    let cache = gix.commit_graph_if_enabled().ok().flatten();
-    let mut graph = gix.revision_graph::<Commit<u8>>(cache.as_ref());
+/// taking at most `limit` commits in `graph` (shared by the comparisons of one walk, so a
+/// commit an earlier one read is not read again). `false` when that cannot be told.
+fn only_behind(
+    graph: &mut gix::revwalk::Graph<'_, '_, Commit<u8>>,
+    tip: ObjectId,
+    upstream: ObjectId,
+    limit: usize,
+) -> bool {
     let limits = WalkLimits {
         commits: Some(limit),
         stop_at_missing: true,
     };
-    refs::walk(&mut graph, tip, upstream, limits)
+    refs::walk(graph, tip, upstream, limits)
         .is_ok_and(|w| !w.gave_up && w.ahead == 0 && w.behind > 0)
 }
 
