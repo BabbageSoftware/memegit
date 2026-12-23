@@ -283,7 +283,7 @@ test("Remove worktree: what goes and what is lost, Cancel first, the tick, then 
   await settle();
   const dialog = screen.getByRole("alertdialog", { name: "Remove the worktree app-feat?" });
   expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" }));
-  expect(within(dialog).getByText("The folder /r/app-feat is deleted.")).toBeTruthy();
+  expect(within(dialog).getByText("The folder /r/app-feat is deleted, with everything in it.")).toBeTruthy();
   expect(within(dialog).getByText("The branch feat is deleted.")).toBeTruthy();
   const lost = within(dialog).getByRole("list", { name: "What is lost" });
   expect(within(lost).getAllByRole("listitem").map((l) => l.textContent)).toEqual([filesLine(3), commitsLine(2, false, "feat")]);
@@ -306,6 +306,7 @@ test("Delete NAME from the branch's side: its own words, no tick, the branch alw
   await settle();
   const dialog = screen.getByRole("alertdialog", { name: "Delete the branch feat?" });
   expect(within(dialog).getByText("feat is checked out in the worktree at /r/app-feat. That worktree is removed too.")).toBeTruthy();
+  expect(within(dialog).getByText("The folder /r/app-feat is deleted, with everything in it.")).toBeTruthy();
   expect(within(dialog).queryByRole("checkbox")).toBeNull();
   expect(within(dialog).queryByRole("list")).toBeNull();
   fireEvent.click(within(dialog).getByRole("button", { name: "Delete branch and worktree" }));

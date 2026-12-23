@@ -46,7 +46,7 @@ A dialog, reached from the section's `+`, from a local branch's menu (`Open NAME
 ```
 Remove the worktree memegit-login?
 
-The folder /Users/x/dev/memegit-login is deleted.
+The folder /Users/x/dev/memegit-login is deleted, with everything in it.
 The branch feature/login is deleted.            [x] Delete the branch too
 
 3 files in it have changes that are not committed. They are lost.

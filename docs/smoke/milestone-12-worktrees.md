@@ -107,7 +107,7 @@ You need:
    b.txt && git commit -qam "Only here" && echo three > a.txt`.
 2. [ ] In the `app` tab, open the menu of `app-outside` and choose `Remove worktree…`.
    The dialog reads `Remove the worktree app-outside?`, `The folder /Users/…/app-outside
-   is deleted.`, `The branch outside is deleted.` with `Delete the branch too` ticked,
+   is deleted, with everything in it.`, `The branch outside is deleted.` with `Delete the branch too` ticked,
    `1 file in it has changes that are not committed. It is lost.` and `1 commit on outside
    is on no other branch. It will no longer be on any branch.`
 3. [ ] The focus is on Cancel. Pressing Enter cancels; nothing was removed.
@@ -133,7 +133,8 @@ You need:
 
 1. [ ] Open the menu of `outside` under Local and choose `Delete outside`. The dialog
    reads `Delete the branch outside?` and `outside is checked out in the worktree at
-   /Users/…/app-outside. That worktree is removed too.` There is no tick box. The button
+   /Users/…/app-outside. That worktree is removed too.` and `The folder /Users/…/app-outside
+   is deleted, with everything in it.` There is no tick box. The button
    reads `Delete branch and worktree`.
 2. [ ] Press Cancel. In the `app-outside` tab, open the menu of `main` under Local:
    `Delete main` is disabled with `main is checked out in the main worktree at

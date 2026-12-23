@@ -92,6 +92,8 @@ export function RemoveWorktreeDialog({ bench, path, from, onClose }: Props) {
   const branch = worktree.branch;
   const deleteBranch = branch !== null && (from === "Branch" || tick);
   const changed = look?.changed ?? 0;
+  // Everything in the folder goes, ignored files included (`git worktree remove --force`).
+  const folderLine = worktree.missing ? `The folder ${shownPath} is gone already; nothing is deleted from disk.` : `The folder ${shownPath} is deleted, with everything in it.`;
 
   function remove() {
     if (look === null || sending) return;
@@ -127,9 +129,12 @@ export function RemoveWorktreeDialog({ bench, path, from, onClose }: Props) {
               <p>{lockedText(worktree.name)}</p>
             : <>
                 {from === "Branch" && branch !== null ?
-                  <p>{`${oneLine(branch)} is checked out in the worktree at ${shownPath}. That worktree is removed too.`}</p>
+                  <>
+                    <p>{`${oneLine(branch)} is checked out in the worktree at ${shownPath}. That worktree is removed too.`}</p>
+                    <p>{folderLine}</p>
+                  </>
                 : <>
-                    <p>{worktree.missing ? `The folder ${shownPath} is gone already; nothing is deleted from disk.` : `The folder ${shownPath} is deleted.`}</p>
+                    <p>{folderLine}</p>
                     {branch !== null && (
                       <div className="flex items-center justify-between gap-3">
                         <p>{tick ? `The branch ${oneLine(branch)} is deleted.` : `The branch ${oneLine(branch)} is kept.`}</p>
