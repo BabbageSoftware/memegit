@@ -4,7 +4,9 @@
  *
  * Whether the address is accepted is asked of the core (`githubRemoteCheck`) 150 ms after
  * the last change, so the rule lives in one place; only the answer for the address as it
- * is now counts, and `Add remote` waits for it. The add is the repository's one write
+ * is now counts (while it is awaited the hint is the neutral one), and `Add remote` waits
+ * for it. Enter pressed before it has come is remembered and sent once the answer for the
+ * same address is "accepted"; a changed address or a refusal (then shown) drops it. The add is the repository's one write
  * (`Adding remote NAME`, or `Adding remote` when the name is not letters, digits, `.`, `_`
  * and `-`: it may be an address with a token, pasted into the wrong field). A refusal keeps the dialog open and is shown under the field it
  * is about, not as a notice: under the address when it is an address refusal (it starts
@@ -12,7 +14,7 @@
  * other failure is shown as the usual notice, and the dialog stays open. Escape or Cancel
  * closes it; focus returns to what had it before.
  */
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { commands, type CoreError, type GithubRepo } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { busyText } from "../actions/types";
@@ -58,6 +60,8 @@ export function AddRemoteDialog({ bench, taken, onClose }: Props) {
   const [nameError, setNameError] = useState<string | null>(null);
   const [addressError, setAddressError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  // The address Enter was pressed for before its check had answered.
+  const [queued, setQueued] = useState<string | null>(null);
   const busy = busyText(useWriteInFlight(bench.repoId));
   const nameInput = useRef<HTMLInputElement>(null);
   const addressInput = useRef<HTMLInputElement>(null);
@@ -95,20 +99,31 @@ export function AddRemoteDialog({ bench, taken, onClose }: Props) {
   const accepted = url !== "" && answer?.ok === true;
   const blocked = busy !== null || sending || trimmedName === "" || !accepted;
 
-  // The line under the address: a refusal on sending, else the check's last answer
-  // (kept while the next one is awaited), else the rule.
-  const last = check?.result ?? null;
+  // The line under the address: a refusal on sending, else the check's answer for the
+  // address as it is now, else (none yet, or none awaited) the rule.
   let hint: { text: string; danger: boolean };
-  if (url === "" || last === null) hint = { text: EMPTY_HINT, danger: false };
+  if (url === "") hint = { text: EMPTY_HINT, danger: false };
   else if (addressError) hint = { text: addressError, danger: true };
-  else if (last.ok) hint = { text: `${last.repo.owner}/${last.repo.repo} on GitHub`, danger: false };
-  else hint = { text: last.message, danger: true };
+  else if (answer === null) hint = { text: EMPTY_HINT, danger: false };
+  else if (answer.ok) hint = { text: `${answer.repo.owner}/${answer.repo.repo} on GitHub`, danger: false };
+  else hint = { text: answer.message, danger: true };
+
+  // A remembered Enter: dropped when the address changed, sent or dropped once the
+  // answer for its address has come.
+  useEffect(() => {
+    if (queued === null) return;
+    if (queued !== url) setQueued(null);
+    else if (answer !== null) {
+      setQueued(null);
+      if (!blocked) send();
+    }
+  });
 
   function refused(e: CoreError): boolean {
     // Anything else (an I/O error, a Git command that failed) is the usual notice, with
-    // its link to the log; the dialog stays open.
-    if (!isRefusal(e)) return false;
-    if (!alive.current) return true;
+    // its link to the log; the dialog stays open. So is a refusal once the dialog has
+    // gone: a write never ends in silence.
+    if (!isRefusal(e) || !alive.current) return false;
     // Routed by the prefix alone, never by the reason after it.
     if (e.message.startsWith(ADDRESS_REFUSAL)) setAddressError(e.message);
     else setNameError(e.message);
@@ -117,7 +132,18 @@ export function AddRemoteDialog({ bench, taken, onClose }: Props) {
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (blocked) return;
+    if (!blocked) send();
+  }
+
+  /** Enter in a field while only the check's answer is missing: remembered for this address. */
+  function enter(e: KeyboardEvent) {
+    if (e.key !== "Enter" || !(e.target instanceof HTMLInputElement) || !blocked || url === "" || answer !== null) return;
+    if (busy !== null || sending || trimmedName === "") return;
+    e.preventDefault();
+    setQueued(url);
+  }
+
+  function send() {
     setSending(true);
     setNameError(null);
     setAddressError(null);
@@ -137,6 +163,7 @@ export function AddRemoteDialog({ bench, taken, onClose }: Props) {
           aria-modal="true"
           aria-labelledby={titleId}
           onSubmit={submit}
+          onKeyDown={enter}
           className="flex max-h-full w-full max-w-md flex-col gap-3 overflow-y-auto rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
         >
           <h2 id={titleId} className="font-semibold">
