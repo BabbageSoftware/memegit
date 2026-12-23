@@ -97,3 +97,17 @@ maps a point to a line.
 - No preview for a branch that is not checked out.
 - No reset behind a switch.
 - The current branch's name can now be dragged.
+
+## Asked by the owner after using it: merging the current branch into the target
+
+The owner's words: "drag drop context menu when it goes from branch to branch we must have
+option to merge current branch into target". Asked which was meant, the owner chose: an extra
+entry that merges the branch you are on into the target, whatever branch was dragged.
+
+- **The entry.** In the menu of a branch or tag dropped on another local branch `B`, after the two
+  entries for the dragged thing: `Switch to B, then merge C into it`, where `C` is the current
+  branch. Same title, same two steps, same undo as the other entries.
+- **When it is absent.** HEAD is detached or unborn (there is no current branch to name); the
+  dragged thing is the current branch itself (the first entry already says exactly this); the
+  target is the current branch (that is the working row's menu).
+- A commit dropped on a branch does not get it: the owner asked for branch to branch.
