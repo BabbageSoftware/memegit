@@ -324,7 +324,7 @@ const TABS = [
 ];
 /** Shows another tab, as the tab bar does. */
 let activate: (id: RepoId) => void = () => {};
-function Tabs({ first }: { first: RepoId }) {
+function Tabs({ first, onActivate }: { first: RepoId; onActivate?: (id: RepoId) => void }) {
   const [active, setActive] = useState<RepoId>(first);
   activate = setActive;
   const app: AppContext = {
@@ -335,7 +335,8 @@ function Tabs({ first }: { first: RepoId }) {
     initRepo: vi.fn(),
     cloneRepo: vi.fn(),
     openSettings: vi.fn(),
-    activateTab: setActive,
+    // With `onActivate`, showing a tab is only asked for: it has not happened yet.
+    activateTab: onActivate ?? setActive,
     closeTab: vi.fn(),
     openRecent: vi.fn(),
   };
@@ -434,6 +435,23 @@ describe("running a finish", () => {
     expect(writeInFlight(1)).toBeNull();
   });
 
+  it("a throw while a step is reported stops the chain at that step and names it", async () => {
+    // The status read asked after the third step throws: not a step's failure, a throw.
+    stopStatus = subscribeStatus(1, { status: () => {} });
+    await settle();
+    commands.status.mockImplementation(() => {
+      if (commands.tagCreate.mock.calls.length === 1) throw new Error("status read went wrong");
+      return Promise.resolve(CLEAN);
+    });
+    await finish();
+    expect(calls().map((c) => c[0])).toEqual(["branchSwitch", "flowMerge", "tagCreate"]);
+    expect(said()).toEqual([
+      "status read went wrong",
+      "Finishing release 1.4.0 stopped at step 3 of 6: Tag main as 1.4.0. When that is sorted out, finish it again: it carries on from there.",
+    ]);
+    expect(writeInFlight(1)).toBeNull();
+  });
+
   it("no other write starts between two steps of a finish", async () => {
     const first = deferred<null>();
     const merge = deferred<"Done">();
@@ -515,20 +533,43 @@ describe("running a finish", () => {
     await settle();
     expect(commands.flowFinishPlan).toHaveBeenCalledWith(1, "release/1.4.0");
     expect(screen.getByRole("dialog", { name: "Finish release 1.4.0" })).toBeTruthy();
+  });
+
+  it("a request kept for a tab that closes before it is shown is dropped with it", async () => {
+    commands.flowMerge.mockResolvedValue("Conflicts");
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    commands.refsList.mockImplementation(async (id: RepoId) => (id === 1 ? READY : { ...READY, flow: undefined, head: { Branch: "main" } }));
+    const asked = vi.fn();
+    /** Tab 2 shown; showing tab 1 is asked for and has not happened yet. */
+    async function pressStopButton() {
+      render(<Tabs first={2} onActivate={asked} />);
+      await settle();
+      await act(() => runFinish(bench, RELEASE, "Release 1.4.0"));
+      fireEvent.click(screen.getByRole("button", { name: "Finish release 1.4.0…" }));
+      await settle();
+      expect(asked).toHaveBeenLastCalledWith(1);
+      // Repository 1 has no workspace mounted: the request is kept, nothing opened.
+      expect(screen.queryByRole("dialog")).toBeNull();
+      commands.flowFinishPlan.mockClear();
+      commands.refsList.mockClear();
+    }
+
+    // Kept: the workspace of repository 1, mounted later, opens it.
+    await pressStopButton();
+    act(() => activate(1));
+    await settle();
+    expect(commands.flowFinishPlan).toHaveBeenCalledWith(1, "release/1.4.0");
+    expect(screen.getByRole("dialog", { name: "Finish release 1.4.0" })).toBeTruthy();
     cleanup();
     clearNotices();
 
-    // A request for a tab that closed before it was shown is dropped with it.
-    render(<Tabs first={2} />);
-    await settle();
-    await act(() => runFinish(bench, RELEASE, "Release 1.4.0"));
-    const stop = notifications().find((n) => n.action !== null)!;
-    act(() => stop.action!.run(() => {}));
-    act(() => activate(2));
+    // The tab closes first (the app forgets it): a workspace of repository 1 mounted later opens nothing.
+    await pressStopButton();
     forgetFinish(1);
-    commands.flowFinishPlan.mockClear();
     act(() => activate(1));
     await settle();
+    // Its workspace is up and reading (so it would take a kept request).
+    expect(commands.refsList).toHaveBeenCalledWith(1);
     expect(commands.flowFinishPlan).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -591,6 +632,14 @@ describe("where Finish is", () => {
     render(<RefMenu bench={bench} target={target} x={0} y={0} onClose={() => {}} />);
     return items();
   }
+  /** The menu as drawn around `label`: behind its own separator, right before the priority entries. */
+  function expectFinishPlace(label: string, branch: string) {
+    const drawn = [...screen.getByRole("menu").querySelectorAll("[role=menuitem], [role=separator]")].map((el) =>
+      el.getAttribute("role") === "separator" ? "—" : el.textContent,
+    );
+    const at = drawn.indexOf(label);
+    expect(drawn.slice(at - 1, at + 3)).toEqual(["—", label, "—", `Make ${branch} a priority branch`]);
+  }
   const localTarget = (name: string, isHead = false): RefTarget => ({ kind: "Local", name, oid: oid("e"), isHead });
   async function followStatus(status: Status) {
     commands.status.mockResolvedValue(status);
@@ -605,7 +654,7 @@ describe("where Finish is", () => {
     let shown = menu(localTarget("release/1.4.0", true));
     const at = shown.findIndex((b) => b.textContent === "Finish release 1.4.0…");
     expect(at).toBeGreaterThan(0);
-    expect(shown[at + 1].textContent).toBe("Make release/1.4.0 a priority branch");
+    expectFinishPlace("Finish release 1.4.0…", "release/1.4.0");
     expect(shown[at].disabled).toBe(false);
     fireEvent.click(shown[at]);
     expect(bench.openDialog).toHaveBeenCalledWith({ kind: "FlowFinish", branch: "release/1.4.0" });
@@ -613,15 +662,15 @@ describe("where Finish is", () => {
 
     // A plain one.
     shown = menu(localTarget("feature/login"));
-    const labels = shown.map((b) => b.textContent);
-    expect(labels).toContain("Finish feature login…");
-    expect(labels.indexOf("Finish feature login…")).toBe(labels.indexOf("Make feature/login a priority branch") - 1);
+    expect(shown.map((b) => b.textContent)).toContain("Finish feature login…");
+    expectFinishPlace("Finish feature login…", "feature/login");
     cleanup();
 
     // One checked out in another worktree.
     refsNow = { ...READY, locals: READY.locals.map((b) => (b.name === "feature/login" ? { ...b, worktree: "/r/login" } : b)) };
     shown = menu(localTarget("feature/login"));
-    expect(shown.map((b) => b.textContent)).toContain("Finish feature login…");
+    expect(shown.map((b) => b.textContent)).toContain("Open its worktree");
+    expectFinishPlace("Finish feature login…", "feature/login");
     cleanup();
 
     // Not a flow branch, or git flow not set up.

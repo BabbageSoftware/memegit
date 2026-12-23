@@ -96,20 +96,22 @@ export async function runFinish(bench: Workbench, plan: FinishPlan, message: str
   if (!running) chains.set(repoId, (running = new Set()));
   running.add(chain);
   let stopped: number | null = null;
+  // The step running now, kept outside the loop so a throw names it.
+  let at = 0;
   try {
-    for (let i = 0; i < steps.length; i++) {
+    for (; at < steps.length; at++) {
       if (chain.abandoned) return;
-      const step = steps[i];
+      const step = steps[at];
       const r = await gatedWrite(repoId, runLabel(step), (opId) => send(repoId, step, message, opId), { hold });
       if (r === null || !r.ok || r.value === "Conflicts") {
-        stopped = i;
+        stopped = at;
         break;
       }
     }
   } catch (e) {
     // Not a step's failure (that is a result): the chain stops all the same, and says so.
     notifyError(toCoreError(e));
-    stopped ??= 0;
+    stopped = at;
   } finally {
     hold.release();
     running.delete(chain);
@@ -170,7 +172,11 @@ export function onFinishRequest(repoId: RepoId, take: (branch: string) => void):
   };
 }
 
-/** `repoId`'s tab has closed: its kept request goes, and a finish running there takes no further step. */
+/**
+ * `repoId`'s tab has closed: its kept request goes, and a finish running there takes no
+ * further step. That chain ends after the step in flight, with no notice of its own: the tab
+ * it would speak of is gone (the step's own failure, if any, is still its usual notice).
+ */
 export function forgetFinish(repoId: RepoId): void {
   pending.delete(repoId);
   for (const chain of chains.get(repoId) ?? []) chain.abandoned = true;
