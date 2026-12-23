@@ -225,6 +225,16 @@ export const commands = {
 	 */
 	pushTarget: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PushTarget_Serialize>("push_target", { id }, options),
 	/**
+	 * Adds remote `name` to repository `id` with the GitHub address `url`, as a step that
+	 * can be undone; nothing is fetched. A refused address or name runs no `git remote add`.
+	 */
+	remoteAdd: (id: RepoId, name: string, url: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_add", { id, name, url, opId }, options),
+	/**
+	 * Whether `url` can be added as a remote (the rule `remote_add` applies): the owner and
+	 * repository it names, or the refusal. Reads and runs nothing.
+	 */
+	githubRemoteCheck: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<GithubRepo>("github_remote_check", { url }, options),
+	/**
 	 * Cancels running operation `op_id` (a clone, fetch, pull or push, or any write given
 	 * an `op_id`), which then fails as `Cancelled`. Does nothing when no such operation is
 	 * running.
@@ -746,6 +756,12 @@ export type Forecast =
 /**  The action a forecast is asked about. */
 export type ForecastKind = "Merge" | "Rebase" | "CherryPick" | "Revert" | "Reset";
 
+/**  A GitHub repository an address names. */
+export type GithubRepo = {
+	owner: string,
+	repo: string,
+};
+
 /**  Where a commit is in one generation of a repository's commit graph. */
 export type GraphIndex = GraphIndex_Serialize | GraphIndex_Deserialize;
 
@@ -1149,7 +1165,7 @@ export type Person = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore";
+export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {
@@ -1366,6 +1382,11 @@ export type Refs_Deserialize = {
 	remotes: RefTarget_Deserialize[],
 	tags: RefTarget_Deserialize[],
 	stashes: StashInfo[],
+	/**
+	 *  The names of the configured remotes, sorted, whether or not any of their branches
+	 *  has been fetched (a remote added a moment ago has none).
+	 */
+	remote_names: string[],
 };
 
 /**  Every reference the sidebar shows. Lists are sorted by name; stashes newest first. */
@@ -1375,6 +1396,11 @@ export type Refs_Serialize = {
 	remotes: RefTarget_Serialize[],
 	tags: RefTarget_Serialize[],
 	stashes: StashInfo[],
+	/**
+	 *  The names of the configured remotes, sorted, whether or not any of their branches
+	 *  has been fetched (a remote added a moment ago has none).
+	 */
+	remote_names: string[],
 };
 
 /**  Something in repository `id` changed; the interface refetches the views `scopes` affect. */
@@ -1597,7 +1623,7 @@ export type StepInfo_Serialize = {
 };
 
 /**  What kind of write a step is. */
-export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "Undo";
+export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "Undo";
 
 /**  A repository's steps, newest first, and what Cmd+Z means. */
 export type StepList = StepList_Serialize | StepList_Deserialize;

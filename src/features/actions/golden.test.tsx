@@ -75,12 +75,13 @@ const withUpstream: Refs_Serialize = {
   ],
   tags: [{ name: "v1", oid: oid("f") }],
   stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
+  remote_names: [],
 };
 const noUpstream: Refs_Serialize = {
   ...withUpstream,
   locals: withUpstream.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false })),
 };
-const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [] };
+const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] };
 
 let refsNow: Refs_Serialize = withUpstream;
 const bench: Workbench = {

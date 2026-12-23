@@ -1584,7 +1584,7 @@ test("the frame's cost: bands and bars are batched by colour; text adds only the
   expect(count("fillText")).toBe(pillsOn(0).length + 1 + 3);
 });
 
-const refsOn = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [] });
+const refsOn = (head: string): Refs_Serialize => ({ head: { Branch: head }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] });
 
 test("a switch between two branches at one commit redraws the tick", async () => {
   recordCalls();
@@ -1721,6 +1721,7 @@ describe("dragging from the graph", () => {
     remotes: [],
     tags: [],
     stashes: [],
+    remote_names: [],
   });
   let dropped: Mock<(source: DragSource, x: number, y: number) => void>;
   let stopTarget: () => void;

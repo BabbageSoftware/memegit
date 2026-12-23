@@ -6,6 +6,7 @@ pub mod clone_url;
 mod commit_ops;
 pub mod conflict_ops;
 pub mod env;
+pub mod github_remote;
 pub mod history_ops;
 mod index_ops;
 pub mod patch;

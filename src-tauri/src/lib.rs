@@ -85,6 +85,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::remote::pull,
             commands::remote::push,
             commands::remote::push_target,
+            commands::remote::remote_add,
+            commands::remote::github_remote_check,
             commands::remote::op_cancel,
             commands::remote::pick_directory,
             commands::index::stage,

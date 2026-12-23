@@ -49,6 +49,7 @@ const REFS: Refs_Serialize = {
   ],
   tags: [{ name: "v1", oid: oid("f") }],
   stashes: [{ index: 0, message: "WIP on main: tidy", oid: oid("c") }],
+  remote_names: [],
 };
 
 const bench: Workbench = {
@@ -292,7 +293,7 @@ test("every action names the preview key of what it runs", () => {
   expect(pushOf(pruned)).toBe("Push");
 
   // An unborn HEAD: Unstage all is the unborn variant, and nothing merges or rebases.
-  const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: REFS.remotes, tags: REFS.tags, stashes: [] };
+  const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: REFS.remotes, tags: REFS.tags, stashes: [], remote_names: [] };
   const unbornBench = { ...bench, refs: () => unborn };
   const unbornKeys = keysOf(paletteActions(app, workspace({ bench: unbornBench })));
   expect(unbornKeys).toContainEqual(["changes.unstageAll", "UnstageUnborn"]);

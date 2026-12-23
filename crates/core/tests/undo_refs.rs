@@ -1046,3 +1046,200 @@ async fn l5_automatic_gc_is_off_for_the_apps_commands_while_a_dropped_stash_can_
     writer.commit("no longer held", false).await.unwrap();
     assert_eq!(std::fs::read_to_string(&gc).unwrap(), "\n\n");
 }
+
+/// `main` with a commit and the remote `origin` added through the writer.
+async fn with_added_origin() -> (TestRepo, RepoWriter) {
+    let repo = based();
+    let (writer, _) = repo.writer();
+    writer
+        .remote_add("origin", "https://github.com/o/r.git")
+        .await
+        .unwrap();
+    (repo, writer)
+}
+
+/// The repository's own `remote.*` settings.
+fn remote_settings(repo: &TestRepo) -> String {
+    if repo.try_git(&["config", "--local", "--get-regexp", r"^remote\."]) {
+        repo.git(&["config", "--local", "--get-regexp", r"^remote\."])
+    } else {
+        String::new()
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_add_remote_removes_it() {
+    let repo = based();
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer
+        .remote_add("origin", "https://github.com/o/r.git")
+        .await
+        .unwrap();
+
+    assert_eq!(plan_lines(&writer).await, ["Removes the remote origin."]);
+    assert_eq!(
+        writer.undo_plan().await.unwrap().commands,
+        ["git remote remove -- origin"]
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["remote"]), "");
+    assert_eq!(remote_settings(&repo), "");
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn add_remote_undo_does_not_need_head_where_the_add_left_it() {
+    let (repo, writer) = with_added_origin().await;
+    repo.git(&["switch", "-q", "-c", "elsewhere"]);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["remote"]), "");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn add_remote_undo_refuses_when_the_address_changed() {
+    let (repo, writer) = with_added_origin().await;
+    repo.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/o/other.git",
+    ]);
+    let settings = remote_settings(&repo);
+    assert_refused(
+        &repo,
+        &writer,
+        "The address of the remote origin has changed since this step; removing the remote \
+         would lose it.",
+    )
+    .await;
+    assert_eq!(remote_settings(&repo), settings);
+    assert_eq!(
+        repo.git(&["remote", "get-url", "origin"]),
+        "https://github.com/o/other.git"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn add_remote_undo_refuses_when_another_setting_of_the_remote_changed() {
+    let (repo, writer) = with_added_origin().await;
+    repo.git(&["config", "remote.origin.prune", "true"]);
+    let settings = remote_settings(&repo);
+    assert_refused(
+        &repo,
+        &writer,
+        "The settings of the remote origin have changed since this step; removing the remote \
+         would lose them.",
+    )
+    .await;
+    assert_eq!(remote_settings(&repo), settings);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn add_remote_undo_refuses_when_the_remote_is_gone() {
+    let (repo, writer) = with_added_origin().await;
+    repo.git(&["remote", "remove", "origin"]);
+    assert_refused(
+        &repo,
+        &writer,
+        "There is no remote named origin now; there is nothing to remove.",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn add_remote_undo_refuses_when_the_remote_has_fetched_branches() {
+    let (repo, writer) = with_added_origin().await;
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    // As a fetch would leave them.
+    repo.git(&["update-ref", "refs/remotes/origin/main", &head]);
+    repo.git(&["update-ref", "refs/remotes/origin/dev", &head]);
+    assert_refused(
+        &repo,
+        &writer,
+        "The remote origin has branches now (origin/dev, origin/main); removing the remote \
+         would delete them.",
+    )
+    .await;
+    assert_eq!(repo.git(&["rev-parse", "refs/remotes/origin/main"]), head);
+    assert_eq!(
+        repo.git(&["remote", "get-url", "origin"]),
+        "https://github.com/o/r.git"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn add_remote_undo_is_not_refused_for_another_remotes_branches() {
+    let (repo, writer) = with_added_origin().await;
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["update-ref", "refs/remotes/origin-old/main", &head]);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["remote"]), "");
+    assert_eq!(
+        repo.git(&["rev-parse", "refs/remotes/origin-old/main"]),
+        head
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn add_remote_undo_refuses_when_a_branch_has_it_as_its_upstream() {
+    let (repo, writer) = with_added_origin().await;
+    repo.git(&["config", "branch.main.remote", "origin"]);
+    repo.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    assert_refused(
+        &repo,
+        &writer,
+        "The branch main has the remote origin as its upstream now; removing the remote \
+         would remove that setting.",
+    )
+    .await;
+    assert_eq!(repo.git(&["config", "branch.main.remote"]), "origin");
+    assert_eq!(
+        repo.git(&["remote", "get-url", "origin"]),
+        "https://github.com/o/r.git"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn add_remote_undo_refuses_when_it_is_a_push_remote() {
+    let (repo, writer) = with_added_origin().await;
+    repo.git(&["config", "branch.main.pushRemote", "origin"]);
+    assert_refused(
+        &repo,
+        &writer,
+        "The branch main pushes to the remote origin now; removing the remote would remove \
+         that setting.",
+    )
+    .await;
+    repo.git(&["config", "--unset", "branch.main.pushRemote"]);
+    repo.git(&["config", "remote.pushDefault", "origin"]);
+    assert_refused(
+        &repo,
+        &writer,
+        "The remote origin is the default remote to push to now (remote.pushDefault); \
+         removing the remote would remove that setting.",
+    )
+    .await;
+    assert_eq!(repo.git(&["config", "remote.pushDefault"]), "origin");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_add_remote_changes_nothing_and_cannot_be_undone() {
+    let (repo, writer) = with_added_origin().await;
+    let settings = remote_settings(&repo);
+    writer
+        .remote_add("origin", "https://github.com/o/again.git")
+        .await
+        .unwrap_err();
+    let steps = writer.steps().steps;
+    assert_eq!(steps[0].undo, UndoState::Cannot(CannotUndo::NothingToUndo));
+    assert_eq!(remote_settings(&repo), settings);
+    // Cmd+Z still means the add that worked.
+    assert!(matches!(
+        writer.steps().target,
+        UndoTarget::Step { number: 1, .. }
+    ));
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["remote"]), "");
+}

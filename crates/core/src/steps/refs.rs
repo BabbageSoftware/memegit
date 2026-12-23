@@ -43,6 +43,9 @@ pub(crate) struct RefsRecord {
     /// `BranchDelete`: the `branch.<name>.<var>` entries of the repository's config file,
     /// in file order; `None` for a setting written without a value.
     pub branch_config: Vec<(String, Option<String>)>,
+    /// `RemoteAdd`: the `remote.<name>.<var>` entries of the repository's config file, in
+    /// file order; `None` for a setting written without a value.
+    pub remote_config: Vec<(String, Option<String>)>,
     /// Stash kinds: the entries, newest first (commit, message).
     pub stash: Vec<(ObjectId, String)>,
     /// The kinds the published check covers: the full name of the upstream of HEAD's
@@ -141,6 +144,11 @@ pub(crate) fn record(
             record.branch_config = branch_config(&gix, name)?;
             opened = Some(gix);
         }
+        (K::RemoteAdd, StepArgs::RemoteAdd { name, .. }) => {
+            let gix = repo.gix_for_read()?;
+            record.remote_config = section_config(&gix, "remote", name)?;
+            opened = Some(gix);
+        }
         (K::StashSave | K::StashApply | K::StashPop | K::StashDrop, _) => {
             names.push(STASH.into());
             let gix = repo.gix_for_read()?;
@@ -186,6 +194,7 @@ pub(crate) fn changed(before: &RefsRecord, after: &RefsRecord) -> bool {
     before.refs != after.refs
         || before.stash != after.stash
         || before.branch_config != after.branch_config
+        || before.remote_config != after.remote_config
 }
 
 /// The value of reference `full_name` (`None`: absent). A reference that points at an
@@ -240,11 +249,17 @@ fn upstream_of(gix: &gix::Repository, b: &str) -> Option<String> {
     })
 }
 
-/// A `branch.<name>.<var>` setting, and its value (`None`: written without one).
+/// A `<section>.<name>.<var>` setting, and its value (`None`: written without one).
 type Setting = (String, Option<String>);
 
 /// The `branch.<name>.<var>` entries of the repository's own config file, in file order.
 fn branch_config(gix: &gix::Repository, name: &str) -> Result<Vec<Setting>> {
+    section_config(gix, "branch", name)
+}
+
+/// The `<section>.<name>.<var>` entries of the repository's own config file, in file
+/// order.
+fn section_config(gix: &gix::Repository, section_name: &str, name: &str) -> Result<Vec<Setting>> {
     use gix::config::parse::{EventRef, Events};
     let unreadable =
         |e: &dyn std::fmt::Display| read_error("Could not read the repository's settings.", e);
@@ -266,7 +281,7 @@ fn branch_config(gix: &gix::Repository, name: &str) -> Result<Vec<Setting>> {
     let mut continued: Vec<u8> = Vec::new();
     let finish = |pending: &mut Option<Setting>, settings: &mut Vec<Setting>| {
         if let Some((var, value)) = pending.take() {
-            settings.push((format!("branch.{name}.{var}"), value));
+            settings.push((format!("{section_name}.{name}.{var}"), value));
         }
     };
     for event in events.iter() {
@@ -277,7 +292,7 @@ fn branch_config(gix: &gix::Repository, name: &str) -> Result<Vec<Setting>> {
                 ..
             } => {
                 finish(&mut pending, &mut settings);
-                inside = section.eq_ignore_ascii_case(b"branch")
+                inside = section.eq_ignore_ascii_case(section_name.as_bytes())
                     && subsection_name.is_some_and(|s| s == name.as_bytes().as_bstr());
             }
             EventRef::SectionValueName(var) if inside => {
@@ -376,6 +391,117 @@ fn no_branch_settings(name: String) -> Shared {
              memegit does not add the saved ones a second time. Remove the section \
              branch.{name} first."
         )))
+    })
+}
+
+/// The repository's own `remote.<name>.*` settings are still `expected`, those the add
+/// left: removing the remote removes them all, so one changed since would be lost.
+fn remote_settings_at(name: String, expected: Vec<Setting>) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        let now = section_config(&gix, "remote", &name).map_err(failed)?;
+        if now == expected {
+            return Ok(());
+        }
+        let urls = |settings: &[Setting]| -> Vec<Option<String>> {
+            settings
+                .iter()
+                .filter(|(key, _)| {
+                    key.rsplit('.')
+                        .next()
+                        .is_some_and(|var| var.eq_ignore_ascii_case("url"))
+                })
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        Err(Refusal::Moved(if now.is_empty() {
+            format!("There is no remote named {name} now; there is nothing to remove.")
+        } else if urls(&now) != urls(&expected) {
+            format!(
+                "The address of the remote {name} has changed since this step; removing the \
+                 remote would lose it."
+            )
+        } else {
+            format!(
+                "The settings of the remote {name} have changed since this step; removing the \
+                 remote would lose them."
+            )
+        }))
+    })
+}
+
+/// No reference under `refs/remotes/<name>/`: removing the remote deletes them all, and
+/// a fetch or a push since the add would have made them.
+fn no_remote_branches(name: String) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        let prefix = format!("refs/remotes/{name}/");
+        let platform = gix.references().map_err(unreadable)?;
+        let mut found = Vec::new();
+        for reference in platform.remote_branches().map_err(unreadable)? {
+            let full = lossy(reference.map_err(unreadable)?.name().as_bstr());
+            if full.starts_with(&prefix) {
+                found.push(rev(&full));
+            }
+        }
+        if found.is_empty() {
+            return Ok(());
+        }
+        Err(Refusal::Moved(format!(
+            "The remote {name} has branches now ({}); removing the remote would delete them.",
+            cut_list(&found)
+        )))
+    })
+}
+
+/// No branch has remote `name` as its upstream's or push remote, and it is not
+/// `remote.pushDefault`: removing the remote removes those settings.
+fn not_an_upstream(name: String) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        let config = gix.config_snapshot();
+        let names_it = |value: &BStr| value == name.as_bytes().as_bstr();
+        for section in config
+            .plumbing()
+            .sections_by_name("branch")
+            .into_iter()
+            .flatten()
+        {
+            let Some(branch) = section.header().subsection_name() else {
+                continue;
+            };
+            let branch = lossy(branch);
+            if section
+                .values("remote")
+                .iter()
+                .any(|v| names_it(v.as_bstr()))
+            {
+                return Err(Refusal::Moved(format!(
+                    "The branch {branch} has the remote {name} as its upstream now; removing \
+                     the remote would remove that setting."
+                )));
+            }
+            if section
+                .values("pushRemote")
+                .iter()
+                .any(|v| names_it(v.as_bstr()))
+            {
+                return Err(Refusal::Moved(format!(
+                    "The branch {branch} pushes to the remote {name} now; removing the remote \
+                     would remove that setting."
+                )));
+            }
+        }
+        if config
+            .string("remote.pushDefault")
+            .is_some_and(|v| names_it(v.as_bstr()))
+        {
+            return Err(Refusal::Moved(format!(
+                "The remote {name} is the default remote to push to now (remote.pushDefault); \
+                 removing the remote would remove that setting."
+            )));
+        }
+        Ok(())
     })
 }
 
@@ -988,6 +1114,7 @@ pub(crate) fn plan(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         K::BranchDelete => undo_delete(ctx),
         K::StashSave => undo_stash(ctx),
         K::StashDrop => undo_drop(ctx),
+        K::RemoteAdd => undo_remote_add(ctx),
         _ => not_supported(),
     }
 }
@@ -1232,6 +1359,31 @@ fn undo_delete(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
             actions,
         )
     })
+}
+
+/// Add remote: `git remote remove -- <name>`, which also deletes the remote's branches and
+/// every setting that names it; refused when any of those exist now, or when the remote's
+/// own settings are no longer the ones the add wrote.
+fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    let StepArgs::RemoteAdd { name, .. } = &ctx.spec.args else {
+        return not_supported();
+    };
+    if ctx.after.refs.remote_config.is_empty() {
+        return not_supported();
+    }
+    let check = all(vec![
+        remote_settings_at(name.clone(), ctx.after.refs.remote_config.clone()),
+        no_remote_branches(name.clone()),
+        not_an_upstream(name.clone()),
+    ]);
+    let run = git(
+        PreviewKey::UndoRemoteRemove,
+        &["remote", "remove", "--", name],
+    );
+    Ok(planned(
+        vec![line(format!("Removes the remote {name}."))],
+        vec![action(run, check)],
+    ))
 }
 
 /// Stash: `git stash pop --index` of the entry the step made, once its paths are as the

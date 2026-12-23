@@ -55,6 +55,11 @@ pub(crate) enum StepArgs {
         step: u32,
         finish: bool,
     },
+    /// A remote's name and the address it is added with, as checked.
+    RemoteAdd {
+        name: String,
+        url: String,
+    },
 }
 
 /// The step's title. `head`: where HEAD was when the step started; `op`: the operation in
@@ -122,6 +127,10 @@ pub(crate) fn title(
         K::Abort => format!("Abort the {op}"),
         K::Fetch => "Fetch".into(),
         K::Push => format!("Push {b}"),
+        K::RemoteAdd => match &spec.args {
+            StepArgs::RemoteAdd { name, .. } => format!("Add remote {name}"),
+            _ => "Add remote".into(),
+        },
         K::Undo => {
             let finish = matches!(spec.args, StepArgs::Undo { finish: true, .. });
             let undone = match (undone, &spec.args) {
@@ -195,6 +204,7 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("fetch", &[StepKind::Fetch]),
     ("pull", &[StepKind::Pull]),
     ("push", &[StepKind::Push]),
+    ("remote_add", &[StepKind::RemoteAdd]),
     ("stash_save", &[StepKind::StashSave]),
     ("stash_apply", &[StepKind::StashApply]),
     ("stash_pop", &[StepKind::StashPop]),
@@ -374,6 +384,16 @@ mod tests {
         assert_eq!(t(K::Continue, StepArgs::None), "Continue the operation");
         assert_eq!(t(K::Fetch, StepArgs::None), "Fetch");
         assert_eq!(t(K::Push, StepArgs::None), "Push main");
+        assert_eq!(
+            t(
+                K::RemoteAdd,
+                StepArgs::RemoteAdd {
+                    name: "origin".into(),
+                    url: "https://github.com/o/r.git".into()
+                }
+            ),
+            "Add remote origin"
+        );
         let undo = |finish| {
             title(
                 &spec(K::Undo, StepArgs::Undo { step: 4, finish }),

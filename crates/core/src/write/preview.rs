@@ -85,11 +85,13 @@ pub enum PreviewKey {
     UndoConfigAdd,
     UndoStashPop,
     UndoStashStore,
+    RemoteAdd,
+    UndoRemoteRemove,
 }
 
 impl PreviewKey {
     /// Every key, in declaration order.
-    pub const ALL: [PreviewKey; 61] = [
+    pub const ALL: [PreviewKey; 63] = [
         PreviewKey::Fetch,
         PreviewKey::Pull,
         PreviewKey::Push,
@@ -151,6 +153,8 @@ impl PreviewKey {
         PreviewKey::UndoConfigAdd,
         PreviewKey::UndoStashPop,
         PreviewKey::UndoStashStore,
+        PreviewKey::RemoteAdd,
+        PreviewKey::UndoRemoteRemove,
     ];
 
     /// The logged command with its variable arguments as placeholders (S1).
@@ -255,6 +259,9 @@ impl PreviewKey {
             PreviewKey::UndoConfigAdd => "git config --add <key> <value>",
             PreviewKey::UndoStashPop => "git stash pop --index <stash>",
             PreviewKey::UndoStashStore => "git stash store --message=<message> <commit>",
+            // remote_ops (configuration)
+            PreviewKey::RemoteAdd => "git remote add -- <name> <url>",
+            PreviewKey::UndoRemoteRemove => "git remote remove -- <name>",
         }
     }
 }
@@ -452,6 +459,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
     ("stash_apply", &[PreviewKey::StashApply]),
     ("stash_pop", &[PreviewKey::StashPop]),
     ("stash_drop", &[PreviewKey::StashDrop]),
+    ("remote_add", &[PreviewKey::RemoteAdd]),
     (
         "undo_run",
         &[
@@ -464,6 +472,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
             PreviewKey::UndoConfigAdd,
             PreviewKey::UndoStashPop,
             PreviewKey::UndoStashStore,
+            PreviewKey::UndoRemoteRemove,
             PreviewKey::BranchDeleteForce,
             PreviewKey::BranchRename,
             PreviewKey::BranchCreate,
@@ -515,13 +524,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 61);
+        assert_eq!(t.len(), 63);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            61
+            63
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }
