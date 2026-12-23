@@ -1048,3 +1048,31 @@ test("the commit box is short: the description starts at two lines, the box's pa
   expect(box.className.split(" ")).toEqual(expect.arrayContaining(["p-2", "gap-1.5"]));
   await settle();
 });
+
+/** Pastes `text` into `field`; returns whether the browser's own paste was left to happen. */
+const paste = (field: HTMLElement, text: string) => fireEvent.paste(field, { clipboardData: { getData: (type: string) => (type === "text/plain" ? text : "") } });
+
+test("a pasted text of several lines in the summary, with the description empty, is split into both fields", async () => {
+  await show();
+  expect(paste(summary(), "fix login\r\n\r\nThe token expired\ntoo early.\n")).toBe(false);
+  expect(summary().value).toBe("fix login");
+  expect(description().value).toBe("The token expired\ntoo early.");
+  await settle();
+});
+
+test("a one-line paste into the summary is the browser's own", async () => {
+  await show();
+  expect(paste(summary(), "fix login")).toBe(true);
+  expect(summary().value).toBe("");
+  expect(description().value).toBe("");
+  await settle();
+});
+
+test("a paste of several lines into the summary with the description written is the browser's own", async () => {
+  await show();
+  fireEvent.change(description(), { target: { value: "Already here." } });
+  expect(paste(summary(), "fix login\n\nmore")).toBe(true);
+  expect(summary().value).toBe("");
+  expect(description().value).toBe("Already here.");
+  await settle();
+});
