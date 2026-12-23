@@ -5,14 +5,15 @@
  * region.
  *
  * Opening it marks everything read (and what arrives while it is open). It closes with
- * Escape (focus goes back to what had it when it opened), with a press outside it, with
- * the bell, and when a dialog opens. Opened, it takes the focus itself, so a screen reader
+ * Escape while focus is in it or on nothing (focus goes back to what had it when it opened), with a press outside it, with
+ * the bell, and when a dialog opens. After a row's `Dismiss` focus goes to the row now in
+ * its place, else to `Clear all`, else to the panel. Opened, it takes the focus itself, so a screen reader
  * says its name and Tab goes on to its buttons.
  *
  * It is a portal, fixed under the top-right corner: opening it moves nothing.
  */
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { reachable, subscribeLayers, topLayer } from "../layout/layers";
 import { oneLine } from "../oplog/text";
 import { Card } from "./Card";
@@ -84,6 +85,17 @@ export function Inbox() {
 function Panel() {
   const all = useNotifications();
   const panel = useRef<HTMLDivElement>(null);
+  const rows = useRef<HTMLUListElement>(null);
+
+  /** Removes row `index`'s notification; focus goes to the row now in its place, else `Clear all`, else the panel. */
+  const remove = (id: number, index: number) => {
+    flushSync(() => removeNotification(id));
+    const next =
+      rows.current?.children[index]?.querySelector<HTMLElement>("button") ??
+      panel.current?.querySelector<HTMLElement>("[data-mg-clear]") ??
+      panel.current;
+    next?.focus();
+  };
 
   // What arrives while it is open is seen.
   useEffect(() => {
@@ -102,6 +114,10 @@ function Panel() {
     };
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      // Only with focus inside it, or on nothing: an Escape meant for a field or a menu
+      // elsewhere goes there.
+      const at = document.activeElement;
+      if (!(at === null || at === document.body || panel.current?.contains(at))) return;
       e.preventDefault();
       e.stopPropagation();
       closeInbox(true);
@@ -129,6 +145,7 @@ function Panel() {
         {all.length > 0 && (
           <button
             type="button"
+            data-mg-clear=""
             className="rounded px-1.5 text-xs text-accent hover:underline"
             onClick={() => {
               clearAll();
@@ -142,8 +159,8 @@ function Panel() {
       {all.length === 0 ? (
         <p className="px-3 py-4 text-center text-fg-muted">No notifications.</p>
       ) : (
-        <ul className="min-h-0 overflow-y-auto">
-          {all.map((n) => (
+        <ul ref={rows} className="min-h-0 overflow-y-auto">
+          {all.map((n, i) => (
             <li key={n.id}>
               <Card
                 n={n}
@@ -156,10 +173,7 @@ function Panel() {
                   </div>
                 }
                 beforeAction={() => closeInbox(true)}
-                onDismiss={() => {
-                  removeNotification(n.id);
-                  panel.current?.focus();
-                }}
+                onDismiss={() => remove(n.id, i)}
               />
             </li>
           ))}

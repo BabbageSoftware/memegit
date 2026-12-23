@@ -60,7 +60,8 @@ A second paragraph, with <i>tags</i> that stay as text.'
   newest 1,000 commits. (In the history fixture, the tags far down the list
   are, for example `fixture/diff-2000`.) A notice says "That commit is older
   than the newest 1,000 commits loaded. Raise the limit in Settings to show
-  it." The graph does not move and does not keep waiting.
+  it." The graph does not move and does not keep waiting. (The notice leaves
+  by itself after 6 seconds; it waits in the inbox under the bell.)
 - [ ] 5c. Type `needle` in **Search commits**. The count ends with "in the
   newest 1,000 commits".
 - [ ] 5d. With the large repository's tab open, open Settings (⚙). In

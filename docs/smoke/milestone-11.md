@@ -626,7 +626,8 @@ Open `act` in memegit (**Open…**). Keep a Terminal open in `~/Desktop/memegit-
     `git commit -q --amend --allow-empty -m "Rewritten"`, then press **Push**: a notice says
     the push was refused because `origin/main has commits that this branch does not have`,
     with a `Force push…` button. Double-click the `fork` line: the chip moves to `fork` and
-    the notice goes away. Press **Push** again: the notice now names `fork/main`. Press
+    the notice loses its `Force push…` button (the notice itself stays until you press its
+    ×; press it). Press **Push** again: a new notice names `fork/main`. Press
     `Force push…`: the dialog asks `Force push main to fork/main?`. Leave it open, and in
     Terminal run `git config memegit.activeRemote origin`: the dialog closes by itself and
     the chip is on `origin`. Nothing was pushed:
@@ -770,7 +771,9 @@ count on it.
     refusal once. Move to the bell with VoiceOver: it is read as `Notifications, 1 unread`
     (or the number there is). Open the inbox and the status bar's card: VoiceOver reads
     them when you move through them, and does not announce the failure again by itself.
-    Turn VoiceOver off.
+    Press **Push** once more, so a live error card shows with Git's output cut, and press
+    `Show more` on that card: note whether VoiceOver reads the whole card again. Turn
+    VoiceOver off.
 11. [ ] **Reduced motion.** Open the inbox once (so the failure is read) and close it. Turn
     on **System Settings → Accessibility → Display → Reduce motion**. Press **Push**: the
     status bar shows the cross and the red message without any flash. Turn

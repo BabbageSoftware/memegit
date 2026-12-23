@@ -25,6 +25,7 @@ import { cloneRepo, resetOpsForTests } from "../remotes/ops";
 import { TabBar } from "../tabs/TabBar";
 import { closeInbox, Inbox, inboxOpen, openInbox } from "./Inbox";
 import { notifications, setRepoNames, type NoticeAction } from "./store";
+import { setOverflowCheck } from "./measure";
 import { INFO_LEAVES_MS, Toasts } from "./Toasts";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
@@ -37,6 +38,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setOverflowCheck(null);
   resetOpsForTests();
   vi.useRealTimers();
 });
@@ -76,6 +78,18 @@ test("the stack is a portal outside the app: mounting and showing cards moves no
   expect(dock.hasAttribute("data-mg-above-layers")).toBe(true);
 });
 
+test("the column never runs past the window: it is bounded and its cards scroll inside it", () => {
+  render(<Toasts />);
+  fail("disk full");
+  const dock = stack().closest("[data-mg-corner]") as HTMLElement;
+  // The window's height minus the status bar's 36 px from the bottom and a 12 px margin at the top.
+  expect(dock.className).toContain("max-h-[calc(100vh-3rem)]");
+  expect(stack().className).toMatch(/\bmin-h-0\b/);
+  expect(stack().className).toMatch(/\boverflow-y-auto\b/);
+  // What is under the cards keeps its height.
+  expect((dock.lastElementChild as HTMLElement).className).toMatch(/\bshrink-0\b/);
+});
+
 test("an error is announced once on its card; information politely", () => {
   render(<Toasts />);
   fail("disk full");
@@ -101,6 +115,71 @@ test("a card shown again from under the others is not announced again; one raise
   // Raised again (the same failure while unread): announced again.
   fail("failure 1");
   expect(within(cards()[0]).getByRole("alert").textContent).toContain("×2");
+});
+
+/** The first button of the card whose message is `text`. */
+const firstButtonOf = (text: string) => within(cards().find((c) => c.querySelector("p")!.textContent === text)!).getAllByRole("button")[0];
+const messages = () => cards().map((c) => c.querySelector("p")!.textContent);
+
+test("after a keyboard Dismiss focus goes to the card that takes its place, else back to where it came from, else the bell", () => {
+  // Where focus was before the cards: outside React, so the test can take it away.
+  const outside = document.body.appendChild(document.createElement("button"));
+  outside.textContent = "Before";
+  render(
+    <>
+      <TabBar tabs={[]} activeId={null} onActivate={() => {}} onClose={() => {}} onOpen={() => {}} onInit={() => {}} onClone={() => {}} />
+      <Toasts />
+    </>,
+  );
+  for (const n of [1, 2, 3, 4]) fail(`failure ${n}`);
+  // The next card: the one now in its place.
+  act(() => screen.getByRole("button", { name: "Before" }).focus());
+  let dismiss = within(cards()[0]).getByRole("button", { name: "Dismiss" });
+  act(() => dismiss.focus());
+  fireEvent.click(dismiss);
+  expect(messages()).toEqual(["failure 3", "failure 2", "failure 1"]);
+  expect(document.activeElement).toBe(firstButtonOf("failure 3"));
+  // The last card, with one under it: that one shows in its place and gets the focus.
+  act(() => notifyError({ kind: "GitFailed", message: "failure 5", detail: null }));
+  dismiss = within(cards()[2]).getByRole("button", { name: "Dismiss" });
+  act(() => dismiss.focus());
+  fireEvent.click(dismiss);
+  expect(messages()).toEqual(["failure 5", "failure 3", "failure 1"]);
+  expect(document.activeElement).toBe(firstButtonOf("failure 1"));
+  // No card after it: back to where focus was before it entered the cards.
+  for (let i = 0; i < 2; i++) fireEvent.click(within(cards()[0]).getByRole("button", { name: "Dismiss" }));
+  act(() => screen.getByRole("button", { name: "Before" }).focus());
+  dismiss = within(cards()[0]).getByRole("button", { name: "Dismiss" });
+  act(() => dismiss.focus());
+  fireEvent.click(dismiss);
+  expect(cards()).toHaveLength(0);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Before" }));
+  // That element gone: the bell.
+  fail("failure 6");
+  act(() => screen.getByRole("button", { name: "Before" }).focus());
+  dismiss = within(cards()[0]).getByRole("button", { name: "Dismiss" });
+  act(() => dismiss.focus());
+  outside.remove();
+  fireEvent.click(dismiss);
+  expect(document.activeElement).toBe(bell());
+});
+
+test("a card with focus in it keeps its place among the three until focus leaves", () => {
+  render(
+    <>
+      <button>Elsewhere</button>
+      <Toasts />
+    </>,
+  );
+  for (const n of [1, 2, 3]) fail(`failure ${n}`);
+  const dismiss = within(cards()[2]).getByRole("button", { name: "Dismiss" });
+  act(() => dismiss.focus());
+  fail("failure 4");
+  expect(messages()).toEqual(["failure 4", "failure 3", "failure 1"]);
+  expect(document.activeElement).toBe(dismiss);
+  expect(screen.getByRole("button", { name: "+1 more" })).toBeTruthy();
+  act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+  expect(messages()).toEqual(["failure 4", "failure 3", "failure 2"]);
 });
 
 test("information leaves after 6 seconds and stays in the inbox; an error stays", () => {
@@ -167,7 +246,7 @@ test("dismissing a card keeps the notification for the inbox", () => {
   expect(notifications()[0].card).toBe(false);
 });
 
-test("a card shows the mark, Git's output in three lines with Show more, the log link and its action", async () => {
+test("a card shows the mark, Git's output cut to three lines, the log link and its action", async () => {
   render(<Toasts />);
   const run = vi.fn((dismiss: () => void) => dismiss());
   const long = ["one", "two", "three", "four", "five"].join("\n");
@@ -177,10 +256,6 @@ test("a card shows the mark, Git's output in three lines with Show more, the log
   const pre = card.querySelector("pre")!;
   expect(pre.textContent).toBe(long);
   expect(pre.className).toContain("line-clamp-3");
-  fireEvent.click(within(card).getByRole("button", { name: "Show more" }));
-  expect(pre.className).not.toContain("line-clamp-3");
-  fireEvent.click(within(card).getByRole("button", { name: "Show less" }));
-  expect(pre.className).toContain("line-clamp-3");
   expect(within(card).getByRole("button", { name: "Show in operation log" })).toBeTruthy();
   fireEvent.click(within(card).getByRole("button", { name: "Force push…" }));
   expect(run).toHaveBeenCalledTimes(1);
@@ -188,11 +263,61 @@ test("a card shows the mark, Git's output in three lines with Show more, the log
   expect(screen.queryByRole("alert")).toBeNull();
   expect(notifications()[0]).toMatchObject({ action: null, card: false });
 
-  // Short output has no Show more; information has the dot.
-  fail("short", { detail: "fatal: no" });
+  // Information has the dot.
   act(() => notifyInfo("Undone: Stage a"));
-  expect(within(cards()[1]).queryByRole("button", { name: "Show more" })).toBeNull();
   expect(cards()[0].querySelector("[data-mark=info]")).toBeTruthy();
+});
+
+test("Show more is offered when the output is cut, as measured after layout, in the toast, the inbox and the status bar's card", () => {
+  // jsdom lays nothing out: the measurement is replaced. Measured as cut:
+  setOverflowCheck(() => true);
+  render(
+    <>
+      <Toasts />
+      <Inbox />
+    </>,
+  );
+  // One line, about 104 characters: it wraps in a card and is cut; no count of lines or characters decides.
+  const detail = "fatal: unable to access 'https://github.com/octocat/Hello-World.git/': Could not resolve host: github.com";
+  fail("fetch failed", { detail });
+  const card = cards()[0];
+  const pre = card.querySelector("pre")!;
+  fireEvent.click(within(card).getByRole("button", { name: "Show more" }));
+  expect(pre.className).not.toContain("line-clamp-3");
+  fireEvent.click(within(card).getByRole("button", { name: "Show less" }));
+  expect(pre.className).toContain("line-clamp-3");
+  act(() => openInbox());
+  expect(within(inbox()).getByRole("button", { name: "Show more" })).toBeTruthy();
+  act(() => closeInbox());
+  cleanup();
+
+  // Measured as not cut: no toggle, even for five lines.
+  setOverflowCheck(() => false);
+  render(<Toasts />);
+  fail("five lines", { detail: ["one", "two", "three", "four", "five"].join("\n") });
+  expect(within(cards()[0]).queryByRole("button", { name: "Show more" })).toBeNull();
+});
+
+test("the cut is measured again when the card's width changes", () => {
+  const resized: (() => void)[] = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(cb: () => void) {
+        resized.push(cb);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  setOverflowCheck(() => false);
+  render(<Toasts />);
+  fail("narrow", { detail: "fatal: something long enough to wrap once the card is narrower" });
+  expect(within(cards()[0]).queryByRole("button", { name: "Show more" })).toBeNull();
+  setOverflowCheck(() => true);
+  act(() => resized.forEach((cb) => cb()));
+  expect(within(cards()[0]).getByRole("button", { name: "Show more" })).toBeTruthy();
+  vi.unstubAllGlobals();
 });
 
 test("Git's text is shown as text, with its invisible characters as code points", () => {
@@ -340,6 +465,26 @@ test("Dismiss in the inbox removes; Clear all empties; empty says so", () => {
   expect(within(inbox()).queryByRole("button", { name: "Clear all" })).toBeNull();
 });
 
+test("after Dismiss in the inbox focus goes to the next row, else to Clear all, else to the panel", () => {
+  bar();
+  for (const m of ["a", "b", "c"]) fail(m);
+  fireEvent.click(bell());
+  const rows = () => within(inbox()).queryAllByRole("listitem");
+  const press = (row: HTMLElement) => {
+    const d = within(row).getByRole("button", { name: "Dismiss" });
+    act(() => d.focus());
+    fireEvent.click(d);
+  };
+  press(rows()[0]);
+  expect(document.activeElement).toBe(within(rows()[0]).getAllByRole("button")[0]);
+  expect(rows()[0].querySelector("p")!.textContent).toBe("b");
+  press(rows()[1]);
+  expect(document.activeElement).toBe(within(inbox()).getByRole("button", { name: "Clear all" }));
+  press(rows()[0]);
+  expect(within(inbox()).getByText("No notifications.")).toBeTruthy();
+  expect(document.activeElement).toBe(inbox());
+});
+
 test("Escape closes the inbox and focus returns to the bell; a press outside closes it", () => {
   bar();
   fail("a");
@@ -356,6 +501,27 @@ test("Escape closes the inbox and focus returns to the bell; a press outside clo
   fireEvent.pointerDown(within(inbox()).getAllByRole("listitem")[0]);
   expect(inbox()).toBeTruthy();
   fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("an Escape meant for something else, with focus outside the inbox, goes there and leaves the inbox open", () => {
+  const searched = vi.fn();
+  render(
+    <>
+      <TabBar tabs={[]} activeId={null} onActivate={() => {}} onClose={() => {}} onOpen={() => {}} onInit={() => {}} onClone={() => {}} />
+      <input aria-label="Search commits" onKeyDown={(e) => e.key === "Escape" && searched()} />
+      <Inbox />
+    </>,
+  );
+  fireEvent.click(bell());
+  const search = screen.getByLabelText("Search commits");
+  act(() => search.focus());
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(searched).toHaveBeenCalledTimes(1);
+  expect(inbox()).toBeTruthy();
+  // With focus on nothing (the page), Escape closes it.
+  act(() => search.blur());
+  fireEvent.keyDown(document.body, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 

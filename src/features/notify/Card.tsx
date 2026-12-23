@@ -3,7 +3,9 @@
  * draw this. It shows the mark of its kind (a cross for an error, a dot for information),
  * the message, how many times it was raised while unread, Git's output in three lines with
  * `Show more` / `Show less`, `Show in operation log` when a command ran, the notification's
- * own action, and `Dismiss`.
+ * own action, and `Dismiss`. Whether the output is cut is measured after layout
+ * (`measure.ts`), again when the text or the card's width changes, so wrapped lines count
+ * as the toast, the popover and the inbox (each its own width) draw them.
  *
  * Only the toast is live (`live`): an error's card is an alert, information's a status. The
  * popover and the inbox show the same card without announcing it again.
@@ -11,17 +13,14 @@
  * Git's output can contain anything: message and detail are shown as text only, through
  * `visibleText`, never as HTML.
  */
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { commands } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { CloseIcon, ErrorMarkIcon, InfoMarkIcon } from "../icons/icons";
 import { entryMissing, showLogEntry, useBottomPanel } from "../layout/panelState";
 import { visibleText } from "../oplog/text";
+import { overflows } from "./measure";
 import { addNotification, runAction, type Notification } from "./store";
-
-/** Output longer than this (in lines, or in characters) is cut to three lines until asked. */
-const SHORT_LINES = 3;
-const SHORT_CHARS = 160;
 
 export type CardLook = "toast" | "row";
 
@@ -54,8 +53,21 @@ function followLink(seq: number) {
 export function Card({ n, live, look, onDismiss, beforeAction, header }: Props) {
   const { missing } = useBottomPanel();
   const [more, setMore] = useState(false);
+  const [cut, setCut] = useState(false);
+  const pre = useRef<HTMLPreElement>(null);
   const error = n.kind === "error";
-  const long = n.detail !== null && (n.detail.split("\n").length > SHORT_LINES || [...n.detail].length > SHORT_CHARS);
+
+  // Collapsed, the output is clamped to three lines: whether that cuts it is measured.
+  useLayoutEffect(() => {
+    const el = pre.current;
+    if (el === null || more) return;
+    const measure = () => setCut(overflows(el));
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [n.detail, more]);
   const frame =
     look === "toast" ? "rounded-md border border-border bg-surface px-3 py-2 shadow" : "border-b border-line bg-surface px-3 py-2";
   return (
@@ -74,11 +86,12 @@ export function Card({ n, live, look, onDismiss, beforeAction, header }: Props) 
         {n.detail !== null && n.detail !== "" && (
           <>
             <pre
+              ref={pre}
               className={`mt-1 font-mono text-xs break-words whitespace-pre-wrap text-fg-muted ${more ? "max-h-40 overflow-auto" : "line-clamp-3 overflow-hidden"}`}
             >
               {visibleText(n.detail)}
             </pre>
-            {long && (
+            {(cut || more) && (
               <button type="button" className="text-xs text-accent hover:underline" onClick={() => setMore((m) => !m)}>
                 {more ? "Show less" : "Show more"}
               </button>

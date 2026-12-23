@@ -3,12 +3,18 @@
  * window (a portal, so nothing in the app moves). Notification cards are on top, newest
  * first, at most {@link MAX_CARDS}; with more, a line under them says `+N more` and opens
  * the inbox. Under that is the progress toast's place (`corner.ts`), so running operations
- * keep their corner and the cards stack above them.
+ * keep their corner and the cards stack above them. The column never runs past the window:
+ * it is bounded by the window's height, and the cards scroll inside it.
  *
  * An error's card stays until dismissed. Information's leaves by itself after
  * {@link INFO_LEAVES_MS}; the wait starts again while the pointer is over the card or
  * focus is inside it, so a card never leaves with focus in it. Dismissing a card, or its
  * leaving, keeps the notification in the inbox.
+ *
+ * Focus is never dropped: a card with focus in it keeps its place among the three until
+ * focus leaves it, and after `Dismiss` pressed with focus in the card focus goes to the
+ * card now in its place, else to `+N more`, else back to where it was before it came into
+ * the cards (the bell if that is gone).
  *
  * A card is announced (an error as an alert, information as a status) when its notification
  * is raised: a card that shows again from under the others is not announced again.
@@ -17,12 +23,12 @@
  * dismissed by pointer while a dialog is open; a press on it then does not take focus out
  * of the dialog.
  */
-import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
-import { topLayer } from "../layout/layers";
+import { useEffect, useRef, useState } from "react";
+import { createPortal, flushSync } from "react-dom";
+import { reachable, topLayer } from "../layout/layers";
 import { Card } from "./Card";
 import { setCornerSlot } from "./corner";
-import { openInbox } from "./Inbox";
+import { INBOX_TOGGLE, openInbox } from "./Inbox";
 import { dismissCard, useNotifications, type Notification } from "./store";
 
 /** How long information's card stays by itself. */
@@ -31,32 +37,78 @@ export const INFO_LEAVES_MS = 6000;
 /** How many cards show at once. */
 export const MAX_CARDS = 3;
 
+/** The notification whose card holds the focus, from a focus event inside the column. */
+function cardOf(target: EventTarget | null): number | null {
+  const el = target instanceof Element ? target.closest("[data-notification]") : null;
+  return el ? Number(el.getAttribute("data-notification")) : null;
+}
+
 export function Toasts() {
   const shown = useNotifications().filter((n) => n.card);
-  const rest = shown.length - MAX_CARDS;
+  // The card with focus in it: it keeps its place among the three.
+  const [held, setHeld] = useState<number | null>(null);
+  const kept = held === null ? undefined : shown.find((n) => n.id === held);
+  const first = shown.slice(0, MAX_CARDS);
+  const visible = kept && !first.includes(kept) ? [...shown.slice(0, MAX_CARDS - 1), kept] : first;
+  const rest = shown.length - visible.length;
+
+  const dock = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  // The last element outside the column that had focus: where focus goes back to.
+  const before = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const track = (e: FocusEvent) => {
+      if (e.target instanceof HTMLElement && !dock.current?.contains(e.target)) before.current = e.target;
+    };
+    document.addEventListener("focusin", track);
+    return () => document.removeEventListener("focusin", track);
+  }, []);
+
+  const dismiss = (id: number) => {
+    const card = list.current?.querySelector(`[data-notification="${id}"]`) ?? null;
+    const focused = card !== null && card.contains(document.activeElement);
+    const index = card ? [...list.current!.children].indexOf(card) : -1;
+    flushSync(() => {
+      dismissCard(id);
+      setHeld((h) => (h === id ? null : h));
+    });
+    if (!focused) return;
+    const next =
+      list.current?.children[index]?.querySelector<HTMLElement>("button") ?? dock.current?.querySelector<HTMLElement>("[data-mg-more]") ?? null;
+    if (next) next.focus();
+    else if (reachable(before.current)) before.current.focus();
+    else document.querySelector<HTMLElement>(`[${INBOX_TOGGLE}]`)?.focus();
+  };
+
   return createPortal(
     <div
+      ref={dock}
+      onFocus={(e) => setHeld(cardOf(e.target))}
+      onBlur={(e) => {
+        if (cardOf(e.relatedTarget) === null) setHeld(null);
+      }}
       data-mg-corner=""
       data-mg-above-layers=""
       // While a dialog is open a press here keeps the focus in the dialog.
       onMouseDown={(e) => topLayer() !== null && e.preventDefault()}
-      className="pointer-events-none fixed right-3 bottom-9 z-[70] flex w-80 flex-col gap-2 text-sm text-fg"
+      className="pointer-events-none fixed right-3 bottom-9 z-[70] flex max-h-[calc(100vh-3rem)] w-80 flex-col gap-2 text-sm text-fg"
     >
-      <ul aria-label="Notifications" className="pointer-events-auto flex flex-col gap-2 empty:hidden">
-        {shown.slice(0, MAX_CARDS).map((n) => (
-          <Toast key={n.id} n={n} />
+      <ul ref={list} aria-label="Notifications" className="pointer-events-auto flex min-h-0 flex-col gap-2 overflow-y-auto empty:hidden">
+        {visible.map((n) => (
+          <Toast key={n.id} n={n} onDismiss={() => dismiss(n.id)} />
         ))}
       </ul>
       {rest > 0 && (
         <button
           type="button"
-          className="pointer-events-auto self-end rounded border border-border bg-surface px-2 py-0.5 text-xs text-accent shadow hover:underline"
+          data-mg-more=""
+          className="pointer-events-auto shrink-0 self-end rounded border border-border bg-surface px-2 py-0.5 text-xs text-accent shadow hover:underline"
           onClick={() => openInbox()}
         >
           +{rest} more
         </button>
       )}
-      <div ref={setCornerSlot} className="pointer-events-auto empty:hidden" />
+      <div ref={setCornerSlot} className="pointer-events-auto shrink-0 empty:hidden" />
     </div>,
     document.body,
   );
@@ -65,7 +117,7 @@ export function Toasts() {
 /** Each notification's count when its card was last announced. */
 const announced = new Map<number, number>();
 
-function Toast({ n }: { n: Notification }) {
+function Toast({ n, onDismiss }: { n: Notification; onDismiss: () => void }) {
   // Live unless this raise was announced already (decided when the card mounts), and live
   // again when it is raised again while shown.
   const [mounted] = useState(() => ({ live: (announced.get(n.id) ?? 0) < n.count, count: n.count }));
@@ -83,6 +135,7 @@ function Toast({ n }: { n: Notification }) {
   }, [n.id, n.leaves, n.at, pointer, focus]);
   return (
     <li
+      data-notification={n.id}
       onMouseEnter={() => setPointer(true)}
       onMouseLeave={() => setPointer(false)}
       onFocus={() => setFocus(true)}
@@ -90,7 +143,7 @@ function Toast({ n }: { n: Notification }) {
         if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setFocus(false);
       }}
     >
-      <Card n={n} live={live} look="toast" onDismiss={() => dismissCard(n.id)} />
+      <Card n={n} live={live} look="toast" onDismiss={onDismiss} />
     </li>
   );
 }

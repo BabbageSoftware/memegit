@@ -281,6 +281,23 @@ test("a failed step's receipt carries the cross mark and opens its failure's car
   expect(popover()).toBeNull();
 });
 
+test("an Escape with focus outside the failure's card goes where it was meant and leaves the card open", () => {
+  const searched = vi.fn();
+  render(
+    <>
+      <input aria-label="Search commits" onKeyDown={(e) => e.key === "Escape" && searched()} />
+      <StatusBar repoId={null} head={null} refs={null} />
+    </>,
+  );
+  act(() => notifyError({ kind: "Internal", message: "Nothing to commit.", detail: null }));
+  fireEvent.click(receipt());
+  const search = screen.getByLabelText("Search commits");
+  act(() => search.focus());
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(searched).toHaveBeenCalledTimes(1);
+  expect(popover()).toBeTruthy();
+});
+
 test("a refusal that ran no step shows there when newer than the last step; a later successful step replaces it", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(1_700_000_005_000);
