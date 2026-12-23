@@ -72,6 +72,9 @@ pub struct Refs {
     pub remotes: Vec<RefTarget>,
     pub tags: Vec<RefTarget>,
     pub stashes: Vec<StashInfo>,
+    /// The names of the configured remotes, sorted, whether or not any of their branches
+    /// has been fetched (a remote added a moment ago has none).
+    pub remote_names: Vec<String>,
 }
 
 /// Reads HEAD, the local branches with their upstream counts, remote branches, tags and stashes.
@@ -154,7 +157,16 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         remotes,
         tags,
         stashes: stashes(&gix)?,
+        remote_names: remote_names(&gix),
     })
+}
+
+/// The configured remotes' names, sorted; one that is not text is left out.
+fn remote_names(gix: &gix::Repository) -> Vec<String> {
+    gix.remote_names()
+        .into_iter()
+        .filter_map(|name| std::str::from_utf8(name.as_ref()).ok().map(str::to_string))
+        .collect()
 }
 
 /// The commit `reference` ends at after peeling tags; `None` for any other object.

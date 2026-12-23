@@ -27,6 +27,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::platform::{self, DirIdentity};
 use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
+pub use crate::write::github_remote::GithubRemote;
 use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_as};
 use crate::write::progress::{Progress, Throttle, parse_line};
 use crate::write::{CancelToken, GitCmd, GitRunner, RepoWriter, WriteTurn};
@@ -495,6 +496,76 @@ impl RepoWriter {
             sets_upstream: plan.sets_upstream,
         })
     }
+
+    /// Adds remote `name` with the GitHub address `url`, stored as [`GithubRemote::parse`]
+    /// gives it; nothing is fetched. A refused address runs no Git command and is not kept
+    /// in the step. `name` is refused before `git remote add` runs: see
+    /// [`check_remote_name`]. Both go to Git after `--`.
+    pub async fn remote_add(&self, name: &str, url: &str) -> Result<()> {
+        let remote = GithubRemote::parse(url);
+        let spec = StepSpec {
+            kind: StepKind::RemoteAdd,
+            args: StepArgs::RemoteAdd {
+                name: name.into(),
+                // Only an accepted address, which holds no password or token.
+                url: remote.as_ref().map(|r| r.url.clone()).unwrap_or_default(),
+            },
+        };
+        self.step(spec, async |turn| {
+            let remote = remote?;
+            check_remote_name(turn, name).await?;
+            turn.run(GitCmd::new(["remote", "add", "--", name, &remote.url]))
+                .await
+                .map(|_| ())
+        })
+        .await
+    }
+}
+
+/// The longest remote name accepted, in bytes: the name is a folder's name under
+/// `refs/remotes/`, and most file systems allow 255 bytes.
+const MAX_REMOTE_NAME_BYTES: usize = 255;
+
+/// Refuses a name for a new remote that is empty, longer than [`MAX_REMOTE_NAME_BYTES`],
+/// starts with `-`, holds a `/`, makes `refs/remotes/<name>/HEAD` a name `git
+/// check-ref-format` refuses, or is a configured remote's name in any letter case (on a
+/// file system that ignores case, two such remotes would share their branches' folder).
+async fn check_remote_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
+    let invalid = |why: &str| refused(format!("{name:?} is not a valid remote name{why}."));
+    if name.is_empty() {
+        return Err(refused("A remote name cannot be empty."));
+    }
+    if name.len() > MAX_REMOTE_NAME_BYTES {
+        return Err(refused(format!(
+            "This remote name is too long: a remote name is at most {MAX_REMOTE_NAME_BYTES} \
+             bytes."
+        )));
+    }
+    if name.starts_with('-') {
+        return Err(invalid(": it cannot start with \"-\""));
+    }
+    if name.contains('/') {
+        return Err(invalid(": it cannot contain \"/\""));
+    }
+    let full = format!("refs/remotes/{name}/HEAD");
+    turn.run(GitCmd::new(["check-ref-format", full.as_str()]))
+        .await
+        .map_err(|e| CoreError {
+            detail: e.detail,
+            ..invalid("")
+        })?;
+    let configured = remote_names(turn, &CancelToken::new()).await?;
+    if let Some(taken) = configured.iter().find(|r| r.eq_ignore_ascii_case(name)) {
+        return Err(refused(if taken == name {
+            format!("A remote named {name:?} already exists.")
+        } else {
+            format!(
+                "A remote named {taken:?} already exists; names that differ only in letter \
+                 case would share its branches."
+            )
+        }));
+    }
+    Ok(())
 }
 
 /// Where a push of the current branch goes: see [`RepoWriter::push_target`].

@@ -191,6 +191,7 @@ test("runDiffScript selects the 2,000-line commit and times click to painted edi
       { name: DIFF_TAG, oid: "d".repeat(40) },
     ],
     stashes: [],
+    remote_names: [],
   });
   const opened: string[] = [];
   let closes = 0;
@@ -228,7 +229,7 @@ test("runDiffScript selects the 2,000-line commit and times click to painted edi
 });
 
 test("runDiffScript rejects when the fixture has no 2,000-line commit", async () => {
-  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [] });
+  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] });
   await expect(runDiffScript(4, () => {})).rejects.toThrow(DIFF_TAG);
   expect(commands.measureMark).not.toHaveBeenCalled();
 });

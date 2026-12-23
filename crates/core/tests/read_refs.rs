@@ -105,6 +105,25 @@ fn lists_locals_remotes_tags_and_stashes() {
 }
 
 #[test]
+fn remote_names_lists_every_configured_remote_sorted_fetched_or_not() {
+    let t = TestRepo::new();
+    t.write("a.txt", b"one\n");
+    let first = t.commit("first");
+    assert_eq!(
+        refs::list(&t.repo()).unwrap().remote_names,
+        Vec::<String>::new()
+    );
+
+    t.git(&["remote", "add", "upstream", "https://github.com/o/up.git"]);
+    add_origin(&t);
+    t.git(&["update-ref", "refs/remotes/origin/main", &first]);
+    let r = refs::list(&t.repo()).unwrap();
+    assert_eq!(r.remote_names, ["origin", "upstream"]);
+    // `upstream` has no fetched branch and is still listed; only origin's branch is.
+    assert_eq!(r.remotes, [target("origin/main", Some(&first))]);
+}
+
+#[test]
 fn remote_branches_and_tags_carry_the_commit_they_point_at() {
     let t = TestRepo::new();
     t.write("a.txt", b"one\n");

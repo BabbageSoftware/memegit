@@ -11,7 +11,7 @@ use memegit_core::prompt::PromptRequest;
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::OpOutcome;
 use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops::{self, CloneUrl, PushTarget};
+use memegit_core::write::remote_ops::{self, CloneUrl, GithubRemote, PushTarget};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
@@ -178,6 +178,43 @@ pub async fn push_target(state: State<'_, AppState>, id: RepoId) -> Result<PushT
     writer
         .push_target(&memegit_core::write::CancelToken::new())
         .await
+}
+
+/// Adds remote `name` to repository `id` with the GitHub address `url`, as a step that
+/// can be undone; nothing is fetched. A refused address or name runs no `git remote add`.
+#[tauri::command]
+pub async fn remote_add(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    name: String,
+    url: String,
+    op_id: Option<String>,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.remote_add(&name, &url))
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    result
+}
+
+/// A GitHub repository an address names.
+#[derive(serde::Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct GithubRepo {
+    pub owner: String,
+    pub repo: String,
+}
+
+/// Whether `url` can be added as a remote (the rule `remote_add` applies): the owner and
+/// repository it names, or the refusal. Reads and runs nothing.
+#[tauri::command]
+pub fn github_remote_check(url: String) -> Result<GithubRepo, CoreError> {
+    let remote = GithubRemote::parse(&url)?;
+    Ok(GithubRepo {
+        owner: remote.owner,
+        repo: remote.repo,
+    })
 }
 
 /// Cancels running operation `op_id` (a clone, fetch, pull or push, or any write given
@@ -380,5 +417,19 @@ mod tests {
                 .iter()
                 .all(|e| !e.command.contains("hunter2") && !e.output.contains("hunter2"))
         );
+    }
+
+    #[test]
+    fn github_remote_check_answers_owner_and_repository_or_the_refusal() {
+        assert_eq!(
+            github_remote_check("git@github.com:octo/app.git".into()).unwrap(),
+            GithubRepo {
+                owner: "octo".into(),
+                repo: "app".into()
+            }
+        );
+        let err = github_remote_check("https://ghp_abc@github.com/o/r".into()).unwrap_err();
+        assert!(err.message.starts_with("This address cannot be added: "));
+        assert!(!err.message.contains("ghp_abc"));
     }
 }

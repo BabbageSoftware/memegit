@@ -53,6 +53,7 @@ const refs: Refs_Serialize = {
   remotes: [{ name: "origin/main", oid: oid("a") }],
   tags: [],
   stashes: [],
+  remote_names: [],
 };
 const unborn: Refs_Serialize = { ...refs, head: { Unborn: "main" } };
 

@@ -100,6 +100,7 @@ const REFS: Refs_Serialize = {
   remotes: [{ name: "origin/main", oid: TRACKING }],
   tags: [],
   stashes: [],
+  remote_names: [],
 };
 
 /** Subjects watched by repository 1's actions, as the workspace keeps them. */

@@ -92,6 +92,9 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::UndoConfigAdd,
     PreviewKey::UndoStashPop,
     PreviewKey::UndoStashStore,
+    PreviewKey::UndoRemoteRemove,
+    // remote_add_runs_its_template
+    PreviewKey::RemoteAdd,
 ];
 
 thread_local! {
@@ -619,6 +622,25 @@ async fn undo_operations_run_their_templates() {
     writer.stash_drop(0, &entry).await.unwrap();
     undo_newest(&writer).await.unwrap();
     assert_logged(&oplog, PreviewKey::UndoStashStore);
+
+    // An added remote.
+    writer
+        .remote_add("origin", "https://github.com/o/r.git")
+        .await
+        .unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoRemoteRemove);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn remote_add_runs_its_template() {
+    let repo = TestRepo::new();
+    let (writer, oplog) = repo.writer();
+    writer
+        .remote_add("origin", "git@github.com:o/r.git")
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::RemoteAdd);
 }
 
 #[test]

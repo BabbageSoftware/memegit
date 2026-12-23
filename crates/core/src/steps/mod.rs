@@ -83,6 +83,7 @@ pub enum StepKind {
     Abort,
     Fetch,
     Push,
+    RemoteAdd,
     Undo,
 }
 

@@ -101,6 +101,7 @@ beforeEach(() => {
       { name: "elsewhere", oid: oidOf(500_000) },
     ],
     stashes: [],
+    remote_names: [],
   });
   commands.graphLen.mockResolvedValue({ generation: 0, known: 100_000, complete: true });
   commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
@@ -273,7 +274,7 @@ test("a branch's menu is withdrawn when a references read no longer lists the br
   render(<Workspace repoId={5} onError={() => {}} />);
   fireEvent.contextMenu(await screen.findByRole("button", { name: "feat/x" }), { clientX: 20, clientY: 30 });
   expect(screen.getByRole("menu", { name: "feat/x" })).toBeTruthy();
-  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [] });
+  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] });
   await emit("changed", { id: 5, scopes: ["Refs"] });
   await act(async () => new Promise((r) => setTimeout(r, 0)));
   expect(screen.queryByRole("menu")).toBeNull();
@@ -455,7 +456,7 @@ test("a branch dragged from the list onto the working row opens the drop menu, r
   expect(workingRow.textContent).toContain("Merge:");
   expect(commands.merge).not.toHaveBeenCalled();
 
-  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [] });
+  commands.refsList.mockResolvedValue({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] });
   await emit("changed", { id: 5, scopes: ["Refs"] });
   await act(async () => {});
   expect(screen.queryByRole("menu")).toBeNull();

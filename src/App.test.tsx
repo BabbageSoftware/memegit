@@ -82,7 +82,7 @@ beforeEach(() => {
   commands.appVersion.mockResolvedValue("9.8.7");
   commands.startupCheck.mockResolvedValue(null);
   commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
-  commands.refsList.mockResolvedValue({ head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [] });
+  commands.refsList.mockResolvedValue({ head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] });
   commands.graphLen.mockResolvedValue({ generation: 0, known: 0, complete: true });
   commands.graphRows.mockResolvedValue({ generation: 0, rows: [] });
   commands.graphIndexOf.mockResolvedValue({ generation: 0, index: null });
@@ -154,7 +154,7 @@ test("the header follows HEAD through the read-only references list, never by re
   const proj = { id: 4, name: "proj", path: "/work/proj", head: { Branch: "main" } };
   commands.sessionRestore.mockResolvedValue({ tabs: [proj], active: 0, recent: [], dropped: [] });
   // The read made when the tab becomes active agrees with the session.
-  commands.refsList.mockResolvedValue({ head: proj.head, locals: [], remotes: [], tags: [], stashes: [] });
+  commands.refsList.mockResolvedValue({ head: proj.head, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] });
   render(<App />);
   expect(await screen.findByText("main", { selector: "header p" })).toBeTruthy();
   const restores = commands.sessionRestore.mock.calls.length;
@@ -165,7 +165,7 @@ test("the header follows HEAD through the read-only references list, never by re
   await emit();
   const older = pending.length;
   await emit();
-  const refs = (name: string) => ({ head: { Branch: name }, locals: [], remotes: [], tags: [], stashes: [] });
+  const refs = (name: string) => ({ head: { Branch: name }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] });
   await act(async () => pending.slice(older).forEach((r) => r(refs("feature"))));
   expect(screen.getByText("feature", { selector: "header p" })).toBeTruthy();
   // The older answers, arriving late, are dropped.
@@ -285,7 +285,7 @@ test("closing a tab with unsaved conflict edits, a live shell and a running writ
 test("the header's repository name and HEAD are cut to their room", async () => {
   const long = { id: 4, name: "n".repeat(500), path: "/work/long", head: { Branch: "b".repeat(500) } };
   commands.sessionRestore.mockResolvedValue({ tabs: [long], active: 0, recent: [], dropped: [] });
-  commands.refsList.mockResolvedValue({ head: long.head, locals: [], remotes: [], tags: [], stashes: [] });
+  commands.refsList.mockResolvedValue({ head: long.head, locals: [], remotes: [], tags: [], stashes: [], remote_names: [] });
   render(<App />);
   const heading = await screen.findByRole("heading", { name: "n".repeat(500) });
   expect(heading.className).toContain("truncate");
