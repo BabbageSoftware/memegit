@@ -386,3 +386,53 @@ fn a_worktree_nested_in_the_working_folder_causes_no_status_reads() {
     t.write("b.txt", b"b\n");
     assert!(calls.wait_for(ChangeScope::Worktree), "{:?}", calls.all());
 }
+
+#[test]
+fn a_fetch_that_brings_nothing_in_a_linked_worktree_is_no_references_change_anywhere() {
+    // Auto fetch's rule: a background fetch that changed nothing causes no references
+    // read. In a linked worktree Git writes FETCH_HEAD under `worktrees/<id>/`, which the
+    // main tab watches as worktree records; that file is none of them.
+    let remote = TestRepo::new_bare();
+    let seed = TestRepo::clone_from(&remote);
+    seed.write("a.txt", b"a\n");
+    seed.commit("first");
+    seed.git(&["push", "-q", "origin", "main"]);
+    let t = TestRepo::clone_from(&remote);
+    let linked = t.path().parent().unwrap().join("linked");
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        linked.to_str().unwrap(),
+    ]);
+    let main_calls = Calls::default();
+    let _main = main_calls.watch(&t);
+    let linked_calls = Calls::default();
+    let _linked = watch_path(&linked_calls, &linked);
+    for _ in 0..3 {
+        t.git(&[
+            "-C",
+            linked.to_str().unwrap(),
+            "fetch",
+            "-q",
+            "--prune",
+            "origin",
+        ]);
+    }
+    assert!(
+        std::fs::read_dir(t.path().join(".git/worktrees"))
+            .unwrap()
+            .flatten()
+            .any(|e| e.path().join("FETCH_HEAD").exists()),
+        "the fetch wrote its FETCH_HEAD in the worktree's record"
+    );
+    std::thread::sleep(Duration::from_millis(800));
+    for (who, calls) in [("main", &main_calls), ("linked", &linked_calls)] {
+        assert!(
+            calls.all().iter().all(|s| !s.contains(&ChangeScope::Refs)),
+            "{who}: {:?}",
+            calls.all()
+        );
+    }
+}
