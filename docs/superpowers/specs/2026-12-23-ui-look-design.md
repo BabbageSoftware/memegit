@@ -216,8 +216,10 @@ Working changes:
   saying `Commit` or `Amend` as today, disabled as today.
   - The message sent is the summary, and when the description is not blank, a blank
     line and the description. A message that is put into the box (amend's previous
-    message, a message kept from a failed commit) is split at its first blank line; with
-    no blank line, the first line is the summary and the rest the description.
+    message, an undone commit's message) is split after its first line: the first line
+    is the summary and the rest, without the blank lines that lead it, the description.
+    Such a message is sent back exactly as it arrived when neither field was changed, so
+    an amend that changes nothing rewrites nothing.
   - The draft is kept as the two fields, per repository, as the one message is today;
     it is empty when both are blank. Commit needs a summary: with a blank summary the
     button is disabled with today's reason, whatever the description holds.
