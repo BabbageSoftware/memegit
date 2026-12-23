@@ -36,6 +36,16 @@
 //! - "Upstream far": `bench/far` at `main`'s tip, its upstream at `main`'s root commit, so
 //!   the comparison finds no shared commit near the tips and reads as far as it may.
 //!
+//! The repository's HEAD is a third branch of its own, `bench/old`, at `main~30000`
+//! ([`OLD_HEAD_STEPS`]; no upstream). One more sample, "Cursor catch-up", held to the same
+//! gates, is `CurrentBranch` there with `main` as the priority branch: `main`'s line is one
+//! the walk does not start from, so its cursor reads `main`'s first-parent commits from the
+//! tip down to HEAD's commit time before the first row is placed (about 30,000 reads, far
+//! fewer than the limit).
+//!
+//! The second repository records the fixture's `main` it was made from, and how it was
+//! made; it is made again when either differs (a regenerated fixture, a changed bench).
+//!
 //! It also prints every sample, each sample's resident memory before `start` and after
 //! completion, the store's own memory, the number of lanes used, and how long
 //! `start_exact` takes to complete (3 fresh-process samples, not gated).
@@ -200,6 +210,14 @@ fn main() {
         true,
         SAMPLES,
     );
+    let catch_up = scope_samples(
+        "Cursor catch-up",
+        GraphScope::CurrentBranch,
+        false,
+        &["main".into()],
+        true,
+        SAMPLES,
+    );
 
     // Reads on one complete store.
     let store = GraphStore::start(
@@ -320,6 +338,16 @@ fn main() {
             far.complete_ms,
             COMPLETE_MS,
         ),
+        (
+            "Cursor catch-up streaming: first 2,000 rows (median of samples)",
+            catch_up.first_ms,
+            FIRST_ROWS_MS,
+        ),
+        (
+            "Cursor catch-up streaming: complete layout (median of samples)",
+            catch_up.complete_ms,
+            COMPLETE_MS,
+        ),
     ];
     let memory = [
         ("streaming: resident (largest sample)", resident),
@@ -345,6 +373,10 @@ fn main() {
         (
             "Upstream far streaming: resident (largest sample)",
             far.resident,
+        ),
+        (
+            "Cursor catch-up streaming: resident (largest sample)",
+            catch_up.resident,
         ),
     ];
     let mut failed = false;
@@ -544,17 +576,40 @@ fn upstream_fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures-upstreams")
 }
 
-/// Makes [`upstream_fixture`] unless it exists, and returns its path. It is built in a
-/// folder of its own and renamed into place, so an interrupted run leaves nothing half
-/// made. The fixture itself is only read.
+/// How [`make_upstream_fixture`] builds; raised whenever it builds differently, so a copy
+/// made before is made again.
+const UPSTREAM_FIXTURE_VERSION: u32 = 2;
+/// The file in [`upstream_fixture`]'s `.git` that records what it was built from: the
+/// fixture's `main` and [`UPSTREAM_FIXTURE_VERSION`].
+const UPSTREAM_FIXTURE_STAMP: &str = "memegit-bench-built-from";
+/// First-parent steps from `main`'s tip to `bench/old`, the upstream fixture's HEAD.
+const OLD_HEAD_STEPS: u32 = 30_000;
+
+/// Makes [`upstream_fixture`] unless it exists and was built, as today, from the fixture as
+/// it is now (a regenerated fixture has other commits: a copy borrowing the old one's
+/// objects would point at missing ones), and returns its path. It is built in a folder of
+/// its own and renamed into place, so an interrupted run leaves nothing half made. The
+/// fixture itself is only read.
 fn make_upstream_fixture() -> PathBuf {
     let dir = upstream_fixture();
-    if dir.join(".git").exists() {
-        return dir;
-    }
     let source = fixture()
         .canonicalize()
         .expect("the fixture exists (run `npm run fixtures`)");
+    let source_main = Command::new("git")
+        .args(["rev-parse", "main"])
+        .current_dir(&source)
+        .output()
+        .expect("run git rev-parse");
+    assert!(source_main.status.success(), "the fixture has a main");
+    let stamp = format!(
+        "{} {UPSTREAM_FIXTURE_VERSION}\n",
+        String::from_utf8_lossy(&source_main.stdout).trim()
+    );
+    let stamp_file = |dir: &Path| dir.join(".git").join(UPSTREAM_FIXTURE_STAMP);
+    if std::fs::read_to_string(stamp_file(&dir)).is_ok_and(|s| s == stamp) {
+        return dir;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
     let git = |cwd: &Path, args: &[&str], input: Option<&str>| -> String {
         use std::io::Write;
         let mut child = Command::new("git")
@@ -594,6 +649,11 @@ fn make_upstream_fixture() -> PathBuf {
     );
     let main = git(&source, &["rev-parse", "main"], None);
     let behind = git(&source, &["rev-parse", "main~40"], None);
+    let old = git(
+        &source,
+        &["rev-parse", &format!("main~{OLD_HEAD_STEPS}")],
+        None,
+    );
     let roots = git(&source, &["rev-list", "--max-parents=0", "main"], None);
     let root = roots
         .lines()
@@ -605,6 +665,7 @@ fn make_upstream_fixture() -> PathBuf {
         ("refs/remotes/origin/bench/behind", &main),
         ("refs/heads/bench/far", &main),
         ("refs/remotes/origin/bench/far", &root),
+        ("refs/heads/bench/old", &old),
     ];
     let mut updates = format!("{refs}\n");
     for (name, id) in added {
@@ -612,6 +673,11 @@ fn make_upstream_fixture() -> PathBuf {
     }
     git(&building, &["update-ref", "--stdin"], Some(&updates));
     git(&building, &["pack-refs", "--all"], None);
+    git(
+        &building,
+        &["symbolic-ref", "HEAD", "refs/heads/bench/old"],
+        None,
+    );
     let url = source.display().to_string();
     let config = [
         ("remote.origin.url", url.as_str()),
@@ -624,6 +690,7 @@ fn make_upstream_fixture() -> PathBuf {
     for (key, value) in config {
         git(&building, &["config", key, value], None);
     }
+    std::fs::write(stamp_file(&building), stamp).expect("record what the fixture is from");
     std::fs::rename(&building, &dir).expect("move the upstream fixture into place");
     dir
 }
