@@ -35,7 +35,7 @@
  * What is dragged is held by name and commit id, never by row or line, so the graph or
  * the list changing under a drag changes nothing. The drag's state changes only when it
  * starts, when the target under it changes (its kind and name), and when it ends; the
- * chip is moved by writing its style.
+ * chip is moved by writing its style, after the surfaces have been asked.
  */
 import { useCallback, useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import type { RepoId } from "../../ipc/bindings";
@@ -284,10 +284,12 @@ function moved(p: Press, e: PointerEvent) {
     if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < THRESHOLD) return;
     start(p);
   }
-  placeChip();
   const d = drag;
+  // The surfaces read their boxes before the chip's style is written, so no move forces a
+  // style recalculation between a write and the reads.
+  const at = d === null ? null : dropAt(p.repoId, e.clientX, e.clientY);
+  placeChip();
   if (d === null) return;
-  const at = dropAt(p.repoId, e.clientX, e.clientY);
   if (same(at, p.at)) return;
   p.at = at;
   const over = at !== null && offers(p.repoId, p.source, at) ? at : null;

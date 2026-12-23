@@ -618,6 +618,25 @@ describe("dropping on a branch", () => {
     expect(chip()).toBe("main → release");
   });
 
+  test("on each move the surfaces are asked before the chip is placed", async () => {
+    const seen: string[] = [];
+    stops.push(
+      addDropSurface(1, {
+        hit: () => {
+          seen.push(document.querySelector<HTMLElement>("[data-drag-chip]")?.style.transform ?? "");
+          return null;
+        },
+      }),
+    );
+    await start();
+    seen.length = 0;
+    await move(600);
+    await move(610);
+    // When asked, the chip was still where the move before had put it.
+    expect(seen).toEqual(["translate(22px, 532px)", "translate(52px, 612px)"]);
+    expect(document.querySelector<HTMLElement>("[data-drag-chip]")!.style.transform).toBe("translate(52px, 622px)");
+  });
+
   test("a commit over another branch: the chip names the commit and the branch", async () => {
     source = { kind: "Commit", commit };
     await start();
