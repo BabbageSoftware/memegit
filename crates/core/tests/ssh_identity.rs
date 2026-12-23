@@ -211,7 +211,7 @@ async fn fetch_all_push_and_pull_count_too() {
     std::fs::remove_file(&w.log).unwrap();
 
     writer
-        .push(None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert!(w.offered_key());
@@ -237,7 +237,7 @@ async fn a_push_url_on_github_counts() {
         "git@github.com:octo/repo.git",
     ]);
     w.writer()
-        .push(None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert!(w.offered_key());
@@ -258,4 +258,41 @@ async fn clone_counts_too() {
     .unwrap_err();
     assert!(w.offered_key());
     assert!(!Path::new(&dest).exists());
+}
+
+#[tokio::test]
+async fn pulling_or_pushing_another_branch_counts_too() {
+    let w = World::new().with_key();
+    w.repo.git(&["branch", "feature"]);
+    w.repo
+        .git(&["remote", "add", "origin", "git@github.com:octo/repo.git"]);
+    let writer = w.writer();
+    // Not the current branch: the fetch inside the fast-forward pull.
+    let err = writer
+        .pull_branch(None, "feature", ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("stand-in ssh"), "{}", err.message);
+    assert!(w.offered_key());
+    assert!(w.ssh_args().iter().any(|a| a.contains("octo/repo")));
+    std::fs::remove_file(&w.log).unwrap();
+
+    writer
+        .push(None, Some("feature"), None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert!(w.offered_key());
+}
+
+#[tokio::test]
+async fn pulling_another_branch_from_elsewhere_adds_nothing() {
+    let w = World::new().with_key();
+    w.repo.git(&["branch", "feature"]);
+    w.repo
+        .git(&["remote", "add", "origin", "git@gitlab.com:octo/repo.git"]);
+    w.writer()
+        .pull_branch(None, "feature", ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert!(!w.offered_key());
 }

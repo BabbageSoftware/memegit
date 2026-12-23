@@ -488,7 +488,9 @@ impl RepoWriter {
                 remote.as_str(),
                 source.as_str(),
             ]);
-            let (cmd, pacer) = with_progress(GitCmd::new(args), on_progress);
+            let mut cmd = GitCmd::new(args);
+            cmd.remote_addresses = remote_addresses(turn, std::slice::from_ref(&remote))?;
+            let (cmd, pacer) = with_progress(cmd, on_progress);
             let result = turn
                 .run_as(cmd, PromptOperation::Pull, op_id, cancel)
                 .await;
