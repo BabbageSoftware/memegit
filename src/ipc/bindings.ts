@@ -332,17 +332,25 @@ export const commands = {
 	/** What the GitHub section shows. The first call reads the Keychain. */
 	githubStatus: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_status", undefined, options),
 	/**
-	 * Starts connecting; [`github_connect_status`] follows it. Refused when sign-in is not set
-	 * up in this build, or while a connect is running.
+	 * Starts connecting; [`github_connect_status`] follows it. Returns the connect's id, for
+	 * [`github_connect_cancel`]. A connect still running is cancelled first, so two never
+	 * poll GitHub at once. Refused when sign-in is not set up in this build.
+	 * 
+	 * Synchronous on purpose: starts and cancels then run in the order the interface sent
+	 * them (a dialog mounted twice in development sends start, start, cancel of the first).
+	 * It reads no Keychain and makes no request; the connect runs in a thread of its own.
 	 */
-	githubConnectStart: (options?: InvokeOptions) => __TAURI_INVOKE<null>("github_connect_start", undefined, options),
+	githubConnectStart: (options?: InvokeOptions) => __TAURI_INVOKE<number>("github_connect_start", undefined, options),
 	/**
 	 * The running connect (asking for a code, or waiting with the code to enter), or how
-	 * the last one ended.
+	 * the last one ended. Reads memory only; never waits for the Keychain.
 	 */
 	githubConnectStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ConnectStatus>("github_connect_status", undefined, options),
-	/** Stops the running connect; nothing it got is kept. */
-	githubConnectCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("github_connect_cancel", undefined, options),
+	/**
+	 * Stops connect `connect` if it is still the current one; nothing it got is kept. A
+	 * newer connect is not touched.
+	 */
+	githubConnectCancel: (connect: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("github_connect_cancel", { connect }, options),
 	/** Opens `https://github.com/login/device` in the default browser; no other address. */
 	githubOpenDevicePage: (options?: InvokeOptions) => __TAURI_INVOKE<null>("github_open_device_page", undefined, options),
 	/** Makes the app's SSH key and adds it to the account; on failure no key is left. */

@@ -586,6 +586,14 @@ impl AppState {
             .clone()
     }
 
+    /// Stops a GitHub connect still running, at exit; makes nothing when there is no
+    /// sign-in yet (no Keychain read).
+    pub fn end_github_connect(&self) {
+        if let Some(github) = self.github.get() {
+            github.connect_cancel(None);
+        }
+    }
+
     /// Tests only: the sign-in [`AppState::github`] gives, with `client_id` and `store`
     /// in place of the build's and the Keychain. Call before anything asks for it.
     #[cfg(test)]
@@ -3335,6 +3343,9 @@ mod tests {
             state.github.get().is_none(),
             "nothing of GitHub's at launch"
         );
+        // Quitting before Settings was ever opened makes nothing of GitHub's either.
+        state.end_github_connect();
+        assert!(state.github.get().is_none());
         let store = MemoryStore::default();
         store
             .save(&format!("memegit-github-v1\noctocat\n{TOKEN}"))
