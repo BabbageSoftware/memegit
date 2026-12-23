@@ -2,7 +2,7 @@ mod common;
 
 use common::TestRepo;
 use memegit_core::read::status::OpKind;
-use memegit_core::write::{OpOutcome, ResetMode};
+use memegit_core::write::{FastForward, OpOutcome, ResetMode};
 use memegit_core::{ErrorKind, HeadState};
 
 fn read(repo: &TestRepo, rel: &str) -> String {
@@ -38,12 +38,104 @@ async fn merge_fast_forwards_when_possible() {
     let feature = repo.commit("feature");
     repo.git(&["switch", "-q", "main"]);
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("feature").await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        writer
+            .merge("feature", FastForward::WhenPossible)
+            .await
+            .unwrap(),
+        OpOutcome::Done
+    );
     assert_eq!(head_oid(&repo), feature);
     assert_eq!(
         repo.repo().head().unwrap(),
         HeadState::Branch("main".into())
     );
+}
+
+/// `main` at `base`, and branch `feature` one commit ahead of it: a merge of `feature`
+/// could fast-forward. Returns `base` and `feature`'s commit.
+fn branch_ahead() -> (TestRepo, String, String) {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    let base = repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "feature"]);
+    repo.write("b.txt", b"b\n");
+    let feature = repo.commit("feature");
+    repo.git(&["switch", "-q", "main"]);
+    (repo, base, feature)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn merge_never_fast_forwarding_makes_a_merge_commit_of_a_branch_ahead() {
+    // `merge.ff = only` in the repository's configuration does not change it either.
+    for config in [None, Some("only")] {
+        let (repo, base, feature) = branch_ahead();
+        if let Some(value) = config {
+            repo.git(&["config", "merge.ff", value]);
+        }
+        let (writer, _) = repo.writer();
+        assert_eq!(
+            writer.merge("feature", FastForward::Never).await.unwrap(),
+            OpOutcome::Done,
+            "{config:?}"
+        );
+        assert_eq!(
+            repo.git(&["rev-parse", "HEAD^1", "HEAD^2"]),
+            format!("{base}\n{feature}"),
+            "{config:?}"
+        );
+        assert_eq!(
+            repo.git(&["log", "-1", "--format=%s"]),
+            "Merge branch 'feature'",
+            "{config:?}"
+        );
+        assert_eq!(
+            repo.repo().head().unwrap(),
+            HeadState::Branch("main".into())
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn merge_fast_forwarding_when_possible_ignores_merge_ff_false() {
+    let (repo, _, feature) = branch_ahead();
+    repo.git(&["config", "merge.ff", "false"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer
+            .merge("feature", FastForward::WhenPossible)
+            .await
+            .unwrap(),
+        OpOutcome::Done
+    );
+    assert_eq!(head_oid(&repo), feature);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn merge_of_something_already_merged_or_conflicting_is_the_same_either_way() {
+    for ff in [FastForward::Never, FastForward::WhenPossible] {
+        let repo = TestRepo::new();
+        repo.write("a.txt", b"base\n");
+        repo.commit("base");
+        repo.git(&["branch", "old"]);
+        repo.write("a.txt", b"newer\n");
+        let main = repo.commit("newer");
+        let (writer, _) = repo.writer();
+        assert_eq!(writer.merge("old", ff).await.unwrap(), OpOutcome::Done);
+        assert_eq!(head_oid(&repo), main, "{ff:?}");
+        assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "2", "{ff:?}");
+
+        let repo = diverged_with_conflict();
+        let (writer, _) = repo.writer();
+        assert_eq!(
+            writer.merge("other", ff).await.unwrap(),
+            OpOutcome::Conflicts,
+            "{ff:?}"
+        );
+        let status = common::status(&repo.repo()).unwrap();
+        assert_eq!(status.in_progress, Some(OpKind::Merge), "{ff:?}");
+        assert_eq!(status.conflicted, vec!["a.txt".to_string()], "{ff:?}");
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -59,7 +151,10 @@ async fn merge_of_diverged_histories_makes_a_merge_commit() {
     let main = repo.commit("main");
     repo.hook("post-merge", "#!/bin/sh\necho ran > .git/post-merge-ran\n");
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("feature").await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        writer.merge("feature", FastForward::Never).await.unwrap(),
+        OpOutcome::Done
+    );
     assert_eq!(
         repo.git(&["rev-parse", "HEAD^1", "HEAD^2"]),
         format!("{main}\n{feature}")
@@ -80,7 +175,10 @@ async fn merge_of_something_already_merged_is_done_and_changes_nothing() {
     repo.write("a.txt", b"newer\n");
     let main = repo.commit("newer");
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("old").await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        writer.merge("old", FastForward::Never).await.unwrap(),
+        OpOutcome::Done
+    );
     assert_eq!(head_oid(&repo), main);
     assert_eq!(repo.git(&["status", "--porcelain"]), "");
 }
@@ -89,7 +187,10 @@ async fn merge_of_something_already_merged_is_done_and_changes_nothing() {
 async fn merge_with_conflict_returns_conflicts() {
     let repo = diverged_with_conflict();
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.merge("other", FastForward::Never).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     let status = common::status(&repo.repo()).unwrap();
     assert_eq!(status.in_progress, Some(OpKind::Merge));
     assert_eq!(status.conflicted, vec!["a.txt".to_string()]);
@@ -101,13 +202,16 @@ async fn operations_refuse_to_start_while_another_is_in_progress() {
     let other = repo.git(&["rev-parse", "other"]);
     let base = repo.git(&["rev-parse", "main~1"]);
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.merge("other", FastForward::Never).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     let merge_head = read(&repo, ".git/MERGE_HEAD");
     let worktree = read(&repo, "a.txt");
     let head = head_oid(&repo);
 
     let errors = [
-        writer.merge("other").await.unwrap_err(),
+        writer.merge("other", FastForward::Never).await.unwrap_err(),
         writer.rebase("other").await.unwrap_err(),
         writer.cherry_pick(&other).await.unwrap_err(),
         writer.revert(&base).await.unwrap_err(),
@@ -136,7 +240,7 @@ async fn merge_of_an_unknown_name_fails_before_git_runs() {
     repo.commit("base");
     let (writer, oplog) = repo.writer();
     for rev in ["nope", "--abort", "-s", "HEAD~1", ""] {
-        let err = writer.merge(rev).await.unwrap_err();
+        let err = writer.merge(rev, FastForward::Never).await.unwrap_err();
         assert_eq!(err.kind, ErrorKind::GitFailed, "{rev:?}");
         assert!(
             err.message.contains("no branch, tag or commit"),
@@ -386,7 +490,10 @@ async fn failing_pre_merge_commit_hook_is_an_error_and_the_merge_stays_in_progre
         "#!/bin/sh\necho merge hook refuses >&2\nexit 1\n",
     );
     let (writer, _) = repo.writer();
-    let err = writer.merge("feature").await.unwrap_err();
+    let err = writer
+        .merge("feature", FastForward::Never)
+        .await
+        .unwrap_err();
     assert_eq!(err.kind, ErrorKind::GitFailed);
     assert!(
         err.message.contains("merge is still in progress"),
@@ -438,7 +545,10 @@ async fn empty_cherry_pick_is_an_error_and_stays_in_progress() {
 async fn two_merges_issued_together_stop_once_and_refuse_once() {
     let repo = diverged_with_conflict();
     let (writer, _) = repo.writer();
-    let (a, b) = tokio::join!(writer.merge("other"), writer.merge("other"));
+    let (a, b) = tokio::join!(
+        writer.merge("other", FastForward::Never),
+        writer.merge("other", FastForward::Never)
+    );
     let results = [a, b];
     let conflicts = results
         .iter()
@@ -461,9 +571,12 @@ async fn the_queue_is_usable_after_a_method_fails_while_holding_its_turn() {
     repo.commit("base");
     repo.git(&["branch", "old"]);
     let (writer, _) = repo.writer();
-    assert!(writer.merge("nope").await.is_err());
+    assert!(writer.merge("nope", FastForward::Never).await.is_err());
     assert!(writer.branch_create("a..b", "main", false).await.is_err());
-    assert_eq!(writer.merge("old").await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        writer.merge("old", FastForward::Never).await.unwrap(),
+        OpOutcome::Done
+    );
     writer.branch_create("fine", "main", false).await.unwrap();
 }
 
@@ -474,8 +587,8 @@ async fn history_methods_in_a_repository_without_commits_fail_clearly() {
     let (writer, oplog) = repo.writer();
     let missing = "1".repeat(40);
     for err in [
-        writer.merge("main").await.unwrap_err(),
-        writer.merge("HEAD").await.unwrap_err(),
+        writer.merge("main", FastForward::Never).await.unwrap_err(),
+        writer.merge("HEAD", FastForward::Never).await.unwrap_err(),
         writer.rebase("main").await.unwrap_err(),
         writer.cherry_pick(&missing).await.unwrap_err(),
         writer.revert(&missing).await.unwrap_err(),

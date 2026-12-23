@@ -459,7 +459,7 @@ mod tests {
     use crate::oplog::OpLog;
     use crate::platform;
     use crate::steps::record::HeadRecord;
-    use crate::write::{EnvSource, GitRunner, OpOutcome};
+    use crate::write::{EnvSource, FastForward, GitRunner, OpOutcome};
 
     /// `git args` in `dir` with no user or system config; returns trimmed stdout.
     fn git(dir: &Path, args: &[&str]) -> String {
@@ -510,7 +510,10 @@ mod tests {
             None,
         );
         let writer = RepoWriter::new(Repo::open(&dir).unwrap(), Arc::new(runner), 1);
-        assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+        assert_eq!(
+            writer.merge("other", FastForward::Never).await.unwrap(),
+            OpOutcome::Conflicts
+        );
         let stopped = writer.steps.timeline().get(1).unwrap().after.head.clone();
         std::fs::write(dir.join("a.txt"), "resolved\n").unwrap();
         writer.conflict_mark_resolved("a.txt").await.unwrap();

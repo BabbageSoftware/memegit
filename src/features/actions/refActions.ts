@@ -23,6 +23,7 @@ import {
 } from "../refs/actions";
 import { fullName, type RefTarget } from "../refs/RefMenu";
 import { oneLine } from "../oplog/text";
+import { mergePreview } from "../settings/fastForward";
 import type { WorkspaceContext } from "./context";
 import { remoteDisabled } from "./repoActions";
 import type { Action, Entry, RefPicker } from "./types";
@@ -87,7 +88,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
         w({
           id: "ref.merge",
           label: `Merge ${name} into ${current}`,
-          preview: "Merge",
+          preview: mergePreview(),
           run: () => mergeInto(bench, full, name),
           ghost: { kind: "Merge", rev: full, name, branch: current },
         }),
@@ -216,7 +217,7 @@ export function refPickers(ws: WorkspaceContext, busy: string | null): RefPicker
     ...(unborn
       ? []
       : [
-          picker("ref.merge", `Merge into ${current}…`, `Merge into ${current}: choose a branch`, "Merge", branchLike),
+          picker("ref.merge", `Merge into ${current}…`, `Merge into ${current}: choose a branch`, mergePreview(), branchLike),
           picker("ref.rebase", `Rebase ${current} onto…`, `Rebase ${current} onto: choose a branch`, "Rebase", branchLike),
         ]),
     picker("ref.branch", "New branch from…", "New branch from: choose a reference", "BranchCreateSwitch", (t) => t.kind !== "Stash" && t.kind !== "RemoteRepo"),

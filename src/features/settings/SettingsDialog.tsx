@@ -1,7 +1,7 @@
 /**
- * The settings dialog: the theme (Light, Dark or System), and how many commits each
- * repository's graph loads. Mounted only while open; a choice takes effect once the core
- * has saved it.
+ * The settings dialog: the theme (Light, Dark or System), how many commits each
+ * repository's graph loads, and whether a merge fast-forwards. Mounted only while open; a
+ * choice takes effect once the core has saved it.
  *
  * The commit limit is typed in a field and applied with Enter or Apply. A value that is
  * not a whole number from 100 to 100,000 is refused with a message and left as typed;
@@ -19,6 +19,7 @@ import { commands, type Theme } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
+import { chooseFastForward, fastForwardChoices, readFastForward, useFastForward } from "./fastForward";
 import { chooseTheme, useThemeChoice } from "./theme";
 
 /** The commit limits the core accepts. */
@@ -51,15 +52,21 @@ export function SettingsDialog({ onClose, onError }: Props) {
   const titleId = useId();
   const name = useId();
   const limitId = useId();
+  const fastForwardHelp = useId();
+  const fastForward = useFastForward();
   const [limit, setLimit] = useState<string | null>(null);
   const [limitError, setLimitError] = useState(false);
   const fail = onError ?? report;
 
   useEffect(() => {
     let alive = true;
+    const since = fastForwardChoices();
     commands.settingsGet().then(
-      // Not over what the person has started typing.
-      (s) => alive && setLimit((typed) => typed ?? String(s.graph_commit_limit)),
+      (s) => {
+        readFastForward(s.merge_fast_forward, since);
+        // Not over what the person has started typing.
+        if (alive) setLimit((typed) => typed ?? String(s.graph_commit_limit));
+      },
       (e) => alive && fail(toCoreError(e)),
     );
     return () => void (alive = false);
@@ -138,6 +145,22 @@ export function SettingsDialog({ onClose, onError }: Props) {
             </p>
           )}
         </form>
+        <div className="flex flex-col gap-1">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={fastForward}
+              onChange={(e) => top && chooseFastForward(e.target.checked, fail)}
+              aria-describedby={fastForwardHelp}
+              className="accent-accent"
+            />
+            Fast-forward merges when possible
+          </label>
+          <p id={fastForwardHelp} className="text-xs text-fg-muted">
+            Off: a merge always makes a merge commit, so the merged branch stays visible in the history. On: when the current
+            branch has nothing of its own, it just moves forward.
+          </p>
+        </div>
         <div className="flex justify-end">
           <button
             type="button"

@@ -18,7 +18,7 @@ use memegit_core::write::preview::{NO_PREVIEW, OPERATIONS, PreviewKey, matches};
 use memegit_core::write::progress::Progress;
 use memegit_core::write::remote_ops;
 use memegit_core::write::runner::split_display;
-use memegit_core::write::{CancelToken, ConflictSide, OpOutcome, ResetMode};
+use memegit_core::write::{CancelToken, ConflictSide, FastForward, OpOutcome, ResetMode};
 
 /// Every key the tests below assert.
 const TESTED: &[PreviewKey] = &[
@@ -41,6 +41,7 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::BranchDeleteForce,
     // history_operations_run_their_templates
     PreviewKey::Merge,
+    PreviewKey::MergeFastForward,
     PreviewKey::Rebase,
     PreviewKey::CherryPick,
     PreviewKey::Revert,
@@ -337,8 +338,19 @@ async fn history_operations_run_their_templates() {
     repo.commit("main");
     let (writer, oplog) = repo.writer();
 
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        writer.merge("other", FastForward::Never).await.unwrap(),
+        OpOutcome::Done
+    );
     assert_logged(&oplog, PreviewKey::Merge);
+    assert_eq!(
+        writer
+            .merge("other", FastForward::WhenPossible)
+            .await
+            .unwrap(),
+        OpOutcome::Done
+    );
+    assert_logged(&oplog, PreviewKey::MergeFastForward);
 
     repo.git(&["switch", "-q", "-c", "topic", &base]);
     repo.write("t.txt", b"topic\n");
@@ -485,7 +497,7 @@ async fn stopped(kind: OpKind) -> TestRepo {
     }
     let (writer, _) = repo.writer();
     let outcome = match kind {
-        OpKind::Merge => writer.merge("other").await,
+        OpKind::Merge => writer.merge("other", FastForward::Never).await,
         OpKind::Rebase => writer.rebase("other").await,
         OpKind::CherryPick => writer.cherry_pick(&repo.git(&["rev-parse", "other"])).await,
         OpKind::Revert => writer.revert(&repo.git(&["rev-parse", "HEAD~1"])).await,
@@ -625,7 +637,13 @@ async fn undo_operations_run_their_templates() {
     repo.write("o.txt", b"o\n");
     repo.commit("other");
     repo.git(&["switch", "-q", "main"]);
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        writer
+            .merge("other", FastForward::WhenPossible)
+            .await
+            .unwrap(),
+        OpOutcome::Done
+    );
     undo_newest(&writer).await.unwrap();
     assert_logged(&oplog, PreviewKey::UndoResetKeep);
     writer.branch_switch("other").await.unwrap();

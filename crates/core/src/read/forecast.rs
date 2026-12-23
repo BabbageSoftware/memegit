@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::commits::parse_oid;
 use super::refs::{self, WalkLimits};
 use super::{read_error, status};
+use crate::write::FastForward;
 use crate::{CoreError, ErrorKind, Repo, Result};
 
 /// The action a forecast is asked about.
@@ -54,8 +55,17 @@ pub const WALK_LIMIT: usize = 10_000;
 /// half way, and when the walk gave up (past [`WALK_LIMIT`] commits, or at the edge of a
 /// shallow clone). A merge of two histories that share no commit is `Unknown` too: Git
 /// refuses it. So is a merge that would move the branch to a tag not stored in its own
-/// place (`refs/tags/` and the name written in the tag): Git makes a merge commit there.
-pub fn forecast(repo: &Repo, kind: ForecastKind, rev: &str) -> Result<Forecast> {
+/// place (`refs/tags/` and the name written in the tag) when `fast_forward` allows it:
+/// Git makes a merge commit there.
+///
+/// `fast_forward` is what the merge would be told, as the app runs it; other kinds
+/// ignore it. `merge.ff` is not read: the app's merge passes `--no-ff` or `--ff`.
+pub fn forecast(
+    repo: &Repo,
+    kind: ForecastKind,
+    rev: &str,
+    fast_forward: FastForward,
+) -> Result<Forecast> {
     let gix = repo.gix_for_read()?;
     let target = target_commit(&gix, rev)?;
     let head = gix
@@ -112,13 +122,12 @@ pub fn forecast(repo: &Repo, kind: ForecastKind, rev: &str) -> Result<Forecast> 
                 .boolean_by("merge", None, "verifySignatures")
                 .unwrap_or(Some(true))
                 .unwrap_or(false);
-            let ff = fast_forward(config);
             // Git refuses to merge histories that share no commit.
-            if merge_options || verify || ff == FastForward::Invalid || !walk.shared {
+            if merge_options || verify || !walk.shared {
                 Forecast::Unknown
             } else if behind == 0 {
                 Forecast::Nothing
-            } else if ahead == 0 && matches!(ff, FastForward::Yes | FastForward::Only) {
+            } else if ahead == 0 && fast_forward == FastForward::WhenPossible {
                 // Git makes a merge commit for a tag that is not in its own place.
                 if tag_out_of_place(&gix, rev) {
                     return Ok(Forecast::Unknown);
@@ -128,8 +137,6 @@ pub fn forecast(repo: &Repo, kind: ForecastKind, rev: &str) -> Result<Forecast> 
                     leaves: 0,
                     joins: behind,
                 }
-            } else if ff == FastForward::Only {
-                Forecast::Unknown
             } else {
                 Forecast::Adds {
                     parents: vec![head_hex, target_hex],
@@ -158,31 +165,6 @@ pub fn forecast(repo: &Repo, kind: ForecastKind, rev: &str) -> Result<Forecast> 
             }
         }
     })
-}
-
-/// `merge.ff` as Git reads it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum FastForward {
-    /// True or unset: fast-forward when possible.
-    Yes,
-    /// False: always make a merge commit.
-    No,
-    /// `only`: fast-forward or refuse.
-    Only,
-    /// A value Git rejects.
-    Invalid,
-}
-
-fn fast_forward(config: &gix::config::File) -> FastForward {
-    match config.boolean_by("merge", None, "ff") {
-        Ok(None) | Ok(Some(true)) => FastForward::Yes,
-        Ok(Some(false)) => FastForward::No,
-        // Git compares `only` exactly, after trying the boolean spellings.
-        Err(_) => match config.string_by("merge", None, "ff") {
-            Some(value) if value == "only" => FastForward::Only,
-            _ => FastForward::Invalid,
-        },
-    }
 }
 
 /// Whether `rebase.rebaseMerges` is set to anything but a false value.

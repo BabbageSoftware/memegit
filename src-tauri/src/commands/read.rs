@@ -89,7 +89,7 @@ pub async fn refs_list(state: State<'_, AppState>, id: RepoId) -> Result<Refs, C
 
 /// What a merge, rebase, cherry-pick, revert or reset of `rev` would do to the current
 /// branch, worked out without running Git. `rev` is a full reference name or a full
-/// commit id.
+/// commit id. A merge is forecast as the settings say it runs: fast-forwarding or not.
 #[tauri::command]
 pub async fn forecast(
     state: State<'_, AppState>,
@@ -107,8 +107,9 @@ async fn forecast_in(
     rev: String,
 ) -> Result<Forecast, CoreError> {
     let repo = state.repo(id)?;
+    let fast_forward = state.fast_forward();
     blocking(repo, move |repo| {
-        memegit_core::read::forecast::forecast(&repo, kind, &rev)
+        memegit_core::read::forecast::forecast(&repo, kind, &rev, fast_forward)
     })
     .await
 }
@@ -581,17 +582,24 @@ mod tests {
     }
 
     #[test]
-    fn forecast_answers_moves_for_a_fast_forward() {
+    fn forecast_of_a_merge_follows_the_fast_forward_setting() {
         let (_dir, state, id, side) = open_branched();
-        let got = tauri::async_runtime::block_on(forecast_in(
-            &state,
-            id,
-            ForecastKind::Merge,
-            "refs/heads/side".into(),
-        ))
-        .unwrap();
+        let ask = || {
+            tauri::async_runtime::block_on(forecast_in(
+                &state,
+                id,
+                ForecastKind::Merge,
+                "refs/heads/side".into(),
+            ))
+            .unwrap()
+        };
+        let Forecast::Adds { parents, joins } = ask() else {
+            panic!("off by default: a merge commit");
+        };
+        assert_eq!((parents[1].as_str(), joins), (side.as_str(), 1));
+        state.set_merge_fast_forward(true).unwrap();
         assert_eq!(
-            got,
+            ask(),
             Forecast::Moves {
                 to: side,
                 leaves: 0,

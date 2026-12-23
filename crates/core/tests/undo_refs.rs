@@ -10,7 +10,9 @@ use common::{TestRepo, newest, undo_newest, write_executable};
 use memegit_core::read::status::OpKind;
 use memegit_core::steps::{CannotUndo, StepKind, UndoLine, UndoState, UndoTarget};
 use memegit_core::write::progress::Progress;
-use memegit_core::write::{CancelToken, ConflictSide, OpOutcome, RepoWriter, ResetMode};
+use memegit_core::write::{
+    CancelToken, ConflictSide, FastForward, OpOutcome, RepoWriter, ResetMode,
+};
 
 const DATA_GONE: &str = "Cannot be undone: the data is gone (Git removed it).";
 const GC_HELD: &str =
@@ -565,7 +567,13 @@ async fn undo_of_a_fast_forward_merge_puts_the_branch_back() {
     let base = repo.git(&["rev-parse", "HEAD"]);
     let before = repo.state();
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        writer
+            .merge("other", FastForward::WhenPossible)
+            .await
+            .unwrap(),
+        OpOutcome::Done
+    );
 
     assert_eq!(
         plan_lines(&writer).await,
@@ -575,6 +583,28 @@ async fn undo_of_a_fast_forward_merge_puts_the_branch_back() {
         )]
     );
     undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_a_merge_commit_made_instead_of_a_fast_forward_puts_the_branch_back() {
+    let repo = based();
+    repo.git(&["switch", "-q", "-c", "other"]);
+    repo.write("o.txt", b"other\n");
+    repo.commit("other");
+    repo.git(&["switch", "-q", "main"]);
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer.merge("other", FastForward::Never).await.unwrap(),
+        OpOutcome::Done
+    );
+    assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
+
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), base);
     assert_eq!(repo.state(), before);
     assert_undone(&writer, 1);
 }
@@ -590,7 +620,10 @@ async fn undo_of_a_merge_commit_puts_the_branch_back() {
     repo.commit("main");
     let before = repo.state();
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        writer.merge("other", FastForward::Never).await.unwrap(),
+        OpOutcome::Done
+    );
     assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
 
     undo_newest(&writer).await.unwrap();
@@ -906,7 +939,13 @@ fn env_branches() -> TestRepo {
 async fn l2_merge_undo_refuses_when_an_ignored_file_is_in_the_way() {
     let repo = env_branches();
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        writer
+            .merge("other", FastForward::WhenPossible)
+            .await
+            .unwrap(),
+        OpOutcome::Done
+    );
     assert!(!repo.path().join(".env").exists());
     repo.write(".env", b"mine\n");
 

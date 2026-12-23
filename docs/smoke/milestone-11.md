@@ -8,13 +8,13 @@ column's least width, the light theme's colours). It also checks what the owner 
 after seeing it: a file's diff opening over the graph (section 18), the hover card for the
 branch column (19), dropping on a branch (20), adding a remote (21), double-clicking a
 branch (22), the highlighted current branch and the arrow cursor (18 and 22), the
-tab strip's drawn icons (12), a right-click that knows where it lands (23), and the active
-remote (24). It takes about a hundred and twenty minutes. Tick each box when you see
-what it describes. If something looks different, write down what you saw
-next to the step.
+tab strip's drawn icons (12), a right-click that knows where it lands (23), the active
+remote (24), and a merge that makes a merge commit by default (25). It takes about a
+hundred and thirty minutes. Tick each box when you see what it describes. If something
+looks different, write down what you saw next to the step.
 
-Each step is one thing to do and one thing to see. Sections 1 to 24 are in the dark theme;
-section 25 repeats the ones named there in the light theme. Section 26 is the gates.
+Each step is one thing to do and one thing to see. Sections 1 to 25 are in the dark theme;
+section 26 repeats the ones named there in the light theme. Section 27 is the gates.
 
 You need:
 
@@ -22,7 +22,7 @@ You need:
   `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
-- The large fixture for section 26: in the project folder, `npm run fixtures` (it builds
+- The large fixture for section 27: in the project folder, `npm run fixtures` (it builds
   `target/fixtures/history`). Do not change anything in it.
 - A window 1440 x 900 for most sections, and 1280 x 800 for section 10. To set it, drag
   the window's corner; the size does not need to be exact to the pixel.
@@ -295,7 +295,7 @@ it goes, so every pill of Third shows.
 4. [ ] Choose **Switch to target, then merge topic into it**. The status bar's receipt
    ends on the merge; the operation log lists both steps, the switch to `target` first,
    then the merge of `topic`. `git branch --show-current` prints `target`;
-   `git log --oneline -1` prints `Topic 1`.
+   `git log --oneline -1` prints `Merge branch 'topic' into target`.
 5. [ ] Press **Cmd+Z** and confirm the undo. `git log --oneline -1 target` prints `Third`
    again. Press **Cmd+Z** again and confirm. `git branch --show-current` prints `main`.
 6. [ ] **A switch that is refused.** In Terminal run `echo dirty >> a.txt`. Drag `topic`
@@ -321,8 +321,8 @@ it goes, so every pill of Third shows.
     **Switch to target, then merge main into it**. Choose it. The status bar's receipt
     ends on the merge; the operation log lists both steps, the switch to `target` first,
     then the merge of `main`. `git branch --show-current` prints `target`;
-    `git log --oneline -1` prints `Main 1`; `git log --oneline -1 topic` still prints
-    `Topic 1`. Press **Cmd+Z** twice, confirming each undo: `git branch --show-current`
+    `git log --oneline -1` prints `Merge branch 'main' into target`;
+    `git log --oneline -1 topic` still prints `Topic 1`. Press **Cmd+Z** twice, confirming each undo: `git branch --show-current`
     prints `main`. Drag `main` itself onto `target` and let go: two items, no third.
     Press **Esc**. In Terminal run `git switch -q --detach main`, drag `topic` onto
     `target` and let go: two items, no third. Press **Esc**, then run `git switch -q main`.
@@ -660,7 +660,48 @@ Open `act-new` in memegit (**Open…**).
 
 Close `act-new`'s tab.
 
-## 25. The light theme
+## 25. A merge makes a merge commit
+
+In Terminal run these lines as they are. They make `ff`, where `feature` is one commit past
+`main`, so Git could simply move `main` forward to it.
+
+```sh
+cd ~/Desktop/memegit-smoke-11
+git init -q -b main ff && cd ff
+git config user.name "Smoke Me" && git config user.email me@example.com
+git commit -q --allow-empty -m "Base"
+git switch -q -c feature && git commit -q --allow-empty -m "Feature 1" && git switch -q main
+```
+
+Open `ff` in memegit (**Open…**). Keep a Terminal open in `~/Desktop/memegit-smoke-11/ff`.
+
+1. [ ] **Off by default.** Open **Settings** (⚙): **Fast-forward merges when possible** is
+   not ticked, and under it reads
+   `Off: a merge always makes a merge commit, so the merged branch stays visible in the history. On: when the current branch has nothing of its own, it just moves forward.`
+   Close Settings.
+2. [ ] Right-click `feature` under `LOCAL` and rest the pointer on **Merge feature into
+   main**. The working row reads
+   `Merge: a new merge commit would join feature into main, bringing in 1 commit.`
+   Press **Esc**. Press **Cmd+K**, type `merge into` and press **Enter**: the `feature`
+   row's command reads `git merge --no-ff --no-edit --end-of-options <branch>`. Press
+   **Esc** twice.
+3. [ ] Right-click `feature` again and choose **Merge feature into main**. In Terminal,
+   `git log --oneline -1` prints `Merge branch 'feature'`, and
+   `git rev-list --parents -n 1 HEAD | wc -w` prints `3` (the commit and its two parents).
+4. [ ] Press **Cmd+Z** and confirm the undo. `git log --oneline -1` prints `Base`, and
+   `git log --oneline -1 feature` prints `Feature 1`.
+5. [ ] **On.** In **Settings** tick **Fast-forward merges when possible** and close
+   Settings. Rest the pointer on **Merge feature into main** in `feature`'s menu: the row
+   reads `Merge: main would move forward 1 commit to feature, with no merge commit.` In
+   the palette (**Cmd+K**, `merge into`, **Enter**) the `feature` row's command reads
+   `git merge --ff --no-edit --end-of-options <branch>`. Press **Esc** twice.
+6. [ ] Choose **Merge feature into main**. `git log --oneline -1` prints `Feature 1`: no
+   merge commit. Press **Cmd+Z** and confirm: `git log --oneline -1` prints `Base`.
+7. [ ] **It is kept.** Quit memegit (Cmd+Q) and start it again. In **Settings**,
+   **Fast-forward merges when possible** is still ticked. Untick it, close Settings, and
+   close `ff`'s tab.
+
+## 26. The light theme
 
 In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
 
@@ -685,7 +726,7 @@ In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
 
 Choose the theme you had in Settings.
 
-## 26. The gates
+## 27. The gates
 
 Quit memegit (Cmd+Q) and close every other app you can, so the machine is quiet. In
 Terminal, in the project folder, run each script below once and write its last lines next

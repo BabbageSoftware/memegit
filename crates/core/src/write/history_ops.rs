@@ -31,6 +31,26 @@ pub enum ResetMode {
     Hard,
 }
 
+/// What a merge does when the current branch has nothing of its own, so Git could simply
+/// move it forward. Said to Git explicitly either way: `merge.ff` is never read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FastForward {
+    /// Always make a merge commit (`--no-ff`).
+    Never,
+    /// Move the branch forward when it can (`--ff`); otherwise make a merge commit.
+    WhenPossible,
+}
+
+impl FastForward {
+    /// The flag `git merge` is given.
+    pub fn flag(self) -> &'static str {
+        match self {
+            FastForward::Never => "--no-ff",
+            FastForward::WhenPossible => "--ff",
+        }
+    }
+}
+
 /// How an operation that can stop part way ended.
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OpOutcome {
@@ -40,10 +60,10 @@ pub enum OpOutcome {
 }
 
 impl RepoWriter {
-    /// `git merge --no-edit <rev>`: fast-forwards when it can, otherwise makes a merge
-    /// commit with Git's default message. Something already merged is `Done` and changes
-    /// nothing.
-    pub async fn merge(&self, rev: &str) -> Result<OpOutcome> {
+    /// `git merge --no-ff|--ff --no-edit <rev>`: makes a merge commit with Git's default
+    /// message, or fast-forwards when `fast_forward` allows it and the current branch has
+    /// nothing of its own. Something already merged is `Done` and changes nothing.
+    pub async fn merge(&self, rev: &str, fast_forward: FastForward) -> Result<OpOutcome> {
         let spec = StepSpec {
             kind: StepKind::Merge,
             args: StepArgs::Rev(rev.into()),
@@ -53,7 +73,13 @@ impl RepoWriter {
             let target = revision_arg(turn.repo(), rev)?;
             run_may_stop(
                 turn,
-                GitCmd::new(["merge", "--no-edit", "--end-of-options", target.as_str()]),
+                GitCmd::new([
+                    "merge",
+                    fast_forward.flag(),
+                    "--no-edit",
+                    "--end-of-options",
+                    target.as_str(),
+                ]),
             )
             .await
         })

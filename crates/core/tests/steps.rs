@@ -13,7 +13,9 @@ use memegit_core::steps::{
     self, Block, CannotUndo, Cover, CoverRequest, StepKind, UndoPlan, UndoState, UndoTarget, Wait,
 };
 use memegit_core::write::progress::Progress;
-use memegit_core::write::{CancelToken, ConflictSide, OpOutcome, RepoWriter, ResetMode};
+use memegit_core::write::{
+    CancelToken, ConflictSide, FastForward, OpOutcome, RepoWriter, ResetMode,
+};
 use memegit_core::{ErrorKind, Repo};
 
 fn ignore() -> impl Fn(Progress) + Send + 'static {
@@ -315,7 +317,10 @@ async fn an_operation_that_stops_is_one_open_step_until_continued() {
 async fn an_aborted_operation_leaves_nothing_to_undo() {
     let repo = diverged(&["a.txt"]);
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.merge("other", FastForward::Never).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     writer
         .conflict_take("a.txt", ConflictSide::Ours)
         .await
@@ -335,7 +340,10 @@ async fn an_aborted_operation_leaves_nothing_to_undo() {
 async fn writes_while_stopped_cannot_be_undone_and_a_commit_ends_a_merge_as_finished() {
     let repo = diverged(&["a.txt"]);
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.merge("other", FastForward::Never).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     writer.conflict_mark_resolved("a.txt").await.unwrap();
     assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
     repo.write("c.txt", b"new\n");
@@ -382,7 +390,10 @@ async fn writes_while_stopped_cannot_be_undone_and_a_commit_ends_a_merge_as_fini
 async fn a_reset_during_a_merge_ends_it_as_cannot_be_undone() {
     let repo = diverged(&["a.txt"]);
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.merge("other", FastForward::Never).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     let head = repo.git(&["rev-parse", "HEAD"]);
     writer.reset(&head, ResetMode::Hard).await.unwrap();
     assert_eq!(
@@ -506,7 +517,10 @@ async fn undo_refuses_while_an_operation_started_elsewhere_is_in_progress() {
 async fn a_merge_finished_outside_the_app_is_noticed_when_the_timeline_is_read() {
     let repo = diverged(&["a.txt"]);
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.merge("other", FastForward::Never).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     writer.on_steps_changed(move || {
@@ -540,7 +554,10 @@ async fn a_merge_finished_outside_the_app_is_noticed_when_the_timeline_is_read()
 async fn a_read_during_a_write_leaves_the_open_step_to_the_write() {
     let repo = diverged(&["a.txt"]);
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.merge("other", FastForward::Never).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     repo.write("a.txt", b"resolved\n");
     repo.git(&["add", "a.txt"]);
     repo.git(&["commit", "-q", "--no-edit"]);
@@ -563,7 +580,10 @@ async fn a_read_during_a_write_leaves_the_open_step_to_the_write() {
 async fn undo_plan_notices_a_merge_finished_outside_the_app() {
     let repo = diverged(&["a.txt"]);
     let (writer, _) = repo.writer();
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.merge("other", FastForward::Never).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     repo.write("a.txt", b"resolved\n");
     repo.git(&["add", "a.txt"]);
     repo.git(&["commit", "-q", "--no-edit"]);
@@ -633,7 +653,7 @@ async fn fetch_and_failed_steps_have_nothing_to_undo() {
     assert_eq!((step.kind, step.title.as_str()), (StepKind::Fetch, "Fetch"));
     assert_eq!(step.undo, UndoState::Cannot(CannotUndo::NothingToUndo));
 
-    assert!(writer.merge("nope").await.is_err());
+    assert!(writer.merge("nope", FastForward::Never).await.is_err());
     let step = newest(&writer);
     assert_eq!(step.kind, StepKind::Merge);
     assert!(!step.ok);
@@ -829,7 +849,10 @@ async fn the_listener_hears_every_change() {
     writer.stage(&paths(&["c.txt"])).await.unwrap();
     assert_eq!(heard.load(Ordering::SeqCst), 1);
     repo.git(&["commit", "-q", "-m", "c"]);
-    assert_eq!(writer.merge("other").await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.merge("other", FastForward::Never).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     repo.write("a.txt", b"resolved\n");
     repo.git(&["add", "a.txt"]);
     assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);

@@ -1,5 +1,5 @@
-//! The settings file: theme, recent repositories, the open tabs, and how many commits a
-//! graph loads.
+//! The settings file: theme, recent repositories, the open tabs, how many commits a
+//! graph loads, and whether a merge fast-forwards.
 //!
 //! Lives at `<app_config_dir>/settings.json`. Every function takes the directory,
 //! so the logic runs in tests without an app.
@@ -33,6 +33,10 @@ pub struct Settings {
     /// [`GRAPH_COMMIT_LIMITS`], [`DEFAULT_GRAPH_COMMIT_LIMIT`] by default.
     #[serde(deserialize_with = "commit_limit_or_default")]
     pub graph_commit_limit: u32,
+    /// Whether a merge moves the current branch forward when it has nothing of its own;
+    /// off by default: every merge makes a merge commit.
+    #[serde(deserialize_with = "true_or_false")]
+    pub merge_fast_forward: bool,
 }
 
 impl Default for Settings {
@@ -43,6 +47,7 @@ impl Default for Settings {
             open_tabs: Vec::new(),
             active_tab: 0,
             graph_commit_limit: DEFAULT_GRAPH_COMMIT_LIMIT,
+            merge_fast_forward: false,
         }
     }
 }
@@ -76,6 +81,11 @@ fn commit_limit_or_default<'de, D: serde::Deserializer<'de>>(
         Some(n) if n.is_finite() => n.round().clamp(f64::from(min), f64::from(max)) as u32,
         _ => DEFAULT_GRAPH_COMMIT_LIMIT,
     })
+}
+
+/// A switch as saved: anything but `true` is off, and the rest of the file is kept.
+fn true_or_false<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)? == serde_json::Value::Bool(true))
 }
 
 /// Reads the settings in `dir`. A missing file gives defaults; an unreadable one is
@@ -190,6 +200,7 @@ mod tests {
             open_tabs: vec!["/b".into()],
             active_tab: 0,
             graph_commit_limit: 2500,
+            merge_fast_forward: true,
         };
         save(&dir.path().join("nested"), &s, true).unwrap();
         assert_eq!(load(&dir.path().join("nested")), s);
@@ -240,6 +251,38 @@ mod tests {
         }
         std::fs::write(dir.path().join(FILE), r#"{"theme": "Dark"}"#).unwrap();
         assert_eq!(load(dir.path()).graph_commit_limit, 1000, "missing field");
+    }
+
+    #[test]
+    fn merges_fast_forward_only_when_the_settings_say_so() {
+        assert!(!Settings::default().merge_fast_forward);
+        let dir = tempfile::tempdir().unwrap();
+        // A file written before the setting existed.
+        std::fs::write(dir.path().join(FILE), r#"{"theme": "Dark"}"#).unwrap();
+        assert!(!load(dir.path()).merge_fast_forward, "missing field");
+        for (value, on) in [
+            ("true", true),
+            ("false", false),
+            (r#""true""#, false),
+            ("1", false),
+            ("null", false),
+        ] {
+            std::fs::write(
+                dir.path().join(FILE),
+                format!(r#"{{"merge_fast_forward": {value}, "recent": ["/a"]}}"#),
+            )
+            .unwrap();
+            let s = load(dir.path());
+            assert_eq!(s.merge_fast_forward, on, "{value}");
+            assert_eq!(s.recent, vec!["/a".to_string()], "{value}");
+        }
+        let on = Settings {
+            merge_fast_forward: true,
+            ..Settings::default()
+        };
+        assert!(needs_sync(&Settings::default(), &on));
+        save(dir.path(), &on, true).unwrap();
+        assert_eq!(load(dir.path()), on);
     }
 
     #[test]

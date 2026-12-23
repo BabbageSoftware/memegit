@@ -11,6 +11,7 @@ const commands = vi.hoisted(() => ({
   settingsGet: vi.fn(),
   settingsSetTheme: vi.fn(),
   settingsSetGraphCommitLimit: vi.fn(),
+  settingsSetMergeFastForward: vi.fn(),
   promptCurrent: vi.fn(() => Promise.resolve([])),
   promptAnswer: vi.fn(() => Promise.resolve(null)),
 }));
@@ -30,6 +31,7 @@ import { confirm } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { PromptLayer, resetPromptsForTests } from "../remotes/PromptDialog";
 import { SettingsDialog } from "./SettingsDialog";
+import { resetFastForwardForTests, startFastForward, useFastForward } from "./fastForward";
 import { chooseTheme, resetTheme, startTheme } from "./theme";
 
 /** A stand-in for the OS theme as the web view sees it. */
@@ -55,10 +57,12 @@ beforeEach(() => {
     addEventListener: (_: string, cb: () => void) => osListeners.push(cb),
     removeEventListener: (_: string, cb: () => void) => (osListeners = osListeners.filter((l) => l !== cb)),
   }));
-  commands.settingsGet.mockResolvedValue({ theme: "System", graph_commit_limit: 1000 });
+  commands.settingsGet.mockResolvedValue({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: false });
   commands.settingsSetTheme.mockResolvedValue(null);
   commands.settingsSetGraphCommitLimit.mockResolvedValue(null);
+  commands.settingsSetMergeFastForward.mockResolvedValue(null);
   resetTheme();
+  resetFastForwardForTests();
   delete document.documentElement.dataset.theme;
 });
 afterEach(() => {
@@ -103,7 +107,7 @@ test("choosing Dark sets data-theme and persists it", async () => {
 });
 
 test("a saved theme read at launch is applied", async () => {
-  commands.settingsGet.mockResolvedValue({ theme: "Dark", graph_commit_limit: 1000 });
+  commands.settingsGet.mockResolvedValue({ theme: "Dark", graph_commit_limit: 1000, merge_fast_forward: false });
   startTheme(vi.fn());
   await settle();
   expect(theme()).toBe("dark");
@@ -146,12 +150,15 @@ test("the settings dialog traps Tab, closes on Escape, restores focus and is ine
   const close = screen.getByRole("button", { name: "Close" });
   const limit = screen.getByRole("textbox", { name: "Commits loaded per repository" });
   const apply = screen.getByRole("button", { name: "Apply" });
+  const fastForward = screen.getByRole("checkbox", { name: "Fast-forward merges when possible" });
   expect(document.activeElement).toBe(system);
   fireEvent.keyDown(system, { key: "Tab" });
   expect(document.activeElement).toBe(limit);
   fireEvent.keyDown(limit, { key: "Tab" });
   expect(document.activeElement).toBe(apply);
   fireEvent.keyDown(apply, { key: "Tab" });
+  expect(document.activeElement).toBe(fastForward);
+  fireEvent.keyDown(fastForward, { key: "Tab" });
   expect(document.activeElement).toBe(close);
   fireEvent.keyDown(close, { key: "Tab" });
   expect(document.activeElement).toBe(system);
@@ -295,4 +302,67 @@ test("an out-of-range commit limit is refused with a message and left as typed",
   await settle();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(commands.settingsSetGraphCommitLimit).toHaveBeenCalledWith(2000);
+});
+
+const HELP =
+  "Off: a merge always makes a merge commit, so the merged branch stays visible in the history. On: when the current branch has nothing of its own, it just moves forward.";
+
+test("the fast-forward checkbox shows the saved setting, with its label and help, and saves a change", async () => {
+  const report = vi.fn();
+  render(<SettingsDialog onClose={() => {}} onError={report} />);
+  await settle();
+  const box = screen.getByRole("checkbox", { name: "Fast-forward merges when possible" }) as HTMLInputElement;
+  expect(box.type).toBe("checkbox");
+  expect(box.checked).toBe(false);
+  expect(box.labels?.[0]?.textContent).toBe("Fast-forward merges when possible");
+  expect(document.getElementById(box.getAttribute("aria-describedby")!)!.textContent).toBe(HELP);
+
+  // Checked once the core has saved it.
+  let saved!: () => void;
+  commands.settingsSetMergeFastForward.mockReturnValueOnce(new Promise<null>((r) => (saved = () => r(null))));
+  fireEvent.click(box);
+  expect(commands.settingsSetMergeFastForward).toHaveBeenCalledWith(true);
+  expect(box.checked).toBe(false);
+  await act(async () => saved());
+  await settle();
+  expect(box.checked).toBe(true);
+
+  // A failed save changes nothing and is reported.
+  commands.settingsSetMergeFastForward.mockRejectedValueOnce({ kind: "Io", message: "Could not save settings.", detail: null });
+  fireEvent.click(box);
+  await settle();
+  expect(commands.settingsSetMergeFastForward).toHaveBeenLastCalledWith(false);
+  expect(box.checked).toBe(true);
+  expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: "Could not save settings." }));
+});
+
+test("the fast-forward checkbox is checked when the saved setting is on", async () => {
+  commands.settingsGet.mockResolvedValue({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: true });
+  render(<SettingsDialog onClose={() => {}} />);
+  await settle();
+  expect((screen.getByRole("checkbox", { name: "Fast-forward merges when possible" }) as HTMLInputElement).checked).toBe(true);
+});
+
+test("the fast-forward setting read at launch is held; a choice made before the read answers wins", async () => {
+  let seen: boolean[] = [];
+  function Probe() {
+    seen.push(useFastForward());
+    return null;
+  }
+  render(<Probe />);
+  commands.settingsGet.mockResolvedValue({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: true });
+  startFastForward(vi.fn());
+  await settle();
+  expect(seen.at(-1)).toBe(true);
+  // A read started before a choice never undoes it.
+  seen = [];
+  let answer!: (s: unknown) => void;
+  commands.settingsGet.mockReturnValueOnce(new Promise((r) => (answer = r)));
+  startFastForward(vi.fn());
+  const { chooseFastForward } = await import("./fastForward");
+  chooseFastForward(false, vi.fn());
+  await settle();
+  await act(async () => answer({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: true }));
+  await settle();
+  expect(seen.at(-1)).toBe(false);
 });
