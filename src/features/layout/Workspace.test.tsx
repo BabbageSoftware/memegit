@@ -511,12 +511,12 @@ test("the graph column's width reaches the History section as a variable", async
   await frame();
   await frame();
   await frame();
-  // One lane: 8 + 14; 800 px wide: author and date are drawn.
-  expect(history().style.getPropertyValue("--mg-graph-col")).toBe("22px");
+  // One lane: the least, 56 px; 800 px wide: author and date are drawn.
+  expect(history().style.getPropertyValue("--mg-graph-col")).toBe("56px");
   expect(history().hasAttribute("data-meta")).toBe(false);
   // A render of the workspace leaves it in place.
   fireEvent.keyDown(screen.getByRole("separator", { name: "Resize branch column" }), { key: "ArrowRight" });
-  expect(history().style.getPropertyValue("--mg-graph-col")).toBe("22px");
+  expect(history().style.getPropertyValue("--mg-graph-col")).toBe("56px");
 });
 
 /** A 2D context that records the texts drawn since the last clear. */
@@ -655,4 +655,14 @@ test("every text field shows the same focus mark, and a focused divider fills it
   const branch = screen.getByRole("separator", { name: "Resize branch column" }).className.split(" ");
   expect(branch).toContain("hover:bg-accent");
   expect(branch).toContain("hover:bg-clip-border");
+});
+
+test("the graph's scrollbar width reaches the History section as a variable", async () => {
+  textCanvas();
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(815);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  await frame();
+  await frame();
+  expect(history().style.getPropertyValue("--mg-scrollbar")).toBe("15px");
 });

@@ -20,6 +20,11 @@ export const ROW_HEIGHT = 28;
 export const LANE_WIDTH = 14;
 /** The graph column never takes more than this share of what the branch column leaves. */
 const MAX_GRAPH_SHARE = 0.4;
+/**
+ * The graph column's least width, whatever the lanes seen: its caption stays whole and a
+ * band shows in a straight history. The share above still wins in a narrow graph.
+ */
+export const GRAPH_MIN = 56;
 export const DOT_RADIUS = 4.5;
 export const AUTHOR_WIDTH = 140;
 export const DATE_WIDTH = 84;
@@ -33,7 +38,7 @@ export const REFS_DEFAULT = 160;
 /** A row's band, from its dot to the graph column's edge, is its lane's colour at this opacity. */
 const BAND_ALPHA = 0.16;
 /** The bar in the lane's colour where the message column starts. */
-const BAR_WIDTH = 2;
+export const BAR_WIDTH = 2;
 /** Author and date are drawn only while the subject keeps at least this much room. */
 const SUBJECT_MIN = 120;
 /** `+0`…`+99`, built once: the count of labels left out of the branch column. */
@@ -130,10 +135,12 @@ export function visibleRange(scrollTop: number, height: number, rowCount: number
 
 /**
  * The width of the graph column for `lanes` lanes in a canvas `width` wide whose branch
- * column is `refsWidth` wide; never below 0 (a window narrower than the branch column).
+ * column is `refsWidth` wide: room for the lanes, at least `GRAPH_MIN`, at most
+ * `MAX_GRAPH_SHARE` of what the branch column leaves; never below 0 (a window narrower
+ * than the branch column).
  */
 export function graphColumnWidth(lanes: number, width: number, refsWidth: number): number {
-  return Math.max(0, Math.min(PAD + lanes * LANE_WIDTH, Math.floor((width - refsWidth) * MAX_GRAPH_SHARE)));
+  return Math.min(Math.max(GRAPH_MIN, PAD + lanes * LANE_WIDTH), Math.max(0, Math.floor((width - refsWidth) * MAX_GRAPH_SHARE)));
 }
 
 /** Where the author's column starts in a canvas `width` wide. */

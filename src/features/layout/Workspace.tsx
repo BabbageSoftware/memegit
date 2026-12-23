@@ -108,13 +108,15 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     saveView(repoId, { refsCol: width });
     setRefsColWidth(width);
   };
-  // The History section: the graph writes its graph column's width on it, and whether it
-  // draws author and date (`data-meta="off"` when not, for the heading line), with no render.
+  // The History section: the graph writes its graph column's width on it, the width its
+  // scrollbar takes, and whether it draws author and date (`data-meta="off"` when not), for
+  // the heading line, with no render.
   const historyRef = useRef<HTMLElement>(null);
-  const showGraphWidth = (width: number, meta: boolean) => {
+  const showGraphWidth = (width: number, meta: boolean, scrollbar: number) => {
     const el = historyRef.current;
     if (!el) return;
     el.style.setProperty("--mg-graph-col", `${width}px`);
+    el.style.setProperty("--mg-scrollbar", `${scrollbar}px`);
     if (meta) el.removeAttribute("data-meta");
     else el.setAttribute("data-meta", "off");
   };

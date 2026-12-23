@@ -48,7 +48,7 @@ import { currentGhost, subscribeGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
 import { notifyInfo } from "../oplog/Notice";
 import type { CommitTarget } from "../refs/actions";
-import { currentBranch, drawGraph, labelAt, readTheme, REFS_DEFAULT, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme, visibleRange } from "./draw";
+import { BAR_WIDTH, currentBranch, drawGraph, GRAPH_MIN, labelAt, PAD, readTheme, REFS_DEFAULT, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme, visibleRange } from "./draw";
 import { endLine, NO_EMAIL, noneMine, olderThanLoaded, SHOWING_ALL } from "./limitText";
 import { createRowCache, type RowCache } from "./rowCache";
 
@@ -111,10 +111,11 @@ type Props = {
   /** The branch column's width, in CSS pixels (`REFS_DEFAULT` when not given). */
   refsWidth?: number;
   /**
-   * The graph column's width, or whether author and date are drawn (`meta`), changed
+   * The graph column's width, whether author and date are drawn (`meta`), or the width
+   * the scroller's scrollbar takes (`scrollbar`: 0 for an overlay scrollbar) changed
    * (first: after the first frame); never called per frame otherwise.
    */
-  onGraphWidth?: (width: number, meta: boolean) => void;
+  onGraphWidth?: (width: number, meta: boolean, scrollbar: number) => void;
   ref?: Ref<GraphHandle>;
 };
 
@@ -123,6 +124,12 @@ function headBranch(refs: Refs_Serialize | null | undefined): string | null {
   const head = refs?.head;
   return head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
 }
+
+/**
+ * Where the end line starts: where messages start, after the branch column, the graph
+ * column (at its least until the graph reports it), the bar and its padding.
+ */
+const END_LEFT = `calc(var(--mg-refs-col) + var(--mg-graph-col, ${GRAPH_MIN}px) + ${BAR_WIDTH + PAD}px)`;
 
 /** The rightmost px of the scroller, where the scrollbar is drawn: no drag starts there. */
 const SCROLLBAR = 16;
@@ -241,8 +248,8 @@ export function GraphCanvas({
         {end && (
           <p
             data-graph-end=""
-            style={{ top: `${end.row * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px`, lineHeight: `${ROW_HEIGHT}px` }}
-            className="absolute right-0 left-0 truncate px-3 text-xs text-fg-muted"
+            style={{ top: `${end.row * ROW_HEIGHT}px`, left: END_LEFT, height: `${ROW_HEIGHT}px`, lineHeight: `${ROW_HEIGHT}px` }}
+            className="absolute right-0 truncate pr-3 text-xs text-fg-muted"
           >
             {end.text}
           </p>
@@ -323,6 +330,8 @@ class GraphView {
   private graphWidth = -1;
   /** Whether author and date were drawn, as last told to the owner. */
   private meta = true;
+  /** The width the scroller's scrollbar takes, as last told to the owner. */
+  private scrollbar = 0;
 
   constructor(
     private readonly id: RepoId,
@@ -843,6 +852,8 @@ class GraphView {
     const s = this.scroller;
     const width = s.clientWidth;
     const height = s.clientHeight;
+    // Read with the sizes, before this frame writes any style: no layout forced.
+    const scrollbar = Math.max(0, s.offsetWidth - width);
     const dpr = window.devicePixelRatio || 1;
     const pixelWidth = Math.round(width * dpr);
     const pixelHeight = Math.round(height * dpr);
@@ -899,10 +910,11 @@ class GraphView {
       refsWidth: this.refsWidth,
       current: this.current,
     });
-    if (result.graphWidth !== this.graphWidth || result.meta !== this.meta) {
+    if (result.graphWidth !== this.graphWidth || result.meta !== this.meta || scrollbar !== this.scrollbar) {
       this.graphWidth = result.graphWidth;
       this.meta = result.meta;
-      this.hooks.current.onGraphWidth?.(result.graphWidth, result.meta);
+      this.scrollbar = scrollbar;
+      this.hooks.current.onGraphWidth?.(result.graphWidth, result.meta, scrollbar);
     }
     if (result.blank > 0) {
       this.blankTotal += result.blank;
