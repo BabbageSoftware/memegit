@@ -218,7 +218,7 @@ test("Cmd+Z, Enter undoes the newest step of the active repository", async () =>
   fireEvent.keyDown(document.body, { key: "z", metaKey: true });
   await settle();
   expect(commands.undoPlan).toHaveBeenCalledWith(alpha.id);
-  fireEvent.keyDown(screen.getByRole("button", { name: "Undo" }), { key: "Enter" });
+  fireEvent.keyDown(within(screen.getByRole("dialog")).getByRole("button", { name: "Undo" }), { key: "Enter" });
   await settle();
   expect(commands.undoRun).toHaveBeenCalledWith(alpha.id, 5, expect.any(String));
   expect(screen.queryByRole("dialog")).toBeNull();

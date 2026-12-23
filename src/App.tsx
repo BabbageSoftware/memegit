@@ -20,7 +20,6 @@ import { PromptLayer } from "./features/remotes/PromptDialog";
 import { closeTerminal, terminalRunning } from "./features/terminal/sessions";
 import { StatusBar } from "./features/status/StatusBar";
 import { useActiveRefs } from "./features/status/activeRefs";
-import { describeHead } from "./features/status/head";
 import { useProvideApp } from "./features/actions/context";
 import { Palette } from "./features/palette/Palette";
 import { installPaletteShortcut } from "./features/palette/shortcut";
@@ -239,13 +238,13 @@ export default function App() {
       )}
       {active ? (
         <main className="flex min-h-0 flex-1 flex-col">
-          <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3 text-sm">
-            <h1 className="min-w-0 shrink truncate font-semibold" title={active.name}>
-              {active.name}
-            </h1>
-            <p className="min-w-0 flex-1 truncate text-fg-muted">{describeHead(activeRefs?.id === active.id ? activeRefs.refs.head : active.head)}</p>
-          </header>
-          <Workspace key={active.id} repoId={active.id} name={active.name} onError={report} />
+          <Workspace
+            key={active.id}
+            repoId={active.id}
+            name={active.name}
+            head={activeRefs?.id === active.id ? activeRefs.refs.head : active.head}
+            onError={report}
+          />
         </main>
       ) : (
         <main className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1">

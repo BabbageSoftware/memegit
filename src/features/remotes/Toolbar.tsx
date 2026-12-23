@@ -1,7 +1,8 @@
 /**
- * The repository toolbar: Fetch, Pull and Push, then Branch (a new branch at HEAD) and
- * Stash (save every change, untracked files included, with an optional message). Its
- * dialogs are mounted only while open. Every button waits while another write of the
+ * The repository toolbar: the repository and HEAD, then Undo, Fetch, Pull and Push, then
+ * Branch (a new branch at HEAD), Stash (save every change, untracked files included, with
+ * an optional message) and Pop (the newest stash), then Terminal. Its dialogs are mounted
+ * only while open. Every button but Terminal waits while another write of the
  * repository runs, a fetch, pull or push included (see `ops.ts`); that run's progress
  * and Cancel are in the progress display.
  *
@@ -16,12 +17,28 @@
  * references read of its own, not the workspace's). A forced push that fails is never
  * offered again as is.
  */
-import { commands, type Refs_Serialize } from "../../ipc/bindings";
+import { useSyncExternalStore, type ComponentType } from "react";
+import { commands, type HeadState, type Refs_Serialize } from "../../ipc/bindings";
 import { toolbarActions } from "../actions/repoActions";
 import type { Action } from "../actions/types";
+import { undoAction } from "../actions/undoAction";
+import {
+  BranchIcon,
+  ChevronRightIcon,
+  FetchIcon,
+  PopIcon,
+  PullIcon,
+  PushIcon,
+  StashIcon,
+  TerminalIcon,
+  UndoIcon,
+} from "../icons/icons";
+import { chooseMember } from "../layout/panelState";
 import { write, type Workbench } from "../refs/actions";
 import { NameDialog } from "../refs/BranchDialog";
 import { useBusyTitle } from "../refs/RefMenu";
+import { describeHead } from "../status/head";
+import { stepsOf, subscribeSteps } from "../steps/store";
 
 export { pushWithForceOffer } from "./push";
 
@@ -30,26 +47,70 @@ type Props = {
   refs: Refs_Serialize | null;
   /** The repository's name, as its tab shows it. */
   name: string;
+  /** HEAD as the tab knows it, shown until the references arrive. */
+  head: HeadState | null | undefined;
 };
 
-export function Toolbar({ bench, refs, name }: Props) {
-  const busy = useBusyTitle(bench.repoId);
-  const [fetch, pull, push, branch, stash] = toolbarActions(bench, refs, name, busy);
-  const button =
-    "rounded px-2 py-0.5 text-xs text-fg-muted hover:bg-surface hover:text-fg disabled:opacity-50 disabled:hover:bg-transparent";
-  const draw = (a: Action) => (
-    <button className={button} disabled={a.disabled !== null} title={a.disabled ?? a.title} onClick={() => a.run()}>
-      {a.short ?? a.label}
+const caption = "text-[11px] leading-none text-fg-muted";
+const button =
+  "flex min-w-12 flex-col items-center justify-center gap-1 rounded px-1.5 py-1 text-fg-muted hover:bg-surface hover:text-fg disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-fg-muted";
+
+/**
+ * The one bar under the tabs: the repository's name (the page's `h1`) and HEAD (its `p`)
+ * at the left, then the buttons, each an icon over its caption. Undo follows the steps
+ * the palette's Undo follows, held by the steps store, so it asks the core for nothing of
+ * its own. Terminal shows the bottom panel's terminal; it is not a write and never waits.
+ */
+export function Toolbar({ bench, refs, name, head }: Props) {
+  const repoId = bench.repoId;
+  const busy = useBusyTitle(repoId);
+  const steps = useSyncExternalStore(subscribeSteps, () => stepsOf(repoId));
+  const undo = undoAction(repoId, steps, busy);
+  const [fetch, pull, push, branch, stash, pop] = toolbarActions(bench, refs, name, busy);
+  const terminal: Action = {
+    kind: "run",
+    id: "panel.terminal",
+    label: "Terminal",
+    title: "Show the terminal",
+    disabled: null,
+    preview: null,
+    run: () => chooseMember("terminal", repoId),
+  };
+  const draw = (a: Action, Icon: ComponentType<{ className?: string }>, text = a.short ?? a.label) => (
+    <button className={button} disabled={a.disabled !== null} title={a.disabled ?? a.title ?? a.label} onClick={() => a.run()}>
+      <Icon className="shrink-0" />
+      <span className="text-[11px] leading-none">{text}</span>
     </button>
   );
+  const divider = <span aria-hidden="true" className="mx-1 h-6 w-px shrink-0 bg-line" />;
   return (
-    <div role="toolbar" aria-label="Repository" className="flex h-8 shrink-0 items-center gap-1 border-b border-border px-2">
-      {draw(fetch)}
-      {draw(pull)}
-      {draw(push)}
-      <span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
-      {draw(branch)}
-      {draw(stash)}
+    <div role="toolbar" aria-label="Repository" className="flex h-12 shrink-0 items-center gap-1 border-b border-line bg-raised px-3">
+      <header className="flex min-w-0 flex-1 basis-0 items-center gap-2">
+        <div className="flex min-w-0 shrink flex-col gap-0.5">
+          <span className={caption}>repository</span>
+          <h1 className="min-w-0 truncate font-semibold" title={name}>
+            {name}
+          </h1>
+        </div>
+        <ChevronRightIcon className="shrink-0 text-fg-muted" />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className={caption}>branch</span>
+          <p className="min-w-0 truncate">{describeHead(refs ? refs.head : head)}</p>
+        </div>
+      </header>
+      <div className="flex shrink-0 items-center gap-0.5">
+        {draw(undo, UndoIcon, "Undo")}
+        {draw(fetch, FetchIcon)}
+        {draw(pull, PullIcon)}
+        {draw(push, PushIcon)}
+        {divider}
+        {draw(branch, BranchIcon)}
+        {draw(stash, StashIcon)}
+        {draw(pop, PopIcon)}
+        {divider}
+        {draw(terminal, TerminalIcon)}
+      </div>
+      <div className="flex-1 basis-0" />
     </div>
   );
 }

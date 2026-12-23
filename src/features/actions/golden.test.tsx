@@ -697,13 +697,19 @@ test("commit menu, while a write runs", async () => {
 
 function toolbar(refs: Refs_Serialize): Item[] {
   refsNow = refs;
-  render(<Toolbar bench={bench} refs={refs} name="alpha" />);
+  render(<Toolbar bench={bench} refs={refs} name="alpha" head={refs.head} />);
   return items(screen.getByRole("toolbar"));
 }
 
 test("toolbar, the head branch has an upstream", () => {
   expect(toolbar(withUpstream)).toMatchInlineSnapshot(`
     [
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Undo",
+        "title": "Undo…",
+      },
       {
         "danger": false,
         "disabled": false,
@@ -734,6 +740,18 @@ test("toolbar, the head branch has an upstream", () => {
         "text": "Stash",
         "title": "Save every change, untracked files included, and leave a clean working tree",
       },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Pop",
+        "title": "Pop the newest stash",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Terminal",
+        "title": "Show the terminal",
+      },
     ]
   `);
 });
@@ -741,6 +759,12 @@ test("toolbar, the head branch has an upstream", () => {
 test("toolbar, the head branch has no upstream", () => {
   expect(toolbar(noUpstream)).toMatchInlineSnapshot(`
     [
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Undo",
+        "title": "Undo…",
+      },
       {
         "danger": false,
         "disabled": false,
@@ -771,6 +795,18 @@ test("toolbar, the head branch has no upstream", () => {
         "text": "Stash",
         "title": "Save every change, untracked files included, and leave a clean working tree",
       },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Pop",
+        "title": "Pop the newest stash",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Terminal",
+        "title": "Show the terminal",
+      },
     ]
   `);
 });
@@ -778,6 +814,12 @@ test("toolbar, the head branch has no upstream", () => {
 test("toolbar, no commit yet", () => {
   expect(toolbar(unborn)).toMatchInlineSnapshot(`
     [
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Undo",
+        "title": "Undo…",
+      },
       {
         "danger": false,
         "disabled": false,
@@ -808,6 +850,18 @@ test("toolbar, no commit yet", () => {
         "text": "Stash",
         "title": "Save every change, untracked files included, and leave a clean working tree",
       },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Pop",
+        "title": "No stash to pop",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Terminal",
+        "title": "Show the terminal",
+      },
     ]
   `);
 });
@@ -816,6 +870,12 @@ test("toolbar, while a write runs", async () => {
   await hold("Pushing alpha");
   expect(toolbar(withUpstream)).toMatchInlineSnapshot(`
     [
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Undo",
+        "title": "Wait for “Pushing alpha” to finish",
+      },
       {
         "danger": false,
         "disabled": true,
@@ -845,6 +905,18 @@ test("toolbar, while a write runs", async () => {
         "disabled": true,
         "text": "Stash",
         "title": "Wait for “Pushing alpha” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Pop",
+        "title": "Wait for “Pushing alpha” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Terminal",
+        "title": "Show the terminal",
       },
     ]
   `);
