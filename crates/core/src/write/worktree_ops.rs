@@ -30,6 +30,10 @@ use crate::{Repo, Result};
 /// [`WorktreeLook::commits_more`] is set.
 pub const LOOK_COMMIT_LIMIT: u32 = 10_000;
 
+/// The refusal for a path that is not a listed linked worktree: the path itself, sent by
+/// the interface, is never echoed.
+pub const NOT_LISTED: &str = "That worktree is no longer listed.";
+
 /// The refusal of a removal whose confirmation no longer describes the worktree.
 pub const STALE: &str = "The worktree changed since you confirmed. Open the dialog again.";
 
@@ -206,7 +210,7 @@ fn linked_at(gix: &gix::Repository, path: &str) -> Result<Worktree> {
     worktrees::read(gix)
         .into_iter()
         .find(|w| !w.info.is_main && w.folder.to_str() == Some(path) && w.info.path == path)
-        .ok_or_else(|| refused(format!("There is no linked worktree at {path} now.")))
+        .ok_or_else(|| refused(NOT_LISTED))
 }
 
 /// The other worktree branch `name` is checked out in, if any: `(path, is_main)`.
@@ -369,15 +373,23 @@ impl RepoWriter {
         delete_branch: bool,
         confirmed: &WorktreeLook,
     ) -> Result<()> {
-        // Only ever the branch the dialog named: a differing one refuses in the turn.
-        let branch = confirmed.branch.clone();
+        // Checked before a step exists, so a step's title and record hold only what the
+        // worktree list gives: the path as listed, and the dialog's branch only when it is
+        // that worktree's. Checked again in the turn.
+        let listed = linked_at(&self.repo().gix_for_read()?, path)?;
+        if listed.info.branch != confirmed.branch {
+            return Err(refused(STALE));
+        }
+        // Only ever the branch the dialog named.
+        let branch = listed.info.branch.clone();
         let spec = StepSpec {
             kind: StepKind::WorktreeRemove,
             args: StepArgs::WorktreeRemove {
-                path: path.into(),
+                path: listed.info.path.clone(),
                 branch: branch.clone(),
                 delete_branch: delete_branch && branch.is_some(),
                 changed: confirmed.changed,
+                submodules: confirmed.submodules,
             },
         };
         self.step(spec, async |turn| {

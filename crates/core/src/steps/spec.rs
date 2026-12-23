@@ -75,12 +75,14 @@ pub(crate) enum StepArgs {
         created: bool,
     },
     /// The linked worktree removed, as listed; its branch then, whether the step deletes
-    /// it, and how many uncommitted files the confirmation named (lost for good).
+    /// it, and how many uncommitted files and checked-out submodules the confirmation
+    /// named (lost for good).
     WorktreeRemove {
         path: String,
         branch: Option<String>,
         delete_branch: bool,
         changed: u32,
+        submodules: u32,
     },
     /// The branch a push or a pull of a named branch acts on, as given; empty when there
     /// was no such branch when the step started.

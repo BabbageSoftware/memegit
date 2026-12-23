@@ -31,6 +31,11 @@ const MAX_PUBLIC: u64 = 4096;
 
 pub const EXISTS: &str = "memegit already has an SSH key. Remove it first to make a new one.";
 
+/// Said when a key GitHub accepted could not be put in place: it is listed there, unused.
+/// The same sentence as the GitHub section's after a removal.
+pub const STILL_LISTED: &str =
+    "The key is still listed on GitHub. Delete it there: github.com/settings/keys.";
+
 /// The private key's path in `dir`.
 pub fn private_path(dir: &Path) -> PathBuf {
     dir.join(KEY_FILE)
@@ -74,17 +79,18 @@ fn remove_file(path: &Path) -> std::io::Result<()> {
 
 /// Makes a pending key pair in `dir` (created with mode `0700` when missing) and returns
 /// its public key's line; [`commit`] puts it in place, [`discard`] deletes it. Refused,
-/// touching nothing, when the key (either file, even as a link) is there already. A
+/// touching nothing, when the private key is there already (even as a link). A public
+/// half alone is not a key (a commit stopped between its two renames) and is deleted. A
 /// pending pair left from before is replaced. On any failure nothing of the new pair is
 /// left.
 pub fn generate(dir: &Path) -> Result<String> {
-    if std::fs::symlink_metadata(private_path(dir)).is_ok()
-        || std::fs::symlink_metadata(public_path(dir)).is_ok()
-    {
+    if std::fs::symlink_metadata(private_path(dir)).is_ok() {
         return Err(CoreError::new(ErrorKind::Busy, EXISTS));
     }
     os::private_folder(dir)
         .map_err(|e| io("Could not create memegit's folder for its SSH key.", e))?;
+    remove_file(&public_path(dir))
+        .map_err(|e| io("Could not delete memegit's unfinished SSH key.", e))?;
     // Never added to GitHub: an attempt that did not finish.
     let _ = discard(dir);
     let (private, public) = (pending_private_path(dir), pending_public_path(dir));
@@ -100,13 +106,17 @@ pub fn generate(dir: &Path) -> Result<String> {
 }
 
 /// Puts the pending pair in place as the key: the public half first, so the private key
-/// (what makes a key exist) arrives last.
+/// (what makes a key exist) arrives last. Called once GitHub has accepted the key: a
+/// failure says it is listed there.
 pub fn commit(dir: &Path) -> Result<()> {
     let placed = std::fs::rename(pending_public_path(dir), public_path(dir))
         .and_then(|()| std::fs::rename(pending_private_path(dir), private_path(dir)));
     placed.map_err(|e| {
         let _ = remove(dir);
-        io("Could not put memegit's new SSH key in place.", e)
+        io(
+            format!("Could not put memegit's new SSH key in place. {STILL_LISTED}"),
+            e,
+        )
     })
 }
 
@@ -285,17 +295,42 @@ mod tests {
         let err = generate(&dir).unwrap_err();
         assert_eq!(err.message, EXISTS);
         assert_eq!(std::fs::read(private_path(&dir)).unwrap(), before);
+    }
 
-        // A public half alone blocks it too.
-        let (_tmp2, other) = key_dir();
-        std::fs::create_dir(&other).unwrap();
-        std::fs::write(public_path(&other), "mine").unwrap();
-        assert_eq!(generate(&other).unwrap_err().message, EXISTS);
+    #[test]
+    fn a_lone_public_half_is_not_a_key_and_the_next_key_replaces_it() {
+        // As after a crash between the commit's two renames.
+        let (_tmp, dir) = key_dir();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(public_path(&dir), "left over").unwrap();
+        assert!(!exists(&dir));
+        let line = generate(&dir).unwrap();
+        assert!(!public_path(&dir).exists());
+        commit(&dir).unwrap();
+        assert!(exists(&dir));
         assert_eq!(
-            std::fs::read_to_string(public_path(&other)).unwrap(),
-            "mine"
+            std::fs::read_to_string(public_path(&dir)).unwrap().trim(),
+            line
         );
-        assert!(!exists(&other));
+    }
+
+    #[test]
+    fn a_commit_that_fails_says_the_key_is_listed_on_github() {
+        let (_tmp, dir) = key_dir();
+        let line = generate(&dir).unwrap();
+        // The private key's name is taken by a folder that cannot be replaced.
+        std::fs::create_dir_all(private_path(&dir).join("x")).unwrap();
+        let err = commit(&dir).unwrap_err();
+        let shown = format!("{} {}", err.message, err.detail.unwrap_or_default());
+        assert!(
+            err.message.ends_with(
+                "The key is still listed on GitHub. Delete it there: github.com/settings/keys."
+            ),
+            "{shown}"
+        );
+        let key = line.split_whitespace().nth(1).unwrap();
+        assert!(!shown.contains(key), "{shown}");
+        assert!(!shown.contains("PRIVATE KEY"), "{shown}");
     }
 
     #[test]

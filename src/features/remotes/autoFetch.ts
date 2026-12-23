@@ -41,6 +41,8 @@ const listeners = new Set<() => void>();
 let started = false;
 let report: (e: unknown) => void = () => {};
 let onVisibility: (() => void) | null = null;
+/** The first frame has been shown: only then does the core hear the window's visibility. */
+let framed = false;
 
 function set(id: RepoId, status: { failing: boolean; last_fetched_ms?: number | null; log_entry?: number | null }) {
   known.add(id);
@@ -59,7 +61,8 @@ function subscribe(cb: () => void): () => void {
 
 /**
  * Listens for the core's fetch status and failures, and tells it when the window is
- * shown or hidden. Once per run; `onError` hears a command that failed.
+ * shown or hidden, from the first frame on ([`autoFetchAfterFirstFrame`]). Once per run;
+ * `onError` hears a command that failed.
  */
 export function startAutoFetch(onError: (e: unknown) => void): void {
   if (started) return;
@@ -68,14 +71,23 @@ export function startAutoFetch(onError: (e: unknown) => void): void {
   events.fetchStatusChanged.listen(({ payload }) => set(payload.id, payload.status)).catch(onError);
   events.autoFetchFailed.listen(({ payload }) => notifyAutoFetchFailed(payload.id, payload.error)).catch(onError);
   onVisibility = () => {
+    if (!framed) return;
     commands.windowVisible(document.visibilityState !== "hidden").then(
       () => {},
       (e) => onError(toCoreError(e)),
     );
   };
-  // The window is up: the timer may start.
-  onVisibility();
   document.addEventListener("visibilitychange", onVisibility);
+}
+
+/**
+ * The first frame has been shown: the core hears the window's visibility from now on,
+ * and its timer may start. Before, no fetch competes with the launch. Once.
+ */
+export function autoFetchAfterFirstFrame(): void {
+  if (framed) return;
+  framed = true;
+  onVisibility?.();
 }
 
 /** The one notification of a failure streak: kept out of the status bar's receipt. */
@@ -133,4 +145,5 @@ export function resetAutoFetchForTests(): void {
   report = () => {};
   if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
   onVisibility = null;
+  framed = false;
 }

@@ -111,8 +111,11 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
             replaces,
         )
     };
-    // Failed before Git's fetch ran: logged under the fetch it was going to run.
+    // Failed before Git's fetch ran: logged under the fetch it was going to run. Its words
+    // leave the core redacted as the log line is, as a failure of Git's fetch does.
     let failed_early = |args: &[String], mut e: CoreError| {
+        e.message = turn.runner().redact(&e.message);
+        e.detail = e.detail.as_deref().map(|d| turn.runner().redact(d));
         let output = match &e.detail {
             Some(detail) => format!("{}\n{detail}", e.message),
             None => e.message.clone(),

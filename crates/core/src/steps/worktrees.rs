@@ -139,7 +139,10 @@ pub(super) fn undo_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusa
         ),
         checks,
     )];
-    let mut lines = vec![line(format!("Removes the worktree at {folder}."))];
+    // Ignored files are not refused by `git worktree remove`: they go with the folder.
+    let mut lines = vec![line(format!(
+        "Removes the worktree at {folder}, with everything in it."
+    ))];
     if *created {
         actions.push(action(
             git(
@@ -161,6 +164,7 @@ pub(super) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
         branch,
         delete_branch,
         changed,
+        submodules,
     } = &ctx.spec.args
     else {
         return not_supported();
@@ -231,6 +235,13 @@ pub(super) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
         lines.push(line(
             "Files that were not committed in it do not come back.",
         ));
+    }
+    match *submodules {
+        0 => {}
+        1 => lines.push(line("1 submodule checked out in it does not come back.")),
+        n => lines.push(line(format!(
+            "{n} submodules checked out in it do not come back."
+        ))),
     }
     Ok(Planned {
         notes,

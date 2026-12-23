@@ -513,3 +513,36 @@ async fn a_failure_before_git_fetch_runs_is_one_line_of_the_streak() {
     assert!(log[0].automatic);
     assert!(!log[0].output.is_empty());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failure_before_git_fetches_is_redacted_where_it_leaves_the_core() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    // A references file Git reads past but the in-process read refuses, its error naming
+    // the file's path; a part of that path is a secret the log knows, which every text
+    // leaving the core must lose.
+    let packed = local.path().join(".git/packed-refs");
+    let _ = std::fs::remove_file(&packed);
+    std::fs::create_dir(&packed).unwrap();
+    let secret = local
+        .path()
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let (writer, oplog) = local.writer();
+    oplog.add_redaction(secret.clone());
+    let outcome = writer.background_fetch(None, &CancelToken::new()).await;
+    let BackgroundFetch::Failed(e) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let shown = format!("{} {}", e.message, e.detail.clone().unwrap_or_default());
+    assert_eq!(e.message, "Could not read the references.");
+    assert!(shown.contains("[redacted]"), "{shown}");
+    assert!(!shown.contains(&secret), "{shown}");
+    assert!(e.log_entry.is_some());
+    assert!(oplog.list().iter().all(|l| !l.output.contains(&secret)));
+}

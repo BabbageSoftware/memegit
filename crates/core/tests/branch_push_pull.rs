@@ -774,6 +774,25 @@ async fn a_symbolic_branch_is_refused_and_the_branch_it_names_never_moves() {
     assert!(!ran(&oplog, " update-ref "));
 }
 
+/// HEAD on `alias`, a symbolic reference to `main`: the toolbar's Push of the current
+/// branch is refused as a push of `alias` by name is.
+#[tokio::test(flavor = "current_thread")]
+async fn the_current_branch_when_symbolic_is_refused_as_a_named_one() {
+    let (_remote, ours, _theirs, _) = feat_on_both();
+    ours.git(&["symbolic-ref", "refs/heads/alias", "refs/heads/main"]);
+    ours.git(&["symbolic-ref", "HEAD", "refs/heads/alias"]);
+    let (writer, oplog) = ours.writer();
+    let never = CancelToken::new();
+    let err = writer
+        .push(None, None, None, ignore(), &never)
+        .await
+        .unwrap_err();
+    assert_refused(&err, SYMBOLIC);
+    let err = writer.push_target(None, &never).await.unwrap_err();
+    assert_refused(&err, SYMBOLIC);
+    assert!(!ran(&oplog, " push "));
+}
+
 /// The pull's move and its undo never follow a symbolic reference: both run `update-ref
 /// --no-deref`, and the undo is refused once the branch has become a link.
 #[tokio::test(flavor = "current_thread")]

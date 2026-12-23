@@ -995,7 +995,21 @@ async fn push_plan(
                 Err(e) => return Err(e),
             }
         }
-        (None, HeadState::Branch(name)) => name,
+        // The current branch goes through the same refusals as a named one: the branch
+        // HEAD names itself, not the one a chain of links ends at.
+        (None, HeadState::Branch(name)) => {
+            let gix = turn.repo().gix_for_read()?;
+            let direct = gix
+                .find_reference("HEAD")
+                .ok()
+                .and_then(|head| match head.target() {
+                    gix::refs::TargetRef::Symbolic(to) => Some(to.shorten().to_string()),
+                    gix::refs::TargetRef::Object(_) => None,
+                })
+                .unwrap_or_else(|| name.clone());
+            find_branch(&gix, &direct)?;
+            name
+        }
         (None, HeadState::Detached(_)) => {
             return Err(refused(
                 "HEAD is detached (not on a branch), so there is no branch to push. \
