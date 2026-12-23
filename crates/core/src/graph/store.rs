@@ -1184,14 +1184,15 @@ impl<'a> Walk<'a> {
 /// The commit the upstream of local branch `branch` points at: the reference
 /// `branch.<name>.merge` names when `branch.<name>.remote` is `.` (a local branch),
 /// otherwise its remote-tracking reference. `None` when no upstream is configured, the
-/// remote or the reference does not exist, or anything on the way fails.
+/// remote or the reference does not exist, or anything on the way fails, and when
+/// `branch.<name>.remote` is not UTF-8 (gix's lookups panic on it; it counts as unset).
 fn upstream_of(gix: &gix::Repository, branch: &gix::refs::FullNameRef) -> Option<ObjectId> {
     use gix::remote::Direction;
-    let local = gix
-        .config_snapshot()
-        .plumbing()
-        .string_by("branch", Some(branch.shorten()), "remote")
-        .is_some_and(|remote| remote.as_slice() == b".");
+    let settings = crate::read::refs::upstream_settings(gix, branch.shorten());
+    if !settings.remote_is_text {
+        return None;
+    }
+    let local = settings.remote_is(".");
     let name = if local {
         gix.branch_remote_ref_name(branch, Direction::Fetch)?.ok()?
     } else {

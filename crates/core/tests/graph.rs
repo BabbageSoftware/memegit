@@ -1549,3 +1549,26 @@ fn nothing_is_outside_the_scope_when_the_walk_ends_on_an_error() {
         assert!(!current.outside_scope(&off), "exact: {exact}");
     }
 }
+
+/// A `branch.main.remote` that is not UTF-8 (written by hand): the current branch's graph
+/// is read without a panic, its upstream treated as unset.
+#[test]
+fn current_branch_reads_a_branch_remote_that_is_not_utf8_as_unset() {
+    use std::io::Write;
+    for exact in [false, true] {
+        let t = TestRepo::new();
+        t.write("a.txt", b"a\n");
+        let tip = t.commit("a");
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(t.path().join(".git/config"))
+            .unwrap()
+            .write_all(b"[branch \"main\"]\n\tremote = o\xff\n\tmerge = refs/heads/main\n")
+            .unwrap();
+        let store = scoped(&t.repo(), GraphScope::CurrentBranch, ALL, exact);
+        assert!(store.error().is_none(), "exact: {exact}");
+        let rows = all_rows(&store);
+        assert_eq!(rows.len(), 1, "exact: {exact}");
+        assert_eq!(rows[0].oid, tip, "exact: {exact}");
+    }
+}

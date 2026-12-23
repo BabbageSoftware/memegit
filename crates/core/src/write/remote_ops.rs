@@ -398,7 +398,7 @@ impl RepoWriter {
                     Some(active) => Some((active.clone(), format!("refs/heads/{branch}"))),
                     // No remote at all: only a local upstream (`.`), which Git reads without
                     // contacting anything. Any other value is never handed to Git to read.
-                    None if settings.remote.as_deref() == Some(".") && named => None,
+                    None if settings.remote_is(".") && named => None,
                     None => {
                         return Err(refused(
                             "There is no remote to pull from. Add a remote first.",

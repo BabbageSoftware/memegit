@@ -2,7 +2,7 @@
 
 use std::collections::BinaryHeap;
 
-use gix::bstr::BStr;
+use gix::bstr::{BStr, BString};
 use gix::hash::ObjectId;
 use gix::refs::FullNameRef;
 use gix::revwalk::graph::Commit;
@@ -136,12 +136,14 @@ pub fn list(repo: &Repo) -> Result<Refs> {
             continue;
         };
         let name = short(reference.name());
-        let tracking = tracking_name(&gix, reference.name());
         let settings = upstream_settings(&gix, reference.name().shorten());
+        // Gix panics on a remote's name that is not UTF-8: such a value is never given to it.
+        let tracking = settings
+            .remote_is_text
+            .then(|| tracking_name(&gix, reference.name()))
+            .flatten();
         let upstream_configured = settings.configured();
-        let upstream_remote = settings
-            .remote
-            .filter(|r| r == "." || remote_names.contains(r));
+        let upstream_remote = carried_remote(&settings, &remote_names);
         let upstream_branch = upstream_branch(&gix, reference.name().shorten());
         let (upstream, ahead, behind) = match tracking.and_then(|t| upstream_at(&gix, &t)) {
             Some((upstream_name, upstream_id)) => {
@@ -194,9 +196,7 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         HeadState::Unborn(name) if unborn_has_upstream(&gix, name.as_str().into()) => {
             let settings = upstream_settings(&gix, name.as_str().into());
             upstream_branch(&gix, name.as_str().into()).map(|branch| UnbornUpstream {
-                remote: settings
-                    .remote
-                    .filter(|r| r == "." || remote_names.contains(r)),
+                remote: carried_remote(&settings, &remote_names),
                 branch,
             })
         }
@@ -232,6 +232,20 @@ pub(crate) fn active_remote(gix: &gix::Repository, names: &[String]) -> Option<S
         });
     let chosen = chosen.as_ref().and_then(|v| std::str::from_utf8(v).ok());
     choose_active_remote(chosen, names)
+}
+
+/// `settings.remote` as [`BranchInfo::upstream_remote`] carries it: when it is, byte for
+/// byte, `.` or one of `remote_names`; `None` for anything else, a value that is not UTF-8
+/// included.
+fn carried_remote(settings: &UpstreamSettings, remote_names: &[String]) -> Option<String> {
+    let remote = settings.remote.as_ref()?;
+    if remote.as_slice() == b"." {
+        return Some(".".into());
+    }
+    remote_names
+        .iter()
+        .find(|n| n.as_bytes() == remote.as_slice())
+        .cloned()
 }
 
 /// The configured remotes' names, sorted; one that is not text is left out.
@@ -318,12 +332,16 @@ pub(crate) fn unborn_has_upstream(gix: &gix::Repository, name: &BStr) -> bool {
 
 /// A local branch's upstream as its configuration states it, whether or not Git can
 /// resolve it to a reference (it cannot when the remote is gone, is an address, or its
-/// fetch refspec does not cover the branch).
+/// fetch refspec does not cover the branch). Raw bytes: untrusted, only compared.
 pub(crate) struct UpstreamSettings {
-    /// `branch.<name>.remote`; `.` for a local upstream.
-    pub remote: Option<String>,
-    /// `branch.<name>.merge`.
-    pub merge: Option<String>,
+    /// `branch.<name>.remote` (the last value), byte for byte; `.` for a local upstream.
+    pub remote: Option<BString>,
+    /// Every value of `branch.<name>.remote` is UTF-8 (or there is none). Gix's own
+    /// upstream lookups panic on one that is not, so they are asked only when this holds;
+    /// otherwise the remote counts as unset wherever it would be carried or resolved.
+    pub remote_is_text: bool,
+    /// `branch.<name>.merge`, byte for byte.
+    pub merge: Option<BString>,
 }
 
 impl UpstreamSettings {
@@ -333,21 +351,29 @@ impl UpstreamSettings {
     pub fn configured(&self) -> bool {
         self.remote.is_some() || self.merge.is_some()
     }
+
+    /// Whether `branch.<name>.remote` is `name`, byte for byte.
+    pub fn remote_is(&self, name: &str) -> bool {
+        self.remote
+            .as_ref()
+            .is_some_and(|r| r.as_slice() == name.as_bytes())
+    }
 }
 
 /// `branch.<name>.remote` and `.merge`, from the configuration (every file Git reads, as
-/// Git's own upstream lookup does).
+/// Git's own upstream lookup does), read once each as bytes.
 pub(crate) fn upstream_settings(gix: &gix::Repository, name: &BStr) -> UpstreamSettings {
     let config = gix.config_snapshot();
-    let value = |key: &str| {
-        config
-            .plumbing()
-            .string_by("branch", Some(name), key)
-            .map(|v| lossy(v.as_ref()))
-    };
+    let plumbing = config.plumbing();
+    let remotes = plumbing.strings_by("branch", Some(name), "remote");
+    let remote_is_text = remotes
+        .iter()
+        .flatten()
+        .all(|v| std::str::from_utf8(v.as_ref()).is_ok());
     UpstreamSettings {
-        remote: value("remote"),
-        merge: value("merge"),
+        remote: remotes.and_then(|mut v| v.pop()),
+        remote_is_text,
+        merge: plumbing.string_by("branch", Some(name), "merge"),
     }
 }
 

@@ -1211,3 +1211,140 @@ fn with_no_remote_a_configured_upstream_with_no_reference_is_read_as_configured_
         assert_eq!(main.upstream, None, "{remote}");
     }
 }
+
+// ---- a `branch.<b>.remote` that is not UTF-8 ----
+
+/// Appends `text` to the repository's own configuration file, byte for byte, as a person
+/// editing it by hand could.
+fn append_config(repo: &TestRepo, text: &[u8]) {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(repo.path().join(".git/config"))
+        .unwrap()
+        .write_all(text)
+        .unwrap();
+}
+
+/// `branch.main.remote = o\xff` (not UTF-8), after any earlier value.
+const NOT_UTF8_REMOTE: &[u8] = b"[branch \"main\"]\n\tremote = o\xff\n";
+
+/// A `branch.main.remote` that is not UTF-8 on a branch with commits: the references read
+/// returns (no panic), carrying no remote and no tracking branch but the upstream as
+/// configured; Fetch, Pull, Push and `push_target` treat the branch as "otherwise" (its own
+/// name on the active remote, the upstream left as it is).
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_remote_that_is_not_utf8_is_unset_for_the_read_and_otherwise_for_the_writes() {
+    let (origin, _fork, local) = two_remotes();
+    append_config(&local, NOT_UTF8_REMOTE);
+    let refs = refs::list(&local.repo()).unwrap();
+    let main = refs.locals.iter().find(|b| b.name == "main").unwrap();
+    assert_eq!(main.upstream_remote, None);
+    assert_eq!(main.upstream, None);
+    assert_eq!(main.upstream_branch.as_deref(), Some("main"));
+    assert!(main.upstream_configured);
+    assert_eq!(refs.active_remote.as_deref(), Some("origin"));
+
+    let (writer, oplog) = local.writer();
+    writer
+        .fetch(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    let new = advance(&origin, "main", "o.txt");
+    let outcome = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
+    assert_eq!(rev(&local, "HEAD"), new);
+    assert!(
+        last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"),
+        "{}",
+        logged(&oplog)
+    );
+
+    local.write("m.txt", b"m\n");
+    let tip = local.commit("mine");
+    let before = local.read(".git/config");
+    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    assert_eq!(
+        (target.remote.as_str(), target.branch.as_str()),
+        ("origin", "main")
+    );
+    assert_eq!(target.tracking, "origin/main");
+    assert!(!target.sets_upstream);
+    writer
+        .push(None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&origin, "refs/heads/main"), tip);
+    assert!(
+        last_command(&oplog, " push ").ends_with(
+            " push --progress --porcelain --no-follow-tags -- origin \
+             refs/heads/main:refs/heads/main"
+        ),
+        "{}",
+        logged(&oplog)
+    );
+    assert_eq!(local.read(".git/config"), before);
+}
+
+/// The same on a branch with no commits yet: the read returns with no remote carried, and
+/// Pull takes the branch's own name from the active remote.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unborn_branch_remote_that_is_not_utf8_is_unset_for_the_read_and_the_pull() {
+    use memegit_core::read::refs::UnbornUpstream;
+    let (remote, first, _) = remote_with_main_and_other();
+    let ours = TestRepo::new();
+    ours.git(&["remote", "add", "origin", &remote.url()]);
+    append_config(&ours, NOT_UTF8_REMOTE);
+    ours.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    let refs = refs::list(&ours.repo()).unwrap();
+    assert_eq!(
+        refs.unborn_upstream,
+        Some(UnbornUpstream {
+            remote: None,
+            branch: "main".into()
+        })
+    );
+    let (writer, oplog) = ours.writer();
+    let outcome = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
+    assert_eq!(rev(&ours, "main"), first);
+    assert!(last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"));
+}
+
+/// An active remote named `o\u{FFFD}` is not the upstream's remote when `branch.main.remote`
+/// holds the bytes `o\xff` (which a lossy copy would turn into that name): compared byte
+/// for byte, the branch is "otherwise".
+#[tokio::test(flavor = "current_thread")]
+async fn a_remote_named_like_the_lossy_copy_is_not_matched_by_the_raw_bytes() {
+    const LOOKALIKE: &str = "o\u{FFFD}";
+    let (_origin, fork, local) = two_remotes();
+    local.git(&["remote", "add", LOOKALIKE, &fork.url()]);
+    local.git(&["fetch", "-q", LOOKALIKE]);
+    set_key(&local, LOOKALIKE);
+    append_config(&local, NOT_UTF8_REMOTE);
+    let refs = refs::list(&local.repo()).unwrap();
+    assert_eq!(refs.active_remote.as_deref(), Some(LOOKALIKE));
+    let main = refs.locals.iter().find(|b| b.name == "main").unwrap();
+    assert_eq!(main.upstream_remote, None);
+
+    let (writer, oplog) = local.writer();
+    let target = writer.push_target(&CancelToken::new()).await.unwrap();
+    assert_eq!(target.remote, LOOKALIKE);
+    assert!(!target.sets_upstream);
+    writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert!(
+        last_command(&oplog, " pull")
+            .ends_with(&format!(" pull --progress -- '{LOOKALIKE}' refs/heads/main")),
+        "{}",
+        logged(&oplog)
+    );
+}
