@@ -86,22 +86,25 @@ function offerForce(repoId: RepoId, name: string, refused: CoreError, refusedAt:
         notifyError({ ...refused, message: `${refused.message} There is no copy of ${target.tracking} to lease on: fetch first.` });
         return;
       }
-      const head = JSON.stringify(refs.head);
-      const local = headOid(refs);
-      const branch = oneLine(headName(refs.head));
+      // What is pushed, as the core decides it: the push target's source and its commit.
+      const local = target.source_oid;
+      const branch = oneLine(target.source);
       const remoteBranch = oneLine(`${target.remote}/${target.branch}`);
-      // Withdrawn when the subject moves: HEAD, the branch, or the remote-tracking branch;
-      // and when where the push goes may have changed: the active remote, or the head
-      // branch's configured upstream (remote or branch).
-      const watch = watchRefs(
-        repoId,
-        (now) =>
-          JSON.stringify(now.head) === head &&
-          headOid(now) === local &&
-          (now.remotes.find((r) => r.name === target.tracking)?.oid ?? null) === lease &&
-          now.active_remote === target.remote &&
-          destinationInputs(now) === inputs,
-      );
+      // Withdrawn when the subject moves: HEAD is no longer on the source, the source
+      // moved, or the remote-tracking branch moved; and when where the push goes may have
+      // changed: the active remote, or the head branch's configured upstream (remote or
+      // branch).
+      const still = (now: Refs_Serialize) =>
+        headName(now.head) === target.source &&
+        "Branch" in now.head &&
+        headOid(now) === local &&
+        (now.remotes.find((r) => r.name === target.tracking)?.oid ?? null) === lease &&
+        now.active_remote === target.remote &&
+        destinationInputs(now) === inputs;
+      // The two reads disagree (HEAD or the branch moved between them): nothing is asked;
+      // the notice stays until a read shows where the push would go now.
+      if (!still(refs)) return;
+      const watch = watchRefs(repoId, still);
       return confirm({
         title: `Force push ${branch} to ${remoteBranch}?`,
         body:
@@ -123,7 +126,9 @@ function offerForce(repoId: RepoId, name: string, refused: CoreError, refusedAt:
         watch.stop();
         if (!yes || watch.signal.aborted) return;
         dismiss();
-        return pushRepo(repoId, name, { lease, remote: target.remote, branch: target.branch }).then(() => undefined);
+        return pushRepo(repoId, name, { lease, remote: target.remote, branch: target.branch, source: target.source, source_oid: target.source_oid }).then(
+          () => undefined,
+        );
       });
     },
     (e) => notifyError(toCoreError(e)),

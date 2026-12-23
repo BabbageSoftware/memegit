@@ -241,6 +241,8 @@ async fn remote_operations_run_their_templates() {
         lease,
         remote: "origin".into(),
         branch: branch.into(),
+        source: branch.into(),
+        source_oid: ours.git(&["rev-parse", "HEAD"]),
     };
     writer
         .push(None, Some(&forced(lease, "main")), ignore(), &never)

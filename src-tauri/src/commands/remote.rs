@@ -164,9 +164,10 @@ pub async fn pull(
 /// Pushes the current branch of repository `id`, setting its upstream when it has none.
 /// `forced`: force the push with `--force-with-lease`, replacing the remote branch only if
 /// it is still at the lease, the `tracking_oid` of `push_target` the person saw, and only
-/// to the remote and branch of that `push_target` (refused when the push would now go
-/// elsewhere); the interface confirms first. `PushRejected` when a push that is not forced
-/// is refused because the remote branch has commits this one does not.
+/// to the remote and branch of that `push_target`, from its `source` at its `source_oid`
+/// (refused when the push would now go elsewhere or send something else); the interface
+/// confirms first. `PushRejected` when a push that is not forced is refused because the
+/// remote branch has commits this one does not.
 #[tauri::command]
 pub async fn push(
     app: AppHandle,
