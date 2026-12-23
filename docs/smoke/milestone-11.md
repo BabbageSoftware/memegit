@@ -9,7 +9,7 @@ after seeing it: a file's diff opening over the graph (section 18), the hover ca
 branch column (19), dropping on a branch (20), adding a remote (21), double-clicking a
 branch (22), the highlighted current branch and the arrow cursor (18 and 22), the
 tab strip's drawn icons (12), a right-click that knows where it lands (23), and the active
-remote (24). It takes about a hundred and ten minutes. Tick each box when you see
+remote (24). It takes about a hundred and twenty minutes. Tick each box when you see
 what it describes. If something looks different, write down what you saw
 next to the step.
 
@@ -606,8 +606,59 @@ Open `act` in memegit (**Open…**). Keep a Terminal open in `~/Desktop/memegit-
     `… pull --progress -- fork refs/heads/main` and
     `… push --progress --porcelain --no-follow-tags -- fork refs/heads/main:refs/heads/main`.
     Press **Esc**, and double-click the `origin` line.
+14. [ ] **A branch with no upstream.** In Terminal run `git switch -q -c topic`. The tips of
+    `Push` and `Pull` read `Push topic to origin and make the remote branch its upstream` and
+    `Pull topic from origin into the current branch, as your Git settings say (merge or rebase)`.
+    In the palette (⌘K) the `Push` row's command ends
+    `--set-upstream -- origin refs/heads/topic:refs/heads/topic`; press **Esc**. Press
+    **Push**. When it has finished, `git rev-parse --abbrev-ref topic@{upstream}` prints
+    `origin/topic`, and `Push`'s tip reads `Push topic to origin/topic`. In Terminal run
+    `git switch -q main`.
+15. [ ] **A remote's line without the right button.** Hold **Control** and click the `fork`
+    line: its menu opens at the pointer with `Make fork the active remote`, and the chip
+    stays on `origin`. Press **Esc**. Now with the keyboard only: press **Tab** until the
+    `⋯` at the end of the `fork` line has the focus ring (its tip reads
+    `Actions for remote fork`), press **Enter**: the same menu opens. Press **Esc**: it
+    closes and the focus is back on that `⋯`.
+16. [ ] **A force push after the active remote changed.** In Terminal run
+    `git commit -q --amend --allow-empty -m "Rewritten"`, then press **Push**: a notice says
+    the push was refused because `origin/main has commits that this branch does not have`,
+    with a `Force push…` button. Double-click the `fork` line: the chip moves to `fork` and
+    the notice goes away. Press **Push** again: the notice now names `fork/main`. Press
+    `Force push…`: the dialog asks `Force push main to fork/main?`. Leave it open, and in
+    Terminal run `git config memegit.activeRemote origin`: the dialog closes by itself and
+    the chip is on `origin`. Nothing was pushed:
+    `git --git-dir=../act-origin.git log --oneline -1 main` and
+    `git --git-dir=../act-fork.git log --oneline -1 main` both print `Fork's commit`. In
+    Terminal run `git reset -q --hard origin/main`, and dismiss any notice left.
 
-Close `act`'s tab.
+Close `act`'s tab. In Terminal run these lines: `act-new` has no commits and one remote,
+`upstream`.
+
+```sh
+cd ~/Desktop/memegit-smoke-11
+git init -q -b main act-new && cd act-new
+git remote add upstream ../act-origin.git
+```
+
+Open `act-new` in memegit (**Open…**).
+
+17. [ ] **Pull into a branch with no commits.** Under `REMOTE`, `upstream` carries the
+    `active` chip. `Pull`'s tip reads
+    `Pull main from upstream into the current branch, as your Git settings say (merge or rebase)`.
+    Press **Pull**. When it has finished, the graph shows `Fork's commit` on `main`; in
+    Terminal `git log --oneline -1` prints `Fork's commit`, and
+    `git config --get branch.main.remote` prints nothing.
+18. [ ] **Adding a remote leaves the chip where it is.** Press the plus beside `REMOTE`, add
+    the name `fork` with the address `https://github.com/octocat/Hello-World.git`. The `fork`
+    line appears above `upstream`, and the `active` chip stays on `upstream`; in Terminal
+    `git config --get memegit.activeRemote` prints `upstream`. Press **Undo** in the toolbar
+    (if it asks first, its dialog lists `Removes the remote fork.` and
+    `upstream stays the active remote.`; confirm). The `fork` line is gone, the chip is on
+    `upstream`, and
+    `git config --get memegit.activeRemote` prints nothing.
+
+Close `act-new`'s tab.
 
 ## 25. The light theme
 
@@ -624,7 +675,7 @@ In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
    selected row.
 7. [ ] Repeat section 22, step 8 (the current branch's line): `main` and its bold name
    are as easy to read on the tint as the other lines.
-8. [ ] Repeat section 24, step 1 (open `act` again for it, and close its tab after): the
+8. [ ] Open `act` again and look at the chip on `origin`'s line (close its tab after): the
    `active` chip is as easy to read as the `HEAD` chip, on the line and on a hovered line.
 9. [ ] The ring and the mark of a drop. Drag the divider in the heading line as far right
    as it goes. Press on the `v1` pill and drag it onto the `typo-for-play-gy` pill,
