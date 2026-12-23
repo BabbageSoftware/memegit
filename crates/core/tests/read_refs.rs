@@ -710,3 +710,108 @@ fn a_branch_whose_upstream_is_a_local_branch_counts_as_configured() {
     );
     assert!(!configured("main"));
 }
+
+/// `branch`'s `(upstream_remote, upstream_branch, upstream_configured)` in `r`.
+fn upstream_of(r: &refs::Refs, branch: &str) -> (Option<String>, Option<String>, bool) {
+    let b = r.locals.iter().find(|b| b.name == branch).unwrap();
+    (
+        b.upstream_remote.clone(),
+        b.upstream_branch.clone(),
+        b.upstream_configured,
+    )
+}
+
+fn some(remote: &str, branch: &str) -> (Option<String>, Option<String>, bool) {
+    (Some(remote.into()), Some(branch.into()), true)
+}
+
+#[test]
+fn a_branch_carries_its_configured_upstream_remote_and_branch() {
+    let t = TestRepo::new();
+    let first = t.commit("first");
+    add_origin(&t);
+    t.git(&["update-ref", "refs/remotes/origin/main", &first]);
+    track(&t, "main");
+    // Another name on the remote; its tracking reference was never fetched (or was pruned).
+    t.git(&["branch", "other"]);
+    t.git(&["config", "branch.other.remote", "origin"]);
+    t.git(&["config", "branch.other.merge", "refs/heads/trunk"]);
+    // A local upstream.
+    t.git(&["branch", "feat"]);
+    t.git(&["branch", "--set-upstream-to=main", "feat"]);
+    // A remote that was removed: still configured, but its name is no configured remote's.
+    t.git(&["branch", "gone"]);
+    t.git(&["config", "branch.gone.remote", "fork"]);
+    t.git(&["config", "branch.gone.merge", "refs/heads/gone"]);
+    t.git(&["branch", "none"]);
+
+    let r = refs::list(&t.repo()).unwrap();
+
+    assert_eq!(upstream_of(&r, "main"), some("origin", "main"));
+    assert_eq!(upstream_of(&r, "other"), some("origin", "trunk"));
+    assert_eq!(
+        r.locals
+            .iter()
+            .find(|b| b.name == "other")
+            .unwrap()
+            .upstream,
+        None,
+        "the tracking reference is missing, the settings are still carried"
+    );
+    assert_eq!(upstream_of(&r, "feat"), some(".", "main"));
+    assert_eq!(
+        upstream_of(&r, "gone"),
+        (None, Some("gone".into()), true),
+        "a remote that is not configured is not named"
+    );
+    assert_eq!(upstream_of(&r, "none"), (None, None, false));
+}
+
+#[test]
+fn a_hand_written_bad_upstream_value_is_not_carried_anywhere() {
+    let bad = [
+        "-x",
+        "https://user:ghp_secret0123456789@github.com/o/r.git",
+        "two\nlines",
+        "refs/tags/x",
+    ];
+    for value in bad {
+        let t = TestRepo::new();
+        t.commit("first");
+        add_origin(&t);
+        t.git(&["branch", "r"]);
+        t.git(&["config", "branch.r.remote", value]);
+        t.git(&["config", "branch.r.merge", "refs/heads/r"]);
+        t.git(&["branch", "m"]);
+        t.git(&["config", "branch.m.remote", "origin"]);
+        t.git(&["config", "branch.m.merge", value]);
+        // Also as the branch part, after a valid prefix.
+        // (`refs/heads/refs/tags/x` would be a valid branch name, `refs/tags/x`: not that one.)
+        t.git(&["branch", "p"]);
+        t.git(&["config", "branch.p.remote", "origin"]);
+        if value != "refs/tags/x" {
+            t.git(&["config", "branch.p.merge", &format!("refs/heads/{value}")]);
+        }
+
+        let r = refs::list(&t.repo()).unwrap();
+
+        assert_eq!(
+            upstream_of(&r, "r"),
+            (None, Some("r".into()), true),
+            "{value:?}"
+        );
+        assert_eq!(
+            upstream_of(&r, "m"),
+            (Some("origin".into()), None, true),
+            "{value:?}"
+        );
+        assert_eq!(
+            upstream_of(&r, "p"),
+            (Some("origin".into()), None, true),
+            "{value:?}"
+        );
+        let shown = format!("{r:?}");
+        let found = shown.contains(value) || shown.contains(&value.escape_debug().to_string());
+        assert!(!found, "{value:?} appears in {shown}");
+    }
+}

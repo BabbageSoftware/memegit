@@ -382,6 +382,18 @@ export type BranchInfo_Deserialize = {
 	 *  when this is false (`RepoWriter::push_target`): see [`upstream_settings`].
 	 */
 	upstream_configured: boolean,
+	/**
+	 *  `branch.<name>.remote` when it is exactly a configured remote's name, or `.` for a
+	 *  local upstream; `None` when unset, empty, or naming no configured remote. The same
+	 *  settings the push and the pull decide from ([`upstream_settings`]); a value written
+	 *  by hand that is none of these is never carried (it could hold a token).
+	 */
+	upstream_remote?: string | null,
+	/**
+	 *  `branch.<name>.merge` without its `refs/heads/`, when it has that prefix and the rest
+	 *  is a valid branch name; `None` otherwise.
+	 */
+	upstream_branch?: string | null,
 	/**  Commits on this branch that are not on its upstream. */
 	ahead: number,
 	/**  Commits on the upstream that are not on this branch. */
@@ -405,6 +417,18 @@ export type BranchInfo_Serialize = {
 	 *  when this is false (`RepoWriter::push_target`): see [`upstream_settings`].
 	 */
 	upstream_configured: boolean,
+	/**
+	 *  `branch.<name>.remote` when it is exactly a configured remote's name, or `.` for a
+	 *  local upstream; `None` when unset, empty, or naming no configured remote. The same
+	 *  settings the push and the pull decide from ([`upstream_settings`]); a value written
+	 *  by hand that is none of these is never carried (it could hold a token).
+	 */
+	upstream_remote: string | null,
+	/**
+	 *  `branch.<name>.merge` without its `refs/heads/`, when it has that prefix and the rest
+	 *  is a valid branch name; `None` otherwise.
+	 */
+	upstream_branch: string | null,
 	/**  Commits on this branch that are not on its upstream. */
 	ahead: number,
 	/**  Commits on the upstream that are not on this branch. */
