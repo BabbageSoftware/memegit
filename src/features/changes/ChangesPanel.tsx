@@ -47,6 +47,7 @@ import { askCover } from "../confirm/cover";
 import { ConflictEditor } from "../conflicts/ConflictEditor";
 import { dropDraft, getDraft, storedDraftPaths, useStopNumber } from "../conflicts/drafts";
 import { DiffView } from "../diff/DiffView";
+import { FIRST_BAR, SECOND_BAR } from "../layout/bars";
 import { saveView, viewOf } from "../layout/viewState";
 import { gatedWrite } from "../layout/gatedWrite";
 import { useWriteInFlight, writeInFlight } from "../layout/writeGate";
@@ -333,11 +334,11 @@ export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
   const current = shown && chosen.current && shown.path === chosen.current.path && shown.side === chosen.current.side ? shown : null;
   const diffPanel = current && (
     <section aria-label="Diff" className="flex h-full min-h-0 flex-col">
-      <div className="flex h-7 shrink-0 items-center justify-between border-b border-border bg-surface pr-1 pl-3 text-xs text-fg-muted">
+      <div className="flex h-7 shrink-0 items-center justify-between border-b border-line bg-surface pr-1 pl-3 text-xs text-fg-muted">
         <span>
           {current.side === "Unstaged" ? "Not staged: the working tree compared with the index" : "Staged: the index compared with the last commit"}
         </span>
-        <button aria-label="Close diff" data-diff-close="" className="rounded px-1.5 hover:bg-bg hover:text-fg" onClick={close}>
+        <button aria-label="Close diff" data-diff-close="" className="rounded px-1.5 hover:bg-raised hover:text-fg" onClick={close}>
           ×
         </button>
       </div>
@@ -386,11 +387,12 @@ export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
   return (
     <div className="flex h-full min-h-0 flex-col text-sm">
       <TopLine changed={changed} head={head} />
-      <div ref={scroller} data-file-scroller="" className={`min-h-0 flex-1 overflow-y-auto pb-2 ${HEADING.scrollPadding}`}>
+      {/* Scroll padding of a heading's height: a row brought into view (by focus) is never left under a sticky heading. */}
+      <div ref={scroller} data-file-scroller="" style={{ scrollPaddingTop: SECOND_BAR }} className="min-h-0 flex-1 overflow-y-auto pb-2">
         {status.conflicted.length > 0 && (
           <>
             <ListHeading title="Conflicted" count={status.conflicted.length} />
-            <p className="px-3 pb-1 text-xs text-fg-muted">Choose a file to resolve it. Resolve them all before committing.</p>
+            <p className="px-3 pt-1 pb-1 text-xs text-fg-muted">Choose a file to resolve it. Resolve them all before committing.</p>
             <FileList
               label="Conflicted files"
               items={status.conflicted}
@@ -409,7 +411,7 @@ export function ChangesPanel({ repoId, diffHost, head = null }: Props) {
                   </span>
                   <span className="truncate">{path}</span>
                   {conflict !== path && getDraft(repoId, path) && (
-                    <span className="ml-auto shrink-0 text-xs text-accent">unsaved edits</span>
+                    <span className="ml-auto shrink-0 text-xs text-warn">unsaved edits</span>
                   )}
                 </button>
               )}
@@ -497,8 +499,8 @@ function TopLine({ changed, head }: { changed: number; head: HeadState | null })
   const branch = head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
   return (
     <p
-      data-testid="changes-top-line"
-      className="flex h-7 shrink-0 items-center gap-1.5 overflow-hidden border-b border-line bg-raised px-3 text-xs whitespace-nowrap text-fg"
+      style={{ height: FIRST_BAR }}
+      className="flex shrink-0 items-center gap-1.5 overflow-hidden border-b border-line bg-surface px-3 text-xs whitespace-nowrap text-fg"
     >
       <span className="shrink-0">{head ? `${words} on` : words}</span>
       {head &&
@@ -598,19 +600,13 @@ function HeadingButton({ action, filled = false }: { action: Action; filled?: bo
 }
 
 /**
- * The headings' height, named once: the bar's own, and the scroller's top scroll padding,
- * so a row brought into view (by focus) is never left under a sticky heading.
- */
-const HEADING = { height: "h-[26px]", scrollPadding: "scroll-pt-[26px]" } as const;
-
-/**
- * A 26 px bar that stays at the top of the scroller while its list scrolls under it; a
+ * A `SECOND_BAR` (26 px) bar that stays at the top of the scroller while its list scrolls under it; a
  * later heading covers an earlier one. It is a sibling of its list, and a sticky element
  * keeps its place in the flow, so the lists' offsets (`FileList`) are not changed by it.
  */
 function ListHeading({ title, count, action }: { title: string; count: number; action?: React.ReactNode }) {
   return (
-    <div className={`sticky top-0 z-10 flex ${HEADING.height} items-center justify-between border-b border-line bg-raised px-3`}>
+    <div style={{ height: SECOND_BAR }} className="sticky top-0 z-10 flex items-center justify-between border-b border-line bg-raised px-3">
       <h2 className="text-xs font-semibold tracking-wider text-fg-muted uppercase">
         {title} <span className="font-normal tabular-nums">{count}</span>
       </h2>

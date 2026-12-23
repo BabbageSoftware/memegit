@@ -20,6 +20,11 @@ export const ROW_HEIGHT = 28;
 export const LANE_WIDTH = 14;
 /** The graph column never takes more than this share of what the branch column leaves. */
 const MAX_GRAPH_SHARE = 0.4;
+/**
+ * The graph column's least width, whatever the lanes seen: its caption stays whole and a
+ * band shows in a straight history. The share above still wins in a narrow graph.
+ */
+export const GRAPH_MIN = 56;
 export const DOT_RADIUS = 4.5;
 export const AUTHOR_WIDTH = 140;
 export const DATE_WIDTH = 84;
@@ -33,12 +38,14 @@ export const REFS_DEFAULT = 160;
 /** A row's band, from its dot to the graph column's edge, is its lane's colour at this opacity. */
 const BAND_ALPHA = 0.16;
 /** The bar in the lane's colour where the message column starts. */
-const BAR_WIDTH = 2;
+export const BAR_WIDTH = 2;
 /** Author and date are drawn only while the subject keeps at least this much room. */
 const SUBJECT_MIN = 120;
 /** `+0`…`+99`, built once: the count of labels left out of the branch column. */
 const COUNTS = Array.from({ length: 100 }, (_, n) => `+${n}`);
 const countText = (n: number) => COUNTS[Math.min(n, 99)];
+/** A pill's height in the row; round ends, a tag's corners square. */
+const PILL_HEIGHT = 18;
 /** A ghost's marks: dashed, 4 on and 3 off. */
 const GHOST_DASH = [4, 3];
 const NO_DASH: number[] = [];
@@ -130,10 +137,12 @@ export function visibleRange(scrollTop: number, height: number, rowCount: number
 
 /**
  * The width of the graph column for `lanes` lanes in a canvas `width` wide whose branch
- * column is `refsWidth` wide; never below 0 (a window narrower than the branch column).
+ * column is `refsWidth` wide: room for the lanes, at least `GRAPH_MIN`, at most
+ * `MAX_GRAPH_SHARE` of what the branch column leaves; never below 0 (a window narrower
+ * than the branch column).
  */
 export function graphColumnWidth(lanes: number, width: number, refsWidth: number): number {
-  return Math.max(0, Math.min(PAD + lanes * LANE_WIDTH, Math.floor((width - refsWidth) * MAX_GRAPH_SHARE)));
+  return Math.min(Math.max(GRAPH_MIN, PAD + lanes * LANE_WIDTH), Math.max(0, Math.floor((width - refsWidth) * MAX_GRAPH_SHARE)));
 }
 
 /** Where the author's column starts in a canvas `width` wide. */
@@ -460,7 +469,7 @@ function drawGhostParents(
 /** A ghost's pill: dashed, stroked only, its text in the accent colour. */
 function drawGhostLabel(ctx: CanvasRenderingContext2D, theme: Theme, shown: string, x: number, w: number, cy: number) {
   ctx.beginPath();
-  ctx.roundRect(x, cy - 8, w, 16, 8);
+  ctx.roundRect(x, cy - PILL_HEIGHT / 2, w, PILL_HEIGHT, PILL_HEIGHT / 2);
   ctx.setLineDash(GHOST_DASH);
   ctx.strokeStyle = theme.accent;
   ctx.lineWidth = 1.5;
@@ -472,9 +481,9 @@ function drawGhostLabel(ctx: CanvasRenderingContext2D, theme: Theme, shown: stri
 
 /** A reference label, `w` wide at `x`. */
 function drawLabel(ctx: CanvasRenderingContext2D, theme: Theme, shown: string, kind: RefKind, laneColour: string, x: number, w: number, cy: number) {
-  const top = cy - 8;
+  const top = cy - PILL_HEIGHT / 2;
   ctx.beginPath();
-  ctx.roundRect(x, top, w, 16, kind === "Tag" ? 1 : 8);
+  ctx.roundRect(x, top, w, PILL_HEIGHT, kind === "Tag" ? 1 : PILL_HEIGHT / 2);
   if (kind === "Head") {
     ctx.fillStyle = theme.accent;
     ctx.fill();

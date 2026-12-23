@@ -113,6 +113,9 @@ test("each tab shows the repository icon before its name; the active one has the
   expect(inactive.className).not.toMatch(/\bborder-t-accent\b/);
   expect(inactive.className).toMatch(/\bborder-t-2\b/);
   expect(inactive.className).toMatch(/\bborder-t-transparent\b/);
+  // The active tab is raised, joining the toolbar under it; the others stay on the strip.
+  expect(active.className).toMatch(/\bbg-raised\b/);
+  expect(inactive.className).not.toMatch(/\bbg-/);
   expect(screen.getByRole("navigation").className).toMatch(/\bborder-line\b/);
 });
 

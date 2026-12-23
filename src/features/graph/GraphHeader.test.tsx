@@ -24,7 +24,9 @@ test("the captions start where their columns start", () => {
   const { container } = render(<GraphHeader refsWidth={160} onRefsWidth={() => {}} />);
   const [, graph, message] = [...container.querySelector('[aria-hidden="true"]')!.children] as HTMLElement[];
   expect(graph.style.left).toBe("var(--mg-refs-col)");
-  expect(message.style.left).toBe("calc(var(--mg-refs-col) + var(--mg-graph-col, 0px))");
+  // Before the graph's first report the graph column is taken at its least, 56 px.
+  expect(graph.style.width).toBe("var(--mg-graph-col, 56px)");
+  expect(message.style.left).toBe("calc(var(--mg-refs-col) + var(--mg-graph-col, 56px))");
 });
 
 test("the divider says the branch column's width and its bounds", () => {
@@ -83,4 +85,23 @@ test("the author's and date's captions are hidden while the section says the gra
   // Hidden under an ancestor carrying data-meta="off" (Tailwind's `in-data-[meta=off]:` variant).
   const hiding = captions.filter((c) => c.classList.contains("in-data-[meta=off]:hidden")).map((c) => c.textContent);
   expect(hiding).toEqual(["AUTHOR", "DATE"]);
+});
+
+test("COMMIT MESSAGE keeps its room: up to the author's column, or to 8 px from the edge while author and date are hidden", () => {
+  const { container } = render(<GraphHeader refsWidth={160} onRefsWidth={() => {}} />);
+  const [, , message] = [...container.querySelector('[aria-hidden="true"]')!.children] as HTMLElement[];
+  // 8 + 140 + 8 + 84 + 8 from the right, past the scrollbar.
+  expect(message.style.getPropertyValue("--mg-message-right")).toBe("calc(248px + var(--mg-scrollbar, 0px))");
+  expect(message.classList.contains("right-(--mg-message-right)")).toBe(true);
+  // Tailwind's `in-data-[meta=off]:` variant, under the section's data-meta="off".
+  expect(message.classList.contains("in-data-[meta=off]:right-2")).toBe(true);
+});
+
+test("AUTHOR and DATE stand over their columns, which end where the scroller's scrollbar starts", () => {
+  const { container } = render(<GraphHeader refsWidth={160} onRefsWidth={() => {}} />);
+  const [, , , author, date] = [...container.querySelector('[aria-hidden="true"]')!.children] as HTMLElement[];
+  expect(author.style.left).toBe("calc(100% - 240px - var(--mg-scrollbar, 0px))");
+  expect(author.style.right).toBe("calc(100px + var(--mg-scrollbar, 0px))");
+  expect(date.style.left).toBe("calc(100% - 92px - var(--mg-scrollbar, 0px))");
+  expect(date.style.right).toBe("var(--mg-scrollbar, 0px)");
 });

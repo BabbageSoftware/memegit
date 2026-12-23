@@ -191,13 +191,30 @@ describe("the filter", () => {
   });
 
   test("nothing kept", async () => {
-    render(<RefsPanel repoId={2} onJump={() => {}} />);
+    const { container } = render(<RefsPanel repoId={2} onJump={() => {}} />);
     await screen.findByText("feat/x");
-    expect(screen.queryByText("No reference matches.")).toBeNull();
+    // Said through a polite live region that is always in the document, empty while something is kept.
+    const live = () => container.querySelectorAll('[aria-live="polite"]');
+    expect(live()).toHaveLength(1);
+    const region = live()[0];
+    expect(region.className).toContain("sr-only");
+    expect(region.hasAttribute("role")).toBe(false);
+    expect(region.textContent).toBe("");
+    type("feat");
+    expect(live()[0]).toBe(region);
+    expect(region.textContent).toBe("");
     type("zzz");
-    expect(screen.getByRole("status").textContent).toBe("No reference matches.");
+    expect(live()[0]).toBe(region);
+    expect(region.textContent).toBe("No reference matches.");
+    // The visible sentence is plain text, without a role.
+    const shown = screen.getAllByText("No reference matches.").filter((e) => e !== region);
+    expect(shown).toHaveLength(1);
+    expect(shown[0].hasAttribute("role")).toBe(false);
+    expect(screen.queryByRole("status")).toBeNull();
     type("");
-    expect(screen.queryByText("No reference matches.")).toBeNull();
+    expect(live()[0]).toBe(region);
+    expect(region.textContent).toBe("");
+    expect(screen.queryAllByText("No reference matches.")).toEqual([]);
   });
 
   test("2,000 tags and a filter matching all of them render no more lines than the view holds", async () => {

@@ -511,12 +511,12 @@ test("the graph column's width reaches the History section as a variable", async
   await frame();
   await frame();
   await frame();
-  // One lane: 8 + 14; 800 px wide: author and date are drawn.
-  expect(history().style.getPropertyValue("--mg-graph-col")).toBe("22px");
+  // One lane: the least, 56 px; 800 px wide: author and date are drawn.
+  expect(history().style.getPropertyValue("--mg-graph-col")).toBe("56px");
   expect(history().hasAttribute("data-meta")).toBe(false);
   // A render of the workspace leaves it in place.
   fireEvent.keyDown(screen.getByRole("separator", { name: "Resize branch column" }), { key: "ArrowRight" });
-  expect(history().style.getPropertyValue("--mg-graph-col")).toBe("22px");
+  expect(history().style.getPropertyValue("--mg-graph-col")).toBe("56px");
 });
 
 /** A 2D context that records the texts drawn since the last clear. */
@@ -587,4 +587,114 @@ test("a references read that changes the current branch at the same commit redra
   await frame();
   expect(seen.texts).toContain("✓ feature");
   expect(seen.texts).not.toContain("✓ main");
+});
+
+test("the panes' first bars are 30 px on surface and their second bars 26 px on raised, each over a line", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  await frame();
+  const filterBar = screen.getByRole("searchbox", { name: "Filter references" }).parentElement!;
+  const searchBar = screen.getByRole("searchbox", { name: "Search commits" }).parentElement!;
+  const topLine = (await screen.findByText(/^1 changed file/)).parentElement!;
+  for (const [name, bar] of [
+    ["filter", filterBar],
+    ["search", searchBar],
+    ["top line", topLine],
+  ] as const) {
+    expect(bar.style.height, name).toBe("30px");
+    expect(bar.className, name).toMatch(/\bbg-surface\b/);
+    expect(bar.className, name).toMatch(/\bborder-b\b/);
+    expect(bar.className, name).toMatch(/\bborder-line\b/);
+  }
+  const headingLine = screen.getByRole("separator", { name: "Resize branch column" }).parentElement!;
+  const unstaged = screen.getByRole("heading", { name: /^Unstaged/ }).parentElement!;
+  const local = screen.getByRole("button", { name: /^Local/ });
+  for (const [name, bar] of [
+    ["heading line", headingLine],
+    ["Unstaged", unstaged],
+    ["Local", local],
+  ] as const) {
+    expect(bar.style.height, name).toBe("26px");
+    expect(bar.className, name).toMatch(/\bbg-raised\b/);
+    expect(bar.className, name).toMatch(/\bborder-line\b/);
+  }
+});
+
+test("the search field and the filter are one kind of field: raised, 22 px, 12 px text, the same corners and placeholder", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  const filter = screen.getByRole("searchbox", { name: "Filter references" });
+  const search = screen.getByRole("searchbox", { name: "Search commits" });
+  for (const field of [filter, search]) {
+    expect(field.style.height, field.getAttribute("aria-label")!).toBe("22px");
+    for (const c of ["bg-raised", "text-xs", "rounded-sm", "placeholder:text-fg-muted", "border-border"]) {
+      expect(field.className.split(" "), `${field.getAttribute("aria-label")} ${c}`).toContain(c);
+    }
+  }
+});
+
+test("every text field shows the same focus mark, and a focused divider fills its 5 px with the accent", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  await frame();
+  for (const name of ["Filter references", "Search commits"]) {
+    const classes = screen.getByRole("searchbox", { name }).className.split(" ");
+    expect(classes, name).toContain("focus-visible:outline-2");
+    expect(classes, name).toContain("focus-visible:outline-accent");
+    expect(classes, name).not.toContain("outline-none");
+  }
+  // At rest each divider is a 1 px line (its background clipped to the content box).
+  for (const name of ["Resize references", "Resize details", "Resize branch column"]) {
+    const classes = screen.getByRole("separator", { name }).className.split(" ");
+    expect(classes, name).toContain("bg-line");
+    expect(classes, name).toContain("bg-clip-content");
+    expect(classes, name).toContain("focus-visible:bg-accent");
+    expect(classes, name).toContain("focus-visible:bg-clip-border");
+  }
+  // The branch column's divider fills its 5 px on hover too.
+  const branch = screen.getByRole("separator", { name: "Resize branch column" }).className.split(" ");
+  expect(branch).toContain("hover:bg-accent");
+  expect(branch).toContain("hover:bg-clip-border");
+});
+
+test("the graph's scrollbar width reaches the History section as a variable", async () => {
+  textCanvas();
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(815);
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  await frame();
+  await frame();
+  expect(history().style.getPropertyValue("--mg-scrollbar")).toBe("15px");
+});
+
+test("before the first references read, the changes' top line and the graph's tick use the tab's own head", async () => {
+  const seen = textCanvas();
+  // The references are never read in this test.
+  commands.refsList.mockReturnValue(new Promise(() => {}));
+  const rowsServed = commands.graphRows.getMockImplementation()!;
+  commands.graphRows.mockImplementation(async (id: number, start: number, end: number) => {
+    const page = await rowsServed(id, start, end);
+    return {
+      ...page,
+      rows: page.rows.map((r: GraphRow) =>
+        r.oid === oidOf(0)
+          ? {
+              ...r,
+              refs: [
+                { name: "HEAD", kind: "Head" },
+                { name: "main", kind: "Local" },
+              ],
+            }
+          : r,
+      ),
+    };
+  });
+  render(<Workspace repoId={5} head={{ Branch: "main" }} onError={() => {}} />);
+  await frame();
+  await frame();
+  await frame();
+  const words = await screen.findByText("1 changed file on");
+  expect(words.nextElementSibling!.textContent).toBe("main");
+  expect(seen.texts).toContain("✓ main");
+  expect(seen.texts).not.toContain("HEAD");
 });

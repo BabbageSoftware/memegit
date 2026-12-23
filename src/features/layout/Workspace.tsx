@@ -108,13 +108,15 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     saveView(repoId, { refsCol: width });
     setRefsColWidth(width);
   };
-  // The History section: the graph writes its graph column's width on it, and whether it
-  // draws author and date (`data-meta="off"` when not, for the heading line), with no render.
+  // The History section: the graph writes its graph column's width on it, the width its
+  // scrollbar takes, and whether it draws author and date (`data-meta="off"` when not), for
+  // the heading line, with no render.
   const historyRef = useRef<HTMLElement>(null);
-  const showGraphWidth = (width: number, meta: boolean) => {
+  const showGraphWidth = (width: number, meta: boolean, scrollbar: number) => {
     const el = historyRef.current;
     if (!el) return;
     el.style.setProperty("--mg-graph-col", `${width}px`);
+    el.style.setProperty("--mg-scrollbar", `${scrollbar}px`);
     if (meta) el.removeAttribute("data-meta");
     else el.setAttribute("data-meta", "off");
   };
@@ -348,14 +350,14 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       <Toolbar bench={bench} refs={refsShown} name={name} head={head} />
       <ConflictBanner repoId={repoId} />
       {cancel && (
-        <div className="relative flex shrink-0 items-center gap-2 overflow-hidden border-b border-border bg-surface px-3 py-0.5 text-xs text-fg-muted">
+        <div className="relative flex shrink-0 items-center gap-2 overflow-hidden border-b border-line bg-surface px-3 py-0.5 text-xs text-fg-muted">
           <div role="status" className="min-w-0 flex-1 truncate">
             {running}…
           </div>
           <button
             type="button"
             aria-label={cancel.label}
-            className="shrink-0 rounded border border-border px-2 text-fg hover:bg-bg disabled:opacity-50"
+            className="shrink-0 rounded border border-border px-2 text-fg hover:bg-raised disabled:opacity-50"
             disabled={cancel.disabled !== null}
             onClick={() => cancel.run()}
           >
@@ -407,6 +409,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
             onError={onError}
             onMenu={(commit, x, y) => setMenu({ kind: "Commit", commit, x, y })}
             refs={bench.refs}
+            head={head}
             refsWidth={refsCol}
             onGraphWidth={showGraphWidth}
             onLeaveTop={() => {
@@ -424,7 +427,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
           {backOffered(selectedOid) ? (
             <>
               <button
-                className="shrink-0 border-b border-border px-3 py-1 text-left text-xs text-fg-muted hover:bg-bg hover:text-fg"
+                className="shrink-0 border-b border-line px-3 py-1 text-left text-xs text-fg-muted hover:bg-raised hover:text-fg"
                 onClick={() => back.run()}
               >
                 {back.short ?? back.label}
@@ -434,7 +437,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               </div>
             </>
           ) : (
-            <ChangesPanel repoId={repoId} diffHost={diffHost} head={refsShown?.head ?? null} />
+            <ChangesPanel repoId={repoId} diffHost={diffHost} head={refsShown?.head ?? head} />
           )}
         </aside>
       </div>
@@ -464,7 +467,8 @@ type ResizerProps = {
 
 /**
  * A draggable divider between panes, a 1 px line with a 5 px grab area (its padding,
- * over the panes beside it); Left and Right arrows also move it.
+ * over the panes beside it), all 5 px of it filled with the accent while it has the
+ * keyboard's focus; Left and Right arrows also move it.
  */
 function Resizer({ label, value, onChange, invert }: ResizerProps) {
   const drag = useRef<{ x: number; width: number } | null>(null);
@@ -479,7 +483,7 @@ function Resizer({ label, value, onChange, invert }: ResizerProps) {
       aria-valuemin={MIN_PANE}
       aria-valuemax={MAX_PANE}
       tabIndex={0}
-      className="relative z-10 -mx-0.5 w-[5px] shrink-0 cursor-col-resize bg-line bg-clip-content px-0.5 outline-none hover:bg-accent focus-visible:bg-accent"
+      className="relative z-10 -mx-0.5 w-[5px] shrink-0 cursor-col-resize bg-line bg-clip-content px-0.5 outline-none hover:bg-accent focus-visible:bg-accent focus-visible:bg-clip-border"
       onPointerDown={(e: PointerEvent<HTMLDivElement>) => {
         e.currentTarget.setPointerCapture(e.pointerId);
         drag.current = { x: e.clientX, width: value };

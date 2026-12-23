@@ -56,7 +56,7 @@ that was force-quit) may already be there. You may remove old ones with
 1. [ ] Start memegit with no saved tabs. The window shows the name, the version and,
    if you used memegit before, the recent repositories.
 2. [ ] Click **New…** and create `~/Desktop/memegit-smoke-6/local`. A tab opens for it.
-   The header says "main (no commits yet)"; the graph is empty.
+   The toolbar's branch line says "main (no commits yet)"; the graph is empty.
 3. [ ] Click **Clone…**, enter the remote's address, choose `~/Desktop/memegit-smoke-6`
    and clone. Progress shows at the bottom right; a second tab opens.
 4. [ ] Click **Open…** and open the large repository. A third tab opens and its first
@@ -97,7 +97,7 @@ that was force-quit) may already be there. You may remove old ones with
    back to Unstaged.
    Stage both again.
 5. [ ] Write a message and click **Commit**. The graph shows the new commit.
-6. [ ] Turn on **Amend**: the message box fills with the last message. Change it and
+6. [ ] Turn on **Amend**: the Summary and Description fields fill with the last message. Change it and
    commit. The graph shows one commit with the new message.
 7. [ ] Change a file, then discard it. A confirmation says it cannot be undone; confirm.
    The change is gone.

@@ -39,7 +39,7 @@ import type { Forecast } from "../../ipc/bindings";
 import { showGhost } from "../ghost/ghostStore";
 import { GraphCanvas, type GraphHandle } from "./GraphCanvas";
 import { currentDrag, setDropTarget, type DragSource } from "../drag/drag";
-import { drawGraph, labelAt, ROW_HEIGHT, TextFitter, type DrawInput } from "./draw";
+import { drawGraph, graphColumnWidth, labelAt, ROW_HEIGHT, TextFitter, type DrawInput } from "./draw";
 import { PAGE_SIZE } from "./rowCache";
 
 function row(index: number, tag = ""): GraphRow {
@@ -658,6 +658,8 @@ test("the end line names the scope and the limit", async () => {
   await frame();
   expect(endText()!.textContent).toBe(`Showing the newest ${(1000).toLocaleString()} commits of this branch. Change the limit in Settings.`);
   expect(endText()!.style.top).toBe(`${1000 * ROW_HEIGHT}px`);
+  // It starts where messages start: after the graph column, its bar and the padding.
+  expect(endText()!.style.left).toBe("calc(var(--mg-refs-col) + var(--mg-graph-col, 56px) + 10px)");
   await replaceGraph(1, 37, true, true, { scope: "Mine", limit: 1000, email: ANA });
   await frame();
   expect(endText()!.textContent).toBe(`Showing your commits among the newest ${(1000).toLocaleString()}. Change the limit in Settings.`);
@@ -1287,7 +1289,7 @@ test("with no ghost nothing is dashed, and a frame draws as much as one whose ma
 
 /** The pills drawn in the last frame on row `index`: their x and width, in drawing order. */
 function pillsOn(index: number): { x: number; w: number }[] {
-  const top = index * ROW_HEIGHT + ROW_HEIGHT / 2 - 8;
+  const top = index * ROW_HEIGHT + ROW_HEIGHT / 2 - 9;
   return calls.filter((c) => c.name === "roundRect" && c.args[1] === top).map((c) => ({ x: c.args[0] as number, w: c.args[2] as number }));
 }
 
@@ -1540,9 +1542,9 @@ test("lanes start after the branch column", () => {
 
 test("each row has a band from its node to the column's edge and a bar where the message starts", () => {
   const result = drawRows([{ ...row(0), color: 1 }]);
-  // Three lanes: the graph column is 8 + 3 * 14 wide.
-  expect(result.graphWidth).toBe(50);
-  const edge = 160 + 50;
+  // Three lanes (8 + 3 * 14 = 50): the graph column is at its least, 56 px.
+  expect(result.graphWidth).toBe(56);
+  const edge = 160 + 56;
   const isBand = (c: Call) => c.name === "rect" && c.args[0] === 175 && c.args[1] === 1 && c.args[2] === edge - 175 && c.args[3] === ROW_HEIGHT - 2;
   const isBar = (c: Call) => c.name === "rect" && c.args[0] === edge && c.args[1] === 1 && c.args[2] === 2 && c.args[3] === ROW_HEIGHT - 2;
   expect(calls.some(isBand)).toBe(true);
@@ -1623,7 +1625,7 @@ test("the graph column's width is reported when it changes and not otherwise", a
   await frame();
   await frame();
   await frame();
-  expect(onGraphWidth.mock.calls).toEqual([[22, true]]);
+  expect(onGraphWidth.mock.calls).toEqual([[56, true, 0]]);
   const scroller = screen.getByLabelText("Commit graph");
   scroller.scrollTop = 90 * ROW_HEIGHT;
   fireEvent.scroll(scroller);
@@ -1632,8 +1634,8 @@ test("the graph column's width is reported when it changes and not otherwise", a
   await frame();
   // Four lanes seen: 8 + 4 * 14.
   expect(onGraphWidth.mock.calls).toEqual([
-    [22, true],
-    [64, true],
+    [56, true, 0],
+    [64, true, 0],
   ]);
   // A scroll that changes nothing reports nothing.
   scroller.scrollTop = 0;
@@ -1641,8 +1643,8 @@ test("the graph column's width is reported when it changes and not otherwise", a
   await frame();
   await frame();
   expect(onGraphWidth.mock.calls).toEqual([
-    [22, true],
-    [64, true],
+    [56, true, 0],
+    [64, true, 0],
   ]);
 });
 
@@ -1702,13 +1704,13 @@ test("whether author and date are drawn is reported when it changes", async () =
   await frame();
   await frame();
   await frame();
-  expect(onGraphWidth.mock.calls).toEqual([[22, false]]);
+  expect(onGraphWidth.mock.calls).toEqual([[56, false, 0]]);
   width.mockReturnValue(1000);
   fireEvent.scroll(screen.getByLabelText("Commit graph"));
   await frame();
   expect(onGraphWidth.mock.calls).toEqual([
-    [22, false],
-    [22, true],
+    [56, false, 0],
+    [56, true, 0],
   ]);
 });
 
@@ -1933,4 +1935,49 @@ describe("dragging from the graph", () => {
     fireEvent.pointerUp(scroller(), { clientX: 400, clientY: -90, pointerId: 1 });
     expect(dropped).toHaveBeenCalledWith({ kind: "Commit", commit: { oid: row(3).oid, summary: "summary 3", isMerge: false } }, 400, -90);
   });
+});
+
+test("the graph column is at least 56 px, grows with the lanes, and keeps the 40 % cap in a narrow graph", () => {
+  expect(graphColumnWidth(1, 800, 160)).toBe(56);
+  expect(graphColumnWidth(3, 800, 160)).toBe(56);
+  // 8 + 10 * 14.
+  expect(graphColumnWidth(10, 2000, 160)).toBe(148);
+  // 40 % of the 100 px the branch column leaves.
+  expect(graphColumnWidth(1, 260, 160)).toBe(40);
+  expect(graphColumnWidth(10, 260, 160)).toBe(40);
+  expect(graphColumnWidth(1, 100, 160)).toBe(0);
+});
+
+test("the scroller's scrollbar width joins the graph column's report, made when it changes", async () => {
+  const outer = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(815);
+  const onGraphWidth = vi.fn();
+  render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refsWidth={160} onGraphWidth={onGraphWidth} />);
+  await frame();
+  await frame();
+  await frame();
+  expect(onGraphWidth.mock.calls).toEqual([[56, true, 15]]);
+  // An overlay scrollbar takes no room.
+  outer.mockReturnValue(800);
+  fireEvent.scroll(screen.getByLabelText("Commit graph"));
+  await frame();
+  expect(onGraphWidth.mock.calls).toEqual([
+    [56, true, 15],
+    [56, true, 0],
+  ]);
+  fireEvent.scroll(screen.getByLabelText("Commit graph"));
+  await frame();
+  expect(onGraphWidth).toHaveBeenCalledTimes(2);
+});
+
+test("pills are 18 px tall in the 28 px row: round, a tag's square, a ghost's round too", () => {
+  const r = withRefs([local("ma"), { name: "v1", kind: "Tag" }]);
+  drawRows([r], { refsWidth: 360, ghost: { label: { oid: r.oid, text: "gy" }, parents: [] } });
+  const pills = calls.filter((c) => c.name === "roundRect");
+  expect(pills).toHaveLength(3);
+  for (const p of pills) {
+    expect(p.args[1]).toBe(cyOf(0) - 9);
+    expect(p.args[3]).toBe(18);
+  }
+  // Drawn in order: the ghost's, the local branch's, the tag's.
+  expect(pills.map((p) => p.args[4])).toEqual([9, 9, 1]);
 });

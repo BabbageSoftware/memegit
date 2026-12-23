@@ -30,7 +30,7 @@ You need:
    happens. **If Cmd+Z with focus on the graph does not open the dialog, or the menu
    bar's Edit menu flashes and nothing opens, stop here and report it: that is Task 8
    (routing the menu's Undo item).**
-3. [ ] Click in the commit message box, type `abc`, press **Cmd+Z**: the text field's
+3. [ ] Click in the commit's Summary field, type `abc`, press **Cmd+Z**: the text field's
    own undo takes back what you typed, and no undo dialog opens.
 4. [ ] Click in the commit search box, type `fix`, press **Cmd+Z**: the search box's
    own undo runs, and no undo dialog opens.

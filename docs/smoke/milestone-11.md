@@ -1,0 +1,218 @@
+# Milestone 11 smoke check: the new look
+
+This checks what only the real window shows of the restyle: the cool slate theme, the one
+toolbar, the left panel with its filter, the graph in columns with its heading line, the
+right panel over the two-field commit box, and what the review of the whole restyle
+settled (bars that meet across the panes, one divider colour, one focus mark, the graph
+column's least width, the light theme's colours). It takes about forty minutes. Tick each
+box when you see what it describes. If something looks different, write down what you saw
+next to the step.
+
+Each step is one thing to do and one thing to see. Sections 1 to 17 are in the dark theme;
+section 18 repeats the ones named there in the light theme. Section 19 is the gates.
+
+You need:
+
+- memegit built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
+  double-clicking it in Finder or from the Dock, not from a terminal. Revert
+  `src-tauri/Cargo.toml` afterwards if the build changed it.
+- The large fixture for section 19: in the project folder, `npm run fixtures` (it builds
+  `target/fixtures/history`). Do not change anything in it.
+- A window 1440 x 900 for most sections, and 1280 x 800 for section 10. To set it, drag
+  the window's corner; the size does not need to be exact to the pixel.
+- VoiceOver (Cmd+F5) for section 14.
+- **System Settings → Appearance → Show scroll bars**: write down what it is now, to put
+  it back at the end. Section 6 changes it.
+- A small repository made for this session, with a bare `origin` that will reject a push.
+  Copy these lines into Terminal as they are. They set the repositories' own `user.name`
+  and `user.email`, so your global Git settings are not used or changed.
+
+  ```sh
+  mkdir -p ~/Desktop/memegit-smoke-11 && cd ~/Desktop/memegit-smoke-11
+
+  git init -q --bare -b main origin.git
+  git init -q -b main look && cd look
+  git config user.name "Smoke Me" && git config user.email me@example.com
+  git remote add origin ../origin.git
+  echo one > a.txt && git add a.txt && git commit -qm "Start"
+  git commit -q --allow-empty -m "Second"
+  git commit -q --allow-empty -m "Third"
+  git branch typo-for-play-gy
+  git tag v1
+  git push -q -u origin main
+  cd ..
+
+  git clone -q origin.git elsewhere && cd elsewhere
+  git -c user.name=Ann -c user.email=ann@example.com commit -q --allow-empty -m "Ann's commit"
+  git push -q origin main
+  cd ../look
+  ```
+
+  In `look`, `main` is checked out at Third and the history is a straight line (one lane).
+  `typo-for-play-gy` and the tag `v1` are on Third too. `origin` has a commit `look` has
+  not fetched, so a push of `main` from `look` is rejected. Keep a Terminal open in
+  `~/Desktop/memegit-smoke-11/look`.
+
+Words used below: the **first bars** are the thin bars at the top of the three panes: the
+filter on the left, the search above the graph, and the line `… on main` on the right.
+The **second bars** are the bars under them: the left panel's section headings
+(`LOCAL`, …), the graph's **heading line** (`BRANCH / TAG`, `GRAPH`, `COMMIT MESSAGE`,
+`AUTHOR`, `DATE`) and the right panel's `UNSTAGED` heading. A **pill** is a reference
+label drawn in the graph's branch column (`✓ main`, `v1`, …).
+
+Before section 1: open **Settings** (⚙), choose **Dark**, close Settings, and open `look`.
+In Terminal run `echo two >> a.txt`, so the right panel has an `UNSTAGED` heading.
+
+## 1. Bars across the panes
+
+1. [ ] Look along the top of the three panes. The filter bar, the search bar and the line
+   `1 changed file on main` are the same height, on the same colour, and the line under
+   them runs straight across both pane dividers.
+2. [ ] Look along the second bars. The bottom line of the `LOCAL` heading, of the heading
+   line and of the `UNSTAGED` heading is one straight line across both pane dividers.
+3. [ ] Look at the filter field and the search field. They are the same kind of field:
+   the same height, the same colour, the same corners, the same placeholder colour.
+
+## 2. The heading line
+
+1. [ ] With `look`'s straight history, read the heading line. `GRAPH` is whole, not
+   `G…`, and each commit row shows a short coloured band from its dot to the bar.
+2. [ ] Drag the window's corner to make it as small as it goes. `AUTHOR` and `DATE` are
+   gone from the heading line and from the rows, and `COMMIT MESSAGE` is still there,
+   whole or cut with an ellipsis, never gone. Make the window 1440 x 900 again.
+3. [ ] Scroll to the bottom of the graph. The line under the last commit starts where the
+   commit messages start, not at the left edge.
+
+## 3. The ring on lane 0
+
+1. [ ] Click the divider in the heading line (between `BRANCH / TAG` and `GRAPH`) and drag
+   it as far left as it goes, then as far right as it goes. At both ends the working row's
+   ring stands exactly above the first column of dots.
+2. [ ] Press on `typo-for-play-gy` in the branch list and drag it onto the working row,
+   holding the button. The dashed ghost line starts under the ring. Press **Esc** and let
+   go.
+
+## 4. Pills
+
+1. [ ] Look at the row Third. The letters `g`, `y` and `p` of `typo-for-play-gy` do not
+   touch the pill's edge, and neither do those of `✓ main`.
+2. [ ] Look at the tick of `✓ main`. It is a clean tick, not a box or a question mark.
+
+## 5. Selection against bands
+
+1. [ ] Click the row Second. It reads as selected: a grey tint across the whole row, not
+   a wider band in the first lane's colour.
+
+## 6. Classic scrollbars
+
+1. [ ] In **System Settings → Appearance**, set **Show scroll bars** to **Always**. Open
+   the large fixture in a second tab and wait for the graph. `AUTHOR` stands over the
+   authors and `DATE` over the dates, not about 15 px to their right.
+2. [ ] Close the fixture's tab. Set **Show scroll bars** back to what you wrote down.
+
+## 7. Focus
+
+If Tab skips buttons, turn on **System Settings → Keyboard → Keyboard navigation** first.
+
+1. [ ] Click the tab strip's `look` tab, then press **Tab** repeatedly until the focus
+   reaches the status bar. Every stop shows a mark you can find at arm's length.
+2. [ ] Tab to the filter, the search field, the commit's **Summary** and its
+   **Description**. Each shows the same accent outline.
+3. [ ] Tab to the divider between the left panel and the graph, then to the one between
+   the graph and the right panel. Each fills its whole 5 px grab strip with the accent.
+4. [ ] Look at the heading line's divider at rest: a thin line, like the pane dividers.
+   Move the pointer over it: it fills 5 px with the accent.
+
+## 8. Sticky headings
+
+1. [ ] In Terminal run
+   `for i in $(seq 1 40); do echo x > u$i.txt; echo y > s$i.txt; done && git add s*.txt`.
+   Scroll the right panel's lists. `UNSTAGED` stays at the top, then `STAGED` covers it,
+   with no line showing through and no flicker.
+
+## 9. Focus under a heading
+
+1. [ ] In those lists, click a file line near the bottom of `STAGED`, then press
+   **Shift+Tab** repeatedly. Each focused line stops below the heading, never under it.
+
+## 10. The right panel with a diff open
+
+1. [ ] Make the window 1280 x 800. Click a file line in `UNSTAGED`, so its diff opens in
+   the bottom panel. Count the file lines you can see in the right panel: write the
+   number down (more than three is the aim). Make the window 1440 x 900 again.
+2. [ ] In Terminal run `git reset -q && git clean -qf && git checkout -q a.txt && echo two >> a.txt`.
+
+## 11. Kind letters
+
+1. [ ] Move the pointer over the line `a.txt` in `UNSTAGED`. Its letter `M` stays easy to
+   read on the hovered line.
+
+## 12. Icons at size
+
+1. [ ] Look at **Pull** beside **Stash** and **Push** beside **Pop** in the toolbar,
+   covering their captions with a finger. Write down whether you can tell them apart, and
+   whether the tab's icon reads as a repository.
+
+## 13. The toolbar's left, and the active tab
+
+1. [ ] Look at the toolbar's left. The repository's name `look` is larger and bolder than
+   its caption `repository`, and the chevron stands on the line of the names, not above
+   it.
+2. [ ] Look at the active tab over the toolbar. It is the toolbar's colour, joining it.
+
+## 14. The filter
+
+1. [ ] Type `ma` in the filter. The field keeps square corners like the search field and
+   shows a clear button. Press **Esc**: the field empties.
+2. [ ] Turn VoiceOver on (Cmd+F5). Click the filter and type `zzz`. VoiceOver says
+   `No reference matches.` Press **Esc** and turn VoiceOver off.
+
+## 15. Paste
+
+1. [ ] In Terminal run `printf 'Fix the login\n\nThe token expired\ntoo early.\n' | pbcopy`.
+   Click the empty **Summary** field and press **Cmd+V**. **Summary** holds
+   `Fix the login` and **Description** holds the two other lines.
+2. [ ] Empty both fields. Copy one word, paste it into **Summary**: only Summary changes.
+
+## 16. A failure notice
+
+1. [ ] Click **Push** in the toolbar. The push is rejected (`origin` has Ann's commit),
+   and the notice's message is in red, not in the accent's cyan, above an accent
+   `Show in operation log` link.
+
+## 17. Tab switch
+
+1. [ ] Open `elsewhere` in a second tab. Click between the two tabs a few times, watching
+   the right panel's top line, the first row's pills and the heading line's captions. The
+   top line says `… on main` from the first frame; the first row shows `✓ main` from the
+   first frame; nothing jumps.
+
+## 18. The light theme
+
+In **Settings** (⚙) choose **Light** and close Settings. Go to `look`'s tab.
+
+1. [ ] Repeat section 1 (bars across the panes).
+2. [ ] Repeat section 5 (selection against bands).
+3. [ ] Repeat section 7 (focus).
+4. [ ] Repeat section 11 (kind letters). Also move the pointer over an added file's line:
+   its `A` stays easy to read.
+5. [ ] Click the working row. Its sentence (or `No changes`) is easy to read on the
+   selected row.
+
+Choose the theme you had in Settings.
+
+## 19. The gates
+
+Quit memegit (Cmd+Q) and close every other app you can, so the machine is quiet. In
+Terminal, in the project folder, run each script below once and write its last lines next
+to its box. Each prints every run and says whether it passed.
+
+1. [ ] `scripts/measure-stage.sh`: it passes (stage visible under 100 ms).
+2. [ ] `scripts/measure-scroll.sh`: it passes (0 blank rows, at least 95% of frames on
+   time, first rows and the 2,000-line diff within their limits).
+3. [ ] `scripts/measure-launch.sh`: it passes (median launch under 1,000 ms).
+4. [ ] `scripts/measure-memory.sh`: it passes (idle memory under 250 MB).
+
+When done: put **Show scroll bars** back as it was in **System Settings → Appearance**,
+quit memegit and delete `~/Desktop/memegit-smoke-11`.

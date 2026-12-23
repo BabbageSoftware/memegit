@@ -96,7 +96,7 @@ export function CommitDetails({ repoId, oid, onError, diffHost }: Props) {
 
   const diffPanel = current && (
     <section aria-label="Diff" className="flex h-full min-h-0 flex-col">
-      <div className="flex h-7 shrink-0 items-center justify-between border-b border-border bg-surface pr-1 pl-3 text-xs text-fg-muted">
+      <div className="flex h-7 shrink-0 items-center justify-between border-b border-line bg-surface pr-1 pl-3 text-xs text-fg-muted">
         <span>
           {current.failed
             ? current.path

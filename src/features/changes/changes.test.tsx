@@ -860,7 +860,7 @@ test("the palette's Commit… focuses the summary", async () => {
 
 /** The panel's top line: its words without the branch, and the branch's pill. */
 function topLine() {
-  const line = screen.getByTestId("changes-top-line");
+  const line = screen.getByText(/^(No changes|\d+ changed files?)( on)?$/).parentElement!;
   return { words: line.firstElementChild!.textContent, branch: line.lastElementChild! };
 }
 
@@ -918,6 +918,10 @@ test("the kind letter has a colour as well as a letter", async () => {
   expect(letter("src/a.ts").className).toContain("text-warn");
   expect((screen.getByTitle("Resolve both.ts").firstElementChild as HTMLElement).className).toContain("text-danger");
   expect(screen.getByTitle("src/a.ts").textContent).toBe("Msrc/a.ts");
+  // The conflicted list's hint stands off the heading's divider above it too.
+  const hint = screen.getByText(/^Choose a file to resolve it\./).className.split(" ");
+  expect(hint).toContain("pt-1");
+  expect(hint).toContain("pb-1");
 });
 
 test("Stage all is filled, Unstage all outlined", async () => {
@@ -1025,5 +1029,54 @@ test("an undone commit's message committed unchanged is sent as it was", async (
 test("a focused row is not hidden under a sticky heading", async () => {
   await show();
   const scroller = screen.getByRole("list", { name: "Unstaged changes" }).closest("[data-file-scroller]") as HTMLElement;
-  expect(scroller.className).toContain("scroll-pt-[26px]");
+  expect(scroller.style.scrollPaddingTop).toBe("26px");
+});
+
+test("the commit fields show focus as the filter does: the accent outline, not defeated by outline-none", async () => {
+  await show();
+  for (const field of [summary(), description()]) {
+    const classes = field.className.split(" ");
+    expect(classes, field.getAttribute("aria-label")!).toContain("focus-visible:outline-2");
+    expect(classes, field.getAttribute("aria-label")!).toContain("focus-visible:outline-accent");
+    expect(classes, field.getAttribute("aria-label")!).not.toContain("outline-none");
+  }
+  await settle();
+});
+
+test("the commit box is short: the description starts at two lines, the box's padding and gaps one step tighter", async () => {
+  await show();
+  expect((description() as HTMLTextAreaElement).rows).toBe(2);
+  // No least height that would keep it taller than its two lines.
+  expect(description().className).not.toMatch(/\bmin-h-/);
+  const box = description().parentElement!;
+  expect(box.className.split(" ")).toEqual(expect.arrayContaining(["p-2", "gap-1.5"]));
+  await settle();
+});
+
+/** Pastes `text` into `field`; returns whether the browser's own paste was left to happen. */
+const paste = (field: HTMLElement, text: string) => fireEvent.paste(field, { clipboardData: { getData: (type: string) => (type === "text/plain" ? text : "") } });
+
+test("a pasted text of several lines in the summary, with the description empty, is split into both fields", async () => {
+  await show();
+  expect(paste(summary(), "fix login\r\n\r\nThe token expired\ntoo early.\n")).toBe(false);
+  expect(summary().value).toBe("fix login");
+  expect(description().value).toBe("The token expired\ntoo early.");
+  await settle();
+});
+
+test("a one-line paste into the summary is the browser's own", async () => {
+  await show();
+  expect(paste(summary(), "fix login")).toBe(true);
+  expect(summary().value).toBe("");
+  expect(description().value).toBe("");
+  await settle();
+});
+
+test("a paste of several lines into the summary with the description written is the browser's own", async () => {
+  await show();
+  fireEvent.change(description(), { target: { value: "Already here." } });
+  expect(paste(summary(), "fix login\n\nmore")).toBe(true);
+  expect(summary().value).toBe("");
+  expect(description().value).toBe("Already here.");
+  await settle();
 });

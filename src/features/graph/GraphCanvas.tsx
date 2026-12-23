@@ -27,7 +27,7 @@
  * The rows are drawn in columns (`draw.ts`); the branch column's width comes from the owner
  * (`refsWidth`), and the graph column's, which grows with the lanes seen, is told to the
  * owner when it changes (`onGraphWidth`), never per frame. Which branch is current is
- * read from `refs` on each render: a change (a switch between two branches at one
+ * read from `refs` on each render (before the first read, from the tab's own `head`): a change (a switch between two branches at one
  * commit changes no row) or a new branch column width schedules one frame.
  *
  * A press on a row may become a drag (`drag/drag.ts`) of that row's commit, or of the
@@ -40,7 +40,7 @@
  * itself), so it gives the scroller the focus itself.
  */
 import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
-import { commands, type GraphLength, type GraphRow, type GraphScope, type RefLabel, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
+import { commands, type GraphLength, type GraphRow, type GraphScope, type HeadState, type RefLabel, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { onGraphProgress } from "../../ipc/events";
 import { markFirstGraphRows, scrollIfMeasuring } from "../../measure/measure";
 import { watchPress, type DragSource } from "../drag/drag";
@@ -48,7 +48,7 @@ import { currentGhost, subscribeGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostMarks, type GhostMarks } from "../ghost/ghostText";
 import { notifyInfo } from "../oplog/Notice";
 import type { CommitTarget } from "../refs/actions";
-import { currentBranch, drawGraph, labelAt, readTheme, REFS_DEFAULT, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme, visibleRange } from "./draw";
+import { BAR_WIDTH, currentBranch, drawGraph, GRAPH_MIN, labelAt, PAD, readTheme, REFS_DEFAULT, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme, visibleRange } from "./draw";
 import { endLine, NO_EMAIL, noneMine, olderThanLoaded, SHOWING_ALL } from "./limitText";
 import { createRowCache, type RowCache } from "./rowCache";
 
@@ -108,26 +108,38 @@ type Props = {
   onLeaveTop?: () => void;
   /** The references as last read: which local branch is current (its pill is ticked and drags the commit). */
   refs?: () => Refs_Serialize | null;
+  /** The tab's own head: which local branch is current until the references are read. */
+  head?: HeadState | null;
   /** The branch column's width, in CSS pixels (`REFS_DEFAULT` when not given). */
   refsWidth?: number;
   /**
-   * The graph column's width, or whether author and date are drawn (`meta`), changed
+   * The graph column's width, whether author and date are drawn (`meta`), or the width
+   * the scroller's scrollbar takes (`scrollbar`: 0 for an overlay scrollbar) changed
    * (first: after the first frame); never called per frame otherwise.
    */
-  onGraphWidth?: (width: number, meta: boolean) => void;
+  onGraphWidth?: (width: number, meta: boolean, scrollbar: number) => void;
   ref?: Ref<GraphHandle>;
 };
 
-/** The current local branch in `refs`; null when HEAD is detached or unborn, or nothing is read yet. */
-function headBranch(refs: Refs_Serialize | null | undefined): string | null {
-  const head = refs?.head;
-  return head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
+/**
+ * The current local branch: from `refs` once read, else from the tab's own `head`; null
+ * when HEAD is detached or unborn, or neither is known.
+ */
+function headBranch(refs: Refs_Serialize | null | undefined, head: HeadState | null | undefined): string | null {
+  const now = refs?.head ?? head;
+  return now && "Branch" in now && now.Branch !== undefined ? now.Branch : null;
 }
+
+/**
+ * Where the end line starts: where messages start, after the branch column, the graph
+ * column (at its least until the graph reports it), the bar and its padding.
+ */
+const END_LEFT = `calc(var(--mg-refs-col) + var(--mg-graph-col, ${GRAPH_MIN}px) + ${BAR_WIDTH + PAD}px)`;
 
 /** The rightmost px of the scroller, where the scrollbar is drawn: no drag starts there. */
 const SCROLLBAR = 16;
 
-type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs" | "onGraphWidth"> & {
+type Hooks = Pick<Props, "onSelect" | "onError" | "onMenu" | "onScrolled" | "onInfo" | "onLeaveTop" | "refs" | "head" | "onGraphWidth"> & {
   onLive: (text: string) => void;
   /**
    * The line below the last row, and its row; `null` when the graph is not cut and is
@@ -147,6 +159,7 @@ export function GraphCanvas({
   onInfo,
   onLeaveTop,
   refs,
+  head,
   refsWidth = REFS_DEFAULT,
   onGraphWidth,
   ref,
@@ -157,8 +170,8 @@ export function GraphCanvas({
   const viewRef = useRef<GraphView | null>(null);
   const [live, setLive] = useState("");
   const [end, setEnd] = useState<{ row: number; text: string } | null>(null);
-  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, onGraphWidth, onLive: setLive, onEnd: setEnd });
-  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, onGraphWidth, onLive: setLive, onEnd: setEnd };
+  const hooks = useRef<Hooks>({ onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onLive: setLive, onEnd: setEnd });
+  hooks.current = { onSelect, onError, onMenu, onScrolled, onInfo, onLeaveTop, refs, head, onGraphWidth, onLive: setLive, onEnd: setEnd };
   const selected = useRef(selectedOid);
   selected.current = selectedOid;
   const restoreTop = useRef(scrollTop);
@@ -189,7 +202,7 @@ export function GraphCanvas({
   // On every render: the references may have been read again (the owner renders then).
   // One compare when the current branch is unchanged.
   useEffect(() => {
-    viewRef.current?.setCurrent(headBranch(refs?.()));
+    viewRef.current?.setCurrent(headBranch(refs?.(), head));
   });
 
   useImperativeHandle(
@@ -241,8 +254,8 @@ export function GraphCanvas({
         {end && (
           <p
             data-graph-end=""
-            style={{ top: `${end.row * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px`, lineHeight: `${ROW_HEIGHT}px` }}
-            className="absolute right-0 left-0 truncate px-3 text-xs text-fg-muted"
+            style={{ top: `${end.row * ROW_HEIGHT}px`, left: END_LEFT, height: `${ROW_HEIGHT}px`, lineHeight: `${ROW_HEIGHT}px` }}
+            className="absolute right-0 truncate pr-3 text-xs text-fg-muted"
           >
             {end.text}
           </p>
@@ -323,6 +336,8 @@ class GraphView {
   private graphWidth = -1;
   /** Whether author and date were drawn, as last told to the owner. */
   private meta = true;
+  /** The width the scroller's scrollbar takes, as last told to the owner. */
+  private scrollbar = 0;
 
   constructor(
     private readonly id: RepoId,
@@ -714,9 +729,7 @@ class GraphView {
   private draggable(label: RefLabel): boolean {
     if (label.kind === "Remote" || label.kind === "Tag") return true;
     if (label.kind !== "Local") return false;
-    const head = this.hooks.current.refs?.()?.head;
-    const current = head && "Branch" in head ? head.Branch : undefined;
-    return label.name !== current;
+    return label.name !== headBranch(this.hooks.current.refs?.(), this.hooks.current.head);
   }
 
   /** Opens the menu of the row at a point; true when there is a row there. */
@@ -843,6 +856,8 @@ class GraphView {
     const s = this.scroller;
     const width = s.clientWidth;
     const height = s.clientHeight;
+    // Read with the sizes, before this frame writes any style: no layout forced.
+    const scrollbar = Math.max(0, s.offsetWidth - width);
     const dpr = window.devicePixelRatio || 1;
     const pixelWidth = Math.round(width * dpr);
     const pixelHeight = Math.round(height * dpr);
@@ -899,10 +914,11 @@ class GraphView {
       refsWidth: this.refsWidth,
       current: this.current,
     });
-    if (result.graphWidth !== this.graphWidth || result.meta !== this.meta) {
+    if (result.graphWidth !== this.graphWidth || result.meta !== this.meta || scrollbar !== this.scrollbar) {
       this.graphWidth = result.graphWidth;
       this.meta = result.meta;
-      this.hooks.current.onGraphWidth?.(result.graphWidth, result.meta);
+      this.scrollbar = scrollbar;
+      this.hooks.current.onGraphWidth?.(result.graphWidth, result.meta, scrollbar);
     }
     if (result.blank > 0) {
       this.blankTotal += result.blank;

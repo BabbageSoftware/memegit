@@ -4,7 +4,8 @@
  * needs only the summary, so the last commit can be reworded. What is sent is the
  * summary, and a blank line and the description when it is not blank (`joinMessage`).
  * Turning Amend on fills an empty box with the last commit's message, split into the
- * two fields (`splitMessage`). A failed commit keeps both fields and shows Git's output
+ * two fields (`splitMessage`), and so is a text of several lines pasted into the summary
+ * while the description is empty. A failed commit keeps both fields and shows Git's output
  * as a notice. A counter shows what is left of 72 characters in the summary; nothing is
  * refused.
  *
@@ -16,6 +17,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
+import { FIELD_FOCUS } from "../layout/bars";
 import { notifyError } from "../oplog/Notice";
 import { joinMessage, splitMessage } from "./message";
 import { onChangesRequest } from "./requests";
@@ -141,7 +143,7 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
   const disabled = busy || blank || (!amend && !hasStaged);
   const left = SUMMARY_LIMIT - draft.summary.length;
   return (
-    <div className="flex shrink-0 flex-col gap-2 border-t border-line p-3">
+    <div className="flex shrink-0 flex-col gap-1.5 border-t border-line p-2">
       <label className="flex items-center gap-1.5 text-xs text-fg-muted">
         <input type="checkbox" checked={amend} onChange={(e) => toggleAmend(e.target.checked)} className="accent-accent" />
         Amend last commit
@@ -156,13 +158,26 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
           value={draft.summary}
           spellCheck
           onChange={(e) => setDraft({ ...draftNow.current, summary: e.target.value })}
+          onPaste={(e) => {
+            // A text of several lines would land on one line here (WebKit turns its line
+            // breaks into spaces): with the description empty, it is split as an arriving
+            // message is. Otherwise the paste is the browser's.
+            const text = e.clipboardData.getData("text/plain");
+            if (!/[\r\n]/.test(text) || draftNow.current.description !== "") return;
+            e.preventDefault();
+            const field = e.currentTarget;
+            const at = field.selectionStart ?? field.value.length;
+            const to = field.selectionEnd ?? at;
+            const whole = field.value.slice(0, at) + text.replace(/\r\n?/g, "\n") + field.value.slice(to);
+            setDraft({ ...draftNow.current, ...splitMessage(whole) });
+          }}
           onKeyDown={(e) => {
             // Enter moves on to the description; nothing commits from the keyboard.
             if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
             e.preventDefault();
             descriptionBox.current?.focus();
           }}
-          className="w-full rounded border border-border bg-raised py-1 pr-9 pl-2 text-fg outline-none placeholder:text-fg-muted focus:border-accent"
+          className={`w-full rounded border border-border bg-raised py-1 pr-9 pl-2 text-fg placeholder:text-fg-muted ${FIELD_FOCUS}`}
         />
         <span
           aria-hidden="true"
@@ -180,11 +195,11 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
         ref={descriptionBox}
         aria-label="Commit description"
         placeholder="Description"
-        rows={3}
+        rows={2}
         value={draft.description}
         spellCheck
         onChange={(e) => setDraft({ ...draftNow.current, description: e.target.value })}
-        className="min-h-16 resize-y rounded border border-border bg-raised px-2 py-1 text-fg outline-none placeholder:text-fg-muted focus:border-accent"
+        className={`resize-y rounded border border-border bg-raised px-2 py-1 text-fg placeholder:text-fg-muted ${FIELD_FOCUS}`}
       />
       <button
         disabled={disabled}

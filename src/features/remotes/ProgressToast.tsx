@@ -33,7 +33,7 @@ export function ProgressToast() {
       onMouseDown={(e) => e.preventDefault()}
       className={
         band
-          ? `fixed inset-x-0 top-0 z-[70] flex ${TOAST_BAND} items-stretch gap-2 overflow-x-auto overflow-y-hidden border-b border-border bg-surface px-2 py-1 text-xs text-fg shadow`
+          ? `fixed inset-x-0 top-0 z-[70] flex ${TOAST_BAND} items-stretch gap-2 overflow-x-auto overflow-y-hidden border-b border-line bg-surface px-2 py-1 text-xs text-fg shadow`
           : "fixed right-3 bottom-9 z-[70] flex w-80 flex-col gap-2 text-sm text-fg"
       }
     >

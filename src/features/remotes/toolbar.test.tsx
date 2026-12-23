@@ -192,3 +192,17 @@ test("every button but Terminal waits while a write runs", async () => {
     expect([b.textContent, b.disabled, b.title]).toEqual([b.textContent, true, "Wait for “Pushing memegit” to finish"]);
   }
 });
+
+test("the repository's name is larger than its caption, and the chevron stands on the names' line", () => {
+  const { toolbar, container } = show(REFS);
+  const name = within(toolbar).getByRole("heading", { level: 1 });
+  expect(name.className.split(" ")).toEqual(expect.arrayContaining(["text-sm", "font-semibold"]));
+  const head = container.querySelector("header p")!;
+  expect(head.className.split(" ")).toContain("text-sm");
+  // The header lines its blocks up at their bottoms; the chevron sits in a box as tall as a name's line.
+  const header = container.querySelector("header")!;
+  expect(header.className.split(" ")).toContain("items-end");
+  const box = header.querySelector("svg")!.parentElement!;
+  expect(box).not.toBe(header);
+  expect(box.className.split(" ")).toEqual(expect.arrayContaining(["h-5", "items-center"]));
+});
