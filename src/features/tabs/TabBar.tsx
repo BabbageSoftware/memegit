@@ -57,8 +57,8 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, on
             <div
               key={t.id}
               role="presentation"
-              // The active tab: the window's background with a 2 px accent line on top.
-              className={`flex items-center border-t-2 border-r border-r-line ${active ? "border-t-accent bg-bg text-fg" : "border-t-transparent text-fg-muted"}`}
+              // The active tab: raised, joining the toolbar under it, with a 2 px accent line on top.
+              className={`flex items-center border-t-2 border-r border-r-line ${active ? "border-t-accent bg-raised text-fg" : "border-t-transparent text-fg-muted"}`}
             >
               <button
                 role="tab"
