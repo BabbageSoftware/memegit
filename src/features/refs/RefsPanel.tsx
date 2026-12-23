@@ -223,12 +223,12 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
         <div className="relative" style={{ height: at * LINE_HEIGHT }}>
           {groups}
         </div>
-        {nothing && (
-          <p role="status" className="px-3 py-2 text-fg-muted">
-            No reference matches.
-          </p>
-        )}
+        {nothing && <p className="px-3 py-2 text-fg-muted">No reference matches.</p>}
       </nav>
+      {/* Always in the document, so a change of its text is said; empty while something is kept. */}
+      <span aria-live="polite" className="sr-only">
+        {nothing ? "No reference matches." : ""}
+      </span>
     </div>
   );
 }
