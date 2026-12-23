@@ -27,9 +27,9 @@ pub use account::{ConnectStatus, GithubAccount, GithubStatus};
 pub use http::Endpoints;
 
 /// The public client id of the OAuth App memegit signs in with ("Enable Device Flow"
-/// ticked). Empty until the owner registers the app: the feature then says it is not set
-/// up in this build and offers nothing.
-pub const GITHUB_CLIENT_ID: &str = "";
+/// ticked), registered by the owner on 2026-12-23. It is public, not a secret. When it is
+/// empty the feature says it is not set up in this build and offers nothing.
+pub const GITHUB_CLIENT_ID: &str = "Ov23li8MhcuWBqNvqCry";
 
 /// The one permission asked for: adding a public key to the account.
 pub const SCOPE: &str = "write:public_key";
