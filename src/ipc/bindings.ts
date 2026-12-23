@@ -1440,8 +1440,9 @@ export type Refs_Deserialize = {
 	active_remote?: string | null,
 	/**
 	 *  With HEAD on a branch that has no commits yet (it is then not in `locals`), its
-	 *  upstream when it has one the pull accepts ([`unborn_has_upstream`]); `None` on any
-	 *  other HEAD, and when the pull refuses the branch for having none.
+	 *  upstream when `branch.<name>.merge` names a branch ([`upstream_branch`]); `None` on
+	 *  any other HEAD, and when it names none. The pull decides from the same settings
+	 *  ([`upstream_on`]): a plain `git pull` only when the remote is the active one.
 	 */
 	unborn_upstream?: UnbornUpstream_Deserialize | null,
 };
@@ -1466,8 +1467,9 @@ export type Refs_Serialize = {
 	active_remote: string | null,
 	/**
 	 *  With HEAD on a branch that has no commits yet (it is then not in `locals`), its
-	 *  upstream when it has one the pull accepts ([`unborn_has_upstream`]); `None` on any
-	 *  other HEAD, and when the pull refuses the branch for having none.
+	 *  upstream when `branch.<name>.merge` names a branch ([`upstream_branch`]); `None` on
+	 *  any other HEAD, and when it names none. The pull decides from the same settings
+	 *  ([`upstream_on`]): a plain `git pull` only when the remote is the active one.
 	 */
 	unborn_upstream: UnbornUpstream_Serialize | null,
 };

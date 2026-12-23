@@ -26,7 +26,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::platform::{self, DirIdentity};
 use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
-use crate::read::refs::{unborn_has_upstream, upstream_branch, upstream_on, upstream_settings};
+use crate::read::refs::{upstream_branch, upstream_on, upstream_settings};
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
 pub use crate::write::github_remote::GithubRemote;
 use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_as};
@@ -351,9 +351,8 @@ impl RepoWriter {
     ///
     /// Refused before Git runs on a detached HEAD, on a branch with no upstream when there
     /// is no remote, and while a merge, rebase, cherry-pick or revert is in progress. A
-    /// branch with no commits yet (a clone of an empty repository) is refused unless its
-    /// upstream is set (`.remote` non-empty, `.merge` a valid branch); then it pulls as any
-    /// other.
+    /// branch with no commits yet (a clone of an empty repository, or a new repository with
+    /// a remote added) pulls by the same rule as any other.
     pub async fn pull(
         &self,
         op_id: Option<&str>,
@@ -365,10 +364,9 @@ impl RepoWriter {
             args: StepArgs::None,
         };
         self.step_cancellable(spec, cancel, async |turn| {
-            let (branch, unborn) = match turn.repo().head()? {
-                HeadState::Branch(name) => (name, false),
-                // A branch with no commits yet (a clone of an empty repository) can pull too.
-                HeadState::Unborn(name) => (name, true),
+            let branch = match turn.repo().head()? {
+                // A branch with no commits yet (a clone of an empty repository) pulls too.
+                HeadState::Branch(name) | HeadState::Unborn(name) => name,
                 HeadState::Detached(_) => {
                     return Err(refused(
                         "HEAD is detached (not on a branch), so there is no upstream to pull \
@@ -383,14 +381,6 @@ impl RepoWriter {
                 // A valid upstream branch, `refs/heads/NAME`: Git's own `pull` reads the same
                 // settings, so a plain `git pull` takes it.
                 let named = upstream_branch(&gix, name).is_some();
-                if unborn && !unborn_has_upstream(&gix, name) {
-                    // As before the active remote: a branch with no commits and no upstream.
-                    // With one, it follows the rule of any other branch below.
-                    return Err(refused(format!(
-                        "The branch {branch:?} has no upstream branch to pull from. Push it \
-                         first, or set its upstream."
-                    )));
-                }
                 let remotes = remote_names(turn, cancel).await?;
                 let active = active_remote(turn, &remotes)?;
                 match &active {

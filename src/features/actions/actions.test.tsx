@@ -507,10 +507,12 @@ describe("the active remote", () => {
   test("on an unborn branch, Pull's tip and preview follow its upstream as the core decides; Push's are as before", () => {
     const unborn = (active: string, up: Refs_Serialize["unborn_upstream"]) =>
       withActive(active, { head: { Unborn: "main" }, locals: [], unborn_upstream: up });
-    // No upstream the core accepts: it refuses, and the tip is as before.
+    // No upstream: its own name from the active remote, as any other branch. Changed on
+    // purpose (final review, Minor 1, ruled): before, the core refused and the tip was
+    // "Pull the upstream branch into the current branch, …" with the preview "Pull".
     const [fetch, pull, push] = tips(unborn("origin", null));
     expect(fetch).toEqual([FETCH("origin"), "Fetch"]);
-    expect(pull).toEqual(["Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)", "Pull"]);
+    expect(pull).toEqual([PULL("main", "origin"), "PullFrom"]);
     expect(push[0]).toBe("Push the current branch");
     // Its upstream on the active remote: `git pull`, of that branch.
     expect(tips(unborn("origin", { remote: "origin", branch: "other" }))[1]).toEqual([PULL("other", "origin"), "Pull"]);

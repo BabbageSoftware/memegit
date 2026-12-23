@@ -854,20 +854,65 @@ async fn a_branch_with_no_commits_yet_pulls_as_any_other_once_it_has_an_upstream
     assert!(last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"));
     assert_nowhere("gone-remote-x", &oplog, &writer, "");
 
-    // Without an upstream it is refused, as before.
+    // Changed on purpose (final review, Minor 1, ruled): without an upstream it follows the
+    // rule of any other branch, its own name from the active remote. Before: refused with
+    // `The branch "main" has no upstream branch to pull from. Push it first, or set its
+    // upstream.`
     let bare = TestRepo::new();
     bare.git(&["remote", "add", "origin", &remote.url()]);
     let (writer, oplog) = bare.writer();
+    writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(rev(&bare, "main"), first);
+    assert!(last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"));
+}
+
+/// A new repository (no commits), a remote added, Pull: the branch of its own name comes
+/// from the active remote, and the branch gets the remote's commits. When the remote has no
+/// such branch, Git's own error is shown and nothing changes.
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_repository_with_a_remote_added_pulls_its_branch_from_it() {
+    let (remote, first, _) = remote_with_main_and_other();
+    let ours = TestRepo::new();
+    ours.git(&["remote", "add", "origin", &remote.url()]);
+    assert_eq!(refs::list(&ours.repo()).unwrap().unborn_upstream, None);
+    let (writer, oplog) = ours.writer();
+    let outcome = writer
+        .pull(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
+    assert_eq!(rev(&ours, "main"), first);
+    assert_eq!(rev(&ours, "HEAD"), first);
+    assert!(
+        last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"),
+        "{}",
+        logged(&oplog)
+    );
+    // The upstream setting is not changed: none was set.
+    assert!(!ours.try_git(&["config", "branch.main.remote"]));
+
+    // A remote that has no branch of that name.
+    let ours = TestRepo::new();
+    ours.git(&["remote", "add", "origin", &remote.url()]);
+    ours.git(&["switch", "-q", "--orphan", "nowhere"]);
+    let config = ours.read(".git/config");
+    let (writer, oplog) = ours.writer();
     let err = writer
         .pull(None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
-    assert_refused(
-        &err,
-        "The branch \"main\" has no upstream branch to pull from. Push it first, or set its \
-         upstream.",
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    let said = format!("{}\n{:?}", err.message, err.detail);
+    assert!(said.contains("couldn't find remote ref refs/heads/nowhere"), "{said}");
+    assert!(
+        last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/nowhere")
     );
-    assert!(oplog.list().iter().all(|e| !e.command.contains(" pull")));
+    assert!(!has_ref(&ours, "refs/heads/nowhere"));
+    assert!(!has_ref(&ours, "HEAD"));
+    assert_eq!(ours.read(".git/config"), config);
 }
 
 // ---- one decision for the read and the writes, from the configuration ----
@@ -1118,32 +1163,33 @@ async fn with_an_active_remote_an_upstream_remote_that_is_not_it_pulls_from_the_
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_branch_with_no_commits_and_an_empty_or_invalid_merge_has_no_upstream() {
-    let (remote, _, _) = remote_with_main_and_other();
+    let (remote, first, _) = remote_with_main_and_other();
     for merge in ["", "refs/heads/-x", "main"] {
         let ours = TestRepo::new();
         ours.git(&["remote", "add", "origin", &remote.url()]);
         ours.git(&["config", "branch.main.remote", "origin"]);
         ours.git(&["config", "branch.main.merge", merge]);
         let (writer, oplog) = ours.writer();
-        let err = writer
+        // Changed on purpose (final review, Minor 1, ruled): with no upstream it pulls its
+        // own name from the active remote, as any other branch. Before: refused with `The
+        // branch "main" has no upstream branch to pull from. Push it first, or set its
+        // upstream.`
+        writer
             .pull(None, ignore(), &CancelToken::new())
             .await
-            .unwrap_err();
-        assert_refused(
-            &err,
-            "The branch \"main\" has no upstream branch to pull from. Push it first, or set \
-             its upstream.",
-        );
+            .unwrap();
+        assert_eq!(rev(&ours, "main"), first, "{merge:?}");
         assert!(
-            oplog.list().iter().all(|e| !e.command.contains(" pull")),
+            last_command(&oplog, " pull").ends_with(" pull --progress -- origin refs/heads/main"),
             "{merge:?}"
         );
+        assert_eq!(ours.git(&["config", "branch.main.merge"]), merge, "{merge:?}");
     }
 }
 
-/// The references read reports a branch with no commits yet's upstream from the decision the
-/// pull refuses by: `Some` exactly when the pull would not refuse it for having none, its
-/// remote carried only when it is a configured remote's name or `.`.
+/// The references read reports a branch with no commits yet's upstream from the settings the
+/// pull decides by: `Some` exactly when `.merge` names a branch, its remote carried only when
+/// it is a configured remote's name or `.`.
 #[test]
 fn the_references_read_reports_an_unborn_branchs_upstream_as_the_pull_decides() {
     use memegit_core::read::refs::UnbornUpstream;
@@ -1181,10 +1227,13 @@ fn the_references_read_reports_an_unborn_branchs_upstream_as_the_pull_decides() 
             "{raw:?}"
         );
     }
-    // What the pull refuses.
+    // Changed on purpose (final review, Minor 1, ruled): the pull no longer refuses a branch
+    // whose `.remote` is unset or empty, so its valid `.merge` is reported, with no remote.
+    // Before: `None` for both.
+    assert_eq!(read(None, Some("refs/heads/main")), up(None, "main"));
+    assert_eq!(read(Some(""), Some("refs/heads/main")), up(None, "main"));
+    // No branch named.
     assert_eq!(read(None, None), None);
-    assert_eq!(read(None, Some("refs/heads/main")), None);
-    assert_eq!(read(Some(""), Some("refs/heads/main")), None);
     assert_eq!(read(Some("origin"), Some("")), None);
     assert_eq!(read(Some("origin"), None), None);
     // A branch with commits is in `locals`, not here.

@@ -28,8 +28,8 @@ import type { Action } from "./types";
  * branch (`upstream_branch`) is known; any other branch (no upstream, a local one, one on
  * another remote, or one only half configured) goes to the branch of its own name on the
  * active remote. Its tracking name (`upstream`) is never used to decide. A branch with no
- * commits yet is not in `locals`: its upstream is `unborn_upstream`, and without one the
- * core refuses to pull it, so it has no destination either.
+ * commits yet is not in `locals`: its upstream is `unborn_upstream`, and it follows the same
+ * rule (without one, its own name on the active remote).
  */
 function destination(refs: Refs_Serialize | null): { remote: string; name: string; branch: BranchInfo | null; upstreamBranch: string | null } | null {
   const remote = refs?.active_remote ?? null;
@@ -37,8 +37,7 @@ function destination(refs: Refs_Serialize | null): { remote: string; name: strin
   if (!refs || remote === null || !head) return null;
   if ("Unborn" in head && head.Unborn !== undefined) {
     const up = refs.unborn_upstream;
-    if (!up) return null;
-    return { remote, name: head.Unborn, branch: null, upstreamBranch: up.remote === remote ? up.branch : null };
+    return { remote, name: head.Unborn, branch: null, upstreamBranch: up && up.remote === remote ? up.branch : null };
   }
   if (!("Branch" in head) || head.Branch === undefined) return null;
   const name = head.Branch;
