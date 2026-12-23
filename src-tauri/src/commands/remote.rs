@@ -192,6 +192,7 @@ pub async fn pull_branch(
         id,
         vec![ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs],
     );
+    crate::auto_fetch::by_hand(&app, id, result.is_ok());
     result
 }
 

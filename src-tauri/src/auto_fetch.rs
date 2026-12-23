@@ -714,6 +714,32 @@ mod tests {
         assert_eq!(host.fetches().len(), 1);
     }
 
+    /// Every command that fetches or pushes by hand restarts the interval: the toolbar's
+    /// Fetch, Fetch all, Pull and Push, and a branch's own `Pull NAME` and `Push NAME`
+    /// (`pull_branch`, and `push` with a branch). Each tells the timer through
+    /// [`by_hand`], a fetch saying whether it succeeded, a push that it fetched nothing.
+    #[test]
+    fn every_remote_command_by_hand_restarts_the_interval() {
+        let source = include_str!("commands/remote.rs");
+        for (command, call) in [
+            ("fetch", "by_hand(&app, id, result.is_ok())"),
+            ("fetch_all", "by_hand(&app, id, result.is_ok())"),
+            ("pull", "by_hand(&app, id, result.is_ok())"),
+            ("pull_branch", "by_hand(&app, id, result.is_ok())"),
+            ("push", "by_hand(&app, id, false)"),
+        ] {
+            let start = source
+                .find(&format!("pub async fn {command}("))
+                .unwrap_or_else(|| panic!("no command {command}"));
+            let body = &source[start..];
+            let end = body.find("\n}\n").expect("the command's end");
+            assert!(
+                body[..end].contains(&format!("crate::auto_fetch::{call};")),
+                "{command} does not restart the auto fetch interval"
+            );
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_repository_with_no_remote_is_skipped_quietly() {
         let host = Fake::new(&[1]);

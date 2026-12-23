@@ -265,3 +265,71 @@ async fn a_pruned_remote_branch_fails_in_words_when_used() {
     assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
     assert!(!err.message.is_empty());
 }
+
+/// A repository whose `origin` fetches from a server that never answers (so a background
+/// fetch runs until stopped) and pushes to `remote`; with a branch `feature` that is not
+/// checked out.
+fn hanging_fetch_and_real_push(remote: &TestRepo) -> TestRepo {
+    let local = TestRepo::clone_from(remote);
+    let port = silent_http_server();
+    local.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        &format!("http://127.0.0.1:{port}/x.git"),
+    ]);
+    local.git(&["config", "remote.origin.pushurl", &remote.url()]);
+    local.git(&["branch", "feature", "main"]);
+    local
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_push_of_a_named_branch_stops_it_and_goes_ahead() {
+    let remote = remote_with_commit();
+    let local = hanging_fetch_and_real_push(&remote);
+    let (writer, _) = local.writer();
+    let never = CancelToken::new();
+    let push_cancel = CancelToken::new();
+    let (outcome, push) = tokio::join!(
+        writer.background_fetch(None, &never),
+        writer.push(None, Some("feature"), None, |_| {}, &push_cancel)
+    );
+    assert!(matches!(outcome, BackgroundFetch::Cancelled), "{outcome:?}");
+    push.unwrap();
+    assert!(remote.try_git(&["rev-parse", "--verify", "--quiet", "refs/heads/feature"]));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_pull_of_a_named_branch_stops_it_and_takes_the_turn() {
+    let remote = remote_with_commit();
+    let local = hanging_fetch_and_real_push(&remote);
+    let (writer, _) = local.writer();
+    let never = CancelToken::new();
+    let pull_cancel = CancelToken::new();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    // The pull's own fetch talks to the silent server too: once the background fetch has
+    // given way, the pull holds the turn and is stopped here.
+    let (outcome, pull) = tokio::join!(
+        async {
+            let outcome = writer.background_fetch(None, &never).await;
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            outcome
+        },
+        async {
+            let pull = writer.pull_branch(None, "feature", |_| {}, &pull_cancel);
+            tokio::pin!(pull);
+            loop {
+                tokio::select! {
+                    result = &mut pull => break result,
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                        if done.load(std::sync::atomic::Ordering::SeqCst) {
+                            pull_cancel.cancel();
+                        }
+                    }
+                }
+            }
+        }
+    );
+    assert!(matches!(outcome, BackgroundFetch::Cancelled), "{outcome:?}");
+    assert_eq!(pull.unwrap_err().kind, ErrorKind::Cancelled);
+}
