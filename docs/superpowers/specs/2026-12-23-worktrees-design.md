@@ -67,7 +67,7 @@ The branch feature/login is deleted.            [x] Delete the branch too
 
 ### Removing a branch removes its worktree
 
-- `Delete NAME` on a branch that is checked out in a linked worktree opens the same dialog, worded from the branch's side: `Delete the branch NAME?`, `NAME is checked out in the worktree at PATH. That worktree is removed too.`, the same loss lines, button `Delete branch and worktree` (`Delete and discard N files`). There is no tick box: the branch is what the person asked to delete.
+- `Delete NAME` on a branch that is checked out in a linked worktree opens the same dialog, worded from the branch's side: `Delete the branch NAME?`, `NAME is checked out in the worktree at PATH. That worktree is removed too.`, the same loss lines, button `Delete branch and worktree` (`Delete and discard N files`). There is no tick box: the branch is what the person asked to delete. If the look finds another branch or none in that worktree, the heading is `NAME is no longer checked out in that worktree.`, with no question, and the only button is `Close`: the dialog deletes NAME or nothing.
 - It is the same operation and the same step as above.
 - A branch checked out in the main worktree (seen from a linked worktree's tab) is refused: `NAME is checked out in the main worktree at PATH. Switch that worktree to another branch first.`
 - A branch checked out nowhere is deleted as today.

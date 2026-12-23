@@ -10,7 +10,8 @@ export const FRAME_SLOT_MS = 1000 / 60;
 /** How long the scripted scroll takes to travel the whole graph. */
 export const SCROLL_DURATION_MS = 20_000;
 
-const sent = new Set<MeasureMark>();
+/** Each mark asked for, as the promise that resolves once it has been sent. */
+const sent = new Map<MeasureMark, Promise<void>>();
 
 /** Resolves after the next frame has been presented: the second of two nested frames. */
 function afterNextPaint(): Promise<void> {
@@ -21,12 +22,18 @@ function send(name: MeasureMark, extra: ScrollStats | null, durationMs: number |
   commands.measureMark(name, extra, durationMs).then(undefined, (e) => console.error("measure_mark failed", e));
 }
 
-/** Sends `name` once, after the frame now being prepared has been presented. */
-async function markAfterPaint(name: MeasureMark) {
-  if (sent.has(name)) return;
-  sent.add(name);
-  await afterNextPaint();
-  send(name, null);
+/**
+ * Sends `name` once, after the frame now being prepared has been presented. Resolves
+ * once it has been sent; a second call gets the same promise, so it never resolves
+ * sooner (StrictMode runs an effect twice).
+ */
+function markAfterPaint(name: MeasureMark): Promise<void> {
+  let marked = sent.get(name);
+  if (marked === undefined) {
+    marked = afterNextPaint().then(() => send(name, null));
+    sent.set(name, marked);
+  }
+  return marked;
 }
 
 /** Call after the first render has committed. */

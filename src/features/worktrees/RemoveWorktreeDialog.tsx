@@ -144,13 +144,16 @@ export function RemoveWorktreeDialog({ bench, path, from, branch: asked, onClose
           className="flex max-h-full w-full max-w-lg flex-col gap-3 overflow-y-auto rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
         >
           <h2 id={titleId} className="font-semibold break-words">
-            {from === "Branch" && branch !== null ? `Delete the branch ${oneLine(branch)}?` : `Remove the worktree ${name}?`}
+            {gone ?
+              `${oneLine(byBranch)} is no longer checked out in that worktree.`
+            : from === "Branch" && branch !== null ?
+              `Delete the branch ${oneLine(branch)}?`
+            : `Remove the worktree ${name}?`}
           </h2>
           <div id={linesId} className="flex flex-col gap-2 break-words">
             {locked ?
               <p>{lockedText(worktree.name)}</p>
-            : gone ?
-              <p>{`${oneLine(byBranch)} is no longer checked out in that worktree.`}</p>
+            : gone ? null
             : <>
                 {from === "Branch" && branch !== null ?
                   <>

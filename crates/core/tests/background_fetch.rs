@@ -546,3 +546,60 @@ async fn a_failure_before_git_fetches_is_redacted_where_it_leaves_the_core() {
     assert!(e.log_entry.is_some());
     assert!(oplog.list().iter().all(|l| !l.output.contains(&secret)));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn git_that_cannot_start_for_the_fetch_is_redacted_where_it_leaves_the_core() {
+    use std::os::unix::fs::PermissionsExt;
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    // A Git that runs once (`git remote`), then can no longer be started: the fetch's
+    // start fails, and the error names this Git's path, whose folder is a secret.
+    let tools = tempfile::tempdir().unwrap();
+    let secret = tools
+        .path()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let real = memegit_core::platform::locate_git().unwrap();
+    let wrapper = tools.path().join("git");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nchmod a-x \"$0\"\nexec '{}' \"$@\"\n",
+            real.path.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let oplog = std::sync::Arc::new(memegit_core::oplog::OpLog::new(|_| {}));
+    oplog.add_redaction(secret.clone());
+    let runner = memegit_core::write::GitRunner::new(
+        memegit_core::platform::GitLocation {
+            path: wrapper,
+            version: real.version,
+        },
+        memegit_core::write::EnvSource::fixed(
+            std::env::vars().chain(local.isolation_env()).collect(),
+        ),
+        oplog.clone(),
+        None,
+        None,
+    );
+    let writer = memegit_core::write::RepoWriter::new(
+        memegit_core::Repo::open(local.path()).unwrap(),
+        std::sync::Arc::new(runner),
+        2,
+    );
+    let outcome = writer.background_fetch(None, &CancelToken::new()).await;
+    let BackgroundFetch::Failed(e) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let shown = format!("{} {}", e.message, e.detail.clone().unwrap_or_default());
+    assert!(e.message.starts_with("Could not run "), "{shown}");
+    assert!(shown.contains("[redacted]"), "{shown}");
+    assert!(!shown.contains(&secret), "{shown}");
+    assert!(e.log_entry.is_some());
+    assert!(oplog.list().iter().all(|l| !l.output.contains(&secret)));
+}
