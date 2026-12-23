@@ -248,6 +248,7 @@ fn restore(ctx: &PlanCtx<'_>, paths: &[String]) -> Action {
             .to_vec(),
             stdin: Some(stdin),
             literal: true,
+            logged_as: None,
         },
         check,
         guard,

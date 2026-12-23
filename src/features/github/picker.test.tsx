@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { StrictMode, useRef } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
@@ -233,4 +233,53 @@ test("the button shows only when connected and able to list, and picking fills t
     }
     cleanup();
   }
+});
+
+test("after a listing fails part-way, the keys pick nothing: no line is shown", async () => {
+  vi.useFakeTimers();
+  const onPick = vi.fn();
+  commands.githubReposRead
+    .mockResolvedValueOnce(page(1, THREE.slice(0, 2), 2, "Loading"))
+    .mockResolvedValueOnce(page(1, [], 2, { Failed: { problem: "Network", message: "No network." } }));
+  render(<RepoPicker onPick={onPick} onClose={() => {}} />);
+  await act(async () => {});
+  await act(async () => {});
+  expect(lines()).toHaveLength(2);
+  await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS)));
+  expect(screen.getByRole("alert").textContent).toBe("No network.");
+  expect(lines()).toEqual([]);
+  fireEvent.keyDown(filter(), { key: "ArrowDown" });
+  fireEvent.keyDown(filter(), { key: "Enter" });
+  expect(onPick).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "Choose a repository" })).toBeTruthy();
+});
+
+test("after a pick, focus goes to the address field beneath; after Cancel, back to the button", async () => {
+  commands.githubStatus.mockResolvedValue({ set_up: true, connected: true, login: "o", key_fingerprint: null, notice: null, can_list: true });
+  function Beneath() {
+    const field = useRef<HTMLInputElement>(null);
+    return (
+      <div>
+        <input ref={field} aria-label="Address" />
+        <ChooseFromGithub field={() => field.current} onPick={() => {}} />
+      </div>
+    );
+  }
+  render(<Beneath />);
+  await settle();
+  const button = screen.getByRole("button", { name: "Choose from GitHub…" });
+  button.focus();
+  fireEvent.click(button);
+  await settle();
+  await settle();
+  fireEvent.keyDown(filter(), { key: "Enter" });
+  await settle();
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Address" }));
+  screen.getByRole("button", { name: "Choose from GitHub…" }).focus();
+  fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+  await settle();
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Choose from GitHub…" }));
 });

@@ -3,7 +3,9 @@
  * the core says the sign-in is connected and can list repositories (`githubStatus`, read
  * when the dialog opens; no request to GitHub). It opens the repository picker; a pick
  * hands the address to `onPick`, which fills the field as typing would. When the picker
- * closes the status is read again: a listing GitHub refused may have changed it.
+ * closes the status is read again: a listing GitHub refused may have changed it. After a
+ * pick, focus goes to the address field (`field`), so the next Enter confirms the dialog
+ * beneath; after Cancel or Escape, back to the button.
  */
 import { useEffect, useRef, useState } from "react";
 import { commands } from "../../ipc/bindings";
@@ -14,12 +16,16 @@ import { RepoPicker } from "./RepoPicker";
 type Props = {
   /** The picked repository's address. */
   onPick: (address: string) => void;
+  /** The address field the pick fills: it has the focus after a pick. */
+  field?: () => HTMLElement | null;
 };
 
-export function ChooseFromGithub({ onPick }: Props) {
+export function ChooseFromGithub({ onPick, field }: Props) {
   const [canList, setCanList] = useState(false);
   const [open, setOpen] = useState(false);
   const alive = useRef(true);
+  const button = useRef<HTMLButtonElement>(null);
+  const picked = useRef(false);
 
   const read = () =>
     commands.githubStatus().then(
@@ -45,8 +51,12 @@ export function ChooseFromGithub({ onPick }: Props) {
     <>
       {canList && (
         <button
+          ref={button}
           type="button"
-          onClick={() => setOpen(true)}
+          onClick={() => {
+            picked.current = false;
+            setOpen(true);
+          }}
           className="shrink-0 rounded border border-border px-2 py-1 text-xs whitespace-nowrap hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent"
         >
           Choose from GitHub…
@@ -55,10 +65,12 @@ export function ChooseFromGithub({ onPick }: Props) {
       {open && (
         <RepoPicker
           onPick={(address) => {
+            picked.current = true;
             close();
             onPick(address);
           }}
           onClose={close}
+          returnFocus={() => (picked.current ? (field?.() ?? button.current) : button.current)}
         />
       )}
     </>

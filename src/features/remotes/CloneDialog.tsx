@@ -146,7 +146,7 @@ export function CloneDialog({ onClose, onCloned, initial, onRetry }: Props) {
             className="rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent"
           />
         </label>
-        <ChooseFromGithub onPick={setAddress} />
+        <ChooseFromGithub field={() => input.current} onPick={setAddress} />
         </div>
         {shape !== "none" && (
           <p id={hintId} className="text-xs text-fg-muted">
