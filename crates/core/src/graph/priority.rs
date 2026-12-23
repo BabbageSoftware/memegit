@@ -2,7 +2,8 @@
 //!
 //! Each priority branch that exists has a line: the commits reached from its start by
 //! following first parents. The start is the branch's tip, or its upstream's tip when the
-//! upstream is ahead and the branch has nothing of its own. Line `i` is the `i`-th such
+//! upstream is ahead and the branch has nothing of its own (told by reading at most
+//! [`UPSTREAM_READS`] commits; past that, the tip). Line `i` is the `i`-th such
 //! branch in list order, and a commit on several lines belongs to the first.
 //!
 //! [`Lines`] learns this while the walk goes, without a pass of its own over history:
@@ -29,6 +30,10 @@ use crate::read::refs::{self, WalkLimits};
 const NONE: u8 = u8::MAX;
 /// Names on a list at most; the names after them are ignored.
 const MOST: usize = 16;
+/// Commits the comparison of a branch with its upstream reads at most. It runs before the
+/// first row, so it is kept far below the commit limit: about 3 ms on the bench fixture.
+/// An upstream further ahead than that leaves the line at the branch's tip.
+const UPSTREAM_READS: usize = 1_000;
 /// The exact walk's first-parent row for a row whose first parent has no row.
 const NO_ROW: u32 = u32::MAX;
 
@@ -57,7 +62,7 @@ pub(super) struct Lines {
     /// After [`Lines::renumber`]: per row, the row of its first parent, or [`NO_ROW`].
     first: Vec<u32>,
     cursors: Vec<Cursor>,
-    /// Commits a cursor may claim, and commits counted against an upstream.
+    /// Commits a cursor may claim.
     limit: usize,
     buf: Vec<u8>,
 }
@@ -67,7 +72,8 @@ impl Lines {
     /// `branch` gives a local branch's full reference name and commit, `None` when there
     /// is no such branch; a name with no branch, one already given or one past the 16th
     /// takes no line.
-    /// Comparing a branch with its upstream reads at most `limit` commits.
+    /// Comparing a branch with its upstream reads at most `limit` commits, and never more
+    /// than [`UPSTREAM_READS`].
     pub fn new(
         gix: &gix::Repository,
         names: &[String],
@@ -86,7 +92,10 @@ impl Lines {
                 continue;
             };
             let start = match super::store::upstream_of(gix, full.as_ref()) {
-                Some(upstream) if upstream != tip && only_behind(gix, tip, upstream, limit) => {
+                Some(upstream)
+                    if upstream != tip
+                        && only_behind(gix, tip, upstream, limit.min(UPSTREAM_READS)) =>
+                {
                     upstream
                 }
                 _ => tip,

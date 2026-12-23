@@ -1822,11 +1822,56 @@ fn a_diverged_upstream_keeps_its_own_commits_out_of_the_lane() {
         "remote.origin.url",
         "https://example.invalid/repo.git",
     ]);
+    t.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
     t.git(&["config", "branch.main.remote", "origin"]);
     t.git(&["config", "branch.main.merge", "refs/heads/main"]);
     let rows = with_priority(&t.repo(), GraphScope::All, &["main"]);
     assert_eq!((lane_of(&rows, &l), lane_of(&rows, &b)), (0, 0));
     assert!(lane_of(&rows, &u) >= 1);
+}
+
+#[test]
+fn an_upstream_too_far_ahead_to_compare_quickly_leaves_the_line_at_the_tip() {
+    // main at B; origin/main 1,001 commits past B, more than the comparison may read.
+    let t = TestRepo::new();
+    let b = t.commit_at("B", T + 1);
+    let mut script = String::new();
+    for i in 1..=1001 {
+        let from = if i == 1 {
+            format!("from {b}\n")
+        } else {
+            String::new()
+        };
+        let message = format!("U{i}");
+        script.push_str(&format!(
+            "commit refs/remotes/origin/main\ncommitter Test <test@example.com> {} +0000\n\
+             data {}\n{message}\n{from}\n",
+            T + 1 + i,
+            message.len(),
+        ));
+    }
+    t.git_with_stdin(&["fast-import", "--quiet"], script.as_bytes());
+    t.git(&[
+        "config",
+        "remote.origin.url",
+        "https://example.invalid/repo.git",
+    ]);
+    t.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    t.git(&["config", "branch.main.remote", "origin"]);
+    t.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    let rows = with_priority(&t.repo(), GraphScope::All, &["main"]);
+    assert_eq!(rows.len(), 1002);
+    assert_eq!(lane_of(&rows, &b), 0);
+    // The fetched commits are ordinary: right of main's lane.
+    assert!(rows[0].lane >= 1, "lane {}", rows[0].lane);
 }
 
 #[test]

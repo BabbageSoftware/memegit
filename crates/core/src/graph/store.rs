@@ -23,9 +23,10 @@
 //!
 //! With priority branches both walks keep the leftmost lanes for their lines and place
 //! each commit on a line in its lane; [`Lines`] says which commit is on which line. It
-//! learns that from the commits the walk reads, plus at most `limit` commits per branch:
-//! to compare a branch with its upstream, and (in `CurrentBranch`) to follow a line the
-//! walk does not start from just ahead of the rows being placed. The exact walk follows
+//! learns that from the commits the walk reads, plus, per branch, at most 1,000 commits
+//! (and never more than `limit`) to compare it with its upstream before the first row,
+//! and in `CurrentBranch` at most `limit` to follow a line the walk does not start from,
+//! just ahead of the rows being placed. The exact walk follows
 //! those before it starts.
 //!
 //! Both walks stop after `limit` commits: the store never holds more, and no commit is

@@ -10,8 +10,8 @@
 //!
 //! `GraphOptions::priority` names the priority branches. Each that is a local branch keeps
 //! a lane, the first the leftmost, in every scope: its line (the commits reached from its
-//! tip by first parents, or from its upstream's tip when that is ahead and the branch has
-//! nothing of its own) runs there in the colour of its place, and a commit on several
+//! tip by first parents, or from its upstream's tip when reading at most 1,000 commits
+//! shows that it is ahead and the branch has nothing of its own) runs there in the colour of its place, and a commit on several
 //! lines is on the first. Every other commit and line stays right of those lanes. With
 //! no such branch the rows are exactly those without the list.
 
