@@ -97,7 +97,7 @@ const status = (over: object = {}) => ({ staged: [], unstaged: [], conflicted: [
 
 const REFS: Refs_Serialize = {
   head: { Branch: "main" },
-  locals: [{ name: "main", oid: LOCAL, upstream: "origin/main", upstream_configured: true, ahead: 1, behind: 1, is_head: true }],
+  locals: [{ name: "main", oid: LOCAL, upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 1, behind: 1, is_head: true }],
   remotes: [{ name: "origin/main", oid: TRACKING }],
   tags: [],
   stashes: [],
@@ -882,7 +882,7 @@ test("a fetch's operation id is the write's own, so Cancel in the toast and in t
 describe("Fetch, Pull and Push with no remote", () => {
   const NO_REMOTE = "Add a remote first: the plus beside REMOTE";
   const bench: Workbench = { repoId: 1, refs: () => null, watch: () => ({ signal: new AbortController().signal, stop: () => {} }), openDialog: () => {} };
-  const bare: Refs_Serialize = { ...REFS, locals: [{ ...REFS.locals[0], upstream: null, upstream_configured: false }], remotes: [], remote_names: [], active_remote: null };
+  const bare: Refs_Serialize = { ...REFS, locals: [{ ...REFS.locals[0], upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null }], remotes: [], remote_names: [], active_remote: null };
   const three = () => ["Fetch", "Pull", "Push"].map(button);
 
   test("with the references read and no remote, they are disabled and say to add one", () => {

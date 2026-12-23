@@ -48,8 +48,8 @@ const oid = (c: string) => c.repeat(40);
 const refs: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feature", oid: oid("b"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: true },
+    { name: "feature", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true },
   ],
   remotes: [{ name: "origin/main", oid: oid("a") }],
   tags: [],
@@ -426,7 +426,7 @@ describe("dragging onto the working row", () => {
     await dragFeature(OFF_ROW);
     commands.refsList.mockResolvedValue({
       ...refs,
-      locals: [{ name: "aardvark", oid: oid("e"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false }, ...refs.locals],
+      locals: [{ name: "aardvark", oid: oid("e"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false }, ...refs.locals],
     });
     await act(async () => handle.current!.refresh());
     await settle();
@@ -467,7 +467,7 @@ describe("the working row as a surface", () => {
 describe("dropping on a branch", () => {
   const three: Refs_Serialize = {
     ...refs,
-    locals: [...refs.locals, { name: "release", oid: oid("c"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false }],
+    locals: [...refs.locals, { name: "release", oid: oid("c"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false }],
   };
   /** Bands of the window, 20 px tall, each answered by the first surface. */
   const RELEASE = 210;

@@ -42,8 +42,8 @@ let refsNow: Refs_Serialize;
 const REFS: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, ahead: 0, behind: 0, is_head: true },
+    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 0, behind: 0, is_head: true },
   ],
   remotes: [{ name: "origin/main", oid: oid("a") }],
   tags: [{ name: "v1", oid: oid("f") }],
@@ -234,7 +234,7 @@ test("opening and typing make no request to the core", async () => {
 test("sections come in order, headed, at most 8 rows each and 50 in all", async () => {
   refsNow = {
     ...REFS,
-    locals: Array.from({ length: 30 }, (_, i) => ({ name: `b${i}`, oid: oid("b"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: i === 0 })),
+    locals: Array.from({ length: 30 }, (_, i) => ({ name: `b${i}`, oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: i === 0 })),
   };
   const files: Status = {
     ...STATUS,
@@ -816,7 +816,7 @@ test("the palette closes when the active workspace changes", async () => {
 });
 
 test("repository text in rows is shown with its marks", async () => {
-  refsNow = { ...REFS, locals: [...REFS.locals, { name: "evil\u202Eabc", oid: oid("9"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false }] };
+  refsNow = { ...REFS, locals: [...REFS.locals, { name: "evil\u202Eabc", oid: oid("9"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false }] };
   render(<Harness app={makeApp()} ws={workspace()} />);
   await settle();
   pressK();
@@ -885,7 +885,7 @@ const CHANGES: Status = { staged: [], unstaged: [{ path: "w.txt", old_path: null
 function withHistory() {
   commands.refsList.mockResolvedValue({
     head: { Branch: "main" },
-    locals: [{ name: "main", oid: oid("a"), upstream: null, ahead: 0, behind: 0, is_head: true }],
+    locals: [{ name: "main", oid: oid("a"), upstream: null, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true }],
     remotes: [],
     tags: [],
     stashes: [],
@@ -1029,8 +1029,8 @@ test("step two's title shows repository text with its marks: heading, accessible
     ...REFS,
     head: { Branch: evil },
     locals: [
-      { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
-      { name: evil, oid: oid("a"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: true },
+      { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
+      { name: evil, oid: oid("a"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: true },
     ],
   };
   render(<Harness app={makeApp()} ws={workspace()} />);

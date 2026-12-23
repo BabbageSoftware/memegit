@@ -46,7 +46,7 @@ beforeEach(() => {
   commands.refsList.mockImplementation((id: number) =>
     Promise.resolve({
       head: { Branch: id === alpha.id ? "main" : "trunk" },
-      locals: [{ name: id === alpha.id ? "main" : "trunk", oid: "a".repeat(40), upstream: "origin/main", ahead: 1, behind: 0, is_head: true }],
+      locals: [{ name: id === alpha.id ? "main" : "trunk", oid: "a".repeat(40), upstream: "origin/main", upstream_remote: "origin", upstream_branch: "main", ahead: 1, behind: 0, is_head: true }],
       remotes: [],
       tags: [],
       stashes: [],

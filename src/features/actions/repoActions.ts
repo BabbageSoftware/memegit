@@ -7,7 +7,7 @@
  * it, and the branch, once the references are read. Before that, or with no remote, the
  * tips are those of before the active remote.
  */
-import { commands, type RepoId, type Refs_Serialize, type Status } from "../../ipc/bindings";
+import { commands, type BranchInfo_Serialize as BranchInfo, type RepoId, type Refs_Serialize, type Status } from "../../ipc/bindings";
 import { moveEarly, refreshStatus, type FileWrite } from "../changes/statusStore";
 import { abort, conflictedFiles, cont, skip, SKIPPABLE } from "../conflicts/finish";
 import { OP_NAME } from "../conflicts/labels";
@@ -15,32 +15,49 @@ import { oneLine } from "../oplog/text";
 import { gatedWrite } from "../layout/gatedWrite";
 import type { WriteResult } from "../layout/writeGate";
 import { headName, headOid, short, stashPop, type Workbench } from "../refs/actions";
-import { remoteOf } from "../refs/remoteOf";
 import { fetchAllRepo, fetchRepo, pullRepo } from "../remotes/ops";
 import { pushWithForceOffer } from "../remotes/push";
 import type { PreviewKey } from "./previewKey";
 import type { Action } from "./types";
 
 /**
+ * Where Fetch, Pull and Push go for the current branch, as the core decides, once the
+ * references are read with an active remote and HEAD on a branch with commits; null
+ * otherwise (the tips are then those of before the active remote). The upstream is on the
+ * active remote exactly when its configured remote (`upstream_remote`) is the active remote
+ * and its configured branch (`upstream_branch`) is known; any other branch (no upstream, a
+ * local one, one on another remote, or one only half configured) goes to the branch of its
+ * own name on the active remote. Its tracking name (`upstream`) is never used to decide.
+ */
+function destination(refs: Refs_Serialize | null): { remote: string; name: string; branch: BranchInfo | null; upstreamBranch: string | null } | null {
+  const remote = refs?.active_remote ?? null;
+  const head = refs?.head;
+  if (!refs || remote === null || !head || !("Branch" in head) || head.Branch === undefined) return null;
+  const name = head.Branch;
+  const branch = refs.locals.find((b) => b.name === name) ?? null;
+  const onActive = branch !== null && branch.upstream_remote === remote && branch.upstream_branch !== null;
+  return { remote, name, branch, upstreamBranch: onActive ? branch.upstream_branch : null };
+}
+
+/**
  * The current branch and where it goes, as the toolbar describes Push (with an active
- * remote, named); names shown as repository text. Whether the push sets the upstream follows the core's decision
- * (`upstream_configured`), so a configured upstream whose reference was pruned is not
- * described as one to make.
+ * remote, named); names shown as repository text. Whether the push sets the upstream
+ * follows the core's decision (`upstream_configured`), so a configured upstream whose
+ * reference was pruned is not described as one to make.
  */
 function pushTitle(refs: Refs_Serialize | null): string {
   const head = refs?.head;
   if (!head || !("Branch" in head) || head.Branch === undefined) return "Push the current branch";
   const branch = refs?.locals.find((b) => b.name === head.Branch);
-  const active = refs?.active_remote ?? null;
-  if (refs && active !== null) {
-    // As the core decides: an upstream on the active remote is pushed to; any other
-    // branch goes to the branch of its own name there, and its upstream is not changed.
-    const name = oneLine(head.Branch);
-    if (!branch?.upstream_configured) return `Push ${name} to ${oneLine(active)} and make the remote branch its upstream`;
-    // Configured, its remote-tracking branch pruned: which remote it names cannot be read here.
-    if (!branch.upstream) return `Push ${name} to ${oneLine(active)}`;
-    if (remoteOf(branch.upstream, refs.remote_names) === active) return `Push ${name} to ${oneLine(branch.upstream)}`;
-    return `Push ${name} to ${oneLine(`${active}/${head.Branch}`)}; its upstream stays ${oneLine(branch.upstream)}`;
+  const to = destination(refs);
+  if (to) {
+    const name = oneLine(to.name);
+    const remote = oneLine(to.remote);
+    if (!to.branch?.upstream_configured) return `Push ${name} to ${remote} and make the remote branch its upstream`;
+    if (to.upstreamBranch !== null) return `Push ${name} to ${remote}/${oneLine(to.upstreamBranch)}`;
+    // Any other upstream is left as it is; it is named by its tracking branch where there is one.
+    const stays = to.branch.upstream ? `; its upstream stays ${oneLine(to.branch.upstream)}` : "";
+    return `Push ${name} to ${remote}/${name}${stays}`;
   }
   if (branch?.upstream_configured) {
     return `Push ${oneLine(head.Branch)} to ${branch.upstream ? oneLine(branch.upstream) : "its configured upstream"}`;
@@ -49,25 +66,17 @@ function pushTitle(refs: Refs_Serialize | null): string {
 }
 
 /**
- * What Pull pulls, as the core decides, once the references are read and there is an active
- * remote: the upstream's branch when the upstream is on the active remote (`main` tracking
- * `origin/trunk` pulls `trunk`), else the branch of the current one's name from the active
- * remote (`fromActive`). Null with HEAD detached, before the read, or with no remote.
+ * What Pull pulls, as the core decides: the upstream's branch when the upstream is on the
+ * active remote (`main` tracking `origin/trunk` pulls `trunk`, with `git pull`), else the
+ * branch of the current one's name from the active remote (`fromActive`: `git pull --
+ * <active> refs/heads/<branch>`). Null where `destination` is.
  */
 function pullFrom(refs: Refs_Serialize | null): { remote: string; branch: string; fromActive: boolean } | null {
-  const remote = refs?.active_remote ?? null;
-  if (!refs || remote === null) return null;
-  const head = refs.head;
-  const name = "Detached" in head && head.Detached !== undefined ? null : headName(head);
-  if (name === null) return null;
-  const upstream = refs.locals.find((b) => b.name === name)?.upstream ?? null;
-  if (upstream !== null && remoteOf(upstream, refs.remote_names) === remote) {
-    return { remote, branch: upstream.slice(remote.length + 1), fromActive: false };
-  }
-  // Configured, its remote-tracking branch pruned: which remote it names cannot be read
-  // here; the tip names the active remote and the current branch, the preview plain Pull.
-  const pruned = upstream === null && (refs.locals.find((b) => b.name === name)?.upstream_configured ?? false);
-  return { remote, branch: name, fromActive: !pruned };
+  const to = destination(refs);
+  if (!to) return null;
+  return to.upstreamBranch !== null
+    ? { remote: to.remote, branch: to.upstreamBranch, fromActive: false }
+    : { remote: to.remote, branch: to.name, fromActive: true };
 }
 
 /** Push's variant: one that sets the upstream when the head branch has none configured, as the core decides. */

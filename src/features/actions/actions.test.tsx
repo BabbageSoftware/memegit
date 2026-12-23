@@ -38,9 +38,9 @@ const oid = (c: string) => c.repeat(40);
 const REFS: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, ahead: 0, behind: 0, is_head: true },
-    { name: "x", oid: oid("e"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
+    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 0, behind: 0, is_head: true },
+    { name: "x", oid: oid("e"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
   ],
   remotes: [
     { name: "origin/main", oid: oid("a") },
@@ -288,7 +288,7 @@ test("every action names the preview key of what it runs", () => {
   ]);
 
   // Push sets the upstream when the head branch has none configured.
-  const noUpstream: Refs_Serialize = { ...REFS, locals: REFS.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false })) };
+  const noUpstream: Refs_Serialize = { ...REFS, locals: REFS.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null })) };
   const pushOf = (refs: Refs_Serialize) => paletteActions(app, workspace({ bench: { ...bench, refs: () => refs } })).find((a) => a.id === "remote.push")!.preview;
   expect(pushOf(REFS)).toBe("Push");
   expect(pushOf(noUpstream)).toBe("PushSetUpstream");
@@ -364,7 +364,7 @@ test("titles and busy reasons that hold repository text show it with its marks",
   const refs: Refs_Serialize = {
     ...REFS,
     head: { Branch: evil },
-    locals: [{ name: evil, oid: oid("a"), upstream: "origin/\u202Ex", upstream_configured: true, ahead: 0, behind: 0, is_head: true }],
+    locals: [{ name: evil, oid: oid("a"), upstream: "origin/\u202Ex", upstream_configured: true, upstream_remote: "origin", upstream_branch: "\u202Ex", ahead: 0, behind: 0, is_head: true }],
   };
   const evilBench = { ...bench, refs: () => refs };
   const titles = [
@@ -383,7 +383,7 @@ test("a pruned upstream: Push neither sets the upstream nor says it will, as the
   const [, , push] = toolbarActions({ ...bench, refs: () => pruned }, pruned, "alpha", null);
   expect(push.preview).toBe("Push");
   expect(push.title).toBe("Push main to its configured upstream");
-  const [, , none] = toolbarActions(bench, { ...REFS, locals: REFS.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false })) }, "alpha", null);
+  const [, , none] = toolbarActions(bench, { ...REFS, locals: REFS.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null })) }, "alpha", null);
   expect(none.preview).toBe("PushSetUpstream");
   expect(none.title).toBe("Push main and make the remote branch its upstream");
 });
@@ -459,32 +459,54 @@ describe("the active remote", () => {
   const PULL = (branch: string, remote: string) => `Pull ${branch} from ${remote} into the current branch, as your Git settings say (merge or rebase)`;
   const FETCH = (remote: string) => `Fetch ${remote} and remove remote branches that are gone from it`;
 
-  test("the toolbar's tips name the active remote and the branch", () => {
-    // The upstream is on the active remote: as before, with the remote named.
-    expect(tips(withActive("origin"))).toEqual([
-      [FETCH("origin"), "Fetch"],
-      [PULL("main", "origin"), "Pull"],
-      ["Push main to origin/main", "Push"],
-    ]);
-    // The upstream is on another remote: Push and Pull go to the active one; the upstream stays.
-    expect(tips(withActive("fork"))).toEqual([
-      [FETCH("fork"), "Fetch"],
-      [PULL("main", "fork"), "PullFrom"],
-      ["Push main to fork/main; its upstream stays origin/main", "Push"],
-    ]);
-    // No upstream: Push sets one on the active remote.
-    const none = withActive("fork", { locals: REFS.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false })) });
-    expect(tips(none)).toEqual([
-      [FETCH("fork"), "Fetch"],
-      [PULL("main", "fork"), "PullFrom"],
-      ["Push main to fork and make the remote branch its upstream", "PushSetUpstream"],
-    ]);
-    // An upstream on the active remote under another name: that branch is pulled.
-    const trunk = withActive("origin", { locals: REFS.locals.map((b) => (b.is_head ? { ...b, upstream: "origin/trunk" } : b)) });
-    expect(tips(trunk)[1]).toEqual([PULL("trunk", "origin"), "Pull"]);
-    // Configured, its tracking reference pruned: where it is cannot be told, so only the remote is named.
-    const gone = withActive("fork", { locals: pruned.locals });
-    expect(tips(gone)[2]).toEqual(["Push main to fork", "Push"]);
+  test("the toolbar's tips and previews name what the core pushes and pulls, from the branch's configured upstream", () => {
+    type Upstream = Pick<Refs_Serialize["locals"][number], "upstream" | "upstream_configured" | "upstream_remote" | "upstream_branch">;
+    const up = (upstream: string | null, remote: string | null, branch: string | null, configured = true): Upstream => ({
+      upstream,
+      upstream_configured: configured,
+      upstream_remote: remote,
+      upstream_branch: branch,
+    });
+    /** `main`'s upstream set to `u`, with `active` the active remote. */
+    const with_ = (active: string, u: Upstream, remote_names = ["fork", "origin"]) =>
+      withActive(active, { remote_names, locals: REFS.locals.map((b) => (b.is_head ? { ...b, ...u } : b)) });
+    // [case, refs, Push tip, Push preview, Pull tip, Pull preview]: what the core runs, as the review's table says.
+    const cases: [string, Refs_Serialize, string, string, string, string][] = [
+      ["no upstream, origin", with_("origin", up(null, null, null, false)), "Push main to origin and make the remote branch its upstream", "PushSetUpstream", PULL("main", "origin"), "PullFrom"],
+      ["no upstream, fork", with_("fork", up(null, null, null, false)), "Push main to fork and make the remote branch its upstream", "PushSetUpstream", PULL("main", "fork"), "PullFrom"],
+      ["origin/main, origin", with_("origin", up("origin/main", "origin", "main")), "Push main to origin/main", "Push", PULL("main", "origin"), "Pull"],
+      ["origin/main, fork", with_("fork", up("origin/main", "origin", "main")), "Push main to fork/main; its upstream stays origin/main", "Push", PULL("main", "fork"), "PullFrom"],
+      // On the active remote under another name.
+      ["origin/trunk, origin", with_("origin", up("origin/trunk", "origin", "trunk")), "Push main to origin/trunk", "Push", PULL("trunk", "origin"), "Pull"],
+      ["origin/trunk, fork", with_("fork", up("origin/trunk", "origin", "trunk")), "Push main to fork/main; its upstream stays origin/trunk", "Push", PULL("main", "fork"), "PullFrom"],
+      // (a) Configured on the active remote as trunk, its tracking reference pruned: git pull pulls trunk.
+      ["(a) pruned trunk, origin", with_("origin", up(null, "origin", "trunk")), "Push main to origin/trunk", "Push", PULL("trunk", "origin"), "Pull"],
+      // Pruned on another remote: pull -- fork refs/heads/main (Minor 1).
+      ["pruned on origin, fork", with_("fork", up(null, "origin", "main")), "Push main to fork/main", "Push", PULL("main", "fork"), "PullFrom"],
+      // Half configured (a remote, no merge): the core finds no upstream; push and pull name the branch on the active remote (Minor 1).
+      ["remote only, origin", with_("origin", up(null, "origin", null)), "Push main to origin/main", "Push", PULL("main", "origin"), "PullFrom"],
+      // A remote that was removed: not named.
+      ["removed remote, origin", with_("origin", up(null, null, "main")), "Push main to origin/main", "Push", PULL("main", "origin"), "PullFrom"],
+      ["local upstream dev, fork", with_("fork", up("dev", ".", "dev")), "Push main to fork/main; its upstream stays dev", "Push", PULL("main", "fork"), "PullFrom"],
+      // (b) A local upstream to a local branch named fork/trunk: the core pushes and pulls fork main.
+      ["(b) local fork/trunk, fork", with_("fork", up("fork/trunk", ".", "fork/trunk")), "Push main to fork/main; its upstream stays fork/trunk", "Push", PULL("main", "fork"), "PullFrom"],
+      // (c) Remotes origin and origin/x; main tracks origin's x/main: the core pushes and pulls origin x/main.
+      ["(c) origin x/main, origin", with_("origin", up("origin/x/main", "origin", "x/main"), ["origin", "origin/x"]), "Push main to origin/x/main", "Push", PULL("x/main", "origin"), "Pull"],
+    ];
+    for (const [name, refs, push, pushKey, pull, pullKey] of cases) {
+      const [fetch, pullTip, pushTip] = tips(refs);
+      expect(fetch, name).toEqual([FETCH(refs.active_remote!), "Fetch"]);
+      expect(pushTip, name).toEqual([push, pushKey]);
+      expect(pullTip, name).toEqual([pull, pullKey]);
+    }
+  });
+
+  test("on an unborn branch, the tips of Pull and Push are as before", () => {
+    const unborn = withActive("origin", { head: { Unborn: "main" }, locals: [] });
+    const [fetch, pull, push] = tips(unborn);
+    expect(fetch).toEqual([FETCH("origin"), "Fetch"]);
+    expect(pull).toEqual(["Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)", "Pull"]);
+    expect(push[0]).toBe("Push the current branch");
   });
 
   test("before the references are read, or with no active remote, the tips are as before", () => {

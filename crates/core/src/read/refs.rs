@@ -52,6 +52,14 @@ pub struct BranchInfo {
     /// whether or not Git can resolve it to a reference. A push sets the upstream exactly
     /// when this is false (`RepoWriter::push_target`): see [`upstream_settings`].
     pub upstream_configured: bool,
+    /// `branch.<name>.remote` when it is exactly a configured remote's name, or `.` for a
+    /// local upstream; `None` when unset, empty, or naming no configured remote. The same
+    /// settings the push and the pull decide from ([`upstream_settings`]); a value written
+    /// by hand that is none of these is never carried (it could hold a token).
+    pub upstream_remote: Option<String>,
+    /// `branch.<name>.merge` without its `refs/heads/`, when it has that prefix and the rest
+    /// is a valid branch name; `None` otherwise.
+    pub upstream_branch: Option<String>,
     /// Commits on this branch that are not on its upstream.
     pub ahead: u32,
     /// Commits on the upstream that are not on this branch.
@@ -96,6 +104,7 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         _ => None,
     };
 
+    let remote_names = remote_names(&gix);
     let cache = gix.commit_graph_if_enabled().ok().flatten();
     let mut graph = gix.revision_graph::<Commit<u8>>(cache.as_ref());
     let mut locals = Vec::new();
@@ -112,7 +121,12 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         };
         let name = short(reference.name());
         let tracking = tracking_name(&gix, reference.name());
-        let upstream_configured = upstream_configured(&gix, reference.name());
+        let settings = upstream_settings(&gix, reference.name().shorten());
+        let upstream_configured = settings.configured();
+        let upstream_remote = settings
+            .remote
+            .filter(|r| r == "." || remote_names.contains(r));
+        let upstream_branch = settings.merge.as_deref().and_then(branch_of_merge);
         let (upstream, ahead, behind) = match tracking.and_then(|t| upstream_at(&gix, &t)) {
             Some((upstream_name, upstream_id)) => {
                 // A commit that cannot be read leaves this one branch uncounted.
@@ -127,6 +141,8 @@ pub fn list(repo: &Repo) -> Result<Refs> {
             oid: id.to_string(),
             upstream,
             upstream_configured,
+            upstream_remote,
+            upstream_branch,
             ahead,
             behind,
         });
@@ -158,7 +174,6 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         });
     }
 
-    let remote_names = remote_names(&gix);
     Ok(Refs {
         head,
         locals,
@@ -216,10 +231,16 @@ fn tracking_name(gix: &gix::Repository, branch: &FullNameRef) -> Option<gix::ref
         .ok()
 }
 
-/// Whether the configuration sets both `branch.<name>.remote` and `branch.<name>.merge`
-/// for `branch`: an upstream is configured, a local one (`remote = .`) included.
-fn upstream_configured(gix: &gix::Repository, branch: &FullNameRef) -> bool {
-    upstream_settings(gix, branch.shorten()).configured()
+/// The branch a `branch.<name>.merge` value names: the value without `refs/heads/`, when
+/// it has that prefix and the whole is a valid branch reference whose short name does not
+/// start with `-` (as the branch commands require); `None` otherwise.
+fn branch_of_merge(merge: &str) -> Option<String> {
+    let short = merge.strip_prefix("refs/heads/")?;
+    if short.is_empty() || short.starts_with('-') {
+        return None;
+    }
+    gix::validate::reference::branch_name(merge.into()).ok()?;
+    Some(short.to_string())
 }
 
 /// A local branch's upstream as its configuration states it, whether or not Git can

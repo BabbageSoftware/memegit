@@ -66,8 +66,8 @@ const oid = (c: string) => c.repeat(40);
 const withUpstream: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, ahead: 0, behind: 0, is_head: false },
-    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, ahead: 0, behind: 0, is_head: true },
+    { name: "feat", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false },
+    { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 0, behind: 0, is_head: true },
   ],
   remotes: [
     { name: "origin/main", oid: oid("a") },
@@ -80,9 +80,11 @@ const withUpstream: Refs_Serialize = {
 };
 const noUpstream: Refs_Serialize = {
   ...withUpstream,
-  locals: withUpstream.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false })),
+  locals: withUpstream.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null })),
 };
 const unborn: Refs_Serialize = { head: { Unborn: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null };
+/** An unborn branch in a repository with remotes (a clone of an empty repository, then a second remote). */
+const unbornWithRemotes: Refs_Serialize = { ...unborn, remote_names: ["fork", "origin"], active_remote: "origin" };
 
 let refsNow: Refs_Serialize = withUpstream;
 const bench: Workbench = {
@@ -433,15 +435,15 @@ test("reference menus, while a write runs", async () => {
 });
 
 test("reference menus, on an unborn branch", () => {
-  refsNow = unborn;
+  refsNow = unbornWithRemotes;
   expect(refMenus()).toMatchInlineSnapshot(`
     {
       "activeRemote": [
         {
           "danger": false,
-          "disabled": false,
+          "disabled": true,
           "text": "Make origin the active remote",
-          "title": null,
+          "title": "origin is the active remote",
         },
       ],
       "head": [
