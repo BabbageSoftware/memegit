@@ -115,15 +115,17 @@ A second paragraph, with <i>tags</i> that stay as text.'
 
 ## Selecting quickly
 
-- [ ] 15. In the large repository, click a tag in the left panel, then one of its
-  commit's files in the right panel so its diff shows. Click the same tag again, so the
-  keyboard's focus is on it (the commit and the diff stay). Now drive the selection
-  from the keyboard, quickly, about ten times: press **Tab** to reach the next
-  reference (a reference with a menu has its `⋯` button in between, so it may take
-  two presses), then **Enter** to select its commit. While the selection moves, the
-  right-hand pane never shows the files of a commit other than the one highlighted,
-  and no diff from an earlier commit appears. When you stop, the pane shows the
-  highlighted commit's details. Click one of its files: its own diff appears.
+- [ ] 15. In the large repository, click a branch in the left panel, then one of its
+  commit's files in the right panel so its diff shows. Then reach the references from
+  the keyboard (a click on a reference line does not give it the keyboard's focus): click
+  in the empty **Filter references** field at the top of the left panel, and press
+  **Tab** until the focus ring is on a branch line (past the `LOCAL` heading). Now drive
+  the selection from the keyboard, quickly, about ten times: **Enter** selects the
+  focused reference's commit, then **Tab** (twice where the line has a `⋯` button after
+  it) reaches the next reference line. While the selection moves, the right-hand pane
+  never shows the files of a commit other than the one highlighted, and no diff from an
+  earlier commit appears. When you stop, the pane shows the highlighted commit's
+  details. Click one of its files: its own diff appears.
 - [ ] 16. In the large repository, select a commit that changes a big file (in
   the history fixture, the commit tagged `fixture/diff-2000` and its file
   `data/big.txt`; elsewhere, any commit with a file of thousands of changed
