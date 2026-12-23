@@ -1059,13 +1059,14 @@ class GraphView {
   }
 
   /**
-   * A label's text in the card: its name in full; for a worktree, `Worktree at PATH` and the
-   * branch checked out there.
+   * A label's text in the card: its name in full; for a worktree, `Worktree at PATH` (`Main
+   * worktree at PATH` for the main one) and the branch checked out there.
    */
   cardText(label: RefLabel): string {
     if (label.kind !== "Worktree") return label.name;
-    const branch = worktreeAt(this.hooks.current.refs?.() ?? null, label.name)?.branch ?? null;
-    return `Worktree at ${oneLine(label.name)}${branch === null ? "" : `, on ${oneLine(branch)}`}`;
+    const w = worktreeAt(this.hooks.current.refs?.() ?? null, label.name);
+    const branch = w?.branch ?? null;
+    return `${w?.is_main ? "Main worktree" : "Worktree"} at ${oneLine(label.name)}${branch === null ? "" : `, on ${oneLine(branch)}`}`;
   }
 
   /** A press on the card: as a press on that label's pill in the row (`label`), or on the row (null). */

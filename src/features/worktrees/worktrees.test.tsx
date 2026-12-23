@@ -94,7 +94,7 @@ test("WORKTREES is the fifth section: each worktree's folder, branch and chips, 
   const groups = screen.getAllByRole("group").map((g) => g.getAttribute("aria-label")!.replace(/ \(\d+\)$/, ""));
   expect(groups).toEqual(["Local", "Remote", "Tags", "Stashes", "Worktrees"]);
   const line = (name: string) => within(group).getByText(name).closest<HTMLElement>("[title]")!;
-  expect(line("app").getAttribute("title")).toBe("/r/app");
+  expect(line("app").getAttribute("title")).toBe("/r/app\nThe main worktree cannot be removed.");
   expect(line("app").textContent).toContain("here");
   expect(line("app-feat").textContent).toContain("feat");
   expect(line("app-feat").textContent).not.toContain("here");
@@ -109,6 +109,22 @@ test("WORKTREES is the fifth section: each worktree's folder, branch and chips, 
   expect(onSwitch).toHaveBeenCalledWith(worktreeTarget(FEAT));
   fireEvent.click(screen.getByRole("button", { name: "New worktree…" }));
   expect(onAdd).toHaveBeenCalledOnce();
+});
+
+test("the main worktree's line shows the chip main worktree before the others, and its tip says it cannot be removed", async () => {
+  refsNow = { ...REFS, worktrees: [wt({ locked: true, missing: true }), FEAT, LOCKED] };
+  commands.refsList.mockResolvedValue(refsNow);
+  render(<RefsPanel repoId={1} onJump={() => {}} onAddRemote={() => {}} />);
+  const group = await screen.findByRole("group", { name: "Worktrees (3)" });
+  const line = (name: string) => within(group).getByText(name).closest<HTMLElement>("[title]")!;
+  const chips = (name: string) => [...line(name).querySelectorAll("span.rounded-sm")].map((c) => c.textContent);
+  expect(chips("app")).toEqual(["main worktree", "here", "locked", "missing"]);
+  expect(line("app").getAttribute("title")).toBe("/r/app\nThe main worktree cannot be removed.");
+  // Screen readers hear it as text, like the other chips.
+  expect(within(line("app")).getByText("main worktree").getAttribute("aria-hidden")).toBeNull();
+  expect(chips("app-feat")).toEqual([]);
+  expect(line("app-feat").getAttribute("title")).toBe("/r/app-feat");
+  expect(chips("app-old")).toEqual(["locked", "missing"]);
 });
 
 test("the filter keeps a worktree by its folder's name or its branch's", async () => {

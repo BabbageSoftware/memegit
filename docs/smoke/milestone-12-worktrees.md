@@ -34,7 +34,7 @@ You need:
 
 1. [ ] Open `~/memegit-smoke-12/app` in memegit. The left panel has a fifth section,
    **Worktrees (2)**, after Stashes, with its own drawn icon and a `+` in its heading.
-2. [ ] The first line is `app`, then `main`, with the chip `here`. The second is
+2. [ ] The first line is `app`, then `main`, with the chips `main worktree` and `here`. The second is
    `app-outside`, then `outside`, with no chip.
 3. [ ] Hover each line: the tip is the full path (`/Users/…/memegit-smoke-12/app`, then
    `…/app-outside`).
@@ -48,7 +48,7 @@ You need:
 ## 2. Opening a worktree in a tab
 
 1. [ ] Double-click `app-outside`: a new tab opens for it and becomes the active tab. Its
-   own WORKTREES section shows `app-outside` with `here`, and `app` without.
+   own WORKTREES section shows `app-outside` with `here`, and `app` without it.
 2. [ ] Go back to the `app` tab. Double-click `app-outside` again: no new tab; the
    existing `app-outside` tab becomes active.
 3. [ ] In the `app` tab, open the menu (`⋯`) of `app`: only `Remove worktree…`, disabled,
@@ -61,6 +61,8 @@ You need:
    worktree…`.
 6. [ ] Double-click `outside` under Local: the `app-outside` tab becomes active; HEAD in
    `app` did not change.
+7. [ ] In the `app-outside` tab, the line `app` shows the chip `main worktree`; its tip
+   adds `The main worktree cannot be removed.` Its menu has no `Remove worktree…`.
 
 ## 3. New worktree
 
