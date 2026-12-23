@@ -46,7 +46,7 @@ import { refMenuEntries, refPickers } from "./refActions";
 import { viewActions } from "./appActions";
 import { toolbarActions } from "./repoActions";
 import { loadPreviews, resetPreviewsForTests } from "../palette/previews";
-import { busyText, toMenuItem, type Action, type Entry, type PaletteEntry } from "./types";
+import { busyText, toMenuItem, type Action, type Entry, type PaletteEntry, type RefPicker } from "./types";
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 const oid = (c: string) => c.repeat(40);
@@ -294,6 +294,9 @@ test("every action names the preview key of what it runs", () => {
     ["remote.fetchAll", "FetchAll"],
     ["worktree.add", "WorktreeAdd"],
     ["remote.setActive", "RemoteSetActive"],
+    ["remote.rename", "RemoteRename"],
+    ["remote.setAddress", "RemoteSetAddress"],
+    ["remote.remove", "RemoteRemove"],
     ["ref.switch", "SwitchLocal"],
     ["ref.merge", "Merge"],
     ["ref.rebase", "Rebase"],
@@ -644,8 +647,18 @@ describe("the active remote", () => {
     expect(pick.over).toBe("remotes");
     expect(pick.accepts({ kind: "RemoteRepo", name: "fork" })).toBe(true);
     for (const t of TARGETS) expect(pick.accepts(t)).toBe(false);
-    // No other picker takes a remote.
-    for (const p of refPickers(ws, null)) if (p.id !== "remote.setActive") expect(p.accepts({ kind: "RemoteRepo", name: "fork" }), p.id).toBe(false);
+    // Only the remote pickers take a remote, and they list the remotes.
+    const REMOTE_PICKERS = ["remote.setActive", "remote.rename", "remote.setAddress", "remote.remove"];
+    for (const p of refPickers(ws, null)) expect(p.accepts({ kind: "RemoteRepo", name: "fork" }), p.id).toBe(REMOTE_PICKERS.includes(p.id));
+    for (const p of refPickers(ws, null)) expect(p.over, p.id).toBe(REMOTE_PICKERS.includes(p.id) ? "remotes" : undefined);
+    const of = (label: string) => byLabel(entries, label) as RefPicker;
+    expect(of("Rename a remote…").stepTitle).toBe("Rename a remote: choose a remote");
+    expect(of("Rename a remote…").forTarget({ kind: "RemoteRepo", name: "fork" }).label).toBe("Rename fork…");
+    expect(of("Change a remote's address…").stepTitle).toBe("Change a remote's address: choose a remote");
+    expect(of("Change a remote's address…").forTarget({ kind: "RemoteRepo", name: "fork" }).label).toBe("Change address…");
+    expect(of("Remove a remote…").stepTitle).toBe("Remove a remote: choose a remote");
+    expect(of("Remove a remote…").danger).toBe(true);
+    expect(of("Remove a remote…").forTarget({ kind: "RemoteRepo", name: "origin" }).label).toBe("Remove origin…");
     expect(pick.forTarget({ kind: "RemoteRepo", name: "fork" }).label).toBe("Make fork the active remote");
     expect(pick.forTarget({ kind: "RemoteRepo", name: "origin" }).disabled).toBe("origin is the active remote");
   });
@@ -656,6 +669,7 @@ describe("the active remote", () => {
     const NO_REMOTE = "Add a remote first: the plus beside REMOTE";
     expect(byLabel(paletteActions(app, ws), "Fetch all remotes")!.disabled).toBe(NO_REMOTE);
     expect(byLabel(paletteActions(app, ws), "Set the active remote…")!.disabled).toBe(NO_REMOTE);
+    for (const label of ["Rename a remote…", "Change a remote's address…", "Remove a remote…"]) expect(byLabel(paletteActions(app, ws), label)!.disabled, label).toBe(NO_REMOTE);
     runWrite(1, "Pushing alpha", () => new Promise<void>((r) => (release = r)));
     expect(byLabel(paletteActions(app, ws), "Fetch all remotes")!.disabled).toBe("Wait for “Pushing alpha” to finish");
     expect(byLabel(paletteActions(app, ws), "Set the active remote…")!.disabled).toBe("Wait for “Pushing alpha” to finish");

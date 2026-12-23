@@ -37,7 +37,13 @@ export type DialogRequest =
    * Removing the linked worktree at `path` and (by default) its branch: asked from the
    * worktree's side (`Remove worktree…`) or from its branch's (`Delete NAME`).
    */
-  | { kind: "RemoveWorktree"; path: string; from: "Worktree" | "Branch"; branch?: string };
+  | { kind: "RemoveWorktree"; path: string; from: "Worktree" | "Branch"; branch?: string }
+  /** Renaming remote `name`. */
+  | { kind: "RenameRemote"; name: string }
+  /** Changing the address of remote `name`. */
+  | { kind: "RemoteAddress"; name: string }
+  /** Removing remote `name`. */
+  | { kind: "RemoveRemote"; name: string };
 
 /** What actions need from the workspace they run in. */
 export type Workbench = {

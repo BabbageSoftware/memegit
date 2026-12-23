@@ -155,6 +155,24 @@ test("reference menus, idle", () => {
           "text": "Make origin the active remote",
           "title": "origin is the active remote",
         },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Rename origin…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Change address…",
+          "title": null,
+        },
+        {
+          "danger": true,
+          "disabled": false,
+          "text": "Remove origin…",
+          "title": null,
+        },
       ],
       "head": [
         {
@@ -275,6 +293,24 @@ test("reference menus, idle", () => {
           "text": "Make fork the active remote",
           "title": null,
         },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Rename fork…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Change address…",
+          "title": null,
+        },
+        {
+          "danger": true,
+          "disabled": false,
+          "text": "Remove fork…",
+          "title": null,
+        },
       ],
       "remote": [
         {
@@ -361,6 +397,24 @@ test("reference menus, while a write runs", async () => {
           "danger": false,
           "disabled": true,
           "text": "Make origin the active remote",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Rename origin…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Change address…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": true,
+          "disabled": true,
+          "text": "Remove origin…",
           "title": "Wait for “Merging feat” to finish",
         },
       ],
@@ -483,6 +537,24 @@ test("reference menus, while a write runs", async () => {
           "text": "Make fork the active remote",
           "title": "Wait for “Merging feat” to finish",
         },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Rename fork…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Change address…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": true,
+          "disabled": true,
+          "text": "Remove fork…",
+          "title": "Wait for “Merging feat” to finish",
+        },
       ],
       "remote": [
         {
@@ -570,6 +642,24 @@ test("reference menus, on an unborn branch", () => {
           "disabled": true,
           "text": "Make origin the active remote",
           "title": "origin is the active remote",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Rename origin…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Change address…",
+          "title": null,
+        },
+        {
+          "danger": true,
+          "disabled": false,
+          "text": "Remove origin…",
+          "title": null,
         },
       ],
       "head": [
@@ -677,6 +767,24 @@ test("reference menus, on an unborn branch", () => {
           "danger": false,
           "disabled": false,
           "text": "Make fork the active remote",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Rename fork…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Change address…",
+          "title": null,
+        },
+        {
+          "danger": true,
+          "disabled": false,
+          "text": "Remove fork…",
           "title": null,
         },
       ],

@@ -362,7 +362,7 @@ describe("a remote's line", () => {
     commands.remoteSetActive.mockReturnValue(new Promise((r) => (finish = () => r(null))));
     const onClose = showRefMenu(fork);
     expect(screen.getByRole("menu", { name: "fork" })).toBeTruthy();
-    expect(names()).toEqual(["Make fork the active remote"]);
+    expect(names()).toEqual(["Make fork the active remote", "Rename fork…", "Change address…", "Remove fork…"]);
     const item = screen.getByRole("menuitem", { name: "Make fork the active remote" }) as HTMLButtonElement;
     expect(item.disabled).toBe(false);
     fireEvent.click(item);
@@ -373,6 +373,33 @@ describe("a remote's line", () => {
     finish();
     await settle();
     expect(writeInFlight(1)).toBeNull();
+  });
+
+  test("Rename, Change address and Remove open their dialogs for that remote; Remove is the danger entry", () => {
+    current = two;
+    for (const [label, request] of [
+      ["Rename fork…", { kind: "RenameRemote", name: "fork" }],
+      ["Change address…", { kind: "RemoteAddress", name: "fork" }],
+      ["Remove fork…", { kind: "RemoveRemote", name: "fork" }],
+    ] as const) {
+      vi.mocked(bench.openDialog).mockClear();
+      const onClose = showRefMenu(fork);
+      fireEvent.click(screen.getByRole("menuitem", { name: label }));
+      expect(onClose).toHaveBeenCalled();
+      expect(bench.openDialog).toHaveBeenCalledExactlyOnceWith(request);
+      cleanup();
+    }
+    const danger = refMenuEntries(bench, fork, null).filter((e): e is Action => e !== "separator" && !!e.danger);
+    expect(danger.map((e) => e.id)).toEqual(["remote.remove"]);
+    // While a write runs, each says which.
+    for (const e of refMenuEntries(bench, fork, "Wait for “Pushing” to finish")) if (e !== "separator") expect(e.disabled, e.id).toBe("Wait for “Pushing” to finish");
+  });
+
+  test("a remote's name is shown on one line in its entries", () => {
+    const odd = "fo\nrk";
+    current = { ...two, remote_names: [odd, "origin"] };
+    const labels = refMenuEntries(bench, { kind: "RemoteRepo", name: odd }, null).map((e) => (e === "separator" ? e : e.label));
+    for (const l of labels) expect(l).not.toContain("\n");
   });
 
   test("on the active remote the entry is disabled and says why", () => {

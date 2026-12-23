@@ -55,6 +55,8 @@ import { BranchDialog } from "../refs/BranchDialog";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 import { AddRemoteDialog } from "../remotes/AddRemoteDialog";
+import { RemoteFieldDialog } from "../remotes/RemoteFieldDialog";
+import { RemoveRemoteDialog } from "../remotes/RemoveRemoteDialog";
 import { NewWorktreeDialog } from "../worktrees/NewWorktreeDialog";
 import { RemoveWorktreeDialog } from "../worktrees/RemoveWorktreeDialog";
 import { StashDialog, Toolbar, ToolbarShell } from "../remotes/Toolbar";
@@ -310,6 +312,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     setDialog((d) => (d?.kind === "RenameBranch" && !r.locals.some((b) => b.name === d.name) ? null : d));
     // A worktree to remove that is no longer listed (removed elsewhere): its dialog goes.
     setDialog((d) => (d?.kind === "RemoveWorktree" && !r.worktrees.some((w) => w.path === d.path) ? null : d));
+    // A remote to rename, readdress or remove that is no longer listed (renamed or removed elsewhere): its dialog goes.
+    setDialog((d) => ((d?.kind === "RenameRemote" || d?.kind === "RemoteAddress" || d?.kind === "RemoveRemote") && !r.remote_names.includes(d.name) ? null : d));
   }
 
   useEffect(() => {
@@ -540,6 +544,10 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       {dialog?.kind === "AddRemote" && <AddRemoteDialog bench={bench} taken={refsShown?.remote_names ?? []} onClose={() => setDialog(null)} />}
       {dialog?.kind === "NewWorktree" && <NewWorktreeDialog bench={bench} branch={dialog.branch} onClose={() => setDialog(null)} />}
       {dialog?.kind === "RemoveWorktree" && <RemoveWorktreeDialog bench={bench} path={dialog.path} from={dialog.from} branch={dialog.branch} onClose={() => setDialog(null)} />}
+      {(dialog?.kind === "RenameRemote" || dialog?.kind === "RemoteAddress") && (
+        <RemoteFieldDialog key={`${dialog.kind}:${dialog.name}`} bench={bench} name={dialog.name} what={dialog.kind === "RenameRemote" ? "Rename" : "Address"} onClose={() => setDialog(null)} />
+      )}
+      {dialog?.kind === "RemoveRemote" && <RemoveRemoteDialog key={dialog.name} bench={bench} name={dialog.name} onClose={() => setDialog(null)} />}
     </div>
   );
 }

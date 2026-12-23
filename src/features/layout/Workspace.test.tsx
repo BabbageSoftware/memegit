@@ -28,6 +28,7 @@ const commands = vi.hoisted(() => ({
   githubRemoteCheck: vi.fn(),
   remoteAdd: vi.fn(),
   remoteSetActive: vi.fn(),
+  remoteLook: vi.fn(),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -333,7 +334,7 @@ test("a remote's line in the left panel: its menu and a double-click make it the
   await screen.findByText("no branches yet");
   // The active remote: its entry is disabled, and a double-click runs nothing.
   fireEvent.contextMenu(screen.getByText("origin", { exact: true }), { clientX: 20, clientY: 30 });
-  const item = within(screen.getByRole("menu", { name: "origin" })).getByRole("menuitem") as HTMLButtonElement;
+  const item = within(screen.getByRole("menu", { name: "origin" })).getAllByRole("menuitem")[0] as HTMLButtonElement;
   expect(item.textContent).toBe("Make origin the active remote");
   expect(item.disabled).toBe(true);
   expect(item.title).toBe("origin is the active remote");
@@ -382,6 +383,32 @@ test("a remote's menu is withdrawn when a references read no longer lists the re
   await emit("changed", { id: 5, scopes: ["Refs"] });
   await act(async () => new Promise((r) => setTimeout(r, 0)));
   expect(screen.queryByRole("menu")).toBeNull();
+});
+
+test("a remote's three dialogs open from its menu, and go when a references read no longer lists the remote", async () => {
+  const listed = (names: string[]) => ({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: names, active_remote: "origin", worktrees: [] });
+  commands.refsList.mockResolvedValue(listed(["fork", "origin"]));
+  commands.remoteLook.mockResolvedValue({ branches: 0, tracking: [], active: false, next_active: null, digest: "0:0" });
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByRole("button", { name: "Actions for remote fork" });
+  for (const [entry, role, title] of [
+    ["Rename fork…", "dialog", "Rename the remote fork"],
+    ["Change address…", "dialog", "Change the address of fork"],
+    ["Remove fork…", "alertdialog", "Remove the remote fork?"],
+  ] as const) {
+    commands.refsList.mockResolvedValue(listed(["fork", "origin"]));
+    await emit("changed", { id: 5, scopes: ["Refs"] });
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    fireEvent.click(screen.getByRole("button", { name: "Actions for remote fork" }));
+    fireEvent.click(within(screen.getByRole("menu", { name: "fork" })).getByRole("menuitem", { name: entry }));
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(screen.getByRole(role, { name: title })).toBeTruthy();
+    // Renamed or removed elsewhere: the dialog is about a remote that is gone.
+    commands.refsList.mockResolvedValue(listed(["origin"]));
+    await emit("changed", { id: 5, scopes: ["Refs"] });
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(screen.queryByRole(role)).toBeNull();
+  }
 });
 
 test("the plus beside REMOTE opens Add a remote with the remotes' names taken; a successful add closes it", async () => {

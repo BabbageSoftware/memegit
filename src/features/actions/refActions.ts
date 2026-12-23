@@ -45,11 +45,14 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       {
         kind: "run",
         id: "remote.setActive",
-        label: `Make ${name} the active remote`,
+        label: `Make ${oneLine(name)} the active remote`,
         disabled: busy ?? (refs?.active_remote === name ? `${oneLine(name)} is the active remote` : null),
         preview: "RemoteSetActive",
         run: () => setActiveRemote(bench, name),
       },
+      w({ id: "remote.rename", label: `Rename ${oneLine(name)}…`, preview: "RemoteRename", run: () => bench.openDialog({ kind: "RenameRemote", name }) }),
+      w({ id: "remote.setAddress", label: "Change address…", preview: "RemoteSetAddress", run: () => bench.openDialog({ kind: "RemoteAddress", name }) }),
+      w({ id: "remote.remove", label: `Remove ${oneLine(name)}…`, danger: true, preview: "RemoteRemove", run: () => bench.openDialog({ kind: "RemoveRemote", name }) }),
     ];
   }
 
@@ -296,14 +299,14 @@ export function refPickers(ws: WorkspaceContext, busy: string | null): RefPicker
   });
 
   // Lists the configured remotes; with none, there is nothing to choose, as Fetch says.
-  const setActive: RefPicker = {
-    ...picker("remote.setActive", "Set the active remote…", "Set the active remote: choose a remote", "RemoteSetActive", (t) => t.kind === "RemoteRepo"),
-    disabled: remoteDisabled(bench.refs(), busy),
-    over: "remotes",
-  };
+  const overRemotes = (p: RefPicker): RefPicker => ({ ...p, disabled: remoteDisabled(bench.refs(), busy), over: "remotes" });
+  const isRemote = (t: RefTarget) => t.kind === "RemoteRepo";
 
   return [
-    setActive,
+    overRemotes(picker("remote.setActive", "Set the active remote…", "Set the active remote: choose a remote", "RemoteSetActive", isRemote)),
+    overRemotes(picker("remote.rename", "Rename a remote…", "Rename a remote: choose a remote", "RemoteRename", isRemote)),
+    overRemotes(picker("remote.setAddress", "Change a remote's address…", "Change a remote's address: choose a remote", "RemoteSetAddress", isRemote)),
+    overRemotes(picker("remote.remove", "Remove a remote…", "Remove a remote: choose a remote", "RemoteRemove", isRemote, true)),
     picker("ref.switch", "Switch to…", "Switch to: choose a branch", "SwitchLocal", (t) => (t.kind === "Local" && !isCurrent(t)) || t.kind === "Remote"),
     ...(unborn
       ? []

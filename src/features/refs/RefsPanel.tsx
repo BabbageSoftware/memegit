@@ -524,9 +524,11 @@ function remoteLines(
     const branches = of.get(name)!;
     const target: RefTarget = { kind: "RemoteRepo", name };
     const active = refs.active_remote === name;
+    // Where it points, as the core gives it: with any user, password or token cut out.
+    const address = refs.remote_addresses?.find((a) => a.name === name)?.address;
     out.push(() => (
-      <Item onDoubleClick={switchTo(target)} onMenu={menu(target)} menuLabel={`Actions for remote ${name}`}>
-        <span className="truncate">{name}</span>
+      <Item onDoubleClick={switchTo(target)} onMenu={menu(target)} menuLabel={`Actions for remote ${oneLine(name)}`} title={address ? visibleText(address) : undefined}>
+        <span className="truncate">{oneLine(name)}</span>
         {branches.length === 0 && <span className="shrink-0 text-xs text-fg-muted">no branches yet</span>}
         {active && <ActiveMark />}
       </Item>

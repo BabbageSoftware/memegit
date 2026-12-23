@@ -1,0 +1,160 @@
+# Milestone 13 smoke check: managing remotes
+
+This checks renaming a remote, changing its address and removing it in the real window: the
+remote line's tip and menu, the three palette pickers, the three dialogs, the undo of each,
+an address that held a token, and a remote changed from outside while its dialog is open. It
+takes about thirty minutes. Tick each box when you see what it describes. If something looks
+different, write down what you saw next to the step.
+
+Each step is one thing to do and one thing to see. Nothing here contacts GitHub: no step
+fetches, pulls or pushes. The addresses are GitHub addresses only because memegit accepts no
+others.
+
+You need:
+
+- memegit built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). Start `target/release/bundle/macos/memegit.app` from Finder or the Dock,
+  not from a terminal. Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
+- A small repository made for this session, in a folder of its own. Copy these lines into
+  Terminal as they are. They set the repository's own `user.name` and `user.email`, so your
+  global Git settings are not used or changed. The remotes' branches are made by hand, so
+  nothing is fetched. The token in `tokened` is made up.
+
+  ```sh
+  mkdir -p ~/memegit-smoke-13 && cd ~/memegit-smoke-13
+  git init -q -b main app && cd app
+  git config user.name "Smoke Test" && git config user.email "smoke@example.invalid"
+  echo one > a.txt && git add a.txt && git commit -qm "First"
+  git branch feature/login
+  git remote add origin git@github.com:example/app.git
+  git remote add upstream https://github.com/example-up/app.git
+  git config remote.upstream.pushurl git@github.com:example/app.git
+  git remote add tokened https://x-access-token:ghp_madeUpToken123@github.com/example/tok.git
+  for r in origin upstream; do
+    for b in main feature/login dev release; do git update-ref refs/remotes/$r/$b HEAD; done
+  done
+  git symbolic-ref refs/remotes/upstream/HEAD refs/remotes/upstream/main
+  git branch -u upstream/main main
+  git branch -u upstream/feature/login feature/login
+  ```
+
+- When you are done: `rm -rf ~/memegit-smoke-13`.
+
+## 1. The remote line
+
+1. [ ] Open `~/memegit-smoke-13/app` in memegit. Under REMOTE there are three lines:
+   `origin` (with `active`), `upstream` and `tokened`.
+2. [ ] Hover `origin`: the tip is `git@github.com:example/app.git`. Hover `upstream`: the
+   tip is `https://github.com/example-up/app.git`.
+3. [ ] Hover `tokened`: the tip is `https://github.com/example/tok.git`. Neither
+   `x-access-token` nor `ghp_madeUpToken123` appears.
+4. [ ] Open the menu (`⋯`) of `upstream`. In this order: `Make upstream the active remote`,
+   `Rename upstream…`, `Change address…`, `Remove upstream…`. `Remove upstream…` is in the
+   danger colour. Press Escape.
+
+## 2. Rename
+
+1. [ ] From the menu of `upstream`, choose `Rename upstream…`. A dialog `Rename the remote
+   upstream` opens. Its field holds `upstream` and has the focus.
+2. [ ] Press `Rename remote` with the name unchanged. Under the field, in the danger colour:
+   `The name is unchanged.` The dialog stays.
+3. [ ] Type `origin` and press `Rename remote`. Under the field: `A remote named "origin"
+   already exists.`
+4. [ ] Type `Upstream` (capital U) and press `Rename remote`. Under the field: `"Upstream"
+   differs from "upstream" only in letter case, which Git cannot rename a remote to. Choose
+   another name.`
+5. [ ] Type `up` and press Enter. The dialog closes. REMOTE shows `up` with `up/dev`,
+   `up/feature/login`, `up/main` and `up/release` under it; `upstream` is gone.
+6. [ ] Under Local, `main` still shows its counts against its upstream (it now tracks
+   `up/main`). Check in Terminal: `git config branch.main.remote` prints `up`.
+7. [ ] Open the step list (the undo button's menu, or the palette's `Undo`). The newest step
+   is `Rename remote upstream to up`.
+8. [ ] Undo it (Cmd+Z). The undo dialog says `Renames up back to upstream.` Confirm. REMOTE
+   shows `upstream` again with its four branches, and `git config branch.main.remote`
+   prints `upstream`.
+
+## 3. Rename the active remote
+
+1. [ ] Rename `origin` to `web` from its menu. REMOTE shows `web` with `active` (without
+   a choice written down, `tokened` would have become the active remote: it comes first by
+   name once there is no `origin`).
+2. [ ] In Terminal: `git config memegit.activeRemote` prints `web`.
+3. [ ] Undo it. `origin` is back and `active`; `git config memegit.activeRemote` prints
+   nothing.
+
+## 4. Change address
+
+1. [ ] From the menu of `origin`, choose `Change address…`. A dialog `Change the address of
+   origin` opens. Its field holds `git@github.com:example/app.git`. There is no line about a
+   push address.
+2. [ ] Type `https://gitlab.com/example/app` and press `Change address`. Under the field, in
+   the danger colour, a sentence that starts `This address cannot be added:`. The dialog
+   stays.
+3. [ ] Type `https://github.com/example/app2.git` and press Enter. The dialog closes. Hover
+   `origin`: the tip is `https://github.com/example/app2.git`. Its branches are still listed.
+4. [ ] The newest step is `Change address of origin`. Undo it: the undo dialog says `Changes
+   the address of origin back to git@github.com:example/app.git.` Confirm. The tip is
+   `git@github.com:example/app.git` again.
+5. [ ] Open `Change address…` of `upstream`. Under the field: `upstream pushes to a different
+   address. It is not changed.` Change the address to `https://github.com/example-up/app2`
+   and confirm. In Terminal, `git config remote.upstream.pushurl` still prints
+   `git@github.com:example/app.git`.
+6. [ ] Undo it. `git config remote.upstream.url` prints `https://github.com/example-up/app.git`.
+
+## 5. An address that held a token
+
+1. [ ] Open `Change address…` of `tokened`. The field holds
+   `https://github.com/example/tok.git`, with no token.
+2. [ ] Change it to `https://github.com/example/tok2.git` and confirm.
+3. [ ] The newest step, `Change address of tokened`, cannot be undone, and says why: the
+   old address held a password, which was not kept. Cmd+Z does nothing to it.
+4. [ ] Open the operation log. No entry shows `ghp_madeUpToken123`.
+
+## 6. Remove
+
+1. [ ] From the menu of `upstream`, choose `Remove upstream…`. A dialog `Remove the remote
+   upstream?` opens, and Cancel has the focus. It says:
+   - `Its 4 branches leave the list. Nothing on the server is touched.`
+   - `2 local branches lose their upstream: feature/login, main.`
+   There is no line about the active remote. `Remove remote` is in the danger colour.
+2. [ ] Press Enter: the dialog closes (Cancel had the focus) and nothing changed.
+3. [ ] Open it again and press `Remove remote`. REMOTE no longer lists `upstream` or its
+   branches. Under Local, `main` and `feature/login` show no counts.
+4. [ ] The newest step is `Remove remote upstream`. Undo it: the undo dialog says it brings
+   back the remote with its settings, its 4 branches at the commits they were at, and the
+   upstream of 2 local branches. Confirm.
+5. [ ] `upstream` is back with its four branches, and `main` shows its counts again. In
+   Terminal, `git config --get-regexp '^remote\.upstream\.'` prints `url`, `fetch` and
+   `pushurl`, in that order, and `git symbolic-ref refs/remotes/upstream/HEAD` prints
+   `refs/remotes/upstream/main`.
+
+## 7. Remove the active remote
+
+1. [ ] Make `upstream` the active remote (its menu). Open `Remove upstream…`: the third
+   line reads `origin becomes the active remote.` Remove it. `origin` shows `active`.
+2. [ ] Undo it. `upstream` is back and `active`.
+3. [ ] Remove `tokened` (its look has no branches: `It has no branches in the list.
+   Nothing on the server is touched.`). The step `Remove remote tokened` cannot be undone,
+   and says why.
+4. [ ] Remove `upstream`, then open `Remove origin…`: the third line reads `No remote is
+   left. Push, Pull and Fetch will have nowhere to go.` Press Cancel. Undo the removal of
+   `upstream`.
+
+## 8. The palette
+
+1. [ ] Open the palette (Cmd+K) and type `remote`. `Rename a remote…`, `Change a remote's
+   address…` and `Remove a remote…` are listed, with `Set the active remote…`.
+2. [ ] Choose `Rename a remote…`: the remotes are listed. Choose `origin`: the rename dialog
+   opens for `origin`. Press Escape.
+3. [ ] Choose `Remove a remote…`, then `upstream`: the removal dialog opens for `upstream`.
+   Press Cancel.
+
+## 9. Changed from outside
+
+1. [ ] Open `Remove upstream…` and leave it open. In Terminal: `git update-ref
+   refs/remotes/upstream/extra HEAD`. Back in memegit, press `Remove remote`. A notice
+   says `The remote changed since you confirmed. Open the dialog again.` and `upstream` is
+   still listed.
+2. [ ] Open `Rename upstream…` and leave it open. In Terminal: `git remote rename upstream
+   elsewhere`. Within a few seconds the dialog closes by itself, and REMOTE lists
+   `elsewhere`.

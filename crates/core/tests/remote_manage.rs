@@ -704,6 +704,28 @@ async fn a_removal_whose_look_is_out_of_date_removes_nothing() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_branch_with_two_upstream_settings_stops_a_removal() {
+    // Git removes the remote and leaves the branch's two `merge` values, with a warning:
+    // the undo could not tell what to put back. Refused before Git runs.
+    let (repo, _) = with_origin();
+    repo.git(&["config", "--add", "branch.main.merge", "refs/heads/other"]);
+    let (writer, oplog) = repo.writer();
+    let before = (all_refs(&repo), local_config(&repo));
+    let err = writer
+        .remote_remove("origin", &look(&repo, "origin"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.message,
+        "The branch main has more than one upstream setting (branch.main.merge); Git would \
+         not remove them with the remote. Nothing was changed."
+    );
+    assert_eq!((all_refs(&repo), local_config(&repo)), before);
+    assert!(!logged(&oplog).contains("remote remove"));
+    assert_changed_nothing(&writer, StepKind::RemoteRemove);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn the_branches_a_removal_counts_are_those_git_deletes() {
     // A remote whose fetch setting writes elsewhere: Git deletes what that setting names.
     let repo = TestRepo::new();

@@ -1,0 +1,154 @@
+/**
+ * Renaming a remote, or changing its address: one field, filled with the current value.
+ * Mounted while open only.
+ *
+ * The core decides: a refusal (an unchanged value, a name in use or outside the rule, an
+ * address that is not GitHub's) keeps the dialog open and is shown under the field, in the
+ * core's words; any other failure is the usual notice, and the dialog stays open. The
+ * address shown and prefilled is the one the core gives, with any user, password or token
+ * cut out; a separate push address is said in one line and left alone. Escape or Cancel
+ * closes it; focus returns to what had it before.
+ */
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { commands, type CoreError } from "../../ipc/bindings";
+import { busyText } from "../actions/types";
+import { Modal } from "../layout/Modal";
+import { useWriteInFlight } from "../layout/writeGate";
+import { oneLine, visibleText } from "../oplog/text";
+import { write, type Workbench } from "../refs/actions";
+
+/** A name a write's label may show: it holds no password or token. */
+const SHOWN_NAME = /^[A-Za-z0-9._-]{1,255}$/;
+
+/** A refusal by the core, made before any Git command whose failure is logged. */
+function isRefusal(e: CoreError): boolean {
+  return e.kind === "GitFailed" && e.log_entry == null;
+}
+
+/** The write's label: names only inside the rule, else none. */
+export function renameLabel(old: string, next: string): string {
+  if (!SHOWN_NAME.test(old)) return "Renaming a remote";
+  return SHOWN_NAME.test(next) ? `Renaming remote ${old} to ${next}` : `Renaming remote ${old}`;
+}
+
+export function addressLabel(name: string): string {
+  return SHOWN_NAME.test(name) ? `Changing the address of ${name}` : "Changing a remote's address";
+}
+
+/** `NAME pushes to a different address. It is not changed.` */
+export function pushLine(name: string): string {
+  return `${oneLine(name)} pushes to a different address. It is not changed.`;
+}
+
+type Props = {
+  bench: Workbench;
+  /** The remote, byte for byte as the core lists it. */
+  name: string;
+  /** `Rename`: its name; `Address`: where it points. */
+  what: "Rename" | "Address";
+  onClose: () => void;
+};
+
+export function RemoteFieldDialog({ bench, name, what, onClose }: Props) {
+  const [seen] = useState(() => bench.refs()?.remote_addresses?.find((a) => a.name === name) ?? null);
+  const [value, setValue] = useState(() => (what === "Rename" ? name : visibleText(seen?.address ?? "")));
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const busy = busyText(useWriteInFlight(bench.repoId));
+  const input = useRef<HTMLInputElement>(null);
+  const alive = useRef(true);
+  const titleId = useId();
+  const errorId = useId();
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  const trimmed = value.trim();
+  const blocked = busy !== null || sending || trimmed === "";
+
+  function refused(e: CoreError): boolean {
+    // A refusal once the dialog has gone is the usual notice: a write never ends in silence.
+    if (!isRefusal(e) || !alive.current) return false;
+    setError(e.message);
+    return true;
+  }
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (blocked) return;
+    setSending(true);
+    setError(null);
+    const run =
+      what === "Rename" ?
+        write(bench, renameLabel(name, trimmed), (opId) => commands.remoteRename(bench.repoId, name, trimmed, opId), refused)
+      : write(bench, addressLabel(name), (opId) => commands.remoteSetAddress(bench.repoId, name, trimmed, opId), refused);
+    run.then((r) => {
+      if (!alive.current) return;
+      setSending(false);
+      if (r?.ok) onClose();
+    });
+  }
+
+  const shown = oneLine(name);
+  return (
+    <Modal rank="dialog" initialFocus={() => input.current} onEscape={onClose}>
+      {() => (
+        <form
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          onSubmit={submit}
+          className="flex max-h-full w-full max-w-md flex-col gap-3 overflow-y-auto rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
+        >
+          <h2 id={titleId} className="font-semibold break-words">
+            {what === "Rename" ? `Rename the remote ${shown}` : `Change the address of ${shown}`}
+          </h2>
+          <div className="flex flex-col gap-1">
+            <label className="flex flex-col gap-1">
+              <span className="text-xs text-fg-muted">{what === "Rename" ? "Name" : "GitHub address"}</span>
+              <input
+                ref={input}
+                value={value}
+                placeholder={what === "Rename" ? undefined : "https://github.com/owner/repository.git"}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                autoComplete="off"
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? errorId : undefined}
+                onChange={(e) => {
+                  setValue(e.target.value);
+                  setError(null);
+                }}
+                className="rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent"
+              />
+            </label>
+            {error && (
+              <p id={errorId} className="text-xs break-words text-danger">
+                {error}
+              </p>
+            )}
+          </div>
+          {what === "Address" && seen?.separate_push && <p className="text-xs break-words text-fg-muted">{pushLine(name)}</p>}
+          {busy && <p className="text-xs text-fg-muted">{busy}.</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" className="rounded border border-border px-3 py-1 hover:bg-surface" onClick={onClose}>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={blocked}
+              className="rounded border border-accent px-3 py-1 font-medium text-accent hover:bg-surface disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent"
+            >
+              {what === "Rename" ? "Rename remote" : "Change address"}
+            </button>
+          </div>
+        </form>
+      )}
+    </Modal>
+  );
+}
