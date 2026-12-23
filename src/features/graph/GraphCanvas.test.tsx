@@ -2484,16 +2484,77 @@ describe("hovering the branch column", () => {
     expect(scroller().scrollTop).toBe(0);
     fireEvent.scroll(scroller());
     expect(card()).toBeNull();
-    // The second click and the double-click land on the scroller, over row 0's `✓ main`.
+    // The second click and the double-click land on the scroller, over row 0's `✓ main`:
+    // the second click of a series begun on the card selects nothing either.
     fireEvent.click(scroller(), { clientX: 20, clientY: 15, detail: 2 });
     fireEvent.doubleClick(scroller(), { clientX: 20, clientY: 15, detail: 2 });
-    expect(onSelect.mock.calls).toEqual([[row(0).oid], [row(0).oid]]);
+    expect(onSelect.mock.calls).toEqual([[row(0).oid]]);
     expect(onSwitch).not.toHaveBeenCalled();
     // A double-click begun on the row afterwards is the row's.
     fireEvent.click(scroller(), { clientX: 20, clientY: 15, detail: 1 });
     fireEvent.click(scroller(), { clientX: 20, clientY: 15, detail: 2 });
     fireEvent.doubleClick(scroller(), { clientX: 20, clientY: 15, detail: 2 });
     expect(onSwitch).toHaveBeenCalledWith({ kind: "Local", name: "main", oid: row(0).oid, isHead: true });
+  });
+
+  test("the second click of a series begun on the card does not select the row that lies under it", async () => {
+    await show();
+    move(40, at(3));
+    await wait(120);
+    fireEvent.click(pills()[3], { detail: 1 });
+    expect(onSelect.mock.calls).toEqual([[row(3).oid]]);
+    // The card has gone (say a scroll); the second click lands on row 4, under where the pill was.
+    fireEvent.scroll(scroller());
+    fireEvent.click(scroller(), { clientX: 40, clientY: at(4), detail: 2 });
+    expect(onSelect.mock.calls).toEqual([[row(3).oid]]);
+    // A new series on the row selects as ever.
+    fireEvent.click(scroller(), { clientX: 40, clientY: at(4), detail: 1 });
+    expect(onSelect).toHaveBeenLastCalledWith(row(4).oid);
+  });
+
+  test("a double-click on the card's current branch pill keeps the card", async () => {
+    await show();
+    move(40, at(3));
+    await wait(120);
+    expect(pills()[0].textContent).toBe("✓ main");
+    fireEvent.doubleClick(pills()[0]);
+    expect(card()).not.toBeNull();
+  });
+
+  test("the card does not show while the graph is inert or a menu is open, asked when it would show", async () => {
+    await show();
+    move(40, at(3));
+    // The cover lands while the card is pending.
+    scroller().parentElement!.setAttribute("inert", "");
+    const removed = vi.spyOn(window, "removeEventListener");
+    await wait(120);
+    expect(card()).toBeNull();
+    // Its key and press listeners go with it.
+    expect(removed.mock.calls.map(([type]) => type).sort()).toEqual(["keydown", "pointerdown"]);
+    removed.mockRestore();
+    scroller().parentElement!.removeAttribute("inert");
+    move(400, at(3));
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.append(menu);
+    move(40, at(3));
+    await wait(120);
+    expect(card()).toBeNull();
+    menu.remove();
+    move(400, at(3));
+    move(40, at(3));
+    await wait(120);
+    expect(card()).not.toBeNull();
+  });
+
+  test("a scroll with no card pending or shown removes no listener", async () => {
+    await show();
+    const removed = vi.spyOn(window, "removeEventListener");
+    fireEvent.scroll(scroller());
+    expect(removed).not.toHaveBeenCalled();
+    move(40, at(3));
+    fireEvent.scroll(scroller());
+    expect(removed.mock.calls.map(([type]) => type).sort()).toEqual(["keydown", "pointerdown"]);
   });
 
   test("a double-click on a card's tag pill or its empty part asks for nothing and keeps the card", async () => {

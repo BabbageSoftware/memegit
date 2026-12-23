@@ -896,6 +896,9 @@ class GraphView {
    */
   click(clientY: number, detail = 0) {
     if (detail <= 1) this.seriesOnCard = false;
+    // A later click of a series begun on the card: the card may have gone (its row was
+    // scrolled into view), and the row now under the pointer is not the one chosen.
+    else if (this.seriesOnCard) return;
     const top = this.scroller.getBoundingClientRect().top;
     const index = Math.floor((clientY - top + this.scroller.scrollTop) / ROW_HEIGHT);
     const row = index < this.known ? this.cache.get(index) : undefined;
@@ -967,21 +970,27 @@ class GraphView {
   }
 
   private showCard(index: number) {
-    this.hoverTimer = 0;
     const row = this.cache.get(index);
     // Never under a held button or a drag: the press's release must land where it began.
+    // Nor under the cover (inert since the timer started) or beside an open menu, which has
+    // no backdrop: asked here, once per card, never per move.
     if (this.disposed || !row || this.pressHeld || currentDrag() !== null) return this.hideCard();
+    if (this.scroller.closest("[inert]") !== null || document.querySelector('[role="menu"]') !== null) return this.hideCard();
+    // Shown: its listeners stay, as they hide it.
+    this.hoverTimer = 0;
     this.shown = { index, oid: row.oid };
     this.hooks.current.onCard(this.shown);
   }
 
   /** Hides the card and drops a pending one; the row under the pointer stays as seen. */
   readonly hideCard = () => {
+    // Nothing pending and nothing shown: the listeners are not there (every scroll comes here).
+    if (!this.hoverTimer && this.shown === null) return;
     if (this.hoverTimer) {
       clearTimeout(this.hoverTimer);
       this.hoverTimer = 0;
     }
-    // Listened for while a card is pending or shown; removing them is cheap when they are not.
+    // Listened for while a card is pending or shown.
     window.removeEventListener("keydown", this.hideCard, true);
     window.removeEventListener("pointerdown", this.pressOutside, true);
     if (this.shown === null) return;
@@ -1048,7 +1057,7 @@ class GraphView {
     if (row && row.oid === target.oid) this.choose(target.index, row);
   }
 
-  /** A double-click on a card's pill: as on that pill in the row; the card hides when a branch is handed over. */
+  /** A double-click on a card's pill: as on that pill in the row; the card hides when a branch to switch to is handed over. */
   switchCard(target: HoverTarget, label: RefLabel) {
     const row = this.cache.get(target.index);
     if (row && row.oid === target.oid && this.switchTo(row, label)) this.hideCard();
@@ -1066,13 +1075,20 @@ class GraphView {
     if (at?.label) this.switchTo(at.row, at.label);
   }
 
-  /** Hands `label`'s branch on `row` to the owner to switch to; true for a local or a remote branch. */
+  /**
+   * Hands `label`'s branch on `row` to the owner to switch to; true for a remote branch and
+   * a local one that is not the current branch (on which a switch does nothing).
+   */
   private switchTo(row: GraphRow, label: RefLabel): boolean {
     const { name, kind } = label;
     const oid = row.oid;
-    if (kind === "Local") this.hooks.current.onSwitch?.({ kind, name, oid, isHead: name === this.headBranch() });
-    else if (kind === "Remote") this.hooks.current.onSwitch?.({ kind, name, oid });
-    else return false;
+    if (kind === "Local") {
+      const isHead = name === this.headBranch();
+      this.hooks.current.onSwitch?.({ kind, name, oid, isHead });
+      return !isHead;
+    }
+    if (kind !== "Remote") return false;
+    this.hooks.current.onSwitch?.({ kind, name, oid });
     return true;
   }
 
