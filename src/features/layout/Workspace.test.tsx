@@ -588,3 +588,47 @@ test("a references read that changes the current branch at the same commit redra
   expect(seen.texts).toContain("✓ feature");
   expect(seen.texts).not.toContain("✓ main");
 });
+
+test("the panes' first bars are 30 px on surface and their second bars 26 px on raised, each over a line", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  await frame();
+  const filterBar = screen.getByRole("searchbox", { name: "Filter references" }).parentElement!;
+  const searchBar = screen.getByRole("searchbox", { name: "Search commits" }).parentElement!;
+  const topLine = (await screen.findByText(/^1 changed file/)).parentElement!;
+  for (const [name, bar] of [
+    ["filter", filterBar],
+    ["search", searchBar],
+    ["top line", topLine],
+  ] as const) {
+    expect(bar.style.height, name).toBe("30px");
+    expect(bar.className, name).toMatch(/\bbg-surface\b/);
+    expect(bar.className, name).toMatch(/\bborder-b\b/);
+    expect(bar.className, name).toMatch(/\bborder-line\b/);
+  }
+  const headingLine = screen.getByRole("separator", { name: "Resize branch column" }).parentElement!;
+  const unstaged = screen.getByRole("heading", { name: /^Unstaged/ }).parentElement!;
+  const local = screen.getByRole("button", { name: /^Local/ });
+  for (const [name, bar] of [
+    ["heading line", headingLine],
+    ["Unstaged", unstaged],
+    ["Local", local],
+  ] as const) {
+    expect(bar.style.height, name).toBe("26px");
+    expect(bar.className, name).toMatch(/\bbg-raised\b/);
+    expect(bar.className, name).toMatch(/\bborder-line\b/);
+  }
+});
+
+test("the search field and the filter are one kind of field: raised, 22 px, 12 px text, the same corners and placeholder", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await frame();
+  const filter = screen.getByRole("searchbox", { name: "Filter references" });
+  const search = screen.getByRole("searchbox", { name: "Search commits" });
+  for (const field of [filter, search]) {
+    expect(field.style.height, field.getAttribute("aria-label")!).toBe("22px");
+    for (const c of ["bg-raised", "text-xs", "rounded-sm", "placeholder:text-fg-muted", "border-border"]) {
+      expect(field.className.split(" "), `${field.getAttribute("aria-label")} ${c}`).toContain(c);
+    }
+  }
+});

@@ -14,6 +14,7 @@
  * `data-meta="off"`), their captions are hidden too.
  */
 import { useRef, type PointerEvent } from "react";
+import { SECOND_BAR } from "../layout/bars";
 import { AUTHOR_WIDTH, DATE_WIDTH, PAD, REFS_MAX, REFS_MIN } from "./draw";
 
 type Props = {
@@ -35,8 +36,12 @@ export function GraphHeader({ refsWidth, onRefsWidth }: Props) {
   const drag = useRef<{ x: number; width: number } | null>(null);
   const set = (width: number) => onRefsWidth(Math.min(REFS_MAX, Math.max(REFS_MIN, Math.round(width))));
   return (
-    <div className="relative h-6 shrink-0 border-b border-line bg-raised">
-      <div aria-hidden="true" className="absolute inset-0 overflow-hidden text-[10px] leading-6 tracking-wider text-fg-muted uppercase">
+    <div style={{ height: SECOND_BAR }} className="relative shrink-0 border-b border-line bg-raised">
+      <div
+        aria-hidden="true"
+        style={{ lineHeight: `${SECOND_BAR - 1}px` }}
+        className="absolute inset-0 overflow-hidden text-[10px] tracking-wider text-fg-muted uppercase"
+      >
         <span className={CAPTION} style={{ left: 0, width: "var(--mg-refs-col)", paddingLeft: PAD, paddingRight: PAD }}>
           BRANCH / TAG
         </span>

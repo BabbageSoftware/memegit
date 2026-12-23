@@ -31,6 +31,7 @@ import {
 } from "react";
 import { commands, type RepoId, type Refs_Serialize } from "../../ipc/bindings";
 import { watchPress } from "../drag/drag";
+import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
 import { ChevronDownIcon, ChevronRightIcon, LocalIcon, RemoteIcon, StashesIcon, TagIcon } from "../icons/icons";
 import type { RefTarget } from "./RefMenu";
 
@@ -195,7 +196,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
   const nothing = text !== "" && !!sections && SECTIONS.every((name) => sections[name].length === 0);
   return (
     <div className="flex h-full flex-col">
-      <div className="shrink-0 border-b border-line px-2 py-1.5">
+      <div style={{ height: FIRST_BAR }} className="flex shrink-0 items-center border-b border-line bg-surface px-2">
         <input
           type="search"
           aria-label="Filter references"
@@ -203,8 +204,8 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, ref }: Prop
           value={text}
           spellCheck={false}
           autoComplete="off"
-          style={{ height: LINE_HEIGHT }}
-          className="w-full rounded-sm border border-border bg-raised px-2 text-sm text-fg placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-accent"
+          style={{ height: BAR_FIELD }}
+          className={`w-full ${BAR_FIELD_CLASS}`}
           onChange={(e) => filter(e.currentTarget.value)}
           onKeyDown={(e) => {
             if (e.key !== "Escape" || !text) return;

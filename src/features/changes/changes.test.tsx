@@ -1025,5 +1025,5 @@ test("an undone commit's message committed unchanged is sent as it was", async (
 test("a focused row is not hidden under a sticky heading", async () => {
   await show();
   const scroller = screen.getByRole("list", { name: "Unstaged changes" }).closest("[data-file-scroller]") as HTMLElement;
-  expect(scroller.className).toContain("scroll-pt-[26px]");
+  expect(scroller.style.scrollPaddingTop).toBe("26px");
 });

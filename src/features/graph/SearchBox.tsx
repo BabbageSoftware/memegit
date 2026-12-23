@@ -30,6 +30,7 @@ import { commands, type GraphMatches, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onGraphProgress } from "../../ipc/events";
 import { notifyError } from "../oplog/Notice";
+import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
 import { saveView, viewOf } from "../layout/viewState";
 import type { GraphHandle } from "./GraphCanvas";
 import { commitCount, searchWhere } from "./limitText";
@@ -139,7 +140,7 @@ export function SearchBox({ repoId, graph, inputRef, before }: Props) {
   }
 
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-border px-2 py-1 text-xs">
+    <div style={{ height: FIRST_BAR }} className="flex shrink-0 items-center gap-2 border-b border-line bg-surface px-2 text-xs">
       {before}
       <input
         ref={inputRef}
@@ -153,7 +154,8 @@ export function SearchBox({ repoId, graph, inputRef, before }: Props) {
         autoCorrect="off"
         onChange={(e) => change(e.target.value)}
         onKeyDown={onKeyDown}
-        className="min-w-0 flex-1 rounded border border-border bg-bg px-2 py-0.5 outline-none focus:border-accent"
+        style={{ height: BAR_FIELD }}
+        className={`min-w-0 flex-1 ${BAR_FIELD_CLASS}`}
       />
       <span id={countId} aria-live="polite" className="shrink-0 text-fg-muted">
         {found && found.query === query ? describe(found) : ""}
