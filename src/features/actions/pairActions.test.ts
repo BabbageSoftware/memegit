@@ -81,18 +81,77 @@ describe("pairEntries with a target", () => {
     expect(pairEntries(bench, main, null)).toEqual([]);
   });
 
-  test("a branch, a remote branch or a tag onto another branch: switch, then merge; switch, then rebase", () => {
+  test("a branch, a remote branch or a tag onto another branch: switch, then merge; switch, then rebase; switch, then merge the current branch", () => {
     for (const [source, a] of [
       [feature, "feature"],
-      [main, "main"],
       [remote, "origin/main"],
       [tag, "v1"],
     ] as const) {
       expect(pairEntries(bench, source, null, { name: "release" }).map(shown)).toEqual([
         { id: "pair.switch.merge", label: `Switch to release, then merge ${a} into it`, title: TITLE, disabled: null, ghost: undefined, preview: null },
         { id: "pair.switch.rebase", label: `Switch to release, then rebase it onto ${a}`, title: TITLE, disabled: null, ghost: undefined, preview: null },
+        { id: "pair.switch.mergeCurrent", label: "Switch to release, then merge main into it", title: TITLE, disabled: null, ghost: undefined, preview: null },
       ]);
     }
+  });
+
+  test("the current branch onto another branch: its two entries, no third", () => {
+    expect(pairEntries(bench, main, null, { name: "release" }).map(shown)).toEqual([
+      { id: "pair.switch.merge", label: "Switch to release, then merge main into it", title: TITLE, disabled: null, ghost: undefined, preview: null },
+      { id: "pair.switch.rebase", label: "Switch to release, then rebase it onto main", title: TITLE, disabled: null, ghost: undefined, preview: null },
+    ]);
+  });
+
+  test("with HEAD detached or unborn there is no current branch to merge: two entries", () => {
+    for (const head of [{ Detached: oid("a") }, { Unborn: "main" }] as const) {
+      const other: Workbench = { ...bench, refs: () => ({ ...REFS, head }) };
+      for (const source of [feature, remote, tag]) {
+        expect(pairEntries(other, source, null, { name: "release" }).map((a) => a.id)).toEqual(["pair.switch.merge", "pair.switch.rebase"]);
+      }
+    }
+  });
+
+  test("a commit onto another branch gets no entry for the current branch", () => {
+    expect(pairEntries(bench, commitOf(), null, { name: "release" }).map((a) => a.id)).toEqual(["pair.switch.cherryPick", "pair.switch.revert"]);
+  });
+
+  test("the third entry switches, then merges the current branch by its full name as it was when built", async () => {
+    const order: string[] = [];
+    commands.branchSwitch.mockImplementation(() => (order.push("switch"), Promise.resolve(null)));
+    commands.merge.mockImplementation(() => (order.push("merge"), Promise.resolve("Done")));
+    // A tag named like the current branch: a short name would be ambiguous.
+    let refs: Refs_Serialize = { ...REFS, tags: [...REFS.tags, { name: "main", oid: oid("f") }] };
+    const moving: Workbench = { ...bench, refs: () => refs };
+    const third = pairEntries(moving, feature, null, { name: "release" })[2];
+    // After the switch HEAD is the target: the merge must not read it then.
+    refs = { ...refs, head: { Branch: "release" } };
+    third.run();
+    expect(writeInFlight(9)).toBe("Switching to release");
+    await settle();
+    await settle();
+    expect(order).toEqual(["switch", "merge"]);
+    expect(commands.branchSwitch).toHaveBeenCalledWith(9, "release", expect.any(String));
+    expect(commands.merge).toHaveBeenCalledTimes(1);
+    expect(commands.merge).toHaveBeenCalledWith(9, "refs/heads/main", expect.any(String));
+  });
+
+  test("the third entry merges under the merge's own label", async () => {
+    let release!: () => void;
+    commands.merge.mockImplementation(() => new Promise((r) => (release = () => r("Done"))));
+    pairEntries(bench, feature, null, { name: "release" })[2].run();
+    await settle();
+    expect(writeInFlight(9)).toBe("Merging main");
+    release();
+    await settle();
+  });
+
+  test("when the switch fails the third entry merges nothing", async () => {
+    commands.branchSwitch.mockRejectedValue({ kind: "Git", message: "Your local changes would be overwritten by checkout", detail: null });
+    pairEntries(bench, tag, null, { name: "release" })[2].run();
+    await settle();
+    await settle();
+    expect(commands.merge).not.toHaveBeenCalled();
+    expect(notice.notifyError).toHaveBeenCalledTimes(1);
   });
 
   test("a commit onto another branch: switch, then cherry-pick; switch, then revert", () => {
@@ -165,14 +224,15 @@ describe("pairEntries with a target", () => {
     expect(notice.notifyError).toHaveBeenCalledTimes(1);
   });
 
-  test("while a write runs both entries are disabled with the busy text, and running one calls neither", async () => {
+  test("while a write runs every entry is disabled with the busy text, and running one calls neither", async () => {
     let finish!: () => void;
     void runWrite(9, "Fetching", () => new Promise<null>((r) => (finish = () => r(null))));
     const busy = busyTitle(9);
     expect(busy).toBe("Wait for “Fetching” to finish");
     const entries = pairEntries(bench, feature, busy, { name: "release" });
-    expect(entries.map((a) => a.disabled)).toEqual([busy, busy]);
+    expect(entries.map((a) => a.disabled)).toEqual([busy, busy, busy]);
     entries[0].run();
+    entries[2].run();
     await settle();
     expect(commands.branchSwitch).not.toHaveBeenCalled();
     expect(commands.merge).not.toHaveBeenCalled();

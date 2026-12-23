@@ -520,7 +520,7 @@ describe("dropping on a branch", () => {
     fireEvent.pointerUp(a, { ...onB, pointerId: 1 });
     await act(async () => {});
     const menu = screen.getByRole("menu", { name: "a and b" });
-    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Switch to b, then merge a into it", "Switch to b, then rebase it onto a"]);
+    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Switch to b, then merge a into it", "Switch to b, then rebase it onto a", "Switch to b, then merge main into it"]);
     expect(commands.branchSwitch).not.toHaveBeenCalled();
     const item = within(menu).getByRole("menuitem", { name: "Switch to b, then merge a into it" });
     fireEvent.pointerDown(item);
@@ -530,6 +530,31 @@ describe("dropping on a branch", () => {
     expect(order).toEqual(["switch", "merge"]);
     expect(commands.branchSwitch).toHaveBeenCalledWith(5, "b", expect.any(String));
     expect(commands.merge).toHaveBeenCalledWith(5, "refs/heads/a", expect.any(String));
+  });
+
+  test("a branch dropped on another branch offers merging the current branch into it; that entry switches, then merges it", async () => {
+    const order: string[] = [];
+    commands.branchSwitch.mockImplementation(() => (order.push("switch"), Promise.resolve(null)));
+    commands.merge.mockImplementation(() => (order.push("merge"), Promise.resolve("Done")));
+    render(<Workspace repoId={5} onError={() => {}} />);
+    const a = await screen.findByRole("button", { name: "a" });
+    await frame();
+    // The list from y = 100: 0 Local, 1 a, 2 b, 3 main.
+    screen.getByRole("navigation", { name: "References" }).getBoundingClientRect = () => new DOMRect(0, 100, 200, 400);
+    const onB = { clientX: 50, clientY: 100 + 2 * 26 + 5 };
+    fireEvent.pointerDown(a, { button: 0, clientX: 50, clientY: 131, pointerId: 1 });
+    fireEvent.pointerMove(a, { clientX: 50, clientY: 141, pointerId: 1, buttons: 1 });
+    fireEvent.pointerMove(a, { ...onB, pointerId: 1, buttons: 1 });
+    fireEvent.pointerUp(a, { ...onB, pointerId: 1 });
+    await act(async () => {});
+    const item = within(screen.getByRole("menu", { name: "a and b" })).getByRole("menuitem", { name: "Switch to b, then merge main into it" });
+    fireEvent.pointerDown(item);
+    fireEvent.click(item);
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(order).toEqual(["switch", "merge"]);
+    expect(commands.branchSwitch).toHaveBeenCalledWith(5, "b", expect.any(String));
+    expect(commands.merge).toHaveBeenCalledWith(5, "refs/heads/main", expect.any(String));
   });
 
   test("a branch dropped on the current branch's pill in the graph opens the working row's menu", async () => {

@@ -10,6 +10,8 @@
  * only if it succeeded, the write the working row's entry makes (merge, rebase,
  * cherry-pick, revert), given revisions captured when the entries were built, never HEAD,
  * so nothing between the two steps reads stale state. No reset is offered behind a switch.
+ * A branch or tag dropped on B also offers merging the current branch C into B, by C's full
+ * name as it was when the entries were built.
  */
 import { MERGE_COMMIT, commitMenuEntries } from "./commitActions";
 import { refMenuEntries } from "./refActions";
@@ -66,8 +68,17 @@ function switchFirst(bench: Workbench, source: DragSource, busy: string | null, 
   const a = source.target;
   if (a.kind === "Stash" || (a.kind === "Local" && a.name === b)) return [];
   const full = fullName(a)!;
-  return [
+  const entries = [
     entry("pair.switch.merge", `Switch to ${b}, then merge ${a.name} into it`, null, () => mergeInto(bench, full, a.name)),
     entry("pair.switch.rebase", `Switch to ${b}, then rebase it onto ${a.name}`, null, () => rebaseOnto(bench, full, a.name)),
   ];
+  // The current branch C merged into B, whatever was dragged: absent with no current branch
+  // (detached or unborn), and when the dragged thing is C (the first entry already says it).
+  const head = bench.refs()?.head;
+  const c = head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
+  if (c !== null && !(a.kind === "Local" && a.name === c)) {
+    const current = `refs/heads/${c}`;
+    entries.push(entry("pair.switch.mergeCurrent", `Switch to ${b}, then merge ${c} into it`, null, () => mergeInto(bench, current, c)));
+  }
+  return entries;
 }
