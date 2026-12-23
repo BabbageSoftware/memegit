@@ -168,10 +168,12 @@ pub fn list(repo: &Repo) -> Result<Refs> {
     })
 }
 
-/// The active remote among `names`, the choice read from the repository's own
+/// The active remote among `names`, the choice read in-process from the repository's own
 /// configuration file only (as `git config --local --get` reads it: not the global or
-/// system files, nor files it includes).
-fn active_remote(gix: &gix::Repository, names: &[String]) -> Option<String> {
+/// system files, nor files it includes). The references read and the writes both use it,
+/// so they cannot disagree; reading in-process, the value never reaches a logged command's
+/// output.
+pub(crate) fn active_remote(gix: &gix::Repository, names: &[String]) -> Option<String> {
     if names.is_empty() {
         return None;
     }

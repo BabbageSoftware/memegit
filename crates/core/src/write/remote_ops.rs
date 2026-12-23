@@ -291,7 +291,7 @@ impl RepoWriter {
         };
         self.step_cancellable(spec, cancel, async |turn| {
             let remotes = remote_names(turn, cancel).await?;
-            let Some(active) = active_remote(turn, &remotes, cancel).await? else {
+            let Some(active) = active_remote(turn, &remotes)? else {
                 return Ok(());
             };
             let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
@@ -371,7 +371,7 @@ impl RepoWriter {
                 }
             };
             let remotes = remote_names(turn, cancel).await?;
-            let active = active_remote(turn, &remotes, cancel).await?;
+            let active = active_remote(turn, &remotes)?;
             let upstream = upstream_of(turn, &branch, cancel).await?;
             let from_active = match (&active, &upstream) {
                 (Some(active), Some(up)) if up.remote == *active => None,
@@ -634,24 +634,16 @@ pub(crate) fn choose_active_remote(chosen: Option<&str>, names: &[String]) -> Op
         .cloned()
 }
 
-/// The active remote among `remotes` (from [`remote_names`], in this turn), the choice
-/// read with `git config --local` (see [`choose_active_remote`]).
-async fn active_remote(
-    turn: &WriteTurn<'_>,
-    remotes: &[String],
-    cancel: &CancelToken,
-) -> Result<Option<String>> {
+/// The active remote among `remotes` (from [`remote_names`], in this turn): the choice is
+/// read in-process, as the references read reads it
+/// ([`active_remote`](crate::read::refs::active_remote)), never by a Git command whose
+/// output the operation log would keep.
+fn active_remote(turn: &WriteTurn<'_>, remotes: &[String]) -> Result<Option<String>> {
     if remotes.is_empty() {
         return Ok(None);
     }
-    let mut cmd = GitCmd::new(["config", "--local", "-z", "--get", ACTIVE_REMOTE_KEY]);
-    cmd.ok_codes = vec![0, 1];
-    let out = turn.run_cancellable(cmd, cancel).await?;
-    let value = out.stdout.strip_suffix(b"\0").unwrap_or(&out.stdout);
-    let chosen = (out.code == 0)
-        .then(|| std::str::from_utf8(value).ok())
-        .flatten();
-    Ok(choose_active_remote(chosen, remotes))
+    let gix = turn.repo().gix_for_read()?;
+    Ok(crate::read::refs::active_remote(&gix, remotes))
 }
 
 /// The longest remote name accepted, in bytes: the name is a folder's name under
@@ -773,8 +765,7 @@ async fn push_plan(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<PushPla
         }
     };
     let remotes = remote_names(turn, cancel).await?;
-    let remote = active_remote(turn, &remotes, cancel)
-        .await?
+    let remote = active_remote(turn, &remotes)?
         .ok_or_else(|| refused("There is no remote to push to. Add a remote first."))?;
     let upstream = upstream_of(turn, &branch, cancel).await?;
     let source = format!("refs/heads/{branch}");

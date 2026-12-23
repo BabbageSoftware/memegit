@@ -48,8 +48,9 @@ pub(crate) struct RefsRecord {
     /// file order; `None` for a setting written without a value.
     pub remote_config: Vec<(String, Option<String>)>,
     /// `RemoteSetActive`: the values of `memegit.activeRemote` in the repository's config
-    /// file, in file order; one outside the remote-name rule (which could hold a password
-    /// or a token) is kept as `None`, as is a setting written without a value.
+    /// file, in file order. A value is kept only when it is inside the remote-name rule and
+    /// names a configured remote; any other (which could be a password or a token, even one
+    /// shaped like a name) is kept as `None`, as is a setting written without a value.
     pub active_remote: Vec<Option<String>>,
     /// Stash kinds: the entries, newest first (commit, message).
     pub stash: Vec<(ObjectId, String)>,
@@ -283,6 +284,8 @@ fn section_config(gix: &gix::Repository, section_name: &str, name: &str) -> Resu
 /// The values of `memegit.activeRemote` in the repository's own config file, in file
 /// order: see [`RefsRecord::active_remote`].
 fn active_remote_values(gix: &gix::Repository) -> Result<Vec<Option<String>>> {
+    let remotes = gix.remote_names();
+    let configured = |v: &str| remotes.iter().any(|n| n.as_bytes() == v.as_bytes());
     let (section, var) = ACTIVE_REMOTE_KEY
         .split_once('.')
         .expect("the key has a section");
@@ -292,7 +295,7 @@ fn active_remote_values(gix: &gix::Repository) -> Result<Vec<Option<String>>> {
     Ok(settings
         .into_iter()
         .filter(|s| s.var.eq_ignore_ascii_case(var))
-        .map(|s| s.value.filter(|v| is_remote_name(v)))
+        .map(|s| s.value.filter(|v| is_remote_name(v) && configured(v)))
         .collect())
 }
 
@@ -1486,11 +1489,12 @@ fn undo_remote_set_active(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
     if name.is_empty() || ctx.after.refs.active_remote != written {
         return not_supported();
     }
+    // The remote first: once it is removed, the key's value is no longer kept either.
     let mut checks = vec![
-        active_remote_at(written.clone()),
         remote_configured(name.clone(), |name| {
             format!("There is no remote named {name} now; it is no longer the active remote.")
         }),
+        active_remote_at(written.clone()),
     ];
     let (run, text) = match ctx.before.refs.active_remote.as_slice() {
         [] => (

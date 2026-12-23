@@ -656,3 +656,45 @@ async fn with_no_remote_a_branch_without_upstream_is_refused_and_a_local_upstrea
     assert_eq!(rev(&repo, "HEAD"), side);
     assert!(last_command(&oplog, " pull").ends_with(" pull --progress"));
 }
+
+// ---- a token in the key ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_token_in_the_key_reaches_no_log_line_no_step_and_no_error() {
+    const TOKEN: &str = "ghp_SECRETTOKEN123";
+    let (_origin, _fork, local) = two_remotes();
+    let (writer, oplog) = local.writer();
+    let mut shown = String::new();
+    let mut note = |r: Result<(), CoreError>| {
+        if let Err(e) = r {
+            shown.push_str(&format!("{}\n{:?}\n", e.message, e.detail));
+        }
+    };
+    set_key(&local, TOKEN);
+    note(writer.fetch(None, ignore(), &CancelToken::new()).await);
+    note(writer.fetch_all(None, ignore(), &CancelToken::new()).await);
+    note(
+        writer
+            .pull(None, ignore(), &CancelToken::new())
+            .await
+            .map(|_| ()),
+    );
+    note(writer.push_target(&CancelToken::new()).await.map(|_| ()));
+    note(writer.push(None, None, ignore(), &CancelToken::new()).await);
+    // A choice made over the token, its undo refused (the token was not kept), and a
+    // choice made over that undone with the token back by hand.
+    note(writer.remote_set_active("fork").await);
+    let plan = writer.undo_plan().await.unwrap();
+    note(undo_newest(&writer).await.map(|_| ()));
+    writer.remote_set_active("origin").await.unwrap();
+    set_key(&local, TOKEN);
+    let plan_after_hand_change = writer.undo_plan().await.unwrap();
+    note(undo_newest(&writer).await.map(|_| ()));
+    let all = format!(
+        "{shown}\n{}\n{:?}\n{plan:?}\n{plan_after_hand_change:?}",
+        logged(&oplog),
+        writer.steps()
+    );
+    assert!(!all.contains(TOKEN), "{all}");
+    assert!(!all.contains("SECRET"), "{all}");
+}
