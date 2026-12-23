@@ -526,33 +526,50 @@ impl RepoWriter {
 /// `refs/remotes/`, and most file systems allow 255 bytes.
 const MAX_REMOTE_NAME_BYTES: usize = 255;
 
-/// Refuses a name for a new remote that is empty, longer than [`MAX_REMOTE_NAME_BYTES`],
-/// starts with `-`, holds a `/`, makes `refs/remotes/<name>/HEAD` a name `git
-/// check-ref-format` refuses, or is a configured remote's name in any letter case (on a
-/// file system that ignores case, two such remotes would share their branches' folder).
+/// The most characters of a refused name its refusal shows.
+const SHOWN_NAME_CHARS: usize = 40;
+
+/// Whether `name` is a remote name memegit adds: 1 to [`MAX_REMOTE_NAME_BYTES`] bytes of
+/// letters, digits, `.`, `_` and `-`, not starting with `.` or `-`, not ending with `.`
+/// or `.lock`, without `..`, and not `HEAD` in any letter case. Git accepts more (`]`,
+/// `"`, `@`, format characters), but `git remote remove` cannot remove a name with `]`,
+/// and the others read like revisions or hide what they are in a list.
+fn is_remote_name(name: &str) -> bool {
+    (1..=MAX_REMOTE_NAME_BYTES).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !name.starts_with(['.', '-'])
+        && !name.ends_with('.')
+        && !name.ends_with(".lock")
+        && !name.contains("..")
+        && !name.eq_ignore_ascii_case("HEAD")
+}
+
+/// Refuses a name for a new remote that is not [`is_remote_name`], that makes
+/// `refs/remotes/<name>/HEAD` a name `git check-ref-format` refuses (a second net), or
+/// that is a configured remote's name in any letter case (on a file system that ignores
+/// case, two such remotes would share their branches' folder).
 async fn check_remote_name(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
-    let invalid = |why: &str| refused(format!("{name:?} is not a valid remote name{why}."));
-    if name.is_empty() {
-        return Err(refused("A remote name cannot be empty."));
-    }
-    if name.len() > MAX_REMOTE_NAME_BYTES {
-        return Err(refused(format!(
-            "This remote name is too long: a remote name is at most {MAX_REMOTE_NAME_BYTES} \
-             bytes."
-        )));
-    }
-    if name.starts_with('-') {
-        return Err(invalid(": it cannot start with \"-\""));
-    }
-    if name.contains('/') {
-        return Err(invalid(": it cannot contain \"/\""));
+    let invalid = || {
+        let shown: String = if name.chars().count() > SHOWN_NAME_CHARS {
+            name.chars().take(SHOWN_NAME_CHARS).chain(['…']).collect()
+        } else {
+            name.to_string()
+        };
+        refused(format!(
+            "{shown:?} is not a valid remote name: use letters, digits, \".\", \"_\" and \"-\"."
+        ))
+    };
+    if !is_remote_name(name) {
+        return Err(invalid());
     }
     let full = format!("refs/remotes/{name}/HEAD");
     turn.run(GitCmd::new(["check-ref-format", full.as_str()]))
         .await
         .map_err(|e| CoreError {
             detail: e.detail,
-            ..invalid("")
+            ..invalid()
         })?;
     let configured = remote_names(turn, &CancelToken::new()).await?;
     if let Some(taken) = configured.iter().find(|r| r.eq_ignore_ascii_case(name)) {
