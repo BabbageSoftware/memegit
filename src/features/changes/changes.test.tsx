@@ -1038,3 +1038,13 @@ test("the commit fields show focus as the filter does: the accent outline, not d
   }
   await settle();
 });
+
+test("the commit box is short: the description starts at two lines, the box's padding and gaps one step tighter", async () => {
+  await show();
+  expect((description() as HTMLTextAreaElement).rows).toBe(2);
+  // No least height that would keep it taller than its two lines.
+  expect(description().className).not.toMatch(/\bmin-h-/);
+  const box = description().parentElement!;
+  expect(box.className.split(" ")).toEqual(expect.arrayContaining(["p-2", "gap-1.5"]));
+  await settle();
+});

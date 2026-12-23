@@ -142,7 +142,7 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
   const disabled = busy || blank || (!amend && !hasStaged);
   const left = SUMMARY_LIMIT - draft.summary.length;
   return (
-    <div className="flex shrink-0 flex-col gap-2 border-t border-line p-3">
+    <div className="flex shrink-0 flex-col gap-1.5 border-t border-line p-2">
       <label className="flex items-center gap-1.5 text-xs text-fg-muted">
         <input type="checkbox" checked={amend} onChange={(e) => toggleAmend(e.target.checked)} className="accent-accent" />
         Amend last commit
@@ -181,11 +181,11 @@ export function CommitBox({ repoId, hasStaged, busy, write }: Props) {
         ref={descriptionBox}
         aria-label="Commit description"
         placeholder="Description"
-        rows={3}
+        rows={2}
         value={draft.description}
         spellCheck
         onChange={(e) => setDraft({ ...draftNow.current, description: e.target.value })}
-        className={`min-h-16 resize-y rounded border border-border bg-raised px-2 py-1 text-fg placeholder:text-fg-muted ${FIELD_FOCUS}`}
+        className={`resize-y rounded border border-border bg-raised px-2 py-1 text-fg placeholder:text-fg-muted ${FIELD_FOCUS}`}
       />
       <button
         disabled={disabled}
