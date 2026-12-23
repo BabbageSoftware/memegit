@@ -105,7 +105,6 @@ export function TabBar({ tabs, activeId, onActivate, onClose, onOpen, onInit, on
           onClick={onPalette}
         >
           <SearchIcon className="size-[18px] shrink-0" />
-          {/* A key cap's outline around the shortcut: a control's outline, not a divider. */}
           <span className="rounded-sm border border-border px-1 text-sm leading-none">⌘K</span>
         </button>
       )}
