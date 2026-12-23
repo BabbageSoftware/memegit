@@ -172,6 +172,17 @@ test("a branch checked out elsewhere: Switch disabled with the reason, Open its 
   expect(app.activateTab).toHaveBeenCalledWith(7);
 });
 
+test("Pull NAME of a branch checked out in another worktree is disabled with the same reason as its switch; Push NAME is not", () => {
+  refsNow = { ...REFS, remotes: [{ name: "origin/feat", oid: oid("d") }], remote_names: ["origin"], active_remote: "origin" };
+  const entries = actions(refMenuEntries(bench, { kind: "Local", name: "feat", oid: oid("b"), isHead: false }, null));
+  const by = (id: string) => entries.find((a) => a.id === id)!;
+  expect(by("ref.pull").disabled).toBe("Checked out in the worktree at /r/app-feat");
+  expect(by("ref.push").disabled).toBeNull();
+  // A branch checked out nowhere pulls as before.
+  const free = actions(refMenuEntries(bench, { kind: "Local", name: "free", oid: oid("a"), isHead: false }, null));
+  expect(free.find((a) => a.id === "ref.pull")!.disabled).toBeNull();
+});
+
 test("a branch checked out in the main worktree (seen from a linked tab) cannot be deleted, in words", () => {
   refsNow = { ...REFS, head: { Branch: "feat" }, locals: [local("main", { worktree: "/r/app" }), local("feat", { is_head: true })], worktrees: [{ ...MAIN, is_current: false }, { ...FEAT, is_current: true }] };
   const entries = actions(refMenuEntries(bench, { kind: "Local", name: "main", oid: oid("a"), isHead: false }, null));

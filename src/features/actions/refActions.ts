@@ -126,12 +126,15 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
             preview: "WorktreeRemove",
             run: () => bench.openDialog({ kind: "RemoveWorktree", path: elsewhere, from: "Branch" }),
           });
+      // Pull NAME would move the branch under that worktree's files: pulled there instead.
+      const [pull, push] = remote;
       return [
         { ...w({ id: "ref.switch", label: `Switch to ${name}`, preview: "SwitchLocal", run: () => {} }), disabled: checkedOutAt(elsewhere) },
         w({ id: "ref.openWorktree", label: "Open its worktree", preview: null, run: () => openWorktree(bench.repoId, elsewhere) }),
         ...bringIn,
         "separator",
-        ...remote,
+        { ...pull, disabled: checkedOutAt(elsewhere) },
+        push,
         "separator",
         newBranch,
         rename(),
