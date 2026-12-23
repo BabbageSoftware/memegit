@@ -7,9 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Flow, Refs_Serialize } from "../../ipc/bindings";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
+// The notices a write's failure becomes, unless the dialog takes it.
+const notices = vi.hoisted(() => ({ notifyError: vi.fn() }));
+vi.mock("../oplog/Notice", async (actual) => ({ ...(await actual<typeof import("../oplog/Notice")>()), notifyError: notices.notifyError }));
 
 import { commands, resetBindings } from "../../test/bindings";
 import { runWrite } from "../layout/writeGate";
+import { Menu } from "../menu/Menu";
 import type { Workbench } from "../refs/actions";
 import { Toolbar } from "../remotes/Toolbar";
 import { resetStepsForTests } from "../steps/store";
@@ -71,6 +75,14 @@ const bench: Workbench = {
   watch: () => ({ signal: new AbortController().signal, stop: () => {} }),
   openDialog: vi.fn(),
 };
+
+/** A promise the test settles by hand. */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)));
+  return { promise, resolve, reject };
+}
 
 let release = () => {};
 async function hold(label = "Pushing memegit") {
@@ -195,6 +207,28 @@ describe("the Git flow menu", () => {
     );
     expect([button.hasAttribute("disabled"), button.title]).toEqual([true, "Wait for “Pushing memegit” to finish"]);
   });
+
+  it("closes on a second press of its button, and stays closed", () => {
+    const { button } = openMenu(READY);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    // A press on the button is a pointerdown, then a click.
+    fireEvent.pointerDown(button);
+    fireEvent.click(button);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    // A third press opens it again.
+    fireEvent.pointerDown(button);
+    fireEvent.click(button);
+    expect(screen.getByRole("menu", { name: "Git flow" })).toBeTruthy();
+  });
+
+  it("is a press outside for any other menu", () => {
+    const onClose = vi.fn();
+    render(<Toolbar bench={bench} refs={READY} name="memegit" head={READY.head} />);
+    render(<Menu label="Other" x={0} y={0} items={[{ label: "Something", onSelect: () => {} }]} onClose={onClose} />);
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Git flow" }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
 });
 
 describe("Set up git flow", () => {
@@ -225,6 +259,18 @@ describe("Set up git flow", () => {
     cleanup();
     open({ ...PLAIN, head: { Branch: "topic" }, locals: [local("trunk"), local("topic", { is_head: true })] });
     expect(production().value).toBe("topic");
+  });
+
+  it("on a detached HEAD with no main or master, starts from the first local branch, and offers only local branches", () => {
+    open({ ...PLAIN, head: { Detached: oid("a") }, locals: [local("trunk"), local("topic")] });
+    expect(production().value).toBe("trunk");
+    expect([...production().options].map((o) => o.value)).toEqual(["trunk", "topic"]);
+    cleanup();
+
+    // No local branch at all: nothing to choose, nothing to send.
+    open({ ...PLAIN, head: { Detached: oid("a") }, locals: [] });
+    expect(production().options).toHaveLength(0);
+    expect((screen.getByRole("button", { name: "Set up git flow" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("starts from the repository's own settings", () => {
@@ -303,6 +349,37 @@ describe("Set up git flow", () => {
     // A changed field: the refusal was of what was sent.
     fireEvent.change(text("Feature"), { target: { value: "feat/" } });
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("starts no set up once cancelled while develop is being created", async () => {
+    const create = deferred<null>();
+    commands.branchCreate.mockReturnValue(create.promise);
+    open(PLAIN);
+    submit();
+    await settle();
+    expect(commands.branchCreate).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledOnce();
+    create.resolve(null);
+    await settle();
+    await settle();
+    expect(commands.flowSetup).not.toHaveBeenCalled();
+  });
+
+  it("gives a refusal that comes after it closed to a notice", async () => {
+    const setUp = deferred<null>();
+    commands.flowSetup.mockReturnValue(setUp.promise);
+    open(READY);
+    submit("Save");
+    await settle();
+    expect(commands.flowSetup).toHaveBeenCalledOnce();
+    // Withdrawn while the write runs.
+    cleanup();
+    const refusal = { kind: "GitFailed", message: "“-x/” cannot be the prefix of feature branches.", detail: null, log_entry: null };
+    setUp.reject(refusal);
+    await settle();
+    await settle();
+    expect(notices.notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: refusal.message }));
   });
 
   it("refuses the same branch twice and an empty prefix before sending", () => {
@@ -444,13 +521,35 @@ describe("Start", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("gives a refusal of the name that comes after it closed to a notice", async () => {
+    const create = deferred<null>();
+    commands.branchCreate.mockReturnValue(create.promise);
+    open("Feature");
+    fireEvent.change(field("Name"), { target: { value: "bad..name" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start feature" }));
+    await settle();
+    expect(commands.branchCreate).toHaveBeenCalledOnce();
+    cleanup();
+    const refusal = { kind: "GitFailed", message: "“feature/bad..name” is not a valid branch name.", detail: null, log_entry: null };
+    create.reject(refusal);
+    await settle();
+    await settle();
+    expect(notices.notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: refusal.message }));
+  });
+
   it("says when the base is behind its upstream, and still starts", async () => {
     const behind = (n: number): Refs_Serialize => ({
       ...READY,
       locals: READY.locals.map((b) => (b.name === "develop" ? { ...b, upstream: "origin/develop", upstream_configured: true, behind: n } : b)),
     });
     open("Feature", behind(2));
-    expect(screen.getByText("develop is 2 commits behind origin/develop. Pull it first if this should start from the newest develop.")).toBeTruthy();
+    const note = screen.getByText("develop is 2 commits behind origin/develop. Pull it first if this should start from the newest develop.");
+    // The field is described by the note, and by the line of what will be made once typed.
+    const describedBy = () => (field("Name").getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean);
+    expect(describedBy()).toEqual([note.id]);
+    fireEvent.change(field("Name"), { target: { value: "login2" } });
+    const line = screen.getByText("feature/login2, from develop");
+    expect(describedBy()).toEqual([line.id, note.id]);
     cleanup();
 
     open("Release", behind(1));

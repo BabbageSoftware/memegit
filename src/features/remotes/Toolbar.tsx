@@ -37,7 +37,7 @@ import {
 } from "../icons/icons";
 import { flowMenuEntries } from "../flow/flowActions";
 import { chooseMember } from "../layout/panelState";
-import { Menu } from "../menu/Menu";
+import { MENU_TOGGLE, Menu } from "../menu/Menu";
 import { write, type Workbench } from "../refs/actions";
 import { NameDialog } from "../refs/BranchDialog";
 import { useBusyTitle } from "../refs/RefMenu";
@@ -71,8 +71,8 @@ const button =
  * status bar by one read. Terminal shows the bottom panel's terminal; it is not a write and never waits.
  * Fetch's tip ends with `Last fetched HH:MM` once the repository has been fetched in this
  * run, by hand or automatically (`autoFetch.ts`).
- * Git flow opens its menu under the button, held here; it closes on a choice, Escape or a
- * press elsewhere, and the button has the focus again.
+ * Git flow opens its menu under the button, held here; it closes on a choice, Escape, a
+ * press elsewhere or a second press of the button, and the button has the focus again.
  */
 export function Toolbar({ bench, refs, name, head }: Props) {
   const repoId = bench.repoId;
@@ -99,6 +99,10 @@ export function Toolbar({ bench, refs, name, head }: Props) {
     </button>
   );
   const openFlowMenu = (e: MouseEvent<HTMLButtonElement>) => {
+    if (flowMenu !== null) {
+      setFlowMenu(null);
+      return;
+    }
     // Focused first, so the menu gives the focus back to it (a click alone does not focus a button in WebKit).
     e.currentTarget.focus();
     const box = e.currentTarget.getBoundingClientRect();
@@ -118,6 +122,7 @@ export function Toolbar({ bench, refs, name, head }: Props) {
         <button
           className={button}
           aria-haspopup="menu"
+          {...{ [MENU_TOGGLE]: "" }}
           aria-expanded={flowMenu !== null}
           disabled={busy !== null}
           title={busy ?? "Git flow"}

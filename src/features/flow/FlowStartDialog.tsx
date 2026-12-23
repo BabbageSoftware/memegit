@@ -7,9 +7,10 @@
  * What the references already tell is said under the field before anything is sent: a branch
  * of that name, a tag of that version, another release (or hotfix) still open. The core's own
  * refusal of the name is said there too, while the field stays as sent. A base branch behind
- * its upstream is said, not refused.
+ * its upstream is said, not refused. Once the dialog is gone (cancelled, or withdrawn) a
+ * refusal of the write it sent is shown as the usual notice.
  */
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands, type CoreError, type FlowKind } from "../../ipc/bindings";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
@@ -31,8 +32,21 @@ export function FlowStartDialog({ bench, flow: kind, onClose }: Props) {
   const [sending, setSending] = useState(false);
   const titleId = useId();
   const lineId = useId();
+  const behindId = useId();
   const nameField = useRef<HTMLInputElement>(null);
   const busy = busyText(useWriteInFlight(bench.repoId));
+  // Set once the dialog is gone: a refusal is then a notice.
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
+  const close = () => {
+    gone.current = true;
+    onClose();
+  };
 
   const word = KIND_WORD[kind];
   const typed = value.trim();
@@ -54,19 +68,19 @@ export function FlowStartDialog({ bench, flow: kind, onClose }: Props) {
       `Creating ${branch}`,
       (opId) => commands.branchCreate(bench.repoId, branch, `refs/heads/${base}`, true, opId),
       (err) => {
-        if (!isRefusal(err)) return false;
+        if (!isRefusal(err) || gone.current) return false;
         setRefusal({ sent, text: err.message });
         return true;
       },
     ).then((r) => {
       setSending(false);
-      if (r?.ok) onClose();
+      if (r?.ok && !gone.current) close();
     });
   }
 
   const field = "rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent";
   return (
-    <Modal rank="dialog" initialFocus={() => nameField.current} onEscape={onClose}>
+    <Modal rank="dialog" initialFocus={() => nameField.current} onEscape={close}>
       {() => (
         <form
           role="dialog"
@@ -87,7 +101,7 @@ export function FlowStartDialog({ bench, flow: kind, onClose }: Props) {
                 spellCheck={false}
                 autoCapitalize="off"
                 autoCorrect="off"
-                aria-describedby={typed !== "" && base !== null ? lineId : undefined}
+                aria-describedby={[typed !== "" && base !== null ? lineId : null, behind !== null ? behindId : null].filter((id) => id !== null).join(" ") || undefined}
                 onChange={(e) => setValue(e.target.value)}
                 className={field}
               />
@@ -103,10 +117,10 @@ export function FlowStartDialog({ bench, flow: kind, onClose }: Props) {
               </span>
             )}
           </div>
-          {behind !== null && <p className="text-xs break-words text-fg-muted">{visibleText(behind)}</p>}
+          {behind !== null && <p id={behindId} className="text-xs break-words text-fg-muted">{visibleText(behind)}</p>}
           {busy && <p className="text-xs text-fg-muted">{busy}.</p>}
           <div className="flex justify-end gap-2">
-            <button type="button" className="rounded border border-border px-3 py-1 hover:bg-surface" onClick={onClose}>
+            <button type="button" className="rounded border border-border px-3 py-1 hover:bg-surface" onClick={close}>
               Cancel
             </button>
             <button

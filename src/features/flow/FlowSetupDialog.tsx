@@ -10,15 +10,17 @@
  * branch` step. When that does not succeed nothing is set up and the dialog stays open. Then
  * the settings are written: one step, `Set up git flow`. What the form shows already (the same
  * branch twice, an empty prefix) is said under its field before anything is sent; the core's
- * own refusals are said under the form while the fields stay as sent.
+ * own refusals are said under the form while the fields stay as sent. Once the dialog is
+ * gone (cancelled, or withdrawn) it starts no further write, and what a write already sent
+ * answers is shown as the usual notice.
  */
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands, type CoreError, type FlowSettings } from "../../ipc/bindings";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { oneLine, visibleText } from "../oplog/text";
-import { headName, write, type Workbench } from "../refs/actions";
+import { write, type Workbench } from "../refs/actions";
 import { EMPTY_PREFIX, SAME_BRANCH, defaultProduction, developmentStart, flowOf, missingBranch, ready } from "./flow";
 
 type Props = { bench: Workbench; onClose: () => void };
@@ -38,7 +40,7 @@ export function FlowSetupDialog({ bench, onClose }: Props) {
   const flow = flowOf(refs);
   const settingsMode = ready(flow) || missingBranch(flow) !== null;
   const [form, setForm] = useState<FlowSettings>(() => ({
-    production: flow?.production || defaultProduction(refs, headName(refs?.head)),
+    production: flow?.production || defaultProduction(refs),
     development: flow?.development || "develop",
     feature: flow?.feature || "feature/",
     release: flow?.release || "release/",
@@ -51,6 +53,18 @@ export function FlowSetupDialog({ bench, onClose }: Props) {
   const noteId = useId();
   const productionField = useRef<HTMLSelectElement>(null);
   const busy = busyText(useWriteInFlight(bench.repoId));
+  // Set once the dialog is gone: no further write starts, and a refusal is a notice.
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
+  const close = () => {
+    gone.current = true;
+    onClose();
+  };
 
   const settings: FlowSettings = {
     production: form.production,
@@ -83,19 +97,20 @@ export function FlowSetupDialog({ bench, onClose }: Props) {
         setSending(false);
         return;
       }
+      if (gone.current) return;
     }
     const r = await write(
       bench,
       "Setting up git flow",
       (opId) => commands.flowSetup(bench.repoId, sent, opId),
       (err) => {
-        if (!isRefusal(err)) return false;
+        if (!isRefusal(err) || gone.current) return false;
         setRefusal({ sent: JSON.stringify(sent), text: err.message });
         return true;
       },
     );
     setSending(false);
-    if (r?.ok) onClose();
+    if (r?.ok && !gone.current) close();
   }
 
   const field = "rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent";
@@ -121,7 +136,7 @@ export function FlowSetupDialog({ bench, onClose }: Props) {
   );
   const title = settingsMode ? "Git flow settings" : "Set up git flow";
   return (
-    <Modal rank="dialog" initialFocus={() => productionField.current} onEscape={onClose}>
+    <Modal rank="dialog" initialFocus={() => productionField.current} onEscape={close}>
       {() => (
         <form
           role="dialog"
@@ -164,7 +179,7 @@ export function FlowSetupDialog({ bench, onClose }: Props) {
           {reason(said)}
           {busy && <p className="text-xs text-fg-muted">{busy}.</p>}
           <div className="flex justify-end gap-2">
-            <button type="button" className="rounded border border-border px-3 py-1 hover:bg-surface" onClick={onClose}>
+            <button type="button" className="rounded border border-border px-3 py-1 hover:bg-surface" onClick={close}>
               Cancel
             </button>
             <button

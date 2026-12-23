@@ -56,10 +56,19 @@ export const FIRST_COMMIT = "Make a first commit before setting up git flow.";
 export const SAME_BRANCH = "The production and development branches must be two different branches.";
 export const EMPTY_PREFIX = "A prefix cannot be empty.";
 
-/** The branch the set up dialog offers as production when the settings name none. */
-export function defaultProduction(refs: Refs_Serialize | null, current: string): string {
-  const has = (n: string) => refs?.locals.some((b) => b.name === n) ?? false;
-  return has("main") ? "main" : has("master") ? "master" : current;
+/**
+ * The branch the set up dialog offers as production when the settings name none: `main`,
+ * `master`, the current branch, else the first local branch; empty with no local branch.
+ */
+export function defaultProduction(refs: Refs_Serialize | null): string {
+  const locals = refs?.locals ?? [];
+  const has = (n: string) => locals.some((b) => b.name === n);
+  const head = refs?.head;
+  const current = head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
+  if (has("main")) return "main";
+  if (has("master")) return "master";
+  if (current !== null && has(current)) return current;
+  return locals[0]?.name ?? "";
 }
 
 /**
