@@ -2246,13 +2246,26 @@ export type WorktreeLook_Deserialize = {
 	changed: number,
 	/**
 	 *  Commits on its branch that are on no other local branch and no remote-tracking
-	 *  branch; 0 when it has no branch.
+	 *  branch; with no branch, commits its HEAD reaches that no branch, remote-tracking
+	 *  branch or tag reaches.
 	 */
 	commits: number,
 	/**  The count stopped at [`LOOK_COMMIT_LIMIT`]: there are more. */
 	commits_more: boolean,
 	/**  The commit its HEAD is at. */
 	head?: string | null,
+	/**
+	 *  The branch checked out there; `None` when its HEAD is detached. The removal
+	 *  deletes this branch only, and refuses when another is checked out by then.
+	 */
+	branch?: string | null,
+	/**
+	 *  Identifies the set of changed files and their states, to tell a different set
+	 *  with the same count; empty when nothing changed.
+	 */
+	changes: string,
+	/**  Submodules checked out in it (each with its own repository), deleted with it. */
+	submodules: number,
 };
 
 /**
@@ -2267,13 +2280,26 @@ export type WorktreeLook_Serialize = {
 	changed: number,
 	/**
 	 *  Commits on its branch that are on no other local branch and no remote-tracking
-	 *  branch; 0 when it has no branch.
+	 *  branch; with no branch, commits its HEAD reaches that no branch, remote-tracking
+	 *  branch or tag reaches.
 	 */
 	commits: number,
 	/**  The count stopped at [`LOOK_COMMIT_LIMIT`]: there are more. */
 	commits_more: boolean,
 	/**  The commit its HEAD is at. */
 	head: string | null,
+	/**
+	 *  The branch checked out there; `None` when its HEAD is detached. The removal
+	 *  deletes this branch only, and refuses when another is checked out by then.
+	 */
+	branch: string | null,
+	/**
+	 *  Identifies the set of changed files and their states, to tell a different set
+	 *  with the same count; empty when nothing changed.
+	 */
+	changes: string,
+	/**  Submodules checked out in it (each with its own repository), deleted with it. */
+	submodules: number,
 };
 
 /**  Which pair a working-tree diff compares. */

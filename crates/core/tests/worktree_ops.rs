@@ -566,3 +566,185 @@ async fn a_failed_step_kind_is_not_undoable() {
     let step = newest(&w);
     assert_eq!(step.undo, UndoState::Cannot(CannotUndo::NothingToUndo));
 }
+
+// ----- fix round 1 -----
+
+#[tokio::test]
+async fn a_branch_the_dialog_did_not_name_is_never_deleted() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "named", &folder);
+    t.git(&["branch", "other"]);
+    let w = writer(&t).await;
+    let seen = look(&t, &folder);
+    assert_eq!(seen.branch.as_deref(), Some("named"));
+    // Switched in that worktree, at the same commit, after the dialog looked.
+    in_worktree(&t, &folder, &["switch", "-q", "other"]);
+    let err = w
+        .worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, STALE);
+    assert!(has_branch(&t, "other"));
+    assert!(has_branch(&t, "named"));
+    assert_eq!(linked(&t), [text(&folder)]);
+    // A new branch made there instead.
+    in_worktree(&t, &folder, &["switch", "-q", "-c", "tmp"]);
+    let err = w
+        .worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, STALE);
+    assert!(has_branch(&t, "tmp"));
+}
+
+#[tokio::test]
+async fn a_detached_worktree_counts_the_commits_only_its_head_reaches() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    t.git(&["worktree", "add", "-q", "--detach", &text(&folder)]);
+    assert_eq!(look(&t, &folder).commits, 0);
+    in_worktree(&t, &folder, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    in_worktree(&t, &folder, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let seen = look(&t, &folder);
+    assert_eq!(seen.branch, None);
+    assert_eq!((seen.commits, seen.commits_more), (2, false));
+    // A tag keeps them reachable.
+    t.git(&[
+        "tag",
+        "kept",
+        &in_worktree(&t, &folder, &["rev-parse", "HEAD"]),
+    ]);
+    assert_eq!(look(&t, &folder).commits, 0);
+}
+
+#[tokio::test]
+async fn a_folder_with_dot_dot_is_decided_on_its_normalised_path() {
+    let t = based();
+    let w = writer(&t).await;
+    let repo = t.path();
+    let name = repo.file_name().unwrap().to_str().unwrap();
+    // Through a folder that does not exist, back into the repository.
+    let sneaky = format!("{}/nowhere/../{name}/inside", text(repo.parent().unwrap()));
+    assert_eq!(
+        w.worktree_add(&sneaky, "x", Some("main"))
+            .await
+            .unwrap_err()
+            .message,
+        "Choose a folder outside the repository."
+    );
+    // Back onto a folder that is not empty.
+    let full = beside(&t, "full");
+    std::fs::create_dir(&full).unwrap();
+    std::fs::write(full.join("f"), b"f").unwrap();
+    let onto_full = format!("{}/nowhere/../full", text(repo.parent().unwrap()));
+    assert_eq!(
+        w.worktree_add(&onto_full, "y", Some("main"))
+            .await
+            .unwrap_err()
+            .message,
+        format!("{onto_full} exists and is not empty.")
+    );
+    // Above the root cannot be normalised.
+    assert_eq!(
+        w.worktree_add("/../../x", "z", Some("main"))
+            .await
+            .unwrap_err()
+            .message,
+        "\"/../../x\" is not a full path."
+    );
+    // A `.` and a `..` that stay outside: Git gets the normalised path.
+    let fine = format!("{}/./nowhere/../wt-fine", text(repo.parent().unwrap()));
+    let path = w.worktree_add(&fine, "fine", Some("main")).await.unwrap();
+    assert_eq!(path, text(&beside(&t, "wt-fine")));
+    assert_eq!(linked(&t), [text(&beside(&t, "wt-fine"))]);
+}
+
+#[tokio::test]
+async fn a_different_set_of_changed_files_with_the_same_count_is_stale() {
+    let t = based();
+    let folder = beside(&t, "wt");
+    add_linked(&t, "work", &folder);
+    std::fs::write(folder.join("one.txt"), b"1\n").unwrap();
+    let w = writer(&t).await;
+    let seen = look(&t, &folder);
+    assert_eq!(seen.changed, 1);
+    std::fs::remove_file(folder.join("one.txt")).unwrap();
+    std::fs::write(folder.join("two.txt"), b"2\n").unwrap();
+    let err = w
+        .worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, STALE);
+    assert!(folder.join("two.txt").exists());
+    // The same set, looked at again: removed.
+    let again = look(&t, &folder);
+    assert_eq!(again.changes, look(&t, &folder).changes);
+    w.worktree_remove(&text(&folder), true, &again)
+        .await
+        .unwrap();
+    assert!(!folder.exists());
+}
+
+#[tokio::test]
+async fn a_worktree_with_a_populated_submodule_is_named_then_removed_by_force() {
+    let sub = based();
+    let t = based();
+    t.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        &text(sub.path()),
+        "sub",
+    ]);
+    t.git(&["commit", "-q", "-m", "sub"]);
+    let folder = beside(&t, "wt");
+    add_linked(&t, "work", &folder);
+    let w = writer(&t).await;
+    // Not populated there: nothing to name, removed as usual.
+    assert_eq!(look(&t, &folder).submodules, 0);
+    in_worktree(
+        &t,
+        &folder,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "-q",
+            "--init",
+        ],
+    );
+    let seen = look(&t, &folder);
+    assert_eq!(seen.submodules, 1);
+    assert_eq!(seen.changed, 0);
+    w.worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap();
+    assert!(!folder.exists());
+    assert!(!has_branch(&t, "work"));
+}
+
+#[tokio::test]
+async fn a_folder_with_a_space_is_added_listed_and_removed() {
+    let t = based();
+    let folder = beside(&t, "my work tree");
+    let w = writer(&t).await;
+    let path = w
+        .worktree_add(&text(&folder), "spaced", Some("main"))
+        .await
+        .unwrap();
+    assert_eq!(path, text(&folder));
+    assert_eq!(linked(&t), [text(&folder)]);
+    let gix = gix::open(t.path()).unwrap();
+    let listed = memegit_core::read::worktrees::list(&gix);
+    assert_eq!(listed[1].path, text(&folder));
+    assert_eq!(listed[1].name, "my work tree");
+    let seen = look(&t, &folder);
+    w.worktree_remove(&path, true, &seen).await.unwrap();
+    assert!(!folder.exists());
+    assert!(linked(&t).is_empty());
+    assert!(!has_branch(&t, "spaced"));
+}

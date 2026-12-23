@@ -41,12 +41,21 @@ pub struct WorktreeLook {
     /// conflict); an untracked folder counts once. 0 for a worktree whose folder is gone.
     pub changed: u32,
     /// Commits on its branch that are on no other local branch and no remote-tracking
-    /// branch; 0 when it has no branch.
+    /// branch; with no branch, commits its HEAD reaches that no branch, remote-tracking
+    /// branch or tag reaches.
     pub commits: u32,
     /// The count stopped at [`LOOK_COMMIT_LIMIT`]: there are more.
     pub commits_more: bool,
     /// The commit its HEAD is at.
     pub head: Option<String>,
+    /// The branch checked out there; `None` when its HEAD is detached. The removal
+    /// deletes this branch only, and refuses when another is checked out by then.
+    pub branch: Option<String>,
+    /// Identifies the set of changed files and their states, to tell a different set
+    /// with the same count; empty when nothing changed.
+    pub changes: String,
+    /// Submodules checked out in it (each with its own repository), deleted with it.
+    pub submodules: u32,
 }
 
 /// Looks at the linked worktree at `path` (byte for byte as listed): its uncommitted
@@ -61,25 +70,31 @@ pub fn look(repo: &Repo, git: &GitStatus, path: &str) -> Result<WorktreeLook> {
 }
 
 fn look_at(gix: &gix::Repository, git: &GitStatus, worktree: &Worktree) -> Result<WorktreeLook> {
-    let changed = if worktree.info.missing {
-        0
+    let (changed, changes) = if worktree.info.missing {
+        (0, String::new())
     } else {
         changed_files(&status(&Repo::open(&worktree.folder)?, git)?)
     };
-    let (commits, commits_more) = match (&worktree.info.branch, &worktree.info.head) {
-        (Some(branch), Some(head)) => only_on(gix, branch, head)?,
-        _ => (0, false),
+    let (commits, commits_more) = match &worktree.info.head {
+        Some(head) => only_on(gix, worktree.info.branch.as_deref(), head)?,
+        None => (0, false),
     };
     Ok(WorktreeLook {
         changed,
         commits,
         commits_more,
         head: worktree.info.head.clone(),
+        branch: worktree.info.branch.clone(),
+        changes,
+        submodules: submodules(worktree),
     })
 }
 
-/// Paths with changes that are not committed, each once.
-fn changed_files(status: &Status) -> u32 {
+/// Paths with changes that are not committed, each once; and a digest of every change
+/// (its list, kind, path and old path) that tells a different set with the same count.
+/// The digest is compared only within one run of the app (look, then the press).
+fn changed_files(status: &Status) -> (u32, String) {
+    use std::hash::{Hash, Hasher};
     let mut paths: Vec<&str> = status
         .staged
         .iter()
@@ -89,21 +104,76 @@ fn changed_files(status: &Status) -> u32 {
         .collect();
     paths.sort_unstable();
     paths.dedup();
-    u32::try_from(paths.len()).unwrap_or(u32::MAX)
+    let count = u32::try_from(paths.len()).unwrap_or(u32::MAX);
+    if count == 0 {
+        return (0, String::new());
+    }
+    let mut entries: Vec<String> = status
+        .staged
+        .iter()
+        .map(|c| ('S', c))
+        .chain(status.unstaged.iter().map(|c| ('U', c)))
+        .map(|(list, c)| {
+            format!(
+                "{list}{:?}\0{}\0{}",
+                c.kind,
+                c.path,
+                c.old_path.as_deref().unwrap_or("")
+            )
+        })
+        .chain(status.conflicted.iter().map(|p| format!("C\0{p}")))
+        .collect();
+    entries.sort_unstable();
+    let mut hasher = std::hash::DefaultHasher::new();
+    entries.hash(&mut hasher);
+    (count, format!("{count}:{:016x}", hasher.finish()))
 }
 
-/// The commits reachable from `head` (branch `branch`'s commit) and from no other local
-/// branch and no remote-tracking branch, counted up to [`LOOK_COMMIT_LIMIT`].
-fn only_on(gix: &gix::Repository, branch: &str, head: &str) -> Result<(u32, bool)> {
+/// Submodules checked out in `worktree`, as Git counts them when it refuses to remove a
+/// worktree without force: entries of its index that are submodules with their own
+/// repository in place; at least 1 when its git directory keeps submodule repositories
+/// (`modules`).
+fn submodules(worktree: &Worktree) -> u32 {
+    if worktree.info.missing {
+        return 0;
+    }
+    let populated = gix::open(&worktree.folder)
+        .ok()
+        .and_then(|repo| repo.index_or_empty().ok())
+        .map_or(0, |index| {
+            index
+                .entries()
+                .iter()
+                .filter(|e| e.mode == gix::index::entry::Mode::COMMIT)
+                .filter(|e| {
+                    let rel = e.path(&index).to_string();
+                    worktree.folder.join(rel).join(".git").exists()
+                })
+                .count()
+        });
+    let kept = worktree.git_dir.join("modules").is_dir();
+    let n = u32::try_from(populated).unwrap_or(u32::MAX);
+    if kept { n.max(1) } else { n }
+}
+
+/// The commits reachable from `head` and from no other local branch and no
+/// remote-tracking branch (with `branch`, the worktree's branch, set aside); with no
+/// branch, from no tag either. Counted up to [`LOOK_COMMIT_LIMIT`].
+fn only_on(gix: &gix::Repository, branch: Option<&str>, head: &str) -> Result<(u32, bool)> {
     let unreadable = |e: &dyn std::fmt::Display| read_error("Could not read the branches.", e);
     let tip = ObjectId::from_hex(head.as_bytes()).map_err(|e| unreadable(&e))?;
-    let own = format!("refs/heads/{branch}");
+    let own = branch
+        .map(|b| format!("refs/heads/{b}"))
+        .unwrap_or_default();
     let platform = gix.references().map_err(|e| unreadable(&e))?;
     let mut hidden = Vec::new();
-    let lists = [
+    let mut lists = vec![
         platform.local_branches().map_err(|e| unreadable(&e))?,
         platform.remote_branches().map_err(|e| unreadable(&e))?,
     ];
+    if branch.is_none() {
+        lists.push(platform.tags().map_err(|e| unreadable(&e))?);
+    }
     for list in lists {
         for mut reference in list.flatten() {
             if reference.name().as_bstr() == own.as_bytes() {
@@ -159,9 +229,36 @@ pub(crate) fn folder_name(path: &str) -> String {
         .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// `folder` as it will be: the deepest part that exists, made canonical, with the rest
-/// joined on. `None` when no part exists.
+/// `folder` (a full path) without `.` and `..` parts, decided on the text: a `..` takes
+/// away the part before it. `None` when it is not a full path or a `..` would go above
+/// the root.
+fn normalised(folder: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if !folder.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for part in folder.components() {
+        match part {
+            Component::RootDir => out.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() || out.as_os_str().is_empty() {
+                    return None;
+                }
+            }
+            Component::Normal(name) => out.push(name),
+            Component::Prefix(_) => return None,
+        }
+    }
+    Some(out)
+}
+
+/// `folder` as it will be: normalised ([`normalised`]), then the deepest part that
+/// exists made canonical, with the rest joined on. `None` when it is not a full path, a
+/// `..` goes above the root, or no part exists. Every check and Git use this path.
 fn resolved(folder: &Path) -> Option<PathBuf> {
+    let folder = &normalised(folder)?;
     let existing = folder.ancestors().find(|p| p.symlink_metadata().is_ok())?;
     let rest = folder.strip_prefix(existing).ok()?;
     Some(existing.canonicalize().ok()?.join(rest))
@@ -210,7 +307,6 @@ impl RepoWriter {
         start: Option<&str>,
     ) -> Result<String> {
         let target = resolved(Path::new(folder))
-            .filter(|_| Path::new(folder).is_absolute())
             .map_or_else(|| folder.to_string(), |p| p.to_string_lossy().into_owned());
         let spec = StepSpec {
             kind: StepKind::WorktreeAdd,
@@ -263,17 +359,18 @@ impl RepoWriter {
     /// Removes the linked worktree at `path` (byte for byte as listed; never the main one,
     /// nor the one this tab shows), forced when `confirmed` named uncommitted files, then,
     /// when `delete_branch`, its branch; the branch only once the worktree is gone.
-    /// Refuses a locked worktree, and with [`STALE`] when the worktree has more changed
-    /// files, more commits only on its branch, or its HEAD elsewhere than `confirmed`
-    /// (the dialog's [`look`]) says.
+    /// Refuses a locked worktree, and with [`STALE`] when the worktree differs from what
+    /// `confirmed` (the dialog's [`look`]) says: another branch, HEAD elsewhere, another
+    /// set of changed files, other submodules, or more commits only it has. The branch
+    /// deleted is only ever `confirmed`'s.
     pub async fn worktree_remove(
         &self,
         path: &str,
         delete_branch: bool,
         confirmed: &WorktreeLook,
     ) -> Result<()> {
-        let listed = linked_at(&self.repo().gix_for_read()?, path)?;
-        let branch = listed.info.branch.clone();
+        // Only ever the branch the dialog named: a differing one refuses in the turn.
+        let branch = confirmed.branch.clone();
         let spec = StepSpec {
             kind: StepKind::WorktreeRemove,
             args: StepArgs::WorktreeRemove {
@@ -320,14 +417,17 @@ async fn remove_in_turn(
     let git = turn.git_status();
     let now = blocking(move || look_at(&gix, &git, &worktree)).await??;
     let stale = now.head != confirmed.head
-        || now.changed > confirmed.changed
+        || now.branch.as_deref() != branch
+        || now.changes != confirmed.changes
+        || now.submodules != confirmed.submodules
         || now.commits > confirmed.commits
         || now.commits_more && !confirmed.commits_more;
     if stale {
         return Err(refused(STALE));
     }
+    // Forced only for what the dialog named: uncommitted files, checked-out submodules.
     let mut args = vec!["worktree", "remove"];
-    if now.changed > 0 {
+    if now.changed > 0 || now.submodules > 0 {
         args.push("--force");
     }
     args.extend(["--", path]);

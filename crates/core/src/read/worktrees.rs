@@ -36,6 +36,8 @@ pub(crate) struct Worktree {
     pub info: WorktreeInfo,
     /// The folder, as Git recorded it (canonical when it exists).
     pub folder: PathBuf,
+    /// Its git directory (`<common>/worktrees/<id>` for a linked one), canonical.
+    pub git_dir: PathBuf,
     /// The branch a rebase in progress there is rebasing (its HEAD is detached meanwhile):
     /// Git counts it as checked out there too.
     pub rebasing: Option<String>,
@@ -138,6 +140,7 @@ fn describe(
             missing: folder.symlink_metadata().is_err(),
         },
         folder,
+        git_dir,
         rebasing,
     }
 }
