@@ -45,7 +45,7 @@ import { refMenuEntries, refPickers } from "./refActions";
 import { viewActions } from "./appActions";
 import { toolbarActions } from "./repoActions";
 import { loadPreviews, resetPreviewsForTests } from "../palette/previews";
-import { busyText, type Action, type Entry, type PaletteEntry } from "./types";
+import { busyText, toMenuItem, type Action, type Entry, type PaletteEntry } from "./types";
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 const oid = (c: string) => c.repeat(40);
@@ -544,13 +544,13 @@ describe("the active remote", () => {
     expect(tips(null).slice(0, 2)).toEqual(before);
     expect(tips(null)[2]).toEqual(["Push the current branch", "Push"]);
     expect(tips(withActive(null, { remote_names: [] })).slice(0, 2)).toEqual(before);
-    // No remote, and an upstream configured that resolves to no reference (a local upstream
-    // whose branch was deleted, or a removed remote's name: the core reads it so).
-    const unresolved = withActive(null, {
-      remote_names: [],
-      locals: REFS.locals.map((b) => (b.is_head ? { ...b, upstream: null, upstream_configured: true, upstream_remote: ".", upstream_branch: "deleted" } : b)),
-    });
-    expect(tips(unresolved)[2]).toEqual(["Push main to its configured upstream", "Push"]);
+    // No remote: Push is disabled and its tip is why (the final review's Minor 8: the tip
+    // "Push main to its configured upstream" was shown nowhere and is gone).
+    const [, , push] = toolbarActions(bench, withActive(null, { remote_names: [] }), "alpha", null);
+    expect(push.disabled).toBe("Add a remote first: the plus beside REMOTE");
+    expect(toMenuItem(push)).toMatchObject({ disabled: true, title: "Add a remote first: the plus beside REMOTE" });
+    // Only remotes that cannot be used: the core refuses, and the tip says so.
+    expect(tips(withActive(null, { remote_names: ["-x"] }))[2]).toEqual(["There is no remote to push to. Add a remote first.", "Push"]);
     // Detached: no branch to name in Pull's tip; Fetch still names the remote.
     const detached = tips(withActive("origin", { head: { Detached: oid("a") } }));
     expect(detached[0]).toEqual([FETCH("origin"), "Fetch"]);

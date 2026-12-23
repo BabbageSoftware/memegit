@@ -56,22 +56,21 @@ function destination(refs: Refs_Serialize | null): { remote: string; name: strin
 function pushTitle(refs: Refs_Serialize | null): string {
   const head = refs?.head;
   if (!head || !("Branch" in head) || head.Branch === undefined) return "Push the current branch";
-  const branch = refs?.locals.find((b) => b.name === head.Branch);
   const to = destination(refs);
-  if (to) {
-    const name = oneLine(to.name);
-    const remote = oneLine(to.remote);
-    if (!to.branch?.upstream_configured) return `Push ${name} to ${remote} and make the remote branch its upstream`;
-    if (to.upstreamBranch !== null) return `Push ${name} to ${remote}/${oneLine(to.upstreamBranch)}`;
-    // Any other upstream is left as it is; it is named by its tracking branch where there is one.
-    const stays = to.branch.upstream ? `; its upstream stays ${oneLine(to.branch.upstream)}` : "";
-    return `Push ${name} to ${remote}/${name}${stays}`;
-  }
-  if (branch?.upstream_configured) {
-    return `Push ${oneLine(head.Branch)} to ${branch.upstream ? oneLine(branch.upstream) : "its configured upstream"}`;
-  }
-  return `Push ${oneLine(head.Branch)} and make the remote branch its upstream`;
+  // No active remote: with none configured the button is disabled and shows why; with only
+  // remotes that cannot be used, the core refuses the push with these words.
+  if (!to) return NO_REMOTE_TO_PUSH;
+  const name = oneLine(to.name);
+  const remote = oneLine(to.remote);
+  if (!to.branch?.upstream_configured) return `Push ${name} to ${remote} and make the remote branch its upstream`;
+  if (to.upstreamBranch !== null) return `Push ${name} to ${remote}/${oneLine(to.upstreamBranch)}`;
+  // Any other upstream is left as it is; it is named by its tracking branch where there is one.
+  const stays = to.branch.upstream ? `; its upstream stays ${oneLine(to.branch.upstream)}` : "";
+  return `Push ${name} to ${remote}/${name}${stays}`;
 }
+
+/** The core's refusal of a push when there is no remote it can push to. */
+const NO_REMOTE_TO_PUSH = "There is no remote to push to. Add a remote first.";
 
 /**
  * What Pull pulls, as the core decides: the upstream's branch when the upstream is on the
