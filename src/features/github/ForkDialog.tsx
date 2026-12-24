@@ -9,7 +9,8 @@
  * makes the fork the dialog says so, with `Cancel`, which stops the wait by the write's
  * operation id. How it ended, when not added (the fork still being made, the wait
  * stopped, a refusal), is the core's sentence, shown in the dialog with the field kept.
- * The fork runs as the repository's one write.
+ * The fork runs as the repository's one write; once it is added, the dialog closes and the
+ * fork is fetched straight away (`fetchAddedRemote`), its own operation.
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands } from "../../ipc/bindings";
@@ -20,6 +21,7 @@ import { cancelWrite, useRunningWrite } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
+import { fetchAddedRemote } from "../remotes/ops";
 import { ConnectDialog } from "./ConnectDialog";
 import { NOT_SET_UP } from "./GithubSection";
 import { remoteNameProblem, useGithubAccount } from "./NewRepositoryDialog";
@@ -67,10 +69,13 @@ export function ForkDialog({ bench, remote, onClose }: Props) {
     setOutcome(null);
     write(bench, `Forking ${oneLine(remote)} on GitHub`, (opId) => commands.githubFork(bench.repoId, remote, name, opId), () => alive.current).then(
       (r) => {
-        if (!alive.current) return;
-        setWaiting(false);
-        if (r?.ok) onClose();
-        else if (r) setOutcome(r.error.message);
+        if (alive.current) {
+          setWaiting(false);
+          if (r?.ok) onClose();
+          else if (r) setOutcome(r.error.message);
+        }
+        // The fork added is fetched straight away, by the name the core added it under.
+        if (r?.ok) void fetchAddedRemote(bench.repoId, r.value.remote);
       },
     );
   }

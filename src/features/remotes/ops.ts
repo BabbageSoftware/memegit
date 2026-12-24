@@ -215,6 +215,14 @@ export const fetchRepo = (repoId: RepoId, name: string) =>
 export const fetchRemoteRepo = (repoId: RepoId, remote: string) =>
   repoOp("Fetch", repoId, shownName(remote) ? `Fetching ${remote}` : "Fetching a remote", (opId) => commands.fetchRemote(repoId, remote, opId));
 
+/**
+ * Fetches remote `remote` of `repoId` straight after it was added (`Add a remote`, either
+ * tab, or `Fork and add remote…`), once the add's write has ended: as `Fetch NAME` does, its
+ * own operation with the progress toast and Cancel; a failure says what a failed `Fetch NAME`
+ * says, and the remote stays added.
+ */
+export const fetchAddedRemote = (repoId: RepoId, remote: string) => fetchRemoteRepo(repoId, remote);
+
 /** Pulls into the current branch of `repoId` from its upstream: as `mode` says, or (null) as the saved default. */
 export const pullRepo = (repoId: RepoId, name: string, mode: PullMode | null = null) =>
   repoOp("Pull", repoId, `Pulling into ${name}`, (opId) => commands.pull(repoId, mode, opId));
