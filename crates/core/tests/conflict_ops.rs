@@ -314,6 +314,36 @@ async fn abort_ends_a_cherry_pick_stopped_between_commits() {
     assert!(!repo.path().join("k.txt").exists());
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn abort_of_a_cherry_pick_run_stopped_part_way_puts_the_branch_back() {
+    // The run's older commit `l` lands; its newer one, `other`'s change, conflicts: the
+    // abort takes back the pick the run already made.
+    let repo = diverged();
+    repo.git(&["switch", "-q", "-c", "late", "main~1"]);
+    repo.write("l.txt", b"l\n");
+    let l = repo.commit("l");
+    repo.git(&["switch", "-q", "main"]);
+    let before = head(&repo);
+    let content = read_file(&repo, "a.txt");
+    let conflicting = repo.git(&["rev-parse", "other"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer
+            .cherry_pick_run(&[conflicting.clone(), l.clone()])
+            .await
+            .unwrap(),
+        OpOutcome::Conflicts
+    );
+    assert_ne!(head(&repo), before);
+    let status = status_of(&repo);
+    assert_eq!(status.in_progress, Some(OpKind::CherryPick));
+    writer.op_abort().await.unwrap();
+    assert_eq!(head(&repo), before);
+    assert_eq!(read_file(&repo, "a.txt"), content);
+    assert!(!repo.path().join("l.txt").exists());
+    assert_eq!(status_of(&repo), Status::default());
+}
+
 /// A merge of `other` into `main` where each of `files` was changed differently on both.
 fn merge_conflicting_in(files: &[&str]) -> TestRepo {
     let repo = TestRepo::new();

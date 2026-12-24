@@ -49,6 +49,7 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::RebaseInteractive,
     PreviewKey::RebaseInteractiveRoot,
     PreviewKey::CherryPick,
+    PreviewKey::CherryPickRun,
     PreviewKey::Revert,
     PreviewKey::ResetSoft,
     PreviewKey::ResetMixed,
@@ -142,8 +143,8 @@ thread_local! {
 
 /// Panics, listing the commands it looked at, unless some entry of `oplog` logged since
 /// the previous `assert_logged` on it is an instance of `key`'s template. Stricter than
-/// `matches`: only `<paths>` may stand for more than one argument, so one placeholder
-/// cannot swallow the extra words of another variant (`--track`).
+/// `matches`: only `<paths>` and `<commits>` may stand for more than one argument, so one
+/// placeholder cannot swallow the extra words of another variant (`--track`).
 fn assert_logged(oplog: &Arc<OpLog>, key: PreviewKey) {
     let address = Arc::as_ptr(oplog) as usize;
     let after = ASSERTED.with(|a| a.borrow().get(&address).map_or(0, |(_, seq)| *seq));
@@ -166,13 +167,16 @@ fn assert_logged(oplog: &Arc<OpLog>, key: PreviewKey) {
     );
 }
 
-/// `matches`, and every placeholder but `<paths>` stands for exactly one argument.
+/// `matches`, and every placeholder but `<paths>` and `<commits>` stands for exactly one
+/// argument.
 fn strictly_matches(template: &str, command: &str) -> bool {
     let Some(args) = split_display(command) else {
         return false;
     };
     matches(template, command)
-        && (template.contains("<paths>") || template.split(' ').count() == args.len() + 1)
+        && (template.contains("<paths>")
+            || template.contains("<commits>")
+            || template.split(' ').count() == args.len() + 1)
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -488,6 +492,18 @@ async fn history_operations_run_their_templates() {
     assert_logged(&oplog, PreviewKey::ResetMixed);
     writer.reset(&back, ResetMode::Hard).await.unwrap();
     assert_logged(&oplog, PreviewKey::ResetHard);
+
+    repo.git(&["switch", "-q", "-c", "run", &base]);
+    repo.write("r1.txt", b"r1\n");
+    let r1 = repo.commit("r1");
+    repo.write("r2.txt", b"r2\n");
+    let r2 = repo.commit("r2");
+    repo.git(&["switch", "-q", "main"]);
+    assert_eq!(
+        writer.cherry_pick_run(&[r2, r1]).await.unwrap(),
+        OpOutcome::Done
+    );
+    assert_logged(&oplog, PreviewKey::CherryPickRun);
 }
 
 #[tokio::test(flavor = "current_thread")]

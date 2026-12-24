@@ -683,6 +683,68 @@ async fn undo_of_cherry_pick_and_of_revert_put_the_branch_back() {
     assert_undone(&writer, 3);
 }
 
+/// `main` at "base", and `topic` with `t1`, `t2` and `t3`, each adding its own file
+/// (`f1.txt`, `f2.txt`, `f3.txt`); when `conflicting`, `main` then adds a different
+/// `f2.txt`, so `t2` conflicts with it. `main` checked out; the ids newest first.
+fn topic_of_three(conflicting: bool) -> (TestRepo, Vec<String>) {
+    let repo = based();
+    repo.git(&["switch", "-q", "-c", "topic"]);
+    let mut ids = Vec::new();
+    for n in 1..=3 {
+        repo.write(&format!("f{n}.txt"), format!("t{n}\n").as_bytes());
+        ids.insert(0, repo.commit(&format!("t{n}")));
+    }
+    repo.git(&["switch", "-q", "main"]);
+    if conflicting {
+        repo.write("f2.txt", b"main\n");
+        repo.commit("main f2");
+    }
+    (repo, ids)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_a_cherry_pick_run_puts_the_branch_back() {
+    let (repo, run) = topic_of_three(false);
+    let main = repo.git(&["rev-parse", "main"]);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.cherry_pick_run(&run).await.unwrap(), OpOutcome::Done);
+    assert_eq!(newest(&writer).title, "Cherry-pick 3 commits");
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["rev-parse", "main"]), main);
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+
+    // Stopped by a conflict on the second, then continued: still one step, one undo.
+    let (repo, run) = topic_of_three(true);
+    let main = repo.git(&["rev-parse", "main"]);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer.cherry_pick_run(&run).await.unwrap(),
+        OpOutcome::Conflicts
+    );
+    repo.write("f2.txt", b"resolved\n");
+    writer.conflict_mark_resolved("f2.txt").await.unwrap();
+    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    let step = writer
+        .steps()
+        .steps
+        .into_iter()
+        .find(|s| s.number == 1)
+        .expect("the run's step");
+    assert_eq!(step.kind, StepKind::CherryPick);
+    assert_eq!(step.undo, UndoState::CanBeUndone, "{step:?}");
+    assert!(matches!(
+        writer.steps().target,
+        UndoTarget::Step { number: 1, .. }
+    ));
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["rev-parse", "main"]), main);
+    assert_eq!(repo.state(), before);
+    assert_undone(&writer, 1);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn undo_of_a_rebase_that_stopped_and_was_continued_puts_the_branch_back() {
     let repo = diverged(&["a.txt", "b.txt"]);

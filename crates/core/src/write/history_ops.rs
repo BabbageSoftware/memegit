@@ -20,6 +20,9 @@ use crate::read::status::{self, OpKind, Status};
 use crate::write::{CancelToken, GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Repo, Result};
 
+/// The most commits [`RepoWriter::cherry_pick_run`] takes: as many as a selection holds.
+pub const MAX_PICKS: usize = 200;
+
 /// How far `reset` goes.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ResetMode {
@@ -110,6 +113,53 @@ impl RepoWriter {
                 GitCmd::new(["cherry-pick", "--end-of-options", id.to_string().as_str()]),
             )
             .await
+        })
+        .await
+    }
+
+    /// `git cherry-pick <ids>`: a run of commits applied on the current branch as one step,
+    /// one undo. `oids` are newest first, as the graph shows them, and are applied oldest
+    /// first. Each must be a full id of a commit that is not a merge, given once; a run holds
+    /// 2 to [`MAX_PICKS`] of them. Like one commit, a conflict stops with `Conflicts` and a
+    /// commit whose change is already on the branch stops with an error, the cherry-pick in
+    /// progress either way: Continue or Skip goes on with the rest.
+    pub async fn cherry_pick_run(&self, oids: &[String]) -> Result<OpOutcome> {
+        if oids.len() < 2 {
+            return Err(CoreError::new(
+                ErrorKind::Internal,
+                "A cherry-pick of a run needs at least two commits.",
+            ));
+        }
+        if oids.len() > MAX_PICKS {
+            return Err(refused(format!(
+                "A selection holds at most {MAX_PICKS} commits."
+            )));
+        }
+        let mut ids = Vec::with_capacity(oids.len());
+        for oid in oids.iter().rev() {
+            let id = parse_oid(oid)?;
+            if ids.contains(&id) {
+                return Err(CoreError::new(
+                    ErrorKind::Internal,
+                    format!("Commit {oid} is given twice."),
+                ));
+            }
+            ids.push(id);
+        }
+        let spec = StepSpec {
+            kind: StepKind::CherryPick,
+            args: StepArgs::CherryPickRun {
+                count: ids.len() as u32,
+            },
+        };
+        self.step(spec, async |turn| {
+            ensure_not_stopped(turn).await?;
+            for &id in &ids {
+                single_parent_commit(turn.repo(), id, "cherry-pick")?;
+            }
+            let mut args = vec!["cherry-pick".to_string(), "--end-of-options".to_string()];
+            args.extend(ids.iter().map(|id| id.to_string()));
+            run_may_stop(turn, GitCmd::new(args)).await
         })
         .await
     }
