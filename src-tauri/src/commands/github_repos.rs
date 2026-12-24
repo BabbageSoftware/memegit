@@ -20,6 +20,7 @@ use memegit_core::github::{Endpoints, GithubAccount, Secret, key, web};
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::CancelToken;
 use memegit_core::write::progress::Progress;
+use memegit_core::write::runner::SIGN_IN_FAILED;
 use memegit_core::{CoreError, ErrorKind, Repo, Result};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -130,7 +131,9 @@ pub async fn github_pick_folder(
 
 /// Creates the repository `input` describes on GitHub (operation `op_id`, which
 /// `op_cancel` stops before the request or during the push). The error's message is the
-/// sentence to show; once something was made, the outcome carries it instead.
+/// sentence to show; once something was made, the outcome carries it instead, except a
+/// publish's push the GitHub sign-in could not answer: an error of the kind `SignInFailed`
+/// whose message says what exists, so the interface can offer `Connect…`.
 #[tauri::command]
 pub async fn github_create(
     app: AppHandle,
@@ -302,7 +305,8 @@ pub(crate) async fn create(
     outcome.on_github = true;
 
     // 4. The local writes: the remote, as the existing step. From here on every failure
-    // is a notice saying what exists; none is returned as a plain error.
+    // is a notice saying what exists; none is returned as a plain error (one exception, the
+    // push's `SignInFailed`, below, still says what exists).
     let added = match (
         web::remote_address(&gh, holds_key(&github)),
         state.writer(id),
@@ -373,6 +377,17 @@ pub(crate) async fn create(
     after_push(id, pushed.is_ok());
     match pushed {
         Ok(()) => outcome.pushed = true,
+        // The one failure returned as an error, so that the interface can offer `Connect…`:
+        // the sign-in could not answer the push. What exists, then why; nothing of Git's,
+        // and the push's log entry, as every sign-in failure carries.
+        Err(e) if e.kind == ErrorKind::SignInFailed => {
+            return Err(CoreError {
+                kind: ErrorKind::SignInFailed,
+                message: format!("{} {SIGN_IN_FAILED}", repos_write::push_failed(&gh)),
+                detail: None,
+                log_entry: e.log_entry,
+            });
+        }
         Err(_) => outcome.notice = Some(repos_write::push_failed(&gh)),
     }
     Ok(outcome)
@@ -732,11 +747,21 @@ mod tests {
     }
 
     fn app(repos: &Repos, account: Account, base: &str) -> App {
+        app_with(repos, account, base, &repos.env, |_| {})
+    }
+
+    /// [`app`], Git's children given `env`, with `before` run on the state before writes
+    /// start (the prompt hub is set there).
+    fn app_with(
+        repos: &Repos,
+        account: Account,
+        base: &str,
+        env: &HashMap<String, String>,
+        before: impl FnOnce(&AppState),
+    ) -> App {
         let state = AppState::without_settings(memegit_core::platform::locate_git());
-        state.start_writes(
-            memegit_core::write::EnvSource::fixed(repos.env.clone()),
-            |_| {},
-        );
+        before(&state);
+        state.start_writes(memegit_core::write::EnvSource::fixed(env.clone()), |_| {});
         let store = Arc::new(MemoryStore::default());
         match account {
             Account::None => {}
@@ -1256,6 +1281,84 @@ mod tests {
             repos.at(&["rev-parse", "main"])
         );
         assert_eq!(repos.git(&old, &["rev-parse", "main"]), old_main);
+    }
+
+    /// A listener on 127.0.0.1 that answers every request with a 401 asking for a
+    /// password, until the test ends. Its address.
+    fn asks_for_a_password() -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!(
+            "http://127.0.0.1:{}/app.git",
+            listener.local_addr().unwrap().port()
+        );
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"t\"\r\n\
+                      Content-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        address
+    }
+
+    #[test]
+    fn a_publish_push_the_sign_in_cannot_answer_is_sign_in_failed_saying_what_exists() {
+        use memegit_core::prompt::PromptHub;
+        let server = TestServer::start(vec![created()]);
+        let repos = Repos::new();
+        // Git may speak HTTP to the one listener on 127.0.0.1 this test starts.
+        let mut env = repos.env.clone();
+        env.insert("GIT_ALLOW_PROTOCOL".into(), "file:http".into());
+        let dir = tempfile::tempdir().unwrap();
+        let dialogs = Arc::new(AtomicUsize::new(0));
+        let seen = dialogs.clone();
+        let hub = PromptHub::start(&dir.path().join("p"), move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        })
+        .unwrap();
+        // The question Git asks the listener is not the one the hub answers: refused.
+        hub.expect_sign_in_question_for_tests(b"not the question Git asks");
+        let helper = crate::prompts::askpass_path().expect("built by build.rs");
+        let a = app_with(&repos, Account::Signed, &server.base, &env, |state| {
+            state.use_prompts(hub.clone(), Some(helper));
+            state.use_sign_in(|| Some(Secret::new(TOKEN.to_string())));
+        });
+        // The listener's address goes through the plan as GitHub's would.
+        a.state.runner().unwrap().force_sign_in_for_tests();
+        let listener = asks_for_a_password();
+        let (result, pushed) = create_with(&a, publish(&a, "github"), |repo, remote| {
+            repos.git(
+                repo.workdir(),
+                &["config", &format!("remote.{remote}.pushurl"), &listener],
+            );
+        });
+        hub.shutdown();
+        assert_eq!(pushed, Some(false));
+        let err = result.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::SignInFailed);
+        assert_eq!(
+            err.message,
+            "octo-me/app was created on GitHub, but the push failed. Push again from the \
+             toolbar. memegit could not sign in to GitHub for this run. Connect again, or ask \
+             the organisation to allow memegit."
+        );
+        assert_eq!(err.detail, None, "nothing of Git's");
+        let entry = err.log_entry.expect("the push's log entry");
+        assert!(
+            a.state
+                .oplog_list()
+                .iter()
+                .any(|e| e.seq == entry && e.command.contains(" push ")),
+            "the entry is the push's"
+        );
+        assert!(!format!("{err:?}").contains(TOKEN));
+        assert_eq!(dialogs.load(Ordering::SeqCst), 0, "no dialog");
+        // R's ruling: the upstream was set to the new remote before the push.
+        assert_eq!(upstream(&a, "main"), on_remote("github", "main"));
     }
 
     #[test]

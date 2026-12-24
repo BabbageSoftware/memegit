@@ -22,7 +22,7 @@
  * what exists (`notice`): the dialog closes and the sentence is a notice.
  */
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
-import { commands, type NewRepo_Deserialize } from "../../ipc/bindings";
+import { commands, type CoreError, type NewRepo_Deserialize } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
@@ -460,9 +460,17 @@ export function PublishDialog({ bench, name, onClose }: PublishProps) {
       description: v.description,
       private: v.private,
     };
-    write(bench, "Publishing to GitHub", (opId) => commands.githubCreate(input, opId), () => alive.current).then((r) => {
+    // A push the GitHub sign-in could not answer is not the dialog's to show: the write
+    // raises its one notice, which offers Connect…
+    const handled = (e: CoreError) => e.kind !== "SignInFailed" && alive.current;
+    write(bench, "Publishing to GitHub", (opId) => commands.githubCreate(input, opId), handled).then((r) => {
       if (r?.ok) {
         if (r.value.notice) notifyError({ kind: "Io", message: r.value.notice, detail: null });
+        if (alive.current) onClose();
+        return;
+      }
+      // The repository exists on GitHub: the dialog closes, as for any failed push.
+      if (r && r.error.kind === "SignInFailed") {
         if (alive.current) onClose();
         return;
       }

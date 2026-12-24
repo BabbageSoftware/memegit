@@ -590,7 +590,9 @@ export const commands = {
 	/**
 	 * Creates the repository `input` describes on GitHub (operation `op_id`, which
 	 * `op_cancel` stops before the request or during the push). The error's message is the
-	 * sentence to show; once something was made, the outcome carries it instead.
+	 * sentence to show; once something was made, the outcome carries it instead, except a
+	 * publish's push the GitHub sign-in could not answer: an error of the kind `SignInFailed`
+	 * whose message says what exists, so the interface can offer `Connect…`.
 	 */
 	githubCreate: (input: NewRepo_Deserialize, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<GithubCreated_Serialize>("github_create", { input, opId }, options),
 	/**

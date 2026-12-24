@@ -72,6 +72,7 @@ import * as text from "./pullText";
 import { dropPulls, followPulls, heldPulls, pullsKey, refreshAllPulls, resetPullsForTests } from "./store";
 import { INTO_REPOSITORY } from "./CreatePullDialog";
 import { heldList, resetListsForTests } from "./listStore";
+import { knownAccount, resetAccountForTests } from "../github/account";
 
 const oid = (c: string) => c.repeat(40);
 
@@ -400,6 +401,22 @@ test("the core's own refusal when the entry is chosen is said, and no dialog ope
 });
 
 // ---- The dialog ----
+
+test("the dialog's status read tells the profile button's account store; an empty answer tells it nothing", async () => {
+  resetAccountForTests();
+  renderDialog();
+  await settle();
+  expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+  expect(knownAccount()).toEqual({ setUp: true, connected: true, login: "me" });
+  cleanup();
+  resetAccountForTests();
+  commands.githubStatus.mockResolvedValueOnce(null as never);
+  renderDialog();
+  await settle();
+  expect(commands.githubStatus).toHaveBeenCalledTimes(2);
+  expect(knownAccount()).toBeNull();
+  expect(dialog()).toBeTruthy();
+});
 
 test("the fields open with what the core read, and the lists are asked for at once", async () => {
   renderDialog();

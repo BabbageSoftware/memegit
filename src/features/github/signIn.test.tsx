@@ -22,6 +22,7 @@ import { resetPromptsForTests } from "../remotes/PromptDialog";
 import { commands, emit, resetBindings } from "../../test/bindings";
 import { resetAccountForTests } from "./account";
 import { closeConnect } from "./connect";
+import { PublishDialog } from "./NewRepositoryDialog";
 import { BLOCKED, NEEDED, PUSH_BLOCKED } from "./SignInLayer";
 
 const SIGN_IN_FAILED = "memegit could not sign in to GitHub for this run. Connect again, or ask the organisation to allow memegit.";
@@ -183,6 +184,53 @@ test("a pull request's push that fails as SignInFailed: the dialog's own line, a
   expect(shown[0]).toMatchObject({ kind: "error", message: SIGN_IN_FAILED, logEntry: 6 });
   expect(shown[0].action?.label).toBe("Connect…");
   noDialog();
+});
+
+/** The Publish dialog for alpha, connected as octo (the remote name taken by origin, so octo), Publish pressed. */
+async function publishAlpha() {
+  commands.githubStatus.mockResolvedValue({ set_up: true, connected: true, login: "octo", key_fingerprint: null, notice: null, can_list: true });
+  commands.githubOwners.mockResolvedValue(["octo"]);
+  const onClose = vi.fn();
+  const bench = { repoId: alpha.id, refs: () => null, watch: () => ({ signal: new AbortController().signal, stop: () => {} }), openDialog: vi.fn() };
+  render(<PublishDialog bench={bench} name="my-app" onClose={onClose} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+  await settle();
+  expect(commands.githubCreate).toHaveBeenCalledTimes(1);
+  return onClose;
+}
+
+test("a publish whose push fails as SignInFailed: the one notice, the core's two sentences, with Connect…; the dialog closes as for any failed push", async () => {
+  const message = `octo/my-app was created on GitHub, but the push failed. Push again from the toolbar. ${SIGN_IN_FAILED}`;
+  commands.githubCreate.mockRejectedValue({ kind: "SignInFailed", message, detail: null, log_entry: 8 });
+  const onClose = await publishAlpha();
+  expect(onClose).toHaveBeenCalledTimes(1);
+  // Not the dialog's own line: the notice says it.
+  expect(within(screen.getByRole("dialog", { name: "Publish to GitHub" })).queryByRole("alert")).toBeNull();
+  expect(runningWrite(alpha.id)).toBeNull();
+  const shown = notifications();
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toMatchObject({ kind: "error", message, detail: null, logEntry: 8 });
+  expect(shown[0].action?.label).toBe("Connect…");
+});
+
+test("a publish whose push fails otherwise: the sentence of what exists, as before, with no Connect…", async () => {
+  const message = "octo/my-app was created on GitHub, but the push failed. Push again from the toolbar.";
+  commands.githubCreate.mockResolvedValue({ repo: null, owner: "octo", name: "my-app", on_github: true, remote: "octo", pushed: false, notice: message });
+  const onClose = await publishAlpha();
+  expect(onClose).toHaveBeenCalledTimes(1);
+  const shown = notifications();
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toMatchObject({ kind: "error", message, detail: null });
+  expect(shown[0].action?.label).not.toBe("Connect…");
+});
+
+test("a publish refused before anything was made stays the dialog's own line, with no notice", async () => {
+  commands.githubCreate.mockRejectedValue({ kind: "GitFailed", message: "Git could not add the remote.", detail: "fatal: x", log_entry: 9 });
+  const onClose = await publishAlpha();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(within(screen.getByRole("dialog", { name: "Publish to GitHub" })).getByRole("alert").textContent).toBe("Git could not add the remote.");
+  expect(notifications()).toHaveLength(0);
 });
 
 test("an auto fetch streak failing as SignInFailed: its one notice, with Connect…", async ({ onTestFinished }) => {

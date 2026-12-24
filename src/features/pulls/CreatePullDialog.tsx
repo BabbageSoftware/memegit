@@ -164,8 +164,8 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
     commands.githubStatus().then(
       (s) => {
         // What the dialog learned, the profile button shows too.
-        tellAccount(s);
-        if (alive.current) setLogin(s.login ?? null);
+        if (s) tellAccount(s);
+        if (alive.current) setLogin(s?.login ?? null);
       },
       // Not reported: with no login known nobody is left out of Reviewers, and the
       // dialog's own requests say what is wrong.
