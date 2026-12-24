@@ -31,6 +31,8 @@ You need:
   on github.com).
 - For Part 4, step 7: a repository of an organisation that restricts third-party
   applications and has not approved memegit, cloned the same way.
+- For Part 4, step 10 (optional): an account of an enterprise with managed users, whose
+  login has the shape `name_shortcode`, and a repository of its enterprise.
 
 At the end, delete the throwaway repository on GitHub and `~/memegit-smoke-15`.
 
@@ -71,7 +73,8 @@ At the end, delete the throwaway repository on GitHub and `~/memegit-smoke-15`.
    dialog titled `Create pull request`: `From main`, `Into` with `develop` chosen (or the
    remote's default branch), `Title` filled with the newest commit's subject, an empty
    `Description`, `Reviewers`, `Assignees`, `Labels`, `Draft` unticked, no line above the
-   buttons, and `Create pull request`. **See** the focus in Into's field.
+   buttons, and `Create pull request`. **See** the focus in Into's field, and no list open
+   under it.
 2. [ ] **See** `Loading…` under each picker briefly, then nothing. Click into Reviewers.
    **See** the collaborators listed, without your own login. Click into Assignees. **See**
    your own login listed.
@@ -88,8 +91,12 @@ At the end, delete the throwaway repository on GitHub and `~/memegit-smoke-15`.
    the reviewers.`, `Could not load the assignees.` and `Could not load the labels.`, each
    with `Try again`, and the button still enabled. Turn the network on and press each `Try
    again`. **See** `Loading…`, then the lists.
-8. [ ] Press Escape. **See** the dialog close. Open it again, press Tab many times. **See**
-   the focus go round inside the dialog only.
+8. [ ] Open the dialog and, without clicking anything, press Escape once. **See** the
+   dialog close. Open it again, click into Reviewers so its list shows, and press Escape.
+   **See** the list close and the dialog stay. Press Escape again. **See** the dialog close.
+   Open it again and press Tab many times. **See** the focus go round inside the dialog
+   only, and no list open as the focus passes the pickers (a list opens on a click, on
+   typing, or on Down).
 9. [ ] Branch with a remote name of its own: `git switch -c local-x && git push -u origin
    local-x:remote-x`. Open the dialog. **See** under `local-x` the line `as remote-x on
    origin`. Close it and `git switch main`.
@@ -126,8 +133,9 @@ At the end, delete the throwaway repository on GitHub and `~/memegit-smoke-15`.
 6. [ ] **Pressing twice.** On a branch ready to create, double-click the button quickly.
    **See** exactly one pull request on GitHub.
 7. [ ] **Cmd+Enter.** Open the dialog on a branch ready to create and press Cmd+Enter in the
-   description. **See** it create, as the button does. While it reads `Creating…`, press
-   Escape on another attempt. **See** the dialog stay until it ends.
+   description. **See** it create, as the button does. Then, on another branch ready to
+   create, open the dialog, press Cmd+Enter, and while the button reads `Creating…` press
+   Escape. **See** the dialog stay until the create ends.
 8. [ ] **Switching branches.** Open the dialog on `smoke-ahead`, then in Terminal `git
    switch main`. Press the button. **See** `The branch or the remote changed. Open the
    dialog again.` and no chip for `main`.
@@ -136,6 +144,15 @@ At the end, delete the throwaway repository on GitHub and `~/memegit-smoke-15`.
    repository and **See** the chip.
 10. [ ] **A label with an emoji.** Create one with `🚀 ship it` chosen. **See** the label on
     GitHub, and no notification, tip, title or log entry with the label's name in it.
+11. [ ] **Cancel just after the push.** The moment between the push ending and `Creating…`
+    is too short to hit on purpose, so look for the rule instead. Repeat step 5 a few times
+    on fresh branches, pressing `Cancel` as late as you can, just as the band's push
+    finishes. Each time **See** one of these: the push stopped as in step 5; or the dialog
+    back to `Push and create pull request` with no error notice, no pull request on GitHub,
+    and the Operation log's `Create pull request …` entry reading `Cancelled. No pull
+    request was created.`; or, when `Creating…` was already showing, `Cancel` disabled and
+    the pull request created. **See** never a pull request created after a `Cancel` pressed
+    while the button still read `Pushing…`.
 
 ## Part 4. Failures
 
@@ -162,6 +179,17 @@ At the end, delete the throwaway repository on GitHub and `~/memegit-smoke-15`.
 8. [ ] **Follow-ups that fail.** Choose as reviewer a collaborator, then remove their access
    on github.com before pressing the button. **See** the dialog close and `Pull request #N
    was created, but its reviewers could not be requested.` with `Open on GitHub`.
+9. [ ] **A repository that moved.** On github.com, rename `smoke-pr` to `smoke-pr-moved`
+   and leave the remote's address as it is. Open the dialog. **See** the three lists fail
+   with their usual sentences. Press the button. **See** `This repository has moved on
+   GitHub. Change the remote's address, then try again.` Press Fetch. **See** no chip and
+   no notice from the chips. Rename it back on github.com.
+10. [ ] **A login with `_` (optional, see "You need").** Sign in with the managed user's
+    account. **See** Settings say `Connected as name_shortcode`. In its enterprise's
+    repository open the dialog. **See** Reviewers and Assignees list the logins with `_`,
+    and your own login absent from Reviewers. Create with one of them as reviewer. **See**
+    `Pull request #N created.` and the reviewer requested on GitHub. If no such account is
+    at hand, write "skipped" next to the step.
 
 ## Part 5. The chip
 
