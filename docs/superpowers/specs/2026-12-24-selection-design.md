@@ -218,6 +218,73 @@ that collides with dragging out a run.
 - No forecast in the graph for a cherry-pick of a run.
 - A run is not saved with the tab; the anchor is.
 
+## Settled during the build
+
+**Text**
+
+- The details panel shows the full id, which is what a person copies.
+- The operation log's command sits inside a button, where a selection cannot start. An open
+  entry's output block starts with the command as its first line (`$ ` and the command), and
+  the block can be selected.
+- Every text with `role="alert"` can be selected, by one style rule. Not settled: the same rule
+  makes the whole of a live error notice selectable, its title and buttons too, where Part 1
+  says a notice's title and buttons select nothing. The rule is to be narrowed to the notice's
+  message and detail.
+- Not settled: the interactive rebase dialog's refusal (`That commit is not on the current
+  branch.` and the others it shows in place of the list or under it) is plain text that cannot
+  be selected, where Part 1 says a refusal can be. It is to be made selectable.
+
+**The run**
+
+- Which child continues a line upward (Part 2's "the line the anchor's dot is drawn on"):
+  among the rows above, the nearest whose commit's first parent is the run's newest commit and
+  whose colour is that commit's colour; when none has that colour, the nearest such row.
+- A run holds at most 200 commits and reaches at most 5,000 rows from its anchor. A run is
+  `capped` only when the 200-commit limit cut it, and the interface then says `A selection holds
+  at most 200 commits.` Reaching 5,000 rows without finding the far end says nothing.
+- The core's answer about a run also says whether its graph had finished being walked when it
+  was read (`complete`). It is read before the run is, so a walk that ends in between counts as
+  not finished. The graph decides from the answer: an answer that makes a run is taken; fewer
+  than two commits from a finished walk is final (the anchor alone stays selected); fewer than
+  two from a walk still going decides nothing: what is selected stays selected and drawn, and
+  the same question is asked again as the walk goes on. This holds for every way a run is made
+  or kept: a read of the graph, Shift+click, a drag, Shift+arrow.
+- The newest thing the person asked always wins: an answer to an older question never replaces
+  what a newer one gave, and is never asked again. The graph's own question after it is read
+  again ("is this still a run?") gives way to anything the person does meanwhile. That
+  question, when it fails, is asked once more.
+- Shift+Up or Shift+Down toward the anchor shortens the run by one without asking the core.
+  Shift+arrow presses made faster than the core answers are queued, and every one counts.
+- While a run's rows are of an older graph (after the graph is read again, before its answer),
+  the context-menu key opens the run's menu at the anchor's row, and nothing scrolls to the far
+  end.
+
+**The menu**
+
+- With no run selected, a right click does not change the selection (as before). With a run
+  selected, a right click outside it selects that row first.
+- The palette shows the run's entries in place of the anchor commit's while a run is selected.
+- The menu disables only what the interface knows: a merge in the run, no commit yet, HEAD not
+  on a branch, and for Drop the branch's newest commits. Anything else is refused where it is
+  refused today: a squash or a drop of a run that is not on the current branch is refused by
+  the dialog's list, `That commit is not on the current branch.`
+- `Copy N commit ids` stays enabled while another operation runs: it writes nothing.
+
+**Cherry-picking a run**
+
+- `cherry_pick_run` takes ids newest first, as the graph shows them, and applies them oldest
+  first.
+- Before Git runs it refuses more than 200 ids with `A selection holds at most 200 commits.`,
+  and fewer than two ids, or the same id twice, as an internal error (the interface sends
+  neither). Its limit is its own constant, equal to the selection's.
+- A commit of the run already on the branch (an empty pick) stops the cherry-pick as one
+  commit does today; `Skip` goes on with the rest.
+
+**Not done**
+
+- Shift+click on the hover card selects that one commit instead of extending the run; Cmd+A in
+  a read-only side-by-side diff (the conflict editor's two sides) selects nothing.
+
 ## Left to the builder
 
 - How text selection is switched off and on (style rules, one mark for copyable text), and
