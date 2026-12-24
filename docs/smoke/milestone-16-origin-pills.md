@@ -23,7 +23,7 @@ You need:
   push for the GitHub and GitLab addresses to the local folders, so nothing leaves the Mac:
 
   ```sh
-  mkdir -p ~/op-smoke && cd ~/op-smoke
+  rm -rf ~/op-smoke && mkdir ~/op-smoke && cd ~/op-smoke
   git init -q --bare -b main gh.git && git init -q --bare -b main fork.git && git init -q --bare -b main gl.git
   git init -q -b main work && cd work
   git config user.name "Smoke Me" && git config user.email me@example.com
@@ -46,9 +46,10 @@ You need:
    `origin/fix/typo` pill beside it.
 3. [ ] Rest the pointer on the `✓ main` pill for a moment: a card shows `✓ main` with the mark
    and, under it, `On origin (github.com)`. The card lists no `origin/main` pill.
-4. [ ] Double-click the `fix/typo` pill, including on its mark: memegit asks to switch to the
-   local branch `fix/typo` (or switches, as a double-click on a local pill does today), never to
-   `origin/fix/typo`. Right-click the mark: the local branch's menu opens.
+4. [ ] Right-click the `fix/typo` pill's mark: the local branch's menu opens; press Escape.
+   Double-click the pill on its mark: memegit switches to the local branch `fix/typo` at once
+   (the `✓` moves to it), never to `origin/fix/typo`. Then double-click the `main` pill to
+   switch back: the `✓` is on `main` again. The steps below need `main` checked out.
 5. [ ] In the left panel, under REMOTE → `origin`, the lines `main` and `fix/typo` are there as
    before: their tip, menu and drag are unchanged.
 
@@ -60,8 +61,8 @@ You need:
    owner's case: the graph shows where origin is.
 8. [ ] The `origin/main` pill's mark is in the pill's text colour, to the left of the name, and
    the name is not overlapped by it.
-9. [ ] Double-click the `origin/main` pill, on its mark: memegit asks to switch to the remote
-   branch `origin/main`, as before. Its right-click menu is the remote branch's.
+9. [ ] Double-click the `origin/main` pill, on its mark: nothing happens, as before (its local
+   branch, `main`, is already the current one). Its right-click menu is the remote branch's.
 10. [ ] Push from memegit (the toolbar's Push). When it is done, the `base` row has no
     `origin/main` pill and `✓ main` on `Local only` ends with GitHub's mark again; no restart, no
     click needed.
@@ -102,8 +103,8 @@ You need:
 
 17. [ ] The `fix/typo` pill ends with GitHub's mark then GitLab's (the fox), one per kind of
     server; its card has `On origin (github.com)` then `On lab (gitlab.com)`.
-18. [ ] Where the graph labels `origin/HEAD`, its pill starts with GitHub's mark and is never
-    folded into a local pill, even on `main`'s row.
+18. [ ] No `origin/HEAD` pill appears anywhere in the graph (Git's `origin/HEAD` only points at
+    `origin/main`, and memegit does not list it), and nothing else changed on `main`'s row.
 19. [ ] The `gone/old` pill (a branch of no configured remote) starts with the generic server
     glyph (a box), then `gone/old`.
 20. [ ] Tags (`git tag v1 main` in the terminal) and other worktrees' pills look as before:
