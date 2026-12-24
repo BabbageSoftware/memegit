@@ -87,6 +87,9 @@ pub enum PullProblem {
     RateLimited,
     /// No network, a timeout, a redirect, `5xx`, an answer not as expected, anything else.
     Unreachable,
+    /// A redirect (`301`, `302`, `307`, `308`): the repository was renamed or transferred.
+    /// Never followed, its address never read.
+    Moved,
 }
 
 /// What a create sends: the person's title and description, and the two branch names
@@ -128,6 +131,10 @@ pub fn sentence(problem: PullProblem, branch: &str, target: &str) -> String {
         PullProblem::NotAllowed => "GitHub did not allow this. The repository's organization may need to approve memegit, or your account may not have access.".into(),
         PullProblem::RateLimited => "GitHub's request limit is reached. Try again later.".into(),
         PullProblem::Unreachable => "Could not reach GitHub. Try again.".into(),
+        PullProblem::Moved => {
+            "This repository has moved on GitHub. Change the remote's address, then try again."
+                .into()
+        }
     }
 }
 
@@ -165,8 +172,11 @@ fn repo_url(e: &Endpoints, repo: &GithubRepo) -> String {
 }
 
 /// The problem a failed request is.
-fn failure(_: Failure) -> PullProblem {
-    PullProblem::Unreachable
+fn failure(failure: Failure) -> PullProblem {
+    match failure {
+        Failure::Moved => PullProblem::Moved,
+        _ => PullProblem::Unreachable,
+    }
 }
 
 /// The problem an answer of a status other than success is, without reading its body.
@@ -190,15 +200,17 @@ fn number(value: Option<&Value>) -> Option<u32> {
 }
 
 /// The open pull requests whose head is `head` in `repo` (into `base` when one is given),
-/// lowest number first: the first page of 100. A base is kept only when it is byte for
-/// byte one of `branches`.
+/// lowest number first: the first page of 100. GitHub's filter is not trusted: an entry is
+/// kept only when its head's name is `head` byte for byte (and its base's `base`, when one
+/// is given); nothing else of the head is kept. A base is kept only when `listed` says it
+/// is one of the active remote's branches.
 pub fn list_open(
     e: &Endpoints,
     t: &Secret,
     repo: &GithubRepo,
     head: &str,
     base: Option<&str>,
-    branches: &[String],
+    listed: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<OpenPull>, PullProblem> {
     let mut url = format!(
         "{}/pulls?state=open&head={}&per_page={PER_PAGE}",
@@ -216,12 +228,18 @@ pub fn list_open(
     let mut pulls: Vec<OpenPull> = entries
         .iter()
         .filter_map(|entry| {
+            let name_of = |side: &str| {
+                entry
+                    .get(side)
+                    .and_then(|b| b.get("ref"))
+                    .and_then(Value::as_str)
+            };
+            if name_of("head") != Some(head) || base.is_some_and(|b| name_of("base") != Some(b)) {
+                return None;
+            }
             let number = number(entry.get("number"))?;
-            let base = entry
-                .get("base")
-                .and_then(|b| b.get("ref"))
-                .and_then(Value::as_str)
-                .filter(|name| branches.iter().any(|b| b == name))
+            let base = name_of("base")
+                .filter(|name| listed(name))
                 .map(str::to_string);
             Some(OpenPull {
                 number,
@@ -266,7 +284,7 @@ pub fn create(
         Err(Failure::Network | Failure::Timeout | Failure::TooLarge) => {
             return Ok(Created::Unreadable);
         }
-        Err(Failure::Redirect) => return Err(PullProblem::Unreachable),
+        Err(f @ (Failure::Redirect | Failure::Moved)) => return Err(failure(f)),
     };
     match answer.status {
         201 => Ok(answer
@@ -549,10 +567,10 @@ mod tests {
                 let server = TestServer::start(vec![reply.clone()]);
                 let e = Endpoints::local(&server.base);
                 let (t, r) = (token(), repo());
-                let branches = ["main".to_string()];
+                let branches = ["main"];
                 let (result, debug) = match call {
                     0 => {
-                        let x = list_open(&e, &t, &r, "feature", None, &branches);
+                        let x = list_open(&e, &t, &r, "feature", None, &|b| branches.contains(&b));
                         (x.as_ref().map(|_| ()).map_err(|p| *p), format!("{x:?}"))
                     }
                     1 => {
@@ -586,7 +604,7 @@ mod tests {
         let reply = json_reply(200, json!([pull(json!(12), true, "develop")]));
         let server = TestServer::start(vec![reply.clone(), reply.clone(), reply]);
         let e = Endpoints::local(&server.base);
-        let listed = list_open(&e, &token(), &repo(), "feature", None, &["develop".into()]);
+        let listed = list_open(&e, &token(), &repo(), "feature", None, &|b| b == "develop");
         assert_eq!(
             listed,
             Ok(vec![OpenPull {
@@ -595,7 +613,7 @@ mod tests {
                 base: Some("develop".into())
             }])
         );
-        let unlisted = list_open(&e, &token(), &repo(), "feature", None, &[]);
+        let unlisted = list_open(&e, &token(), &repo(), "feature", None, &|_| false);
         assert_eq!(
             unlisted,
             Ok(vec![OpenPull {
@@ -607,7 +625,10 @@ mod tests {
         let both = format!("{listed:?}{unlisted:?}");
         assert!(!both.contains(GITHUBS) && !both.contains("evil"), "{both}");
         // With a target, the base is asked for too.
-        list_open(&e, &token(), &repo(), "feature", Some("develop"), &[]).unwrap();
+        list_open(&e, &token(), &repo(), "feature", Some("develop"), &|_| {
+            false
+        })
+        .unwrap();
         let seen = server.seen();
         assert_eq!(seen[0].method, "GET");
         assert_eq!(
@@ -626,6 +647,33 @@ mod tests {
             seen[0].header("accept"),
             Some("application/vnd.github+json")
         );
+    }
+
+    #[test]
+    fn the_open_list_keeps_only_the_head_and_the_base_asked_for() {
+        let mut other_head = pull(json!(3), false, "main");
+        other_head["head"] = json!({ "ref": "feature-2", "label": "o:feature-2" });
+        let mut no_head = pull(json!(4), false, "main");
+        no_head.as_object_mut().unwrap().remove("head");
+        let mut head_of_case = pull(json!(5), false, "main");
+        head_of_case["head"] = json!({ "ref": "Feature" });
+        let reply = json_reply(
+            200,
+            json!([
+                pull(json!(1), false, "main"),
+                pull(json!(2), false, "develop"),
+                other_head,
+                no_head,
+                head_of_case,
+            ]),
+        );
+        let server = TestServer::start(vec![reply.clone(), reply]);
+        let e = Endpoints::local(&server.base);
+        let all = list_open(&e, &token(), &repo(), "feature", None, &|_| true).unwrap();
+        assert_eq!(all.iter().map(|p| p.number).collect::<Vec<_>>(), [1, 2]);
+        // With a base, an entry into another branch is dropped too.
+        let into = list_open(&e, &token(), &repo(), "feature", Some("main"), &|_| true).unwrap();
+        assert_eq!(into.iter().map(|p| p.number).collect::<Vec<_>>(), [1]);
     }
 
     #[test]
@@ -653,7 +701,7 @@ mod tests {
             &repo(),
             "feature",
             None,
-            &["main".into()],
+            &|b| b == "main",
         )
         .unwrap();
         let numbers: Vec<u32> = listed.iter().map(|p| p.number).collect();
@@ -669,7 +717,9 @@ mod tests {
             ("ünï", "head=o%3A%C3%BCn%C3%AF"),
             ("a&state=closed", "head=o%3Aa%26state%3Dclosed"),
         ] {
-            let reply = json_reply(200, json!([pull(json!(5), false, "x")]));
+            let mut found = pull(json!(5), false, "release/1#x y");
+            found["head"] = json!({ "ref": head });
+            let reply = json_reply(200, json!([found]));
             let server = TestServer::start(vec![reply]);
             let listed = list_open(
                 &Endpoints::local(&server.base),
@@ -677,7 +727,7 @@ mod tests {
                 &repo(),
                 head,
                 Some("release/1#x y"),
-                &[],
+                &|_| false,
             )
             .unwrap();
             // The branch's pull request is found.
@@ -901,7 +951,7 @@ mod tests {
         // No connection at all: nothing was created, nothing can be listed.
         let closed = Endpoints::local(&closed_base());
         assert_eq!(
-            list_open(&closed, &token(), &repo(), "feature", None, &[]),
+            list_open(&closed, &token(), &repo(), "feature", None, &|_| true),
             Err(PullProblem::Unreachable)
         );
         assert_eq!(
@@ -971,23 +1021,38 @@ mod tests {
     }
 
     #[test]
-    fn a_redirect_is_not_followed() {
+    fn a_redirect_is_not_followed_and_a_move_is_told_apart() {
         let server = TestServer::start(vec![]);
-        let redirect = with_headers(
-            Reply {
-                status: 302,
-                body: Vec::new(),
-                headers: vec![],
-            },
-            &[("Location", &format!("{}/elsewhere", server.base))],
-        );
-        let results = each_call(&redirect);
-        assert_eq!(results.len(), 6);
-        for (result, _, seen) in results {
-            assert_eq!(result, Err(PullProblem::Unreachable));
-            assert_eq!(seen.len(), 1);
+        // A moved repository (renamed or transferred) answers 301; the others are the
+        // redirects GitHub's API documents. Any other 3xx is "anything else".
+        for (status, problem) in [
+            (301, PullProblem::Moved),
+            (302, PullProblem::Moved),
+            (307, PullProblem::Moved),
+            (308, PullProblem::Moved),
+            (300, PullProblem::Unreachable),
+            (303, PullProblem::Unreachable),
+        ] {
+            let redirect = with_headers(
+                Reply {
+                    status,
+                    body: Vec::new(),
+                    headers: vec![],
+                },
+                &[("Location", &format!("{}/elsewhere", server.base))],
+            );
+            let results = each_call(&redirect);
+            assert_eq!(results.len(), 6);
+            for (result, _, seen) in results {
+                assert_eq!(result, Err(problem), "{status}");
+                assert_eq!(seen.len(), 1);
+            }
         }
         assert!(server.seen().is_empty());
+        assert_eq!(
+            sentence(PullProblem::Moved, "feature", "main"),
+            "This repository has moved on GitHub. Change the remote's address, then try again."
+        );
     }
 
     #[test]
@@ -1053,7 +1118,7 @@ mod tests {
             json!({ "login": 5 }),
         ];
         while first.len() < 100 {
-            first.push(person("a_b"));
+            first.push(person("a.b"));
         }
         let pages = vec![
             json_reply(200, serde_json::Value::Array(first)),

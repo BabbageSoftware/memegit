@@ -63,6 +63,9 @@ pub(crate) enum Failure {
     Timeout,
     /// The answer was a redirect, which is never followed.
     Redirect,
+    /// The answer was a redirect of the kinds a renamed or transferred repository answers
+    /// (`301`, `302`, `307`, `308`); never followed, its address never read.
+    Moved,
     /// The answer was longer than [`MAX_BODY`].
     TooLarge,
 }
@@ -190,6 +193,9 @@ fn read(
         Err(_) => return Err(Failure::Network),
     };
     let status = response.status().as_u16();
+    if matches!(status, 301 | 302 | 307 | 308) {
+        return Err(Failure::Moved);
+    }
     if (300..400).contains(&status) {
         return Err(Failure::Redirect);
     }

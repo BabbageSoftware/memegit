@@ -304,8 +304,11 @@ fn refresh(state: &AppState, id: RepoId) -> Result<Vec<OpenPull>> {
             }
         }
     }
-    let got =
-        github.with_token(|e, t| pulls::list_open(e, t, &repo, &head, None, &ctx.prepare.targets));
+    let got = github.with_token(|e, t| {
+        pulls::list_open(e, t, &repo, &head, None, &|b| {
+            ctx.prepare.targets.iter().any(|t| t == b)
+        })
+    });
     let now = context(state, id);
     let mut held = state.pulls();
     let Some(p) = held
@@ -565,7 +568,9 @@ fn send(
         let number = match pulls::create(e, t, repo, &new)? {
             Created::Number(number) => number,
             Created::Unreadable => {
-                let found = pulls::list_open(e, t, repo, head, Some(target), targets);
+                let found = pulls::list_open(e, t, repo, head, Some(target), &|b| {
+                    targets.iter().any(|t| t == b)
+                });
                 return match found.as_deref() {
                     Ok([one]) => Ok((PrOutcome::OpenUnread { number: one.number }, one.clone())),
                     Ok(_) => Err(PullProblem::Unreachable),
@@ -862,7 +867,11 @@ mod tests {
     }
 
     fn pull(number: u32, base: &str) -> Value {
-        json!({ "number": number, "draft": false, "title": "t", "base": { "ref": base } })
+        pull_from(number, "feature", base)
+    }
+
+    fn pull_from(number: u32, head: &str, base: &str) -> Value {
+        json!({ "number": number, "draft": false, "title": "t", "head": { "ref": head }, "base": { "ref": base } })
     }
 
     fn body(seen: &Seen) -> Value {
@@ -1335,7 +1344,7 @@ mod tests {
                 ..input(true)
             },
             PrInput {
-                reviewers: vec!["a_b".into()],
+                reviewers: vec!["a.b".into()],
                 ..input(true)
             },
             PrInput {
@@ -1554,7 +1563,7 @@ mod tests {
         let repos = Repos::new();
         let server = TestServer::start(vec![json_reply(
             200,
-            json!([pull(12, "main"), { "number": 13, "head": "x", "html_url": "https://evil.example/" }]),
+            json!([pull(12, "main"), { "number": 13, "head": { "ref": "feature" }, "html_url": "https://evil.example/" }]),
         )]);
         let a = app(&repos, Account::Signed, &server.base);
         // Before anything is held, nothing opens; nor does the default opener of tests.
@@ -1682,7 +1691,7 @@ mod tests {
         let repos = Repos::new();
         let (base, asked, release) = gated_each(vec![
             json_reply(200, json!([pull(21, "main")])),
-            json_reply(200, json!([pull(22, "main")])),
+            json_reply(200, json!([pull_from(22, "develop", "main")])),
         ]);
         let a = Arc::new(app(&repos, Account::Signed, &base));
         let refresh_in_thread = || {

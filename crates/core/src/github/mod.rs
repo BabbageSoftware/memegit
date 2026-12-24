@@ -119,15 +119,18 @@ impl SecretStore for MemoryStore {
     }
 }
 
-/// Whether `name` has the shape of a GitHub login: 1 to 39 letters, digits and single
-/// hyphens, neither first nor last. Source: GitHub's sign-up rule ("Username may only
-/// contain alphanumeric characters or single hyphens, and cannot begin or end with a
-/// hyphen", at most 39 characters), which organisation names follow too; taken from
-/// GitHub's documentation as remembered, not re-read. Some accounts older than the rule
-/// do not fit it; their names are not accepted here.
+/// Whether `name` has the shape of a GitHub login: 1 to 39 ASCII letters, digits, `-` and
+/// `_`; not starting or ending with `-`; no `--`. Source: GitHub's sign-up rule ("Username
+/// may only contain alphanumeric characters or single hyphens, and cannot begin or end
+/// with a hyphen", at most 39 characters), which organisation names follow too; taken from
+/// GitHub's documentation as remembered, not re-read. `_` is added for the accounts of
+/// enterprises with managed users, named `name_shortcode` (as safe to show and send as
+/// `-`). Some accounts older than the rule do not fit it; their names are not accepted.
 pub fn is_login(name: &str) -> bool {
     (1..=39).contains(&name.len())
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         && !name.starts_with('-')
         && !name.ends_with('-')
         && !name.contains("--")
@@ -178,7 +181,19 @@ mod tests {
 
     #[test]
     fn logins_are_recognised_by_shape() {
-        for ok in ["octocat", "a", "a-b", "A1-b2-c3", &"x".repeat(39)] {
+        for ok in [
+            "octocat",
+            "a",
+            "a-b",
+            "A1-b2-c3",
+            &"x".repeat(39),
+            // Accounts of enterprises with managed users: `name_shortcode`.
+            "a_b",
+            "mona-cat_octo",
+            "_a",
+            "a_",
+            "a__b",
+        ] {
             assert!(is_login(ok), "{ok}");
         }
         for bad in [
@@ -186,7 +201,6 @@ mod tests {
             "-a",
             "a-",
             "a--b",
-            "a_b",
             "a.b",
             "<b>x</b>",
             "a b",

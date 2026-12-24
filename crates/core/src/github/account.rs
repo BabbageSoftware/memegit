@@ -1406,7 +1406,7 @@ mod tests {
                 can_list: true
             })
         );
-        let list = |e: &Endpoints, t: &Secret| pulls::list_open(e, t, &repo, "b", None, &[]);
+        let list = |e: &Endpoints, t: &Secret| pulls::list_open(e, t, &repo, "b", None, &|_| true);
         assert_eq!(f.account.with_token(list), Err(PullProblem::Unreachable));
         assert!(f.account.status().connected);
         // A 401 drops it as a 401 on the repository list does.

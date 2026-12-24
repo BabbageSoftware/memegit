@@ -79,14 +79,54 @@ pub struct PrContext {
     pub prepare: PrPrepare,
 }
 
+/// The small read: what a refresh of the chips, an opening and the hold after a create
+/// need, decided by the same rules as [`pr_context`] (one source for the push target and
+/// the address check), without counting commits, listing the remote's branches or reading
+/// a commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrHead {
+    /// The owner and repository on GitHub, from the active remote's address.
+    pub repo: GithubRepo,
+    /// The current branch.
+    pub branch: String,
+    /// The active remote.
+    pub remote: String,
+    /// As [`PrPrepare::remote_branch`].
+    pub remote_branch: String,
+    /// Whether the repository has its copy of `remote_branch`: [`PrPrepare::standing`] is
+    /// not [`Standing::NotOnRemote`].
+    pub on_remote: bool,
+}
+
 /// What the pull request dialog opens with, read from `repo` now; `Ok(Err(_))` when there
 /// is no pull request to create from here. `Err` only when the repository cannot be read.
 pub fn pr_context(repo: &Repo) -> Result<std::result::Result<PrContext, NoPull>> {
     context_of(&repo.gix_for_read()?)
 }
 
-/// [`pr_context`], on a `gix` handle.
-fn context_of(gix: &gix::Repository) -> Result<std::result::Result<PrContext, NoPull>> {
+/// The small read of `repo` now ([`PrHead`]); refuses as [`pr_context`] does.
+pub fn pr_head(repo: &Repo) -> Result<std::result::Result<PrHead, NoPull>> {
+    Ok(head_of(&repo.gix_for_read()?)?.map(|(head, _, _)| head))
+}
+
+/// Runs `f` with a check of whether a name is one of `remote`'s branches as
+/// [`PrPrepare::targets`] lists them (`remote_branch` aside): the base of an open pull
+/// request is kept only then. One handle on `repo` for every name `f` asks about.
+pub fn with_targets<T>(
+    repo: &Repo,
+    remote: &str,
+    f: impl FnOnce(&dyn Fn(&str) -> bool) -> T,
+) -> Result<T> {
+    let gix = repo.gix_for_read()?;
+    let targets = Targets::new(&gix, remote);
+    Ok(f(&|name| targets.has(name)))
+}
+
+/// [`PrHead`] on a `gix` handle, with the branch's commit and the full name of this
+/// repository's copy of the branch a push goes to.
+fn head_of(
+    gix: &gix::Repository,
+) -> Result<std::result::Result<(PrHead, ObjectId, String), NoPull>> {
     let HeadState::Branch(branch) = crate::repo::head_state(gix)? else {
         return Ok(Err(NoPull::NoBranch));
     };
@@ -107,6 +147,30 @@ fn context_of(gix: &gix::Repository) -> Result<std::result::Result<PrContext, No
         .strip_prefix("refs/heads/")
         .unwrap_or(&target)
         .to_string();
+    let on_remote = tracked(gix, &tracking).is_some();
+    let head = PrHead {
+        repo,
+        branch,
+        remote,
+        remote_branch,
+        on_remote,
+    };
+    Ok(Ok((head, local, tracking)))
+}
+
+/// [`pr_context`], on a `gix` handle.
+fn context_of(gix: &gix::Repository) -> Result<std::result::Result<PrContext, NoPull>> {
+    let (head, local, tracking) = match head_of(gix)? {
+        Ok(found) => found,
+        Err(no) => return Ok(Err(no)),
+    };
+    let PrHead {
+        repo,
+        branch,
+        remote,
+        remote_branch,
+        on_remote: _,
+    } = head;
     let standing = standing(gix, local, &tracking);
     let prefix = format!("refs/remotes/{remote}/");
     let mut targets = remote_branches(gix, &prefix)?;
@@ -127,17 +191,50 @@ fn context_of(gix: &gix::Repository) -> Result<std::result::Result<PrContext, No
     }))
 }
 
+/// The commit `tracking` (a full reference name) is at, when the repository has it.
+fn tracked(gix: &gix::Repository, tracking: &str) -> Option<ObjectId> {
+    gix.try_find_reference(tracking)
+        .ok()
+        .flatten()
+        .and_then(|mut r| r.peel_to_id().ok().map(|id| id.detach()))
+}
+
+/// The check [`with_targets`] gives: one remote's branches, looked up one by one.
+struct Targets<'a> {
+    gix: &'a gix::Repository,
+    /// `refs/remotes/REMOTE/`.
+    prefix: String,
+}
+
+impl<'a> Targets<'a> {
+    fn new(gix: &'a gix::Repository, remote: &str) -> Self {
+        Targets {
+            gix,
+            prefix: format!("refs/remotes/{remote}/"),
+        }
+    }
+
+    /// Whether `name` is one of the remote's branches as [`remote_branches`] lists them:
+    /// not `HEAD`, not a symbolic reference.
+    fn has(&self, name: &str) -> bool {
+        if name.is_empty() || name == "HEAD" {
+            return false;
+        }
+        let full = format!("{}{name}", self.prefix);
+        self.gix
+            .try_find_reference(full.as_str())
+            .ok()
+            .flatten()
+            .is_some_and(|r| r.target().try_name().is_none())
+    }
+}
+
 /// How the branch at `local` stands against `tracking` (the full name of this
 /// repository's copy of the branch a push goes to). Counted as the branch list counts a
 /// branch against its upstream ([`refs::walk`], no limit); a commit that cannot be read
 /// leaves the counts at 0 there, and so here.
 fn standing(gix: &gix::Repository, local: ObjectId, tracking: &str) -> Standing {
-    let remote = gix
-        .try_find_reference(tracking)
-        .ok()
-        .flatten()
-        .and_then(|mut r| r.peel_to_id().ok().map(|id| id.detach()));
-    let Some(remote) = remote else {
+    let Some(remote) = tracked(gix, tracking) else {
         return Standing::NotOnRemote;
     };
     if remote == local {
@@ -518,6 +615,73 @@ mod tests {
         let p = prepare(&dir);
         assert_eq!(p.remote_branch, "develop");
         assert_eq!(p.targets, ["alpha", "feature/a", "main", "zeta"]);
+    }
+
+    #[test]
+    fn a_remote_branch_whose_name_is_not_utf8_is_skipped() {
+        let (_root, dir, bare) = fixture();
+        git(&bare, &["branch", "alpha", "main"]);
+        git(
+            &dir,
+            &["remote", "set-url", "origin", bare.to_str().unwrap()],
+        );
+        git(&dir, &["fetch", "-q", "origin"]);
+        github(&dir, "https://github.com/o/r");
+        git(&dir, &["switch", "-q", "-c", "feature"]);
+        let before = prepare(&dir);
+        assert_eq!(before.targets, ["alpha", "main"]);
+        // A file system may refuse such a file name, so the reference is a packed one.
+        let oid = git(&dir, &["rev-parse", "main"]);
+        let mut line = format!("{oid} refs/remotes/origin/caf").into_bytes();
+        line.extend_from_slice(b"\xe9\n");
+        std::fs::write(dir.join(".git/packed-refs"), line).unwrap();
+        assert_eq!(prepare(&dir), before);
+        // The small read is not changed by it either.
+        let gix = gix::open_opts(&dir, gix::open::Options::isolated()).unwrap();
+        let checks = Targets::new(&gix, "origin");
+        assert!(checks.has("alpha") && checks.has("main"));
+        assert!(!checks.has("HEAD") && !checks.has("gone"));
+    }
+
+    #[test]
+    fn the_small_read_agrees_with_the_dialogs_read() {
+        let (_root, dir, bare) = fixture();
+        git(&bare, &["branch", "trunk", "main"]);
+        git(
+            &dir,
+            &["remote", "set-url", "origin", bare.to_str().unwrap()],
+        );
+        git(&dir, &["fetch", "-q", "origin"]);
+        git(&dir, &["remote", "set-head", "origin", "main"]);
+        github(&dir, "git@github.com:o/r.git");
+        let small = |dir: &Path| {
+            let gix = gix::open_opts(dir, gix::open::Options::isolated()).unwrap();
+            head_of(&gix).unwrap().map(|(head, _, _)| head)
+        };
+        // Not pushed under its own name, then pushed under another (its upstream).
+        git(&dir, &["switch", "-q", "-c", "feature"]);
+        for pushed in [false, true] {
+            if pushed {
+                git(&dir, &["branch", "-q", "-u", "origin/trunk"]);
+            }
+            let full = read(&dir).unwrap();
+            let head = small(&dir).unwrap();
+            assert_eq!(head.repo, full.repo);
+            assert_eq!(head.branch, full.prepare.branch);
+            assert_eq!(head.remote, full.prepare.remote);
+            assert_eq!(head.remote_branch, full.prepare.remote_branch);
+            assert_eq!(
+                head.on_remote,
+                full.prepare.standing != Standing::NotOnRemote
+            );
+            assert_eq!(head.on_remote, pushed);
+        }
+        // The same refusals, in the same order.
+        git(&dir, &["checkout", "-q", "--detach"]);
+        assert_eq!(small(&dir), Err(NoPull::NoBranch));
+        git(&dir, &["checkout", "-q", "feature"]);
+        github(&dir, "https://example.com/o/r");
+        assert_eq!(small(&dir), Err(NoPull::NotGithub));
     }
 
     #[test]

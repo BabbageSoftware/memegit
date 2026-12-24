@@ -120,7 +120,7 @@ fn http_failure(f: Failure) -> ListError {
     match f {
         Failure::Network => ListError::new(ListProblem::Network, super::device_flow::NETWORK),
         Failure::Timeout => ListError::new(ListProblem::Timeout, TIMEOUT),
-        Failure::Redirect | Failure::TooLarge => {
+        Failure::Redirect | Failure::Moved | Failure::TooLarge => {
             ListError::new(ListProblem::Other, super::api::FAILED)
         }
     }
