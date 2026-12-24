@@ -53,10 +53,11 @@ export function notifyError(err: CoreError, action: NoticeAction | null = null):
 
 /**
  * Shows `message` as information, not as an error: announced politely, leaving by itself.
- * The same message again while it is unread is not added twice.
+ * The same message again while it is unread is not added twice. With `action`, its button
+ * is on it and it stays until dismissed: an offer does not leave by itself.
  */
-export function notifyInfo(message: string): void {
-  addNotification({ kind: "info", message, detail: null });
+export function notifyInfo(message: string, action: NoticeAction | null = null): void {
+  addNotification({ kind: "info", message, detail: null, action, leaves: action === null });
 }
 
 /** Whether a notice still offers `action` (the same object). */

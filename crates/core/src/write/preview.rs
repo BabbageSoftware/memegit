@@ -111,11 +111,15 @@ pub enum PreviewKey {
     UndoRemoteConfigAdd,
     UndoRefsCreate,
     UndoSymbolicRef,
+    FlowConfig,
+    TagCreate,
+    PushTag,
+    UndoTagDelete,
 }
 
 impl PreviewKey {
     /// Every key, in declaration order.
-    pub const ALL: [PreviewKey; 85] = [
+    pub const ALL: [PreviewKey; 89] = [
         PreviewKey::Fetch,
         PreviewKey::Pull,
         PreviewKey::Push,
@@ -201,6 +205,10 @@ impl PreviewKey {
         PreviewKey::UndoRemoteConfigAdd,
         PreviewKey::UndoRefsCreate,
         PreviewKey::UndoSymbolicRef,
+        PreviewKey::FlowConfig,
+        PreviewKey::TagCreate,
+        PreviewKey::PushTag,
+        PreviewKey::UndoTagDelete,
     ];
 
     /// The logged command with its variable arguments as placeholders (S1).
@@ -246,10 +254,10 @@ impl PreviewKey {
             PreviewKey::MergeFastForward => "git merge --ff --no-edit --end-of-options <branch>",
             PreviewKey::Rebase => "git rebase --end-of-options <branch>",
             PreviewKey::RebaseInteractive => {
-                "git rebase --interactive --no-autosquash --no-autostash --empty=drop --end-of-options <commit>"
+                "git rebase --interactive --no-autosquash --no-autostash --no-rebase-merges --empty=keep --end-of-options <commit>"
             }
             PreviewKey::RebaseInteractiveRoot => {
-                "git rebase --interactive --no-autosquash --no-autostash --empty=drop --root"
+                "git rebase --interactive --no-autosquash --no-autostash --no-rebase-merges --empty=keep --root"
             }
             PreviewKey::CherryPick => "git cherry-pick --end-of-options <commit>",
             PreviewKey::Revert => "git revert --no-edit --end-of-options <commit>",
@@ -347,6 +355,19 @@ impl PreviewKey {
             PreviewKey::WorktreeRemove => "git worktree remove -- <folder>",
             PreviewKey::WorktreeRemoveForce => "git worktree remove --force -- <folder>",
             PreviewKey::UndoWorktreeAddDetach => "git worktree add --detach -- <folder> <commit>",
+            // flow_ops
+            PreviewKey::FlowConfig => "git config --local --replace-all -- <key> <value>",
+            // tag_ops
+            PreviewKey::TagCreate => {
+                "git tag -a --cleanup=whitespace -F - --end-of-options <name> <rev>^{commit}"
+            }
+            PreviewKey::PushTag => remote!(
+                "push --progress --porcelain --no-follow-tags -- <remote> \
+                 refs/tags/<name>:refs/tags/<name>"
+            ),
+            PreviewKey::UndoTagDelete => {
+                "git update-ref -m <reason> -d refs/tags/<name> <tag-object>"
+            }
         }
     }
 }
@@ -585,6 +606,12 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
             PreviewKey::BranchDeleteForce,
         ],
     ),
+    ("flow_setup", &[PreviewKey::FlowConfig]),
+    // The finish's merge: always `--no-ff`.
+    ("flow_merge", &[PreviewKey::Merge]),
+    ("flow_delete", &[PreviewKey::BranchDeleteForce]),
+    ("tag_create", &[PreviewKey::TagCreate]),
+    ("push_tag", &[PreviewKey::PushTag]),
     (
         "undo_run",
         &[
@@ -613,6 +640,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
             PreviewKey::UndoRemoteConfigAdd,
             PreviewKey::UndoRefsCreate,
             PreviewKey::UndoSymbolicRef,
+            PreviewKey::UndoTagDelete,
         ],
     ),
 ];
@@ -660,13 +688,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 85);
+        assert_eq!(t.len(), 89);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            85
+            89
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }

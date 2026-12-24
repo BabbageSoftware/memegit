@@ -69,19 +69,7 @@ impl RepoWriter {
             args: StepArgs::Rev(rev.into()),
         };
         self.step(spec, async |turn| {
-            ensure_not_stopped(turn).await?;
-            let target = revision_arg(turn.repo(), rev)?;
-            run_may_stop(
-                turn,
-                GitCmd::new([
-                    "merge",
-                    fast_forward.flag(),
-                    "--no-edit",
-                    "--end-of-options",
-                    target.as_str(),
-                ]),
-            )
-            .await
+            merge_in_turn(turn, rev, fast_forward).await
         })
         .await
     }
@@ -189,6 +177,28 @@ impl RepoWriter {
     }
 }
 
+/// The merge's body, within `turn`: refused while an operation is stopped or `rev` names
+/// nothing; then `git merge --no-ff|--ff --no-edit <rev>`.
+pub(crate) async fn merge_in_turn(
+    turn: &WriteTurn<'_>,
+    rev: &str,
+    fast_forward: FastForward,
+) -> Result<OpOutcome> {
+    ensure_not_stopped(turn).await?;
+    let target = revision_arg(turn.repo(), rev)?;
+    run_may_stop(
+        turn,
+        GitCmd::new([
+            "merge",
+            fast_forward.flag(),
+            "--no-edit",
+            "--end-of-options",
+            target.as_str(),
+        ]),
+    )
+    .await
+}
+
 /// Refuses a hard reset, before Git runs, when a tracked file was replaced on disk by a
 /// folder holding files: Git would delete them to write the file back.
 async fn refuse_folder_where_a_tracked_file_was(turn: &WriteTurn<'_>) -> Result<()> {
@@ -294,18 +304,26 @@ pub(crate) fn op_name(kind: OpKind) -> &'static str {
 /// Refuses to start an operation while another one waits to be finished, as Git does,
 /// so a failure afterwards can be told apart from a stop the command caused.
 pub(crate) async fn ensure_not_stopped(turn: &WriteTurn<'_>) -> Result<()> {
-    let status = read_status(turn).await?;
-    let message = match status.in_progress {
-        Some(kind) => format!(
+    match stopped(&read_status(turn).await?) {
+        Some(message) => Err(refused(message)),
+        None => Ok(()),
+    }
+}
+
+/// Why nothing may start while `status` holds: an operation waits to be finished, or a
+/// file has unresolved conflicts. The words [`ensure_not_stopped`] refuses with, and the
+/// finish plan's (`read::flow::finish_plan`).
+pub(crate) fn stopped(status: &Status) -> Option<String> {
+    match status.in_progress {
+        Some(kind) => Some(format!(
             "A {} is in progress. Continue or abort it first.",
             op_name(kind)
-        ),
+        )),
         None if !status.conflicted.is_empty() => {
-            "Some files have unresolved conflicts. Resolve them first.".to_string()
+            Some("Some files have unresolved conflicts. Resolve them first.".to_string())
         }
-        None => return Ok(()),
-    };
-    Err(refused(message))
+        None => None,
+    }
 }
 
 /// The argument that names `rev` (a branch, remote branch, tag, or full commit id

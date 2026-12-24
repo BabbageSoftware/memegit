@@ -140,6 +140,56 @@ export const commands = {
 	 * its references changed, so its graph is rebuilt with the list and its panel reads again.
 	 */
 	priorityBranchesSet: (id: RepoId, names: string[], options?: InvokeOptions) => __TAURI_INVOKE<string[]>("priority_branches_set", { id, names }, options),
+	/**
+	 * Sets up git flow in repository `id` with `settings`, as one step that cannot be
+	 * undone; refused before anything is written when a branch or prefix will not do. Then
+	 * the production branch and the development branch are added at the end of the
+	 * priority list, each only when it is not on it and was not already named by settings
+	 * that were ready before this call ([`named_before`]), so a branch the person took off
+	 * the list is not put back. This tab is told its references changed, and so is every
+	 * other tab of the repository when the list changed; the others follow the
+	 * configuration watcher.
+	 */
+	flowSetup: (id: RepoId, settings: FlowSettings, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("flow_setup", { id, settings, opId }, options),
+	/**
+	 * What set up would refuse in repository `id` with `settings`, before the interface
+	 * creates a development branch that does not exist yet: every refusal of
+	 * [`flow_setup`] but that one. A read: it takes no write turn.
+	 */
+	flowSetupCheck: (id: RepoId, settings: FlowSettings, options?: InvokeOptions) => __TAURI_INVOKE<null>("flow_setup_check", { id, settings }, options),
+	/**
+	 * The plan for finishing the feature, release or hotfix branch `branch` of repository
+	 * `id`: what is left to do, what is done, why nothing can run now and what to say. A
+	 * read: it takes no write turn.
+	 */
+	flowFinishPlan: (id: RepoId, branch: string, options?: InvokeOptions) => __TAURI_INVOKE<FinishPlan_Serialize>("flow_finish_plan", { id, branch }, options),
+	/**
+	 * Merges `rev` (the flow branch's full reference name, from the plan) into `into` (the
+	 * plan's short name) in repository `id` as a finish does: always a merge commit, whatever
+	 * the fast-forward setting says; refused, inside the write's own turn, unless HEAD is the
+	 * local branch `into`. Otherwise the merge's own step, conflicts and operation; then
+	 * the interface is told what may have changed, whether it succeeded or not.
+	 */
+	flowMerge: (id: RepoId, rev: string, into: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("flow_merge", { id, rev, into, opId }, options),
+	/**
+	 * Deletes the flow branch `branch` of repository `id` at the end of a finish: refused,
+	 * inside the write's own turn, unless every branch git flow merges it into contains its
+	 * tip; then a forced delete, `Delete branch NAME`, that undo brings back.
+	 */
+	flowBranchDelete: (id: RepoId, branch: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("flow_branch_delete", { id, branch, opId }, options),
+	/**
+	 * Makes the annotated tag `name` in repository `id` on the commit `target` (a branch,
+	 * remote branch, tag or full commit id) resolves to now, with `message`: a step, `Tag
+	 * BRANCH as NAME`, that undo deletes while the tag is still where it put it. The name is
+	 * untrusted: the core checks it before any Git command sees it.
+	 */
+	tagCreate: (id: RepoId, name: string, target: string, message: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("tag_create", { id, name, target, message, opId }, options),
+	/**
+	 * Pushes tag `name` of repository `id` to the active remote, never forced: a Push step,
+	 * `Push tag NAME`, that cannot be undone and ends undo for the steps before it. Its
+	 * progress, cancelling and what follows it are those of `commands::remote::push`.
+	 */
+	pushTag: (id: RepoId, name: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push_tag", { id, name, opId }, options),
 	/** Repository `id`'s steps, newest first, and what Cmd+Z means there. */
 	stepsList: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<StepList_Serialize>("steps_list", { id }, options),
 	/** What undoing the step Cmd+Z means would do, every check run; or why it cannot be done. */
@@ -685,6 +735,11 @@ export type CannotUndo =
  */
 "AddressHeldPassword" | 
 /**
+ *  Set up git flow: its settings are changed in the Git flow settings dialog, not
+ *  undone.
+ */
+"ChangedInSettings" | 
+/**
  *  The remote's name is outside memegit's name rule (Git allows `team/fork`), so the
  *  step kept no name to undo it by.
  */
@@ -1071,6 +1126,169 @@ export type FileDiff_Serialize = {
 	 */
 	stamp: string,
 };
+
+/**
+ *  What is left of finishing a git flow branch, worked out from the repository as it is
+ *  now: the settings, the references and which commit contains which. Nothing about a
+ *  finish in progress is kept anywhere else.
+ */
+export type FinishPlan = FinishPlan_Serialize | FinishPlan_Deserialize;
+
+/**
+ *  What is left of finishing a git flow branch, worked out from the repository as it is
+ *  now: the settings, the references and which commit contains which. Nothing about a
+ *  finish in progress is kept anywhere else.
+ */
+export type FinishPlan_Deserialize = {
+	/**  The kind of the branch. */
+	kind: FlowKind,
+	/**  What follows the branch's prefix: `1.4.0`, `login`. */
+	name: string,
+	/**  The branch's short name: `release/1.4.0`. */
+	branch: string,
+	/**  The production branch the settings name. */
+	production: string,
+	/**  The development branch the settings name. */
+	development: string,
+	/**
+	 *  The tag a release or hotfix is finished with (the version tag prefix followed by
+	 *  its name), whether or not it exists; `None` for a feature.
+	 */
+	tag?: string | null,
+	/**  What is left to do, in order. */
+	steps: FinishStep[],
+	/**
+	 *  What is already done, in the order of the steps it stands for: `merged into main`,
+	 *  `tag 1.4.0 exists`.
+	 */
+	done: string[],
+	/**  Why none of the steps can run now; `None` when they can. */
+	refusal?: string | null,
+	/**  What is said without refusing: a branch merged into that is behind its upstream. */
+	notes: string[],
+};
+
+/**
+ *  What is left of finishing a git flow branch, worked out from the repository as it is
+ *  now: the settings, the references and which commit contains which. Nothing about a
+ *  finish in progress is kept anywhere else.
+ */
+export type FinishPlan_Serialize = {
+	/**  The kind of the branch. */
+	kind: FlowKind,
+	/**  What follows the branch's prefix: `1.4.0`, `login`. */
+	name: string,
+	/**  The branch's short name: `release/1.4.0`. */
+	branch: string,
+	/**  The production branch the settings name. */
+	production: string,
+	/**  The development branch the settings name. */
+	development: string,
+	/**
+	 *  The tag a release or hotfix is finished with (the version tag prefix followed by
+	 *  its name), whether or not it exists; `None` for a feature.
+	 */
+	tag: string | null,
+	/**  What is left to do, in order. */
+	steps: FinishStep[],
+	/**
+	 *  What is already done, in the order of the steps it stands for: `merged into main`,
+	 *  `tag 1.4.0 exists`.
+	 */
+	done: string[],
+	/**  Why none of the steps can run now; `None` when they can. */
+	refusal: string | null,
+	/**  What is said without refusing: a branch merged into that is behind its upstream. */
+	notes: string[],
+};
+
+/**
+ *  One step of finishing a git flow branch, run by the interface through the app's own
+ *  writes.
+ */
+export type FinishStep = 
+/**  Switch to local branch `branch` (its short name). */
+({ Switch: {
+	branch: string,
+} }) & { Delete?: never; Merge?: never; Tag?: never } | 
+/**
+ *  Merge `rev`, the flow branch's full reference name, into `into` (a short name), the
+ *  branch HEAD is on by then: the merge is refused when it is not; always a merge
+ *  commit.
+ */
+({ Merge: {
+	rev: string,
+	into: string,
+} }) & { Delete?: never; Switch?: never; Tag?: never } | 
+/**
+ *  Make the annotated tag `name` on the commit `target` (the production branch's full
+ *  reference name) resolves to when the step runs; `branch` is that branch's short name.
+ */
+({ Tag: {
+	name: string,
+	branch: string,
+	target: string,
+} }) & { Delete?: never; Merge?: never; Switch?: never } | 
+/**
+ *  Delete the flow branch `branch` (its short name), once the core has checked it is
+ *  merged everywhere it must be.
+ */
+({ Delete: {
+	branch: string,
+} }) & { Merge?: never; Switch?: never; Tag?: never };
+
+/**  The git flow settings of a repository, as set, with what they make of it. */
+export type Flow = {
+	/**  `gitflow.branch.master`, as set; empty when unset. */
+	production: string,
+	/**  `gitflow.branch.develop`, as set; empty when unset. */
+	development: string,
+	/**  `gitflow.prefix.feature`, as set; empty when unset. */
+	feature: string,
+	/**  `gitflow.prefix.release`, as set; empty when unset. */
+	release: string,
+	/**  `gitflow.prefix.hotfix`, as set; empty when unset. */
+	hotfix: string,
+	/**  `gitflow.prefix.versiontag`; empty when unset or set to nothing. */
+	version_tag: string,
+	/**  Whether the settings are complete and their branches exist. */
+	state: FlowState,
+};
+
+/**  The kinds of branch git flow starts and finishes. */
+export type FlowKind = "Feature" | "Release" | "Hotfix";
+
+/**  The git flow settings the person chose: the two branches and the prefixes. */
+export type FlowSettings = {
+	/**  The production branch (`gitflow.branch.master`): a local branch that exists. */
+	production: string,
+	/**  The development branch (`gitflow.branch.develop`): a local branch that exists. */
+	development: string,
+	/**  The prefix of feature branches (`gitflow.prefix.feature`). */
+	feature: string,
+	/**  The prefix of release branches (`gitflow.prefix.release`). */
+	release: string,
+	/**  The prefix of hotfix branches (`gitflow.prefix.hotfix`). */
+	hotfix: string,
+	/**  The prefix of version tags (`gitflow.prefix.versiontag`); may be empty. */
+	version_tag: string,
+};
+
+/**  What the git flow settings make of a repository. */
+export type FlowState = 
+/**
+ *  Both branches are set, differ and exist, and neither begins with a feature,
+ *  release or hotfix prefix; those prefixes are set, none begins with another; every
+ *  name and prefix can be a reference name Git cannot read as an option.
+ */
+"Ready" | 
+/**
+ *  All of `Ready` holds except that this branch does not exist (the production branch
+ *  when neither does).
+ */
+{ MissingBranch: string } | 
+/**  Anything else, with at least one branch key set. */
+"Incomplete";
 
 /**  A forced push, as the person confirmed it: see [`RepoWriter::push`]. */
 export type ForcedPush = {
@@ -1636,7 +1854,7 @@ export type Person = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "RebaseInteractive" | "RebaseInteractiveRoot" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "MergeTool" | "MergeToolNoBackup" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef";
+export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "RebaseInteractive" | "RebaseInteractiveRoot" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "MergeTool" | "MergeToolNoBackup" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {
@@ -1857,6 +2075,11 @@ export type RebaseCommit_Deserialize = {
 	/**  The whole message, as stored (bytes that are not UTF-8 replaced). */
 	message: string,
 	/**
+	 *  Whether the message as stored is UTF-8: when it is not, `message` is not its bytes,
+	 *  and a message typed from it is saved as UTF-8.
+	 */
+	utf8: boolean,
+	/**
 	 *  The first remote-tracking branch, in the order of [`RebaseList::published_on`],
 	 *  that reaches this commit; `None` when none does.
 	 */
@@ -1873,6 +2096,11 @@ export type RebaseCommit_Serialize = {
 	subject: string,
 	/**  The whole message, as stored (bytes that are not UTF-8 replaced). */
 	message: string,
+	/**
+	 *  Whether the message as stored is UTF-8: when it is not, `message` is not its bytes,
+	 *  and a message typed from it is saved as UTF-8.
+	 */
+	utf8: boolean,
 	/**
 	 *  The first remote-tracking branch, in the order of [`RebaseList::published_on`],
 	 *  that reaches this commit; `None` when none does.
@@ -1902,8 +2130,10 @@ export type RebaseLine_Deserialize = {
 	id: string,
 	action: RebaseAction,
 	/**
-	 *  The new message: on a `Reword` line, and on a line others are squashed into (the
-	 *  joined message). `None` everywhere else.
+	 *  The new message: on a `Reword` line, and on a line others are squashed into when
+	 *  the joined message was edited. `None` everywhere else; on a line others are squashed
+	 *  into, `None` is the commits' own messages joined as the dialog prefilled them
+	 *  ([`joined_message`]).
 	 */
 	message?: string | null,
 };
@@ -1914,8 +2144,10 @@ export type RebaseLine_Serialize = {
 	id: string,
 	action: RebaseAction,
 	/**
-	 *  The new message: on a `Reword` line, and on a line others are squashed into (the
-	 *  joined message). `None` everywhere else.
+	 *  The new message: on a `Reword` line, and on a line others are squashed into when
+	 *  the joined message was edited. `None` everywhere else; on a line others are squashed
+	 *  into, `None` is the commits' own messages joined as the dialog prefilled them
+	 *  ([`joined_message`]).
 	 */
 	message: string | null,
 };
@@ -1977,6 +2209,8 @@ export type RebasePlan = RebasePlan_Serialize | RebasePlan_Deserialize;
  */
 export type RebasePlan_Deserialize = {
 	from: RebaseFrom,
+	/**  [`RebaseList::branch`](crate::read::rebase_list::RebaseList::branch) as read. */
+	branch: string,
 	/**  [`RebaseList::tip`](crate::read::rebase_list::RebaseList::tip) as read. */
 	tip: string,
 	/**  [`RebaseList::base`](crate::read::rebase_list::RebaseList::base) as read. */
@@ -1990,6 +2224,8 @@ export type RebasePlan_Deserialize = {
  */
 export type RebasePlan_Serialize = {
 	from: RebaseFrom,
+	/**  [`RebaseList::branch`](crate::read::rebase_list::RebaseList::branch) as read. */
+	branch: string,
 	/**  [`RebaseList::tip`](crate::read::rebase_list::RebaseList::tip) as read. */
 	tip: string,
 	/**  [`RebaseList::base`](crate::read::rebase_list::RebaseList::base) as read. */
@@ -2007,10 +2243,19 @@ export type RebaseStart = {
 	subject: string,
 };
 
-/**  How far a stopped rebase has come: it stopped at commit `number` of `total`. */
+/**
+ *  How far a stopped rebase has come: it stopped at commit `number` of `total`. For an
+ *  interactive rebase the app started, these count the dialog's lines from the oldest,
+ *  each line once (a joined or dropped one too).
+ */
 export type RebaseStep = {
 	number: number,
 	total: number,
+	/**
+	 *  Whether skipping the commit it stopped at also drops the commits joined into it
+	 *  (an interactive rebase the app started only).
+	 */
+	drops_joined: boolean,
 };
 
 /**  What a reference label stands for. */
@@ -2087,6 +2332,11 @@ export type Refs_Deserialize = {
 	 *  references read built by hand may leave it out.
 	 */
 	remote_addresses?: RemoteAddress_Deserialize[],
+	/**
+	 *  The git flow settings: see [`flow`](super::flow). `None` when neither of its branch keys
+	 *  is set. Left out when `None`, so a references read built by hand may leave it out.
+	 */
+	flow?: Flow | null,
 };
 
 /**  Every reference the sidebar shows. Lists are sorted by name; stashes newest first. */
@@ -2122,6 +2372,11 @@ export type Refs_Serialize = {
 	 *  references read built by hand may leave it out.
 	 */
 	remote_addresses?: RemoteAddress_Serialize[],
+	/**
+	 *  The git flow settings: see [`flow`](super::flow). `None` when neither of its branch keys
+	 *  is set. Left out when `None`, so a references read built by hand may leave it out.
+	 */
+	flow?: Flow,
 };
 
 /**  Where a configured remote points, for its line's tip and the `Change address…` dialog. */
@@ -2535,7 +2790,9 @@ export type StepInfo_Serialize = {
 };
 
 /**  What kind of write a step is. */
-export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "MergeTool" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "WorktreeAdd" | "WorktreeRemove" | "Undo";
+export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "MergeTool" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "WorktreeAdd" | "WorktreeRemove" | "FlowSetup" | 
+/**  An annotated tag (`tag_create`). */
+"Tag" | "Undo";
 
 /**  A repository's steps, newest first, and what Cmd+Z means. */
 export type StepList = StepList_Serialize | StepList_Deserialize;

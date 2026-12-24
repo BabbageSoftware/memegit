@@ -18,6 +18,8 @@ export type Line = {
   subject: string;
   /** The commit's own message. */
   message: string;
+  /** Whether the commit's message as stored is UTF-8 (`message` is then its bytes). */
+  utf8: boolean;
   action: RebaseAction;
   /** The message typed in this line's field: a reword's, or a joined one's (`key` says which joining). */
   typed: Typed | null;
@@ -38,7 +40,7 @@ export const EMPTY_MESSAGE = "A reworded or squashed commit needs a message.";
 export const UNCHANGED = "Nothing would change: choose an action or move a line first.";
 
 export function initialLines(list: RebaseList): Line[] {
-  return list.commits.map((c) => ({ id: c.id, shortId: c.short_id, subject: c.subject, message: c.message, action: "Pick", typed: null }));
+  return list.commits.map((c) => ({ id: c.id, shortId: c.short_id, subject: c.subject, message: c.message, utf8: c.utf8, action: "Pick", typed: null }));
 }
 
 /** `lines` with line `i` moved one place up (`-1`) or down (`1`); the same array when it cannot move. */
@@ -98,10 +100,30 @@ function fieldKey(lines: Line[], i: number, info = lineInfo(lines)): string {
   return lines[i].action === "Reword" ? "reword" : "";
 }
 
-/** Git's own joining of the messages of line `i` and the lines squashed into it (fixups left out), oldest first. */
+// Lines holding nothing but white space at the start of a message, and white space at its
+// end: the same characters the core takes out of a joined message.
+const LEADING_BLANK_LINES = /^(?:[ \t\r\f]*\n)+/;
+const TRAILING_SPACE = /[ \t\n\r\f]+$/;
+
+/** The lines whose messages make up line `i`'s field: it, then the lines squashed into it, oldest first. */
+function sources(lines: Line[], i: number, info: Info[]): number[] {
+  return [i, ...info[i].joined.filter((j) => lines[j].action === "Squash")];
+}
+
+/**
+ * Git's own joining of the messages of line `i` and the lines squashed into it (fixups
+ * left out), oldest first: each without its leading blank lines and trailing white space,
+ * a blank line between two. The core joins the commits' stored bytes the same way when
+ * this is left as it is.
+ */
 export function joinedDefault(lines: Line[], i: number, info = lineInfo(lines)): string {
-  const parts = [i, ...info[i].joined.filter((j) => lines[j].action === "Squash")].map((j) => lines[j].message.replace(/\s+$/, ""));
+  const parts = sources(lines, i, info).map((j) => lines[j].message.replace(LEADING_BLANK_LINES, "").replace(TRAILING_SPACE, ""));
   return `${parts.join("\n\n")}\n`;
+}
+
+/** What line `i`'s field started with: its own message for a reword, else the joined one. */
+function startingText(lines: Line[], i: number, key: string, info: Info[]): string {
+  return key === "reword" ? lines[i].message : joinedDefault(lines, i, info);
 }
 
 /**
@@ -113,17 +135,49 @@ export function messageOf(lines: Line[], i: number, info = lineInfo(lines)): str
   if (key === "") return null;
   const typed = lines[i].typed;
   if (typed && typed.key === key) return typed.text;
-  return key === "reword" ? lines[i].message : joinedDefault(lines, i, info);
+  return startingText(lines, i, key, info);
+}
+
+/** Whether line `i`'s field holds text that differs from what it started with. */
+function editedAt(lines: Line[], i: number, info: Info[]): boolean {
+  const key = fieldKey(lines, i, info);
+  const typed = lines[i].typed;
+  return key !== "" && typed !== null && typed.key === key && typed.text !== startingText(lines, i, key, info);
 }
 
 /** Whether a message was typed and differs from what the field started with. */
 export function edited(lines: Line[]): boolean {
   const info = lineInfo(lines);
-  return lines.some((l, i) => {
-    const key = fieldKey(lines, i, info);
-    if (key === "" || !l.typed || l.typed.key !== key) return false;
-    return l.typed.text !== (key === "reword" ? l.message : joinedDefault(lines, i, info));
-  });
+  return lines.some((_, i) => editedAt(lines, i, info));
+}
+
+/**
+ * `lines` with the leading blank lines taken out of line `i`'s field when lines are
+ * joined into it (Git keeps none there), as its field loses the focus; the same array
+ * when there are none.
+ */
+export function tidyMessage(lines: Line[], i: number): Line[] {
+  const info = lineInfo(lines);
+  const typed = lines[i].typed;
+  if (info[i].joined.length === 0 || !typed || typed.key !== fieldKey(lines, i, info)) return lines;
+  const text = typed.text.replace(LEADING_BLANK_LINES, "");
+  if (text === typed.text) return lines;
+  return lines.map((l, j) => (j === i ? { ...l, typed: { ...typed, text } } : l));
+}
+
+/** Whether line `i`'s field is built from a message that is not UTF-8. */
+export function notUtf8(lines: Line[], i: number): boolean {
+  const info = lineInfo(lines);
+  return fieldKey(lines, i, info) !== "" && sources(lines, i, info).some((j) => !lines[j].utf8);
+}
+
+/** The action and message line `i` sends: a reword left as it was is a pick, a joined message left as it was is the core's to join. */
+function sent(lines: Line[], i: number, info: Info[]): { action: RebaseAction; message: string | null } {
+  const line = lines[i];
+  const key = fieldKey(lines, i, info);
+  if (key === "" || !editedAt(lines, i, info)) return { action: line.action === "Reword" ? "Pick" : line.action, message: null };
+  const text = messageOf(lines, i, info) ?? "";
+  return { action: line.action, message: info[i].joined.length > 0 ? text.replace(LEADING_BLANK_LINES, "") : text };
 }
 
 /** How many commits there will be afterwards. */
@@ -140,7 +194,8 @@ export function resultText(lines: Line[]): string {
 /** Whether `lines` differ from the list as read; replaying onto a reference is a change by itself. */
 export function changed(list: RebaseList, lines: Line[], onto: boolean): boolean {
   if (onto) return true;
-  return lines.some((l, i) => l.id !== list.commits[i].id || l.action !== "Pick");
+  const info = lineInfo(lines);
+  return lines.some((l, i) => l.id !== list.commits[i].id || sent(lines, i, info).action !== "Pick");
 }
 
 /** Why `Rebase` is disabled, or null. */
@@ -159,14 +214,19 @@ export function blocker(list: RebaseList, lines: Line[], onto: boolean): string 
   return null;
 }
 
-/** What `Rebase` sends: the lines newest first, each message as typed, byte for byte. */
+/**
+ * What `Rebase` sends: the lines newest first, each edited message as typed, byte for
+ * byte. Nothing is sent that was not edited: a reword left as it was is a pick, and a
+ * joined message left as it was is joined by the core from the commits' stored bytes.
+ */
 export function toPlan(list: RebaseList, from: RebaseFrom, lines: Line[]): RebasePlan {
   const info = lineInfo(lines);
   return {
     from,
+    branch: list.branch,
     tip: list.tip,
     base: list.base,
-    lines: lines.map((l, i) => ({ id: l.id, action: l.action, message: messageOf(lines, i, info) })),
+    lines: lines.map((l, i) => ({ id: l.id, ...sent(lines, i, info) })),
   };
 }
 

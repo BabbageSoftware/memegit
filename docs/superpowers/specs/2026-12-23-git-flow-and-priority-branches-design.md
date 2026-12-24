@@ -463,7 +463,8 @@ My calls, made against the code as it is after Part 1 and the worktrees work:
 - A finish holds the repository's write gate from its first step to its last: no other write
   from the app starts between two steps.
 - Whether a branch contains another is read over at most 10,000 commits; past that the merge is
-  listed and Git decides.
+  listed and Git decides. The delete, past that limit, asks Git itself
+  (`git merge-base --is-ancestor`), so a branch that is merged is never called unmerged.
 - A development branch made from the active remote's branch tracks it when Git's own
   `branch.autoSetupMerge` says so (Git's default), as every branch the app makes from a remote
   branch.
@@ -474,6 +475,47 @@ My calls, made against the code as it is after Part 1 and the worktrees work:
 - The setup dialog says three more things under its fields: `The production and development
   branches must be two different branches.`, `A prefix cannot be empty.`, and the core's own
   refusals of a name or prefix that cannot be a reference name.
+
+## Settled during the build of Part 2
+
+My calls, made while the six tasks were built and reviewed:
+
+- The production and the development branch cannot begin with the feature, release or hotfix
+  prefix: such settings read as not set up, set up refuses them
+  (`The production branch cannot begin with the release prefix.`), and those two branches are
+  never offered a finish. Without this a production branch named `release/prod` could be
+  finished, and deleted, as a release.
+- Set up asks the core to check the settings before it creates the development branch: a
+  setting that is refused creates nothing. A dialog that was closed starts no further write, and
+  a refusal that arrives after it closed is shown as a notice.
+- Two prefixes that overlap are refused by name:
+  `The feature and release prefixes overlap: one begins with the other.`
+- A set up refused before Git ran has nothing to undo; one that ran says, on the timeline,
+  `cannot be undone: change it in Git flow settings`.
+- With no `main`, no `master` and no current branch, the production default is the first local
+  branch.
+- A second press on the `Git flow` button closes its menu.
+- The tag is made with `git tag -a --cleanup=whitespace -F - --end-of-options NAME TARGET^{commit}`:
+  the message is kept as written (a line beginning with `#` is not a comment), and the tag is
+  put on the commit, never on another tag.
+- The finish's merge says where it merges: it is refused unless the current branch is the one
+  the plan merges into (`NAME is not the current branch any more. Finish again: it carries on
+  from where things are.`). The current branch can change under a finish from a terminal.
+- The plan for a branch that is not there is an error, in the words of Delete branch
+  (`There is no branch named “NAME”.`). What is already done is listed in step order.
+- The finish dialog asks for the plan again whenever the references or the status change, and
+  keeps what was typed. The tag's message is `Release NAME` or `Hotfix NAME` by default.
+- A finish that was stopped by a failure, a cancel or a conflict says so in one notice with a
+  button that opens the finish again, from any tab. Closing the repository's tab while a finish
+  runs ends it after the step in flight, with no notice; the question asked before closing says
+  `The finish stops there.`
+- Set up and the three starts show the command preview of their write. Finish shows none: it is
+  several writes, each with its own.
+- Set up puts the two branches on the priority list unless the repository was already set up
+  before it: a repository whose settings were missing, incomplete or naming a missing branch
+  gets both; one that was set up keeps its list, plus a branch newly named.
+- React is built into a chunk of its own, loaded with the page, so that no single file of the
+  interface passes the build tool's size warning.
 
 ## Left to the builder
 

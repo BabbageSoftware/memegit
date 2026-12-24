@@ -31,6 +31,8 @@ const commands = vi.hoisted(() => ({
   status: vi.fn(),
   fileRead: vi.fn(),
   mergeToolName: vi.fn(() => Promise.resolve(null)),
+  // A finish's first step.
+  branchSwitch: vi.fn(),
 }));
 const changed = vi.hoisted(() => ({ listeners: [] as ((e: { payload: unknown }) => void)[] }));
 vi.mock("./ipc/bindings", () => ({
@@ -66,7 +68,9 @@ import App from "./App";
 import { clearNotices, notifyError, notifyInfo } from "./features/oplog/Notice";
 import { CommitBox } from "./features/changes/CommitBox";
 import { clearDrafts, getDraft, setDraft } from "./features/conflicts/drafts";
+import { runFinish } from "./features/flow/finish";
 import { runWrite } from "./features/layout/writeGate";
+import type { Workbench } from "./features/refs/actions";
 import { priorityOf } from "./features/priority/priority";
 import { passArming } from "./test/clock";
 
@@ -312,7 +316,8 @@ test("closing a tab with unsaved conflict edits, a live shell and a running writ
   expect(dialog.textContent).toContain("Close proj?");
   expect(dialog.textContent).toContain("src/a.txt");
   expect(dialog.textContent).toContain("shell");
-  expect(dialog.textContent).toContain("Committing");
+  expect(dialog.textContent).toContain("“Committing” has not finished; its result will not be shown");
+  expect(dialog.textContent).not.toContain("The finish stops there.");
   // Cancelled: nothing is closed or forgotten.
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await tick();
@@ -327,6 +332,36 @@ test("closing a tab with unsaved conflict edits, a live shell and a running writ
   await tick();
   expect(commands.repoClose).toHaveBeenCalledWith(4);
   await act(async () => finish());
+});
+
+test("closing a tab while a finish holds its gate says the finish stops there", async () => {
+  await openProj();
+  let switched!: () => void;
+  commands.branchSwitch.mockReturnValue(new Promise<null>((r) => (switched = () => r(null))));
+  const plan = {
+    kind: "Release" as const,
+    name: "1.4.0",
+    branch: "release/1.4.0",
+    production: "main",
+    development: "develop",
+    tag: "1.4.0",
+    steps: [{ Switch: { branch: "main" } }, { Switch: { branch: "develop" } }],
+    done: [],
+    refusal: null,
+    notes: [],
+  };
+  const finished = runFinish({ repoId: 4 } as Workbench, plan, "Release 1.4.0");
+  await tick();
+  fireEvent.click(screen.getByTitle("Close proj"));
+  await tick();
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog.textContent).toContain("“Switching to main” has not finished; its result will not be shown. The finish stops there.");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await tick();
+  await act(async () => {
+    switched();
+    await finished;
+  });
 });
 
 test("the header's repository name and HEAD are cut to their room", async () => {

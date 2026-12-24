@@ -7,6 +7,7 @@ pub mod clone_url;
 mod commit_ops;
 pub mod conflict_ops;
 pub mod env;
+pub mod flow_ops;
 pub mod github_remote;
 pub mod history_ops;
 mod index_ops;
@@ -21,6 +22,7 @@ pub mod remote_manage;
 pub mod remote_ops;
 pub mod runner;
 pub mod stash_ops;
+pub mod tag_ops;
 mod undo_ops;
 pub mod worktree_ops;
 

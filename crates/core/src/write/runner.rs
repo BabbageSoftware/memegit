@@ -392,15 +392,17 @@ impl GitRunner {
         };
         child.disarm();
 
+        let mut stdout_text = String::from_utf8_lossy(&stdout).into_owned();
+        // Git prints a commit's summary on stdout, and on stderr when a step fails.
+        let stderr = if hide_subjects {
+            stdout_text = without_subjects(&stdout_text);
+            without_subjects(&stderr)
+        } else {
+            stderr
+        };
         let entry = match &log_output_as {
             Some(words) => log(exit_code, words),
-            None => {
-                let mut stdout_text = String::from_utf8_lossy(&stdout).into_owned();
-                if hide_subjects {
-                    stdout_text = without_subjects(&stdout_text);
-                }
-                log(exit_code, &format!("{stdout_text}{stderr}"))
-            }
+            None => log(exit_code, &format!("{stdout_text}{stderr}")),
         };
         if let Some(code) = exit_code.filter(|c| ok_codes.contains(c)) {
             return Ok(GitOutput {

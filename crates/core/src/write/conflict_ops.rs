@@ -61,7 +61,7 @@ impl RepoWriter {
                 )));
             }
             let mut cmd = GitCmd::new([command(kind), "--continue"]);
-            let _message = rebase_interactive::finishing(turn.repo(), kind, &mut cmd);
+            let _message = rebase_interactive::finishing(turn.repo(), kind, false, &mut cmd);
             run_may_stop(turn, cmd).await
         })
         .await
@@ -86,7 +86,7 @@ impl RepoWriter {
                 ));
             }
             let mut cmd = GitCmd::new([command(kind), "--skip"]);
-            let _message = rebase_interactive::finishing(turn.repo(), kind, &mut cmd);
+            let _message = rebase_interactive::finishing(turn.repo(), kind, true, &mut cmd);
             run_may_stop(turn, cmd).await
         })
         .await

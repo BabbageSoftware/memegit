@@ -83,6 +83,18 @@ export function BranchIcon({ className }: IconProps) {
   );
 }
 
+/** A line that parts in two and meets again, each end a small circle: git flow's branches leaving and coming back. */
+export function FlowIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <circle cx="3" cy="8" r="1.5" />
+      <circle cx="13" cy="8" r="1.5" />
+      <path d="M4.5 8C6 8 6 4.5 8 4.5S10 8 11.5 8" />
+      <path d="M4.5 8C6 8 6 11.5 8 11.5S10 8 11.5 8" />
+    </Svg>
+  );
+}
+
 /** An arrow going down into a tray. */
 export function StashIcon({ className }: IconProps) {
   return (

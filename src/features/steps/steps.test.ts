@@ -175,6 +175,7 @@ test("state words for every state", () => {
   expect(says({ undo: { Cannot: { TooLarge: { megabytes: 312 } } } })).toBe("cannot be undone: too large to keep a copy (312 MB)");
   expect(says({ undo: { Cannot: { TooManyFiles: { files: 6200 } } } })).toBe("cannot be undone: too many files to keep a copy (6200 files)");
   expect(says({ undo: { Cannot: "LeftThisMachine" } })).toBe("cannot be undone: left this machine");
+  expect(says({ undo: { Cannot: "ChangedInSettings" } })).toBe("cannot be undone: change it in Git flow settings");
   expect(says({ undo: "CanBeUndone", waiting: "Push" })).toBe("everything before the push is published; undo stops here");
   expect(says({ undo: "CanBeUndone", waiting: "StepAbove" })).toBe("undo the step above first");
   expect(says({ undo: "CanBeUndone", waiting: { Operation: "CherryPick" } })).toBe("finish or abort the cherry-pick first");
@@ -200,6 +201,7 @@ test("state words for every state", () => {
   expect(cannotText("DataGone")).toBe("the data is gone (Git removed it)");
   expect(cannotText("NotSupported")).toBe("not supported here");
   expect(cannotText("NoCopy")).toBe("memegit could not keep a copy");
+  expect(cannotText("ChangedInSettings")).toBe("change it in Git flow settings");
 
   expect(waitText("StepAbove")).toBe("undo the step above first");
   expect(waitText("Push")).toBe("everything before the push is published; undo stops here");

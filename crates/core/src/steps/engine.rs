@@ -159,7 +159,8 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
         | K::RemoteSetAddress
         | K::RemoteRemove
         | K::WorktreeAdd
-        | K::WorktreeRemove => Some(refs::plan),
+        | K::WorktreeRemove
+        | K::Tag => Some(refs::plan),
         K::Stage
         | K::Unstage
         | K::StageLines
@@ -170,12 +171,12 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
         | K::MarkResolved
         | K::MergeTool => Some(files::plan),
         K::ResetMixed | K::ResetHard | K::StashApply | K::StashPop => Some(mixed::plan),
-        K::Fetch | K::Push | K::Undo | K::Continue | K::Skip | K::Abort => None,
+        K::Fetch | K::Push | K::Undo | K::Continue | K::Skip | K::Abort | K::FlowSetup => None,
     }
 }
 
 /// Every kind, in declaration order.
-const ALL_KINDS: [StepKind; 42] = {
+const ALL_KINDS: [StepKind; 44] = {
     use StepKind as K;
     [
         K::Stage,
@@ -219,6 +220,8 @@ const ALL_KINDS: [StepKind; 42] = {
         K::RemoteRemove,
         K::WorktreeAdd,
         K::WorktreeRemove,
+        K::FlowSetup,
+        K::Tag,
         K::Undo,
     ]
 };
@@ -303,6 +306,9 @@ fn cannot_sentence(reason: &CannotUndo) -> String {
         CannotUndo::NoCopy => "Cannot be undone: memegit could not keep what undo needs.".into(),
         CannotUndo::AddressHeldPassword => {
             "The old address held a password. It was not kept.".into()
+        }
+        CannotUndo::ChangedInSettings => {
+            "Cannot be undone here: change it in Git flow settings.".into()
         }
         CannotUndo::NameOutsideRule => {
             "Cannot be undone: the remote's name is outside memegit's name rule, so memegit \
@@ -415,7 +421,8 @@ fn head_free(spec: &StepSpec) -> bool {
         | StepKind::RemoteSetAddress
         | StepKind::RemoteRemove
         | StepKind::WorktreeAdd
-        | StepKind::WorktreeRemove => true,
+        | StepKind::WorktreeRemove
+        | StepKind::Tag => true,
         _ => false,
     }
 }

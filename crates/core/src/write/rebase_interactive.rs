@@ -24,7 +24,18 @@
 //! the run finishes, the folder is deleted. A folder left at `memegit-rebase` by an app
 //! killed during a run is found by that fixed name: moved into `rebase-merge` by the next
 //! continue or skip when the rebase is stopped, else deleted by the next interactive
-//! rebase, continue, skip or abort.
+//! rebase, continue, skip or abort. A writer made for the repository (the app opening it)
+//! deletes it when no rebase is in progress; when one is (Git carries on after the app is
+//! killed: it runs in its own session), the folder is remembered, in memory, and the first
+//! status read that finds no operation in progress deletes it ([`forget_leftover`]).
+//!
+//! The todo list keeps the dialog's order, oldest first, with each `drop` where the
+//! dialog shows it, so Git's own count of the commands done (`rebase-merge/msgnum`) is the
+//! dialog's line, counted from the oldest. A commit that becomes empty when replayed is
+//! kept, as an empty commit (`--empty=keep`), so lines joined into it join it as shown.
+//! Skipping a stopped commit that others are joined into ([`finishing`]) turns the
+//! `fixup` lines after it into `drop` lines first: they go with it, as Git would otherwise
+//! join them into the commit before it.
 //!
 //! Continue and skip ([`finishing`]) find that folder in `rebase-merge` and, before Git runs,
 //! write the message the stopped commit must keep (the commit's own message for a `pick`,
@@ -70,8 +81,10 @@ pub struct RebaseLine {
     /// The commit's full id.
     pub id: String,
     pub action: RebaseAction,
-    /// The new message: on a `Reword` line, and on a line others are squashed into (the
-    /// joined message). `None` everywhere else.
+    /// The new message: on a `Reword` line, and on a line others are squashed into when
+    /// the joined message was edited. `None` everywhere else; on a line others are squashed
+    /// into, `None` is the commits' own messages joined as the dialog prefilled them
+    /// ([`joined_message`]).
     pub message: Option<String>,
 }
 
@@ -91,6 +104,8 @@ impl std::fmt::Debug for RebaseLine {
 #[derive(Deserialize, specta::Type, Clone, PartialEq, Eq, Debug)]
 pub struct RebasePlan {
     pub from: RebaseFrom,
+    /// [`RebaseList::branch`](crate::read::rebase_list::RebaseList::branch) as read.
+    pub branch: String,
     /// [`RebaseList::tip`](crate::read::rebase_list::RebaseList::tip) as read.
     pub tip: String,
     /// [`RebaseList::base`](crate::read::rebase_list::RebaseList::base) as read.
@@ -145,6 +160,7 @@ fn steering_config() -> Vec<(String, String)> {
     vec![
         ("commit.cleanup".into(), "verbatim".into()),
         ("rebase.updateRefs".into(), "false".into()),
+        ("rebase.rebaseMerges".into(), "false".into()),
     ]
 }
 
@@ -183,6 +199,8 @@ impl RepoWriter {
             let repo = turn.repo();
             let git_dir = repo.git_dir().to_path_buf();
             let staging = git_dir.join(STAGING);
+            // From here the folder is this run's: no status read may take it for a leftover.
+            leftovers().remove(&git_dir);
             remove_folder(&staging);
             write_folder(&staging, &prepared)?;
 
@@ -192,7 +210,8 @@ impl RepoWriter {
                 "--interactive",
                 "--no-autosquash",
                 "--no-autostash",
-                "--empty=drop",
+                "--no-rebase-merges",
+                "--empty=keep",
             ];
             match &upstream {
                 Some(id) => args.extend(["--end-of-options", id.as_str()]),
@@ -242,22 +261,15 @@ fn prepare(repo: &Repo, plan: &RebasePlan) -> Result<Prepared> {
     let invalid = || CoreError::new(ErrorKind::Internal, "The rebase plan is not valid.");
 
     // Each kept line that is not joined into another starts a group; the lines joined
-    // into it follow.
-    struct Group<'a> {
-        target: (ObjectId, &'a RebaseLine),
-        joined: Vec<(ObjectId, &'a RebaseLine)>,
-    }
-    let mut groups: Vec<Group> = Vec::new();
-    let mut dropped = Vec::new();
-    for (id, line) in &lines {
+    // into it follow, with dropped lines between them where the dialog shows them.
+    let mut joined_into: Vec<Vec<usize>> = vec![Vec::new(); lines.len()];
+    let mut current = None;
+    for (i, (id, line)) in lines.iter().enumerate() {
         match line.action {
-            RebaseAction::Drop => dropped.push(*id),
-            RebaseAction::Pick | RebaseAction::Reword => groups.push(Group {
-                target: (*id, line),
-                joined: Vec::new(),
-            }),
-            RebaseAction::Squash | RebaseAction::Fixup => match groups.last_mut() {
-                Some(group) => group.joined.push((*id, line)),
+            RebaseAction::Drop => {}
+            RebaseAction::Pick | RebaseAction::Reword => current = Some(i),
+            RebaseAction::Squash | RebaseAction::Fixup => match current {
+                Some(t) => joined_into[t].push(i),
                 None => {
                     return Err(refused(format!(
                         "Commit {} has nothing below it to join into.",
@@ -267,53 +279,109 @@ fn prepare(repo: &Repo, plan: &RebasePlan) -> Result<Prepared> {
             },
         }
     }
-    if groups.is_empty() {
+    if current.is_none() {
         return Err(refused(NOTHING_LEFT));
     }
 
+    let gix = repo.gix_for_read()?;
     let mut todo = String::new();
     let mut messages = Vec::new();
-    for group in &groups {
-        let (id, line) = group.target;
-        let squashed = group
-            .joined
-            .iter()
-            .any(|(_, l)| l.action == RebaseAction::Squash);
-        if group.joined.iter().any(|(_, l)| l.message.is_some()) {
-            return Err(invalid());
-        }
-        let message = match (line.action, squashed, &line.message) {
-            (_, true, Some(m)) | (RebaseAction::Reword, false, Some(m)) => Some(m),
-            (_, true, None) | (RebaseAction::Reword, false, None) => {
-                return Err(refused(EMPTY_MESSAGE));
+    for (i, (id, line)) in lines.iter().enumerate() {
+        match line.action {
+            RebaseAction::Drop => todo.push_str(&format!("drop {id}\n")),
+            RebaseAction::Squash | RebaseAction::Fixup => {
+                if line.message.is_some() {
+                    return Err(invalid());
+                }
+                // The message is the target's (as it was, or as typed): every joined line
+                // is a fixup to Git.
+                todo.push_str(&format!("fixup {id}\n"));
             }
-            (_, false, Some(_)) => return Err(invalid()),
-            (_, false, None) => None,
-        };
-        match message {
-            Some(m) if m.trim().is_empty() => return Err(refused(EMPTY_MESSAGE)),
-            Some(m) => {
-                messages.push((id, m.as_bytes().to_vec()));
-                todo.push_str(&format!("reword {id}\n"));
+            RebaseAction::Pick | RebaseAction::Reword => {
+                let joined = &joined_into[i];
+                let squashed = joined
+                    .iter()
+                    .any(|j| lines[*j].1.action == RebaseAction::Squash);
+                let message: Option<Vec<u8>> = match (line.action, squashed, &line.message) {
+                    (_, true, Some(m)) | (RebaseAction::Reword, false, Some(m)) => {
+                        if m.trim().is_empty() {
+                            return Err(refused(EMPTY_MESSAGE));
+                        }
+                        // Git keeps no leading blank line in a message a `fixup` follows:
+                        // the dialog takes them out before sending.
+                        if !joined.is_empty() && leading_blank_line(m.as_bytes()) {
+                            return Err(invalid());
+                        }
+                        Some(m.as_bytes().to_vec())
+                    }
+                    (RebaseAction::Reword, false, None) => return Err(refused(EMPTY_MESSAGE)),
+                    (_, true, None) => {
+                        let mut ids = vec![*id];
+                        ids.extend(
+                            joined
+                                .iter()
+                                .filter(|j| lines[**j].1.action == RebaseAction::Squash)
+                                .map(|j| lines[*j].0),
+                        );
+                        Some(joined_message(&gix, &ids)?)
+                    }
+                    (_, false, Some(_)) => return Err(invalid()),
+                    (_, false, None) => None,
+                };
+                match message {
+                    Some(bytes) => {
+                        messages.push((*id, bytes));
+                        todo.push_str(&format!("reword {id}\n"));
+                    }
+                    None => todo.push_str(&format!("pick {id}\n")),
+                }
             }
-            None => todo.push_str(&format!("pick {id}\n")),
         }
-        for (joined, _) in &group.joined {
-            // The message is the target's (as it was, or as typed): every joined line is
-            // a fixup to Git.
-            todo.push_str(&format!("fixup {joined}\n"));
-        }
-    }
-    // At the end, where no fixup can follow them: Git needs no drop line, but
-    // `rebase.missingCommitsCheck` wants every commit named.
-    for id in dropped {
-        todo.push_str(&format!("drop {id}\n"));
     }
     Ok(Prepared {
         base: look.base,
         todo,
         messages,
     })
+}
+
+/// Whether `message` starts with a line holding nothing but white space.
+fn leading_blank_line(message: &[u8]) -> bool {
+    let line = message.split(|b| *b == b'\n').next().unwrap_or_default();
+    message.contains(&b'\n') && line.iter().all(|b| b.is_ascii_whitespace())
+}
+
+/// The messages of `ids` (a target, then the commits squashed into it, oldest first),
+/// joined as the dialog prefills them: each as stored, its leading blank lines and its
+/// trailing white space taken out, a blank line between two, a line break at the end.
+fn joined_message(gix: &gix::Repository, ids: &[ObjectId]) -> Result<Vec<u8>> {
+    let mut parts = Vec::with_capacity(ids.len());
+    for id in ids {
+        let commit = gix
+            .find_commit(*id)
+            .map_err(|e| crate::read::read_error("Could not read a commit.", e))?;
+        let raw = commit.message_raw_sloppy().to_vec();
+        parts.push(trim_message(&raw).to_vec());
+    }
+    let mut joined = parts.join(&b"\n\n"[..]);
+    joined.push(b'\n');
+    Ok(joined)
+}
+
+/// `message` without its leading blank lines and its trailing white space.
+fn trim_message(mut message: &[u8]) -> &[u8] {
+    while leading_blank_line(message) {
+        let at = message
+            .iter()
+            .position(|b| *b == b'\n')
+            .expect("a line break");
+        message = &message[at + 1..];
+    }
+    let end = message
+        .iter()
+        .rposition(|b| !b.is_ascii_whitespace())
+        .map_or(0, |at| at + 1);
+    &message[..end]
 }
 
 /// Whether `plan` was built on what `look` reads now: the same HEAD commit and base, and
@@ -329,7 +397,11 @@ fn same(look: &Look, plan: &RebasePlan) -> bool {
         },
         None => None,
     };
-    if tip != look.tip || base != look.base || plan.lines.len() != look.ids.len() {
+    if plan.branch != look.branch
+        || tip != look.tip
+        || base != look.base
+        || plan.lines.len() != look.ids.len()
+    {
         return false;
     }
     let mut sent = Vec::with_capacity(plan.lines.len());
@@ -411,10 +483,53 @@ pub(crate) fn tidy(git_dir: &Path) {
     }
 }
 
+/// The Git folders where a writer found a run's folder left while a rebase was in
+/// progress, to be removed once none is.
+fn leftovers() -> std::sync::MutexGuard<'static, std::collections::HashSet<PathBuf>> {
+    static LEFTOVERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    LEFTOVERS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// When a writer is made for a repository (the app opens it): a run's folder left by an
+/// app killed during the run is removed when no rebase is in progress, and remembered
+/// for [`forget_leftover`] when one is. One `exists` when there is none.
+pub(crate) fn tidy_at_open(git_dir: &Path) {
+    if !git_dir.join(STAGING).exists() {
+        return;
+    }
+    let mut pending = leftovers();
+    if crate::read::status::in_progress(git_dir).is_some() {
+        pending.insert(git_dir.to_path_buf());
+    } else {
+        remove_folder(&git_dir.join(STAGING));
+    }
+}
+
+/// After a status read that found no operation in progress: removes the folder
+/// [`tidy_at_open`] remembered for `git_dir`. Touches the file system only then.
+pub(crate) fn forget_leftover(git_dir: &Path) {
+    let mut pending = leftovers();
+    if pending.remove(git_dir) {
+        remove_folder(&git_dir.join(STAGING));
+    }
+}
+
 /// What a continue or skip of a stopped rebase the app started is given, so Git keeps the
 /// messages the dialog showed; nothing for any other operation. Writes the message the
 /// stopped commit must keep; the returned guard removes that file once the command ends.
-pub(crate) fn finishing(repo: &Repo, kind: OpKind, cmd: &mut GitCmd) -> Option<MessageFile> {
+///
+/// For a skip (`skip`) of a commit others are joined into, the `fixup` lines that follow
+/// it in Git's todo list become `drop` lines first ([`joined_after_stop`]).
+pub(crate) fn finishing(
+    repo: &Repo,
+    kind: OpKind,
+    skip: bool,
+    cmd: &mut GitCmd,
+) -> Option<MessageFile> {
     let git_dir = repo.git_dir();
     tidy(git_dir);
     if kind != OpKind::Rebase {
@@ -436,6 +551,10 @@ pub(crate) fn finishing(repo: &Repo, kind: OpKind, cmd: &mut GitCmd) -> Option<M
         (MESSAGES_VAR.into(), kept_text),
         (DONE_VAR.into(), done_text),
     ];
+    if skip {
+        drop_joined_after_stop(git_dir);
+        return None;
+    }
     let (command, id) = current_line(&done)?;
     let file = kept.join(id.to_string());
     if file.exists() {
@@ -451,6 +570,70 @@ pub(crate) fn finishing(repo: &Repo, kind: OpKind, cmd: &mut GitCmd) -> Option<M
     let bytes = commit.message_raw_sloppy().to_vec();
     platform::write_private_file(&file, &bytes).ok()?;
     Some(MessageFile(file))
+}
+
+/// Whether the stopped commit of a rebase the app started has commits joined into it,
+/// which a skip drops with it: Git's todo list goes on with `fixup` lines (and `drop`
+/// lines between them) right after a stop at a `pick` or `reword`.
+pub(crate) fn joined_after_stop(git_dir: &Path) -> bool {
+    let rebase = git_dir.join("rebase-merge");
+    if !rebase.join(KEPT).is_dir() {
+        return false;
+    }
+    !joined_lines(&rebase).unwrap_or_default().is_empty()
+}
+
+/// The indexes, in Git's todo list, of the `fixup` lines joined into the stopped commit.
+fn joined_lines(rebase: &Path) -> Option<Vec<usize>> {
+    let (command, _) = current_line(&rebase.join("done"))?;
+    if !matches!(command.as_str(), "pick" | "p" | "reword" | "r") {
+        return Some(Vec::new());
+    }
+    let todo = std::fs::read_to_string(rebase.join("git-rebase-todo")).ok()?;
+    let mut joined = Vec::new();
+    for (i, line) in todo.lines().enumerate() {
+        let word = line.split_whitespace().next().unwrap_or("");
+        match word {
+            "" => {}
+            w if w.starts_with('#') => {}
+            "drop" | "d" => {}
+            "fixup" | "f" | "squash" | "s" => joined.push(i),
+            _ => break,
+        }
+    }
+    Some(joined)
+}
+
+/// Turns the `fixup` lines joined into the stopped commit into `drop` lines.
+fn drop_joined_after_stop(git_dir: &Path) {
+    let rebase = git_dir.join("rebase-merge");
+    let Some(joined) = joined_lines(&rebase).filter(|j| !j.is_empty()) else {
+        return;
+    };
+    let path = rebase.join("git-rebase-todo");
+    let Ok(todo) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let mut text = String::with_capacity(todo.len());
+    for (i, line) in todo.split_inclusive('\n').enumerate() {
+        if joined.contains(&i) {
+            let rest = line
+                .trim_start()
+                .split_once(char::is_whitespace)
+                .map_or("\n", |(_, r)| r);
+            let rest = rest.trim_start_matches([' ', '\t']);
+            // `fixup -C id` or `fixup -c id`: the option goes too.
+            let rest = match rest.split_once(' ') {
+                Some((opt, id)) if opt == "-C" || opt == "-c" => id,
+                _ => rest,
+            };
+            text.push_str("drop ");
+            text.push_str(rest);
+        } else {
+            text.push_str(line);
+        }
+    }
+    let _ = std::fs::write(&path, text);
 }
 
 /// The command word and id of the last line of Git's `done` file: the command the rebase

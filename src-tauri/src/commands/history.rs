@@ -9,7 +9,7 @@
 
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::rebase_interactive::RebasePlan;
-use memegit_core::write::{ConflictSide, MergeToolOutcome, OpOutcome, ResetMode};
+use memegit_core::write::{ConflictSide, FastForward, MergeToolOutcome, OpOutcome, ResetMode};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
@@ -21,7 +21,8 @@ const REFS: &[ChangeScope] = &[ChangeScope::Refs];
 /// The index and the working tree: a conflict resolved.
 const FILES: &[ChangeScope] = &[ChangeScope::Worktree, ChangeScope::Index];
 /// Everything: HEAD moved or files changed.
-const ALL: &[ChangeScope] = &[ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs];
+pub(crate) const ALL: &[ChangeScope] =
+    &[ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs];
 
 /// Creates branch `name` at `start` (branch, remote branch, tag or full commit id),
 /// switching to it when `checkout`.
@@ -132,13 +133,38 @@ pub async fn merge(
     rev: String,
     op_id: Option<String>,
 ) -> Result<OpOutcome, CoreError> {
-    let writer = state.writer(id)?;
     let fast_forward = state.fast_forward();
-    let result = state
-        .run_as_op(op_id.as_deref(), writer.merge(&rev, fast_forward))
-        .await;
-    repo_changed(&app, id, ALL.to_vec());
+    merge_with(&app, &state, id, &rev, fast_forward, op_id.as_deref()).await
+}
+
+/// The body of the merge commands: merges `rev` into HEAD in repository `id`, fast-forwarding
+/// as `fast_forward` says, as operation `op_id` when given, then tells the interface what
+/// may have changed, whether it succeeded or not. Conflicts are an outcome, not an error.
+pub(crate) async fn merge_with(
+    app: &AppHandle,
+    state: &AppState,
+    id: RepoId,
+    rev: &str,
+    fast_forward: FastForward,
+    op_id: Option<&str>,
+) -> Result<OpOutcome, CoreError> {
+    let result = merge_in(state, id, rev, fast_forward, op_id).await;
+    repo_changed(app, id, ALL.to_vec());
     result
+}
+
+/// [`merge_with`] without telling the interface: the write itself.
+pub(crate) async fn merge_in(
+    state: &AppState,
+    id: RepoId,
+    rev: &str,
+    fast_forward: FastForward,
+    op_id: Option<&str>,
+) -> Result<OpOutcome, CoreError> {
+    let writer = state.writer(id)?;
+    state
+        .run_as_op(op_id, writer.merge(rev, fast_forward))
+        .await
 }
 
 /// Rebases the current branch onto `onto` (branch, remote branch, tag or full commit id).

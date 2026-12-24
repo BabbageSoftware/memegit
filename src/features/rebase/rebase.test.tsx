@@ -11,7 +11,7 @@ const confirmMock = vi.hoisted(() => vi.fn(() => Promise.resolve(true)));
 vi.mock("../confirm/confirm", async (original) => ({ ...(await original<typeof import("../confirm/confirm")>()), confirm: confirmMock }));
 
 import { commands, resetBindings } from "../../test/bindings";
-import { refreshStatus } from "../changes/statusStore";
+import { refreshStatus, subscribeStatus } from "../changes/statusStore";
 import type { Workbench } from "../refs/actions";
 import { RebaseDialog } from "./RebaseDialog";
 
@@ -24,10 +24,10 @@ const LIST: RebaseList = {
   tip: id("d"),
   published_on: null,
   commits: [
-    { id: id("d"), short_id: "ddddddd", subject: "Fix the typo in the login error", message: "Fix the typo in the login error\n", remote: null },
-    { id: id("c"), short_id: "ccccccc", subject: "wip", message: "wip\n", remote: null },
-    { id: id("b"), short_id: "bbbbbbb", subject: "Add login form", message: "Add login form\n", remote: null },
-    { id: id("a"), short_id: "aaaaaaa", subject: "debug printing", message: "debug printing\n", remote: null },
+    { id: id("d"), short_id: "ddddddd", subject: "Fix the typo in the login error", message: "Fix the typo in the login error\n", utf8: true, remote: null },
+    { id: id("c"), short_id: "ccccccc", subject: "wip", message: "wip\n", utf8: true, remote: null },
+    { id: id("b"), short_id: "bbbbbbb", subject: "Add login form", message: "Add login form\n", utf8: true, remote: null },
+    { id: id("a"), short_id: "aaaaaaa", subject: "debug printing", message: "debug printing\n", utf8: true, remote: null },
   ],
 };
 
@@ -193,7 +193,7 @@ test("it stays quick with 200 lines", async () => {
     ...LIST,
     commits: Array.from({ length: 200 }, (_, i) => {
       const hex = i.toString(16).padStart(40, "0");
-      return { id: hex, short_id: hex.slice(33), subject: `commit ${i}`, message: `commit ${i}\n`, remote: null };
+      return { id: hex, short_id: hex.slice(33), subject: `commit ${i}`, message: `commit ${i}\n`, utf8: true, remote: null };
     }),
   };
   let start = performance.now();
@@ -209,7 +209,7 @@ test("it stays quick with 200 lines", async () => {
 
 test("the conflict banner says how far a rebase is", async () => {
   const { ConflictBanner } = await import("../conflicts/ConflictBanner");
-  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Rebase", rebase_step: { number: 3, total: 7 } });
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Rebase", rebase_step: { number: 3, total: 7, drops_joined: false } });
   refreshStatus(1);
   render(<ConflictBanner repoId={1} />);
   await settle();
@@ -239,6 +239,98 @@ test("the palette's rebase.interactive lists the commits a rebase can start from
   row.action.run();
   expect(openDialog).toHaveBeenCalledWith({ kind: "RebaseInteractive", from: { Commit: id("b") }, ontoName: null });
   const detachedRefs = { ...refs, head: { Detached: id("a") } };
-  expect(commitPickers({ ...bench, refs: () => detachedRefs as never }, null)[0].disabled).toBe("HEAD is not on a branch");
+  expect(commitPickers({ ...bench, refs: () => detachedRefs as never }, null)[0].disabled).toBe("HEAD is not on a branch. Switch to a branch to rebase its commits interactively.");
   expect(commitPickers({ ...bench, refs: () => ({ ...refs, head: { Unborn: "main" } }) as never }, null)).toEqual([]);
+});
+
+
+test("Rebase stays open, showing it works, until the core answers; a refusal shows inside and keeps everything", async () => {
+  let answer: { resolve: (v: unknown) => void; reject: (e: unknown) => void } = { resolve: () => {}, reject: () => {} };
+  commands.rebaseInteractive.mockImplementation(() => new Promise((resolve, reject) => (answer = { resolve, reject })));
+  await open();
+  fireEvent.change(within(rows()[2]).getByRole("combobox"), { target: { value: "Reword" } });
+  const field = () => screen.getByRole("textbox", { name: "New message for bbbbbbb" }) as HTMLTextAreaElement;
+  fireEvent.change(field(), { target: { value: "Typed\n" } });
+  fireEvent.click(rebaseButton());
+  await settle();
+  const working = screen.getByRole("button", { name: "Rebasing…" }) as HTMLButtonElement;
+  expect(working.disabled).toBe(true);
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => answer.reject({ kind: "GitFailed", message: "The branch changed since you opened this. Open it again.", detail: null }));
+  await settle();
+  expect(screen.getByText("The branch changed since you opened this. Open it again.")).toBeTruthy();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(field().value).toBe("Typed\n");
+  expect((within(rows()[2]).getByRole("combobox") as HTMLSelectElement).value).toBe("Reword");
+  // Pressed again, and Git stops on a conflict: the dialog closes.
+  fireEvent.click(rebaseButton());
+  await settle();
+  await act(async () => answer.resolve("Conflicts"));
+  await settle();
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("a joined field loses its leading blank lines when it loses the focus; a lone reword keeps them", async () => {
+  commands.rebaseInteractive.mockResolvedValue("Done");
+  await open();
+  fireEvent.change(within(rows()[1]).getByRole("combobox"), { target: { value: "Squash" } });
+  const joined = screen.getByRole("textbox", { name: "Joined message for bbbbbbb" }) as HTMLTextAreaElement;
+  fireEvent.change(joined, { target: { value: "\n \nBoth\n" } });
+  expect(joined.value).toBe("\n \nBoth\n");
+  fireEvent.blur(joined);
+  expect(joined.value).toBe("Both\n");
+  fireEvent.change(within(rows()[3]).getByRole("combobox"), { target: { value: "Reword" } });
+  const lone = screen.getByRole("textbox", { name: "New message for aaaaaaa" }) as HTMLTextAreaElement;
+  fireEvent.change(lone, { target: { value: "\n\nLone\n" } });
+  fireEvent.blur(lone);
+  expect(lone.value).toBe("\n\nLone\n");
+  fireEvent.click(rebaseButton());
+  await settle();
+  const plan = commands.rebaseInteractive.mock.calls[0][1];
+  expect(plan.lines[2].message).toBe("Both\n");
+  expect(plan.lines[3].message).toBe("\n\nLone\n");
+  expect(plan.branch).toBe("feature/login");
+});
+
+test("a message that is not UTF-8 is said so above its field", async () => {
+  await open({ ...LIST, commits: LIST.commits.map((c, i) => (i === 2 ? { ...c, utf8: false } : c)) });
+  fireEvent.change(within(rows()[2]).getByRole("combobox"), { target: { value: "Reword" } });
+  expect(screen.getByText("This message is not UTF-8. Editing it saves it as UTF-8.")).toBeTruthy();
+});
+
+test("a drag measures the lines once, when it starts", async () => {
+  await open();
+  const spy = vi.spyOn(Element.prototype, "getBoundingClientRect");
+  const handle = rows()[3].querySelector("[title='Drag to move']")!;
+  fireEvent.pointerDown(handle, { pointerId: 1, clientY: 100 });
+  const atStart = spy.mock.calls.length;
+  const list = theList();
+  for (let y = 90; y > 0; y -= 10) fireEvent.pointerMove(list, { pointerId: 1, clientY: y });
+  expect(spy.mock.calls.length).toBe(atStart);
+  expect(atStart).toBeLessThanOrEqual(4);
+  fireEvent.pointerUp(list, { pointerId: 1 });
+  spy.mockRestore();
+});
+
+test("Skip of a commit others are joined into says they go with it", async () => {
+  const { skip } = await import("../conflicts/finish");
+  // The banner that offers Skip follows the status, as here.
+  const stop = subscribeStatus(1, { status: () => {} });
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: true } });
+  refreshStatus(1);
+  await settle();
+  confirmMock.mockResolvedValueOnce(false);
+  skip(1, "Rebase");
+  await settle();
+  expect(confirmMock).toHaveBeenCalledTimes(1);
+  expect((confirmMock.mock.calls[0] as unknown as [{ body: string }])[0].body).toContain("Skipping this commit also drops the commits squashed into it.");
+  confirmMock.mockClear();
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: false } });
+  refreshStatus(1);
+  await settle();
+  confirmMock.mockResolvedValueOnce(false);
+  skip(1, "Rebase");
+  await settle();
+  expect((confirmMock.mock.calls[0] as unknown as [{ body: string }])[0].body).not.toContain("squashed into it");
+  stop();
 });

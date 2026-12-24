@@ -95,6 +95,9 @@ pub enum StepKind {
     RemoteRemove,
     WorktreeAdd,
     WorktreeRemove,
+    FlowSetup,
+    /// An annotated tag (`tag_create`).
+    Tag,
     Undo,
 }
 
@@ -132,6 +135,9 @@ pub enum CannotUndo {
     /// A remote's address (or another of its settings) held a password or a token, so it
     /// was not kept: a change of address or a removal of the remote.
     AddressHeldPassword,
+    /// Set up git flow: its settings are changed in the Git flow settings dialog, not
+    /// undone.
+    ChangedInSettings,
     /// The remote's name is outside memegit's name rule (Git allows `team/fork`), so the
     /// step kept no name to undo it by.
     NameOutsideRule,

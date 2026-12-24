@@ -1,6 +1,6 @@
 /**
  * The one toolbar: the repository and its head at the left, then Undo, Fetch, Pull, Push,
- * Branch, Stash, Pop and Terminal, each an icon over its caption.
+ * Branch, Git flow, Stash, Pop and Terminal, each an icon over its caption.
  */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -115,7 +115,7 @@ test("the toolbar holds the repository's name as the page's h1 and the head line
 test("its buttons, in order", () => {
   const { toolbar } = show(REFS);
   const buttons = [...toolbar.querySelectorAll("button")];
-  expect(buttons.map((b) => b.textContent)).toEqual(["Undo", "Fetch", "Pull", "Push", "Branch", "Stash", "Pop", "Terminal"]);
+  expect(buttons.map((b) => b.textContent)).toEqual(["Undo", "Fetch", "Pull", "Push", "Branch", "Git flow", "Stash", "Pop", "Terminal"]);
   for (const b of buttons) expect(b.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(1);
 });
 
@@ -205,7 +205,7 @@ test("Terminal shows the terminal in the bottom panel, opening a collapsed panel
 test("every button but Terminal waits while a write runs", async () => {
   await hold();
   const { toolbar } = show(STASHED);
-  expect(toolbar.querySelectorAll("button")).toHaveLength(8);
+  expect(toolbar.querySelectorAll("button")).toHaveLength(9);
   for (const b of toolbar.querySelectorAll("button")) {
     if (b.textContent === "Terminal") continue;
     expect([b.textContent, b.disabled, b.title]).toEqual([b.textContent, true, "Wait for “Pushing memegit” to finish"]);

@@ -903,32 +903,36 @@ mod tests {
     }
 
     /// Every command that fetches or pushes by hand restarts the interval: the toolbar's
-    /// Fetch, Fetch all, Pull and Push, and a branch's own `Pull NAME` and `Push NAME`
-    /// (`pull_branch`, and `push` with a branch). Each tells the timer through
-    /// [`by_hand`], a fetch saying whether it succeeded, a push that it fetched nothing.
+    /// Fetch, Fetch all, Pull and Push, a branch's own `Pull NAME` and `Push NAME`
+    /// (`pull_branch`, and `push` with a branch), and `Push tag NAME` (`push_tag`). Each
+    /// tells the timer through [`by_hand`], a fetch saying whether it succeeded, a push
+    /// (through `after_push`, which both pushes share) that it fetched nothing.
     #[test]
     fn every_remote_command_by_hand_restarts_the_interval() {
-        let source = include_str!("commands/remote.rs");
-        for (command, call) in [
-            ("fetch", "by_hand(&app, id, ByHand::fetch(result.is_ok()))"),
+        let remote = include_str!("commands/remote.rs");
+        let flow = include_str!("commands/flow.rs");
+        let fetched = "crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()))";
+        let pushed = "after_push(&app, id, result.is_ok())";
+        for (source, command, call) in [
+            (remote, "pub async fn fetch(", fetched),
+            (remote, "pub async fn fetch_all(", fetched),
+            (remote, "pub async fn pull(", fetched),
+            (remote, "pub async fn pull_branch(", fetched),
+            (remote, "pub async fn push(", pushed),
+            (flow, "pub async fn push_tag(", pushed),
             (
-                "fetch_all",
-                "by_hand(&app, id, ByHand::fetch(result.is_ok()))",
+                remote,
+                "pub(crate) fn after_push(",
+                "crate::auto_fetch::by_hand(app, id, ByHand::push(ok))",
             ),
-            ("pull", "by_hand(&app, id, ByHand::fetch(result.is_ok()))"),
-            (
-                "pull_branch",
-                "by_hand(&app, id, ByHand::fetch(result.is_ok()))",
-            ),
-            ("push", "by_hand(&app, id, ByHand::push(result.is_ok()))"),
         ] {
             let start = source
-                .find(&format!("pub async fn {command}("))
-                .unwrap_or_else(|| panic!("no command {command}"));
+                .find(command)
+                .unwrap_or_else(|| panic!("no function {command}"));
             let body = &source[start..];
-            let end = body.find("\n}\n").expect("the command's end");
+            let end = body.find("\n}\n").expect("the function's end");
             assert!(
-                body[..end].contains(&format!("crate::auto_fetch::{call};")),
+                body[..end].contains(&format!("{call};")),
                 "{command} does not restart the auto fetch interval"
             );
         }

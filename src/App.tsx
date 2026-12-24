@@ -30,6 +30,7 @@ import { installUndoShortcut } from "./features/undo/shortcut";
 import { UndoDialog } from "./features/undo/UndoDialog";
 import { forgetSteps } from "./features/steps/store";
 import { forgetPriority } from "./features/priority/priority";
+import { finishRunning, forgetFinish } from "./features/flow/finish";
 import { Inbox } from "./features/notify/Inbox";
 import { setRepoNames } from "./features/notify/store";
 import { Toasts } from "./features/notify/Toasts";
@@ -303,7 +304,9 @@ function closingLosses(id: RepoId): string[] {
   if (running !== null) {
     const remote = remoteOps().some((o) => o.repoId === id && o.ended === null);
     const what = oneLine(running);
-    losses.push(remote ? `“${what}” is cancelled` : `“${what}” has not finished; its result will not be shown`);
+    const line = remote ? `“${what}” is cancelled` : `“${what}” has not finished; its result will not be shown`;
+    // A finish takes no further step once its tab is gone.
+    losses.push(finishRunning(id) ? `${line}. The finish stops there.` : line);
   }
   return losses;
 }
@@ -321,5 +324,6 @@ function forgetTab(id: RepoId) {
   forgetNotices(id);
   forgetSteps(id);
   forgetPriority(id);
+  forgetFinish(id);
   forgetFetchState(id);
 }

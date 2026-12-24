@@ -158,8 +158,9 @@ fn every_kind_has_a_planner_or_a_reason() {
         WorktreeAdd,
         WorktreeRemove,
         PullBranch,
+        Tag,
     ];
-    let without = [Continue, Skip, Abort, Fetch, Push, Undo];
+    let without = [Continue, Skip, Abort, Fetch, Push, Undo, FlowSetup];
     let with = steps::kinds_with_a_planner();
     for kind in undone_by_a_planner {
         assert!(with.contains(&kind), "{kind:?} has no planner");

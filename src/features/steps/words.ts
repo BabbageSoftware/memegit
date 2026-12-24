@@ -29,6 +29,9 @@ export function cannotText(reason: CannotUndo): string {
       case "AddressHeldPassword":
         // The design's sentence, verbatim.
         return "The old address held a password. It was not kept.";
+      case "ChangedInSettings":
+        // Set up git flow: the core's refusal is the whole sentence; here a phrase.
+        return "change it in Git flow settings";
       case "NameOutsideRule":
         return "the remote's name is outside memegit's name rule, so memegit kept nothing to undo it by";
       case "SettingNotText":

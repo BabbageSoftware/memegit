@@ -12,6 +12,7 @@ pub mod commits;
 mod conflict_sides;
 pub mod diff;
 mod file;
+pub mod flow;
 pub mod forecast;
 pub(crate) mod merge_tool;
 pub mod rebase_list;

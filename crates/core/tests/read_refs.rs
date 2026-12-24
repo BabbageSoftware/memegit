@@ -815,3 +815,276 @@ fn a_hand_written_bad_upstream_value_is_not_carried_anywhere() {
         assert!(!found, "{value:?} appears in {shown}");
     }
 }
+
+/// The git flow settings (`gitflow.*`), read in-process and sent with the references.
+mod flow {
+    use std::process::Command;
+
+    use super::TestRepo;
+    use memegit_core::Repo;
+    use memegit_core::read::flow::{Flow, FlowState};
+    use memegit_core::read::refs;
+
+    /// `main` with a commit and a `develop` branch beside it.
+    fn with_branches() -> TestRepo {
+        let t = TestRepo::new();
+        t.commit("base");
+        t.git(&["branch", "develop"]);
+        t
+    }
+
+    /// Sets the six keys git flow's defaults would write, in the repository's own
+    /// configuration, with `scope` added to `git config` (for example `--global`).
+    fn set_up(t: &TestRepo, scope: &[&str]) {
+        for (key, value) in [
+            ("gitflow.branch.master", "main"),
+            ("gitflow.branch.develop", "develop"),
+            ("gitflow.prefix.feature", "feature/"),
+            ("gitflow.prefix.release", "release/"),
+            ("gitflow.prefix.hotfix", "hotfix/"),
+            ("gitflow.prefix.versiontag", ""),
+        ] {
+            let mut args = vec!["config"];
+            args.extend_from_slice(scope);
+            args.extend_from_slice(&[key, value]);
+            t.git(&args);
+        }
+    }
+
+    fn flow_of(t: &TestRepo) -> Option<Flow> {
+        refs::list(&t.repo()).unwrap().flow
+    }
+
+    fn state_of(t: &TestRepo) -> FlowState {
+        flow_of(t).expect("the settings are read").state
+    }
+
+    /// Read in an isolated child: a branch key in the machine's global configuration
+    /// would make settings of it.
+    #[test]
+    fn a_repository_without_the_keys_has_no_flow() {
+        let t = with_branches();
+        t.git(&["config", "gitflow.prefix.feature", "feature/"]);
+        in_isolated_child("flow::no_flow_in_isolation", &t);
+    }
+
+    #[test]
+    #[ignore = "run by a_repository_without_the_keys_has_no_flow in an isolated child"]
+    fn no_flow_in_isolation() {
+        let Some(flow) = settings_in_isolation() else {
+            return a_repository_without_the_keys_has_no_flow();
+        };
+        assert_eq!(flow, None);
+    }
+
+    #[test]
+    fn a_set_up_repository_is_ready() {
+        let t = with_branches();
+        set_up(&t, &[]);
+        assert_eq!(
+            flow_of(&t),
+            Some(Flow {
+                production: "main".into(),
+                development: "develop".into(),
+                feature: "feature/".into(),
+                release: "release/".into(),
+                hotfix: "hotfix/".into(),
+                version_tag: String::new(),
+                state: FlowState::Ready,
+            })
+        );
+        t.git(&["config", "gitflow.prefix.versiontag", "v"]);
+        let flow = flow_of(&t).unwrap();
+        assert_eq!(flow.version_tag, "v");
+        assert_eq!(flow.state, FlowState::Ready);
+    }
+
+    #[test]
+    fn a_named_branch_that_does_not_exist_is_said() {
+        let t = with_branches();
+        set_up(&t, &[]);
+        t.git(&["branch", "-D", "develop"]);
+        assert_eq!(state_of(&t), FlowState::MissingBranch("develop".into()));
+        t.git(&["config", "gitflow.branch.master", "production"]);
+        assert_eq!(state_of(&t), FlowState::MissingBranch("production".into()));
+    }
+
+    #[test]
+    fn the_same_branch_twice_is_incomplete() {
+        let t = with_branches();
+        set_up(&t, &[]);
+        t.git(&["config", "gitflow.branch.develop", "main"]);
+        assert_eq!(state_of(&t), FlowState::Incomplete);
+    }
+
+    #[test]
+    fn a_prefix_that_begins_another_is_incomplete() {
+        let t = with_branches();
+        set_up(&t, &[]);
+        t.git(&["config", "gitflow.prefix.feature", "f/"]);
+        t.git(&["config", "gitflow.prefix.release", "f/r/"]);
+        assert_eq!(state_of(&t), FlowState::Incomplete);
+        t.git(&["config", "gitflow.prefix.release", "f/"]);
+        assert_eq!(state_of(&t), FlowState::Incomplete);
+    }
+
+    #[test]
+    fn an_empty_prefix_is_incomplete() {
+        let t = with_branches();
+        set_up(&t, &[]);
+        t.git(&["config", "gitflow.prefix.hotfix", ""]);
+        assert_eq!(state_of(&t), FlowState::Incomplete);
+    }
+
+    /// Read in an isolated child: a hotfix prefix in the machine's global configuration
+    /// would fill the gap.
+    #[test]
+    fn an_unset_prefix_is_incomplete() {
+        let t = with_branches();
+        set_up(&t, &[]);
+        t.git(&["config", "--unset", "gitflow.prefix.hotfix"]);
+        in_isolated_child("flow::unset_prefix_in_isolation", &t);
+    }
+
+    #[test]
+    #[ignore = "run by an_unset_prefix_is_incomplete in an isolated child"]
+    fn unset_prefix_in_isolation() {
+        let Some(flow) = flow_in_isolation() else {
+            return an_unset_prefix_is_incomplete();
+        };
+        assert_eq!(flow.state, FlowState::Incomplete);
+    }
+
+    /// Only one branch key set is still settings, not none. Read in an isolated child: the
+    /// machine's global configuration could set the others.
+    #[test]
+    fn one_branch_key_alone_is_incomplete() {
+        let t = with_branches();
+        t.git(&["config", "gitflow.branch.develop", "develop"]);
+        in_isolated_child("flow::one_branch_key_in_isolation", &t);
+    }
+
+    #[test]
+    #[ignore = "run by one_branch_key_alone_is_incomplete in an isolated child"]
+    fn one_branch_key_in_isolation() {
+        let Some(flow) = flow_in_isolation() else {
+            return one_branch_key_alone_is_incomplete();
+        };
+        assert_eq!(flow.state, FlowState::Incomplete);
+    }
+
+    /// A production or development branch named under a flow prefix would be offered a
+    /// finish that deletes it: the settings are not ready.
+    #[test]
+    fn a_named_branch_under_a_prefix_is_incomplete() {
+        let t = with_branches();
+        set_up(&t, &[]);
+        t.git(&["branch", "release/prod"]);
+        t.git(&["config", "gitflow.branch.master", "release/prod"]);
+        assert_eq!(state_of(&t), FlowState::Incomplete);
+
+        let t = with_branches();
+        set_up(&t, &[]);
+        t.git(&["branch", "feature/next"]);
+        t.git(&["config", "gitflow.branch.develop", "feature/next"]);
+        assert_eq!(state_of(&t), FlowState::Incomplete);
+    }
+
+    #[test]
+    fn a_setting_git_could_read_as_an_option_is_never_ready() {
+        for (key, value) in [
+            ("gitflow.branch.master", "-x"),
+            ("gitflow.prefix.feature", "--force/"),
+            ("gitflow.prefix.versiontag", "-v"),
+        ] {
+            let t = with_branches();
+            set_up(&t, &[]);
+            if key == "gitflow.branch.master" {
+                // The branch exists, so only the name itself can refuse it.
+                t.git(&["update-ref", "refs/heads/-x", "HEAD"]);
+            }
+            t.git(&["config", key, value]);
+            assert_ne!(state_of(&t), FlowState::Ready, "{key} = {value}");
+        }
+    }
+
+    /// Names the repository an isolated child test reads: see [`in_isolated_child`].
+    const FLOW_REPO: &str = "MEMEGIT_TEST_FLOW_REPO";
+
+    /// Runs the ignored test `child` in a child of this test binary whose environment
+    /// points Git's global configuration at `t`'s file and names `t` in [`FLOW_REPO`]:
+    /// the core reads configuration in this process, so setting the variables here would
+    /// change every other test running beside this one. Panics if the child's check fails.
+    fn in_isolated_child(child: &str, t: &TestRepo) {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([child, "--exact", "--ignored"])
+            .envs(t.isolation_env())
+            .env(FLOW_REPO, t.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}");
+        // A name that matches no test also exits 0: the child must have run the check.
+        assert!(stdout.contains("1 passed"), "{stdout}");
+    }
+
+    /// The settings of the repository [`FLOW_REPO`] names, read in the isolated child.
+    /// `None` outside one: the caller then runs its whole check itself, so a run of the
+    /// ignored tests by hand never passes having checked nothing.
+    fn flow_in_isolation() -> Option<Flow> {
+        settings_in_isolation().map(|flow| flow.expect("the settings are read"))
+    }
+
+    /// [`flow_in_isolation`] for a repository that may have no settings at all.
+    fn settings_in_isolation() -> Option<Option<Flow>> {
+        let path = std::env::var_os(FLOW_REPO)?;
+        let repo = Repo::open(std::path::Path::new(&path)).unwrap();
+        Some(refs::list(&repo).unwrap().flow)
+    }
+
+    /// The keys only in the test's global configuration count.
+    #[test]
+    fn the_global_configuration_counts() {
+        let t = with_branches();
+        set_up(&t, &["--global"]);
+        assert!(!t.try_git(&["config", "--local", "--get", "gitflow.branch.master"]));
+        in_isolated_child("flow::global_configuration_in_isolation", &t);
+    }
+
+    #[test]
+    #[ignore = "run by the_global_configuration_counts in an isolated child"]
+    fn global_configuration_in_isolation() {
+        let Some(flow) = flow_in_isolation() else {
+            return the_global_configuration_counts();
+        };
+        assert_eq!(flow.state, FlowState::Ready);
+        assert_eq!(flow.production, "main");
+        assert_eq!(flow.development, "develop");
+    }
+
+    /// The last value wins across scopes: the repository's own value overrides the
+    /// global one. The global development branch does not exist and the global feature
+    /// prefix is another; the repository's own values make it ready.
+    #[test]
+    fn the_repository_value_overrides_the_global_one() {
+        let t = with_branches();
+        set_up(&t, &["--global"]);
+        t.git(&["config", "--global", "gitflow.branch.develop", "missing"]);
+        t.git(&["config", "--global", "gitflow.prefix.feature", "f/"]);
+        t.git(&["config", "gitflow.branch.develop", "develop"]);
+        t.git(&["config", "gitflow.prefix.feature", "feature/"]);
+        in_isolated_child("flow::repository_value_in_isolation", &t);
+    }
+
+    #[test]
+    #[ignore = "run by the_repository_value_overrides_the_global_one in an isolated child"]
+    fn repository_value_in_isolation() {
+        let Some(flow) = flow_in_isolation() else {
+            return the_repository_value_overrides_the_global_one();
+        };
+        assert_eq!(flow.state, FlowState::Ready);
+        assert_eq!(flow.development, "develop");
+        assert_eq!(flow.feature, "feature/");
+        assert_eq!(flow.production, "main");
+    }
+}

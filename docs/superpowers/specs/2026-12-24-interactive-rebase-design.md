@@ -31,33 +31,41 @@ Result: 2 commits.                              [Cancel]  [Rebase]
 - The newest commit is at the top, as in the graph. A line can be dragged by its handle, or moved with Alt+Up / Alt+Down.
 - Each line has one action: `Pick` (keep), `Reword` (keep, with a new message), `Squash` (join into the commit below, keeping both messages), `Fixup` (join into the commit below, keeping only that one's message), `Drop` (leave out). The oldest line cannot be `Squash` or `Fixup`: there is nothing below it. Nor can a line with only dropped lines below it: `Rebase` is disabled with `Commit X has nothing below it to join into.`
 - `Reword` opens the message in a field under the line. A line that others are squashed into shows the joined message in the same kind of field, prefilled the way Git joins them, and it can be edited.
+- A field left as it was sends nothing: a `Reword` whose text was not changed is a `Pick`, and a joined message that was not changed is joined by the core from the commits' stored messages, the way the field showed it (each without its leading blank lines and trailing white space, a blank line between two).
+- Git keeps no leading blank line in a message that lines are joined into (a joined message, or a reword with a `Fixup` after it). Such a field loses its leading blank lines when it loses the focus, before `Rebase` can be pressed, so what it shows is what Git stores. A lone `Reword` keeps them.
+- A field built from a message that is not UTF-8 says so above it: `This message is not UTF-8. Editing it saves it as UTF-8.` (Git itself saves any message it rewrites that is not UTF-8 as UTF-8, reading it as Latin-1.)
 - A dropped line is shown struck through and stays in the list until the dialog closes.
 - `Result: N commits.` counts what will exist afterwards. `Rebase` is disabled until something differs from the starting list (for `…onto NAME…` it is enabled at once: replaying on NAME is already a change). When every line is `Drop`, `Rebase` is disabled and the line reads `Nothing would be left.`
 - The warning line appears when any listed commit is reachable from the branch's upstream or from any remote-tracking branch; it names the first such branch.
+- After `Rebase` the dialog stays open, the button reading `Rebasing…`, until the core has answered. A refusal is shown in the dialog, with the order, the actions and the typed messages as they were; only a rebase that ran (done, or stopped on a conflict) closes it.
 - Keys: Up / Down move the focus, `p` `r` `s` `f` `d` set the action of the focused line when no text field has the focus, Enter in the list does nothing destructive, Escape cancels (asking first when a message was edited).
 
 ## What happens
 
 - One step: `Rebase N commits of BRANCH interactively` (`1 commit` for one). Undo puts the branch back where it was, exactly as the existing `Rebase` step's undo does, with the same conditions.
 - No editor window ever opens. The order, the actions and the messages are handed to Git by the app; the messages reach Git as the bytes the person typed.
-- A conflict stops the rebase as today. The conflict banner then also says how far it is: `Rebasing: commit 3 of 7.` `Continue`, `Skip` and `Abort` work as today; `Abort` puts everything back.
+- A conflict stops the rebase as today. The conflict banner then also says how far it is: `Rebasing: commit 3 of 7.` `Continue`, `Skip` and `Abort` work as today; `Abort` puts everything back. The count is the dialog's lines from the oldest, each line once: a dropped line and a line joined into another count as one each, so a stop inside a squashed group names the joined line's own place.
+- `Skip` of a commit that others are joined into drops them with it (Git would join them into the commit before it, which the dialog did not show). Its confirmation then says so: `Skipping this commit also drops the commits squashed into it.`
+- A commit that becomes empty when it is replayed (its change is already on the new base) stays, as an empty commit, so the result has the commits `Result: N commits.` said and the lines joined into it join it as shown.
 - Refused in the app's own words, with nothing run:
-  - not on a branch (detached HEAD);
-  - the commit is not on the current branch;
+  - not on a branch (detached HEAD): `HEAD is not on a branch. Switch to a branch to rebase its commits interactively.` (also why the menu entries are disabled then);
+  - the commit is not on the current branch: `That commit is not on the current branch.`;
   - the range holds a merge commit: `These commits include a merge. memegit does not rebase merges interactively.`;
-  - the range is longer than 200 commits: `That is N commits. memegit rebases up to 200 interactively.`;
-  - another operation is in progress;
+  - the range is longer than 200 commits: `That is more than 200 commits. memegit rebases up to 200 interactively.`;
+  - another operation is in progress: `A rebase is in progress. Continue or abort it first.` (or merge, cherry-pick, revert);
+  - the branch has no commits yet: `The current branch has no commits yet: there is nothing to rebase.`;
+  - onto a reference that already has every commit of the branch: `BRANCH has no commits that NAME lacks: there is nothing to rebase.`;
   - the working folder has uncommitted changes: `Commit or stash your changes first.` (untracked files do not count: Git replays over them, as it does today);
   - an empty message after `Reword`, or an empty joined message: `A reworded or squashed commit needs a message.`
-- The list is a snapshot. If the branch's tip or any listed commit is no longer what the dialog showed when `Rebase` is pressed, nothing runs: `The branch changed since you opened this. Open it again.`
+- The list is a snapshot. If the branch, its tip or any listed commit is no longer what the dialog showed when `Rebase` is pressed, nothing runs: `The branch changed since you opened this. Open it again.`
 
 ## Rules
 
 - The project's security rules hold. What the interface sends (the commit ids, their order, the actions, the messages, the target) is untrusted: every id must be one the core's own fresh look lists, each exactly once; actions are a closed set; a message never passes through a shell and never appears in a command line, a log line, a title or an error; revisions go to Git after `--end-of-options` as today.
-- Whatever the app writes to steer Git (the todo list, the messages) lives inside the repository's Git folder, is readable by the person only, and is removed when the rebase ends, however it ends.
+- Whatever the app writes to steer Git (the todo list, the messages) lives inside the repository's Git folder, is readable by the person only, and is removed when the rebase ends, however it ends. When the app was killed during a run (Git carries on without it), the folder is removed when the repository is next opened and no rebase is in progress, or else at the first status read that finds none in progress; never while a rebase that needs it is in progress.
 - The command Git is told to run as its editor contains nothing from the repository or from the person: no branch name, no message, no path that was not built by the app and quoted.
-- The person's own Git settings that change a rebase (`rebase.autoSquash`, `rebase.autoStash`, `rebase.updateRefs`, `commit.gpgSign`, hooks) are honoured where they do not make the result differ from what the dialog showed; where one would, the app's run overrides it for that run and the design's smoke list says which. Hooks run as Git runs them: a `prepare-commit-msg` or `commit-msg` hook the person installed may still change a message, as it would on the command line.
-- Speed: nothing new on launch, on a pointer move or on a graph frame. The dialog's list is read on demand, in-process, bounded by the 200 limit.
+- The person's own Git settings that change a rebase (`rebase.autoSquash`, `rebase.autoStash`, `rebase.updateRefs`, `rebase.rebaseMerges`, `commit.gpgSign`, hooks) are honoured where they do not make the result differ from what the dialog showed; where one would, the app's run overrides it for that run and the design's smoke list says which. Hooks run as Git runs them: a `prepare-commit-msg` or `commit-msg` hook the person installed may still change a message, as it would on the command line.
+- Speed: nothing new on a pointer move or on a graph frame; on opening a repository, one check that no folder was left by a killed run. The dialog's list is read on demand, in-process, bounded by the 200 limit: the walk from the branch's tip stops at 201 commits. Only when it stops there without meeting the commit the dialog starts from is that commit looked for further, over the branch's commits dated no earlier than a day before it, to tell "more than 200" from "not on the current branch". A drag measures the lines once, when it starts.
 
 ## Decided without the owner
 
@@ -66,6 +74,20 @@ Result: 2 commits.                              [Cancel]  [Rebase]
 - Uncommitted changes are refused, not stashed for the person. Cost: one more step for them.
 - Newest on top, matching the graph, though Git's own list is oldest first. Cost: `Squash` joins "into the commit below", which a Git expert may expect to read "above".
 - 200 commits at most. Cost: longer ranges need the command line.
+
+## Every sentence
+
+What the dialog, its ways in and the core can show, word for word (`N`, `BRANCH`, `NAME`, `X` and `ID` stand for what is filled in):
+
+- Title and header: `Rebase N commits of BRANCH` (`1 commit`), then `onto X` (the base's short id), `onto NAME` or `from the first commit`. While the list is read: `Reading the commits…`.
+- Menus: `Rebase interactively from here…` (its tip: `Reorders, rewords, squashes or drops this commit and every later one of BRANCH`), `Rebase interactively onto NAME…`. Palette: `Rebase BRANCH interactively from…` (step: `Rebase BRANCH interactively from: choose a commit`), `Rebase BRANCH interactively onto…` (step: `Rebase BRANCH interactively onto: choose a branch`).
+- Lines: the handle's tip `Drag to move`; fields `New message for X` and `Joined message for X`; `This message is not UTF-8. Editing it saves it as UTF-8.`
+- Below the list: the warning line (`N of these commits are already on NAME. Rewriting them means a force push.`, or `1 of these commits is already on NAME. Rewriting it means a force push.`), `Result: N commits.` (`1 commit`), `Nothing would be left.`, `Commit or stash your changes first.`
+- Why `Rebase` is disabled: `Nothing would change: choose an action or move a line first.`, `Commit X has nothing below it to join into.`, `A reworded or squashed commit needs a message.`, `Nothing would be left.`, `Commit or stash your changes first.`, or that another change is running; while it runs: `Rebasing…`.
+- Escape with a typed message: `Discard the messages you typed?`, `The rebase is cancelled and the messages you typed are lost.`, `Discard`.
+- The banner: `Rebasing: commit N of M.`; Skip's confirmation adds `Skipping this commit also drops the commits squashed into it.` when it applies.
+- The core's refusals: those listed under "What happens", and `The branch changed since you opened this. Open it again.`, `There is no commit ID in this repository.`, `"NAME" does not point at a commit.`
+- The core's failures: `The rebase plan is not valid.` (a plan the dialog never sends), `Could not prepare the rebase in the repository's Git folder.`, `memegit cannot rebase interactively in a repository whose path is not text.`, `Could not read HEAD.`, `Could not read the branch's commits.`, `Could not read a commit.`
 
 ## Anti-goals
 

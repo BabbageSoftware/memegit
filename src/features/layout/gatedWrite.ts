@@ -10,29 +10,38 @@
  *   it itself, with what else it needs).
  *
  * Resolves with the gate's result: null when refused.
+ *
+ * `hold` runs the write as a step of a chain that holds the gate (`holdWrites`): the same
+ * path, the same reporting; only who holds the gate differs.
  */
 import type { CoreError, RepoId } from "../../ipc/bindings";
 import { refreshStatus } from "../changes/statusStore";
 import { notifyError } from "../oplog/Notice";
-import { runWrite, writeInFlight, type WriteResult } from "./writeGate";
+import { runWrite, writeInFlight, type WriteHold, type WriteResult } from "./writeGate";
 
 export type GatedOptions = {
   /** Takes a failure the caller shows its own way; true when taken. */
   handled?: (e: CoreError) => boolean;
   /** Read the status again afterwards (default true). */
   refresh?: boolean;
+  /** The hold of the chain this write is a step of. */
+  hold?: WriteHold;
 };
+
+/** Says that `repoId`'s write `running` (else the one in flight now) refused another. */
+export function notifyBusy(repoId: RepoId, running: string | null = null): void {
+  notifyError({
+    kind: "Busy",
+    message: `${running ?? writeInFlight(repoId) ?? "Another change"} is still running. Try again when it has finished.`,
+    detail: null,
+  });
+}
 
 export function gatedWrite<T>(repoId: RepoId, label: string, op: (opId: string) => Promise<T>, options: GatedOptions = {}): Promise<WriteResult<T> | null> {
   const running = writeInFlight(repoId);
-  return runWrite(repoId, label, op).then((r) => {
-    if (r === null) {
-      notifyError({
-        kind: "Busy",
-        message: `${running ?? writeInFlight(repoId) ?? "Another change"} is still running. Try again when it has finished.`,
-        detail: null,
-      });
-    } else if (!r.ok && r.error.kind !== "Cancelled" && !options.handled?.(r.error)) notifyError(r.error);
+  return runWrite(repoId, label, op, options.hold).then((r) => {
+    if (r === null) notifyBusy(repoId, running);
+    else if (!r.ok && r.error.kind !== "Cancelled" && !options.handled?.(r.error)) notifyError(r.error);
     if (options.refresh !== false) refreshStatus(repoId);
     return r;
   });

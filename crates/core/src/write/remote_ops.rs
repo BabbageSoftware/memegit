@@ -579,21 +579,19 @@ impl RepoWriter {
                 plan.remote.clone(),
                 format!("{}:{}", plan.source, plan.target),
             ]);
-            let mut cmd = GitCmd::new(args.clone());
-            // 1: some ref was not updated. Its status line is read before failing.
-            cmd.ok_codes = vec![0, 1];
-            cmd.remote_addresses = remote_addresses(turn, std::slice::from_ref(&plan.remote))?;
-            let (cmd, pacer) = with_progress(cmd, on_progress);
-            let result = turn.run_as(cmd, PromptOperation::Push, op_id, cancel).await;
-            flush(&pacer);
-            let out = result?;
-            if out.code == 0 {
+            let Some(PushRefused { err, line }) = run_push(
+                turn,
+                args,
+                &plan.remote,
+                (&plan.source, &plan.target),
+                op_id,
+                on_progress,
+                cancel,
+            )
+            .await?
+            else {
                 return Ok(());
-            }
-            let err = turn.failure(&out, &args);
-            if err.kind != ErrorKind::GitFailed {
-                return Err(err);
-            }
+            };
             let remote_branch = format!(
                 "{}/{}",
                 plan.remote,
@@ -601,24 +599,9 @@ impl RepoWriter {
                     .strip_prefix("refs/heads/")
                     .unwrap_or(&plan.target)
             );
-            let line = status_line(&out.stdout, &plan.source, &plan.target);
             let status = line
                 .as_ref()
                 .and_then(|(flag, summary)| classify(flag, summary));
-            // Git prints some reasons only in its status table (a server's `ng` text, for
-            // example): the one line's summary joins the detail, as text from the server.
-            let mut err = err;
-            if let Some((_, summary)) = &line {
-                let note = format!(
-                    "Git's status for {}: {}",
-                    plan.target,
-                    shown_summary(summary)
-                );
-                err.detail = Some(match err.detail {
-                    Some(detail) if !detail.is_empty() => format!("{detail}\n{note}"),
-                    _ => note,
-                });
-            }
             Err(match (status, lease) {
                 (Some(PushStatus::Behind), None) => CoreError {
                     kind: ErrorKind::PushRejected,
@@ -1022,9 +1005,7 @@ async fn push_plan(
             )));
         }
     };
-    let remotes = remote_names(turn, cancel).await?;
-    let remote = active_remote(turn, &remotes)?
-        .ok_or_else(|| refused("There is no remote to push to. Add a remote first."))?;
+    let remote = push_remote(turn, cancel).await?;
     // Decided from the settings alone, not from whether Git resolves them: an upstream on a
     // remote that is gone, given as an address, or outside the remote's fetch refspec is
     // still the person's, and `--set-upstream` would rewrite it.
@@ -1055,6 +1036,70 @@ async fn push_plan(
         tracking,
         sets_upstream: !configured,
     })
+}
+
+/// A push's one ref that Git did not update (exit code 1): see [`run_push`].
+pub(crate) struct PushRefused {
+    /// The runner's error, with the status line's summary added to its detail.
+    pub err: CoreError,
+    /// The flag and summary of the ref's one status line ([`status_line`]), if there is
+    /// exactly one.
+    pub line: Option<(String, String)>,
+}
+
+/// Runs `git push` with `args` (which end with `-- <remote> <source>:<target>`) to
+/// `remote`, as [`RepoWriter::push`] and
+/// [`RepoWriter::push_tag`](crate::write::RepoWriter::push_tag) run it: the app's SSH key
+/// chosen from the remote's addresses, credentials prompted for as a push, progress paced
+/// to `on_progress`, `cancel` able to stop it. `None` when Git updated the ref. Exit code
+/// 1 failing as `GitFailed` gives [`PushRefused`], with the status line for `pair` read
+/// from standard output and its summary joined to the detail; any other failure is
+/// returned as the error.
+pub(crate) async fn run_push(
+    turn: &WriteTurn<'_>,
+    args: Vec<String>,
+    remote: &str,
+    pair: (&str, &str),
+    op_id: Option<&str>,
+    on_progress: impl Fn(Progress) + Send + 'static,
+    cancel: &CancelToken,
+) -> Result<Option<PushRefused>> {
+    let (source, target) = pair;
+    let mut cmd = GitCmd::new(args.clone());
+    // 1: some ref was not updated. Its status line is read before failing.
+    cmd.ok_codes = vec![0, 1];
+    cmd.remote_addresses = remote_addresses(turn, &[remote.to_string()])?;
+    let (cmd, pacer) = with_progress(cmd, on_progress);
+    let result = turn.run_as(cmd, PromptOperation::Push, op_id, cancel).await;
+    flush(&pacer);
+    let out = result?;
+    if out.code == 0 {
+        return Ok(None);
+    }
+    let mut err = turn.failure(&out, &args);
+    if err.kind != ErrorKind::GitFailed {
+        return Err(err);
+    }
+    let line = status_line(&out.stdout, source, target);
+    // Git prints some reasons only in its status table (a server's `ng` text, for
+    // example): the one line's summary joins the detail, as text from the server.
+    if let Some((_, summary)) = &line {
+        let note = format!("Git's status for {target}: {}", shown_summary(summary));
+        err.detail = Some(match err.detail {
+            Some(detail) if !detail.is_empty() => format!("{detail}\n{note}"),
+            _ => note,
+        });
+    }
+    Ok(Some(PushRefused { err, line }))
+}
+
+/// The remote a push goes to: the active one (see [`choose_active_remote`]); refused when
+/// there is none. Shared by [`RepoWriter::push`] and
+/// [`RepoWriter::push_tag`](crate::write::RepoWriter::push_tag).
+pub(crate) async fn push_remote(turn: &WriteTurn<'_>, cancel: &CancelToken) -> Result<String> {
+    let remotes = remote_names(turn, cancel).await?;
+    active_remote(turn, &remotes)?
+        .ok_or_else(|| refused("There is no remote to push to. Add a remote first."))
 }
 
 /// This repository's copy of branch `target` (a full `refs/heads/` name) of remote
@@ -1351,7 +1396,7 @@ fn classify(flag: &str, summary: &str) -> Option<PushStatus> {
 
 /// `summary` as an error's detail shows it: it may hold the server's text, so control and
 /// format characters are dropped and it is cut at [`MAX_SUMMARY_CHARS`] characters.
-fn shown_summary(summary: &str) -> String {
+pub(crate) fn shown_summary(summary: &str) -> String {
     let clean: String = summary
         .chars()
         .filter(|c| !c.is_control() && !crate::write::clone_url::is_format_char(*c))

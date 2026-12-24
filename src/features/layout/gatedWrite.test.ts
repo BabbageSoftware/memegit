@@ -16,7 +16,7 @@ const commands = vi.hoisted(() => ({
 vi.mock("../../ipc/bindings", () => ({ commands, events: { stepsChanged: { listen: () => Promise.resolve(() => {}) } } }));
 
 import { gatedWrite } from "./gatedWrite";
-import { cancelWrite, runningWrite, writeInFlight } from "./writeGate";
+import { cancelWrite, holdWrites, runningWrite, writeInFlight } from "./writeGate";
 
 beforeEach(() => {
   shown.length = 0;
@@ -68,4 +68,69 @@ test("every write gets an operation id, Cancel sends it, and a cancellation is n
   expect(await r).toEqual({ ok: false, error: expect.objectContaining({ kind: "Cancelled" }) });
   expect(shown).toEqual([]);
   expect(runningWrite(9)).toBeNull();
+});
+
+test("one hold runs several writes in a row and refuses every other until released", async () => {
+  // Not while another write runs.
+  let finish!: () => void;
+  const first = gatedWrite(11, "Committing", () => new Promise<null>((r) => (finish = () => r(null))));
+  expect(holdWrites(11, "Switching to main")).toBeNull();
+  finish();
+  await first;
+
+  const hold = holdWrites(11, "Switching to main")!;
+  expect(hold).not.toBeNull();
+  expect(writeInFlight(11)).toBe("Switching to main");
+  // A second hold, or a write without it, is refused.
+  expect(holdWrites(11, "Another")).toBeNull();
+  const other = vi.fn(() => Promise.resolve(null));
+  expect(await gatedWrite(11, "Staging a.txt", other)).toBeNull();
+  expect(other).not.toHaveBeenCalled();
+
+  const ids: string[] = [];
+  const step = (opId: string) => {
+    ids.push(opId);
+    return Promise.resolve("Done");
+  };
+  expect(await gatedWrite(11, "Switching to main", step, { hold })).toEqual({ ok: true, value: "Done" });
+  // Between two writes of the hold: still held, the last one named.
+  expect(writeInFlight(11)).toBe("Switching to main");
+  expect(await gatedWrite(11, "Staging a.txt", other)).toBeNull();
+  expect(await gatedWrite(11, "Merging release/1.4.0", step, { hold })).toEqual({ ok: true, value: "Done" });
+  expect(new Set(ids).size).toBe(2);
+  expect(other).not.toHaveBeenCalled();
+
+  // A failure under the hold is shown as any write's; the gate stays held.
+  await gatedWrite(11, "Deleting x", () => Promise.reject({ kind: "GitFailed", message: "not merged", detail: null }), { hold });
+  expect(shown.map((e) => e.message)).toContain("not merged");
+  expect(writeInFlight(11)).toBe("Deleting x");
+
+  hold.release();
+  hold.release();
+  expect(writeInFlight(11)).toBeNull();
+  // A released hold runs nothing more on its own.
+  expect(await gatedWrite(11, "Late", other, { hold })).toEqual({ ok: true, value: null });
+  expect(other).toHaveBeenCalledOnce();
+});
+
+test("a Cancel asked between two writes of a hold cancels the next before it is sent", async () => {
+  const hold = holdWrites(12, "Switching to main")!;
+  await gatedWrite(12, "Switching to main", () => Promise.resolve(null), { hold });
+  cancelWrite(12);
+  const next = vi.fn(() => Promise.resolve(null));
+  expect(await gatedWrite(12, "Merging", next, { hold })).toEqual({ ok: false, error: expect.objectContaining({ kind: "Cancelled" }) });
+  expect(next).not.toHaveBeenCalled();
+  hold.release();
+  expect(runningWrite(12)).toBeNull();
+});
+
+test("a hold released while its write is in flight frees the gate when that write ends", async () => {
+  const hold = holdWrites(13, "Switching to main")!;
+  let finish!: () => void;
+  const r = gatedWrite(13, "Switching to main", () => new Promise<null>((res) => (finish = () => res(null))), { hold });
+  hold.release();
+  expect(writeInFlight(13)).toBe("Switching to main");
+  finish();
+  await r;
+  expect(writeInFlight(13)).toBeNull();
 });

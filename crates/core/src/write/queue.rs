@@ -95,10 +95,13 @@ impl RepoWriter {
     /// The queue of `repo`, open in the tab with id `repo_id`: credential prompts its
     /// commands raise name that tab. Its undo copies go to a folder of its own,
     /// `<git dir>/memegit/undo/<pid>-<random>/`; starting removes the folders of
-    /// processes that have ended, never one of a live process.
+    /// processes that have ended, never one of a live process. A folder an interactive
+    /// rebase left when the app was killed is removed, or remembered until no rebase needs
+    /// it ([`rebase_interactive::tidy_at_open`](super::rebase_interactive::tidy_at_open)).
     pub fn new(repo: Repo, runner: Arc<GitRunner>, repo_id: u32) -> RepoWriter {
         let steps = Steps::new(repo.git_dir());
         steps.store.sweep();
+        super::rebase_interactive::tidy_at_open(repo.git_dir());
         RepoWriter {
             repo,
             runner,

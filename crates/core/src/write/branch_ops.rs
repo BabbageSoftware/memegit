@@ -148,70 +148,83 @@ impl RepoWriter {
                 force,
             },
         };
-        self.step(spec, async |turn| {
-            check_branch_name(turn, name).await?;
-            let repo = turn.repo();
-            if !has_ref(repo, &format!("refs/heads/{name}")) {
-                return Err(refused(format!("There is no branch named {name:?}.")));
-            }
-            if repo.head()? == HeadState::Branch(name.to_string()) {
-                return Err(refused(format!(
-                    "{name:?} is the branch checked out. Switch to another branch before deleting it."
-                )));
-            }
-            // Known from the worktree list: the interface removes a linked worktree with
-            // its branch (`worktree_remove`); the main worktree's branch is never deleted.
-            match checked_out_elsewhere(repo, name)? {
-                Some((path, true)) => {
-                    return Err(refused(format!(
-                        "{name} is checked out in the main worktree at {path}. Switch that \
-                         worktree to another branch first."
-                    )));
-                }
-                Some((path, false)) => {
-                    return Err(refused(format!(
-                        "{name} is checked out in the worktree at {path}. Remove that worktree \
-                         with its branch instead."
-                    )));
-                }
-                None => {}
-            }
-            let flag = if force { "-D" } else { "-d" };
-            match turn
-                .run(GitCmd::new(["branch", flag, "--end-of-options", name]))
-                .await
-            {
-                Ok(_) => Ok(()),
-                // Git's own refusal; its messages are in English (`LC_MESSAGES=C`).
-                Err(e)
-                    if !force
-                        && e.detail
-                            .as_deref()
-                            .is_some_and(|d| d.to_lowercase().contains("not fully merged")) =>
-                {
-                    Err(CoreError {
-                        kind: ErrorKind::NotMerged,
-                        message: format!(
-                            "The branch {name:?} is not fully merged. Deleting it may lose commits."
-                        ),
-                        detail: e.detail,
-                        log_entry: e.log_entry,
-                    })
-                }
-                Err(e) => Err(e),
-            }
-        })
-        .await
+        self.step(spec, async |turn| delete_branch(turn, name, force).await)
+            .await
     }
+}
+
+/// Deletes local branch `name` inside `turn`, as [`RepoWriter::branch_delete`] says:
+/// refused before Git runs when it is not a branch name, does not exist, is checked out
+/// here or in another worktree; then `git branch -d` (`-D` when `force`).
+pub(crate) async fn delete_branch(turn: &WriteTurn<'_>, name: &str, force: bool) -> Result<()> {
+    check_branch_name(turn, name).await?;
+    let repo = turn.repo();
+    if !has_ref(repo, &format!("refs/heads/{name}")) {
+        return Err(no_such_branch(name));
+    }
+    if repo.head()? == HeadState::Branch(name.to_string()) {
+        return Err(refused(format!(
+            "{name:?} is the branch checked out. Switch to another branch before deleting it."
+        )));
+    }
+    // Known from the worktree list: the interface removes a linked worktree with
+    // its branch (`worktree_remove`); the main worktree's branch is never deleted.
+    match checked_out_elsewhere(repo, name)? {
+        Some((path, true)) => {
+            return Err(refused(format!(
+                "{name} is checked out in the main worktree at {path}. Switch that \
+                     worktree to another branch first."
+            )));
+        }
+        Some((path, false)) => {
+            return Err(refused(format!(
+                "{name} is checked out in the worktree at {path}. Remove that worktree \
+                     with its branch instead."
+            )));
+        }
+        None => {}
+    }
+    let flag = if force { "-D" } else { "-d" };
+    match turn
+        .run(GitCmd::new(["branch", flag, "--end-of-options", name]))
+        .await
+    {
+        Ok(_) => Ok(()),
+        // Git's own refusal; its messages are in English (`LC_MESSAGES=C`).
+        Err(e)
+            if !force
+                && e.detail
+                    .as_deref()
+                    .is_some_and(|d| d.to_lowercase().contains("not fully merged")) =>
+        {
+            Err(CoreError {
+                kind: ErrorKind::NotMerged,
+                message: format!(
+                    "The branch {name:?} is not fully merged. Deleting it may lose commits."
+                ),
+                detail: e.detail,
+                log_entry: e.log_entry,
+            })
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The refusal of a branch that does not exist, by its short name `name`.
+pub(crate) fn no_such_branch(name: &str) -> CoreError {
+    refused(format!("There is no branch named {name:?}."))
+}
+
+/// Why branch `name` cannot be switched to: it is checked out in the worktree at `path`.
+pub(crate) fn checked_out_in(name: &str, path: &str) -> String {
+    format!("{name} is checked out in the worktree at {path}.")
 }
 
 /// Switches to local branch `name`; refused, before Git runs, when it is checked out in
 /// another worktree.
 async fn switch_to_local(turn: &WriteTurn<'_>, name: &str) -> Result<()> {
     if let Some((path, _)) = checked_out_elsewhere(turn.repo(), name)? {
-        return Err(refused(format!(
-            "{name} is checked out in the worktree at {path}."
-        )));
+        return Err(refused(checked_out_in(name, &path)));
     }
     turn.run(GitCmd::new([
         "switch",

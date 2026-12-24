@@ -14,6 +14,7 @@ use memegit_core::oplog::OpLog;
 use memegit_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
 use memegit_core::read::rebase_list::{RebaseFrom, rebase_list};
 use memegit_core::read::status::OpKind;
+use memegit_core::write::flow_ops::FlowSettings;
 use memegit_core::write::patch::LineSelection;
 use memegit_core::write::preview::{NO_PREVIEW, OPERATIONS, PreviewKey, matches};
 use memegit_core::write::progress::Progress;
@@ -125,6 +126,12 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::UndoRemoteConfigAdd,
     PreviewKey::UndoRefsCreate,
     PreviewKey::UndoSymbolicRef,
+    // flow_operations_run_their_templates
+    PreviewKey::FlowConfig,
+    // tag_operations_run_their_templates
+    PreviewKey::TagCreate,
+    PreviewKey::PushTag,
+    PreviewKey::UndoTagDelete,
 ];
 
 thread_local! {
@@ -442,6 +449,7 @@ async fn history_operations_run_their_templates() {
         let list = rebase_list(&repo.repo(), &from).unwrap();
         let plan = RebasePlan {
             from: from.clone(),
+            branch: list.branch.clone(),
             tip: list.tip.clone(),
             base: list.base.clone(),
             lines: list
@@ -898,6 +906,69 @@ async fn remote_management_runs_its_templates() {
             key.template()
         );
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn flow_operations_run_their_templates() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("first");
+    repo.git(&["branch", "develop"]);
+    let (writer, oplog) = repo.writer();
+    writer
+        .flow_setup(&FlowSettings {
+            production: "main".into(),
+            development: "develop".into(),
+            feature: "feature/".into(),
+            release: "release/".into(),
+            hotfix: "hotfix/".into(),
+            version_tag: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::FlowConfig);
+    // A feature merged into develop, deleted as a finish ends.
+    repo.git(&["switch", "-q", "-c", "feature/login"]);
+    repo.commit("login");
+    repo.git(&["switch", "-q", "develop"]);
+    repo.git(&["merge", "-q", "--no-ff", "--no-edit", "feature/login"]);
+    writer.flow_delete("feature/login").await.unwrap();
+    assert_logged(&oplog, PreviewKey::BranchDeleteForce);
+    // A release merged into main as a finish merges it: a merge commit.
+    repo.git(&["switch", "-q", "-c", "release/1.0", "main"]);
+    repo.commit("release");
+    repo.git(&["switch", "-q", "main"]);
+    writer
+        .flow_merge("refs/heads/release/1.0", "main")
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::Merge);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn tag_operations_run_their_templates() {
+    let never = CancelToken::new();
+    let remote = remote_with_commit();
+    let ours = TestRepo::clone_from(&remote);
+    ours.git(&["config", "tag.gpgSign", "false"]);
+    let (writer, oplog) = ours.writer();
+    writer
+        .tag_create("1.4.0", "refs/heads/main", "Release 1.4.0")
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::TagCreate);
+    writer
+        .push_tag(None, "1.4.0", ignore(), &never)
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::PushTag);
+    writer
+        .tag_create("1.5.0", "refs/heads/main", "Release 1.5.0")
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::TagCreate);
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoTagDelete);
 }
 
 #[test]

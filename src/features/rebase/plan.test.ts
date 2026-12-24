@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { RebaseList_Serialize as RebaseList } from "../../ipc/bindings";
-import { blocker, changed, edited, initialLines, joinedDefault, lineInfo, messageOf, move, resultText, setAction, setMessage, toPlan, warningText } from "./plan";
+import { blocker, changed, edited, initialLines, joinedDefault, lineInfo, messageOf, move, notUtf8, resultText, setAction, setMessage, tidyMessage, toPlan, warningText } from "./plan";
 
 const id = (c: string) => c.repeat(40);
 
@@ -11,10 +11,10 @@ const list: RebaseList = {
   tip: id("d"),
   published_on: null,
   commits: [
-    { id: id("d"), short_id: "ddddddd", subject: "Fix the typo", message: "Fix the typo\n", remote: null },
-    { id: id("c"), short_id: "ccccccc", subject: "wip", message: "wip\n\nmore words\n\n", remote: null },
-    { id: id("b"), short_id: "bbbbbbb", subject: "Add login form", message: "Add login form\n", remote: null },
-    { id: id("a"), short_id: "aaaaaaa", subject: "debug printing", message: "debug printing\n", remote: null },
+    { id: id("d"), short_id: "ddddddd", subject: "Fix the typo", message: "Fix the typo\n", utf8: true, remote: null },
+    { id: id("c"), short_id: "ccccccc", subject: "wip", message: "wip\n\nmore words\n\n", utf8: true, remote: null },
+    { id: id("b"), short_id: "bbbbbbb", subject: "Add login form", message: "Add login form\n", utf8: true, remote: null },
+    { id: id("a"), short_id: "aaaaaaa", subject: "debug printing", message: "debug printing\n", utf8: true, remote: null },
   ],
 };
 
@@ -87,6 +87,7 @@ describe("the dialog's plan", () => {
     expect(plan.lines[1]).toEqual({ id: id("c"), action: "Squash", message: null });
     expect(plan.tip).toBe(id("d"));
     expect(plan.base).toBe(id("0"));
+    expect(plan.branch).toBe("feature/login");
     lines = setAction(lines, 0, "Squash");
     expect(messageOf(lines, 2)).toBe("Add login form\n\nwip\n\nmore words\n\nFix the typo\n");
   });
@@ -95,6 +96,10 @@ describe("the dialog's plan", () => {
     let lines = setAction(initialLines(list), 2, "Reword");
     expect(messageOf(lines, 2)).toBe("Add login form\n");
     expect(edited(lines)).toBe(false);
+    // Typed and then put back as it was: nothing lossy is sent, it is a Pick.
+    expect(toPlan(list, { Commit: id("a") }, setMessage(lines, 2, "Add login form\n")).lines[2]).toEqual({ id: id("b"), action: "Pick", message: null });
+    expect(changed(list, lines, false)).toBe(false);
+    expect(blocker(list, lines, false)).toBe("Nothing would change: choose an action or move a line first.");
     lines = setMessage(lines, 2, "Add the login form\r\n\tbody  ");
     expect(toPlan(list, { Commit: id("a") }, lines).lines[2].message).toBe("Add the login form\r\n\tbody  ");
     expect(blocker(list, setMessage(lines, 2, "  \n"), false)).toBe("A reworded or squashed commit needs a message.");
@@ -111,5 +116,39 @@ describe("the dialog's plan", () => {
     expect(warningText(published)).toBe("2 of these commits are already on origin/feature/login. Rewriting them means a force push.");
     const one: RebaseList = { ...published, commits: published.commits.map((c, i) => ({ ...c, remote: i === 3 ? "origin/x" : null })), published_on: "origin/x" };
     expect(warningText(one)).toBe("1 of these commits is already on origin/x. Rewriting it means a force push.");
+  });
+});
+
+describe("fix round 1", () => {
+  test("an unchanged joined message is left for the core to join from the commits' own bytes", () => {
+    const lines = setAction(initialLines(list), 1, "Squash");
+    expect(toPlan(list, { Commit: id("a") }, lines).lines[2]).toEqual({ id: id("b"), action: "Pick", message: null });
+    const typedBack = setMessage(lines, 2, joinedDefault(lines, 2));
+    expect(toPlan(list, { Commit: id("a") }, typedBack).lines[2].message).toBeNull();
+  });
+
+  test("leading blank lines leave a message others join, when its field loses focus; a lone reword keeps them", () => {
+    let joined = setAction(initialLines(list), 1, "Squash");
+    joined = setMessage(joined, 2, " \n\t\n  Both  \n");
+    joined = tidyMessage(joined, 2);
+    expect(messageOf(joined, 2)).toBe("  Both  \n");
+    let fixed = setAction(setAction(initialLines(list), 2, "Reword"), 1, "Fixup");
+    fixed = tidyMessage(setMessage(fixed, 2, "\nNew\n"), 2);
+    expect(messageOf(fixed, 2)).toBe("New\n");
+    let lone = setAction(initialLines(list), 2, "Reword");
+    lone = tidyMessage(setMessage(lone, 2, "\n\nLone\n"), 2);
+    expect(messageOf(lone, 2)).toBe("\n\nLone\n");
+    // The prefill leaves them out too.
+    const odd: RebaseList = { ...list, commits: list.commits.map((c, i) => (i === 2 ? { ...c, message: "\n\nAdd login form  \n" } : c)) };
+    expect(joinedDefault(setAction(initialLines(odd), 1, "Squash"), 2)).toBe("Add login form\n\nwip\n\nmore words\n");
+  });
+
+  test("a field built from a message that is not UTF-8 says so", () => {
+    const odd: RebaseList = { ...list, commits: list.commits.map((c, i) => (i === 1 ? { ...c, utf8: false } : c)) };
+    const lines = initialLines(odd);
+    expect(notUtf8(setAction(lines, 1, "Reword"), 1)).toBe(true);
+    expect(notUtf8(setAction(lines, 1, "Squash"), 2)).toBe(true);
+    expect(notUtf8(setAction(lines, 2, "Reword"), 2)).toBe(false);
+    expect(notUtf8(setAction(lines, 1, "Fixup"), 2)).toBe(false);
   });
 });

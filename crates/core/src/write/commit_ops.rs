@@ -124,7 +124,7 @@ fn refused_message(output: &str) -> String {
 
 /// Replaces Git's message with one the person can act on for a missing identity, and adds
 /// the pinentry hint when signing could not ask for a passphrase.
-fn explain(mut err: CoreError) -> CoreError {
+pub(crate) fn explain(mut err: CoreError) -> CoreError {
     let text = format!("{}\n{}", err.message, err.detail.as_deref().unwrap_or(""));
     if NO_IDENTITY.iter().any(|s| text.contains(s)) {
         err.message = "Git does not know who you are. Set your name and email with \

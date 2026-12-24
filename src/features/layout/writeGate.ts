@@ -12,6 +12,12 @@
  *
  * Every write gets a fresh operation id, handed to `op` to send with its command, so any
  * write can be cancelled (`cancelWrite`, sending `op_cancel`); it then ends as `Cancelled`.
+ *
+ * A chain of writes that must not be split (the steps of a git flow finish) takes one hold
+ * of the gate (`holdWrites`) for all of them: each of its writes is passed the hold and runs,
+ * any other is refused as busy, from the hold to its `release`. While held, the write in
+ * flight is the chain's current step (between two steps, the one that just ended), so the
+ * interface stays disabled throughout and a refusal names what is running.
  */
 import { useSyncExternalStore } from "react";
 import { commands, type CoreError, type RepoId } from "../../ipc/bindings";
@@ -22,13 +28,22 @@ export type WriteResult<T> = { ok: true; value: T } | { ok: false; error: CoreEr
 /** The write running in a repository: what it is, its operation id, whether Cancel was asked. */
 export type RunningWrite = { label: string; opId: string; cancelling: boolean };
 
-type Gate = { running: RunningWrite | null; listeners: Set<() => void> };
+/** One hold of a repository's gate for several writes in a row; see `holdWrites`. */
+export type WriteHold = {
+  readonly repoId: RepoId;
+  /** Frees the gate; once only, later calls do nothing. Safe to call from a `finally`. */
+  release(): void;
+};
+
+type Hold = WriteHold & { inFlight: boolean };
+
+type Gate = { running: RunningWrite | null; hold: Hold | null; listeners: Set<() => void> };
 
 const gates = new Map<RepoId, Gate>();
 
 function gate(repoId: RepoId): Gate {
   let g = gates.get(repoId);
-  if (!g) gates.set(repoId, (g = { running: null, listeners: new Set() }));
+  if (!g) gates.set(repoId, (g = { running: null, hold: null, listeners: new Set() }));
   return g;
 }
 
@@ -76,16 +91,46 @@ export function useWriteInFlight(repoId: RepoId): string | null {
 }
 
 /**
+ * Holds `repoId`'s gate for a chain of writes, shown as `label` until its first write runs:
+ * null (nothing held) when a write runs or the gate is held already. Every write of the
+ * chain is passed the hold (`runWrite`'s `hold`); every other is refused until `release`.
+ */
+export function holdWrites(repoId: RepoId, label: string): WriteHold | null {
+  const g = gate(repoId);
+  if (g.running !== null || g.hold !== null) return null;
+  const hold: Hold = {
+    repoId,
+    inFlight: false,
+    release() {
+      if (g.hold !== hold) return;
+      g.hold = null;
+      // A write of the chain still in flight frees the gate when it ends.
+      if (!hold.inFlight) set(g, null);
+    },
+  };
+  g.hold = hold;
+  set(g, { label, opId: crypto.randomUUID(), cancelling: false });
+  return hold;
+}
+
+/**
  * Runs `op` as `repoId`'s one write, described by `label`, unless a write is already
- * running: then nothing is sent and the result is `null`. `op` is given the write's
+ * running or another chain holds the gate: then nothing is sent and the result is `null`.
+ * With `hold` (the gate's current hold, its chain's write) it runs; a Cancel asked between
+ * two of the chain's writes cancels the next before it is sent. `op` is given the write's
  * operation id. A rejection becomes `{ ok: false, error }`; reporting it is the caller's
  * choice.
  */
-export function runWrite<T>(repoId: RepoId, label: string, op: (opId: string) => Promise<T>): Promise<WriteResult<T> | null> {
+export function runWrite<T>(repoId: RepoId, label: string, op: (opId: string) => Promise<T>, hold?: WriteHold): Promise<WriteResult<T> | null> {
   const g = gate(repoId);
-  if (g.running !== null) return Promise.resolve(null);
+  const mine = hold !== undefined && g.hold === hold && !g.hold.inFlight ? g.hold : null;
+  if (mine === null && (g.running !== null || g.hold !== null)) return Promise.resolve(null);
+  if (mine !== null && g.running?.cancelling) {
+    return Promise.resolve({ ok: false, error: { kind: "Cancelled", message: "Cancelled.", detail: null } });
+  }
   const opId = crypto.randomUUID();
   set(g, { label, opId, cancelling: false });
+  if (mine !== null) mine.inFlight = true;
   let started: Promise<T>;
   try {
     started = op(opId);
@@ -97,5 +142,9 @@ export function runWrite<T>(repoId: RepoId, label: string, op: (opId: string) =>
       (value): WriteResult<T> => ({ ok: true, value }),
       (e): WriteResult<T> => ({ ok: false, error: toCoreError(e) }),
     )
-    .finally(() => set(g, null));
+    .finally(() => {
+      if (mine !== null) mine.inFlight = false;
+      // Still held: the step stays the write in flight until the chain's next or its release.
+      if (mine === null || g.hold !== mine) set(g, null);
+    });
 }
