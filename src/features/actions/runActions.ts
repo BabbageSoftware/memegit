@@ -16,6 +16,7 @@ import { holdsMerge, idsOf, oldest, type Run } from "../graph/run";
 import { copyText } from "../clipboard/copy";
 import { oneLine } from "../oplog/text";
 import type { RebasePreset } from "../rebase/plan";
+import { NO_HEAD } from "./commitActions";
 import type { Action, Entry } from "./types";
 
 type Item = Omit<Action, "kind" | "disabled">;
@@ -24,8 +25,6 @@ type Item = Omit<Action, "kind" | "disabled">;
 export const RUN_HOLDS_MERGE = "These commits include a merge.";
 /** Why the newest commits of the current branch are not dropped. */
 export const newestOfBranch = (branch: string) => `These are the newest commits of ${branch}. Reset ${branch} to the commit below them instead.`;
-/** Why nothing can be done to the current branch's history yet. */
-const NO_HEAD = "There is no commit on the current branch yet";
 
 export function runMenuEntries(bench: Workbench, run: Run, busy: string | null): Entry[] {
   const refs = bench.refs();

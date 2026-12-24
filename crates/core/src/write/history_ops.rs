@@ -21,7 +21,7 @@ use crate::write::{CancelToken, GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Repo, Result};
 
 /// The most commits [`RepoWriter::cherry_pick_run`] takes: as many as a selection holds.
-pub const MAX_PICKS: usize = 200;
+pub const MAX_PICKS: usize = crate::graph::MAX_RUN;
 
 /// How far `reset` goes.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]

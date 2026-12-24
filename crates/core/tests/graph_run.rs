@@ -379,4 +379,13 @@ fn ids_that_are_not_full_ids_are_refused_and_unknown_ones_give_no_run() {
 
     let alone = run(&repo, &g.store, &d, &RunTo::Row(nothing.into())).unwrap();
     assert_eq!(subjects(&alone), ["d"]);
+    // One step from an id with no row: the anchor alone, no run.
+    assert_eq!(
+        subjects(&run(&repo, &g.store, &d, &RunTo::Newer(nothing.into())).unwrap()),
+        ["d"]
+    );
+    assert_eq!(
+        subjects(&run(&repo, &g.store, &d, &RunTo::Older(nothing.into())).unwrap()),
+        ["d"]
+    );
 }

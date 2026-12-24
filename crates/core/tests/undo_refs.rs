@@ -746,6 +746,41 @@ async fn undo_of_a_cherry_pick_run_puts_the_branch_back() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn undo_of_a_cherry_pick_run_after_a_skip_takes_back_everything() {
+    // `t1`'s change is on `main` already: the run of `t2` and `t1` stops on `t1`, empty.
+    let (repo, ids) = topic_of_three(false);
+    repo.write("f1.txt", b"t1\n");
+    repo.commit("main f1");
+    let run = vec![ids[1].clone(), ids[2].clone()];
+    let main = repo.git(&["rev-parse", "main"]);
+    let before = repo.state();
+    let (writer, _) = repo.writer();
+    writer.cherry_pick_run(&run).await.unwrap_err();
+    let status = common::status(&repo.repo()).unwrap();
+    assert_eq!(status.in_progress, Some(OpKind::CherryPick));
+
+    // Skip goes on with `t2`, inside the run's own step.
+    assert_eq!(writer.op_skip(false).await.unwrap(), OpOutcome::Done);
+    assert_eq!(repo.git(&["log", "--format=%s", "-1"]), "t2");
+    let step = writer
+        .steps()
+        .steps
+        .into_iter()
+        .find(|s| s.number == 1)
+        .expect("the run's step");
+    assert_eq!(step.kind, StepKind::CherryPick);
+    assert_eq!(step.undo, UndoState::CanBeUndone, "{step:?}");
+
+    // One undo: the branch at its old tip, nothing in progress.
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.git(&["rev-parse", "main"]), main);
+    assert_eq!(repo.state(), before);
+    let status = common::status(&repo.repo()).unwrap();
+    assert_eq!(status.in_progress, None);
+    assert_undone(&writer, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn undo_of_a_rebase_that_stopped_and_was_continued_puts_the_branch_back() {
     let repo = diverged(&["a.txt", "b.txt"]);
     let main = repo.git(&["rev-parse", "main"]);
