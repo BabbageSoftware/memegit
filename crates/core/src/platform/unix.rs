@@ -363,6 +363,19 @@ pub(super) fn create_private_dir(path: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new().mode(0o700).create(path)
 }
 
+/// Creates a new file at `path` with mode 0600 (never through a link: it must not exist)
+/// and writes `bytes` to it.
+pub(super) fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)
+}
+
 /// Removes whatever is at `path` (a socket left by a crashed run) and listens on a
 /// new socket there, readable and writable by this user only.
 pub(super) fn listen(path: &Path) -> io::Result<Listener> {

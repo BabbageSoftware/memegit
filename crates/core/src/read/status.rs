@@ -49,6 +49,19 @@ pub struct Status {
     /// Paths with unresolved conflicts, each once. They appear in no other list.
     pub conflicted: Vec<String>,
     pub in_progress: Option<OpKind>,
+    /// While a rebase is stopped, the commit it stopped at and how many it replays, as
+    /// Git's own files say; `None` otherwise. Optional to the interface's type only, so a
+    /// status built by hand may leave it out.
+    #[specta(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rebase_step: Option<RebaseStep>,
+}
+
+/// How far a stopped rebase has come: it stopped at commit `number` of `total`.
+#[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RebaseStep {
+    pub number: u32,
+    pub total: u32,
 }
 
 /// How long `git status` may run before it is stopped and the read fails.
@@ -179,6 +192,7 @@ fn run_git_status(
     }
     let mut status = parse_porcelain_v2(&output)?;
     status.in_progress = in_progress(repo.git_dir());
+    status.rebase_step = rebase_step(repo.git_dir());
     sort(&mut status);
     Ok(status)
 }
@@ -321,6 +335,7 @@ pub fn status_with_gix(repo: &Repo) -> Result<Status> {
     let mut status = tracked?;
     status.unstaged.extend(untracked?.into_iter().flatten());
     status.in_progress = in_progress(repo.git_dir());
+    status.rebase_step = rebase_step(repo.git_dir());
     sort(&mut status);
     Ok(status)
 }
@@ -608,6 +623,32 @@ pub(crate) fn in_progress(git_dir: &Path) -> Option<OpKind> {
     } else {
         sequencer_in_progress(git_dir)
     }
+}
+
+/// How far the rebase in progress has come, from Git's own counters: `msgnum` and `end`
+/// in `rebase-merge` (an interactive or merge-based rebase), `next` and `last` in
+/// `rebase-apply`. `None` when there is no rebase or the counters cannot be read.
+pub(crate) fn rebase_step(git_dir: &Path) -> Option<RebaseStep> {
+    let read = |dir: &str, name: &str| -> Option<u32> {
+        std::fs::read_to_string(git_dir.join(dir).join(name))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    };
+    let (number, total) = if git_dir.join("rebase-merge").is_dir() {
+        (
+            read("rebase-merge", "msgnum")?,
+            read("rebase-merge", "end")?,
+        )
+    } else if git_dir.join("rebase-apply").is_dir()
+        && !git_dir.join("rebase-apply/applying").exists()
+    {
+        (read("rebase-apply", "next")?, read("rebase-apply", "last")?)
+    } else {
+        return None;
+    };
+    (number >= 1 && number <= total).then_some(RebaseStep { number, total })
 }
 
 /// A cherry-pick or revert of several commits that stopped between two of them (its
