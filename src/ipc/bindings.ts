@@ -61,6 +61,11 @@ export const commands = {
 	/** The row of commit `oid` (a full 40-character id) in the current graph, if it is known yet. */
 	graphIndexOf: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<GraphIndex_Serialize>("graph_index_of", { id, oid }, options),
 	/**
+	 * The commits of the run from commit `anchor` toward `to` in the current graph (full
+	 * ids), newest first, with the generation they belong to.
+	 */
+	graphRun: (id: RepoId, anchor: string, to: RunTo, options?: InvokeOptions) => __TAURI_INVOKE<GraphRun>("graph_run", { id, anchor, to }, options),
+	/**
 	 * Makes `scope` the scope of tab `id`'s graph: a new graph, one generation later, unless
 	 * `scope` is the one last asked for. Answers with the graph now in place, before any of
 	 * its rows are known; its progress follows as `GraphProgress` events.
@@ -1575,6 +1580,16 @@ export type GraphRow = {
 	refs: RefLabel[],
 };
 
+/**  The commits a run takes in one generation of a repository's commit graph. */
+export type GraphRun = {
+	/**  The generation of the graph that answered; rows of an older one are stale. */
+	generation: number,
+	/**  Newest first; see `memegit_core::graph::Run`. */
+	commits: RunCommit[],
+	/**  Whether it stopped at `MAX_RUN` commits (a target past `REACH` rows does not set it). */
+	capped: boolean,
+};
+
 /**  Which commits a graph shows. */
 export type GraphScope = 
 /**  HEAD and every branch, remote branch and tag. */
@@ -2594,6 +2609,31 @@ export type ResetMode =
 "Mixed" | 
 /**  Moves the branch and makes the index and working tree match it: changes are lost. */
 "Hard";
+
+/**  One commit of a run, as the graph shows it. */
+export type RunCommit = {
+	/**  The full 40-character id. */
+	oid: string,
+	/**  The commit's row in the graph that answered. */
+	row: number,
+	/**  The message's first paragraph on one line, decoded lossily. */
+	summary: string,
+	/**  The author's name. */
+	author: string,
+	/**  Author time, seconds since the Unix epoch. */
+	time: number,
+	/**  Whether the commit has more than one parent. */
+	is_merge: boolean,
+};
+
+/**  How far a run goes from its anchor. */
+export type RunTo = 
+/**  As far as this commit's row (a full id). */
+({ Row: string }) & { Newer?: never; Older?: never } | 
+/**  One commit above this one (the run's newest, a full id), on its line. */
+({ Newer: string }) & { Older?: never; Row?: never } | 
+/**  One commit below this one (the run's oldest, a full id): its first parent. */
+({ Older: string }) & { Newer?: never; Row?: never };
 
 /**  What the scripted scroll saw. */
 export type ScrollStats = {

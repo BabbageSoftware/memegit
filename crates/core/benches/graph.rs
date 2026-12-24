@@ -9,6 +9,8 @@
 //! reading the repository's files once; and, on one store,
 //! - `rows(50_000, 50_200)` takes < 2 ms (slowest of 10 calls), and
 //! - `search("needle")` takes < 300 ms (slowest of 3 calls), and
+//! - `run` from row 50,000 to row 52,000, and from row 52,000 to row 50,000, each takes
+//!   < 20 ms (slowest of 10 calls), and
 //! - resident memory after completion, above the process's before `start`, stays
 //!   < 25 MB for `start` and for `start_exact` (largest of their fresh-process samples).
 //!
@@ -55,7 +57,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use memegit_core::Repo;
-use memegit_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore};
+use memegit_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore, RunTo, run};
 
 /// Commits in the fixture: every store's limit.
 const FIXTURE_COMMITS: u32 = 100_000;
@@ -66,6 +68,7 @@ const FIRST_ROWS_MS: f64 = 150.0;
 const COMPLETE_MS: f64 = 1_500.0;
 const PAGE_MS: f64 = 2.0;
 const SEARCH_MS: f64 = 300.0;
+const RUN_MS: f64 = 20.0;
 /// Resident memory a completed store may add, in bytes (1 MB = 1,000,000 bytes).
 const RESIDENT_LIMIT: usize = 25_000_000;
 /// The fixture's author whose commits the `Mine` samples show (about a sixth of them).
@@ -242,6 +245,24 @@ fn main() {
         "rows(50000, 50200): slowest of 10 calls {page:.3} ms; search(\"needle\"): slowest of 3 calls {search:.1} ms ({} matches)",
         store.search("needle").len()
     );
+    let repo = open(&fixture());
+    let oid_at = |row: u32| store.rows(row, row + 1).remove(0).oid;
+    let (lower, upper) = (oid_at(50_000), oid_at(52_000));
+    let run_slowest = |anchor: &str, to: &str| {
+        let to = RunTo::Row(to.to_string());
+        let taken = run(&repo, &store, anchor, &to).unwrap().commits.len();
+        (
+            slowest(10, || {
+                run(&repo, &store, anchor, &to).unwrap();
+            }),
+            taken,
+        )
+    };
+    let (run_down, down_taken) = run_slowest(&lower, &upper);
+    let (run_up, up_taken) = run_slowest(&upper, &lower);
+    println!(
+        "run 50000 to 52000: slowest of 10 calls {run_down:.3} ms ({down_taken} commits); run 52000 to 50000: slowest of 10 calls {run_up:.3} ms ({up_taken} commits)"
+    );
     let heap = store.heap_bytes();
     println!(
         "store memory: {:.1} MB held ({:.0} bytes per commit)",
@@ -273,6 +294,8 @@ fn main() {
         ),
         ("rows(50000, 50200) (slowest call)", page, PAGE_MS),
         ("search(\"needle\") (slowest call)", search, SEARCH_MS),
+        ("run 50000 to 52000 (slowest call)", run_down, RUN_MS),
+        ("run 52000 to 50000 (slowest call)", run_up, RUN_MS),
         (
             "Mine streaming: first 2,000 rows (median of samples)",
             mine.first_ms,
