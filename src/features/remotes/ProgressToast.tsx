@@ -20,6 +20,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { subscribeLayers, topLayer } from "../layout/layers";
 import { useCornerSlot } from "../notify/corner";
+import { oneLine } from "../oplog/text";
 import { cancelOp, useRemoteOps, type RemoteOp } from "./ops";
 
 const layered = () => topLayer() !== null;
@@ -56,6 +57,8 @@ export function ProgressToast() {
 const TOAST_BAND = "h-10";
 
 function Cancelled({ op, band }: { op: RemoteOp; band: boolean }) {
+  // A label may hold a name from the repository: on one line wherever it is shown or spoken.
+  const label = oneLine(op.label);
   return (
     <li
       role="status"
@@ -65,14 +68,15 @@ function Cancelled({ op, band }: { op: RemoteOp; band: boolean }) {
           : "rounded-md border border-border bg-surface px-3 py-2 text-fg-muted shadow"
       }
     >
-      {op.label}: cancelled.{op.kind === "Clone" && " Nothing was kept."}
+      {label}: cancelled.{op.kind === "Clone" && " Nothing was kept."}
     </li>
   );
 }
 
 function Running({ op, band }: { op: RemoteOp; band: boolean }) {
+  const label = oneLine(op.label);
   const phase = op.phase ? `${op.phase}${op.percent !== null ? ` ${op.percent}%` : ""}` : "Starting…";
-  const spoken = useAtMostEverySecond(`${op.label}: ${phase}`);
+  const spoken = useAtMostEverySecond(`${label}: ${phase}`);
   const cancel = (
     <button
       type="button"
@@ -86,12 +90,12 @@ function Running({ op, band }: { op: RemoteOp; band: boolean }) {
   if (band) {
     // One line: what runs, its phase, Cancel. The rest shows again once no layer is open.
     return (
-      <li aria-label={op.label} className="flex max-w-md min-w-0 shrink-0 items-center gap-2 rounded border border-border bg-bg px-2">
+      <li aria-label={label} className="flex max-w-md min-w-0 shrink-0 items-center gap-2 rounded border border-border bg-bg px-2">
         <span role="status" className="sr-only">
           {spoken}
         </span>
-        <span className="min-w-0 truncate font-medium" title={op.label}>
-          {op.label}
+        <span className="min-w-0 truncate font-medium" title={label}>
+          {label}
         </span>
         <span className="shrink-0 text-fg-muted">{phase}</span>
         {cancel}
@@ -99,20 +103,20 @@ function Running({ op, band }: { op: RemoteOp; band: boolean }) {
     );
   }
   return (
-    <li aria-label={op.label} className="flex flex-col gap-1 rounded-md border border-border bg-surface px-3 py-2 shadow">
+    <li aria-label={label} className="flex flex-col gap-1 rounded-md border border-border bg-surface px-3 py-2 shadow">
       <span role="status" className="sr-only">
         {spoken}
       </span>
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate font-medium" title={op.label}>
-          {op.label}
+        <span className="min-w-0 flex-1 truncate font-medium" title={label}>
+          {label}
         </span>
         {cancel}
       </div>
       <p className="text-xs text-fg-muted">{phase}</p>
       <progress
         className="h-1 w-full accent-accent"
-        aria-label={`${op.label} progress`}
+        aria-label={`${label} progress`}
         max={100}
         value={op.percent ?? undefined}
       />

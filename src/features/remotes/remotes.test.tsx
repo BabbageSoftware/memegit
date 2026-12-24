@@ -68,7 +68,7 @@ import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
 import { clearNotices, Notices } from "../oplog/Notice";
 import type { Workbench } from "../refs/actions";
-import { fetchRepo, resetOpsForTests } from "./ops";
+import { fetchRepo, pushRepo, resetOpsForTests } from "./ops";
 import { ProgressToast } from "./ProgressToast";
 import { KEYBOARD_CLOSE_QUIET_MS, PromptLayer, resetPromptsForTests } from "./PromptDialog";
 import { Toolbar } from "./Toolbar";
@@ -1027,6 +1027,25 @@ describe("the active remote", () => {
     fireEvent.click(button("Push"));
     await settle();
     expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, null, null, null, expect.stringMatching(UUID));
+  });
+
+  test("a label with a direction override is shown, named and spoken on one line, with its code point", async () => {
+    render(<ProgressToast />);
+    const run = deferred<null>();
+    commands.pushBranch.mockReturnValueOnce(run.promise);
+    let done!: Promise<unknown>;
+    act(() => void (done = pushRepo(1, "feat\u202Eevil", "feat\u202Eevil", null, null)));
+    await settle();
+    const shown = "Pushing feat[U+202E]evil";
+    const item = within(toast()!).getByRole("listitem", { name: shown });
+    expect(item.textContent).toContain(shown);
+    expect(item.innerHTML).not.toContain("\u202E");
+    expect(within(item).getByTitle(shown)).toBeTruthy();
+    expect(within(item).getByRole("progressbar", { name: `${shown} progress` })).toBeTruthy();
+    expect(within(item).getByRole("status").textContent).toContain(shown);
+    await act(async () => run.resolve(null));
+    await settle();
+    await done;
   });
 
   test("Fetch runs fetch_all as the repository's write, with its progress shown", async () => {

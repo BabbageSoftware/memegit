@@ -25,7 +25,8 @@ import type { DialogRequest, Workbench } from "../refs/actions";
 import type { RefTarget } from "../refs/RefMenu";
 import { readPullMode, resetPullModeForTests } from "../settings/pullMode";
 import { DeleteRemoteBranchDialog } from "./DeleteRemoteBranchDialog";
-import { resetOpsForTests } from "./ops";
+import { pullsRemote } from "./upstream";
+import { cancelOp, remoteOps, resetOpsForTests } from "./ops";
 import { PushDialog } from "./PushDialog";
 import { Toolbar } from "./Toolbar";
 import { UpstreamDialog } from "./UpstreamDialog";
@@ -160,6 +161,14 @@ describe("Push", () => {
     expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, "side", null, null, UUID);
   });
 
+  test("an entry that opens the Push dialog says so with …; one that pushes at once does not", () => {
+    const pushOf = (name: string) => entry(refMenuEntries(bench, local(name), null), "ref.push")!;
+    expect(pushOf("feat").label).toBe("Push feat…");
+    expect(pushOf("side").label).toBe("Push side");
+    // A local upstream: the dialog asks where, keeping it.
+    expect(pushOf("dev").label).toBe("Push dev…");
+  });
+
   test("with no remote at all it stays disabled", () => {
     const bare = { ...on("feat"), remote_names: [], active_remote: null, remotes: [] };
     const [, , push] = toolbarActions({ ...bench, refs: () => bare }, bare, "alpha", null);
@@ -226,6 +235,17 @@ describe("Pull", () => {
     cleanup();
     readPullMode("Rebase", 0);
     expect(showToolbar(on("dev")).button("Pull").title).toBe("Pull main into dev (rebase)");
+  });
+
+  test("with a local upstream it pulls even with no remote at all: it fetches nothing", () => {
+    const bare = { ...on("dev"), remote_names: [], active_remote: null, remotes: [] };
+    refsNow = bare;
+    const [, pull] = toolbarActions({ ...bench, refs: () => bare }, bare, "alpha", null);
+    expect(pull.disabled).toBeNull();
+    expect(entry(refMenuEntries({ ...bench, refs: () => bare }, local("dev"), null), "ref.pull")!.disabled).toBeNull();
+    // A branch with no upstream still says why.
+    const feat = { ...bare, head: { Branch: "feat" } };
+    expect(toolbarActions({ ...bench, refs: () => feat }, feat, "alpha", null)[1].disabled).toBe("Add a remote first: the plus beside REMOTE");
   });
 
   test("without an upstream it is disabled with the design's tip", () => {
@@ -409,6 +429,15 @@ describe("the Set upstream dialog", () => {
   });
 });
 
+test("the remote pull requests belong to: the current branch's upstream's remote, else the active remote", () => {
+  expect(pullsRemote(on("side"))).toBe("fork");
+  expect(pullsRemote(on("main"))).toBe("origin");
+  expect(pullsRemote(on("feat"))).toBe("origin");
+  expect(pullsRemote({ ...on("feat"), active_remote: null })).toBeNull();
+  // A local upstream is not a remote: the active one.
+  expect(pullsRemote(on("dev"))).toBe("origin");
+});
+
 describe("Delete REMOTE/NAME", () => {
   test("on a remote branch's menu, as a danger entry; never for the remote's HEAD", () => {
     const del = entry(refMenuEntries(bench, { kind: "Remote", name: "origin/x", oid: oid("e") }, null), "ref.deleteRemote")!;
@@ -432,8 +461,23 @@ describe("Delete REMOTE/NAME", () => {
     expect(button.className).toContain("text-danger");
     fireEvent.click(button);
     await settle();
-    expect(commands.deleteRemoteBranch).toHaveBeenCalledExactlyOnceWith(1, "origin", "x", oid("e"));
+    expect(commands.deleteRemoteBranch).toHaveBeenCalledExactlyOnceWith(1, "origin", "x", oid("e"), UUID);
     expect(onClose).toHaveBeenCalled();
+  });
+
+  test("the deletion is an operation like every push: the toast shows it, and Cancel stops that run", async () => {
+    let finish: (e: unknown) => void = () => {};
+    commands.deleteRemoteBranch.mockReturnValue(new Promise((_, reject) => (finish = reject)));
+    render(<DeleteRemoteBranchDialog bench={bench} remote="origin" name="x" oid={oid("e")} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Delete origin/x" }));
+    await settle();
+    const opId = commands.deleteRemoteBranch.mock.calls[0][4];
+    expect(remoteOps()).toEqual([expect.objectContaining({ opId, kind: "Push", repoId: 1, label: "Deleting origin/x" })]);
+    cancelOp(opId);
+    expect(commands.opCancel).toHaveBeenCalledExactlyOnceWith(opId);
+    finish({ kind: "Cancelled", message: "Cancelled.", detail: null });
+    await settle();
+    expect(notices.notifyError).not.toHaveBeenCalled();
   });
 
   test("with no local branch tracking it, there is no such line", () => {

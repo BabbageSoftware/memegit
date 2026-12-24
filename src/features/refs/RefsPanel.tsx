@@ -87,6 +87,7 @@ import { ChevronDownIcon, ChevronRightIcon, HomeIcon, LocalIcon, PlusIcon, PullR
 import { oneLine, visibleText } from "../oplog/text";
 import { hostOf, serverName } from "../remotes/host";
 import { byPriority, ranked } from "../priority/priority";
+import { openConnect } from "../github/connect";
 import { openCreatePull } from "../pulls/entry";
 import { followHome, startList, useHeldList, type ListShown } from "../pulls/listStore";
 import {
@@ -368,7 +369,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
     onJump,
     open: (o) => setOverlay(o),
     checkOut: (n) => pulls && checkOut(pulls.bench, n),
-    connect: () => pulls?.bench.openDialog({ kind: "GithubConnect" }),
+    connect: () => openConnect(),
     more: () => openList(repoId),
   };
   const pullItems = useMemo(() => pullLines(held.shown, text, pullActs), [held.shown, text]);

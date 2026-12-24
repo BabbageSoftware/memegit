@@ -3,7 +3,7 @@
  * entry is found (the tab bar's `New…`, the REMOTE heading's menu, a GitHub remote's menu,
  * `Add a remote`'s `GitHub` tab) and what it opens.
  */
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
@@ -86,9 +86,10 @@ test("a GitHub remote's menu: Fork on GitHub… opens the fork dialog; Add a rem
   fireEvent.contextMenu(screen.getByText("origin"), { button: 2, clientX: 10, clientY: 10 });
   await settle();
   fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Fork on GitHub…" }));
-  await settle();
-  const fork = screen.getByRole("dialog", { name: "Fork on GitHub" });
-  expect((within(fork).getByRole("textbox", { name: "Remote name" }) as HTMLInputElement).value).toBe("octo");
+  // The dialog is loaded when first opened: waited for, not counted in ticks (a busy machine
+  // takes longer to load it).
+  const fork = await screen.findByRole("dialog", { name: "Fork on GitHub" });
+  await waitFor(() => expect((within(fork).getByRole("textbox", { name: "Remote name" }) as HTMLInputElement).value).toBe("octo"));
   fireEvent.click(within(fork).getByRole("button", { name: "Cancel" }));
   await settle();
 
@@ -96,6 +97,9 @@ test("a GitHub remote's menu: Fork on GitHub… opens the fork dialog; Add a rem
   commands.githubReposRead.mockResolvedValue({ listing: 1, repos: [], total: 0, state: { Done: { truncated: false } } });
   commands.githubRelated.mockResolvedValue({ parent: { owner: "root", name: "app", private: false }, forks: [] });
   fireEvent.click(screen.getByRole("button", { name: "Add remote" }));
+  // Loaded when first opened, then its status read and the list: waited for, not counted.
+  await screen.findAllByTestId("github-repo");
+  // Nothing more comes after: asked once.
   await settle();
   // The fork dialog's status read said connected: Add a remote opens on GitHub.
   expect(screen.getByRole("tab", { name: "GitHub" }).getAttribute("aria-selected")).toBe("true");

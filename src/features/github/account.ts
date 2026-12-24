@@ -3,21 +3,25 @@
  * whether sign-in is set up in this build, whether an account is connected, and its login
  * (only when it has a GitHub login's shape). The profile button shows it.
  *
- * Nothing here asks the core. It is told by whoever already learns how the account
- * stands: the Settings GitHub section (each read and each action's answer, a disconnect
- * included), the profile button when pressed while nothing is known, the Connect dialog
- * when a connect ends approved (wherever it was opened from; the login is not known then
- * until a read says it), the sign-in layer's read after such a connect, and the pull
- * requests store when an answer says no account is signed in (`accountSignedOut`). Null
- * until one of them has: at launch nothing reads it (the first read may open the
- * Keychain), so the profile button says `Sign in` until then.
+ * It is told by whoever already learns how the account stands: the Settings GitHub section
+ * (each read and each action's answer, a disconnect included), the profile button when
+ * pressed while nothing is known, the GitHub dialogs' reads, and the pull requests store
+ * when an answer says no account is signed in (`accountSignedOut`). It reads the core's
+ * status itself in one place only, `readAccount` (one read at a time, the newest
+ * answer kept; a call to the core, never to GitHub), asked by the Connect dialog when a
+ * connect ends approved (wherever it was opened from) and by the pull requests store on
+ * its first `Ready` answer while nothing is known. Null until then: at launch nothing
+ * reads it (the first read may open the Keychain), so the profile button says `Sign in`
+ * until an answer of the core's has used the token.
  *
  * It also holds the ask that the settings, opened next, open at a section (`askSettingsAt`):
  * the profile button asks for `GitHub`. It lives here, not in the settings, so the toolbar
  * does not load the settings screen (loaded lazily) to ask.
  */
 import { useSyncExternalStore } from "react";
-import type { GithubStatus } from "../../ipc/bindings";
+import { commands, type GithubStatus } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { notifyError } from "../oplog/Notice";
 
 export type KnownAccount = { readonly setUp: boolean; readonly connected: boolean; readonly login: string | null };
 
@@ -50,6 +54,48 @@ function set(next: KnownAccount | null) {
   for (const l of [...listeners]) l();
 }
 
+/** The read in flight, if any; `again`: asked for again while it runs. */
+let reading: Promise<void> | null = null;
+let again = false;
+
+/**
+ * Reads how the account stands from the core (`githubStatus`) and tells the store. One
+ * read at a time: asked again while one runs, it reads once more after it, so the answer
+ * kept is never older than the ask (a read begun before a connect cannot win).
+ */
+export function readAccount(): Promise<void> {
+  if (reading) {
+    again = true;
+    return reading;
+  }
+  reading = Promise.resolve()
+    .then(() => commands.githubStatus())
+    .then((s) => {
+      // A newer read follows: this answer may be from before what it was asked for.
+      if (!again) tellAccount(s);
+    })
+    .catch((e: unknown) => {
+      if (!again) notifyError(toCoreError(e));
+    })
+    .finally(() => {
+      reading = null;
+      if (again) {
+        again = false;
+        void readAccount();
+      }
+    });
+  return reading;
+}
+
+/**
+ * `readAccount` when nothing is known and no read runs: for an answer that only says an
+ * able account exists (the pull requests store's `Ready`), which asks nothing more once
+ * one read is on its way.
+ */
+export function readAccountIfUnknown(): void {
+  if (known === null && reading === null) void readAccount();
+}
+
 /**
  * A connect ended approved: an account is connected. Its login is not known until the
  * next status read (it may be another account than before).
@@ -71,6 +117,8 @@ export function accountSignedOut(): void {
 /** Tests only: nothing known, no section asked for. */
 export function resetAccountForTests(): void {
   sectionAsked = null;
+  reading = null;
+  again = false;
   set(null);
 }
 

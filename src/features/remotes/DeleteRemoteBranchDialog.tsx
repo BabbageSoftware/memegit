@@ -9,15 +9,16 @@
  * lease), and refuses, deleting nothing, when it moved. The workspace withdraws the dialog
  * when a references read shows the branch gone or moved. Cancel has the focus when it
  * opens; the danger button is never the default (no Enter presses it). The dialog closes as
- * the deletion starts; a failure is the usual notice. Names are shown as text only.
+ * the deletion starts, which runs as an operation (progress toast, Cancel); a failure is
+ * the usual notice. Names are shown as text only.
  */
 import { useId, useRef } from "react";
-import { commands } from "../../ipc/bindings";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { oneLine } from "../oplog/text";
-import { write, type Workbench } from "../refs/actions";
+import type { Workbench } from "../refs/actions";
+import { deleteRemoteBranchRepo } from "./ops";
 import { shownName } from "./shownName";
 import { upstreamOfBranch } from "./upstream";
 
@@ -57,7 +58,7 @@ export function DeleteRemoteBranchDialog({ bench, remote, name, oid, onClose }: 
   function remove() {
     onClose();
     const label = shownName(remote) ? `Deleting ${full}` : "Deleting a remote branch";
-    void write(bench, label, () => commands.deleteRemoteBranch(bench.repoId, remote, name, oid));
+    void deleteRemoteBranchRepo(bench.repoId, label, remote, name, oid);
   }
 
   return (

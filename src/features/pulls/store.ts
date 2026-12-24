@@ -56,9 +56,9 @@ import { useCallback, useSyncExternalStore } from "react";
 import { commands, type OpenPull, type PrAccount, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { subscribeFetched } from "../remotes/autoFetch";
 import { remoteOps, subscribeOps } from "../remotes/ops";
-import { homeRemote, tracked } from "../remotes/upstream";
+import { pullsRemote } from "../remotes/upstream";
 import { forgetLists } from "./lists";
-import { accountSignedOut } from "../github/account";
+import { accountSignedOut, readAccountIfUnknown } from "../github/account";
 
 /** What is held for a repository: the key it was asked for and its open pull requests, lowest number first. */
 export type HeldPulls = { readonly key: string | null; readonly pulls: readonly OpenPull[] };
@@ -107,6 +107,9 @@ function learnStanding(next: PrAccount | null): void {
 export function accountSaid(next: PrAccount): void {
   // No account signed in: the profile button no longer shows one.
   if (next === "SignIn") accountSignedOut();
+  // An able account, which the core has just used, while the profile button knows none: it
+  // is read once (a call to the core, not to GitHub), so the button shows the login.
+  if (next === "Ready") readAccountIfUnknown();
   if (standing === "Ready" && next !== "Ready") refreshAllPulls(next);
   else learnStanding(next);
 }
@@ -119,7 +122,7 @@ export function pullsKey(refs: Refs_Serialize): string | null {
   const head = refs.head;
   if (!("Branch" in head) || head.Branch === undefined) return null;
   const branch = head.Branch;
-  const remote = homeRemote(refs, tracked(refs)?.upstream ?? null);
+  const remote = pullsRemote(refs);
   if (remote === null) return null;
   const address = refs.remote_addresses?.find((a) => a.name === remote)?.address ?? "";
   const upstream = refs.locals.find((b) => b.name === branch)?.upstream ?? "";

@@ -18,7 +18,7 @@ import { toCoreError } from "../../ipc/errors";
 import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
 import { refreshAllPulls } from "../pulls/store";
-import { accountConnected } from "./account";
+import { accountConnected, readAccount } from "./account";
 
 /** How often the dialog asks the core how the connect is going. */
 export const POLL_MS = 1000;
@@ -78,9 +78,10 @@ export function ConnectDialog({ onConnected, onClose }: Props) {
         ended = true;
         stop();
         // An account signed in: the chips of every open repository are asked for again, and
-        // the profile button shows it is connected.
+        // the profile button shows it is connected, then its login once read.
         refreshAllPulls();
         accountConnected();
+        void readAccount();
         latest.current.onConnected();
         return;
       }

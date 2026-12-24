@@ -10,6 +10,7 @@ import type { PrList_Serialize, PullItem_Serialize, Refs_Serialize } from "../..
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
 
 import { commands, emit, resetBindings } from "../../test/bindings";
+import { passArming } from "../../test/clock";
 import { resetAutoFetchForTests, startAutoFetch } from "../remotes/autoFetch";
 import { resetOpsForTests } from "../remotes/ops";
 import { clearNotices } from "../oplog/Notice";
@@ -19,6 +20,7 @@ import { RefsPanel } from "../refs/RefsPanel";
 import { heldList, resetListsForTests } from "./listStore";
 import { CHANGES_REQUESTED, CHECKS_FAILED, DRAFT_REASON } from "./MergePullDialog";
 import { CONNECT_LINE, MORE_LINE } from "./PullsSection";
+import { closeConnect, connectAsk } from "../github/connect";
 import { dropPulls, refreshAllPulls, resetPullsForTests } from "./store";
 
 const ID = 2;
@@ -112,6 +114,8 @@ afterEach(async () => {
   await settle();
   clearNotices();
   resetAutoFetchForTests();
+  vi.useRealTimers();
+  closeConnect();
 });
 
 test("shown only for a repository on GitHub, and only where the panel is given what it acts with", async () => {
@@ -153,7 +157,9 @@ test.each(["SignIn", "ConnectAgain"] as const)("%s: the one line that opens the 
   const lines = within(section()).getAllByRole("button").filter((b) => !b.getAttribute("aria-expanded") && !b.getAttribute("aria-haspopup") && b.title !== "Create pull request…");
   expect(lines.map((b) => b.textContent)).toEqual([CONNECT_LINE]);
   fireEvent.click(lines[0]);
-  expect(openDialog).toHaveBeenCalledWith({ kind: "GithubConnect" });
+  // The one Connect dialog outside Settings: the profile button's and the notices'.
+  expect(connectAsk()).not.toBeNull();
+  expect(openDialog).not.toHaveBeenCalled();
 });
 
 test("a line: its state mark's spoken name, #N, the title on one line cut with an ellipsis, the author, draft; the tip HEAD into BASE", async () => {
@@ -324,6 +330,31 @@ test("a failed request keeps the list shown and is reported with the core's sent
   expect(notifications().map((n) => n.message)).toEqual(["Could not reach GitHub. Try again."]);
 });
 
+test("a failure is reported for the first show and a filter change; refreshes nobody asked for fail quietly", async () => {
+  const failing = { kind: "Io", message: "Could not reach GitHub. Try again.", detail: null };
+  const { fetchRepo } = await import("../remotes/ops");
+  startAutoFetch(() => {});
+  commands.prList.mockRejectedValue(failing);
+  renderPanel();
+  await settle();
+  // The first show was asked for by showing the section.
+  expect(notifications().map((n) => n.message)).toEqual([failing.message]);
+  clearNotices();
+  // After the person's fetch (whose own failure is its own notice), an automatic fetch,
+  // a sign-in: no notice of the list's.
+  await act(async () => void (await fetchRepo(ID, "repo")));
+  await emit("fetchStatusChanged", { id: ID, status: { failing: true, last_fetched_ms: 1 } });
+  act(() => refreshAllPulls());
+  await settle();
+  expect(commands.prList.mock.calls.length).toBeGreaterThanOrEqual(4);
+  expect(notifications()).toEqual([]);
+  // A filter change was asked for.
+  fireEvent.click(within(section()).getByRole("button", { name: /Mine/ }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "All" }));
+  await settle();
+  expect(notifications().map((n) => n.message)).toEqual([failing.message]);
+});
+
 test("a click selects the head commit through the panel's jump; a double-click checks it out", async () => {
   const onJump = vi.fn();
   renderPanel({ onJump });
@@ -377,9 +408,11 @@ test("Merge…: the design's sentence, the title, only allowed methods with the 
   const radios = within(dialog).getAllByRole("radio") as HTMLInputElement[];
   expect(radios.map((r) => r.labels![0].textContent)).toEqual(["Squash and merge", "Rebase and merge"]);
   expect(radios.map((r) => r.checked)).toEqual([true, false]);
-  expect(document.activeElement).toBe(radios[0]);
+  // Like every dialog that cannot be undone, it opens on Cancel.
+  expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" }));
   fireEvent.click(radios[1]);
   commands.prList.mockClear();
+  passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Merge #128" }));
   await settle();
   expect(commands.prMerge).toHaveBeenCalledTimes(1);
@@ -397,14 +430,25 @@ test("Merge…: the design's sentence, the title, only allowed methods with the 
   expect(commands.fetchAll.mock.calls[0][0]).toBe(ID);
 });
 
-test("Enter presses Merge #N; Escape cancels", async () => {
+test("Enter never merges, a press before the dialog is armed sends nothing, Escape cancels", async () => {
   renderPanel();
   await settle();
   let dialog = await openMerge(128);
   fireEvent.keyDown(dialog, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
   dialog = await openMerge(128);
+  // From Cancel, where the focus starts, and from the chosen method.
   fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+  const radio = within(dialog).getAllByRole("radio")[0];
+  radio.focus();
+  fireEvent.keyDown(radio, { key: "Enter" });
+  // A press that lands as the dialog opens (a held key, a double click) does not count.
+  fireEvent.click(within(dialog).getByRole("button", { name: "Merge #128" }));
+  await settle();
+  expect(commands.prMerge).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  passArming();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Merge #128" }));
   await settle();
   expect(commands.prMerge).toHaveBeenCalledTimes(1);
 });
@@ -437,6 +481,7 @@ test.each([
   await openMerge(128);
   commands.prMerge.mockRejectedValue({ kind: sentence.startsWith("#") ? "PullChanged" : "Io", message: sentence, detail: null });
   commands.prList.mockClear();
+  passArming();
   fireEvent.click(screen.getByRole("button", { name: "Merge #128" }));
   await settle();
   expect(notifications().map((n) => [n.message, n.action])).toEqual([[sentence, null]]);
@@ -475,8 +520,10 @@ test("a title never reaches a notification or a live region", async () => {
   renderPanel();
   await settle();
   await openMerge(128);
+  passArming();
   fireEvent.click(screen.getByRole("button", { name: "Merge #128" }));
   await settle();
+  expect(commands.prMerge).toHaveBeenCalledTimes(1);
   for (const n of notifications()) expect(n.message).not.toContain("Secret plan");
   for (const live of document.querySelectorAll("[aria-live]")) expect(live.textContent).not.toContain("Secret plan");
 });

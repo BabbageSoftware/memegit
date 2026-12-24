@@ -27,10 +27,11 @@ import { toCoreError } from "../../ipc/errors";
 import type { Action } from "../actions/types";
 import { notifyError } from "../oplog/Notice";
 import { headName, type Workbench } from "../refs/actions";
+import { openConnect } from "../github/connect";
 import type { RefTarget } from "../refs/RefMenu";
 import { remoteOf } from "../refs/remoteOf";
 import { hostOf } from "../remotes/host";
-import { homeRemote, tracked } from "../remotes/upstream";
+import { pullsRemote } from "../remotes/upstream";
 import { CHECK_OUT_FIRST, CONNECT_AGAIN_ENTRY, CREATE_ENTRY, createFromInto, NOT_GITHUB, SIGN_IN_ENTRY } from "./pullText";
 import { accountSaid, accountStanding } from "./store";
 
@@ -40,14 +41,6 @@ export const ENTRY_ID = "github.createPullRequest";
 function currentBranch(refs: Refs_Serialize | null): string | null {
   const head = refs?.head;
   return head && "Branch" in head && head.Branch !== undefined ? head.Branch : null;
-}
-
-/**
- * The current branch's remote, where its pull requests go: its upstream's remote, else the
- * active remote (the one rule the core, the chips and the panel follow). Null with none.
- */
-function branchRemote(refs: Refs_Serialize): string | null {
-  return homeRemote(refs, tracked(refs)?.upstream ?? null);
 }
 
 /**
@@ -61,12 +54,12 @@ function nameOn(refs: Refs_Serialize, remote: string, branch: string): string {
 }
 
 /**
- * Local branch `branch`'s counterpart on the current branch's remote (`branchRemote`), as
+ * Local branch `branch`'s counterpart on the current branch's remote (`pullsRemote`), as
  * the repository has it; null when none. Only this branch is looked at: menus and the
  * palette build it per entry.
  */
 export function counterpart(refs: Refs_Serialize, branch: string): string | null {
-  const remote = branchRemote(refs);
+  const remote = pullsRemote(refs);
   if (remote === null) return null;
   const name = nameOn(refs, remote, branch);
   const full = `${remote}/${name}`;
@@ -79,7 +72,7 @@ function refsReason(refs: Refs_Serialize | null): string | null {
   if (refs === null) return null;
   if (currentBranch(refs) === null) return CHECK_OUT_FIRST;
   // The branch's remote: its upstream's, else the active remote (as the core and the chips read it).
-  const home = branchRemote(refs);
+  const home = pullsRemote(refs);
   const address = home === null ? null : refs.remote_addresses?.find((a) => a.name === home)?.address;
   return hostOf(address).kind === "github" ? null : NOT_GITHUB;
 }
@@ -87,7 +80,7 @@ function refsReason(refs: Refs_Serialize | null): string | null {
 /** THIS for `target`'s menu; null when that menu offers no entry. Null `target`: the current branch's own. */
 function intoOf(refs: Refs_Serialize | null, target: RefTarget): string | null {
   if (refs === null) return null;
-  const remote = branchRemote(refs);
+  const remote = pullsRemote(refs);
   const current = currentBranch(refs);
   const own = current === null || remote === null ? null : nameOn(refs, remote, current);
   let into: string | null = null;
@@ -131,7 +124,7 @@ export function openCreatePull(bench: Workbench, target?: string): void {
     (entry) => {
       if (entry === "SignIn" || entry === "ConnectAgain") {
         accountSaid(entry);
-        bench.openDialog({ kind: "GithubConnect" });
+        openConnect();
         return;
       }
       // The core looks at the account first: anything else means an able one.

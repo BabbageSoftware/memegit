@@ -71,8 +71,9 @@ import { CreatePullDialog } from "./CreatePullDialog";
 import * as text from "./pullText";
 import { dropPulls, followPulls, heldPulls, pullsKey, refreshAllPulls, resetPullsForTests } from "./store";
 import { INTO_REPOSITORY } from "./CreatePullDialog";
-import { heldList, resetListsForTests } from "./listStore";
+import { followHome, heldList, resetListsForTests } from "./listStore";
 import { knownAccount, resetAccountForTests } from "../github/account";
+import { closeConnect, connectAsk } from "../github/connect";
 
 const oid = (c: string) => c.repeat(40);
 
@@ -177,6 +178,7 @@ afterEach(async () => {
   await settle();
   clearNotices();
   resetPullsForTests();
+  closeConnect();
 });
 
 // ---- The entries ----
@@ -317,7 +319,8 @@ test("signed out: the entry opens the sign-in dialog, and from then on reads Sig
   commands.prEntry.mockResolvedValueOnce("SignIn");
   prOf(refMenuEntries(bench, local("main", true), null))[0].run();
   await settle();
-  expect(openDialog).toHaveBeenCalledWith({ kind: "GithubConnect" });
+  expect(connectAsk()).not.toBeNull();
+  expect(openDialog).not.toHaveBeenCalled();
   const [entry] = prOf(refMenuEntries(bench, local("main", true), null));
   expect(entry.label).toBe(text.SIGN_IN_ENTRY);
   // Not a write, and not about the branch: offered even on a detached HEAD.
@@ -329,7 +332,8 @@ test("without the permission: the entry runs Connect again, and reads Connect Gi
   commands.prEntry.mockResolvedValueOnce("ConnectAgain");
   prOf(paletteActions(null, workspace()))[0].run();
   await settle();
-  expect(openDialog).toHaveBeenCalledWith({ kind: "GithubConnect" });
+  expect(connectAsk()).not.toBeNull();
+  expect(openDialog).not.toHaveBeenCalled();
   expect(prOf(paletteActions(null, workspace()))[0].label).toBe(text.CONNECT_AGAIN_ENTRY);
 });
 
@@ -356,7 +360,9 @@ test("the entry reads how the last refresh said the account stands, and building
     expect(commands.prRefresh).toHaveBeenCalledTimes(calls);
   }
   expect(commands.prEntry).not.toHaveBeenCalled();
-  expect(commands.githubStatus).not.toHaveBeenCalled();
+  // The one call besides the refreshes: the Ready answer reads the account the profile
+  // button knows nothing of yet (a call to the core); building asked nothing.
+  expect(commands.githubStatus).toHaveBeenCalledTimes(1);
 });
 
 test("signing in, then the refresh that follows, changes the words without the entry being chosen", async () => {
@@ -1152,4 +1158,51 @@ test("a list already held is used as it is: no request when the dialog opens", a
   await settle();
   expect(commands.prList).not.toHaveBeenCalled();
   expect(screen.getByLabelText(INTO_REPOSITORY)).toBeTruthy();
+});
+
+test("a parent that arrives after the person changed the form shows Into repository with the fork kept chosen", async () => {
+  let answer!: (v: unknown) => void;
+  commands.prList.mockReturnValue(new Promise((r) => (answer = r)));
+  renderDialog();
+  await settle();
+  expect(screen.queryByLabelText(INTO_REPOSITORY)).toBeNull();
+  fireEvent.change(screen.getByLabelText(text.TITLE), { target: { value: "Mine, into my fork" } });
+  await act(async () => answer(forkList({ owner: "o", name: "r", base: "main" })));
+  await settle();
+  const choice = screen.getByLabelText(INTO_REPOSITORY) as HTMLSelectElement;
+  expect(choice.value).toBe("fork");
+  expect(chips(text.INTO)).toEqual(["develop"]);
+  fireEvent.click(mainButton());
+  await settle();
+  const input = commands.prCreate.mock.calls[0][1] as Record<string, unknown>;
+  expect(input.target).toBe("develop");
+  expect("into_parent" in input).toBe(false);
+});
+
+test("a parent that arrives before anything was changed is the default, as when it is there from the start", async () => {
+  let answer!: (v: unknown) => void;
+  commands.prList.mockReturnValue(new Promise((r) => (answer = r)));
+  renderDialog();
+  await settle();
+  await act(async () => answer(forkList({ owner: "o", name: "r", base: "main" })));
+  await settle();
+  expect((screen.getByLabelText(INTO_REPOSITORY) as HTMLSelectElement).value).toBe("parent");
+  expect(chips(text.INTO)).toEqual(["main"]);
+});
+
+test("the list going unknown while the dialog is open does not move the pull request back to the fork", async () => {
+  commands.prList.mockResolvedValue(forkList({ owner: "o", name: "r", base: "main" }));
+  followHome(1, "origin https://github.com/me/r.git");
+  renderDialog();
+  await settle();
+  expect((screen.getByLabelText(INTO_REPOSITORY) as HTMLSelectElement).value).toBe("parent");
+  // The home changed elsewhere: what was shown goes, and the new answer has not come.
+  commands.prList.mockReturnValue(new Promise(() => {}));
+  act(() => followHome(1, "origin https://github.com/me/other.git"));
+  await settle();
+  expect(heldList(1).shown.kind).toBe("unknown");
+  expect((screen.getByLabelText(INTO_REPOSITORY) as HTMLSelectElement).value).toBe("parent");
+  fireEvent.click(mainButton());
+  await settle();
+  expect(commands.prCreate.mock.calls[0][1]).toMatchObject({ target: "main", into_parent: true });
 });

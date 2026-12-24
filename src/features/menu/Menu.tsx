@@ -20,6 +20,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { subscribeLayers, topLayer } from "../layout/layers";
+import { oneLine } from "../oplog/text";
 
 /** The attribute of a button that toggles a menu: a press on it does not close the menu as outside. */
 export const MENU_TOGGLE = "data-mg-menu-toggle";
@@ -146,7 +147,7 @@ export function Menu({ label, x, y, items, onClose, onItemFocus }: Props) {
               item.danger ? "text-danger" : ""
             }`}
           >
-            {item.label}
+            {oneLine(item.label)}
           </button>
         ),
       )}

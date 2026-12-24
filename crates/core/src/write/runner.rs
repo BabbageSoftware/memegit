@@ -15,7 +15,7 @@ use tokio::sync::Notify;
 
 use crate::oplog::{EntryTag, OpLog};
 use crate::platform::{self, GitLocation};
-use crate::prompt::{PromptAsker, PromptContext, PromptHub, SignInNotice};
+use crate::prompt::{PromptAsker, PromptContext, PromptHub, PromptOperation, SignInNotice};
 use crate::steps::scope;
 use crate::write::env::EnvSource;
 use crate::{CoreError, ErrorKind, Result};
@@ -52,6 +52,12 @@ const ASKPASS_TOKEN: &str = "MEMEGIT_ASKPASS_TOKEN";
 pub const SIGN_IN_FAILED: &str = "memegit could not sign in to GitHub for this run. Connect \
                                   again, or ask the organisation to allow memegit.";
 
+/// What an answered sign-in push ends with when GitHub refused it because the account may
+/// not write to the repository: the app's sentence, with nothing of Git's.
+pub const PUSH_DENIED: &str = "GitHub refused this push: your account cannot write to this \
+                               repository. Fork it with Fork on GitHub\u{2026} on the remote's \
+                               menu, then push to your fork.";
+
 /// The error a sign-in run that failed after a refused or unexpected first question, or
 /// with GitHub refusing its answer, ends with: the design's sentence, nothing of Git's.
 pub(crate) fn sign_in_failure(log_entry: Option<u64>) -> CoreError {
@@ -61,6 +67,27 @@ pub(crate) fn sign_in_failure(log_entry: Option<u64>) -> CoreError {
         detail: None,
         log_entry,
     }
+}
+
+/// The error an answered sign-in push ends with when GitHub refused it for want of
+/// permission: [`PUSH_DENIED`], `GitFailed`, nothing of Git's.
+pub(crate) fn push_denied_failure(log_entry: Option<u64>) -> CoreError {
+    CoreError {
+        kind: ErrorKind::GitFailed,
+        message: PUSH_DENIED.to_string(),
+        detail: None,
+        log_entry,
+    }
+}
+
+/// Whether a run's standard error holds GitHub's line for an account that may not write to
+/// the repository (`remote: Permission to OWNER/REPO.git denied to LOGIN.`): one line with
+/// `Permission to ` and, after it, ` denied to `. Only matched, never shown.
+fn permission_denied(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        line.find("Permission to ")
+            .is_some_and(|at| line[at..].contains(" denied to "))
+    })
 }
 
 /// What Git prints when the server refused the credential it was given: a sign-in run
@@ -212,6 +239,10 @@ pub struct GitOutput {
     /// code, whose [`WriteTurn::failure`](crate::write::WriteTurn::failure) then gives
     /// that error. False for a run that succeeded or is not a sign-in run.
     pub sign_in_failed: bool,
+    /// True when this answered sign-in push failed because GitHub said the account may
+    /// not write to the repository; [`WriteTurn::failure`](crate::write::WriteTurn::failure)
+    /// then gives [`push_denied_failure`]'s error. False otherwise.
+    pub push_denied: bool,
     /// The operation log entry this command made.
     pub log_entry: u64,
 }
@@ -319,8 +350,10 @@ impl GitRunner {
     /// cancelled or timed out; `SignInFailed` instead, with no text of Git's, when the
     /// command is a sign-in run and one of its questions was refused, or it was answered
     /// and Git says the server refused the credential (`Authentication failed`, `returned
-    /// error: 403`) (see [`SIGN_IN_FAILED`]); `Cancelled` when `cancel` fires first; `Io` when
-    /// `git` cannot start.
+    /// error: 403`) (see [`SIGN_IN_FAILED`]); `GitFailed` with [`PUSH_DENIED`] instead, with no
+    /// text of Git's, when such a run is a push GitHub refused for want of permission (its
+    /// permission line, see [`permission_denied`]); `Cancelled` when `cancel` fires first;
+    /// `Io` when `git` cannot start.
     pub async fn run(
         &self,
         cwd: &Path,
@@ -381,6 +414,7 @@ impl GitRunner {
             let place = repo.map(|_| cwd.to_path_buf());
             hub.notice(notice, place, &context);
         }
+        let pushing = context.operation == PromptOperation::Push;
         // Valid while this command runs; dropped on every return below, which
         // withdraws any prompt it still has pending. None when nobody may be asked.
         // A sign-in run's token asks nobody: the hub answers its one question itself.
@@ -487,10 +521,15 @@ impl GitRunner {
         // GitHub refused the token the run was answered with, or the run's first question
         // was refused or not the expected one (a later question refused after an answer is
         // a child's, and the run fails for Git's own reason). Only for a failing run.
+        // An answered push GitHub refused because the account may not write there is told
+        // apart: the advice is a fork, not connecting again (see [`PUSH_DENIED`]).
         let answered = token.as_ref().is_some_and(|t| t.sign_in_answered());
-        let rejected = answered && SIGN_IN_REJECTED.iter().any(|words| stderr.contains(words));
+        let failing = exit_code != Some(0);
+        let push_denied = failing && answered && pushing && permission_denied(&stderr);
+        let rejected =
+            answered && !push_denied && SIGN_IN_REJECTED.iter().any(|words| stderr.contains(words));
         let first_refused = !answered && token.as_ref().is_some_and(|t| t.sign_in_refused());
-        let sign_in_failed = exit_code != Some(0) && (rejected || first_refused);
+        let sign_in_failed = failing && (rejected || first_refused);
         if let Some(code) = exit_code.filter(|c| ok_codes.contains(c)) {
             return Ok(GitOutput {
                 code,
@@ -498,11 +537,15 @@ impl GitRunner {
                 stderr,
                 prompt_refused: token.as_ref().is_some_and(|t| t.refused()),
                 sign_in_failed,
+                push_denied,
                 log_entry: entry.unwrap_or(0),
             });
         }
         if sign_in_failed {
             return Err(sign_in_failure(entry));
+        }
+        if push_denied {
+            return Err(push_denied_failure(entry));
         }
         let refused = token.as_ref().is_some_and(|t| t.refused());
         Err(self.failure(&args, exit_code, &stderr, refused, entry))

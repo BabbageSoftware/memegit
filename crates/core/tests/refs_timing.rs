@@ -83,4 +83,24 @@ fn references_read_timing() {
         "refs read 200 branches, 20 worktrees, 10 remotes: median {:?}",
         median(&t.repo(), 21)
     );
+    // Half the branches track a remote's branch, a few a local one: each is validated.
+    let mut upstreams = String::new();
+    for i in 0..100 {
+        let remote = if i % 10 == 9 {
+            ".".to_string()
+        } else {
+            format!("remote-{:02}", i % 10)
+        };
+        upstreams.push_str(&format!(
+            "[branch \"branch-{i:03}\"]\n\tremote = {remote}\n\tmerge = refs/heads/main\n"
+        ));
+    }
+    let config = t.path().join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&upstreams);
+    std::fs::write(&config, text).unwrap();
+    println!(
+        "refs read 200 branches, 20 worktrees, 10 remotes, 100 upstreams: median {:?}",
+        median(&t.repo(), 21)
+    );
 }

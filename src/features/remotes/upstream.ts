@@ -56,3 +56,12 @@ export function tracked(refs: Refs_Serialize | null | undefined, branch: string 
 export function homeRemote(refs: Refs_Serialize, up: UpstreamOf): string | null {
   return up?.kind === "Remote" ? up.remote : refs.active_remote;
 }
+
+/**
+ * The remote pull requests belong to: the current branch's (`homeRemote` of its validated
+ * upstream). The one rule the create entry, the panel and the chips follow; the core's
+ * `home_remote` is the authority. Null with none.
+ */
+export function pullsRemote(refs: Refs_Serialize): string | null {
+  return homeRemote(refs, tracked(refs)?.upstream ?? null);
+}

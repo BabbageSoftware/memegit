@@ -129,7 +129,8 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
     w({ id: "ref.rename", label: `Rename ${name}…`, preview: "BranchRename", run: () => bench.openDialog({ kind: "RenameBranch", name, oid }) });
 
   // Create pull request…, after the pushes: on the current branch, and on a branch of the
-  // active remote (or a local one with a counterpart there) as the target.
+  // remote pull requests belong to (`pullsRemote`: the current branch's upstream's remote,
+  // else the active remote), or a local one with a counterpart there, as the target.
   const pr = pullEntry(bench, target, busy);
   const pullRequest: Action[] = pr ? [pr] : [];
   // Open on GitHub, after it: a remote branch of a GitHub remote, a local branch whose

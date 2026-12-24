@@ -49,7 +49,7 @@ pub enum NoPull {
     /// `Check out a branch first.`
     NoBranch,
     /// No remote the branch pushes to (its upstream's, else the active one), or its address
-    /// is not a GitHub repository's: `The active remote is not a GitHub repository.`
+    /// is not a GitHub repository's: `This branch's remote is not a GitHub repository.`
     NotGithub,
 }
 

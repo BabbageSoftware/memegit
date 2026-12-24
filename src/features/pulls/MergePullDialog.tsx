@@ -7,11 +7,13 @@
  * It sends the head commit id the list showed, so a pull request that moved since is
  * refused by the core (`#N changed on GitHub. Refresh and look again.`). A draft or a
  * blocked one has the button disabled with the reason. The merge cannot be undone and the
- * dialog says so. Focus starts on the chosen method; Escape cancels; Enter presses
- * `Merge #N` only while it is enabled (never from Cancel). After the request, whatever its
- * outcome, the list and the chips are asked again; a refusal is the usual notice with the
- * core's sentence; a merge done gives a notice with `Fetch`, which runs the toolbar's
- * fetch. Nothing local is changed. The title is shown here only: never in a notice.
+ * dialog says so. Like every dialog that cannot be undone, focus starts on Cancel, Enter is
+ * not a default for the merge, and a press of `Merge #N` counts only once the dialog is
+ * armed (a held key or a double click as it opens sends nothing); Escape cancels. After
+ * the request, whatever its outcome, the list and the chips are asked again; a refusal is
+ * the usual notice with the core's sentence; a merge done gives a notice with `Fetch`,
+ * which runs the toolbar's fetch. Nothing local is changed. The title is shown here only:
+ * never in a notice.
  */
 import { useId, useRef, useState } from "react";
 import { commands, type MergeMethod, type PullItem_Serialize as PullItem } from "../../ipc/bindings";
@@ -71,15 +73,14 @@ export function MergePullDialog({ host, item, methods, onClose }: Props) {
   const n = item.number;
   const [method, setMethod] = useState<MergeMethod | null>(methods[0] ?? null);
   const [sending, setSending] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const busy = busyText(useWriteInFlight(repoId));
   const reason = mergeReason(item);
   const disabled = reason !== null || method === null || busy !== null || sending;
 
-  function send() {
-    if (disabled || method === null) return;
+  function send(armed: () => boolean) {
+    if (disabled || method === null || !armed()) return;
     setSending(true);
     const base = item.base;
     write(bench, `Merging #${n} on GitHub`, (opId) => commands.prMerge(repoId, n, method, item.head_oid, opId)).then((r) => {
@@ -102,21 +103,11 @@ export function MergePullDialog({ host, item, methods, onClose }: Props) {
   return (
     <Modal
       rank="dialog"
-      initialFocus={() => box.current?.querySelector<HTMLElement>("input[type=radio]:checked") ?? cancel.current}
+      initialFocus={() => cancel.current}
       onEscape={() => !sending && onClose()}
-      onKey={(e) => {
-        if (e.key !== "Enter" || e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return false;
-        // Enter on a button is that button's own.
-        if (document.activeElement instanceof HTMLButtonElement) return false;
-        e.preventDefault();
-        e.stopPropagation();
-        send();
-        return true;
-      }}
     >
-      {() => (
+      {({ armed }) => (
         <div
-          ref={box}
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
@@ -148,7 +139,7 @@ export function MergePullDialog({ host, item, methods, onClose }: Props) {
               type="button"
               disabled={disabled}
               title={reason ?? undefined}
-              onClick={send}
+              onClick={() => send(armed)}
               className="rounded border border-accent px-3 py-1 font-medium text-accent hover:bg-surface disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent"
             >
               {mergeButton(n)}

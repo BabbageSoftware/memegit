@@ -51,8 +51,6 @@ import { usePullMode } from "../settings/pullMode";
 import { stepsOf, subscribeSteps } from "../steps/store";
 import { useFetchState, withLastFetched } from "./autoFetch";
 
-export { pushWithForceOffer } from "./push";
-
 type Props = {
   bench: Workbench;
   refs: Refs_Serialize | null;

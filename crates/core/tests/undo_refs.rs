@@ -381,6 +381,49 @@ async fn l13_delete_undo_restores_every_branch_setting() {
     assert_undone(&writer, 1);
 }
 
+/// A deleted branch's upstream whose values fail the shape rule: the undo brings the
+/// branch back with its other settings, does not write that upstream back, and its
+/// sentence neither quotes it nor says the settings come back.
+#[tokio::test(flavor = "current_thread")]
+async fn delete_undo_does_not_put_back_an_upstream_outside_the_rule() {
+    let repo = based();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    for (remote, merge) in [
+        ("ghp_made_up\u{202e}", "refs/heads/feat"),
+        ("origin", "feat\u{202e}"),
+    ] {
+        repo.git(&["branch", "feat"]);
+        repo.git(&["config", "branch.feat.remote", remote]);
+        repo.git(&["config", "branch.feat.merge", merge]);
+        repo.git(&["config", "branch.feat.description", "the feature"]);
+        let (writer, oplog) = repo.writer();
+        writer.branch_delete("feat", true).await.unwrap();
+        assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
+        let lines = plan_lines(&writer).await;
+        assert_eq!(
+            lines,
+            [
+                format!("Brings back the branch feat at {}.", short(&base)),
+                "Its reflog is not brought back.".into(),
+            ]
+        );
+        undo_newest(&writer).await.unwrap();
+        assert_eq!(repo.git(&["rev-parse", "feat"]), base);
+        assert_eq!(
+            repo.git(&["config", "branch.feat.description"]),
+            "the feature"
+        );
+        assert!(!repo.try_git(&["config", "--get", "branch.feat.remote"]));
+        assert!(!repo.try_git(&["config", "--get", "branch.feat.merge"]));
+        for entry in oplog.list() {
+            assert!(!entry.command.contains('\u{202e}'), "{}", entry.command);
+            assert!(!entry.command.contains("ghp_made_up"), "{}", entry.command);
+        }
+        // Deleting the branch with Git also removes its section.
+        repo.git(&["branch", "-D", "feat"]);
+    }
+}
+
 /// Settings for the deleted branch were written again after the delete: the undo refuses
 /// with its own line instead of adding the saved ones a second time.
 #[tokio::test(flavor = "current_thread")]
@@ -445,6 +488,7 @@ async fn undo_plan_hides_credentials_of_a_restored_branch_setting() {
         "branch.feat.remote",
         "https://user:secret@example.com/r.git",
     ]);
+    repo.git(&["config", "branch.feat.description", "the feature"]);
     let (writer, _) = repo.writer();
     writer.branch_delete("feat", true).await.unwrap();
 
@@ -456,8 +500,11 @@ async fn undo_plan_hides_credentials_of_a_restored_branch_setting() {
             .any(|c| c.starts_with("git config --add")),
         "{plan:?}"
     );
+    // An address is not a remote's name: that upstream is not written back at all.
     assert!(
-        plan.commands.iter().all(|c| !c.contains("secret")),
+        plan.commands
+            .iter()
+            .all(|c| !c.contains("secret") && !c.contains("branch.feat.remote")),
         "{:?}",
         plan.commands
     );
