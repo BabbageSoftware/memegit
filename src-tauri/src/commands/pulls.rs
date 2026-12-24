@@ -156,7 +156,9 @@ pub async fn pr_create(
 /// Empty, with no request, when no account that can list is signed in, the active
 /// remote is not a GitHub repository, HEAD is on no branch or the branch is not on the
 /// remote; empty after a `401`, which drops the sign-in. `Err` for any other failure, so
-/// what is shown stays.
+/// what is shown stays. While a request is in flight for the same owner, repository and
+/// branch, no second is made and what is held now is the answer; for others, the request
+/// is made at once, and the late answer for the old ones is dropped.
 #[tauri::command]
 pub async fn pr_refresh(app: AppHandle, id: RepoId) -> Result<Vec<OpenPull>> {
     off_main(app, move |state| refresh(state, id)).await
@@ -1457,6 +1459,110 @@ mod tests {
             let _ = stream.write_all(&reply.body);
         });
         (base, asked, release)
+    }
+
+    /// A local server for `replies.len()` requests, each on its own connection: it says
+    /// each request's path when read, and answers the `n`th request with `replies[n]` only
+    /// once the `n`th sender is used.
+    fn gated_each(
+        replies: Vec<Reply>,
+    ) -> (
+        String,
+        std::sync::mpsc::Receiver<String>,
+        Vec<std::sync::mpsc::Sender<()>>,
+    ) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (asked_tx, asked) = std::sync::mpsc::channel();
+        let mut releases = Vec::new();
+        let mut gates = Vec::new();
+        for _ in &replies {
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            releases.push(release);
+            gates.push(released);
+        }
+        std::thread::spawn(move || {
+            for (reply, released) in replies.into_iter().zip(gates) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let asked_tx = asked_tx.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut first = String::new();
+                    reader.read_line(&mut first).unwrap();
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        if line.trim_end().is_empty() {
+                            break;
+                        }
+                    }
+                    let path = first.split(' ').nth(1).unwrap_or_default().to_string();
+                    let _ = asked_tx.send(path);
+                    let _ = released.recv();
+                    let head = format!(
+                        "HTTP/1.1 {} X\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
+                        reply.status,
+                        reply.body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&reply.body);
+                });
+            }
+        });
+        (base, asked, releases)
+    }
+
+    #[test]
+    fn a_refresh_for_another_branch_is_not_held_back_and_the_old_answer_is_dropped() {
+        let repos = Repos::new();
+        let (base, asked, release) = gated_each(vec![
+            json_reply(200, json!([pull(21, "main")])),
+            json_reply(200, json!([pull(22, "main")])),
+        ]);
+        let a = Arc::new(app(&repos, Account::Signed, &base));
+        let refresh_in_thread = || {
+            let a = a.clone();
+            std::thread::spawn(move || refresh(&a.state, a.id))
+        };
+        let wait = std::time::Duration::from_secs(20);
+        let first = refresh_in_thread();
+        let path = asked.recv_timeout(wait).expect("the first branch is asked");
+        assert!(path.contains("head=o%3Afeature"), "{path}");
+        // The branch changes while it is in flight: the new branch is asked at once.
+        repos.at(&["checkout", "-q", "develop"]);
+        let second = refresh_in_thread();
+        let path = asked
+            .recv_timeout(wait)
+            .expect("the new branch is asked while the old is in flight");
+        assert!(path.contains("head=o%3Adevelop"), "{path}");
+        // The same branch again while that one runs: no third request, what is held now.
+        assert_eq!(refresh(&a.state, a.id).unwrap(), []);
+        // The new branch's answer is held.
+        release[1].send(()).unwrap();
+        assert_eq!(
+            second
+                .join()
+                .unwrap()
+                .unwrap()
+                .iter()
+                .map(|p| p.number)
+                .collect::<Vec<_>>(),
+            [22]
+        );
+        // The old branch's answer, coming late, is dropped: never held under the new one.
+        release[0].send(()).unwrap();
+        let late = first.join().unwrap().unwrap();
+        assert!(!late.iter().any(|p| p.number == 21));
+        let held = a.state.pulls();
+        let p = &held[&a.id];
+        assert_eq!(p.head, "develop");
+        assert_eq!(p.open.iter().map(|p| p.number).collect::<Vec<_>>(), [22]);
+        drop(held);
+        assert!(asked.try_recv().is_err());
+        assert!(open(&a.state, a.id, 21).is_err());
     }
 
     #[test]
