@@ -1,14 +1,18 @@
 //! The prompt hub: listens on the private socket, checks each helper's token, shows
-//! one prompt at a time, and sends the person's answer back.
+//! one prompt at a time, and sends the person's answer back. A run marked "sign-in" is
+//! answered by the hub alone (see the module above): never shown, never queued.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use super::{PROMPT_TIMEOUT, PromptContext, PromptEvent, PromptRequest, clean_text, is_secret};
+use super::{
+    PROMPT_TIMEOUT, PromptContext, PromptEvent, PromptRequest, SIGN_IN_QUESTION, SignInNotice,
+    SignInSource, clean_text, is_secret,
+};
 use crate::oplog::OpLog;
 use crate::platform::{self, PromptListener, PromptStream};
 use crate::{CoreError, ErrorKind, Result};
@@ -35,12 +39,26 @@ pub struct PromptToken {
     key: u64,
     value: String,
     refused: Arc<AtomicBool>,
+    /// For a sign-in token: set when a question of its run was refused.
+    sign_in: Option<Arc<SignInMark>>,
 }
 
 struct Inner {
     path: PathBuf,
     timeout: Duration,
     state: Mutex<State>,
+    /// Where a sign-in run's answer is read, once set (see [`PromptHub::use_sign_in`]).
+    sign_in: OnceLock<SignInSource>,
+}
+
+/// What the hub knows of a run marked "sign-in": whether it has asked, and whether a
+/// question of it was refused. Set only by the core when the token is issued.
+#[derive(Default)]
+struct SignInMark {
+    /// The run has asked a question: only its first can be answered.
+    asked: AtomicBool,
+    /// A question of the run was refused (not the exact one, not the first, or no token).
+    refused: AtomicBool,
 }
 
 struct State {
@@ -54,6 +72,9 @@ struct State {
     logs: Vec<Arc<OpLog>>,
     /// Events, delivered in order on a thread of their own. `None` after shutdown.
     events: Option<mpsc::Sender<PromptEvent>>,
+    /// The sign-in notices already raised in this app run, by kind and repository folder
+    /// (`None`: clones).
+    noticed: HashSet<(SignInNotice, Option<PathBuf>)>,
 }
 
 struct TokenEntry {
@@ -62,6 +83,18 @@ struct TokenEntry {
     refused: Arc<AtomicBool>,
     /// Given to every prompt raised with this token.
     context: PromptContext,
+    /// `Some` for a run marked "sign-in": its questions are never shown.
+    sign_in: Option<Arc<SignInMark>>,
+}
+
+/// What a helper's question meets.
+enum Asked {
+    /// Refused: no live token, the hub closed, or the person already cancelled.
+    Refused,
+    /// A sign-in run's question, answered by the hub alone.
+    SignIn(Arc<SignInMark>),
+    /// Queued for the person: its id and where its answer will arrive.
+    Queued(u64, mpsc::Receiver<Option<String>>),
 }
 
 struct Pending {
@@ -112,7 +145,9 @@ impl PromptHub {
                 next_key: 1,
                 logs: Vec::new(),
                 events: Some(events),
+                noticed: HashSet::new(),
             }),
+            sign_in: OnceLock::new(),
         });
         let accepting = inner.clone();
         spawn("memegit-prompt-accept", move || {
@@ -124,6 +159,18 @@ impl PromptHub {
     /// A new token for one Git operation, whose prompts carry `context`. If the system
     /// random generator fails, a token that every prompt is refused with.
     pub fn issue_token(&self, context: PromptContext) -> PromptToken {
+        self.issue(context, None)
+    }
+
+    /// A new token for one Git run marked "sign-in" by the core: its first question, when
+    /// it is exactly [`SIGN_IN_QUESTION`], is answered with the token the sign-in source
+    /// gives at that moment; any other question, and any later one, is refused silently
+    /// (see [`PromptToken::sign_in_refused`]). None of its questions is ever shown.
+    pub fn issue_sign_in_token(&self, context: PromptContext) -> PromptToken {
+        self.issue(context, Some(Arc::new(SignInMark::default())))
+    }
+
+    fn issue(&self, context: PromptContext, sign_in: Option<Arc<SignInMark>>) -> PromptToken {
         let refused = Arc::new(AtomicBool::new(false));
         let mut bytes = [0u8; TOKEN_BYTES];
         let value = match platform::random_bytes(&mut bytes) {
@@ -139,6 +186,7 @@ impl PromptHub {
                 value: value.clone(),
                 refused: refused.clone(),
                 context,
+                sign_in: sign_in.clone(),
             });
         }
         PromptToken {
@@ -146,7 +194,47 @@ impl PromptHub {
             key,
             value,
             refused,
+            sign_in,
         }
+    }
+
+    /// Lets sign-in runs be answered with the token `source` gives when they ask. Later
+    /// calls change nothing.
+    pub fn use_sign_in(
+        &self,
+        source: impl Fn() -> Option<crate::github::Secret> + Send + Sync + 'static,
+    ) {
+        let _ = self.inner.sign_in.set(Box::new(source));
+    }
+
+    /// Whether the sign-in source gives a token now: GitHub is connected and the Keychain
+    /// gives it. The token is dropped (and overwritten) at once. False with no source.
+    /// May block on the Keychain.
+    pub(crate) fn sign_in_available(&self) -> bool {
+        self.inner.sign_in_token().is_some()
+    }
+
+    /// Raises `notice` for the run of `context` in repository folder `place` (`None` for
+    /// a clone), unless it was raised for that place before in this app run.
+    pub(crate) fn notice(
+        &self,
+        notice: SignInNotice,
+        place: Option<PathBuf>,
+        context: &PromptContext,
+    ) {
+        let mut state = self.inner.state();
+        if state.closed || !state.noticed.insert((notice, place)) {
+            return;
+        }
+        let repo = match &context.asker {
+            super::PromptAsker::Repository { id, .. } => Some(*id),
+            super::PromptAsker::Clone { .. } => None,
+        };
+        state.emit(PromptEvent::SignIn {
+            notice,
+            repo,
+            op_id: context.op_id.clone(),
+        });
     }
 
     /// Answers the prompt shown, `prompt_id`; `None` cancels it. Ignored when that
@@ -226,6 +314,15 @@ impl PromptToken {
     pub fn refused(&self) -> bool {
         self.refused.load(Ordering::SeqCst)
     }
+
+    /// True once a question of this sign-in token's run was refused: not the exact one,
+    /// not the first, or asked when the sign-in source gave no token. Always false for a
+    /// token that is not a sign-in token.
+    pub fn sign_in_refused(&self) -> bool {
+        self.sign_in
+            .as_ref()
+            .is_some_and(|m| m.refused.load(Ordering::SeqCst))
+    }
 }
 
 impl Drop for PromptToken {
@@ -248,25 +345,40 @@ impl Inner {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Queues the prompt `text` if `token` is live; returns its id and where its
-    /// answer will arrive. `None` (refused, nothing raised) otherwise.
-    fn enqueue(&self, token: &[u8], text: &[u8]) -> Option<(u64, mpsc::Receiver<Option<String>>)> {
+    /// The token the sign-in source gives now; `None` without a source.
+    fn sign_in_token(&self) -> Option<crate::github::Secret> {
+        self.sign_in.get().and_then(|source| source())
+    }
+
+    /// Queues the prompt `text` if `token` is live and not a sign-in token. A sign-in
+    /// token's question is handed back untouched, never queued or shown.
+    fn enqueue(&self, token: &[u8], text: &[u8]) -> Asked {
         let mut state = self.state();
         if state.closed {
-            return None;
+            return Asked::Refused;
         }
         // Every live token is compared, each in constant time.
         let mut found = None;
         for entry in &state.tokens {
             if constant_time_eq(entry.value.as_bytes(), token) {
-                found = Some((entry.key, entry.refused.clone(), entry.context.clone()));
+                found = Some((
+                    entry.key,
+                    entry.refused.clone(),
+                    entry.context.clone(),
+                    entry.sign_in.clone(),
+                ));
             }
         }
-        let (token_key, refused, context) = found?;
+        let Some((token_key, refused, context, sign_in)) = found else {
+            return Asked::Refused;
+        };
+        if let Some(mark) = sign_in {
+            return Asked::SignIn(mark);
+        }
         // Once the person cancelled (or a prompt timed out), the operation gets no
         // further prompts: SSH's retries are refused without asking again.
         if refused.load(Ordering::SeqCst) {
-            return None;
+            return Asked::Refused;
         }
         let text = clean_text(text);
         let prompt_id = state.next_prompt;
@@ -285,7 +397,7 @@ impl Inner {
             reply,
         });
         state.show_next();
-        Some((prompt_id, answer))
+        Asked::Queued(prompt_id, answer)
     }
 
     /// Cancels prompt `prompt_id` because nobody answered in time. False when it is
@@ -403,8 +515,10 @@ fn serve(inner: &Inner, mut stream: PromptStream) {
     let Ok(text) = super::read_frame(&mut stream) else {
         return;
     };
-    let Some((prompt_id, answer)) = inner.enqueue(&token, &text) else {
-        return;
+    let (prompt_id, answer) = match inner.enqueue(&token, &text) {
+        Asked::Refused => return,
+        Asked::SignIn(mark) => return answer_sign_in(inner, &mark, &text, &mut stream),
+        Asked::Queued(prompt_id, answer) => (prompt_id, answer),
     };
     let answer = match answer.recv_timeout(inner.timeout) {
         Ok(answer) => answer,
@@ -421,6 +535,27 @@ fn serve(inner: &Inner, mut stream: PromptStream) {
     if let Some(answer) = answer {
         let _ = super::write_frame(&mut stream, answer.as_bytes());
         wipe(answer);
+    }
+}
+
+/// Answers a sign-in run's question `text` (its raw bytes, before any cleaning): with the
+/// token, read from the source now, when it is the run's first question and byte for byte
+/// [`SIGN_IN_QUESTION`]; otherwise (and when the source gives no token) the connection is
+/// closed with no reply and the run's mark says a question was refused. Nothing is shown
+/// or queued, and no event is raised.
+fn answer_sign_in(inner: &Inner, mark: &SignInMark, text: &[u8], stream: &mut PromptStream) {
+    let first = !mark.asked.swap(true, Ordering::SeqCst);
+    if !first || text != SIGN_IN_QUESTION {
+        mark.refused.store(true, Ordering::SeqCst);
+        return;
+    }
+    let Some(token) = inner.sign_in_token() else {
+        mark.refused.store(true, Ordering::SeqCst);
+        return;
+    };
+    // Dropped at the end of this function, which overwrites it.
+    if super::write_secret_frame(stream, token.expose().as_bytes()).is_err() {
+        mark.refused.store(true, Ordering::SeqCst);
     }
 }
 

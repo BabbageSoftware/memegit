@@ -8,6 +8,12 @@
 //! length then that many bytes, at most [`MAX_FRAME`]. The helper sends two frames,
 //! its token and the prompt text. The hub answers with one frame holding the
 //! answer, or closes the connection without a frame to refuse; it never says why.
+//!
+//! A run the core marked "sign-in" (see [`crate::write::net`]) is answered by the hub
+//! itself and never asks the person: its first question, when it is byte for byte
+//! [`SIGN_IN_QUESTION`], gets the GitHub token read from the source given to
+//! [`PromptHub::use_sign_in`] at that moment; any other question, and any later one, is
+//! refused silently. No event is raised for it either way.
 
 mod hub;
 
@@ -15,6 +21,30 @@ use std::io::{self, Read, Write};
 use std::time::Duration;
 
 pub use hub::{PromptHub, PromptToken};
+
+/// The one question a run marked "sign-in" is answered: what Git asks the prompt helper
+/// for the password of `https://github.com` when its username is `x-access-token` and
+/// `credential.useHttpPath` is off. Compared with the helper's raw bytes, before any
+/// cleaning: 50 bytes, ending in `: ` with no newline.
+pub const SIGN_IN_QUESTION: &[u8] = b"Password for 'https://x-access-token@github.com': ";
+
+/// Where the hub reads the GitHub token when a sign-in run asks: the token while GitHub
+/// is connected and the Keychain gives it, `None` otherwise. Called at the moment of the
+/// question; the hub keeps nothing it returns.
+pub type SignInSource = Box<dyn Fn() -> Option<crate::github::Secret> + Send + Sync>;
+
+/// A notice about the GitHub sign-in for HTTPS, raised before a foreground run to
+/// `https://github.com/…` starts, at most once per repository per app run (once per app
+/// run for clones). Carries nothing from Git or from the address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SignInNotice {
+    /// GitHub is connected and the address is eligible, but the repository's own Git
+    /// settings change how it connects: the run is started without the sign-in.
+    RepoSettings,
+    /// GitHub is not connected (or the Keychain gave no token): the run is started as
+    /// before, with the person's own credential helpers and prompts.
+    NotConnected,
+}
 
 /// How long a prompt waits for the person before it is cancelled. The helper gives
 /// up a little later than this, so the hub always answers first.
@@ -84,6 +114,13 @@ pub enum PromptEvent {
     /// The prompt shown is no longer wanted (its Git command ended, or it timed
     /// out): close it without answering.
     Withdrawn { prompt_id: u64 },
+    /// Show this notice about the GitHub sign-in (see [`SignInNotice`]) for repository
+    /// `repo` (its tab's id; `None` for a clone) and operation `op_id`.
+    SignIn {
+        notice: SignInNotice,
+        repo: Option<u32>,
+        op_id: Option<String>,
+    },
 }
 
 /// Writes one frame. Fails without writing when `bytes` exceeds [`MAX_FRAME`].
@@ -99,6 +136,23 @@ pub fn write_frame(w: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
     frame.extend_from_slice(bytes);
     w.write_all(&frame)?;
     w.flush()
+}
+
+/// [`write_frame`] for a secret: the frame's buffer is overwritten once it is written.
+pub(crate) fn write_secret_frame(w: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() > MAX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "frame too long",
+        ));
+    }
+    let mut frame = Vec::with_capacity(4 + bytes.len());
+    frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    frame.extend_from_slice(bytes);
+    let written = w.write_all(&frame).and_then(|()| w.flush());
+    frame.fill(0);
+    std::hint::black_box(&frame);
+    written
 }
 
 /// Reads one frame. `InvalidData` when it announces more than [`MAX_FRAME`] bytes;

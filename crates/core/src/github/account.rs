@@ -316,6 +316,23 @@ impl GithubAccount {
         })
     }
 
+    /// A copy of the token, for the one answer the prompt hub gives Git's HTTPS question
+    /// for `github.com` (see [`crate::prompt::SIGN_IN_QUESTION`]) and for telling whether
+    /// that answer can be given: `None` when sign-in is not set up in this build, no account
+    /// is signed in, or the store (the Keychain) gives nothing. Reads the store the first
+    /// time. The caller drops it as soon as it is used, which overwrites it. Git's word
+    /// never drops the sign-in: only the API's `401` does.
+    pub fn git_token(&self) -> Option<Secret> {
+        if !self.set_up() {
+            return None;
+        }
+        let state = self.loaded();
+        state
+            .session
+            .as_ref()
+            .map(|s| Secret::new(s.token.expose().to_string()))
+    }
+
     /// Runs `f` with GitHub's endpoints and a copy of the token, for the pull request
     /// requests: [`PullProblem::SignedOut`] with no sign-in (or none set up in this build),
     /// and `f` is not run. A `SignedOut` from `f` (a `401`) drops the sign-in exactly as a
@@ -2053,5 +2070,53 @@ mod tests {
         }
         let s = parse_stored(&format!("memegit-github-v1\n<b>\n{TOKEN}")).unwrap();
         assert_eq!(s.login, None);
+    }
+
+    /// The token the prompt hub answers Git with: the kept one, read at the moment it is
+    /// asked for; nothing once the sign-in is gone (disconnected, or a Keychain that gives
+    /// nothing), and nothing in a build without sign-in.
+    #[test]
+    fn the_token_for_git_is_the_kept_one_and_none_once_the_sign_in_is_gone() {
+        let f = fixture(None, vec![], "client123");
+        f.store
+            .save(&format!("memegit-github-v1\noctocat\n{TOKEN}"))
+            .unwrap();
+        assert_eq!(f.store.loads(), 0);
+        let token = f.account.git_token().expect("connected");
+        assert_eq!(token.expose(), TOKEN);
+        assert_eq!(f.store.loads(), 1);
+        // Read again from memory, not the store.
+        assert!(f.account.git_token().is_some());
+        assert_eq!(f.store.loads(), 1);
+        f.account.disconnect().unwrap();
+        assert!(f.account.git_token().is_none());
+
+        let unset = fixture(None, vec![], "");
+        unset
+            .store
+            .save(&format!("memegit-github-v1\noctocat\n{TOKEN}"))
+            .unwrap();
+        assert!(unset.account.git_token().is_none());
+
+        struct Refusing;
+        impl SecretStore for Refusing {
+            fn load(&self) -> Result<Option<String>> {
+                Err(CoreError::new(ErrorKind::Io, "refused"))
+            }
+            fn save(&self, _: &str) -> Result<()> {
+                Ok(())
+            }
+            fn delete(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let refused = GithubAccount::new_at(
+            Endpoints::local("http://127.0.0.1:9"),
+            "client123",
+            Box::new(Refusing),
+            None,
+            |_| {},
+        );
+        assert!(refused.git_token().is_none());
     }
 }

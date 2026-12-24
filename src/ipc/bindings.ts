@@ -583,6 +583,8 @@ export const events = {
 	autoFetchFailed: makeEvent<AutoFetchFailed_Serialize, AutoFetchFailed_Deserialize>("auto-fetch-failed"),
 	clonePasswordIgnored: makeEvent<ClonePasswordIgnored, ClonePasswordIgnored>("clone-password-ignored"),
 	fetchStatusChanged: makeEvent<FetchStatusChanged_Serialize, FetchStatusChanged_Deserialize>("fetch-status-changed"),
+	githubSignInBlocked: makeEvent<GithubSignInBlocked_Serialize, GithubSignInBlocked_Deserialize>("github-sign-in-blocked"),
+	githubSignInNeeded: makeEvent<GithubSignInNeeded_Serialize, GithubSignInNeeded_Deserialize>("github-sign-in-needed"),
 	graphProgress: makeEvent<GraphProgress_Serialize, GraphProgress_Deserialize>("graph-progress"),
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
 	opProgress: makeEvent<OpProgress_Serialize, OpProgress_Deserialize>("op-progress"),
@@ -1058,7 +1060,14 @@ export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "
  *  GitHub refused a pull request for a reason memegit does not tell apart (Part 4's
  *  "any other 422"): the interface asks for the branch's open pull requests again.
  */
-"PullRefused";
+"PullRefused" | 
+/**
+ *  A run the GitHub sign-in was to answer failed after one of its questions was refused
+ *  (not Git's one expected question, a second question, or the sign-in gone by the time
+ *  Git asked). The message is the design's sentence; nothing of Git's is carried. The
+ *  interface offers `Connect…`. The sign-in itself is kept.
+ */
+"SignInFailed";
 
 /**  What the interface shows of a repository's fetches. */
 export type FetchStatus = FetchStatus_Serialize | FetchStatus_Deserialize;
@@ -1411,6 +1420,78 @@ export type ForecastKind = "Merge" | "Rebase" | "CherryPick" | "Revert" | "Reset
 export type GithubRepo = {
 	owner: string,
 	repo: string,
+};
+
+/**
+ *  The GitHub sign-in will not answer HTTPS for repository `id` because the repository's
+ *  own Git settings change how it connects (never sent for a clone, which has no settings
+ *  of its own yet, so `id` is set). Sent before a foreground
+ *  fetch, pull or push to an eligible `https://github.com/…` address starts, at most once
+ *  per repository per app run; the run goes on as before. Carries nothing from Git or from
+ *  the address. The interface says: `This repository's own Git settings change how it
+ *  connects. memegit will not use your GitHub sign-in here.`
+ */
+export type GithubSignInBlocked = GithubSignInBlocked_Serialize | GithubSignInBlocked_Deserialize;
+
+/**
+ *  The GitHub sign-in will not answer HTTPS for repository `id` because the repository's
+ *  own Git settings change how it connects (never sent for a clone, which has no settings
+ *  of its own yet, so `id` is set). Sent before a foreground
+ *  fetch, pull or push to an eligible `https://github.com/…` address starts, at most once
+ *  per repository per app run; the run goes on as before. Carries nothing from Git or from
+ *  the address. The interface says: `This repository's own Git settings change how it
+ *  connects. memegit will not use your GitHub sign-in here.`
+ */
+export type GithubSignInBlocked_Deserialize = {
+	id?: RepoId | null,
+	op_id?: string | null,
+};
+
+/**
+ *  The GitHub sign-in will not answer HTTPS for repository `id` because the repository's
+ *  own Git settings change how it connects (never sent for a clone, which has no settings
+ *  of its own yet, so `id` is set). Sent before a foreground
+ *  fetch, pull or push to an eligible `https://github.com/…` address starts, at most once
+ *  per repository per app run; the run goes on as before. Carries nothing from Git or from
+ *  the address. The interface says: `This repository's own Git settings change how it
+ *  connects. memegit will not use your GitHub sign-in here.`
+ */
+export type GithubSignInBlocked_Serialize = {
+	id: RepoId | null,
+	op_id: string | null,
+};
+
+/**
+ *  GitHub is not connected (or the Keychain gave no token) and a foreground fetch, pull,
+ *  push or clone to an `https://github.com/…` address is about to start in repository `id`
+ *  (`None`: a clone): sent at most once per repository per app run (once for clones); the
+ *  run goes on as before. Carries nothing from Git or from the address. The interface says
+ *  `Connect to GitHub to use HTTPS without a password.` with `Connect…`.
+ */
+export type GithubSignInNeeded = GithubSignInNeeded_Serialize | GithubSignInNeeded_Deserialize;
+
+/**
+ *  GitHub is not connected (or the Keychain gave no token) and a foreground fetch, pull,
+ *  push or clone to an `https://github.com/…` address is about to start in repository `id`
+ *  (`None`: a clone): sent at most once per repository per app run (once for clones); the
+ *  run goes on as before. Carries nothing from Git or from the address. The interface says
+ *  `Connect to GitHub to use HTTPS without a password.` with `Connect…`.
+ */
+export type GithubSignInNeeded_Deserialize = {
+	id?: RepoId | null,
+	op_id?: string | null,
+};
+
+/**
+ *  GitHub is not connected (or the Keychain gave no token) and a foreground fetch, pull,
+ *  push or clone to an `https://github.com/…` address is about to start in repository `id`
+ *  (`None`: a clone): sent at most once per repository per app run (once for clones); the
+ *  run goes on as before. Carries nothing from Git or from the address. The interface says
+ *  `Connect to GitHub to use HTTPS without a password.` with `Connect…`.
+ */
+export type GithubSignInNeeded_Serialize = {
+	id: RepoId | null,
+	op_id: string | null,
 };
 
 /**  What the interface is told about the sign-in. */

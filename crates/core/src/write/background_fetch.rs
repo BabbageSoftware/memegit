@@ -5,7 +5,9 @@
 //! - It is not a step: it takes the write turn directly, so nothing reaches the timeline
 //!   and the receipt of the person's last action stays.
 //! - It never asks: every prompt is refused at once ([`Prompts::Refuse`]), so a remote
-//!   that needs a password, a passphrase or a host-key answer fails.
+//!   that needs a password, a passphrase or a host-key answer fails. A fetch the GitHub
+//!   sign-in answers (its plan from [`net_plan`] is marked "sign-in") is answered by the
+//!   prompt hub alone, silently, and still never raises a dialog or a notice.
 //! - It never makes anyone wait: it starts only when no write holds or waits for the
 //!   turn, and a write that asks for the turn while it runs stops it
 //!   ([`RepoWriter::try_background_turn`]).
@@ -154,6 +156,7 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
     .apply(GitCmd::new(args));
     // What Git runs, as its log line says.
     let args = cmd.args.clone();
+    // Refused, never asked; a sign-in mark the plan set is kept and answers silently.
     cmd.prompts = Prompts::Refuse;
     cmd.remote_addresses = addresses;
     cmd.unlogged = true;

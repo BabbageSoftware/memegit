@@ -114,12 +114,38 @@ pub struct PromptWithdrawn {
     pub prompt_id: u64,
 }
 
+/// The GitHub sign-in will not answer HTTPS for repository `id` because the repository's
+/// own Git settings change how it connects (never sent for a clone, which has no settings
+/// of its own yet, so `id` is set). Sent before a foreground
+/// fetch, pull or push to an eligible `https://github.com/…` address starts, at most once
+/// per repository per app run; the run goes on as before. Carries nothing from Git or from
+/// the address. The interface says: `This repository's own Git settings change how it
+/// connects. memegit will not use your GitHub sign-in here.`
+#[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
+pub struct GithubSignInBlocked {
+    pub id: Option<RepoId>,
+    pub op_id: Option<String>,
+}
+
+/// GitHub is not connected (or the Keychain gave no token) and a foreground fetch, pull,
+/// push or clone to an `https://github.com/…` address is about to start in repository `id`
+/// (`None`: a clone): sent at most once per repository per app run (once for clones); the
+/// run goes on as before. Carries nothing from Git or from the address. The interface says
+/// `Connect to GitHub to use HTTPS without a password.` with `Connect…`.
+#[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
+pub struct GithubSignInNeeded {
+    pub id: Option<RepoId>,
+    pub op_id: Option<String>,
+}
+
 /// Every event the interface can listen to.
 pub fn all() -> tauri_specta::Events {
     tauri_specta::collect_events![
         AutoFetchFailed,
         ClonePasswordIgnored,
         FetchStatusChanged,
+        GithubSignInBlocked,
+        GithubSignInNeeded,
         GraphProgress,
         OpLogAdded,
         OpProgress,

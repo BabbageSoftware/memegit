@@ -57,7 +57,9 @@ pub const DEVICE_PAGE: &str = "https://github.com/login/device";
 pub struct Secret(String);
 
 impl Secret {
-    pub(crate) fn new(text: String) -> Secret {
+    /// Wraps `text`. Public so a test outside the crate can hand the prompt hub a made-up
+    /// token; reading it back stays inside the crate.
+    pub fn new(text: String) -> Secret {
         Secret(text)
     }
 

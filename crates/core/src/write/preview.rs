@@ -2,7 +2,10 @@
 //! the logged command with its variable arguments as placeholders in angle brackets
 //! (`<branch>`, `<commit>`, `<paths>`). Every literal word the core passes is kept,
 //! safety flags included, so a preview, the receipt and the operation log show the same
-//! text. `tests/preview.rs` runs each variant and checks its logged command against its
+//! text. One exception, decided only when a run starts: a fetch, push or clone the GitHub
+//! sign-in answers (see [`crate::write::net`]) is logged with the sign-in's settings as
+//! more `-c` options after the remote options (and, for a fetch,
+//! `--no-recurse-submodules`); its template shows the run without them. `tests/preview.rs` runs each variant and checks its logged command against its
 //! template with [`matches`].
 
 use serde::{Deserialize, Serialize};
