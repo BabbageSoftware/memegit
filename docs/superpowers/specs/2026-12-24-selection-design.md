@@ -158,9 +158,10 @@ palette while a run is selected.
   nothing set, as the one-commit entry does.
 - These three are disabled, in the menu, with what the interface knows without asking: HEAD is
   not on a branch; the run holds a merge (the one-commit entry's own reasons). Everything else
-  is the dialog's to refuse when it opens, in the core's own words, as for the one-commit entry
-  today: commits that are not on the current branch, a merge above the run, more commits than
-  the dialog takes.
+  is the dialog's to refuse when it opens, as for the one-commit entry today: commits that are
+  not on the current branch (`These commits are not all on the current branch.` when only some
+  of the run's are; the core's own words when its oldest is not), a merge above the run, more
+  commits than the dialog takes.
 - `Drop 4 commits…` is also disabled when the run's newest commit is the branch's tip (dropping
   them would leave the dialog nothing to replay):
   `These are the newest commits of BRANCH. Reset BRANCH to the commit below them instead.`
@@ -286,7 +287,7 @@ that collides with dragging out a run.
   a read-only side-by-side diff (the conflict editor's two sides) selects nothing.
 - The graph's queue of questions about the run is to move out of the graph's view into a module
   of its own, and with it the workspace's echo of the run back to the view goes. Until then a
-  fast drag may show, for a moment, the run's rows from the graph before.
+  fast drag may show, for a moment, the run as it was one answer earlier, or no run.
 - `Squash N commits…` on a commit whose message is not stored as UTF-8 opens the dialog with
   `Rebase` disabled, and the reason only in the button's title.
 
