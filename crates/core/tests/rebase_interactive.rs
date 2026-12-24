@@ -1093,3 +1093,48 @@ async fn a_stop_resolved_to_no_change_drops_the_commits_squashed_into_it_on_cont
     );
     assert!(!files_at(&repo, "HEAD").contains(&"three.txt".to_string()));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_step_git_cannot_apply_is_told_in_the_apps_words_with_no_subject() {
+    let (repo, ids) = four();
+    repo.write("five.txt", b"five\n");
+    repo.commit("Distinct subject words");
+    repo.git(&["switch", "-q", "-c", "other", &ids[0]]);
+    repo.write("two.txt", b"other two\n");
+    repo.commit("other");
+    repo.git(&["switch", "-q", "main"]);
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(&repo, from.clone());
+    let p = plan(&l, from, &[Pick, Pick, Pick, Pick, Pick]);
+    let (writer, oplog) = repo.writer();
+    // `two` stops on a conflict. While it is stopped an untracked `five.txt` appears, so
+    // the commit that adds it cannot be applied on Continue: a stop with no conflict.
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    repo.write("two.txt", b"two resolved\n");
+    writer.conflict_mark_resolved("two.txt").await.unwrap();
+    repo.write("five.txt", b"in the way\n");
+    let error = writer.op_continue().await.unwrap_err();
+    assert_eq!(
+        error.message,
+        "Git could not apply a commit. The rebase is still in progress: continue or abort it."
+    );
+    // Git's words stay in the detail, with no subject: the todo line Git repeats is the
+    // app's, which carries none.
+    let detail = error.detail.unwrap_or_default();
+    assert!(detail.contains("untracked working tree files"), "{detail}");
+    assert!(!detail.contains("Distinct subject"), "{detail}");
+    // `two`'s conflict stop is logged with `could not apply` cut after the id.
+    let mut seen = false;
+    for entry in oplog.list() {
+        seen |= entry.output.contains("could not apply");
+        assert!(
+            !entry.output.contains("Distinct subject"),
+            "{}",
+            entry.output
+        );
+        assert!(!entry.output.contains("... two"), "{}", entry.output);
+    }
+    assert!(seen, "the stop is logged");
+    std::fs::remove_file(repo.path().join("five.txt")).unwrap();
+    writer.op_abort().await.unwrap();
+}

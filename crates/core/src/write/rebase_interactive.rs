@@ -232,7 +232,7 @@ impl RepoWriter {
                     path_text(&git_dir.join("rebase-merge/done"))?,
                 ),
             ];
-            let outcome = run_may_stop(turn, cmd).await;
+            let outcome = in_own_words(run_may_stop(turn, cmd).await);
             keep_or_remove(&git_dir);
             outcome
         })
@@ -545,8 +545,8 @@ pub(crate) fn forget_leftover(git_dir: &Path) {
 ///
 /// When the stopped commit goes (`goes`: a skip, or a continue with nothing staged, where
 /// Git makes no commit), the `fixup` lines joined into it in Git's todo list become `drop`
-/// lines first ([`joined_after_stop`]); [`Finishing::ran`] keeps them only when the command
-/// ran, and puts the list back otherwise.
+/// lines first ([`joined_after_stop`]); [`Finishing::ended`] keeps them only when the
+/// command ran, and puts the list back otherwise.
 pub(crate) fn finishing(repo: &Repo, kind: OpKind, goes: bool, cmd: &mut GitCmd) -> Finishing {
     let mut finish = Finishing::default();
     let git_dir = repo.git_dir();
@@ -565,6 +565,7 @@ pub(crate) fn finishing(repo: &Repo, kind: OpKind, goes: bool, cmd: &mut GitCmd)
     };
     cmd.config = steering_config();
     cmd.hide_subjects = true;
+    finish.steered = true;
     cmd.extra_env = vec![
         ("GIT_EDITOR".into(), message_editor()),
         (MESSAGES_VAR.into(), kept_text),
@@ -664,6 +665,8 @@ fn without_conflict_list(prepared: &[u8]) -> Option<&[u8]> {
 pub(crate) struct Finishing {
     message: Option<MessageFile>,
     todo: Option<TodoBefore>,
+    /// The run is steered by the app: its failure is told in the app's words.
+    steered: bool,
 }
 
 /// Git's todo list (`path`) as it was (`before`) and as written (`written`).
@@ -674,13 +677,44 @@ struct TodoBefore {
 }
 
 impl Finishing {
-    /// After the command: `ran` when Git carried it out (done, or stopped again). Otherwise
-    /// the todo list goes back to how it was, unless Git has changed it since.
-    pub(crate) fn ran(mut self, ran: bool) {
-        if ran {
+    /// After the command, with its `outcome`: when Git carried it out (done, or stopped
+    /// again) the dropped lines stay; otherwise the todo list goes back to how it was,
+    /// unless Git has changed it since. A failure of a run the app steers is told in the
+    /// app's words ([`in_own_words`]).
+    pub(crate) fn ended(mut self, outcome: Result<OpOutcome>) -> Result<OpOutcome> {
+        if outcome.is_ok() {
             self.todo = None;
         }
+        if self.steered {
+            in_own_words(outcome)
+        } else {
+            outcome
+        }
     }
+}
+
+/// Shown when a run the app steers stops at a commit Git could not apply with no conflict
+/// (an untracked file in the way, say): Git's own words name the commit's subject.
+pub const NOT_APPLIED: &str = "Git could not apply a commit.";
+/// Shown when a run the app steers fails otherwise.
+pub const FAILED: &str = "Git could not carry out the rebase.";
+
+/// `outcome`, with a failure of Git's told in the app's words: Git's text can carry a
+/// commit's subject (`could not apply <id>... <subject>`). What Git said, subjects taken
+/// out, stays in the error's detail and the operation log. The app's own sentences (an
+/// `index.lock` in the way, a refusal) stay as they are.
+fn in_own_words(outcome: Result<OpOutcome>) -> Result<OpOutcome> {
+    const STILL: &str = " The rebase is still in progress: continue or abort it.";
+    outcome.map_err(|mut e| {
+        if e.kind == ErrorKind::GitFailed && e.message.starts_with("git rebase ") {
+            e.message = if e.message.ends_with(STILL) {
+                format!("{NOT_APPLIED}{STILL}")
+            } else {
+                FAILED.into()
+            };
+        }
+        e
+    })
 }
 
 impl Drop for Finishing {
@@ -811,32 +845,63 @@ mod tests {
         let read =
             |git: &Path| std::fs::read_to_string(git.join("rebase-merge/git-rebase-todo")).unwrap();
         let dropped = format!("drop {}\npick {}\n", "b".repeat(40), "c".repeat(40));
+        let failed = || Err(refused("no"));
         // It failed: the list is as it was.
         let (_dir, git, todo) = stopped();
         let finish = Finishing {
             message: None,
             todo: drop_joined_after_stop(&git),
+            steered: false,
         };
         assert_eq!(read(&git), dropped);
-        finish.ran(false);
+        let _ = finish.ended(failed());
         assert_eq!(read(&git), todo);
         // It ran: the drops stay.
         let (_dir, git, _) = stopped();
-        Finishing {
+        let finish = Finishing {
             message: None,
             todo: drop_joined_after_stop(&git),
-        }
-        .ran(true);
+            steered: false,
+        };
+        let _ = finish.ended(Ok(OpOutcome::Done));
         assert_eq!(read(&git), dropped);
         // It failed after Git changed the list: Git's list stays.
         let (_dir, git, _) = stopped();
         let finish = Finishing {
             message: None,
             todo: drop_joined_after_stop(&git),
+            steered: false,
         };
         std::fs::write(git.join("rebase-merge/git-rebase-todo"), "pick x\n").unwrap();
-        finish.ran(false);
+        let _ = finish.ended(failed());
         assert_eq!(read(&git), "pick x\n");
+    }
+
+    #[test]
+    fn a_steered_failure_is_told_in_the_apps_words() {
+        let git = |message: &str| {
+            Err(CoreError {
+                kind: ErrorKind::GitFailed,
+                message: message.into(),
+                detail: None,
+                log_entry: None,
+            })
+        };
+        let still = " The rebase is still in progress: continue or abort it.";
+        let message = |o: Result<OpOutcome>| o.unwrap_err().message;
+        assert_eq!(
+            message(in_own_words(git(&format!(
+                "git rebase failed: error: could not apply 1a... Typed{still}"
+            )))),
+            format!("{NOT_APPLIED}{still}")
+        );
+        assert_eq!(message(in_own_words(git("git rebase failed: x"))), FAILED);
+        let lock = "Git could not lock the index: the file index.lock exists.";
+        assert_eq!(message(in_own_words(git(lock))), lock);
+        assert_eq!(
+            message(in_own_words(Err(refused("Own words.")))),
+            "Own words."
+        );
     }
 
     #[test]

@@ -64,9 +64,7 @@ impl RepoWriter {
             // Nothing staged: Git makes no commit for the stopped one, which then goes.
             let goes = status.staged.is_empty();
             let finish = rebase_interactive::finishing(turn.repo(), kind, goes, &mut cmd);
-            let outcome = run_may_stop(turn, cmd).await;
-            finish.ran(outcome.is_ok());
-            outcome
+            finish.ended(run_may_stop(turn, cmd).await)
         })
         .await
     }
@@ -91,9 +89,7 @@ impl RepoWriter {
             }
             let mut cmd = GitCmd::new([command(kind), "--skip"]);
             let finish = rebase_interactive::finishing(turn.repo(), kind, true, &mut cmd);
-            let outcome = run_may_stop(turn, cmd).await;
-            finish.ran(outcome.is_ok());
-            outcome
+            finish.ended(run_may_stop(turn, cmd).await)
         })
         .await
     }
