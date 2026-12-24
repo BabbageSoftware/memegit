@@ -27,6 +27,7 @@ import { toCoreError } from "../../ipc/errors";
 import type { Action } from "../actions/types";
 import { notifyError } from "../oplog/Notice";
 import { headName, type Workbench } from "../refs/actions";
+import { openConnect } from "../github/connect";
 import type { RefTarget } from "../refs/RefMenu";
 import { remoteOf } from "../refs/remoteOf";
 import { hostOf } from "../remotes/host";
@@ -131,7 +132,7 @@ export function openCreatePull(bench: Workbench, target?: string): void {
     (entry) => {
       if (entry === "SignIn" || entry === "ConnectAgain") {
         accountSaid(entry);
-        bench.openDialog({ kind: "GithubConnect" });
+        openConnect();
         return;
       }
       // The core looks at the account first: anything else means an able one.

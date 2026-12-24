@@ -109,7 +109,6 @@ const CreatePullDialog = lazy(() => import("../pulls/CreatePullDialog"));
 const PushDialog = lazy(() => import("../remotes/PushDialog").then((m) => ({ default: m.PushDialog })));
 const UpstreamDialog = lazy(() => import("../remotes/UpstreamDialog").then((m) => ({ default: m.UpstreamDialog })));
 const DeleteRemoteBranchDialog = lazy(() => import("../remotes/DeleteRemoteBranchDialog").then((m) => ({ default: m.DeleteRemoteBranchDialog })));
-const ConnectDialog = lazy(() => import("../github/ConnectDialog").then((m) => ({ default: m.ConnectDialog })));
 const PublishDialog = lazy(() => import("../github/NewRepositoryDialog").then((m) => ({ default: m.PublishDialog })));
 const ForkDialog = lazy(() => import("../github/ForkDialog"));
 const FlowSetupDialog = lazy(() => import("../flow/FlowSetupDialog").then((m) => ({ default: m.FlowSetupDialog })));
@@ -757,14 +756,6 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       {dialog?.kind === "ForkGithub" && (
         <Suspense fallback={null}>
           <ForkDialog key={dialog.remote} bench={bench} remote={dialog.remote} onClose={() => setDialog(null)} />
-        </Suspense>
-      )}
-      {dialog?.kind === "GithubConnect" && (
-        <Suspense fallback={null}>
-          <ConnectDialog
-            onConnected={() => setDialog(null)}
-            onClose={() => setDialog(null)}
-          />
         </Suspense>
       )}
     </div>

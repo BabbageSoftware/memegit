@@ -73,6 +73,7 @@ import { dropPulls, followPulls, heldPulls, pullsKey, refreshAllPulls, resetPull
 import { INTO_REPOSITORY } from "./CreatePullDialog";
 import { heldList, resetListsForTests } from "./listStore";
 import { knownAccount, resetAccountForTests } from "../github/account";
+import { closeConnect, connectAsk } from "../github/connect";
 
 const oid = (c: string) => c.repeat(40);
 
@@ -177,6 +178,7 @@ afterEach(async () => {
   await settle();
   clearNotices();
   resetPullsForTests();
+  closeConnect();
 });
 
 // ---- The entries ----
@@ -317,7 +319,8 @@ test("signed out: the entry opens the sign-in dialog, and from then on reads Sig
   commands.prEntry.mockResolvedValueOnce("SignIn");
   prOf(refMenuEntries(bench, local("main", true), null))[0].run();
   await settle();
-  expect(openDialog).toHaveBeenCalledWith({ kind: "GithubConnect" });
+  expect(connectAsk()).not.toBeNull();
+  expect(openDialog).not.toHaveBeenCalled();
   const [entry] = prOf(refMenuEntries(bench, local("main", true), null));
   expect(entry.label).toBe(text.SIGN_IN_ENTRY);
   // Not a write, and not about the branch: offered even on a detached HEAD.
@@ -329,7 +332,8 @@ test("without the permission: the entry runs Connect again, and reads Connect Gi
   commands.prEntry.mockResolvedValueOnce("ConnectAgain");
   prOf(paletteActions(null, workspace()))[0].run();
   await settle();
-  expect(openDialog).toHaveBeenCalledWith({ kind: "GithubConnect" });
+  expect(connectAsk()).not.toBeNull();
+  expect(openDialog).not.toHaveBeenCalled();
   expect(prOf(paletteActions(null, workspace()))[0].label).toBe(text.CONNECT_AGAIN_ENTRY);
 });
 
@@ -356,7 +360,9 @@ test("the entry reads how the last refresh said the account stands, and building
     expect(commands.prRefresh).toHaveBeenCalledTimes(calls);
   }
   expect(commands.prEntry).not.toHaveBeenCalled();
-  expect(commands.githubStatus).not.toHaveBeenCalled();
+  // The one call besides the refreshes: the Ready answer reads the account the profile
+  // button knows nothing of yet (a call to the core); building asked nothing.
+  expect(commands.githubStatus).toHaveBeenCalledTimes(1);
 });
 
 test("signing in, then the refresh that follows, changes the words without the entry being chosen", async () => {

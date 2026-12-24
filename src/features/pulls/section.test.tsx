@@ -20,6 +20,7 @@ import { RefsPanel } from "../refs/RefsPanel";
 import { heldList, resetListsForTests } from "./listStore";
 import { CHANGES_REQUESTED, CHECKS_FAILED, DRAFT_REASON } from "./MergePullDialog";
 import { CONNECT_LINE, MORE_LINE } from "./PullsSection";
+import { closeConnect, connectAsk } from "../github/connect";
 import { dropPulls, refreshAllPulls, resetPullsForTests } from "./store";
 
 const ID = 2;
@@ -114,6 +115,7 @@ afterEach(async () => {
   clearNotices();
   resetAutoFetchForTests();
   vi.useRealTimers();
+  closeConnect();
 });
 
 test("shown only for a repository on GitHub, and only where the panel is given what it acts with", async () => {
@@ -155,7 +157,9 @@ test.each(["SignIn", "ConnectAgain"] as const)("%s: the one line that opens the 
   const lines = within(section()).getAllByRole("button").filter((b) => !b.getAttribute("aria-expanded") && !b.getAttribute("aria-haspopup") && b.title !== "Create pull request…");
   expect(lines.map((b) => b.textContent)).toEqual([CONNECT_LINE]);
   fireEvent.click(lines[0]);
-  expect(openDialog).toHaveBeenCalledWith({ kind: "GithubConnect" });
+  // The one Connect dialog outside Settings: the profile button's and the notices'.
+  expect(connectAsk()).not.toBeNull();
+  expect(openDialog).not.toHaveBeenCalled();
 });
 
 test("a line: its state mark's spoken name, #N, the title on one line cut with an ellipsis, the author, draft; the tip HEAD into BASE", async () => {
