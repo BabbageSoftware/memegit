@@ -42,6 +42,13 @@ export const commands = {
 	forecast: (id: RepoId, kind: ForecastKind, rev: string, options?: InvokeOptions) => __TAURI_INVOKE<Forecast>("forecast", { id, kind, rev }, options),
 	/** One commit's message, people, parents and changed files. `oid` is a full 40-character id. */
 	commitDetails: (id: RepoId, oid: string, options?: InvokeOptions) => __TAURI_INVOKE<CommitDetails_Serialize>("commit_details", { id, oid }, options),
+	/**
+	 * The commits an interactive rebase from `from` would rewrite, for its dialog; read on
+	 * demand, in-process, without the write turn.
+	 */
+	rebaseList: (id: RepoId, from: RebaseFrom, options?: InvokeOptions) => __TAURI_INVOKE<RebaseList_Serialize>("rebase_list", { id, from }, options),
+	/** The commits of the current branch an interactive rebase can start from, newest first. */
+	rebaseStarts: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<RebaseStart[]>("rebase_starts", { id }, options),
 	/** Graph rows `start..end`, clamped to the rows known, with the generation they belong to. */
 	graphRows: (id: RepoId, start: number, end: number, options?: InvokeOptions) => __TAURI_INVOKE<GraphPage>("graph_rows", { id, start, end }, options),
 	/** How many graph rows are known, whether the walk is complete, and the graph's generation. */
@@ -218,6 +225,8 @@ export const commands = {
 	merge: (id: RepoId, rev: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("merge", { id, rev, opId }, options),
 	/** Rebases the current branch onto `onto` (branch, remote branch, tag or full commit id). */
 	rebase: (id: RepoId, onto: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("rebase", { id, onto, opId }, options),
+	/** Rebases the current branch's commits as the interactive rebase dialog's `plan` says. */
+	rebaseInteractive: (id: RepoId, plan: RebasePlan_Deserialize, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("rebase_interactive", { id, plan, opId }, options),
 	/** Applies the commit `oid` (full id, not a merge) on top of HEAD. */
 	cherryPick: (id: RepoId, oid: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("cherry_pick", { id, oid, opId }, options),
 	/** Commits the inverse of commit `oid` (full id, not a merge). */
@@ -259,6 +268,13 @@ export const commands = {
 	 * longer exactly that, nothing is written and the save fails as `FileChanged`.
 	 */
 	fileWrite: (id: RepoId, path: string, contents: string, expected: string | null, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("file_write", { id, path, contents, expected, opId }, options),
+	/**
+	 * The conflicted file `path` (repo-relative) as each side has it, read from the index
+	 * for the conflict editor's side-by-side view. Read only when `path` is byte for byte a
+	 * path the index lists as conflicted now. Reads only, so it tells the interface nothing
+	 * changed.
+	 */
+	conflictSides: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<ConflictSides>("conflict_sides", { id, path }, options),
 	/**
 	 * Answers the credential prompt shown; `null` cancels it, which fails its Git
 	 * command as `PromptRefused`. Ignored when that prompt is no longer pending.
@@ -791,6 +807,15 @@ export type CommitDetails_Serialize = {
  *  being replayed). The interface relabels them for a rebase.
  */
 export type ConflictSide = "Ours" | "Theirs";
+
+/**
+ *  A conflicted file as each side has it: `ours` is index stage 2, `theirs` stage 3
+ *  (Git's meaning, as in [`ConflictSide`](crate::write::ConflictSide)).
+ */
+export type ConflictSides = {
+	ours: SideText,
+	theirs: SideText,
+};
 
 /**  A connect, as the dialog shows it. */
 export type ConnectStatus = 
@@ -1810,7 +1835,7 @@ export type Person = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete";
+export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "RebaseInteractive" | "RebaseInteractiveRoot" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {
@@ -2002,6 +2027,189 @@ export type PushTarget_Serialize = {
 	 *  `branch.<name>.remote` nor `.merge`).
 	 */
 	sets_upstream: boolean,
+};
+
+/**  What happens to one commit. */
+export type RebaseAction = 
+/**  Kept as it is. */
+"Pick" | 
+/**  Kept, with a new message. */
+"Reword" | 
+/**  Joined into the commit below, keeping both messages. */
+"Squash" | 
+/**  Joined into the commit below, keeping only that one's message. */
+"Fixup" | 
+/**  Left out. */
+"Drop";
+
+/**  One listed commit. */
+export type RebaseCommit = RebaseCommit_Serialize | RebaseCommit_Deserialize;
+
+/**  One listed commit. */
+export type RebaseCommit_Deserialize = {
+	/**  The full id. */
+	id: string,
+	/**  The first 7 characters of the id. */
+	short_id: string,
+	/**  The message's first line. */
+	subject: string,
+	/**  The whole message, as stored (bytes that are not UTF-8 replaced). */
+	message: string,
+	/**
+	 *  The first remote-tracking branch, in the order of [`RebaseList::published_on`],
+	 *  that reaches this commit; `None` when none does.
+	 */
+	remote?: string | null,
+};
+
+/**  One listed commit. */
+export type RebaseCommit_Serialize = {
+	/**  The full id. */
+	id: string,
+	/**  The first 7 characters of the id. */
+	short_id: string,
+	/**  The message's first line. */
+	subject: string,
+	/**  The whole message, as stored (bytes that are not UTF-8 replaced). */
+	message: string,
+	/**
+	 *  The first remote-tracking branch, in the order of [`RebaseList::published_on`],
+	 *  that reaches this commit; `None` when none does.
+	 */
+	remote: string | null,
+};
+
+/**  Where the dialog was opened from. */
+export type RebaseFrom = 
+/**
+ *  `Rebase interactively from here…` on this commit (a full id): it and every commit
+ *  after it up to the current branch's tip.
+ */
+({ Commit: string }) & { Onto?: never } | 
+/**
+ *  `Rebase interactively onto NAME…` (a full reference name or a full commit id): the
+ *  current branch's commits that it lacks, replayed on it.
+ */
+({ Onto: string }) & { Commit?: never };
+
+/**  One line of the dialog. */
+export type RebaseLine = RebaseLine_Serialize | RebaseLine_Deserialize;
+
+/**  One line of the dialog. */
+export type RebaseLine_Deserialize = {
+	/**  The commit's full id. */
+	id: string,
+	action: RebaseAction,
+	/**
+	 *  The new message: on a `Reword` line, and on a line others are squashed into (the
+	 *  joined message). `None` everywhere else.
+	 */
+	message?: string | null,
+};
+
+/**  One line of the dialog. */
+export type RebaseLine_Serialize = {
+	/**  The commit's full id. */
+	id: string,
+	action: RebaseAction,
+	/**
+	 *  The new message: on a `Reword` line, and on a line others are squashed into (the
+	 *  joined message). `None` everywhere else.
+	 */
+	message: string | null,
+};
+
+/**  What the dialog lists. */
+export type RebaseList = RebaseList_Serialize | RebaseList_Deserialize;
+
+/**  What the dialog lists. */
+export type RebaseList_Deserialize = {
+	/**  The current branch's short name. */
+	branch: string,
+	/**
+	 *  The commit the list is replayed on, a full id: from a commit, its parent; onto a
+	 *  reference, that reference's commit. `None` when the oldest commit listed is a root
+	 *  commit (from a commit only).
+	 */
+	base?: string | null,
+	/**  HEAD's commit when the list was read, a full id. */
+	tip: string,
+	/**  Newest first, as the graph shows them. Never empty. */
+	commits: RebaseCommit_Deserialize[],
+	/**
+	 *  The first remote-tracking branch (the branch's upstream first, then the others by
+	 *  name) that reaches a listed commit; `None` when none does.
+	 */
+	published_on?: string | null,
+};
+
+/**  What the dialog lists. */
+export type RebaseList_Serialize = {
+	/**  The current branch's short name. */
+	branch: string,
+	/**
+	 *  The commit the list is replayed on, a full id: from a commit, its parent; onto a
+	 *  reference, that reference's commit. `None` when the oldest commit listed is a root
+	 *  commit (from a commit only).
+	 */
+	base: string | null,
+	/**  HEAD's commit when the list was read, a full id. */
+	tip: string,
+	/**  Newest first, as the graph shows them. Never empty. */
+	commits: RebaseCommit_Serialize[],
+	/**
+	 *  The first remote-tracking branch (the branch's upstream first, then the others by
+	 *  name) that reaches a listed commit; `None` when none does.
+	 */
+	published_on: string | null,
+};
+
+/**
+ *  What `Rebase` sends: where the dialog was opened from, what it showed (HEAD's commit
+ *  and the base), and its lines, newest first.
+ */
+export type RebasePlan = RebasePlan_Serialize | RebasePlan_Deserialize;
+
+/**
+ *  What `Rebase` sends: where the dialog was opened from, what it showed (HEAD's commit
+ *  and the base), and its lines, newest first.
+ */
+export type RebasePlan_Deserialize = {
+	from: RebaseFrom,
+	/**  [`RebaseList::tip`](crate::read::rebase_list::RebaseList::tip) as read. */
+	tip: string,
+	/**  [`RebaseList::base`](crate::read::rebase_list::RebaseList::base) as read. */
+	base?: string | null,
+	lines: RebaseLine_Deserialize[],
+};
+
+/**
+ *  What `Rebase` sends: where the dialog was opened from, what it showed (HEAD's commit
+ *  and the base), and its lines, newest first.
+ */
+export type RebasePlan_Serialize = {
+	from: RebaseFrom,
+	/**  [`RebaseList::tip`](crate::read::rebase_list::RebaseList::tip) as read. */
+	tip: string,
+	/**  [`RebaseList::base`](crate::read::rebase_list::RebaseList::base) as read. */
+	base: string | null,
+	lines: RebaseLine_Serialize[],
+};
+
+/**  A commit `Rebase interactively from here…` can start from, for the palette's picker. */
+export type RebaseStart = {
+	/**  The full id. */
+	id: string,
+	/**  The first 7 characters of the id. */
+	short_id: string,
+	/**  The message's first line. */
+	subject: string,
+};
+
+/**  How far a stopped rebase has come: it stopped at commit `number` of `total`. */
+export type RebaseStep = {
+	number: number,
+	total: number,
 };
 
 /**  What a reference label stands for. */
@@ -2418,6 +2626,21 @@ export type Settings = {
 	auto_fetch_seconds: number,
 };
 
+/**  One side of a conflicted file, as the side-by-side view shows it. */
+export type SideText = 
+/**
+ *  The side's content, exactly as stored (line endings and a missing final newline
+ *  kept).
+ */
+({ Text: string }) & { CannotShow?: never } | 
+/**  The side has no such file: it deleted it, or never had it. */
+"Absent" | 
+/**
+ *  The side's content cannot be shown as text; the sentence says why (binary, too
+ *  large, not UTF-8, a symbolic link or a submodule).
+ */
+({ CannotShow: string }) & { Text?: never };
+
 /**  One entry of the stash, `stash@{index}`. */
 export type StashInfo = {
 	index: number,
@@ -2446,6 +2669,12 @@ export type Status_Deserialize = {
 	/**  Paths with unresolved conflicts, each once. They appear in no other list. */
 	conflicted: string[],
 	in_progress?: OpKind | null,
+	/**
+	 *  While a rebase is stopped, the commit it stopped at and how many it replays, as
+	 *  Git's own files say; `None` otherwise. Optional to the interface's type only, so a
+	 *  status built by hand may leave it out.
+	 */
+	rebase_step?: RebaseStep | null,
 };
 
 /**
@@ -2463,6 +2692,12 @@ export type Status_Serialize = {
 	/**  Paths with unresolved conflicts, each once. They appear in no other list. */
 	conflicted: string[],
 	in_progress: OpKind | null,
+	/**
+	 *  While a rebase is stopped, the commit it stopped at and how many it replays, as
+	 *  Git's own files say; `None` otherwise. Optional to the interface's type only, so a
+	 *  status built by hand may leave it out.
+	 */
+	rebase_step?: RebaseStep,
 };
 
 /**  One step, as the interface shows it. */

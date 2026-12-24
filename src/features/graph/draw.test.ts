@@ -1,6 +1,7 @@
-import { expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { GraphRow, RefLabel } from "../../ipc/bindings";
-import { currentBranch, drawGraph, fullLabels, hiddenLabels, paintColour, PILL_STYLES, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme } from "./draw";
+import { currentBranch, drawGraph, fullLabels, hiddenLabels, labelAt, PAD, paintColour, pillAt, PILL_STYLES, REFS_MIN, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme } from "./draw";
+import { MARK_GAP, MARK_SIZE, marksFor, type RemoteMarks } from "./remoteMarks";
 
 const local = (name: string): RefLabel => ({ name, kind: "Local" });
 const HEAD: RefLabel = { name: "HEAD", kind: "Head" };
@@ -142,4 +143,191 @@ test("PILL_STYLES and paintColour give each kind the look drawLabel gave it befo
   const ticked = fullLabels(row([HEAD, local("main")]), currentBranch("main"))[0];
   expect(ticked.ticked).toBe(true);
   expect(look(ticked.ticked ? "Head" : ticked.label.kind)).toEqual({ fill: "#accent", stroke: null, text: "#bg", radius: 9 });
+});
+
+describe("a local branch on a remote carries its server's icons", () => {
+  const github = { remote: "origin", server: { kind: "github" as const, host: "github.com" } };
+  const other = { remote: "mirror", server: { kind: "other" as const, host: null } };
+  const marks = new Map([
+    ["main", marksFor([github])],
+    ["fix", marksFor([github, other])],
+    ["2026-12-21-memegit-look", marksFor([github])],
+  ]);
+  const one = MARK_GAP + MARK_SIZE;
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Draws a one-row graph; records texts, and each mark drawn as the path's first characters and its x. */
+  function frame(r: GraphRow, refsWidth: number, current: CurrentBranch | null, m: RemoteMarks | null) {
+    vi.stubGlobal(
+      "Path2D",
+      class {
+        constructor(public d: string) {}
+      },
+    );
+    const texts: string[] = [];
+    const drawnMarks: { d: string; x: number }[] = [];
+    let x = 0;
+    const ctx = new Proxy(
+      {},
+      {
+        get: (_t, name) => {
+          if (name === "measureText") return (s: string) => ({ width: s.length * 7 });
+          if (name === "fillText") return (s: string, at: number) => at < refsWidth && texts.push(s);
+          if (name === "translate") return (at: number) => (x = at);
+          if (name === "fill" || name === "stroke") return (p?: { d: string }) => p && drawnMarks.push({ d: p.d.slice(0, 6), x });
+          return () => {};
+        },
+        set: () => true,
+      },
+    ) as unknown as CanvasRenderingContext2D;
+    drawGraph({
+      ctx,
+      width: 800,
+      height: ROW_HEIGHT,
+      dpr: 1,
+      scrollTop: 0,
+      rowCount: 1,
+      row: () => r,
+      selectedOid: null,
+      theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "13px x" },
+      lanes: 1,
+      now: 0,
+      text: new TextFitter(),
+      ghost: null,
+      refsWidth,
+      current,
+      target: null,
+      marks: m,
+    });
+    return { texts, drawnMarks };
+  }
+
+  test("the pill is wider by a gap and a mark per kind of server, after the name", () => {
+    const r = row([local("main"), tag("v1")]);
+    const text = new TextFitter();
+    // `main` is 28 px of text, 8 of padding, then one mark.
+    const end = PAD + 28 + 8 + one;
+    expect(labelAt(r, end - 1, 360, null, null, text, marks)).toEqual(local("main"));
+    expect(labelAt(r, end - 1, 360, null, null, text, null)).toEqual(tag("v1"));
+    const { drawnMarks } = frame(r, 360, null, marks);
+    expect(drawnMarks).toEqual([{ d: "M12 .2", x: PAD + 4 + 28 + MARK_GAP }]);
+  });
+
+  test("one mark per kind, in order: GitHub's, then the server glyph", () => {
+    const { drawnMarks } = frame(row([local("fix")]), 360, null, marks);
+    expect(drawnMarks.map((m) => m.d)).toEqual(["M12 .2", "M3.5 2"]);
+    expect(drawnMarks[1].x - drawnMarks[0].x).toBe(one);
+  });
+
+  test("a branch on no remote, and remote branches, tags and worktrees of the same name, carry none", () => {
+    const r = row([local("wip"), remote("main"), tag("main"), { name: "main", kind: "Worktree" }]);
+    expect(frame(r, 360, null, marks).drawnMarks).toEqual([]);
+    expect(frame(row([local("main")]), 360, null, null).drawnMarks).toEqual([]);
+  });
+
+  test("the current branch's ticked pill carries them too", () => {
+    const { texts, drawnMarks } = frame(row([HEAD, local("main")]), 360, currentBranch("main"), marks);
+    expect(texts).toEqual(["✓ main"]);
+    expect(drawnMarks).toEqual([{ d: "M12 .2", x: PAD + 4 + 7 * 6 + MARK_GAP }]);
+  });
+
+  test("a pill shortened for lack of room shortens the name, never the icons", () => {
+    const r = row([local("2026-12-21-memegit-look")]);
+    const plain = frame(r, 160, null, null).texts[0];
+    const { texts, drawnMarks } = frame(r, 160, null, marks);
+    expect(texts[0].endsWith("…")).toBe(true);
+    expect(texts[0].length).toBeLessThan(plain.length);
+    expect(drawnMarks).toHaveLength(1);
+    // The mark ends inside the column.
+    expect(drawnMarks[0].x + MARK_SIZE).toBeLessThanOrEqual(160 - PAD - 4);
+    expect(hiddenLabels(r, 160, null, new TextFitter(), marks)).toBe(true);
+    expect(hiddenLabels(row([local("main")]), 160, null, new TextFitter(), marks)).toBe(false);
+  });
+
+  test("more than three kinds: three marks, then the count in the pill", () => {
+    const all = (kind: "github" | "gitlab" | "bitbucket" | "other", remote: string) => ({ remote, server: { kind, host: null } });
+    const many = new Map([["main", marksFor([all("gitlab", "a"), all("github", "b"), all("other", "c"), all("bitbucket", "d")])]]);
+    const { texts, drawnMarks } = frame(row([local("main")]), 360, null, many);
+    expect(drawnMarks.map((m) => m.d)).toEqual(["m23.60", "M12 .2", "M3.5 2"]);
+    expect(texts).toEqual(["main", "+1"]);
+  });
+
+  test("at the narrowest column, the marks stay inside it: the name goes first, then marks, the rest counted in the pill", () => {
+    const all = (kind: "github" | "gitlab" | "bitbucket" | "other", remote: string) => ({ remote, server: { kind, host: null } });
+    const four = marksFor([all("gitlab", "a"), all("github", "b"), all("other", "c"), all("bitbucket", "d")]);
+    const three = marksFor([all("gitlab", "a"), all("github", "b"), all("other", "c")]);
+    const LONG = "2026-12-21-memegit-look";
+    const narrow = new Map([
+      [LONG, four],
+      ["x", three],
+    ]);
+    const width = REFS_MIN;
+    const end = width - PAD;
+    /** Everything drawn in the branch column of a one-row graph: [x, right edge] of each text and mark. */
+    function spans(r: GraphRow) {
+      vi.stubGlobal(
+        "Path2D",
+        class {
+          constructor(public d: string) {}
+        },
+      );
+      const out: { what: string; x: number; right: number }[] = [];
+      let tx = 0;
+      const ctx = new Proxy(
+        {},
+        {
+          get: (_t, name) => {
+            if (name === "measureText") return (s: string) => ({ width: s.length * 7 });
+            if (name === "fillText") return (s: string, at: number) => at < width && out.push({ what: s, x: at, right: at + s.length * 7 });
+            if (name === "translate") return (at: number) => (tx = at);
+            if (name === "fill" || name === "stroke") return (p?: { d: string }) => p && out.push({ what: p.d.slice(0, 6), x: tx, right: tx + MARK_SIZE });
+            return () => {};
+          },
+          set: () => true,
+        },
+      ) as unknown as CanvasRenderingContext2D;
+      drawGraph({
+        ctx,
+        width: 800,
+        height: ROW_HEIGHT,
+        dpr: 1,
+        scrollTop: 0,
+        rowCount: 1,
+        row: () => r,
+        selectedOid: null,
+        theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "13px x" },
+        lanes: 1,
+        now: 0,
+        text: new TextFitter(),
+        ghost: null,
+        refsWidth: width,
+        current: null,
+        target: null,
+        marks: narrow,
+      });
+      return out;
+    }
+    // Three marks fit with a cut name.
+    const alone = spans(row([local("x")]));
+    expect(alone.filter((s) => s.what !== "x").length).toBe(3);
+    // Four kinds and another label to count: the name is cut to nothing, then marks give way to
+    // the pill's count, which says how many kinds are not shown; the row's `+1` still follows.
+    const r = row([local(LONG), tag("v1")]);
+    const drawn = spans(r);
+    for (const s of drawn) expect(s.right, `${s.what} at ${s.x}`).toBeLessThanOrEqual(end);
+    const marksDrawn = drawn.filter((s) => /^[Mm]/.test(s.what) && s.what.length === 6);
+    const texts = drawn.filter((s) => !marksDrawn.includes(s)).map((s) => s.what);
+    expect(marksDrawn.length).toBeLessThan(3);
+    expect(texts).toContain(`+${4 - marksDrawn.length}`);
+    expect(texts[texts.length - 1]).toBe("+1");
+    // What is hidden is said: the card shows for this row.
+    expect(hiddenLabels(r, width, null, new TextFitter(), narrow)).toBe(true);
+  });
+
+  test("the hidden-labels count is placed after a pill with marks as the layout says", () => {
+    const r = row([local("main"), local("bb"), local("cccccccccccccc")]);
+    const text = new TextFitter();
+    expect(pillAt(r, PAD + 36 + one + 4 + 22 + 4, 130, null, null, text, marks)).toBe("count");
+  });
 });

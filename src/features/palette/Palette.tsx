@@ -20,7 +20,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore, type Keyboard
 import { flushSync } from "react-dom";
 import { useActionContext, type WorkspaceContext } from "../actions/context";
 import { paletteActions } from "../actions/paletteActions";
-import type { RefPicker } from "../actions/types";
+import type { CommitPicker, RefPicker } from "../actions/types";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
 import { useRunningWrite } from "../layout/writeGate";
@@ -31,7 +31,10 @@ import { useCommitSearch } from "./commitSearch";
 import type { Ranges } from "./match";
 import { previewText, usePreviews } from "./previews";
 import { isComposing, isPaletteShortcut } from "./shortcut";
-import { buildSections, menuRows, pickerRows, refDefault, type Row, type Section } from "./sections";
+import { buildSections, commitPickerRows, menuRows, pickerRows, refDefault, type Row, type Section } from "./sections";
+import { commands, type RebaseStart } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
+import { notifyError } from "../oplog/Notice";
 import { closePalette, usePaletteOpen } from "./store";
 
 /** How long the results must stay unchanged before their count is said. */
@@ -65,6 +68,7 @@ function PaletteDialog() {
   const listId = useId();
 
   const commits = useCommitSearch(step ? null : ws, step ? "" : query);
+  const rebaseStarts = useStarts(ws?.bench.repoId ?? null, step?.kind === "pick" && ws !== null && isCommitPicker(step.id));
   const sections: Section[] = step && ws ? [{ id: "refs", heading: step.title, rows: stepRows(step, ws) }] : buildSections(query, app, ws, busy, commits);
   const rows = sections.flatMap((s) => s.rows);
   const at = Math.max(0, Math.min(active, rows.length - 1));
@@ -87,8 +91,13 @@ function PaletteDialog() {
   /** Step two's rows, from the definitions as they are now (the write gate included). */
   function stepRows(s: Step, w: WorkspaceContext): Row[] {
     if (s.kind === "menu") return menuRows(query, w, s.target, busy);
-    const picker = paletteActions(app, w).find((e): e is RefPicker => e.kind === "pick" && e.id === s.id);
-    return picker ? pickerRows(query, w, picker) : [];
+    const entry = paletteActions(app, w).find((e): e is RefPicker | CommitPicker => (e.kind === "pick" || e.kind === "pickCommit") && e.id === s.id);
+    if (entry?.kind === "pickCommit") return commitPickerRows(query, entry, rebaseStarts);
+    return entry ? pickerRows(query, w, entry) : [];
+  }
+
+  function isCommitPicker(id: string): boolean {
+    return paletteActions(app, ws).some((e) => e.kind === "pickCommit" && e.id === id);
   }
 
   function change(text: string) {
@@ -133,7 +142,7 @@ function PaletteDialog() {
     switch (row.type) {
       case "action": {
         const entry = row.entry;
-        if (entry.kind === "pick") return enter({ kind: "pick", id: entry.id, title: entry.stepTitle });
+        if (entry.kind === "pick" || entry.kind === "pickCommit") return enter({ kind: "pick", id: entry.id, title: entry.stepTitle });
         return leave(entry.run);
       }
       case "run":
@@ -287,6 +296,23 @@ function PaletteDialog() {
   );
 }
 
+/** The commits a commit picker lists, read from the core while its step is open (`rebase_starts`). */
+function useStarts(repoId: number | null, open: boolean): RebaseStart[] {
+  const [starts, setStarts] = useState<RebaseStart[]>([]);
+  useEffect(() => {
+    if (!open || repoId === null) return;
+    let alive = true;
+    commands.rebaseStarts(repoId).then(
+      (list) => alive && setStarts(list),
+      (e) => alive && notifyError(toCoreError(e)),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [repoId, open]);
+  return open ? starts : [];
+}
+
 type OptionProps = {
   row: Row;
   id: string;
@@ -300,7 +326,7 @@ type OptionProps = {
 
 function Option({ row, id, active, disabled, onRun, onHover, onMenu }: OptionProps) {
   const action = row.type === "action" ? row.entry : row.type === "run" ? row.action : null;
-  const danger = !disabled && action?.danger;
+  const danger = !disabled && action !== null && "danger" in action && action.danger;
   const title = disabled ?? (action && "title" in action ? action.title : undefined);
   return (
     <div

@@ -62,8 +62,10 @@ import {
 import { commands, type RepoId, type Refs_Serialize } from "../../ipc/bindings";
 import { addDropSurface, useDrag, watchPress, type DropAt } from "../drag/drag";
 import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
+import { HostIcon } from "../icons/HostIcon";
 import { ChevronDownIcon, ChevronRightIcon, LocalIcon, PlusIcon, RemoteIcon, StashesIcon, TagIcon, WorktreeIcon } from "../icons/icons";
 import { oneLine, visibleText } from "../oplog/text";
+import { hostOf, serverName } from "../remotes/host";
 import { byPriority, ranked } from "../priority/priority";
 import { checkedOutAt, worktreeTarget } from "../worktrees/worktrees";
 import type { RefTarget } from "./RefMenu";
@@ -531,8 +533,9 @@ function lines(
 }
 
 /**
- * Each configured remote's line, in the order given, followed by its branches (a branch
- * belongs to the longest remote name it starts with, followed by `/`), in name order; then
+ * Each configured remote's line, its server's icon first (`HostIcon`, from its address), in
+ * the order given, followed by its branches (a branch belongs to the longest remote name it
+ * starts with, followed by `/`), in name order; then
  * the branches of no configured remote. A remote's line says `active` on the active remote
  * and `no branches yet` when none of its branches is listed (with a filter too: a remote
  * kept by its name keeps all its branches).
@@ -571,9 +574,14 @@ function remoteLines(
     const active = refs.active_remote === name;
     // Where it points, as the core gives it: with any user, password or token cut out.
     const address = refs.remote_addresses?.find((a) => a.name === name)?.address;
+    // Its server, read from that address only: its icon, and its name for a screen reader.
+    const server = hostOf(address);
+    const said = serverName(server);
     out.push(() => (
       <Item onDoubleClick={switchTo(target)} onMenu={menu(target)} menuLabel={`Actions for remote ${oneLine(name)}`} title={address ? visibleText(address) : undefined}>
+        <HostIcon kind={server.kind} className="size-3.5 shrink-0" />
         <span className="truncate">{oneLine(name)}</span>
+        {said !== null && <span className="sr-only">, on {said}</span>}
         {branches.length === 0 && <span className="shrink-0 text-xs text-fg-muted">no branches yet</span>}
         {active && <ActiveMark />}
       </Item>

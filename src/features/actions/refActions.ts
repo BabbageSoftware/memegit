@@ -30,6 +30,7 @@ import { finishAction } from "../flow/flowActions";
 import { flowOf, kindOf, ready } from "../flow/flow";
 import { pushTagRepo } from "../remotes/ops";
 import type { WorkspaceContext } from "./context";
+import { detached, NOT_ON_BRANCH } from "../rebase/open";
 import { branchRemoteActions, remoteDisabled } from "./repoActions";
 import type { Action, Entry, RefPicker } from "./types";
 
@@ -109,6 +110,14 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
           run: () => rebaseOnto(bench, full, name),
           ghost: { kind: "Rebase", rev: full, name, branch: current },
         }),
+        {
+          kind: "run",
+          id: "ref.rebaseInteractive",
+          label: `Rebase interactively onto ${name}…`,
+          disabled: busy ?? (detached(head) ? NOT_ON_BRANCH : null),
+          preview: "RebaseInteractive",
+          run: () => bench.openDialog({ kind: "RebaseInteractive", from: { Onto: full }, ontoName: name }),
+        },
       ];
   const rename = () =>
     w({ id: "ref.rename", label: `Rename ${name}…`, preview: "BranchRename", run: () => bench.openDialog({ kind: "RenameBranch", name, oid }) });
@@ -373,6 +382,16 @@ export function refPickers(ws: WorkspaceContext, busy: string | null): RefPicker
       : [
           picker("ref.merge", `Merge into ${current}…`, `Merge into ${current}: choose a branch`, mergePreview(), branchLike),
           picker("ref.rebase", `Rebase ${current} onto…`, `Rebase ${current} onto: choose a branch`, "Rebase", branchLike),
+          {
+            ...picker(
+              "ref.rebaseInteractive",
+              `Rebase ${current} interactively onto…`,
+              `Rebase ${current} interactively onto: choose a branch`,
+              "RebaseInteractive",
+              branchLike,
+            ),
+            disabled: busy ?? (detached(head) ? NOT_ON_BRANCH : null),
+          },
         ]),
     {
       ...picker("ref.pull", "Pull a branch…", "Pull: choose a branch", "PullBranchFetch", (t) => t.kind === "Local"),

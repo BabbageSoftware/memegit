@@ -5,9 +5,10 @@
  * current branch yet.
  */
 import { checkout, cherryPick, headName, reset, revert, short, type CommitTarget, type Workbench } from "../refs/actions";
+import { detached, HOLDS_MERGE, NOT_ON_BRANCH } from "../rebase/open";
 import { oneLine } from "../oplog/text";
 import type { ForecastKind } from "../../ipc/bindings";
-import type { Action, Entry, GhostAsk } from "./types";
+import type { Action, CommitPicker, Entry, GhostAsk } from "./types";
 
 type Item = Omit<Action, "kind" | "disabled">;
 
@@ -83,6 +84,16 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
       },
       noHead,
     ),
+    item(
+      {
+        id: "commit.rebaseInteractive",
+        label: "Rebase interactively from here…",
+        title: `Reorders, rewords, squashes or drops this commit and every later one of ${shown}`,
+        preview: "RebaseInteractive",
+        run: () => bench.openDialog({ kind: "RebaseInteractive", from: { Commit: commit.oid }, ontoName: null }),
+      },
+      noHead ?? (detached(refs?.head) ? NOT_ON_BRANCH : null) ?? (commit.isMerge ? HOLDS_MERGE : null),
+    ),
     "separator",
     item({
       id: "commit.branch",
@@ -97,5 +108,35 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
       preview: "CheckoutDetached",
       run: () => checkout(bench, commit.oid),
     }),
+  ];
+}
+
+/**
+ * The palette's `rebase.interactive`: choose a commit of the current branch, then open the
+ * interactive rebase dialog from it, as the commit menu's `Rebase interactively from here…`.
+ */
+export function commitPickers(bench: Workbench, busy: string | null): CommitPicker[] {
+  const refs = bench.refs();
+  const head = refs?.head;
+  const unborn = head !== undefined && "Unborn" in head && head.Unborn !== undefined;
+  if (unborn) return [];
+  const branch = headName(head);
+  return [
+    {
+      kind: "pickCommit",
+      id: "rebase.interactive",
+      label: `Rebase ${branch} interactively from…`,
+      stepTitle: `Rebase ${branch} interactively from: choose a commit`,
+      disabled: busy ?? (detached(head) ? NOT_ON_BRANCH : null),
+      preview: "RebaseInteractive",
+      forCommit: (c) => ({
+        kind: "run",
+        id: "rebase.interactive",
+        label: `${short(c.id)} ${c.subject}`,
+        disabled: busy,
+        preview: "RebaseInteractive",
+        run: () => bench.openDialog({ kind: "RebaseInteractive", from: { Commit: c.id }, ontoName: null }),
+      }),
+    },
   ];
 }

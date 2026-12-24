@@ -3,7 +3,7 @@
  * first, then the working changes', the stopped operation's, the running write's
  * cancel, undo of the newest step, adding a remote, fetching every remote, a new worktree, the
  * priority branches' dialog, git flow's set up and starts, the reference pickers (choosing the active
- * remote first), the selected commit's, the repositories' and the
+ * remote first), the commit picker of an interactive rebase, the selected commit's, the repositories' and the
  * view's. With no workspace shown, only opening, creating, cloning, Settings and showing the
  * notifications.
  */
@@ -12,7 +12,7 @@ import { runningWrite } from "../layout/writeGate";
 import { remoteOps } from "../remotes/ops";
 import { stepsOf } from "../steps/store";
 import { closeTabAction, notificationsAction, tabBarActions, viewActions } from "./appActions";
-import { commitMenuEntries } from "./commitActions";
+import { commitMenuEntries, commitPickers } from "./commitActions";
 import type { AppContext, WorkspaceContext } from "./context";
 import { priorityDialogAction, refPickers } from "./refActions";
 import {
@@ -71,6 +71,7 @@ export function paletteActions(app: AppContext | null, ws: WorkspaceContext | nu
     priorityDialogAction(bench),
     ...flowPalette(bench, busy),
     ...refPickers(ws, busy),
+    ...commitPickers(bench, busy),
     ...commit,
     ...repos,
     ...close,

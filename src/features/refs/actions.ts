@@ -11,7 +11,7 @@
  * branch deleted or moved, the stash list changed, HEAD moved) or the workspace closes,
  * through `Workbench.watch`.
  */
-import { commands, type CoreError, type FlowKind, type HeadState, type OpOutcome, type Refs_Serialize, type RepoId, type ResetMode } from "../../ipc/bindings";
+import { commands, type CoreError, type FlowKind, type HeadState, type OpOutcome, type RebaseFrom, type Refs_Serialize, type RepoId, type ResetMode } from "../../ipc/bindings";
 import { confirm } from "../confirm/confirm";
 import { askCover } from "../confirm/cover";
 import type { CoverRequest } from "../steps/store";
@@ -51,7 +51,9 @@ export type DialogRequest =
   /** Starting a feature, release or hotfix branch. */
   | { kind: "FlowStart"; flow: FlowKind }
   /** Finishing the feature, release or hotfix branch `branch`. */
-  | { kind: "FlowFinish"; branch: string };
+  | { kind: "FlowFinish"; branch: string }
+  /** Rebasing the current branch's commits interactively: from a commit, or onto a reference shown as `ontoName`. */
+  | { kind: "RebaseInteractive"; from: RebaseFrom; ontoName: string | null };
 
 /** What actions need from the workspace they run in. */
 export type Workbench = {

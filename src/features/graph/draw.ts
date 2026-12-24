@@ -14,6 +14,7 @@
 import type { GraphRow, RefKind, RefLabel } from "../../ipc/bindings";
 import type { GhostMarks } from "../ghost/ghostText";
 import { oneLine } from "../oplog/text";
+import { drawMarks, marksOf, marksRoom, type BranchMarks, type RemoteMarks } from "./remoteMarks";
 
 /** Height of one row, in CSS pixels. */
 export const ROW_HEIGHT = 28;
@@ -109,6 +110,8 @@ export type DrawInput = {
   current: CurrentBranch | null;
   /** The local branch a drag is over, ringed on its commit's row; null when there is none. */
   target: { oid: string; name: string } | null;
+  /** Which local branches are on a remote and the icons their pills carry; none when absent or null. */
+  marks?: RemoteMarks | null;
 };
 
 /** The current local branch and the text of its pill, `✓ name`: built when the branch changes, never per frame. */
@@ -156,9 +159,10 @@ function authorColumn(width: number): number {
 /**
  * Called for each thing placed: `index` is its index in the row's labels, -1 for a
  * ghost's pill, or -2 for the count of labels left out; `shown` is its text cut to fit;
- * it is drawn at `x`, `w` wide; `ticked` marks the current branch's pill.
+ * it is drawn at `x`, `w` wide; `ticked` marks the current branch's pill; `marksShown` is
+ * how many of its servers' marks it shows (the rest are counted in it).
  */
-type Place = (index: number, shown: string, x: number, w: number, ticked: boolean) => void;
+type Place = (index: number, shown: string, x: number, w: number, ticked: boolean, marksShown: number) => void;
 const GHOST = -1;
 const COUNT = -2;
 
@@ -180,8 +184,6 @@ export function labelText(label: RefLabel): string {
   return name;
 }
 
-/** The room a label's pill keeps beside its text: a worktree's for its mark. */
-const markRoom = (label: RefLabel) => (label.kind === "Worktree" ? MARK_ROOM : 0);
 
 /**
  * The index of the current branch's local label in `refs` when HEAD's label is there too
@@ -201,7 +203,9 @@ function tickIndex(refs: RefLabel[], current: CurrentBranch | null): number {
 
 /**
  * The layout of a row's labels in the branch column, shared by the draw loop and
- * `labelAt`. From `PAD` up to `end`, 4 px apart, each its text's width plus 8:
+ * `labelAt`. From `PAD` up to `end`, 4 px apart, each its text's width plus 8, plus the room
+ * for its marks (a worktree's; a local branch's servers', from `marks`), which a pill cut to
+ * fit keeps whole:
  * 1. a ghost's pill (when `ghost` is not null);
  * 2. the row's labels in the core's order, except that when HEAD is on the row with the
  *    current branch's local label, HEAD's is left out and the current branch's comes first,
@@ -212,7 +216,15 @@ function tickIndex(refs: RefLabel[], current: CurrentBranch | null): number {
  * 4. when labels remain, the count `+N`.
  * Returns the x after the last thing placed, or `PAD` when nothing was. Allocates nothing.
  */
-function placeLabels(refs: RefLabel[], ghost: string | null, current: CurrentBranch | null, end: number, text: TextFitter, place: Place): number {
+function placeLabels(
+  refs: RefLabel[],
+  ghost: string | null,
+  current: CurrentBranch | null,
+  end: number,
+  text: TextFitter,
+  marks: RemoteMarks | null,
+  place: Place,
+): number {
   const tick = tickIndex(refs, current);
   // Labels not placed yet; HEAD's is not shown when the current branch's pill is.
   let left = tick < 0 ? refs.length : refs.length - 1;
@@ -224,24 +236,41 @@ function placeLabels(refs: RefLabel[], ghost: string | null, current: CurrentBra
     let k = j;
     let name: string;
     let extra = 0;
+    // A local branch's servers' marks, and how many of them the pill shows.
+    let m: BranchMarks | undefined;
+    let n = 0;
     if (j === -2) {
       if (ghost === null) continue;
       k = GHOST;
       name = ghost;
-    } else if (j === -1) {
-      if (tick < 0) continue;
-      k = tick;
-      name = current!.text;
     } else {
-      if (tick >= 0 && (j === tick || refs[j].kind === "Head")) continue;
-      name = labelText(refs[j]);
-      extra = markRoom(refs[j]);
+      if (j === -1) {
+        if (tick < 0) continue;
+        k = tick;
+        name = current!.text;
+      } else {
+        if (tick >= 0 && (j === tick || refs[j].kind === "Head")) continue;
+        name = labelText(refs[j]);
+      }
+      m = marksOf(refs[k], marks);
+      if (m !== undefined) {
+        n = m.kinds.length;
+        extra = marksRoom(m, text);
+      } else if (refs[k].kind === "Worktree") extra = MARK_ROOM;
     }
     const rest = k >= 0 ? left - 1 : left;
     let shown = name;
     let w: number;
     if (first) {
-      const room = end - x - 8 - extra - (rest > 0 ? 4 + text.width(countText(rest)) : 0);
+      const counted = rest > 0 ? 4 + text.width(countText(rest)) : 0;
+      let room = end - x - 8 - extra - counted;
+      // The name is cut first; when even an empty name leaves too little room, marks give way
+      // one by one from the last, the pill counting the kinds it no longer shows.
+      while (room < 0 && m !== undefined && n > 0) {
+        n--;
+        extra = marksRoom(m, text, n);
+        room = end - x - 8 - extra - counted;
+      }
       shown = text.fit(name, room);
       w = text.width(shown) + 8 + extra;
     } else {
@@ -250,14 +279,14 @@ function placeLabels(refs: RefLabel[], ghost: string | null, current: CurrentBra
     }
     first = false;
     left = rest;
-    place(k, shown, x, w, j === -1);
+    place(k, shown, x, w, j === -1, n);
     last = x + w;
     x = last + 4;
   }
   if (left > 0) {
     const shown = countText(left);
     const w = text.width(shown);
-    place(COUNT, shown, x, w, false);
+    place(COUNT, shown, x, w, false, 0);
     last = x + w;
   }
   return last;
@@ -276,8 +305,9 @@ export function labelAt(
   current: CurrentBranch | null,
   ghost: string | null,
   text: TextFitter,
+  marks: RemoteMarks | null = null,
 ): RefLabel | null {
-  const hit = pillAt(row, x, refsWidth, current, ghost, text);
+  const hit = pillAt(row, x, refsWidth, current, ghost, text, marks);
   return typeof hit === "string" ? null : hit;
 }
 
@@ -293,10 +323,11 @@ export function pillAt(
   current: CurrentBranch | null,
   ghost: string | null,
   text: TextFitter,
+  marks: RemoteMarks | null = null,
 ): RefLabel | "count" | "ghost" | null {
   if (x >= refsWidth) return null;
   let hit: RefLabel | "count" | "ghost" | null = null;
-  placeLabels(row.refs, ghost, current, refsWidth - PAD, text, (k, _shown, left, w) => {
+  placeLabels(row.refs, ghost, current, refsWidth - PAD, text, marks, (k, _shown, left, w) => {
     if (x >= left && x < left + w) hit = k >= 0 ? row.refs[k] : k === COUNT ? "count" : "ghost";
   });
   return hit;
@@ -306,12 +337,27 @@ export function pillAt(
  * Whether the branch column hides something of `row`: a name cut to fit, or a count of
  * labels left out. Lays the row out as the draw loop does, without a ghost's pill.
  */
-export function hiddenLabels(row: GraphRow, refsWidth: number, current: CurrentBranch | null, text: TextFitter): boolean {
+export function hiddenLabels(row: GraphRow, refsWidth: number, current: CurrentBranch | null, text: TextFitter, marks: RemoteMarks | null = null): boolean {
   let hidden = false;
-  placeLabels(row.refs, null, current, refsWidth - PAD, text, (k, shown, _x, _w, ticked) => {
+  placeLabels(row.refs, null, current, refsWidth - PAD, text, marks, (k, shown, _x, _w, ticked, marksShown) => {
     if (k === COUNT || (k >= 0 && shown !== (ticked ? current!.text : labelText(row.refs[k])))) hidden = true;
+    // A pill showing fewer marks than it carries.
+    else if (k >= 0 && marksShown < (marksOf(row.refs[k], marks)?.kinds.length ?? 0)) hidden = true;
   });
   return hidden;
+}
+
+/**
+ * Writes into `out` (emptied first) the left and right x of each pill of `row` that carries
+ * servers' marks, laid out as the draw loop lays it out without a ghost's pill. Called when
+ * the pointer reaches a row, never per move; the move then compares x with these numbers.
+ */
+export function markedSpans(row: GraphRow, refsWidth: number, current: CurrentBranch | null, text: TextFitter, marks: RemoteMarks | null, out: number[]): void {
+  out.length = 0;
+  if (marks === null) return;
+  placeLabels(row.refs, null, current, refsWidth - PAD, text, marks, (k, _shown, x, w) => {
+    if (k >= 0 && marksOf(row.refs[k], marks) !== undefined) out.push(x, x + w);
+  });
 }
 
 /**
@@ -331,6 +377,7 @@ export function fullLabels(row: GraphRow, current: CurrentBranch | null): { labe
 
 export function drawGraph(input: DrawInput): DrawResult {
   const { ctx, width, height, dpr, scrollTop, rowCount, row, selectedOid, theme, now, text, ghost, refsWidth, current, target } = input;
+  const marks = input.marks ?? null;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
   ctx.font = theme.font;
@@ -460,14 +507,14 @@ export function drawGraph(input: DrawInput): DrawResult {
   // row's connector line so the line does not cross it (where it is kept until then).
   let ringed = false;
   const ring: { at: { kind: RefKind; x: number; w: number } | null } = { at: null };
-  const place: Place = (k, shown, x, w, ticked) => {
+  const place: Place = (k, shown, x, w, ticked, marksShown) => {
     if (k === GHOST) drawGhostLabel(ctx, theme, shown, x, w, cy);
     else if (k === COUNT) {
       ctx.fillStyle = theme.muted;
       ctx.fillText(shown, x, cy);
     } else {
       const kind = ticked ? "Head" : labels[k].kind;
-      drawLabel(ctx, theme, shown, kind, laneColour, x, w, cy);
+      drawLabel(ctx, theme, shown, kind, laneColour, x, w, cy, marksOf(labels[k], marks), marksShown, text);
       if (ringed && labels[k].kind === "Local" && labels[k].name === target!.name) ring.at = { kind, x, w };
     }
   };
@@ -485,7 +532,7 @@ export function drawGraph(input: DrawInput): DrawResult {
     laneColour = colour(r.color);
     // One comparison, on a labelled row, and only during a drag over a branch.
     ringed = target !== null && labels.length > 0 && r.oid === target.oid;
-    const x = placeLabels(r.refs, i === ghostRow ? ghost!.label!.text : null, current, labelEnd, text, place);
+    const x = placeLabels(r.refs, i === ghostRow ? ghost!.label!.text : null, current, labelEnd, text, marks, place);
     if (x > PAD) {
       // To the dot's left edge (a merge's ring is wider), never into the message column.
       const to = Math.min(laneX(r.lane) - (r.is_merge ? DOT_RADIUS + 1.5 : DOT_RADIUS), edge);
@@ -598,8 +645,20 @@ export function paintColour(paint: Paint, theme: Theme, laneColour: string): str
   return paint === "lane" ? laneColour : theme[paint];
 }
 
-/** A reference label, `w` wide at `x`. */
-function drawLabel(ctx: CanvasRenderingContext2D, theme: Theme, shown: string, kind: RefKind, laneColour: string, x: number, w: number, cy: number) {
+/** A reference label, `w` wide at `x`; a local branch on a remote ends with the first `marksShown` of its servers' marks (`marks`). */
+function drawLabel(
+  ctx: CanvasRenderingContext2D,
+  theme: Theme,
+  shown: string,
+  kind: RefKind,
+  laneColour: string,
+  x: number,
+  w: number,
+  cy: number,
+  marks: BranchMarks | undefined,
+  marksShown: number,
+  text: TextFitter,
+) {
   const style = PILL_STYLES[kind];
   ctx.beginPath();
   ctx.roundRect(x, cy - PILL_HEIGHT / 2, w, PILL_HEIGHT, style.radius);
@@ -619,6 +678,8 @@ function drawLabel(ctx: CanvasRenderingContext2D, theme: Theme, shown: string, k
     return;
   }
   ctx.fillText(shown, x + 4, cy);
+  // After the name, at the pill's right end less its padding.
+  if (marks !== undefined) drawMarks(ctx, marks, marksShown, x + w - 4 - marksRoom(marks, text, marksShown), cy, paintColour(style.text, theme, laneColour));
 }
 
 /**

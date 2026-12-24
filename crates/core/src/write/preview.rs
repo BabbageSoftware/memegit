@@ -43,6 +43,8 @@ pub enum PreviewKey {
     Merge,
     MergeFastForward,
     Rebase,
+    RebaseInteractive,
+    RebaseInteractiveRoot,
     CherryPick,
     Revert,
     ResetSoft,
@@ -114,7 +116,7 @@ pub enum PreviewKey {
 
 impl PreviewKey {
     /// Every key, in declaration order.
-    pub const ALL: [PreviewKey; 85] = [
+    pub const ALL: [PreviewKey; 87] = [
         PreviewKey::Fetch,
         PreviewKey::Pull,
         PreviewKey::Push,
@@ -133,6 +135,8 @@ impl PreviewKey {
         PreviewKey::Merge,
         PreviewKey::MergeFastForward,
         PreviewKey::Rebase,
+        PreviewKey::RebaseInteractive,
+        PreviewKey::RebaseInteractiveRoot,
         PreviewKey::CherryPick,
         PreviewKey::Revert,
         PreviewKey::ResetSoft,
@@ -244,6 +248,12 @@ impl PreviewKey {
             PreviewKey::Merge => "git merge --no-ff --no-edit --end-of-options <branch>",
             PreviewKey::MergeFastForward => "git merge --ff --no-edit --end-of-options <branch>",
             PreviewKey::Rebase => "git rebase --end-of-options <branch>",
+            PreviewKey::RebaseInteractive => {
+                "git rebase --interactive --no-autosquash --no-autostash --empty=drop --end-of-options <commit>"
+            }
+            PreviewKey::RebaseInteractiveRoot => {
+                "git rebase --interactive --no-autosquash --no-autostash --empty=drop --root"
+            }
             PreviewKey::CherryPick => "git cherry-pick --end-of-options <commit>",
             PreviewKey::Revert => "git revert --no-edit --end-of-options <commit>",
             PreviewKey::ResetSoft => "git reset --quiet --soft --end-of-options <commit> --",
@@ -503,6 +513,13 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
     ("conflict_mark_resolved", &[PreviewKey::MarkResolved]),
     ("merge", &[PreviewKey::Merge, PreviewKey::MergeFastForward]),
     ("rebase", &[PreviewKey::Rebase]),
+    (
+        "rebase_interactive",
+        &[
+            PreviewKey::RebaseInteractive,
+            PreviewKey::RebaseInteractiveRoot,
+        ],
+    ),
     ("cherry_pick", &[PreviewKey::CherryPick]),
     ("revert", &[PreviewKey::Revert]),
     (
@@ -657,13 +674,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 85);
+        assert_eq!(t.len(), 87);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            85
+            87
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }

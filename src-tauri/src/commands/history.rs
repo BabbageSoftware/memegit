@@ -8,6 +8,7 @@
 //! cannot be cancelled.
 
 use memegit_core::watch::ChangeScope;
+use memegit_core::write::rebase_interactive::RebasePlan;
 use memegit_core::write::{ConflictSide, FastForward, OpOutcome, ResetMode};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
@@ -178,6 +179,23 @@ pub async fn rebase(
     let writer = state.writer(id)?;
     let result = state
         .run_as_op(op_id.as_deref(), writer.rebase(&onto))
+        .await;
+    repo_changed(&app, id, ALL.to_vec());
+    result
+}
+
+/// Rebases the current branch's commits as the interactive rebase dialog's `plan` says.
+#[tauri::command]
+pub async fn rebase_interactive(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    plan: RebasePlan,
+    op_id: Option<String>,
+) -> Result<OpOutcome, CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.rebase_interactive(&plan))
         .await;
     repo_changed(&app, id, ALL.to_vec());
     result
@@ -399,6 +417,27 @@ pub async fn file_read(
         .map_err(|e| CoreError {
             kind: ErrorKind::Internal,
             message: "Reading the file stopped unexpectedly.".into(),
+            detail: Some(e.to_string()),
+            log_entry: None,
+        })?
+}
+
+/// The conflicted file `path` (repo-relative) as each side has it, read from the index
+/// for the conflict editor's side-by-side view. Read only when `path` is byte for byte a
+/// path the index lists as conflicted now. Reads only, so it tells the interface nothing
+/// changed.
+#[tauri::command]
+pub async fn conflict_sides(
+    state: State<'_, AppState>,
+    id: RepoId,
+    path: String,
+) -> Result<memegit_core::read::ConflictSides, CoreError> {
+    let repo = state.repo(id)?;
+    tauri::async_runtime::spawn_blocking(move || memegit_core::read::conflict_sides(&repo, &path))
+        .await
+        .map_err(|e| CoreError {
+            kind: ErrorKind::Internal,
+            message: "Reading the two sides stopped unexpectedly.".into(),
             detail: Some(e.to_string()),
             log_entry: None,
         })?

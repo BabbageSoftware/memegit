@@ -29,20 +29,34 @@
  *
  * A file the editor cannot show (binary, too large, not UTF-8, absent from the working
  * tree) still offers taking a side, and marking it resolved as the working tree has it.
+ *
+ * Block by block: each conflict block in the text has a line of actions above it (the
+ * text editor draws it, `conflictBlocks.ts`); the bar counts the blocks left and moves
+ * between them (the arrows, F7 and Shift+F7). With none left, `Save and mark resolved`
+ * is the default button.
+ *
+ * Side by side: the file as each side has it, read from the index (`conflict_sides`)
+ * when the view is first opened for this file and never before, in two read-only panes
+ * above the same text editor (the editor stays mounted across the switch, so nothing,
+ * not even its undo, is lost). The choice of view is kept for the session
+ * (`conflictView.ts`); the view is not offered when the file cannot be shown as text
+ * here or neither side can be.
  */
 import { Suspense, useEffect, useRef, useState } from "react";
-import { commands, type ConflictSide, type OpKind, type RepoId } from "../../ipc/bindings";
+import { commands, type ConflictSide, type ConflictSides, type OpKind, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onRepoChanged } from "../../ipc/events";
 import { confirm } from "../confirm/confirm";
 import type { TextHandle } from "../diff/DiffEditor";
-import { LazyTextEditor, loadedEditor, loadEditor } from "../diff/editorChunk";
+import { LazySidePanes, LazyTextEditor, loadedEditor, loadEditor } from "../diff/editorChunk";
 import { FIRST_BAR } from "../layout/bars";
 import { gatedWrite } from "../layout/gatedWrite";
 import { runningWrite, useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { dropDraft, getDraft, hasSavedEdits, setDraft, setLiveEdits, setSavedEdits, stopNumber } from "./drafts";
+import type { Block } from "./blocks";
+import { conflictView, setConflictView } from "./conflictView";
 import { conflictLabels } from "./labels";
 
 type Props = {
@@ -65,6 +79,12 @@ type Phase =
   | { k: "text"; base: string; initial: string; note: string | null; version: number }
   | { k: "unreadable"; reason: string };
 
+/** The two sides for the side-by-side view, as far as they were read. */
+type Sides = { k: "idle" } | { k: "loading" } | { k: "ready"; sides: ConflictSides } | { k: "failed"; reason: string };
+
+/** A block chosen in one pane, for the others to scroll to. */
+type Chosen = { index: number; from: string; seq: number };
+
 /** A line that looks like a conflict marker. */
 const MARKER = /^(<{7}|={7}|>{7}|\|{7})(\s|$)/m;
 
@@ -75,6 +95,13 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   // The file on disk is no longer the text the editor was loaded from.
   const [diskChanged, setDiskChanged] = useState(false);
   const running = useWriteInFlight(repoId);
+  // The blocks in the text as the editor last reported them (null before it did), and
+  // the most there were since the file was shown: "N of M conflicts left".
+  const [blocks, setBlocks] = useState<readonly Block[] | null>(null);
+  const [total, setTotal] = useState(0);
+  const [view, setView] = useState(conflictView);
+  const [sides, setSides] = useState<Sides>({ k: "idle" });
+  const [chosen, setChosen] = useState<Chosen | null>(null);
   const editor = useRef<TextHandle>(null);
   const dirtyNow = useRef(false);
   const diskChangedNow = useRef(false);
@@ -112,6 +139,8 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
     attempts.current.clear();
     baseNow.current = text;
     markDiskChanged(false);
+    setBlocks(null);
+    setTotal(0);
     setPhase((was) => ({ k: "text", base: text, initial, note, version: was.k === "text" ? was.version + 1 : 0 }));
   }
 
@@ -394,6 +423,48 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
     gatedWrite(repoId, `Resolving ${path}`, (opId) => commands.conflictMarkResolved(repoId, path, opId));
   }
 
+  function onBlocks(found: readonly Block[]) {
+    setBlocks(found);
+    setTotal((t) => Math.max(t, found.length));
+  }
+
+  function choose(index: number, from: string) {
+    if (index >= 0) setChosen((was) => ({ index, from, seq: (was?.seq ?? 0) + 1 }));
+  }
+
+  function move(direction: 1 | -1) {
+    editor.current?.moveToBlock(direction);
+  }
+
+  // The side-by-side view: offered when the file is shown as text here and, once the
+  // sides are read, when at least one of them can be shown.
+  const sidesShown = sides.k === "ready" ? [sides.sides.ours, sides.sides.theirs] : [];
+  const notOffered =
+    phase.k === "reading"
+      ? `Reading ${path}…`
+      : phase.k === "unreadable"
+        ? `${phase.reason} The two sides cannot be shown here.`
+        : editorCode === "failed"
+          ? "The editor could not be loaded."
+          : sidesShown.length > 0 && sidesShown.every((s) => s !== "Absent" && s.CannotShow !== undefined)
+            ? `Neither side can be shown as text. ${(sidesShown[0] as { CannotShow: string }).CannotShow}`
+            : null;
+  const sideBySide = view === "side" && notOffered === null && editorCode === "ready";
+
+  useEffect(() => {
+    if (!sideBySide || sides.k !== "idle") return;
+    setSides({ k: "loading" });
+    commands.conflictSides(repoId, path).then(
+      (read) => alive.current && setSides({ k: "ready", sides: read }),
+      (e) => alive.current && setSides({ k: "failed", reason: toCoreError(e).message }),
+    );
+  }, [sideBySide, sides.k, repoId, path]);
+
+  function pickView(next: "text" | "side") {
+    setConflictView(next);
+    setView(next);
+  }
+
   const busy = running !== null;
   const busyTitle = busy ? `Wait for “${running}” to finish` : undefined;
   const button = "rounded border border-border px-2 py-px hover:bg-raised disabled:opacity-50 disabled:hover:bg-transparent";
@@ -407,11 +478,36 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
       </button>
     </>
   );
+  // With blocks left, saving and marking resolved is not what comes next.
+  const isDefault = blocks === null || blocks.length === 0;
+  const left = blocks?.length ?? 0;
+  const count =
+    blocks === null || total === 0 ? null : left === 0 ? "No conflicts left" : `${left} of ${total} ${total === 1 ? "conflict" : "conflicts"} left`;
+  const viewButton = (which: "text" | "side", name: string) => (
+    <button
+      className={`px-2 py-px disabled:opacity-50 ${(sideBySide ? "side" : "text") === which ? "bg-raised text-fg hover:bg-raised" : "text-fg-muted hover:bg-raised"}`}
+      aria-pressed={(sideBySide ? "side" : "text") === which}
+      disabled={which === "side" && notOffered !== null}
+      title={which === "side" && notOffered !== null ? notOffered : undefined}
+      onClick={() => pickView(which)}
+    >
+      {name}
+    </button>
+  );
   const takeHelp = `Taking a side replaces the file with that side's version, whole, and marks it resolved (the file is deleted if that side deleted it).`;
 
   return (
     // Focusable, so focus can be put in it when it covers what had focus (`Workspace`).
-    <section aria-label={`Resolve ${path}`} tabIndex={-1} className="flex h-full min-h-0 flex-col outline-none">
+    <section
+      aria-label={`Resolve ${path}`}
+      tabIndex={-1}
+      className="flex h-full min-h-0 flex-col outline-none"
+      onKeyDown={(e) => {
+        if (e.key !== "F7" || e.metaKey || e.ctrlKey || e.altKey) return;
+        e.preventDefault();
+        move(e.shiftKey ? -1 : 1);
+      }}
+    >
       {/* A first bar, like the diff's: it sits in the same place, over the History section. */}
       <header style={{ height: FIRST_BAR }} className="flex shrink-0 items-center gap-2 border-b border-line bg-surface pr-1 pl-3 text-xs">
         <span className="truncate font-medium" title={path}>
@@ -419,7 +515,22 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
         </span>
         {dirty && <span className="shrink-0 text-warn">unsaved edits</span>}
         {diskChanged && <span className="shrink-0 text-danger">changed on disk</span>}
-        <span className="ml-auto flex shrink-0 items-center gap-1">
+        {count !== null && (
+          <span className="ml-auto flex shrink-0 items-center gap-1">
+            <span aria-live="polite">{count}</span>
+            <button className={button} aria-label="Previous conflict" title="Previous conflict (Shift+F7)" disabled={left === 0} onClick={() => move(-1)}>
+              ↑
+            </button>
+            <button className={button} aria-label="Next conflict" title="Next conflict (F7)" disabled={left === 0} onClick={() => move(1)}>
+              ↓
+            </button>
+          </span>
+        )}
+        <span role="group" aria-label="View" className={`${count === null ? "ml-auto" : ""} flex shrink-0 overflow-hidden rounded border border-border`}>
+          {viewButton("text", "Text")}
+          {viewButton("side", "Side by side")}
+        </span>
+        <span className="flex shrink-0 items-center gap-1">
           {phase.k !== "reading" && takeButtons}
           {phase.k === "text" && (
             <>
@@ -427,7 +538,8 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
                 Save
               </button>
               <button
-                className={`${button} border-accent text-accent`}
+                className={isDefault ? `${button} border-accent text-accent` : button}
+                data-default={isDefault}
                 disabled={busy || editorCode !== "ready"}
                 title={busyTitle}
                 onClick={() => save(true)}
@@ -466,7 +578,30 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           </span>
         )}
       </p>
-      <div className="min-h-0 flex-1">
+      {sideBySide && (
+        <div className="h-1/2 min-h-0 shrink-0 border-b border-line">
+          <Suspense fallback={null}>
+            <LazySidePanes
+              sides={sides.k === "ready" ? sides.sides : sides.k === "failed" ? sides.reason : null}
+              labels={labels}
+              blocks={blocks ?? []}
+              lines={() => editor.current?.lines() ?? []}
+              onTake={(index, side) => editor.current?.takeBlock(index, side)}
+              onChoose={(index, side) => {
+                choose(index, side);
+                editor.current?.revealBlock(index);
+              }}
+              chosen={chosen}
+            />
+          </Suspense>
+        </div>
+      )}
+      {sideBySide && (
+        <h3 className="shrink-0 border-b border-line px-3 py-px text-xs font-medium text-fg-muted">
+          Result
+        </h3>
+      )}
+      <div className="min-h-0 flex-1" role={sideBySide ? "region" : undefined} aria-label={sideBySide ? "Result" : undefined}>
         {phase.k === "reading" && <p className="px-3 py-1 text-xs text-fg-muted">Reading {path}…</p>}
         {phase.k === "text" && editorCode === "failed" && (
           <p className="px-3 py-1 text-xs text-fg-muted">The editor could not be loaded. Open the file again to retry.</p>
@@ -481,6 +616,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
               label={`Resolve ${path}`}
               onDirty={onDirty}
               onUnmount={keep}
+              conflicts={{ labels, onBlocks, onCursorBlock: (index) => choose(index, "result") }}
             />
           </Suspense>
         )}
