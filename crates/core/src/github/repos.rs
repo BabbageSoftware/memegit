@@ -109,11 +109,13 @@ impl ListError {
     }
 }
 
-/// One page as read: the entries kept, and whether GitHub has more after it.
+/// One page as read: the entries kept, whether GitHub has more after it, and the owners
+/// of kept entries that GitHub says are organisations (each once, in the page's order).
 #[derive(Debug)]
 pub(crate) struct Page {
     pub repos: Vec<ListedRepo>,
     pub more: bool,
+    pub orgs: Vec<String>,
 }
 
 fn http_failure(f: Failure) -> ListError {
@@ -184,18 +186,33 @@ pub(crate) fn fetch_page(
         && answer
             .header("link")
             .is_none_or(|link| link.contains("rel=\"next\""));
-    let repos = entries
+    let kept: Vec<RawRepo> = entries
         .into_iter()
         .filter_map(|e| serde_json::from_value::<RawRepo>(e).ok())
         .filter(|r| is_login(&r.owner.login) && is_repo_name(&r.name))
+        .collect();
+    let mut orgs: Vec<String> = Vec::new();
+    for r in &kept {
+        if r.owner.kind.as_deref() == Some(ORGANIZATION)
+            && !orgs.iter().any(|o| o.eq_ignore_ascii_case(&r.owner.login))
+        {
+            orgs.push(r.owner.login.clone());
+        }
+    }
+    let repos = kept
+        .into_iter()
         .map(|r| ListedRepo {
             owner: r.owner.login,
             name: r.name,
             private: r.private,
         })
         .collect();
-    Ok(Page { repos, more })
+    Ok(Page { repos, more, orgs })
 }
+
+/// The owner type GitHub gives an organisation (`owner.type`); any other value, or none,
+/// is not one.
+const ORGANIZATION: &str = "Organization";
 
 const LATER: &str = "Try again later.";
 
@@ -226,15 +243,18 @@ pub(crate) fn rate_limit(answer: &super::http::Answer, now: SystemTime) -> Optio
 }
 
 #[derive(Deserialize)]
-struct RawRepo {
-    name: String,
-    private: bool,
-    owner: RawOwner,
+pub(crate) struct RawRepo {
+    pub name: String,
+    pub private: bool,
+    pub owner: RawOwner,
 }
 
 #[derive(Deserialize)]
-struct RawOwner {
-    login: String,
+pub(crate) struct RawOwner {
+    pub login: String,
+    /// `User` or `Organization`; only compared with [`ORGANIZATION`].
+    #[serde(rename = "type", default)]
+    pub kind: Option<String>,
 }
 
 #[cfg(test)]
@@ -329,6 +349,32 @@ mod tests {
         );
         // Fewer than a full page: nothing more.
         assert!(!page.more);
+    }
+
+    #[test]
+    fn the_owners_github_calls_organisations_are_noted_once() {
+        let org = |owner: &str, name: &str| {
+            let mut e = entry(owner, name, false);
+            e["owner"]["type"] = serde_json::json!("Organization");
+            e
+        };
+        let mut odd = entry("weird", "r", false);
+        odd["owner"]["type"] = serde_json::json!(5);
+        let (result, _) = fetch(page_reply(
+            vec![
+                entry("octocat", "mine", false),
+                org("acme", "one"),
+                entry("friend", "shared", false),
+                org("ACME", "two"),
+                org("-bad", "dropped"),
+                org("tools-org", "x"),
+                odd,
+            ],
+            &[],
+        ));
+        let page = result.unwrap();
+        assert_eq!(page.orgs, ["acme", "tools-org"]);
+        assert_eq!(page.repos.len(), 5);
     }
 
     #[test]

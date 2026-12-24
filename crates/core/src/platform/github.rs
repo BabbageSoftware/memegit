@@ -6,7 +6,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::github::{DEVICE_PAGE, SecretStore};
+use crate::github::{DEVICE_PAGE, SecretStore, is_login, is_repo_name};
 use crate::{CoreError, ErrorKind, Result};
 
 /// The one `ssh-keygen` used: the system's, never one found on `PATH`.
@@ -151,24 +151,16 @@ pub fn open_device_page() -> Result<()> {
     }
 }
 
-/// What the address of a pull request's page starts with.
-const PULL_PAGES: &str = "https://github.com/";
+/// What the address of every page memegit opens on GitHub starts with.
+const GITHUB_PAGES: &str = "https://github.com/";
 
-/// Opens `address`, a pull request's page as
-/// [`pulls::page_address`](crate::github::pulls::page_address) builds it, in the default
-/// browser. Anything else is refused: an address not on `https://github.com/`, or holding a
-/// character other than the unreserved ones, `%` and `/`.
-pub fn open_pull_page(address: &str) -> Result<()> {
-    let path = address.strip_prefix(PULL_PAGES).unwrap_or_default();
-    let shaped = !path.is_empty()
-        && path.contains("/pull/")
-        && path.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'%' | b'/')
-        });
-    if !shaped {
+/// Opens `address`, a page on GitHub as the core builds it, in the default browser;
+/// anything [`is_github_page`] does not accept is refused before anything runs.
+pub fn open_github_page(address: &str) -> Result<()> {
+    if !is_github_page(address) {
         return Err(CoreError::new(
             ErrorKind::Internal,
-            "This is not a pull request's address on GitHub.",
+            "This is not an address on GitHub that memegit opens.",
         ));
     }
     let status = Command::new("/usr/bin/open")
@@ -181,6 +173,41 @@ pub fn open_pull_page(address: &str) -> Result<()> {
         Ok(s) if s.success() => Ok(()),
         _ => Err(CoreError::new(ErrorKind::Io, "Could not open the browser.")),
     }
+}
+
+/// Whether `address` is one of the pages the core builds on `https://github.com/`: a
+/// repository (`OWNER/REPO`), a pull request (`…/pull/N`,
+/// [`pulls::page_address`](crate::github::pulls::page_address)), a branch (`…/tree/PARTS`)
+/// or a commit (`…/commit/OID`, 40 or 64 hexadecimal digits) ([`web`](crate::github::web)).
+/// The owner has a login's shape and is not `login` (GitHub's own pages), the repository a
+/// repository name's; no path part is empty and every character is an unreserved one, `%`
+/// or `/`.
+pub fn is_github_page(address: &str) -> bool {
+    let Some(path) = address.strip_prefix(GITHUB_PAGES) else {
+        return false;
+    };
+    let characters = path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'%' | b'/'));
+    let parts: Vec<&str> = path.split('/').collect();
+    if !characters || parts.len() < 2 || parts.iter().any(|p| p.is_empty()) {
+        return false;
+    }
+    let (owner, repo, rest) = (parts[0], parts[1], &parts[2..]);
+    let digits =
+        |s: &str, n: &[usize]| n.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let tail = match rest {
+        [] => true,
+        ["pull", n] => {
+            (1..=9).contains(&n.len())
+                && n.bytes().all(|b| b.is_ascii_digit())
+                && !n.starts_with('0')
+        }
+        ["commit", oid] => digits(oid, &[40, 64]),
+        ["tree", branch @ ..] => !branch.is_empty(),
+        _ => false,
+    };
+    is_login(owner) && owner != "login" && is_repo_name(repo) && tail
 }
 
 /// The sign-in in the login Keychain: one generic password item of memegit's.
@@ -224,13 +251,49 @@ impl SecretStore for KeychainStore {
 mod tests {
     use super::*;
 
-    /// Only refusals are tried here: an address of the right shape would open the browser.
+    /// The pages the core builds are accepted; the check alone is tried, never the opener.
     #[test]
-    fn an_address_not_a_pull_requests_page_is_refused_before_anything_runs() {
+    fn the_pages_the_core_builds_are_accepted() {
+        for address in [
+            "https://github.com/o/r",
+            "https://github.com/octo-cat/my.app_2",
+            "https://github.com/o/r/pull/1",
+            "https://github.com/o/r/pull/999999999",
+            "https://github.com/o/r/tree/main",
+            "https://github.com/o/r/tree/fix/%C3%A4%231",
+            "https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567",
+        ] {
+            assert!(is_github_page(address), "{address}");
+        }
+    }
+
+    /// Only refusals reach the opener here, each checked to be one first: an address the
+    /// check accepts would open the browser.
+    #[test]
+    fn an_address_not_a_page_on_github_is_refused_before_anything_runs() {
         for address in [
             "",
             "https://github.com/",
+            "https://github.com/o",
+            "https://github.com/o/",
+            "https://github.com//r",
+            "https://github.com/o//r",
+            "https://github.com/o/r/tree/a//b",
+            "https://github.com/o/r/tree/",
+            "https://github.com/o/r/tree/a b",
+            "https://github.com/o/r:x",
             "https://github.com/login/device",
+            "https://github.com/login/oauth",
+            "https://github.com/-o/r",
+            "https://github.com/o/..",
+            "https://github.com/o/r/pull/0",
+            "https://github.com/o/r/pull/01",
+            "https://github.com/o/r/pull/1234567890",
+            "https://github.com/o/r/pull/x",
+            "https://github.com/o/r/pull/1/files",
+            "https://github.com/o/r/commit/abc",
+            "https://github.com/o/r/settings",
+            "https://github.com/o/r/blob/main/x",
             "http://github.com/o/r/pull/1",
             "https://github.com.evil.example/o/r/pull/1",
             "https://evil.example/o/r/pull/1",
@@ -241,7 +304,8 @@ mod tests {
             "https://user@github.com/o/r/pull/1",
             "https://github.com/o/r/pull/1\n",
         ] {
-            let err = open_pull_page(address).unwrap_err();
+            assert!(!is_github_page(address), "{address}");
+            let err = open_github_page(address).unwrap_err();
             assert_eq!(err.kind, ErrorKind::Internal, "{address}");
         }
     }

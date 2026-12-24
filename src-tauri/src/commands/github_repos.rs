@@ -1,0 +1,1359 @@
+//! Repositories on GitHub (design, Part 3): the owners a repository can be created for,
+//! creating one (`On GitHub`, in a new folder) or publishing the open one, forking one,
+//! the repositories related to one, and opening a repository, a branch or a commit on
+//! GitHub.
+//!
+//! Every request to GitHub runs off the main thread and outside every write turn: the
+//! order is always the local checks, then (`On GitHub`) `git init`, then the request, then
+//! the local writes (adding the remote, as the existing step; a publish's push, as the
+//! existing push). The token never leaves the core. What the interface sends is checked
+//! by shape, or compared with what the core reads or holds; the owner and repository of a
+//! remote come only from its address, through the address check. Every failure after
+//! something was made says what exists.
+
+use std::path::PathBuf;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use memegit_core::github::pulls::GithubRepo;
+use memegit_core::github::repos_write::{self, Clock, Pace, Related, RepoProblem, Waited};
+use memegit_core::github::{Endpoints, GithubAccount, Secret, key, web};
+use memegit_core::watch::ChangeScope;
+use memegit_core::write::CancelToken;
+use memegit_core::write::progress::Progress;
+use memegit_core::{CoreError, ErrorKind, Repo, Result};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, State};
+
+use super::remote::after_push;
+use super::repo::{init_folder, off_main};
+use crate::events::{op_progress, repo_changed};
+use crate::state::{AppState, RepoId, RepoInfo};
+
+/// The remote a repository created `On GitHub` is added as.
+const ORIGIN: &str = "origin";
+
+/// What `Create` sends: `On GitHub` with `folder` (`git init` there first), or `Publish to
+/// GitHub…` with `publish` (the open repository); exactly one of the two.
+#[derive(Deserialize, specta::Type, Clone, Debug)]
+pub struct NewRepo {
+    /// The existing folder to run `git init` in: a full path.
+    pub folder: Option<String>,
+    /// The open repository to publish, and the name of the remote to add.
+    pub publish: Option<Publish>,
+    /// One of the owners [`github_owners`] gave.
+    pub owner: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Private unless said otherwise.
+    #[serde(default = "private_by_default")]
+    pub private: bool,
+}
+
+fn private_by_default() -> bool {
+    true
+}
+
+/// The open repository a publish is for, and the remote it adds (`origin` when free, else
+/// the name the form asked for).
+#[derive(Deserialize, specta::Type, Clone, Debug)]
+pub struct Publish {
+    pub id: RepoId,
+    pub remote: String,
+}
+
+/// What a create did. Anything that failed after something was made is in `notice`, the
+/// sentence saying what exists.
+#[derive(Serialize, specta::Type, Clone, Debug)]
+pub struct GithubCreated {
+    /// The repository `git init` made and opened in a tab (a folder was given).
+    pub repo: Option<RepoInfo>,
+    pub owner: String,
+    pub name: String,
+    /// Whether `owner/name` was created on GitHub.
+    pub on_github: bool,
+    /// The remote added for it.
+    pub remote: Option<String>,
+    /// Whether the current branch was pushed to it, its upstream set.
+    pub pushed: bool,
+    pub notice: Option<String>,
+}
+
+/// The fork made and added.
+#[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct GithubForked {
+    pub owner: String,
+    pub name: String,
+    /// The remote added for it.
+    pub remote: String,
+}
+
+/// What to open on GitHub.
+#[derive(Deserialize, specta::Type, Clone, Debug)]
+pub enum Open {
+    /// Remote `remote`'s repository.
+    Repo { remote: String },
+    /// Branch `name` of remote `remote`'s repository.
+    Branch { remote: String, name: String },
+    /// Commit `oid` in the active remote's repository.
+    Commit { oid: String },
+}
+
+/// The owners a repository can be created for: the account's login first, then the
+/// organisations seen in repository listing `id` (`None`: the current one). Empty when no
+/// account is signed in. No request.
+#[tauri::command]
+pub async fn github_owners(app: AppHandle, id: Option<u32>) -> Result<Vec<String>> {
+    off_main(app, move |state| Ok(state.github().owners(id))).await
+}
+
+/// Creates the repository `input` describes on GitHub (operation `op_id`, which
+/// `op_cancel` stops before the request or during the push). The error's message is the
+/// sentence to show; once something was made, the outcome carries it instead.
+#[tauri::command]
+pub async fn github_create(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: NewRepo,
+    op_id: String,
+) -> Result<GithubCreated> {
+    let outcome = create(
+        &state,
+        input,
+        &op_id,
+        op_progress(&app, &op_id),
+        |_, _| {},
+        |id, ok| after_push(&app, id, ok),
+    )
+    .await;
+    if let Ok(GithubCreated {
+        repo: Some(info), ..
+    }) = &outcome
+    {
+        repo_changed(&app, info.id, vec![ChangeScope::Refs]);
+    }
+    outcome
+}
+
+/// Forks remote `remote`'s GitHub repository into the account, waits for it (up to 30 s;
+/// operation `op_id`, which `op_cancel` stops) and adds it as remote `name`. The active
+/// remote does not change.
+#[tauri::command]
+pub async fn github_fork(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    remote: String,
+    name: String,
+    op_id: String,
+) -> Result<GithubForked> {
+    let forked = fork(&state, id, &remote, &name, &op_id, |cancel| {
+        Clock(move || cancel.is_cancelled())
+    })
+    .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    forked
+}
+
+/// The repository repository `id`'s GitHub repository was forked from, and its first 100
+/// forks, for the picker's `Related` group. Empty, with no request, when it has no GitHub
+/// remote or no account that can list is signed in.
+#[tauri::command]
+pub async fn github_related(app: AppHandle, id: RepoId) -> Result<Related> {
+    off_main(app, move |state| related(state, id)).await
+}
+
+/// Opens `what` of repository `id` on GitHub in the browser, the address built by the
+/// core from checked parts.
+#[tauri::command]
+pub async fn github_open(app: AppHandle, id: RepoId, what: Open) -> Result<()> {
+    off_main(app, move |state| open(state, id, &what)).await
+}
+
+/// The body of [`github_create`]. `before_push` is told the repository and the new
+/// remote just before a publish's push (tests point the remote's push address at a local
+/// stand-in there; the app does nothing); `after_push` hears whether a push it made
+/// succeeded.
+pub(crate) async fn create(
+    state: &AppState,
+    input: NewRepo,
+    op_id: &str,
+    on_progress: impl Fn(Progress) + Send + 'static,
+    before_push: impl FnOnce(&Repo, &str),
+    after_push: impl FnOnce(RepoId, bool),
+) -> Result<GithubCreated> {
+    // 1. Every local check, before anything is made.
+    let github = state.github();
+    let (signed, owners) = {
+        let github = github.clone();
+        blocking(move || (github.signed_in(), github.owners(None))).await?
+    };
+    let login = able(signed)?;
+    repos_write::check_name(&input.name)?;
+    repos_write::check_description(&input.description)?;
+    if !owners.contains(&input.owner) {
+        return Err(refused("Choose an owner from the list."));
+    }
+    let gh = GithubRepo {
+        owner: input.owner.clone(),
+        name: input.name.clone(),
+    };
+    let place = match (&input.folder, &input.publish) {
+        (Some(folder), None) => Place::Folder(checked_folder(folder)?),
+        (None, Some(publish)) => {
+            repos_write::check_new_remote(&state.repo(publish.id)?, &publish.remote)?;
+            Place::Open(publish.id, publish.remote.clone())
+        }
+        _ => {
+            return Err(refused(
+                "Give a folder or an open repository to create the repository from.",
+            ));
+        }
+    };
+    let op = state.op_begin(op_id)?;
+
+    // 2. `git init`, when a folder was given.
+    let (id, remote, info) = match place {
+        Place::Folder(folder) => {
+            let info = init_folder(state, &folder, op.cancel_token()).await?;
+            (info.id, ORIGIN.to_string(), Some(info))
+        }
+        Place::Open(id, remote) => (id, remote, None),
+    };
+    let mut outcome = GithubCreated {
+        repo: info,
+        owner: gh.owner.clone(),
+        name: gh.name.clone(),
+        on_github: false,
+        remote: None,
+        pushed: false,
+        notice: None,
+    };
+    // What a failure from here on says, when `git init` made a repository: it exists.
+    let made_locally = |sentence: String| {
+        format!("{sentence} The local repository was created and opened, without a remote.")
+    };
+
+    // 3. The request, outside every write turn and off the async threads.
+    if op.cancel_token().is_cancelled() {
+        let sentence = "Cancelled. Nothing was created on GitHub.".to_string();
+        if outcome.repo.is_some() {
+            outcome.notice = Some(made_locally(sentence));
+            return Ok(outcome);
+        }
+        return Err(CoreError::new(ErrorKind::Cancelled, sentence));
+    }
+    let log = Logged::start(
+        state,
+        id,
+        format!("Create {}/{} on GitHub", gh.owner, gh.name),
+    );
+    let account = login.as_deref() == Some(input.owner.as_str());
+    let sent = {
+        let (github, new) = (github.clone(), input.clone());
+        blocking(move || {
+            noted(&github, |e, t| {
+                repos_write::create(
+                    e,
+                    t,
+                    &repos_write::NewRepo {
+                        owner: &new.owner,
+                        account,
+                        name: &new.name,
+                        description: &new.description,
+                        private: new.private,
+                    },
+                )
+            })
+        })
+        .await?
+    };
+    if let Err(problem) = sent {
+        let error = problem_error(problem, &gh.owner, &gh.name);
+        log.end(None, &error.message);
+        if outcome.repo.is_some() {
+            outcome.notice = Some(made_locally(error.message));
+            return Ok(outcome);
+        }
+        return Err(error);
+    }
+    log.end(Some(0), "");
+    outcome.on_github = true;
+
+    // 4. The local writes: the remote, as the existing step.
+    let address = web::remote_address(&gh, holds_key(&github))
+        .ok_or_else(|| refused(repos_write::REFUSED))?;
+    let writer = state.writer(id)?;
+    if writer.remote_add(&remote, &address).await.is_err() {
+        outcome.notice = Some(format!(
+            "{}/{} was created on GitHub, but it could not be added as the remote {remote}. \
+             Add it from \"Add a remote\".",
+            gh.owner, gh.name
+        ));
+        return Ok(outcome);
+    }
+    outcome.remote = Some(remote.clone());
+
+    // 5. A publish pushes the current branch, when it has a commit, through the existing
+    // push, which goes to the active remote and sets the upstream of a branch without one.
+    if outcome.repo.is_some() {
+        return Ok(outcome);
+    }
+    let repo = state.repo(id)?;
+    let Some(branch) = repos_write::publish_branch(&repo)? else {
+        return Ok(outcome);
+    };
+    if !repos_write::is_active_remote(&repo, &remote)? {
+        outcome.notice = Some(repos_write::push_failed(&gh));
+        return Ok(outcome);
+    }
+    before_push(&repo, &remote);
+    let pushed = writer
+        .push(
+            Some(op.id()),
+            Some(&branch),
+            None,
+            on_progress,
+            op.cancel_token(),
+        )
+        .await;
+    after_push(id, pushed.is_ok());
+    match pushed {
+        Ok(()) => outcome.pushed = true,
+        Err(_) => outcome.notice = Some(repos_write::push_failed(&gh)),
+    }
+    Ok(outcome)
+}
+
+/// Where a create makes the local repository.
+enum Place {
+    /// `git init` in this folder; `origin` is added.
+    Folder(PathBuf),
+    /// The open repository, with the remote to add.
+    Open(RepoId, String),
+}
+
+/// The folder `folder` names when `On GitHub` can run `git init` in it: a full path to an
+/// existing folder that is not a Git repository already.
+fn checked_folder(folder: &str) -> Result<PathBuf> {
+    let path = PathBuf::from(folder);
+    if !path.is_absolute() || !std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+        return Err(refused(format!(
+            "The folder {} does not exist.",
+            path.display()
+        )));
+    }
+    if std::fs::symlink_metadata(path.join(".git")).is_ok() {
+        return Err(refused(format!(
+            "{} is a Git repository already. Open it, then publish it to GitHub.",
+            path.display()
+        )));
+    }
+    Ok(path)
+}
+
+/// The body of [`github_fork`]. `pace` makes the wait's time and pauses from the
+/// operation's cancel token: the real clock in the app, a virtual one in tests.
+pub(crate) async fn fork<P: Pace + Send + 'static>(
+    state: &AppState,
+    id: RepoId,
+    remote: &str,
+    name: &str,
+    op_id: &str,
+    pace: impl FnOnce(CancelToken) -> P,
+) -> Result<GithubForked> {
+    let github = state.github();
+    let signed = {
+        let github = github.clone();
+        blocking(move || github.signed_in()).await?
+    };
+    able(signed)?;
+    let repo = state.repo(id)?;
+    let source = repos_write::remote_repo(&repo, remote)?
+        .ok_or_else(|| refused("That remote is not a GitHub repository."))?;
+    repos_write::check_new_remote(&repo, name)?;
+    let op = state.op_begin(op_id)?;
+    let pace = pace(op.cancel_token().clone());
+
+    let log = Logged::start(
+        state,
+        id,
+        format!("Fork {}/{} on GitHub", source.owner, source.name),
+    );
+    let asked = {
+        let (github, source) = (github.clone(), source.clone());
+        blocking(move || {
+            noted(&github, |e, t| {
+                let fork = repos_write::fork(e, t, &source)?;
+                let waited = repos_write::wait_for(e, t, &fork, &pace)?;
+                Ok((fork, waited))
+            })
+        })
+        .await?
+    };
+    let fork = match asked {
+        Ok((fork, Waited::Ready)) => fork,
+        Ok((_, Waited::StillMaking)) => {
+            log.end(None, repos_write::STILL_MAKING);
+            return Err(CoreError::new(ErrorKind::Io, repos_write::STILL_MAKING));
+        }
+        Ok((_, Waited::Cancelled)) => {
+            let sentence = "Stopped waiting. The fork is still being made on GitHub: add it \
+                            from \"Add a remote\" in a minute.";
+            log.end(None, sentence);
+            return Err(CoreError::new(ErrorKind::Cancelled, sentence));
+        }
+        Err(problem) => {
+            let error = problem_error(problem, &source.owner, &source.name);
+            log.end(None, &error.message);
+            return Err(error);
+        }
+    };
+    log.end(Some(0), &format!("{}/{}", fork.owner, fork.name));
+    let address = web::remote_address(&fork, holds_key(&github))
+        .ok_or_else(|| refused(repos_write::REFUSED))?;
+    state
+        .writer(id)?
+        .remote_add(name, &address)
+        .await
+        .map_err(|_| {
+            refused(format!(
+                "The fork {}/{} was made on GitHub, but it could not be added as the remote \
+                 {name}. Add it from \"Add a remote\".",
+                fork.owner, fork.name
+            ))
+        })?;
+    Ok(GithubForked {
+        owner: fork.owner,
+        name: fork.name,
+        remote: name.to_string(),
+    })
+}
+
+/// The body of [`github_related`].
+fn related(state: &AppState, id: RepoId) -> Result<Related> {
+    let Some(gh) = repos_write::home_repo(&state.repo(id)?)? else {
+        return Ok(Related::default());
+    };
+    let github = state.github();
+    if !github.signed_in().is_some_and(|s| s.can_list) {
+        return Ok(Related::default());
+    }
+    noted(&github, |e, t| repos_write::related(e, t, &gh))
+        .map_err(|p| problem_error(p, &gh.owner, &gh.name))
+}
+
+/// The body of [`github_open`].
+fn open(state: &AppState, id: RepoId, what: &Open) -> Result<()> {
+    let repo = state.repo(id)?;
+    let of_remote = |remote: &str| {
+        repos_write::remote_repo(&repo, remote)?
+            .ok_or_else(|| refused("That remote is not a GitHub repository."))
+    };
+    let address = match what {
+        Open::Repo { remote } => web::repo_page(&of_remote(remote)?),
+        Open::Branch { remote, name } => web::branch_page(&of_remote(remote)?, name),
+        Open::Commit { oid } => {
+            let gh = repos_write::active_repo(&repo)?
+                .ok_or_else(|| refused("The active remote is not a GitHub repository."))?;
+            web::commit_page(&gh, oid)
+        }
+    };
+    let address = address.ok_or_else(|| refused("This cannot be opened on GitHub."))?;
+    (state.opener())(&address)
+}
+
+/// The login of a sign-in that can create and fork (GitHub granted `repo`); refused
+/// otherwise, before anything is made.
+fn able(signed: Option<memegit_core::github::account::SignedIn>) -> Result<Option<String>> {
+    match signed {
+        None => Err(problem_error(RepoProblem::SignedOut, "", "")),
+        Some(s) if !s.can_list => Err(problem_error(RepoProblem::NoPermission, "", "")),
+        Some(s) => Ok(s.login),
+    }
+}
+
+/// Whether the app holds its own SSH key, the condition the runner uses to offer it: the
+/// key's file in the app's folder.
+fn holds_key(github: &GithubAccount) -> bool {
+    github.key_dir().is_some_and(key::exists)
+}
+
+/// Runs `f` with the token; a `401` it meets drops the sign-in, as every request does.
+fn noted<T>(
+    github: &GithubAccount,
+    f: impl FnOnce(&Endpoints, &Secret) -> std::result::Result<T, RepoProblem>,
+) -> std::result::Result<T, RepoProblem> {
+    github
+        .with_token_noting(|e, t, refused| {
+            let result = f(e, t);
+            *refused |= matches!(result, Err(RepoProblem::SignedOut));
+            Ok(result)
+        })
+        .unwrap_or(Err(RepoProblem::SignedOut))
+}
+
+/// Runs `f` on a blocking thread: a store read or a request.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| refused("The command stopped unexpectedly."))
+}
+
+/// The sentence for `problem` as an error of its kind.
+fn problem_error(problem: RepoProblem, owner: &str, name: &str) -> CoreError {
+    let kind = match problem {
+        RepoProblem::NameTaken => ErrorKind::GithubNameTaken,
+        RepoProblem::OrgRefused => ErrorKind::GithubOrgRefused,
+        RepoProblem::NoPermission => ErrorKind::GithubNoPermission,
+        RepoProblem::RateLimited => ErrorKind::GithubRateLimited,
+        _ => ErrorKind::Io,
+    };
+    CoreError::new(kind, repos_write::sentence(problem, owner, name))
+}
+
+fn refused(message: impl Into<String>) -> CoreError {
+    CoreError::new(ErrorKind::Internal, message)
+}
+
+/// One request's entry in the operation log of repository `id`: its command names only
+/// the owner and repository; its output is empty, the fork's name, or the app's sentence.
+struct Logged<'a> {
+    state: &'a AppState,
+    id: RepoId,
+    command: String,
+    started: Instant,
+    started_ms: i64,
+}
+
+impl<'a> Logged<'a> {
+    fn start(state: &'a AppState, id: RepoId, command: String) -> Logged<'a> {
+        Logged {
+            state,
+            id,
+            command,
+            started: Instant::now(),
+            started_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64),
+        }
+    }
+
+    fn end(self, exit_code: Option<i32>, output: &str) {
+        self.state.log_action(
+            self.id,
+            &self.command,
+            self.started_ms,
+            u32::try_from(self.started.elapsed().as_millis()).unwrap_or(u32::MAX),
+            exit_code,
+            output,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use memegit_core::github::test_server::{Reply, Seen, TestServer};
+    use memegit_core::github::{MemoryStore, SecretStore};
+    use serde_json::{Value, json};
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    const TOKEN: &str = "gho_KNOWNtokenFORtests0123456789abcdef";
+    const OP: &str = "7a1c2b3a-5d6e-4f70-8a9b-0c1d2e3f4a5c";
+
+    /// A folder of the test's own: a working repository `work` (one commit on `main`, no
+    /// remote), a bare repository `remote.git` standing in for GitHub, and an empty folder
+    /// `new`. Git runs with a configuration and a home of its own and local files only.
+    struct Repos {
+        _tmp: tempfile::TempDir,
+        env: HashMap<String, String>,
+        base: PathBuf,
+        work: PathBuf,
+        bare: PathBuf,
+    }
+
+    impl Repos {
+        fn new() -> Repos {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = tmp.path().canonicalize().unwrap();
+            let home = base.join("home");
+            std::fs::create_dir(&home).unwrap();
+            std::fs::write(home.join("gitconfig"), "[init]\n\tdefaultBranch = main\n").unwrap();
+            let mut env = HashMap::new();
+            env.insert("PATH".into(), std::env::var("PATH").unwrap_or_default());
+            env.insert("HOME".into(), home.to_string_lossy().into_owned());
+            env.insert(
+                "GIT_CONFIG_GLOBAL".into(),
+                home.join("gitconfig").to_string_lossy().into_owned(),
+            );
+            env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+            env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
+            env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
+            for k in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
+                env.insert(k.into(), "T".into());
+            }
+            for k in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
+                env.insert(k.into(), "t@example.com".into());
+            }
+            let r = Repos {
+                _tmp: tmp,
+                env,
+                work: base.join("work"),
+                bare: base.join("remote.git"),
+                base,
+            };
+            std::fs::create_dir(r.base.join("new")).unwrap();
+            r.git(
+                &r.base,
+                &["init", "-q", "--bare", "-b", "main", "remote.git"],
+            );
+            r.git(&r.base, &["init", "-q", "-b", "main", "work"]);
+            r.at(&["commit", "-q", "--allow-empty", "-m", "first"]);
+            r
+        }
+
+        fn git(&self, dir: &Path, args: &[&str]) -> String {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env_clear()
+                .envs(&self.env)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        }
+
+        fn at(&self, args: &[&str]) -> String {
+            self.git(&self.work, args)
+        }
+
+        /// The configured remotes of `dir`, a line each.
+        fn remotes(&self, dir: &Path) -> String {
+            self.git(dir, &["remote", "-v"])
+        }
+
+        fn new_folder(&self) -> PathBuf {
+            self.base.join("new")
+        }
+    }
+
+    /// An app state with writes started, signed in (`signed`) with requests going to
+    /// `base`, and the working repository open as `id`.
+    struct App {
+        state: AppState,
+        id: RepoId,
+        store: Arc<MemoryStore>,
+    }
+
+    struct Shared(Arc<MemoryStore>);
+    impl SecretStore for Shared {
+        fn load(&self) -> Result<Option<String>> {
+            self.0.load()
+        }
+        fn save(&self, v: &str) -> Result<()> {
+            self.0.save(v)
+        }
+        fn delete(&self) -> Result<()> {
+            self.0.delete()
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Account {
+        None,
+        CannotList,
+        Signed,
+    }
+
+    fn app(repos: &Repos, account: Account, base: &str) -> App {
+        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        state.start_writes(
+            memegit_core::write::EnvSource::fixed(repos.env.clone()),
+            |_| {},
+        );
+        let store = Arc::new(MemoryStore::default());
+        match account {
+            Account::None => {}
+            Account::CannotList => store
+                .save(&format!("memegit-github-v2\nocto-me\n-\n{TOKEN}"))
+                .unwrap(),
+            Account::Signed => store
+                .save(&format!("memegit-github-v2\nocto-me\nrepo\n{TOKEN}"))
+                .unwrap(),
+        }
+        state.use_github_store(
+            Endpoints::local(base),
+            "client",
+            Box::new(Shared(store.clone())),
+        );
+        let id = state.open(&repos.work).unwrap().id;
+        App { state, id, store }
+    }
+
+    fn rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    fn on_github(folder: &Path, owner: &str) -> NewRepo {
+        NewRepo {
+            folder: Some(folder.to_string_lossy().into_owned()),
+            publish: None,
+            owner: owner.into(),
+            name: "app".into(),
+            description: "A tool".into(),
+            private: true,
+        }
+    }
+
+    fn publish(a: &App, remote: &str) -> NewRepo {
+        NewRepo {
+            folder: None,
+            publish: Some(Publish {
+                id: a.id,
+                remote: remote.into(),
+            }),
+            owner: "octo-me".into(),
+            name: "app".into(),
+            description: String::new(),
+            private: true,
+        }
+    }
+
+    /// [`create`] of `input` in `a`; the push, if any, goes to `push_to` (set as the new
+    /// remote's push address just before it). With what the push reported.
+    fn create_in(
+        a: &App,
+        input: NewRepo,
+        push_to: Option<(&Repos, PathBuf)>,
+    ) -> (Result<GithubCreated>, Option<bool>) {
+        let mut pushed = None;
+        let result = rt().block_on(create(
+            &a.state,
+            input,
+            OP,
+            |_| {},
+            |repo, remote| {
+                if let Some((repos, to)) = push_to {
+                    repos.git(
+                        repo.workdir(),
+                        &[
+                            "config",
+                            &format!("remote.{remote}.pushurl"),
+                            to.to_str().unwrap(),
+                        ],
+                    );
+                }
+            },
+            |_, ok| pushed = Some(ok),
+        ));
+        (result, pushed)
+    }
+
+    fn requests(server: &TestServer) -> Vec<(String, String)> {
+        server
+            .seen()
+            .into_iter()
+            .map(|s| (s.method, s.path))
+            .collect()
+    }
+
+    fn body(seen: &Seen) -> Value {
+        serde_json::from_str(&seen.body).unwrap()
+    }
+
+    fn created() -> Reply {
+        Reply::json(201, r#"{"name":"app","owner":{"login":"octo-me"}}"#)
+    }
+
+    const TAKEN: &str = r#"{"message":"Repository creation failed.","errors":[{"resource":"Repository","code":"custom","field":"name","message":"name already exists on this account"}]}"#;
+
+    /// Lists the account's repositories (with an organisation's among them) so its owners
+    /// are offered.
+    fn list_orgs(a: &App) {
+        let github = a.state.github();
+        github.repos_start(false).unwrap();
+        let start = Instant::now();
+        while github.repos_read(0).state == memegit_core::github::ListState::Loading {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(github.owners(None), ["octo-me", "acme-org"]);
+    }
+
+    fn org_listing() -> Reply {
+        Reply::json(
+            200,
+            &json!([{ "name": "x", "private": false, "owner": { "login": "acme-org", "type": "Organization" } }])
+                .to_string(),
+        )
+    }
+
+    #[test]
+    fn on_github_runs_git_init_then_the_request_then_adds_origin_and_pushes_nothing() {
+        let server = TestServer::start(vec![created()]);
+        let repos = Repos::new();
+        let a = app(&repos, Account::Signed, &server.base);
+        let folder = repos.new_folder();
+        let (result, pushed) = create_in(&a, on_github(&folder, "octo-me"), None);
+        let out = result.unwrap();
+        assert_eq!(pushed, None);
+        assert!(out.on_github && !out.pushed && out.notice.is_none());
+        assert_eq!(out.remote.as_deref(), Some("origin"));
+        let info = out.repo.unwrap();
+        assert_eq!(Path::new(&info.path), folder);
+        assert!(a.state.repo(info.id).is_ok());
+        assert_eq!(
+            repos.git(&folder, &["remote", "get-url", "origin"]),
+            "https://github.com/octo-me/app.git"
+        );
+        assert_eq!(requests(&server), [("POST".into(), "/user/repos".into())]);
+        assert_eq!(
+            body(&server.seen()[0]),
+            json!({ "name": "app", "description": "A tool", "private": true, "auto_init": false })
+        );
+        // The init ran through the runner, logged.
+        assert!(
+            a.state
+                .oplog_list()
+                .iter()
+                .any(|e| e.command == "git init --quiet")
+        );
+    }
+
+    #[test]
+    fn private_is_the_default_of_the_input() {
+        let input: NewRepo = serde_json::from_value(
+            json!({ "folder": null, "publish": null, "owner": "o", "name": "n" }),
+        )
+        .unwrap();
+        assert!(input.private);
+        assert_eq!(input.description, "");
+    }
+
+    #[test]
+    fn an_organisation_seen_in_the_list_can_own_it() {
+        let server = TestServer::start(vec![org_listing(), created()]);
+        let repos = Repos::new();
+        let a = app(&repos, Account::Signed, &server.base);
+        list_orgs(&a);
+        let (result, _) = create_in(&a, on_github(&repos.new_folder(), "acme-org"), None);
+        let out = result.unwrap();
+        assert_eq!(out.owner, "acme-org");
+        assert_eq!(
+            requests(&server)[1],
+            ("POST".into(), "/orgs/acme-org/repos".into())
+        );
+        assert_eq!(
+            repos.git(&repos.new_folder(), &["remote", "get-url", "origin"]),
+            "https://github.com/acme-org/app.git"
+        );
+    }
+
+    #[test]
+    fn what_fails_the_local_checks_runs_no_git_init_and_no_request() {
+        let server = TestServer::start(vec![]);
+        let repos = Repos::new();
+        let a = app(&repos, Account::Signed, &server.base);
+        let folder = repos.new_folder();
+        let mut bad: Vec<NewRepo> = Vec::new();
+        for name in ["", ".", "..", "a b", "a\u{7}", &"x".repeat(101)] {
+            let mut input = on_github(&folder, "octo-me");
+            input.name = name.into();
+            bad.push(input);
+        }
+        for description in [&"d".repeat(351), "two\nlines"] {
+            let mut input = on_github(&folder, "octo-me");
+            input.description = description.to_string();
+            bad.push(input);
+        }
+        // An owner not offered.
+        bad.push(on_github(&folder, "someone-else"));
+        // No folder and no repository; both.
+        let mut neither = on_github(&folder, "octo-me");
+        neither.folder = None;
+        bad.push(neither);
+        let mut both = publish(&a, "origin");
+        both.folder = Some(folder.to_string_lossy().into_owned());
+        bad.push(both);
+        // A folder that does not exist, a relative one, one that is a repository already.
+        bad.push(on_github(&repos.base.join("missing"), "octo-me"));
+        bad.push(on_github(Path::new("new"), "octo-me"));
+        bad.push(on_github(&repos.work, "octo-me"));
+        for input in bad {
+            let (result, _) = create_in(&a, input.clone(), None);
+            assert!(result.is_err(), "{input:?}");
+        }
+        assert!(server.seen().is_empty());
+        assert!(!folder.join(".git").exists());
+    }
+
+    #[test]
+    fn signed_out_or_unable_to_list_is_refused_before_anything() {
+        for (account, kind) in [
+            (Account::None, ErrorKind::Io),
+            (Account::CannotList, ErrorKind::GithubNoPermission),
+        ] {
+            let server = TestServer::start(vec![]);
+            let repos = Repos::new();
+            let a = app(&repos, account, &server.base);
+            let (result, _) = create_in(&a, on_github(&repos.new_folder(), "octo-me"), None);
+            let err = result.unwrap_err();
+            assert_eq!(err.kind, kind);
+            assert!(server.seen().is_empty());
+            assert!(!repos.new_folder().join(".git").exists());
+        }
+    }
+
+    /// Review Focus 4.
+    #[test]
+    fn a_create_refused_after_git_init_leaves_the_repository_open_without_a_remote() {
+        for reply in [
+            Reply::json(422, TAKEN),
+            Reply::cut(),
+            Reply::json(500, "{}"),
+        ] {
+            let server = TestServer::start(vec![reply]);
+            let repos = Repos::new();
+            let a = app(&repos, Account::Signed, &server.base);
+            let folder = repos.new_folder();
+            let (result, _) = create_in(&a, on_github(&folder, "octo-me"), None);
+            let out = result.unwrap();
+            let info = out.repo.expect("the local repository is returned");
+            assert!(a.state.repo(info.id).is_ok(), "and open");
+            assert!(folder.join(".git").is_dir());
+            assert_eq!(repos.remotes(&folder), "");
+            assert!(!out.on_github && out.remote.is_none() && !out.pushed);
+            let notice = out.notice.unwrap();
+            assert!(
+                notice.ends_with(" The local repository was created and opened, without a remote."),
+                "{notice}"
+            );
+        }
+        let server = TestServer::start(vec![Reply::json(422, TAKEN)]);
+        let repos = Repos::new();
+        let a = app(&repos, Account::Signed, &server.base);
+        let (result, _) = create_in(&a, on_github(&repos.new_folder(), "octo-me"), None);
+        assert_eq!(
+            result.unwrap().notice.unwrap(),
+            "octo-me already has a repository named app. The local repository was created and opened, without a remote."
+        );
+    }
+
+    #[test]
+    fn each_refusal_of_a_publish_is_its_kind_and_nothing_is_added() {
+        let org_403 = Reply::json(403, r#"{"message":"forbidden"}"#);
+        let cases: Vec<(Vec<Reply>, bool, ErrorKind, &str)> = vec![
+            (
+                vec![Reply::json(422, TAKEN)],
+                false,
+                ErrorKind::GithubNameTaken,
+                "octo-me already has a repository named app.",
+            ),
+            (
+                vec![org_listing(), org_403],
+                true,
+                ErrorKind::GithubOrgRefused,
+                "acme-org does not allow you to create repositories there.",
+            ),
+            (
+                vec![Reply::json(403, "{}")],
+                false,
+                ErrorKind::GithubNoPermission,
+                "The GitHub sign-in lacks permission for this. Connect again in the GitHub section of Settings.",
+            ),
+            (
+                vec![Reply::json(429, "{}")],
+                false,
+                ErrorKind::GithubRateLimited,
+                "GitHub's request limit is reached. Try again later.",
+            ),
+            (
+                vec![Reply::json(500, TOKEN)],
+                false,
+                ErrorKind::Io,
+                "GitHub did not accept that.",
+            ),
+            (
+                vec![Reply::json(401, "{}")],
+                false,
+                ErrorKind::Io,
+                "Sign in to GitHub again.",
+            ),
+        ];
+        for (replies, org, kind, sentence) in cases {
+            let server = TestServer::start(replies);
+            let repos = Repos::new();
+            let a = app(&repos, Account::Signed, &server.base);
+            let mut input = publish(&a, "origin");
+            if org {
+                list_orgs(&a);
+                input.owner = "acme-org".into();
+            }
+            let (result, pushed) = create_in(&a, input, None);
+            let err = result.unwrap_err();
+            assert_eq!((err.kind, err.message.as_str()), (kind, sentence));
+            assert!(!err.message.contains(TOKEN));
+            assert_eq!(pushed, None);
+            assert_eq!(repos.remotes(&repos.work), "");
+        }
+        // A 401 drops the sign-in.
+        let server = TestServer::start(vec![Reply::json(401, "{}")]);
+        let repos = Repos::new();
+        let a = app(&repos, Account::Signed, &server.base);
+        let _ = create_in(&a, publish(&a, "origin"), None);
+        assert!(a.store.load().unwrap().is_none());
+        assert!(a.state.github().signed_in().is_none());
+    }
+
+    #[test]
+    fn publish_adds_the_remote_and_pushes_the_current_branch_setting_its_upstream() {
+        let server = TestServer::start(vec![created()]);
+        let repos = Repos::new();
+        let a = app(&repos, Account::Signed, &server.base);
+        let (result, pushed) = create_in(
+            &a,
+            publish(&a, "origin"),
+            Some((&repos, repos.bare.clone())),
+        );
+        let out = result.unwrap();
+        assert!(out.on_github && out.pushed && out.notice.is_none() && out.repo.is_none());
+        assert_eq!(pushed, Some(true));
+        assert_eq!(
+            repos.at(&["remote", "get-url", "origin"]),
+            "https://github.com/octo-me/app.git"
+        );
+        assert_eq!(
+            repos.git(&repos.bare, &["rev-parse", "main"]),
+            repos.at(&["rev-parse", "main"])
+        );
+        assert_eq!(repos.at(&["config", "branch.main.remote"]), "origin");
+        assert_eq!(
+            repos.at(&["config", "branch.main.merge"]),
+            "refs/heads/main"
+        );
+        assert_eq!(requests(&server), [("POST".into(), "/user/repos".into())]);
+    }
+
+    #[test]
+    fn a_push_that_fails_after_the_create_says_what_exists() {
+        let server = TestServer::start(vec![created()]);
+        let repos = Repos::new();
+        let a = app(&repos, Account::Signed, &server.base);
+        let missing = repos.base.join("missing.git");
+        let (result, pushed) = create_in(&a, publish(&a, "origin"), Some((&repos, missing)));
+        let out = result.unwrap();
+        assert_eq!(pushed, Some(false));
+        assert!(out.on_github && !out.pushed);
+        assert_eq!(out.remote.as_deref(), Some("origin"));
+        assert_eq!(
+            out.notice.as_deref(),
+            Some(
+                "octo-me/app was created on GitHub, but the push failed. Push again from the toolbar."
+            )
+        );
+        assert_eq!(
+            repos.at(&["remote", "get-url", "origin"]),
+            "https://github.com/octo-me/app.git"
+        );
+    }
+
+    #[test]
+    fn publish_without_a_commit_pushes_nothing_and_a_taken_remote_is_refused_first() {
+        let server = TestServer::start(vec![created()]);
+        let repos = Repos::new();
+        repos.at(&["checkout", "-q", "--orphan", "empty"]);
+        let a = app(&repos, Account::Signed, &server.base);
+        let (result, pushed) = create_in(&a, publish(&a, "gh"), None);
+        let out = result.unwrap();
+        assert!(out.on_github && !out.pushed && out.notice.is_none());
+        assert_eq!(pushed, None);
+        assert_eq!(out.remote.as_deref(), Some("gh"));
+
+        // `gh` is taken now (letter case aside): refused before the request.
+        let before = server.seen().len();
+        for name in ["gh", "GH", "-x", "a b"] {
+            let (result, _) = create_in(&a, publish(&a, name), None);
+            assert!(result.is_err(), "{name}");
+        }
+        assert_eq!(server.seen().len(), before);
+    }
+
+    /// A pace whose time moves only when it pauses; cancelled at pause `cancel_at`.
+    struct Virtual {
+        start: Instant,
+        at: Mutex<Duration>,
+        pauses: AtomicUsize,
+        cancel_at: Option<usize>,
+    }
+
+    impl Pace for Virtual {
+        fn now(&self) -> Instant {
+            self.start + *self.at.lock().unwrap()
+        }
+        fn wait(&self, pause: Duration) -> bool {
+            if self.cancel_at == Some(self.pauses.load(Ordering::SeqCst)) {
+                return false;
+            }
+            self.pauses.fetch_add(1, Ordering::SeqCst);
+            *self.at.lock().unwrap() += pause;
+            true
+        }
+    }
+
+    fn virtual_pace(cancel_at: Option<usize>) -> impl FnOnce(CancelToken) -> Virtual {
+        move |_| Virtual {
+            start: Instant::now(),
+            at: Mutex::new(Duration::ZERO),
+            pauses: AtomicUsize::new(0),
+            cancel_at,
+        }
+    }
+
+    /// The working repository with `origin` reading as `https://github.com/up/r.git`.
+    fn with_github_origin(repos: &Repos) {
+        repos.at(&["remote", "add", "origin", "https://github.com/up/r.git"]);
+    }
+
+    fn fork_answer() -> Reply {
+        Reply::json(
+            202,
+            &json!({ "name": "r", "private": false, "owner": { "login": "octo-me" } }).to_string(),
+        )
+    }
+
+    fn not_yet(n: usize) -> Vec<Reply> {
+        (0..n).map(|_| Reply::json(404, "{}")).collect()
+    }
+
+    fn fork_in(
+        a: &App,
+        remote: &str,
+        name: &str,
+        cancel_at: Option<usize>,
+    ) -> Result<GithubForked> {
+        rt().block_on(fork(
+            &a.state,
+            a.id,
+            remote,
+            name,
+            OP,
+            virtual_pace(cancel_at),
+        ))
+    }
+
+    #[test]
+    fn a_fork_is_asked_for_waited_for_and_added_without_moving_the_active_remote() {
+        let mut replies = vec![fork_answer()];
+        replies.extend(not_yet(2));
+        replies.push(Reply::json(200, "{}"));
+        let server = TestServer::start(replies);
+        let repos = Repos::new();
+        with_github_origin(&repos);
+        let a = app(&repos, Account::Signed, &server.base);
+        let out = fork_in(&a, "origin", "octo-me", None).unwrap();
+        assert_eq!(
+            out,
+            GithubForked {
+                owner: "octo-me".into(),
+                name: "r".into(),
+                remote: "octo-me".into()
+            }
+        );
+        let paths: Vec<(String, String)> = requests(&server);
+        assert_eq!(paths[0], ("POST".into(), "/repos/up/r/forks".into()));
+        assert_eq!(paths.len(), 4);
+        assert!(
+            paths[1..]
+                .iter()
+                .all(|p| *p == ("GET".into(), "/repos/octo-me/r".into()))
+        );
+        assert_eq!(
+            repos.at(&["remote", "get-url", "octo-me"]),
+            "https://github.com/octo-me/r.git"
+        );
+        let repo = a.state.repo(a.id).unwrap();
+        assert!(repos_write::is_active_remote(&repo, "origin").unwrap());
+    }
+
+    #[test]
+    fn a_fork_not_there_after_the_wait_or_cancelled_adds_nothing() {
+        let mut replies = vec![fork_answer()];
+        replies.extend(not_yet(40));
+        let server = TestServer::start(replies);
+        let repos = Repos::new();
+        with_github_origin(&repos);
+        let a = app(&repos, Account::Signed, &server.base);
+        let err = fork_in(&a, "origin", "octo-me", None).unwrap_err();
+        assert_eq!(
+            err.message,
+            "The fork is still being made. Add it from \"Add a remote\" in a minute."
+        );
+        assert_eq!(server.seen().len(), 1 + 31);
+
+        let mut replies = vec![fork_answer()];
+        replies.extend(not_yet(40));
+        let server = TestServer::start(replies);
+        let a = app(&repos, Account::Signed, &server.base);
+        let err = fork_in(&a, "origin", "octo-me", Some(1)).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        assert_eq!(server.seen().len(), 1 + 2);
+        assert_eq!(
+            repos.remotes(&repos.work).lines().count(),
+            2,
+            "origin alone"
+        );
+    }
+
+    #[test]
+    fn a_fork_with_a_taken_name_or_from_a_remote_not_on_github_asks_nothing() {
+        let server = TestServer::start(vec![]);
+        let repos = Repos::new();
+        with_github_origin(&repos);
+        repos.at(&["remote", "add", "local", repos.bare.to_str().unwrap()]);
+        let a = app(&repos, Account::Signed, &server.base);
+        for (remote, name) in [
+            ("origin", "origin"),
+            ("origin", "ORIGIN"),
+            ("origin", "local"),
+            ("origin", "-x"),
+            ("local", "octo-me"),
+            ("missing", "octo-me"),
+            ("-origin", "octo-me"),
+        ] {
+            assert!(fork_in(&a, remote, name, None).is_err(), "{remote} {name}");
+        }
+        assert!(server.seen().is_empty());
+        let a = app(&repos, Account::None, &server.base);
+        assert!(fork_in(&a, "origin", "octo-me", None).is_err());
+        assert!(server.seen().is_empty());
+    }
+
+    #[test]
+    fn related_asks_for_the_home_remotes_repository() {
+        let me = json!({ "name": "r", "private": false, "owner": { "login": "up" },
+            "parent": { "name": "r", "private": true, "owner": { "login": "first" } } });
+        let forks = json!([
+            { "name": "r", "private": false, "owner": { "login": "ana" } },
+            { "name": "..", "private": false, "owner": { "login": "bad" } },
+        ]);
+        let server = TestServer::start(vec![
+            Reply::json(200, &me.to_string()),
+            Reply::json(200, &forks.to_string()),
+        ]);
+        let repos = Repos::new();
+        with_github_origin(&repos);
+        let a = app(&repos, Account::Signed, &server.base);
+        let got = related(&a.state, a.id).unwrap();
+        assert_eq!(got.parent.unwrap().owner, "first");
+        assert_eq!(got.forks.len(), 1);
+        assert_eq!(
+            requests(&server),
+            [
+                ("GET".into(), "/repos/up/r".into()),
+                ("GET".into(), "/repos/up/r/forks?per_page=100&page=1".into()),
+            ]
+        );
+
+        // No GitHub remote, or no account that can list: empty, nothing asked.
+        let server = TestServer::start(vec![]);
+        let plain = Repos::new();
+        let a = app(&plain, Account::Signed, &server.base);
+        assert_eq!(related(&a.state, a.id).unwrap(), Related::default());
+        let a = app(&repos, Account::CannotList, &server.base);
+        assert_eq!(related(&a.state, a.id).unwrap(), Related::default());
+        assert!(server.seen().is_empty());
+    }
+
+    static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn record(address: &str) -> Result<()> {
+        OPENED.lock().unwrap().push(address.to_string());
+        Ok(())
+    }
+
+    #[test]
+    fn each_opened_address_is_built_from_checked_parts_and_nothing_else_opens() {
+        let server = TestServer::start(vec![]);
+        let repos = Repos::new();
+        with_github_origin(&repos);
+        repos.at(&["remote", "add", "local", repos.bare.to_str().unwrap()]);
+        let a = app(&repos, Account::None, &server.base);
+        a.state.use_opener(record);
+        let oid = "0123456789abcdef0123456789abcdef01234567";
+        for what in [
+            Open::Repo {
+                remote: "origin".into(),
+            },
+            Open::Branch {
+                remote: "origin".into(),
+                name: "feature/a b#1".into(),
+            },
+            Open::Branch {
+                remote: "origin".into(),
+                name: "fix/ä".into(),
+            },
+            Open::Commit { oid: oid.into() },
+            Open::Commit {
+                oid: "a".repeat(64),
+            },
+        ] {
+            // `feature/a b#1` is no branch name: refused.
+            let _ = open(&a.state, a.id, &what);
+        }
+        for what in [
+            Open::Repo {
+                remote: "local".into(),
+            },
+            Open::Repo {
+                remote: "missing".into(),
+            },
+            Open::Branch {
+                remote: "local".into(),
+                name: "main".into(),
+            },
+            Open::Branch {
+                remote: "origin".into(),
+                name: "-x".into(),
+            },
+            Open::Branch {
+                remote: "origin".into(),
+                name: "a..b".into(),
+            },
+            Open::Commit { oid: "abc".into() },
+            Open::Commit {
+                oid: "g".repeat(40),
+            },
+            Open::Commit {
+                oid: format!("{oid} "),
+            },
+        ] {
+            assert!(open(&a.state, a.id, &what).is_err(), "{what:?}");
+        }
+        assert_eq!(
+            *OPENED.lock().unwrap(),
+            [
+                "https://github.com/up/r".to_string(),
+                "https://github.com/up/r/tree/fix/%C3%A4".into(),
+                format!("https://github.com/up/r/commit/{oid}"),
+                format!("https://github.com/up/r/commit/{}", "a".repeat(64)),
+            ]
+        );
+        // The active remote not on GitHub: no commit opens.
+        repos.at(&["config", "memegit.activeRemote", "local"]);
+        assert!(open(&a.state, a.id, &Open::Commit { oid: oid.into() }).is_err());
+        assert_eq!(OPENED.lock().unwrap().len(), 4);
+    }
+}

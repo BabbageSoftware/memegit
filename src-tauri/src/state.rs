@@ -253,19 +253,20 @@ pub struct AppState {
     /// What the pull request commands keep per open repository besides [`Pulls`], in
     /// memory only. Lock order: as `pulls`, and never taken while `pulls` is held.
     pr_kept: Mutex<HashMap<RepoId, PrKept>>,
-    /// Opens a pull request's page in the browser: [`open_pull_page`] in the app; in
-    /// tests, one that opens nothing unless a test puts its own in place.
+    /// Opens a page on GitHub in the browser: [`open_github_page`] in the app; in tests,
+    /// one that opens nothing unless a test puts its own in place.
     ///
-    /// [`open_pull_page`]: memegit_core::platform::github::open_pull_page
+    /// [`open_github_page`]: memegit_core::platform::github::open_github_page
     opener: Mutex<Opener>,
 }
 
-/// Opens a pull request's page, given the address `pulls::page_address` built.
+/// Opens a page on GitHub, given the address the core built (`pulls::page_address`,
+/// `github::web`).
 pub type Opener = fn(&str) -> Result<()>;
 
 /// The opener [`AppState`] starts with: the browser in the app, never in a test.
 #[cfg(not(test))]
-const OPENER: Opener = memegit_core::platform::github::open_pull_page;
+const OPENER: Opener = memegit_core::platform::github::open_github_page;
 #[cfg(test)]
 const OPENER: Opener = |_| Err(CoreError::new(ErrorKind::Internal, "No browser in tests."));
 
@@ -802,7 +803,7 @@ impl AppState {
         *lock(&self.opener)
     }
 
-    /// Tests only: `opener` opens pull request pages from now on.
+    /// Tests only: `opener` opens pages on GitHub from now on.
     #[cfg(test)]
     pub fn use_opener(&self, opener: Opener) {
         *lock(&self.opener) = opener;

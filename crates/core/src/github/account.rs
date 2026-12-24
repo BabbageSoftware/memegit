@@ -113,6 +113,8 @@ struct Listing {
     /// Set to stop its thread before the next page.
     cancel: Arc<AtomicBool>,
     repos: Vec<ListedRepo>,
+    /// The owners of listed repositories GitHub calls organisations, each once.
+    orgs: Vec<String>,
     state: ListState,
 }
 
@@ -631,6 +633,7 @@ impl GithubAccount {
                 id: state.listings,
                 cancel: cancel.clone(),
                 repos: Vec::new(),
+                orgs: Vec::new(),
                 state: ListState::Loading,
             });
             (state.listings, cancel)
@@ -667,6 +670,31 @@ impl GithubAccount {
                 state: l.state.clone(),
             },
         }
+    }
+
+    /// The owners a new repository can be created for: the account's login first, then
+    /// the organisations seen in listing `listing` (`None`: the current listing) while it
+    /// is the current one, each once. Empty with no sign-in. Reads the store the first
+    /// time; makes no request.
+    pub fn owners(&self, listing: Option<u32>) -> Vec<String> {
+        if !self.set_up() {
+            return Vec::new();
+        }
+        let state = self.loaded();
+        let Some(session) = &state.session else {
+            return Vec::new();
+        };
+        let mut owners: Vec<String> = session.login.iter().cloned().collect();
+        let seen = state
+            .listing
+            .as_ref()
+            .filter(|l| listing.is_none_or(|id| id == l.id));
+        for org in seen.map_or(&[][..], |l| l.orgs.as_slice()) {
+            if !owners.iter().any(|o| o.eq_ignore_ascii_case(org)) {
+                owners.push(org.clone());
+            }
+        }
+        owners
     }
 
     /// The picker closed: listing `listing`, if it is still the current one and still
@@ -730,6 +758,11 @@ impl GithubAccount {
                     let Some(l) = state.listing_mut(id) else {
                         return;
                     };
+                    for org in got.orgs {
+                        if !l.orgs.iter().any(|o| o.eq_ignore_ascii_case(&org)) {
+                            l.orgs.push(org);
+                        }
+                    }
                     // More than the limit: in this page, or after it.
                     let mut beyond = got.more;
                     for repo in got.repos {
@@ -1658,6 +1691,36 @@ mod tests {
         f.account.repos_cancel(id);
         assert_eq!(f.account.repos_read(0).total, 103);
         assert_nothing_leaked(&f, &[serde_json::to_string(&page).unwrap()]);
+    }
+
+    #[test]
+    fn the_owners_are_the_login_then_the_organisations_of_the_current_listing() {
+        let org_page = |org: &str, names: &[&str]| {
+            let entries: Vec<serde_json::Value> = names
+                .iter()
+                .map(|n| {
+                    serde_json::json!({
+                        "name": n, "private": false,
+                        "owner": { "login": org, "type": "Organization" },
+                    })
+                })
+                .collect();
+            Reply::json(200, &serde_json::Value::Array(entries).to_string())
+        };
+        let f = connected_listing(vec![org_page("acme", &["a"]), org_page("tools", &["t"])]);
+        // No listing yet: the login alone.
+        assert_eq!(f.account.owners(None), ["octocat"]);
+        let first = f.account.repos_start(false).unwrap();
+        listed(&f.account);
+        assert_eq!(f.account.owners(None), ["octocat", "acme"]);
+        assert_eq!(f.account.owners(Some(first)), ["octocat", "acme"]);
+        let second = f.account.repos_start(true).unwrap();
+        listed(&f.account);
+        // A listing no longer current gives the login alone.
+        assert_eq!(f.account.owners(Some(first)), ["octocat"]);
+        assert_eq!(f.account.owners(Some(second)), ["octocat", "tools"]);
+        f.account.disconnect().unwrap();
+        assert!(f.account.owners(None).is_empty());
     }
 
     #[test]
