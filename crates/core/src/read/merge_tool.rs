@@ -26,11 +26,12 @@ fn valid_tool_name(name: &str) -> bool {
 }
 
 /// The settings of `git mergetool` the core must know before it runs `tool`:
-/// `mergetool.keepBackup`, true only when the settings say so (unset, or unreadable,
-/// counts as false), and `mergetool.<tool>.cmd` and
+/// `mergetool.keepBackup` and `mergetool.writeToTemp`, each true only when the settings
+/// say so (unset, or unreadable, counts as false), and `mergetool.<tool>.cmd` and
 /// `.path`, when set and not empty (Git ignores an empty one).
 pub(crate) struct ToolSettings {
     pub keep_backup: bool,
+    pub write_to_temp: bool,
     pub cmd: Option<String>,
     pub path: Option<String>,
 }
@@ -39,6 +40,7 @@ pub(crate) fn tool_settings(repo: &Repo, tool: &str) -> ToolSettings {
     let Ok(gix) = repo.gix_for_read() else {
         return ToolSettings {
             keep_backup: false,
+            write_to_temp: false,
             cmd: None,
             path: None,
         };
@@ -53,6 +55,7 @@ pub(crate) fn tool_settings(repo: &Repo, tool: &str) -> ToolSettings {
     };
     ToolSettings {
         keep_backup: config.boolean("mergetool.keepBackup") == Some(true),
+        write_to_temp: config.boolean("mergetool.writeToTemp") == Some(true),
         cmd: text("cmd"),
         path: text("path"),
     }

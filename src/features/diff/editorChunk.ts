@@ -1,10 +1,9 @@
 /**
  * The one door to CodeMirror. `DiffEditor.tsx` is the only file that imports it (with
  * the files only it imports); this module loads `chunk.ts` on first use, as its own
- * chunk, and hands out its parts through `React.lazy`: the read-only diff editor, the
+ * chunk, and hands out its parts through `React.lazy`: the read-only diff editor and the
  * conflict editor's workbench (its text block by block, its part of the bar and its
- * side-by-side view) and its view switch. Nothing here loads CodeMirror until an editor
- * is shown.
+ * side-by-side view). Nothing here loads CodeMirror until an editor is shown.
  */
 import { lazy } from "react";
 
@@ -49,4 +48,3 @@ function lazyPart<P>(pick: (m: EditorModule) => React.ComponentType<P>) {
 
 export const LazyDiffEditor = lazyPart((m) => m.default);
 export const LazyWorkbench = lazyPart((m) => m.ConflictWorkbench);
-export const LazyViewSwitch = lazyPart((m) => m.ViewSwitch);

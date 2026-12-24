@@ -685,18 +685,317 @@ fn child_env(
     env
 }
 
-/// `text` with the subject taken out of every line that is a commit summary as Git prints
-/// it: `[`, the branch and the short id, `] `, the subject.
+/// `text` with nothing of a commit's subject or message left in it. A line passes only
+/// when the whole of it is one of the forms Git prints during a rebase whose variable
+/// parts are a path, a number or an abbreviated object id ([`fixed_form`],
+/// [`path_form`]); any other line becomes fixed words ([`said_safely`]). Git prints a
+/// subject only inside a line of its own, never alone at a line start: its subject has no
+/// `\n`.
+///
+/// Lines end at `\n`; a `\r` inside one ends a piece of it. A piece after a `\r` passes
+/// whole only in a form with no free text at all (a path-bearing form there is said in
+/// fixed words), and after a piece that does not pass whole the rest of the line goes: so
+/// neither a subject holding a `\r` nor text after Git's `Rebasing (n/m)\r` can pass,
+/// whatever it looks like. The first fragment after the note [`CappedBytes`] puts where it
+/// cut standard error starts mid-line, so it is dropped.
 fn without_subjects(text: &str) -> String {
-    text.split_inclusive('\n')
-        .map(|line| match (line.starts_with('['), line.find("] ")) {
-            (true, Some(end)) => {
-                let newline = if line.ends_with('\n') { "\n" } else { "" };
-                format!("{}]{newline}", &line[..end])
+    let mut out = String::with_capacity(text.len());
+    let mut after_cut = false;
+    for line in text.split_inclusive('\n') {
+        let (body, end) = match line.strip_suffix('\n') {
+            Some(body) => (body, "\n"),
+            None => (line, ""),
+        };
+        if std::mem::take(&mut after_cut) {
+            continue;
+        }
+        if is_cut_note(body) {
+            out.push_str(line);
+            after_cut = true;
+            continue;
+        }
+        for (at, piece) in body.split_inclusive('\r').enumerate() {
+            let words = piece.strip_suffix('\r').unwrap_or(piece);
+            // Git clears a progress line with `\x1b[K`, or with spaces on a dumb terminal.
+            let words = words.strip_prefix("\x1b[K").unwrap_or(words);
+            if words.bytes().all(|b| b == b' ')
+                || fixed_form(words)
+                || (at == 0 && path_form(words))
+            {
+                out.push_str(words);
+                if piece.ends_with('\r') {
+                    out.push('\r');
+                }
+                continue;
             }
-            _ => line.to_string(),
-        })
-        .collect()
+            out.push_str(&said_safely(words));
+            break;
+        }
+        out.push_str(end);
+    }
+    out
+}
+
+/// Whether `line` is the note [`CappedBytes`] puts where it cut standard error:
+/// `[memegit: <n> bytes of Git's output were cut here]`.
+fn is_cut_note(line: &str) -> bool {
+    line.strip_prefix("[memegit: ")
+        .and_then(|l| l.strip_suffix(" bytes of Git's output were cut here]"))
+        .is_some_and(is_number)
+}
+
+/// What stands for a hidden line.
+const HIDDEN_LINE: &str = "(a line of Git's output that may hold a message: not shown)";
+
+/// What stands for a subject after the id of the commit it belongs to.
+const NOT_SHOWN: &str = "(message not shown)";
+
+/// What stands for Git's line saying the rebase finished, which names a ref.
+const FINISHED: &str = "Git finished the rebase.";
+
+/// The kinds Git (merge-ort) names in `CONFLICT (<kind>): Merge conflict in <path>`.
+const MERGE_CONFLICT_KINDS: [&str; 3] = ["content", "add/add", "submodule"];
+
+/// Every kind Git (merge-ort, git 2.54) names in a `CONFLICT (<kind>)` line.
+const CONFLICT_KINDS: [&str; 23] = [
+    "content",
+    "contents",
+    "add/add",
+    "binary",
+    "delete/modify",
+    "directory rename split",
+    "directory rename suggested",
+    "distinct modes",
+    "distinct types",
+    "file in way of directory rename",
+    "file location",
+    "file/directory",
+    "implicit dir rename",
+    "modify/delete",
+    "rename involved in collision",
+    "rename/delete",
+    "rename/rename",
+    "submodule",
+    "submodule history not available",
+    "submodule lacks merge base",
+    "submodule may have rewinds",
+    "submodule not initialized",
+    "submodule with possible resolution",
+];
+
+/// Git's fixed sentences of a rebase that hold nothing variable, each a whole line.
+const FIXED_LINES: [&str; 24] = [
+    // A step Git stops on, or the end of a refused checkout.
+    "Aborting",
+    // `git rebase` refusing to start.
+    "error: cannot rebase: You have unstaged changes.",
+    "error: additionally, your index contains uncommitted changes.",
+    "error: Please commit or stash them.",
+    // A commit the sequencer could not make.
+    "error: could not commit staged changes.",
+    "error: gpg failed to sign the data",
+    "error: gpg failed to sign the data:",
+    "error: Committing is not possible because you have unmerged files.",
+    "fatal: failed to write commit object",
+    // The advice after a stop (`advice.mergeConflict`) and after a rescheduled step.
+    "hint:",
+    "hint: Resolve all conflicts manually, mark them as resolved with",
+    "hint: \"git add/rm <conflicted_files>\", then run \"git rebase --continue\".",
+    "hint: You can instead skip this commit: run \"git rebase --skip\".",
+    "hint: To abort and get back to the state before \"git rebase\", run \"git rebase --abort\".",
+    "hint: Disable this message with \"git config set advice.mergeConflict false\"",
+    "hint: Could not execute the todo command",
+    "hint: It has been rescheduled; To edit the command before continuing, please",
+    "hint: edit the todo list first:",
+    "hint:     git rebase --edit-todo",
+    "hint:     git rebase --continue",
+    // unpack-trees' lists of paths in the way, opened and closed.
+    "error: The following untracked working tree files would be overwritten by merge:",
+    "error: Your local changes to the following files would be overwritten by merge:",
+    "error: The following untracked working tree files would be overwritten by checkout:",
+    "error: Your local changes to the following files would be overwritten by checkout:",
+];
+
+/// Whether all of `line`, one piece of a line of Git's output during a rebase, is a form
+/// whose variable parts are only numbers and abbreviated object ids: no free text.
+fn fixed_form(line: &str) -> bool {
+    if line.is_empty() || FIXED_LINES.contains(&line) {
+        return true;
+    }
+    // sequencer `Rebasing (%d/%d)`.
+    if let Some((n, m)) = line
+        .strip_prefix("Rebasing (")
+        .and_then(|l| l.strip_suffix(')'))
+        .and_then(|l| l.split_once('/'))
+    {
+        return is_number(n) && is_number(m);
+    }
+    // unpack-trees `Please move or remove them before you %s.` and `Please commit your
+    // changes or stash them before you %s.`, with Git's own actions.
+    for form in [
+        "Please move or remove them before you ",
+        "Please commit your changes or stash them before you ",
+    ] {
+        if let Some(action) = line.strip_prefix(form) {
+            return action == "merge." || action == "switch branches.";
+        }
+    }
+    // The todo line Git repeats when it reschedules one: `hint:     pick <id>` (the app
+    // writes no subject into its todo list).
+    if let Some((command, id)) = line
+        .strip_prefix("hint:")
+        .map(str::trim_start)
+        .and_then(|l| l.split_once(' '))
+    {
+        return ["pick", "fixup", "reword", "drop"].contains(&command) && is_object_id(id);
+    }
+    // A commit summary's ` Date: %s` (Git's default date format) and diffstat
+    // ` %d file(s) changed, …`.
+    if let Some(date) = line.strip_prefix(" Date: ") {
+        return is_git_date(date);
+    }
+    is_diffstat(line)
+}
+
+/// Whether all of `line`, the first piece of a line of Git's output during a rebase, is a
+/// form whose one variable part is a path. A path is the one free text allowed: it is not
+/// a message.
+fn path_form(line: &str) -> bool {
+    // merge-ort `Auto-merging %s`, `Removing %s`.
+    if let Some(path) = line
+        .strip_prefix("Auto-merging ")
+        .or_else(|| line.strip_prefix("Removing "))
+    {
+        return !path.is_empty();
+    }
+    // merge-ort `CONFLICT (%s): Merge conflict in %s`, with `content`, `add/add` or
+    // `submodule`: the only CONFLICT sentence that names no commit.
+    if let Some((kind, path)) = line
+        .strip_prefix("CONFLICT (")
+        .and_then(|l| l.split_once("): Merge conflict in "))
+    {
+        return MERGE_CONFLICT_KINDS.contains(&kind) && !path.is_empty();
+    }
+    // unpack-trees' and the status hints' lists: `\t%s`, one path a line.
+    if let Some(path) = line.strip_prefix('\t') {
+        return !path.is_empty();
+    }
+    // lockfile `fatal: Unable to create '%s': File exists.`
+    if let Some(path) = line
+        .strip_prefix("fatal: Unable to create '")
+        .and_then(|l| l.strip_suffix("': File exists."))
+    {
+        return !path.is_empty();
+    }
+    // A commit summary's ` create mode %06o %s` and ` delete mode %06o %s`.
+    if let Some((mode, path)) = line
+        .strip_prefix(" create mode ")
+        .or_else(|| line.strip_prefix(" delete mode "))
+        .and_then(|l| l.split_once(' '))
+    {
+        return mode.len() == 6
+            && mode.bytes().all(|b| (b'0'..=b'7').contains(&b))
+            && !path.is_empty();
+    }
+    false
+}
+
+/// What can be said safely of `line`, a piece of a line of Git's output that is not a
+/// whole message-free form: the commit's id for a line that names a commit and its
+/// subject, the kind for any other `CONFLICT` line, the lock for a held `index.lock`, the
+/// app's words for the end of a rebase, [`HIDDEN_LINE`] for anything else.
+fn said_safely(line: &str) -> String {
+    // sequencer `error: could not apply %s... %.*s`, `Could not apply %s... %.*s`,
+    // `Stopped at %s...  %.*s`.
+    for form in ["error: could not apply ", "Could not apply ", "Stopped at "] {
+        if let Some((id, _)) = line.strip_prefix(form).and_then(|l| l.split_once("..."))
+            && is_object_id(id)
+        {
+            return format!("{form}{id}... {NOT_SHOWN}");
+        }
+    }
+    // A commit summary: `[detached HEAD %s] %s`, `[detached HEAD (root-commit) %s] %s`.
+    if let Some((head, _)) = line
+        .strip_prefix("[detached HEAD ")
+        .and_then(|l| l.split_once(']'))
+    {
+        let id = head.strip_prefix("(root-commit) ").unwrap_or(head);
+        if is_object_id(id) {
+            return format!("[detached HEAD {head}] {NOT_SHOWN}");
+        }
+    }
+    // Any other CONFLICT line can name a commit by `<id> (<subject>)`: only its kind.
+    if let Some((kind, _)) = line
+        .strip_prefix("CONFLICT (")
+        .and_then(|l| l.split_once(')'))
+        && let Some(kind) = CONFLICT_KINDS.iter().find(|k| **k == kind)
+    {
+        return format!("CONFLICT ({kind})");
+    }
+    // A held lock after a `\r`: the lock is named, so the app can say what is in the way.
+    if line.starts_with("fatal: Unable to create '") && line.ends_with("index.lock': File exists.")
+    {
+        return "fatal: Unable to create 'index.lock': File exists.".into();
+    }
+    // sequencer `Successfully rebased and updated %s.`
+    if line.starts_with("Successfully rebased and updated ") && line.ends_with('.') {
+        return FINISHED.into();
+    }
+    HIDDEN_LINE.into()
+}
+
+/// Whether `text` is a decimal number.
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `text` is an object id, abbreviated or whole, as Git prints one.
+fn is_object_id(text: &str) -> bool {
+    (4..=64).contains(&text.len()) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether `text` is a date in Git's default format: `Mon Dec 24 10:00:00 2026 +0100`.
+fn is_git_date(text: &str) -> bool {
+    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let parts: Vec<&str> = text.split(' ').collect();
+    let [day, month, date, time, year, zone] = parts[..] else {
+        return false;
+    };
+    DAYS.contains(&day)
+        && MONTHS.contains(&month)
+        && is_number(date)
+        && time.split(':').count() == 3
+        && time.split(':').all(is_number)
+        && is_number(year)
+        && zone.len() == 5
+        && (zone.starts_with('+') || zone.starts_with('-'))
+        && is_number(&zone[1..])
+}
+
+/// Whether `line` is Git's diffstat summary: ` %d file(s) changed`, then
+/// `, %d insertion(s)(+)` and `, %d deletion(s)(-)`, each when there are some.
+fn is_diffstat(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix(' ') else {
+        return false;
+    };
+    let mut parts = rest.split(", ");
+    let counted = |part: Option<&str>, words: [&str; 2]| {
+        part.and_then(|p| p.split_once(' '))
+            .is_some_and(|(n, w)| is_number(n) && words.contains(&w))
+    };
+    if !counted(parts.next(), ["file changed", "files changed"]) {
+        return false;
+    }
+    // In this order, each at most once.
+    let mut allowed = [
+        ["insertion(+)", "insertions(+)"],
+        ["deletion(-)", "deletions(-)"],
+    ]
+    .into_iter();
+    parts.all(|part| allowed.any(|words| counted(Some(part), words)))
 }
 
 /// Whether the person set an SSH command of their own in the environment or the
@@ -1198,13 +1497,265 @@ mod tests {
     }
 
     #[test]
-    fn commit_summaries_lose_their_subjects_and_nothing_else() {
+    fn only_whole_lines_of_a_message_free_form_pass() {
+        // A summary and a stop keep the id; the subject becomes fixed words.
         assert_eq!(
             without_subjects(
-                "[detached HEAD 1ed56b0] typed words\n Date: x\nCONFLICT (content): in f\n[main abc] last"
+                "[detached HEAD 1ed56b0] typed words\n Date: Mon Dec 24 10:00:00 2026 +0100\n 1 file changed, 1 insertion(+), 2 deletions(-)\n create mode 100644 a b\n[main abc] last"
             ),
-            "[detached HEAD 1ed56b0]\n Date: x\nCONFLICT (content): in f\n[main abc]"
+            format!(
+                "[detached HEAD 1ed56b0] {NOT_SHOWN}\n Date: Mon Dec 24 10:00:00 2026 +0100\n 1 file changed, 1 insertion(+), 2 deletions(-)\n create mode 100644 a b\n{HIDDEN_LINE}"
+            )
         );
+        assert_eq!(
+            without_subjects(
+                "Auto-merging f\nerror: could not apply 1ed56b0... Secret subject\nhint: Could not execute the todo command\nCould not apply 2ab34cd... Other words\nStopped at 2ab34cd...  Words"
+            ),
+            format!(
+                "Auto-merging f\nerror: could not apply 1ed56b0... {NOT_SHOWN}\nhint: Could not execute the todo command\nCould not apply 2ab34cd... {NOT_SHOWN}\nStopped at 2ab34cd... {NOT_SHOWN}"
+            )
+        );
+        // A CR inside a subject does not start a piece that passes.
+        assert_eq!(
+            without_subjects(
+                "Rebasing (2/5)\rerror: could not apply 1a2b3c4... Fix\rsecret words\n[detached HEAD 1a2b3c4] Typed\rAuto-merging rest\n"
+            ),
+            format!(
+                "Rebasing (2/5)\rerror: could not apply 1a2b3c4... {NOT_SHOWN}\n[detached HEAD 1a2b3c4] {NOT_SHOWN}\n"
+            )
+        );
+        // Anything not known to hold no message is replaced, a prefix of a form included.
+        assert_eq!(
+            without_subjects(
+                "hint:     pick 1ed56b0\nhint:     pick 1ed56b0 words\nhint: typed words\nsome hook said this\nerror: could not commit staged changes. words\nRebasing (1/2) words\n"
+            ),
+            format!(
+                "hint:     pick 1ed56b0\n{HIDDEN_LINE}\n{HIDDEN_LINE}\n{HIDDEN_LINE}\n{HIDDEN_LINE}\n{HIDDEN_LINE}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_conflict_line_passes_only_as_a_merge_conflict_in_a_path() {
+        let label = "1a2b3c4 (Secret subject)";
+        assert_eq!(
+            without_subjects(&format!(
+                "CONFLICT (content): Merge conflict in a b\n\
+                 CONFLICT (add/add): Merge conflict in c\n\
+                 CONFLICT (modify/delete): f deleted in HEAD and modified in {label}.  Version {label} of f left in tree.\n\
+                 CONFLICT (rename/delete): g renamed to h in {label}, but deleted in HEAD.\n\
+                 CONFLICT (file/directory): directory in the way of f from {label}; moving it to f~x instead.\n\
+                 CONFLICT (rename/rename): a renamed to b in HEAD and to c in {label}.\n\
+                 CONFLICT (modify/delete): Merge conflict in x\n\
+                 CONFLICT (made up): Merge conflict in x\n\
+                 CONFLICT (content): Merge conflict in \n"
+            )),
+            format!(
+                "CONFLICT (content): Merge conflict in a b\n\
+                 CONFLICT (add/add): Merge conflict in c\n\
+                 CONFLICT (modify/delete)\n\
+                 CONFLICT (rename/delete)\n\
+                 CONFLICT (file/directory)\n\
+                 CONFLICT (rename/rename)\n\
+                 CONFLICT (modify/delete)\n\
+                 {HIDDEN_LINE}\n\
+                 CONFLICT (content)\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_finished_run_says_so_after_git_clears_the_progress_line() {
+        // Git clears the line with `\r\x1b[K`, or with spaces on a dumb terminal.
+        assert_eq!(
+            without_subjects(
+                "Rebasing (2/2)\r\r\x1b[KSuccessfully rebased and updated refs/heads/main.\n"
+            ),
+            format!("Rebasing (2/2)\r\r{FINISHED}\n")
+        );
+        assert_eq!(
+            without_subjects(
+                "Rebasing (2/2)\r\r          \rSuccessfully rebased and updated refs/heads/main.\n"
+            ),
+            format!("Rebasing (2/2)\r\r          \r{FINISHED}\n")
+        );
+        // A cleared line is judged by what follows.
+        assert_eq!(
+            without_subjects("Rebasing (1/2)\r\x1b[Kwords\n"),
+            format!("Rebasing (1/2)\r{HIDDEN_LINE}\n")
+        );
+    }
+
+    #[test]
+    fn line_splitting_lets_nothing_through() {
+        // CRLF, no final newline, a tab, other control characters, invalid UTF-8 (already
+        // U+FFFD), a very long line.
+        assert_eq!(
+            without_subjects("Auto-merging a\r\nzzz\r\n\tb\n\t\x01c\nwords\x0bAuto-merging d"),
+            format!("Auto-merging a\r\n{HIDDEN_LINE}\n\tb\n\t\x01c\n{HIDDEN_LINE}")
+        );
+        assert_eq!(
+            without_subjects("Could not apply 1a2b3c4\u{fffd}... words\nwords\tAuto-merging x\n"),
+            format!("{HIDDEN_LINE}\n{HIDDEN_LINE}\n")
+        );
+        // After a `\r` a form carrying a path does not pass: a lock is named, the rest goes.
+        assert_eq!(
+            without_subjects(
+                "Rebasing (1/2)\rAuto-merging x\nRebasing (1/2)\rfatal: Unable to create '/r/.git/index.lock': File exists.\n"
+            ),
+            format!(
+                "Rebasing (1/2)\r{HIDDEN_LINE}\nRebasing (1/2)\rfatal: Unable to create 'index.lock': File exists.\n"
+            )
+        );
+        let long = format!(
+            "error: could not apply 1a2b3c4... {}\n",
+            "w".repeat(1 << 20)
+        );
+        assert_eq!(
+            without_subjects(&long),
+            format!("error: could not apply 1a2b3c4... {NOT_SHOWN}\n")
+        );
+    }
+
+    #[test]
+    fn the_first_fragment_of_a_kept_tail_is_dropped() {
+        assert_eq!(
+            without_subjects(
+                "Auto-merging a\n\n[memegit: 12 bytes of Git's output were cut here]\nAuto-merging zqjv\nAuto-merging b\n"
+            ),
+            "Auto-merging a\n\n[memegit: 12 bytes of Git's output were cut here]\nAuto-merging b\n"
+        );
+        // With nothing after the note, nothing is left to drop.
+        assert_eq!(
+            without_subjects("x\n[memegit: 3 bytes of Git's output were cut here]\n"),
+            format!("{HIDDEN_LINE}\n[memegit: 3 bytes of Git's output were cut here]\n")
+        );
+    }
+
+    /// Git's label for the commit being applied, `<id> (<subject>)`, and its other forms of
+    /// a subject, put into every line shape Git prints in a rebase.
+    fn shapes(s: &str) -> Vec<String> {
+        let l = format!("1ed56b0 ({s})");
+        vec![
+            format!(
+                "CONFLICT (modify/delete): f deleted in HEAD and modified in {l}.  Version {l} of f left in tree.\n"
+            ),
+            format!(
+                "CONFLICT (modify/delete): f deleted in {l} and modified in HEAD.  Version HEAD of f left in tree.\n"
+            ),
+            format!("CONFLICT (rename/delete): a renamed to b in {l}, but deleted in HEAD.\n"),
+            format!("CONFLICT (rename/delete): a renamed to b in HEAD, but deleted in {l}.\n"),
+            format!(
+                "CONFLICT (file/directory): directory in the way of f from {l}; moving it to f~x instead.\n"
+            ),
+            format!("CONFLICT (rename/rename): a renamed to b in HEAD and to c in {l}.\n"),
+            format!(
+                "CONFLICT (file location): a added in {l} inside a directory that was renamed in HEAD, suggesting it should perhaps be moved to b.\n"
+            ),
+            format!(
+                "CONFLICT (file location): a renamed to b in {l}, inside a directory that was renamed in HEAD, suggesting it should perhaps be moved to c.\n"
+            ),
+            format!(
+                "Auto-merging a b\nCONFLICT (content): Merge conflict in a b\nCould not apply 1ed56b0... {s}\n"
+            ),
+            format!(
+                "Path updated: a added in {l} inside a directory that was renamed in HEAD; moving it to b.\n"
+            ),
+            format!("warning: Cannot merge binary files: f (HEAD vs. {l})\n"),
+            format!(
+                "Rebasing (2/5)\rRebasing (3/5)\rerror: could not apply 1ed56b0... {s}\nhint: Resolve all conflicts manually, mark them as resolved with\n"
+            ),
+            format!("Stopped at 1ed56b0...  {s}\n"),
+            format!(
+                "[detached HEAD 1ed56b0] {s}\n Date: Mon Dec 24 10:00:00 2026 +0100\n 1 file changed, 1 insertion(+)\n"
+            ),
+            format!("[main 1ed56b0] {s}\n"),
+            format!("hint:     pick 1ed56b0 {s}\nhint: {s}\n"),
+            format!("Rebasing (2/5)\r{s}\n"),
+            format!("Rebasing (2/5)\r\x1b[K{s}\n"),
+            format!("x\n[memegit: 9 bytes of Git's output were cut here]\n{s}\nAuto-merging f\n"),
+        ]
+    }
+
+    /// For random subjects and messages built from what could fool a filter (CR, tab,
+    /// other control characters, the forms' own words, text shaped exactly like a line
+    /// that passes), put into every line shape Git prints in a rebase, no secret run of 4
+    /// or more characters is left. A message reaches Git's output only as a subject: its
+    /// first line (a label) or its first paragraph joined by spaces (a summary); Git never
+    /// prints a `\n` of it.
+    #[test]
+    fn no_run_of_a_subject_or_message_passes_whatever_it_holds() {
+        let mut seed: u64 = 11;
+        let mut next = |n: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        // Secret runs use letters none of Git's forms or the app's words hold together.
+        const TRAPS: [&str; 22] = [
+            "\r",
+            "\t",
+            "\x01",
+            "\x0b",
+            "\x1b[K",
+            "\x1b[2K",
+            " ",
+            "] ",
+            "... ",
+            "...",
+            ")",
+            " (",
+            "error: could not apply ",
+            "Auto-merging ",
+            "hint: ",
+            "Rebasing (1/2)",
+            "[detached HEAD 1a2b3c4] ",
+            "\r\t",
+            "\rAuto-merging x",
+            "\rCONFLICT (content): Merge conflict in x",
+            "Auto-merging x",
+            "CONFLICT (content): Merge conflict in x",
+        ];
+        for round in 0..2000 {
+            let mut secrets = Vec::new();
+            let mut text = String::new();
+            for _ in 0..1 + next(8) {
+                match next(5) {
+                    0 | 1 => {
+                        let run: String = (0..4 + next(5))
+                            .map(|_| ['q', 'z', 'j', 'w', 'k', 'v'][next(6)])
+                            .collect();
+                        text.push_str(&run);
+                        secrets.push(run);
+                    }
+                    // Odd rounds are messages: lines and paragraphs.
+                    2 if round % 2 == 1 => text.push_str(["\n", "\r\n", "\n\n"][next(3)]),
+                    _ => text.push_str(TRAPS[next(TRAPS.len())]),
+                }
+            }
+            let first_line = text.split('\n').next().unwrap_or_default().to_string();
+            let paragraph = text
+                .split("\n\n")
+                .next()
+                .unwrap_or_default()
+                .split('\n')
+                .collect::<Vec<_>>()
+                .join(" ");
+            for subject in [first_line, paragraph] {
+                // Only the runs the subject holds can leak from it.
+                let held: Vec<&String> = secrets
+                    .iter()
+                    .filter(|s| subject.contains(s.as_str()))
+                    .collect();
+                for shape in shapes(&subject) {
+                    let shown = without_subjects(&shape);
+                    for secret in &held {
+                        assert!(!shown.contains(secret.as_str()), "{shape:?} gave {shown:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

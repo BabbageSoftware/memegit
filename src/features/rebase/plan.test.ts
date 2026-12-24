@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { RebaseList_Serialize as RebaseList } from "../../ipc/bindings";
-import { blocker, changed, edited, initialLines, joinedDefault, lineInfo, messageOf, move, NOTHING_LEFT, notUtf8, presetLines, resultText, setAction, setMessage, tidyMessage, toPlan, warningText } from "./plan";
+import { actionBlock, blocker, changed, edited, initialLines, reducePlan, typed, joinedDefault, lineInfo, messageOf, move, moveTo, NOT_UTF8, NOTHING_LEFT, presetLines, resultText, setAction, setMessage, toPlan, utf8Note, warningText, type Line } from "./plan";
 
 const id = (c: string) => c.repeat(40);
 
@@ -127,29 +127,99 @@ describe("fix round 1", () => {
     expect(toPlan(list, { Commit: id("a") }, typedBack).lines[2].message).toBeNull();
   });
 
-  test("leading blank lines leave a message others join, when its field loses focus; a lone reword keeps them", () => {
+  test("a message others join never shows a leading blank line, in whatever order the steps come", () => {
     let joined = setAction(initialLines(list), 1, "Squash");
     joined = setMessage(joined, 2, " \n\t\n  Both  \n");
-    joined = tidyMessage(joined, 2);
     expect(messageOf(joined, 2)).toBe("  Both  \n");
-    let fixed = setAction(setAction(initialLines(list), 2, "Reword"), 1, "Fixup");
-    fixed = tidyMessage(setMessage(fixed, 2, "\nNew\n"), 2);
-    expect(messageOf(fixed, 2)).toBe("New\n");
-    let lone = setAction(initialLines(list), 2, "Reword");
-    lone = tidyMessage(setMessage(lone, 2, "\n\nLone\n"), 2);
-    expect(messageOf(lone, 2)).toBe("\n\nLone\n");
+    expect(toPlan(list, { Commit: id("a") }, joined).lines[2].message).toBe("  Both  \n");
+    // A lone reword keeps them; a fixup placed on it afterwards takes them out of what is
+    // shown and of what is sent alike.
+    let lone = setMessage(setAction(initialLines(list), 2, "Reword"), 2, "\n\nNew\n");
+    expect(messageOf(lone, 2)).toBe("\n\nNew\n");
+    expect(toPlan(list, { Commit: id("a") }, lone).lines[2].message).toBe("\n\nNew\n");
+    lone = setAction(lone, 1, "Fixup");
+    expect(messageOf(lone, 2)).toBe("New\n");
+    expect(toPlan(list, { Commit: id("a") }, lone).lines[2]).toEqual({ id: id("b"), action: "Reword", message: "New\n" });
+    // Or a move that puts a joined line on it.
+    let moved = setMessage(setAction(initialLines(list), 3, "Reword"), 3, "\nOld\n");
+    moved = setAction(moved, 0, "Fixup");
+    moved = moveTo(moved, 0, 2);
+    expect(messageOf(moved, 3)).toBe("Old\n");
     // The prefill leaves them out too.
     const odd: RebaseList = { ...list, commits: list.commits.map((c, i) => (i === 2 ? { ...c, message: "\n\nAdd login form  \n" } : c)) };
     expect(joinedDefault(setAction(initialLines(odd), 1, "Squash"), 2)).toBe("Add login form\n\nwip\n\nmore words\n");
   });
 
-  test("a field built from a message that is not UTF-8 says so", () => {
-    const odd: RebaseList = { ...list, commits: list.commits.map((c, i) => (i === 1 ? { ...c, utf8: false } : c)) };
+  test("for random plans, every field shows the bytes that are sent for it", () => {
+    let seed = 7;
+    const next = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % n);
+    const texts = ["\n\nA\n", "B  \n\n# c\n", " \t\n D", "\r\nE\r\n", "F", "  \n"];
+    const actions = ["Pick", "Reword", "Squash", "Fixup", "Drop"] as const;
+    for (let round = 0; round < 500; round++) {
+      let lines: Line[] = initialLines(list);
+      for (let step = 0; step < 8; step++) {
+        const i = next(lines.length);
+        const kind = next(3);
+        if (kind === 0) lines = setAction(lines, i, actions[next(actions.length)]);
+        else if (kind === 1) lines = moveTo(lines, i, next(lines.length));
+        else if (messageOf(lines, i) !== null) lines = setMessage(lines, i, texts[next(texts.length)]);
+      }
+      const plan = toPlan(list, { Commit: id("a") }, lines);
+      const info = lineInfo(lines);
+      lines.forEach((line, i) => {
+        const shown = messageOf(lines, i, info);
+        const sent = plan.lines[i];
+        if (shown === null) return expect(sent.message).toBeNull();
+        if (sent.message !== null) return expect(sent.message).toBe(shown);
+        // Nothing sent: Git keeps the commit's own message, or the core joins the stored ones.
+        const squashed = info[i].joined.some((j) => lines[j].action === "Squash");
+        expect(shown).toBe(squashed ? joinedDefault(lines, i, info) : line.message);
+      });
+    }
+  });
+
+  test("a message not stored as UTF-8 can be picked, moved, dropped or fixed up only", () => {
+    expect(NOT_UTF8).toBe("This commit's message is not stored as UTF-8. It can be picked, moved or dropped, not reworded or joined.");
+    const odd: RebaseList = { ...list, commits: list.commits.map((c, i) => (i === 2 ? { ...c, utf8: false } : c)) };
     const lines = initialLines(odd);
-    expect(notUtf8(setAction(lines, 1, "Reword"), 1)).toBe(true);
-    expect(notUtf8(setAction(lines, 1, "Squash"), 2)).toBe(true);
-    expect(notUtf8(setAction(lines, 2, "Reword"), 2)).toBe(false);
-    expect(notUtf8(setAction(lines, 1, "Fixup"), 2)).toBe(false);
+    expect(actionBlock(lines, 2, "Reword")).toBe(NOT_UTF8);
+    expect(actionBlock(lines, 2, "Squash")).toBe(NOT_UTF8);
+    expect(actionBlock(lines, 2, "Fixup")).toBeNull();
+    expect(actionBlock(lines, 2, "Drop")).toBeNull();
+    // Nothing is squashed into it; a fixup into it is fine.
+    expect(actionBlock(lines, 1, "Squash")).toBe(NOT_UTF8);
+    expect(actionBlock(lines, 1, "Fixup")).toBeNull();
+    expect(actionBlock(setAction(lines, 2, "Drop"), 1, "Squash")).toBeNull();
+    // A move that puts a squash on it blocks Rebase.
+    const moved = moveTo(setAction(lines, 0, "Squash"), 0, 1);
+    expect(blocker(odd, moved, false)).toBe(NOT_UTF8);
+    // The note, where it is replayed.
+    expect(utf8Note(odd, lines, 2, false)).toBe(false);
+    expect(utf8Note(odd, setAction(lines, 3, "Drop"), 2, false)).toBe(true);
+    expect(utf8Note(odd, lines, 2, true)).toBe(true);
+    expect(utf8Note(odd, setAction(lines, 2, "Fixup"), 2, true)).toBe(false);
+    expect(utf8Note(odd, lines, 1, true)).toBe(false);
+  });
+
+  test("a locked plan ignores every change but unlock", () => {
+    const lines = initialLines(list);
+    const locked = reducePlan({ lines, locked: false }, { kind: "lock" });
+    expect(locked.locked).toBe(true);
+    expect(reducePlan(locked, { kind: "edit", edit: (ls) => moveTo(ls, 3, 0) })).toBe(locked);
+    expect(reducePlan(locked, { kind: "edit", edit: (ls) => setAction(ls, 0, "Drop") })).toBe(locked);
+    expect(reducePlan(locked, { kind: "load", lines: [] })).toBe(locked);
+    expect(reducePlan(locked, { kind: "lock" })).toBe(locked);
+    const open = reducePlan(locked, { kind: "unlock" });
+    expect(open).toEqual({ lines, locked: false });
+    expect(reducePlan(open, { kind: "edit", edit: (ls) => setAction(ls, 0, "Drop") }).lines[0].action).toBe("Drop");
+  });
+
+  test("typed is only what the person typed; edited also counts a field that lost leading blank lines", () => {
+    const blank: RebaseList = { ...list, commits: list.commits.map((c, i) => (i === 2 ? { ...c, message: "\n\nAdd login form\n" } : c)) };
+    const lines = setAction(setAction(initialLines(blank), 2, "Reword"), 1, "Fixup");
+    expect(typed(lines)).toBe(false);
+    expect(edited(lines)).toBe(true);
+    expect(typed(setMessage(lines, 2, "New\n"))).toBe(true);
   });
 });
 

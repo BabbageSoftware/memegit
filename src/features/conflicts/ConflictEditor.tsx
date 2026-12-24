@@ -31,10 +31,13 @@
  * tree) still offers taking a side, and marking it resolved as the working tree has it.
  *
  * Block by block and side by side: the text editor, the line of actions above each
- * conflict block, the count and arrows (F7, Shift+F7), the `Text | Side by side` switch,
- * the two sides' panes and their read all load with the editor's code
+ * conflict block, the count and arrows (F7, Shift+F7), the working `Text | Side by side`
+ * switch, the two sides' panes and their read all load with the editor's code
  * (`ConflictWorkbench.tsx`, in its chunk), not with the first screen; the bar keeps a place
- * for them. With no blocks left, `Save and mark resolved` is the default button.
+ * for them. Until then, when that code cannot be loaded, and when the file cannot be shown
+ * here, the switch is shown disabled and says why. With no marker line left (no block,
+ * none in no block), `Save and mark resolved` is the default button; while any is left, of
+ * any length the blocks are read in (`blocks.ts`), it asks first.
  *
  * A merge tool: `Open in TOOL` when Git's settings name one (`MergeToolButton.tsx`), in
  * the bar of both views.
@@ -45,7 +48,7 @@ import { toCoreError } from "../../ipc/errors";
 import { onRepoChanged } from "../../ipc/events";
 import { confirm } from "../confirm/confirm";
 import type { TextHandle } from "../diff/DiffEditor";
-import { LazyViewSwitch, LazyWorkbench, loadedEditor, loadEditor } from "../diff/editorChunk";
+import { LazyWorkbench, loadedEditor, loadEditor } from "../diff/editorChunk";
 import { FIRST_BAR } from "../layout/bars";
 import { gatedWrite } from "../layout/gatedWrite";
 import { runningWrite, useWriteInFlight } from "../layout/writeGate";
@@ -54,6 +57,7 @@ import { oneLine } from "../oplog/text";
 import { dropDraft, getDraft, hasSavedEdits, setDraft, setLiveEdits, setSavedEdits, stopNumber } from "./drafts";
 import { conflictLabels } from "./labels";
 import { MergeToolButton } from "./MergeToolButton";
+import { ViewSwitch } from "./ViewSwitch";
 
 type Props = {
   repoId: RepoId;
@@ -75,9 +79,6 @@ type Phase =
   | { k: "text"; base: string; initial: string; note: string | null; version: number }
   | { k: "unreadable"; reason: string };
 
-/** A line that looks like a conflict marker. */
-const MARKER = /^(<{7}|={7}|>{7}|\|{7})(\s|$)/m;
-
 export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Props) {
   const [phase, setPhase] = useState<Phase>({ k: "reading" });
   const [editorCode, setEditorCode] = useState<"loading" | "ready" | "failed">(loadedEditor() ? "ready" : "loading");
@@ -88,8 +89,11 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   // What came of the last run of the merge tool, and the file's text it is about (null:
   // not known): it goes when the file is shown afresh with other text, or edited.
   const [toolNote, setToolNote] = useState<{ note: string; about: string | null } | null>(null);
-  // The conflict blocks left in the text, as the editor reports them (null: not known).
-  const [left, setLeft] = useState<number | null>(null);
+  // The conflict blocks left in the text, and marker lines in no block, as the editor
+  // reports them (null: not known).
+  const [left, setLeft] = useState<{ blocks: number; unread: number } | null>(null);
+  // Increases with every index change: the two sides are read from the index.
+  const [indexChanges, setIndexChanges] = useState(0);
   // Where the editor's code puts its part of the bar.
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const editor = useRef<TextHandle>(null);
@@ -156,6 +160,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
     );
     // The file changed on disk (Git, a terminal, another editor): read it again.
     const stopListening = onRepoChanged(repoId, (scopes) => {
+      if (scopes.includes("Index")) setIndexChanges((n) => n + 1);
       if (scopes.includes("Worktree") || scopes.includes("Index")) reread();
     });
     return () => {
@@ -284,8 +289,10 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
 
     // The file's text as read just before writing; the write is conditional on it.
     let expected: string | null = null;
+    // The editor's code is in (the text came from it): the blocks' own marker test, so any
+    // marker line counts, of any length, in a block or not.
     const markers =
-      markResolved && MARKER.test(text)
+      markResolved && (loadedEditor()?.hasMarkerLine(text) ?? true)
         ? ask({
             title: `Mark ${shown} resolved with conflict markers in it?`,
             body:
@@ -434,6 +441,17 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
       </button>
     </>
   );
+  // Why the switch is shown disabled, while the editor's code is not there to run it.
+  const switchReason =
+    phase.k === "reading"
+      ? `Reading ${path}…`
+      : phase.k === "unreadable"
+        ? `${phase.reason} The two sides cannot be shown here.`
+        : editorCode === "loading"
+          ? "The editor is loading."
+          : editorCode === "failed"
+            ? "The editor could not be loaded."
+            : null;
   const takeHelp = `Taking a side replaces the file with that side's version, whole, and marks it resolved (the file is deleted if that side deleted it).`;
 
   return (
@@ -447,11 +465,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
         {dirty && <span className="shrink-0 text-warn">unsaved edits</span>}
         {diskChanged && <span className="shrink-0 text-danger">changed on disk</span>}
         <span ref={setBarSlot} className="ml-auto flex min-w-0 items-center gap-2" />
-        {phase.k === "unreadable" && editorCode === "ready" && (
-          <Suspense fallback={null}>
-            <LazyViewSwitch reason={phase.reason} />
-          </Suspense>
-        )}
+        {switchReason !== null && <ViewSwitch reason={switchReason} />}
         <span className="flex shrink-0 items-center gap-1">
           <MergeToolButton repoId={repoId} path={path} edited={() => dirtyNow.current} ask={ask} onNote={toolClosed} className={button} />
           {phase.k !== "reading" && takeButtons}
@@ -461,7 +475,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
                 Save
               </button>
               <button
-                className={left ? button : `${button} border-accent text-accent`}
+                className={left && left.blocks === 0 && left.unread === 0 ? `${button} border-accent text-accent` : button}
                 disabled={busy || editorCode !== "ready"}
                 title={busyTitle}
                 onClick={() => save(true)}
@@ -520,6 +534,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
               onUnmount={keep}
               bar={barSlot}
               onLeft={setLeft}
+              indexChanges={indexChanges}
             />
           </Suspense>
         )}
