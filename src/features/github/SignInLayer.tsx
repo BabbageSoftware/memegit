@@ -15,16 +15,19 @@
  * (`notifyError`), which offers `Connect…` for that kind.
  *
  * None of this ever raises a password dialog: the core answers a sign-in run itself.
- * Listening is not a call to the core, so nothing is asked at launch.
+ * Listening is not a call to the core, so nothing is asked at launch. If one of the three
+ * cannot be listened to, the others are stopped too and the failure is logged.
  */
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { commands, events, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
 import { addNotification } from "../notify/store";
 import { tellAccount } from "./account";
-import { ConnectDialog } from "./ConnectDialog";
 import { closeConnect, connectAction, useConnectAsk } from "./connect";
+
+// Loaded when first opened: not part of the first paint.
+const ConnectDialog = lazy(() => import("./ConnectDialog").then((m) => ({ default: m.ConnectDialog })));
 
 export const NEEDED = "Connect to GitHub to use HTTPS without a password.";
 export const BLOCKED = "This repository's own Git settings change how it connects. memegit will not use your GitHub sign-in here.";
@@ -45,10 +48,13 @@ export function SignInLayer() {
       events.githubSignInBlocked.listen(({ payload }) => inform(BLOCKED, payload.id ?? null, false)),
       events.githubSignInPushBlocked.listen(({ payload }) => inform(PUSH_BLOCKED, payload.id ?? null, false)),
     ];
-    Promise.all(started).then(
-      (fns) => (live ? stops.push(...fns) : fns.forEach((f) => f())),
-      (e) => console.error("could not listen to the sign-in's notices", e),
-    );
+    Promise.allSettled(started).then((results) => {
+      const fns = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+      const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (failed) console.error("could not listen to the sign-in's notices", failed.reason);
+      if (live && !failed) stops.push(...fns);
+      else fns.forEach((f) => f());
+    });
     return () => {
       live = false;
       stops.forEach((s) => s());
@@ -57,14 +63,16 @@ export function SignInLayer() {
 
   if (ask === null) return null;
   return (
-    <ConnectDialog
-      onConnected={() => {
-        closeConnect();
-        ask.onConnected();
-        // Connected: what the profile button shows is read again.
-        commands.githubStatus().then(tellAccount, (e) => notifyError(toCoreError(e)));
-      }}
-      onClose={closeConnect}
-    />
+    <Suspense fallback={null}>
+      <ConnectDialog
+        onConnected={() => {
+          closeConnect();
+          ask.onConnected();
+          // Connected: the login the profile button shows is read.
+          commands.githubStatus().then(tellAccount, (e) => notifyError(toCoreError(e)));
+        }}
+        onClose={closeConnect}
+      />
+    </Suspense>
   );
 }

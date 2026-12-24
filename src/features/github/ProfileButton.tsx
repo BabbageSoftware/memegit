@@ -6,7 +6,8 @@
  *
  * It shows the account the interface already holds (`account.ts`) and asks the core
  * nothing to be drawn. Until something has read the account (nothing does at launch) it
- * says `Sign in`; pressed then, it reads the account once and goes where the answer says.
+ * says `Sign in`; pressed then, it reads the account once (one read at a time: presses
+ * while it runs add nothing) and goes where the answer says.
  * With sign-in not set up in this build, `Sign in` opens the settings, which say so.
  */
 import { commands } from "../../ipc/bindings";
@@ -15,9 +16,8 @@ import { appContext } from "../actions/context";
 import { AccountIcon } from "../icons/icons";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
-import { knownAccount, tellAccount, useKnownAccount, type KnownAccount } from "./account";
+import { askToShowGithubSection, knownAccount, tellAccount, useKnownAccount, type KnownAccount } from "./account";
 import { openConnect } from "./connect";
-import { askToShowGithubSection } from "./GithubSection";
 
 export const SIGN_IN = "Sign in";
 
@@ -34,16 +34,25 @@ function go(a: KnownAccount): void {
   }
 }
 
+/** The read asked for by a press while the account was unknown; presses meanwhile add none. */
+let reading = false;
+
 function press(): void {
   const a = knownAccount();
   if (a !== null) return go(a);
+  if (reading) return;
+  reading = true;
   commands.githubStatus().then(
     (s) => {
+      reading = false;
       tellAccount(s);
       const now = knownAccount();
       if (now !== null) go(now);
     },
-    (e) => notifyError(toCoreError(e)),
+    (e) => {
+      reading = false;
+      notifyError(toCoreError(e));
+    },
   );
 }
 

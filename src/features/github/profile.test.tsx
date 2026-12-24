@@ -11,12 +11,12 @@ vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).
 import type { GithubStatus } from "../../ipc/bindings";
 import { useProvideApp, type AppContext } from "../actions/context";
 import { commands, resetBindings } from "../../test/bindings";
-import { resetAccountForTests, tellAccount } from "./account";
+import { githubSectionAsked, knownAccount, resetAccountForTests, tellAccount } from "./account";
 import { closeConnect } from "./connect";
 import { ProfileButton } from "./ProfileButton";
 import { SignInLayer } from "./SignInLayer";
 import { clearAll, notifications } from "../notify/store";
-import { githubSectionAsked, resetGithubSectionAskForTests } from "./GithubSection";
+import { accountSaid, resetPullsForTests } from "../pulls/store";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 
@@ -63,7 +63,7 @@ const profile = () => within(group()).getByRole("button");
 beforeEach(() => {
   resetBindings();
   resetAccountForTests();
-  resetGithubSectionAskForTests();
+  resetPullsForTests();
   openSettings.mockReset();
   clearAll();
   commands.githubConnectStart.mockReturnValue(new Promise(() => {}));
@@ -89,7 +89,7 @@ test("not connected: Sign in opens the Connect dialog", async () => {
   expect(called()).toEqual([]);
   fireEvent.click(profile());
   await settle();
-  expect(screen.getByRole("dialog", { name: "Connect to GitHub" })).toBeTruthy();
+  expect(await screen.findByRole("dialog", { name: "Connect to GitHub" })).toBeTruthy();
   expect(openSettings).not.toHaveBeenCalled();
   expect(commands.githubStatus).not.toHaveBeenCalled();
 });
@@ -135,7 +135,6 @@ test("pressed while the account is unknown, it asks the core once and goes where
   cleanup();
 
   resetAccountForTests();
-  resetGithubSectionAskForTests();
   openSettings.mockReset();
   commands.githubStatus.mockReset();
   commands.githubStatus.mockResolvedValue(status({ connected: false }));
@@ -144,7 +143,7 @@ test("pressed while the account is unknown, it asks the core once and goes where
   await settle();
   expect(commands.githubStatus).toHaveBeenCalledTimes(1);
   expect(openSettings).not.toHaveBeenCalled();
-  expect(screen.getByRole("dialog", { name: "Connect to GitHub" })).toBeTruthy();
+  expect(await screen.findByRole("dialog", { name: "Connect to GitHub" })).toBeTruthy();
 });
 
 test("not set up in this build: Sign in opens Settings at the GitHub section, which says so", async () => {
@@ -165,5 +164,39 @@ test("a failure to read the account is reported, and nothing opens", async () =>
   await settle();
   expect(notifications().map((n) => [n.kind, n.message])).toEqual([["error", "no"]]);
   expect(openSettings).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("two quick presses while the account is unknown make one read and go once", async () => {
+  let answer!: (s: GithubStatus) => void;
+  commands.githubStatus.mockReturnValue(new Promise((r) => (answer = r)));
+  render(<Harness />);
+  fireEvent.click(profile());
+  fireEvent.click(profile());
+  await settle();
+  expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+  await act(async () => answer(status({ connected: true, login: "octocat" })));
+  expect(openSettings).toHaveBeenCalledTimes(1);
+  // The read has ended: a press while unknown again reads again.
+  resetAccountForTests();
+  commands.githubStatus.mockResolvedValue(status({ connected: false }));
+  fireEvent.click(profile());
+  await settle();
+  expect(commands.githubStatus).toHaveBeenCalledTimes(2);
+});
+
+test("an answer saying no account is signed in takes the login off the button, with no call", async () => {
+  tellAccount(status({ connected: true, login: "octocat" }));
+  render(<Harness />);
+  expect(profile().textContent).toBe("octocat");
+  act(() => accountSaid("SignIn"));
+  expect(profile().textContent).toBe("Sign in");
+  expect(knownAccount()).toBeNull();
+  expect(called()).toEqual([]);
+  // Pressed now, it reads before going anywhere (no second device flow for a connected account).
+  commands.githubStatus.mockResolvedValue(status({ connected: true, login: "octocat" }));
+  fireEvent.click(profile());
+  await settle();
+  expect(openSettings).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("dialog")).toBeNull();
 });

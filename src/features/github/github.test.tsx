@@ -16,8 +16,8 @@ const notices = vi.hoisted(() => ({ errors: [] as unknown[] }));
 vi.mock("../../ipc/bindings", () => ({ commands }));
 vi.mock("../oplog/Notice", () => ({ notifyError: (e: unknown) => notices.errors.push(e) }));
 
-import { NOT_SET_UP, KEY_REMOVED, CANNOT_LIST, HTTPS_LINE, GithubSection, askToShowGithubSection, githubSectionAsked } from "./GithubSection";
-import { knownAccount, resetAccountForTests } from "./account";
+import { NOT_SET_UP, KEY_REMOVED, CANNOT_LIST, HTTPS_LINE, GithubSection } from "./GithubSection";
+import { askToShowGithubSection, githubSectionAsked, knownAccount, resetAccountForTests, tellAccount } from "./account";
 import { ConnectDialog, POLL_MS, STOPPED } from "./ConnectDialog";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
@@ -314,4 +314,16 @@ test("asked to show the GitHub section, it is scrolled to and its first button h
   expect(document.activeElement).toBe(document.body);
   expect(scrolled).toHaveBeenCalledTimes(1);
   delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+});
+
+test("a connect approved in a dialog opened anywhere (the pull request entry's) tells the account store, with no read", async () => {
+  resetAccountForTests();
+  tellAccount(status({ connected: false }));
+  commands.githubConnectStatus.mockResolvedValue("Connected");
+  const onConnected = vi.fn();
+  render(<ConnectDialog onConnected={onConnected} onClose={() => {}} />);
+  await settle();
+  expect(onConnected).toHaveBeenCalledTimes(1);
+  expect(knownAccount()).toEqual({ setUp: true, connected: true, login: null });
+  expect(commands.githubStatus).not.toHaveBeenCalled();
 });

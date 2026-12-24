@@ -24,7 +24,7 @@
  *
  * Each status shown is told to the account store (`account.ts`), which the profile
  * button shows. The profile button opens the settings at this section
- * (`askToShowGithubSection`): once its status is shown, the section is scrolled into view
+ * (`askToShowGithubSection`, in `account.ts`): once its status is shown, the section is scrolled into view
  * and its first button has the focus.
  */
 import { useEffect, useId, useRef, useState } from "react";
@@ -32,31 +32,13 @@ import { commands, type GithubStatus } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
 import { refreshAllPulls } from "../pulls/store";
-import { tellAccount } from "./account";
+import { githubSectionAsked, githubSectionShown, tellAccount } from "./account";
 import { ConnectDialog } from "./ConnectDialog";
 
 export const NOT_SET_UP = "GitHub sign-in is not set up in this build.";
 export const CANNOT_LIST = "memegit cannot list your repositories yet.";
 export const KEY_REMOVED = "The key is still listed on GitHub. Delete it there: github.com/settings/keys.";
 export const HTTPS_LINE = "HTTPS to github.com uses this sign-in.";
-
-/** The next settings opened show this section (the profile button asked). */
-let showAsked = false;
-
-/** Asks that the settings, opened next, show the GitHub section. */
-export function askToShowGithubSection(): void {
-  showAsked = true;
-}
-
-/** Whether showing the section is asked for and not done yet. */
-export function githubSectionAsked(): boolean {
-  return showAsked;
-}
-
-/** Tests only: nothing asked. */
-export function resetGithubSectionAskForTests(): void {
-  showAsked = false;
-}
 
 type Status = Pick<GithubStatus, "set_up" | "connected" | "login" | "key_fingerprint" | "notice" | "can_list">;
 
@@ -84,7 +66,7 @@ export function GithubSection({ top }: { top: boolean }) {
   const wasConnected = useRef(false);
   const box = useRef<HTMLElement>(null);
   // Read when mounted (no side effect in render): this section is the one asked to be shown.
-  const [reveal, setReveal] = useState(() => showAsked);
+  const [reveal, setReveal] = useState(githubSectionAsked);
 
   /** Shows `s`; a sign-in gone since the last status shown clears the chips. */
   const take = (s: GithubStatus) => {
@@ -105,7 +87,7 @@ export function GithubSection({ top }: { top: boolean }) {
   // Shown once its status is: scrolled to, and its first button focused.
   useEffect(() => {
     if (!reveal || status === null) return;
-    showAsked = false;
+    githubSectionShown();
     setReveal(false);
     box.current?.scrollIntoView?.({ block: "nearest" });
     box.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();

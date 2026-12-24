@@ -16,6 +16,8 @@ import { runningWrite } from "../layout/writeGate";
 import { clearNotices } from "../oplog/Notice";
 import { notifications } from "../notify/store";
 import { cloneRepo, resetOpsForTests } from "../remotes/ops";
+import { createPull } from "../pulls/create";
+import { resetAutoFetchForTests, startAutoFetch } from "../remotes/autoFetch";
 import { resetPromptsForTests } from "../remotes/PromptDialog";
 import { commands, emit, resetBindings } from "../../test/bindings";
 import { resetAccountForTests } from "./account";
@@ -82,7 +84,7 @@ test("not connected, HTTPS to GitHub: information with Connect…, which opens t
 
   fireEvent.click(within(card(NEEDED)).getByRole("button", { name: "Connect…" }));
   await settle();
-  expect(screen.getByRole("dialog", { name: "Connect to GitHub" })).toBeTruthy();
+  expect(await screen.findByRole("dialog", { name: "Connect to GitHub" })).toBeTruthy();
   expect(commands.githubConnectStart).toHaveBeenCalledTimes(1);
 });
 
@@ -127,7 +129,7 @@ test("a push that fails as SignInFailed: one failure notice, the core's sentence
 
   fireEvent.click(within(card(SIGN_IN_FAILED)).getByRole("button", { name: "Connect…" }));
   await settle();
-  expect(screen.getByRole("dialog", { name: "Connect to GitHub" })).toBeTruthy();
+  expect(await screen.findByRole("dialog", { name: "Connect to GitHub" })).toBeTruthy();
 });
 
 test("a clone that fails as SignInFailed offers Connect…, not Edit and try again", async () => {
@@ -165,4 +167,36 @@ test("connecting from a notice closes the dialog, takes the offer away and learn
   expect(notifications()[0].action).toBeNull();
   expect(commands.githubStatus).toHaveBeenCalledTimes(1);
   expect(within(screen.getByRole("group", { name: "GitHub account" })).getByRole("button").textContent).toBe("octocat");
+});
+
+test("a pull request's push that fails as SignInFailed: the dialog's own line, and the one notice with Connect…", async () => {
+  commands.prCreate.mockRejectedValue({ kind: "SignInFailed", message: SIGN_IN_FAILED, detail: null, log_entry: 6 });
+  const input = { branch: "main", remote: "origin", remote_branch: "main", target: "main", title: "t", body: "", draft: false, reviewers: [], assignees: [], labels: [], push: true };
+  let end: unknown = null;
+  await act(async () => {
+    end = await createPull(alpha.id, input, null, () => {});
+  });
+  // The dialog shows its failure line as for any failure.
+  expect(end).toEqual({ kind: "refused", message: SIGN_IN_FAILED });
+  const shown = notifications();
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toMatchObject({ kind: "error", message: SIGN_IN_FAILED, logEntry: 6 });
+  expect(shown[0].action?.label).toBe("Connect…");
+  noDialog();
+});
+
+test("an auto fetch streak failing as SignInFailed: its one notice, with Connect…", async ({ onTestFinished }) => {
+  onTestFinished(() => resetAutoFetchForTests());
+  startAutoFetch(() => {});
+  await settle();
+  await emit("autoFetchFailed", { id: beta.id, error: { kind: "SignInFailed", message: SIGN_IN_FAILED, detail: null, log_entry: 7 } });
+  const shown = notifications();
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toMatchObject({ kind: "error", message: SIGN_IN_FAILED, logEntry: 7, inStatusBar: false });
+  expect(shown[0].action?.label).toBe("Connect…");
+  // Any other streak: no button, as before.
+  await emit("autoFetchFailed", { id: alpha.id, error: { kind: "GitFailed", message: "fatal: x", detail: null, log_entry: 8 } });
+  expect(notifications()).toHaveLength(2);
+  expect(notifications()[0].action).toBeNull();
+  noDialog();
 });

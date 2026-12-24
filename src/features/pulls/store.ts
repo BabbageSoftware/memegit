@@ -57,6 +57,7 @@ import { commands, type OpenPull, type PrAccount, type Refs_Serialize, type Repo
 import { subscribeFetched } from "../remotes/autoFetch";
 import { remoteOps, subscribeOps } from "../remotes/ops";
 import { forgetLists } from "./lists";
+import { accountSignedOut } from "../github/account";
 
 /** What is held for a repository: the key it was asked for and its open pull requests, lowest number first. */
 export type HeldPulls = { readonly key: string | null; readonly pulls: readonly OpenPull[] };
@@ -103,6 +104,8 @@ function learnStanding(next: PrAccount | null): void {
  * and the dialog's kept lists are dropped, as when the account changes.
  */
 export function accountSaid(next: PrAccount): void {
+  // No account signed in: the profile button no longer shows one.
+  if (next === "SignIn") accountSignedOut();
   if (standing === "Ready" && next !== "Ready") refreshAllPulls(next);
   else learnStanding(next);
 }

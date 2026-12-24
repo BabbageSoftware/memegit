@@ -100,6 +100,8 @@ export function createPull(repoId: RepoId, input: PrInput, key: string | null, o
         if (err.kind === "PullAlreadyOpen" || err.kind === "PullRefused") refreshPulls(repoId);
         // A fixed sentence, with no name in it.
         if (err.message === SIGN_IN_AGAIN) accountSaid("SignIn");
+        // The push could not sign in: the one notice that offers Connect…, as every run's.
+        if (err.kind === "SignInFailed") notifyError(err);
         return { kind: "refused", message: err.message } as const;
       },
     );
