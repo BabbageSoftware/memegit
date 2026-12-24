@@ -258,6 +258,12 @@ test("reference menus, idle", () => {
         {
           "danger": false,
           "disabled": false,
+          "text": "Rebase interactively onto feat…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
           "text": "Pull feat",
           "title": "Pull feat from origin into feat (fast-forward only)",
         },
@@ -360,6 +366,12 @@ test("reference menus, idle", () => {
         {
           "danger": false,
           "disabled": false,
+          "text": "Rebase interactively onto origin/topic…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
           "text": "New branch from origin/topic…",
           "title": null,
         },
@@ -395,6 +407,12 @@ test("reference menus, idle", () => {
           "danger": false,
           "disabled": false,
           "text": "Rebase main onto v1",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Rebase interactively onto v1…",
           "title": null,
         },
         {
@@ -526,6 +544,12 @@ test("reference menus, while a write runs", async () => {
         {
           "danger": false,
           "disabled": true,
+          "text": "Rebase interactively onto feat…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
           "text": "Pull feat",
           "title": "Wait for “Merging feat” to finish",
         },
@@ -628,6 +652,12 @@ test("reference menus, while a write runs", async () => {
         {
           "danger": false,
           "disabled": true,
+          "text": "Rebase interactively onto origin/topic…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
           "text": "New branch from origin/topic…",
           "title": "Wait for “Merging feat” to finish",
         },
@@ -663,6 +693,12 @@ test("reference menus, while a write runs", async () => {
           "danger": false,
           "disabled": true,
           "text": "Rebase main onto v1",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Rebase interactively onto v1…",
           "title": "Wait for “Merging feat” to finish",
         },
         {
@@ -956,6 +992,12 @@ test("commit menu, a commit", () => {
       {
         "danger": false,
         "disabled": false,
+        "text": "Rebase interactively from here…",
+        "title": "Reorders, rewords, squashes or drops this commit and every later one of main",
+      },
+      {
+        "danger": false,
+        "disabled": false,
         "text": "New branch here…",
         "title": null,
       },
@@ -1001,6 +1043,12 @@ test("commit menu, a merge commit", () => {
         "disabled": false,
         "text": "Reset main here: hard…",
         "title": "Moves the branch and discards uncommitted changes",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Rebase interactively from here…",
+        "title": "These commits include a merge. memegit does not rebase merges interactively.",
       },
       {
         "danger": false,
@@ -1054,6 +1102,12 @@ test("commit menu, on an unborn branch", () => {
       },
       {
         "danger": false,
+        "disabled": true,
+        "text": "Rebase interactively from here…",
+        "title": "There is no commit on the current branch yet",
+      },
+      {
+        "danger": false,
         "disabled": false,
         "text": "New branch here…",
         "title": null,
@@ -1100,6 +1154,12 @@ test("commit menu, while a write runs", async () => {
         "danger": true,
         "disabled": true,
         "text": "Reset main here: hard…",
+        "title": "Wait for “Merging feat” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Rebase interactively from here…",
         "title": "Wait for “Merging feat” to finish",
       },
       {

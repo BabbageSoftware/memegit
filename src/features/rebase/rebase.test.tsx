@@ -1,0 +1,244 @@
+/**
+ * The interactive rebase dialog: what it reads and shows, the keys, the disabled states,
+ * what `Rebase` sends, and that it stays quick with 200 lines.
+ */
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { RebaseList_Serialize as RebaseList } from "../../ipc/bindings";
+
+vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
+const confirmMock = vi.hoisted(() => vi.fn(() => Promise.resolve(true)));
+vi.mock("../confirm/confirm", async (original) => ({ ...(await original<typeof import("../confirm/confirm")>()), confirm: confirmMock }));
+
+import { commands, resetBindings } from "../../test/bindings";
+import { refreshStatus } from "../changes/statusStore";
+import type { Workbench } from "../refs/actions";
+import { RebaseDialog } from "./RebaseDialog";
+
+const id = (c: string) => c.repeat(40);
+const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+
+const LIST: RebaseList = {
+  branch: "feature/login",
+  base: id("0"),
+  tip: id("d"),
+  published_on: null,
+  commits: [
+    { id: id("d"), short_id: "ddddddd", subject: "Fix the typo in the login error", message: "Fix the typo in the login error\n", remote: null },
+    { id: id("c"), short_id: "ccccccc", subject: "wip", message: "wip\n", remote: null },
+    { id: id("b"), short_id: "bbbbbbb", subject: "Add login form", message: "Add login form\n", remote: null },
+    { id: id("a"), short_id: "aaaaaaa", subject: "debug printing", message: "debug printing\n", remote: null },
+  ],
+};
+
+const bench: Workbench = {
+  repoId: 1,
+  refs: () => null,
+  watch: () => ({ signal: new AbortController().signal, stop: () => {} }),
+  openDialog: vi.fn(),
+};
+
+const onClose = vi.fn();
+
+async function open(list: RebaseList = LIST, onto: string | null = null) {
+  commands.rebaseList.mockResolvedValue(list);
+  const from = onto ? { Onto: `refs/heads/${onto}` } : { Commit: list.commits[list.commits.length - 1].id };
+  render(<RebaseDialog bench={bench} from={from} ontoName={onto} onClose={onClose} />);
+  await settle();
+}
+
+const rows = () => [...document.querySelectorAll<HTMLElement>("[data-row]")];
+const theList = () => screen.getByRole("list", { name: "Commits, newest first" });
+const rebaseButton = () => screen.getByRole("button", { name: "Rebase" });
+const key = (el: Element, k: string, extra: Partial<KeyboardEventInit> = {}) => fireEvent.keyDown(el, { key: k, ...extra });
+
+beforeEach(() => {
+  resetBindings();
+  vi.clearAllMocks();
+  refreshStatus(1);
+});
+afterEach(cleanup);
+
+test("it reads the range on demand and draws it newest first, with the title the design gives", async () => {
+  await open();
+  expect(commands.rebaseList).toHaveBeenCalledWith(1, { Commit: id("a") });
+  expect(screen.getByRole("heading").textContent).toBe("Rebase 4 commits of feature/login");
+  expect(screen.getByText("onto 0000000")).toBeTruthy();
+  expect(rows().map((r) => within(r).getByText(/^[a-d]{7}$/).textContent)).toEqual(["ddddddd", "ccccccc", "bbbbbbb", "aaaaaaa"]);
+  expect(screen.getByText("Result: 4 commits.")).toBeTruthy();
+  expect((rebaseButton() as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("onto a reference, Rebase is enabled at once and the title names it", async () => {
+  await open(LIST, "main");
+  expect(commands.rebaseList).toHaveBeenCalledWith(1, { Onto: "refs/heads/main" });
+  expect(screen.getByText("onto main")).toBeTruthy();
+  expect((rebaseButton() as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("keys: Up/Down move the focus, p r s f d set the action, Alt+Up/Down move the line, Enter does nothing", async () => {
+  await open();
+  expect(theList()).toBeTruthy();
+  rows()[0].focus();
+  const list = { get current() { return document.activeElement!; } };
+  key(list.current, "ArrowDown");
+  expect(document.activeElement).toBe(rows()[1]);
+  key(list.current, "s");
+  expect((within(rows()[1]).getByRole("combobox") as HTMLSelectElement).value).toBe("Squash");
+  key(list.current, "d");
+  expect(rows()[1].className).toContain("line-through");
+  key(list.current, "p");
+  key(list.current, "ArrowUp", { altKey: true });
+  expect(within(rows()[0]).getByText("ccccccc")).toBeTruthy();
+  expect(document.activeElement).toBe(rows()[0]);
+  key(list.current, "Enter");
+  expect(commands.rebaseInteractive).not.toHaveBeenCalled();
+  expect((rebaseButton() as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("the oldest line offers no Squash or Fixup", async () => {
+  await open();
+  const select = within(rows()[3]).getByRole("combobox") as HTMLSelectElement;
+  const option = (v: string) => [...select.options].find((o) => o.value === v)!;
+  expect(option("Squash").disabled).toBe(true);
+  expect(option("Fixup").disabled).toBe(true);
+  expect(option("Drop").disabled).toBe(false);
+});
+
+test("Reword opens the message under the line; Rebase sends the typed bytes and closes", async () => {
+  commands.rebaseInteractive.mockResolvedValue("Done");
+  await open();
+  fireEvent.change(within(rows()[2]).getByRole("combobox"), { target: { value: "Reword" } });
+  const field = screen.getByRole("textbox", { name: "New message for bbbbbbb" }) as HTMLTextAreaElement;
+  expect(field.value).toBe("Add login form\n");
+  fireEvent.change(field, { target: { value: "Add the login form  \n\n# kept\n" } });
+  // A key typed in the field is text, not an action.
+  key(field, "d");
+  expect((within(rows()[2]).getByRole("combobox") as HTMLSelectElement).value).toBe("Reword");
+  fireEvent.click(rebaseButton());
+  await settle();
+  expect(commands.rebaseInteractive).toHaveBeenCalledTimes(1);
+  const [repo, plan] = commands.rebaseInteractive.mock.calls[0];
+  expect(repo).toBe(1);
+  expect(plan.lines[2]).toEqual({ id: id("b"), action: "Reword", message: "Add the login form  \n\n# kept\n" });
+  expect(plan.from).toEqual({ Commit: id("a") });
+  expect(plan.tip).toBe(id("d"));
+  expect(onClose).toHaveBeenCalled();
+});
+
+test("a squash shows the joined message on the line below, prefilled as Git joins them", async () => {
+  await open();
+  fireEvent.change(within(rows()[1]).getByRole("combobox"), { target: { value: "Squash" } });
+  const field = screen.getByRole("textbox", { name: "Joined message for bbbbbbb" }) as HTMLTextAreaElement;
+  expect(field.value).toBe("Add login form\n\nwip\n");
+  expect(screen.getByText("Result: 3 commits.")).toBeTruthy();
+});
+
+test("a dropped line is struck through and stays; every line dropped leaves nothing", async () => {
+  await open();
+  for (const r of rows()) fireEvent.change(within(r).getByRole("combobox"), { target: { value: "Drop" } });
+  expect(rows()).toHaveLength(4);
+  expect(rows().every((r) => r.className.includes("line-through"))).toBe(true);
+  expect(screen.getByText("Nothing would be left.")).toBeTruthy();
+  expect((rebaseButton() as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("the warning line names the first remote branch", async () => {
+  await open({ ...LIST, published_on: "origin/feature/login", commits: LIST.commits.map((c, i) => ({ ...c, remote: i >= 2 ? "origin/feature/login" : null })) });
+  expect(screen.getByText("2 of these commits are already on origin/feature/login. Rewriting them means a force push.")).toBeTruthy();
+});
+
+test("a refusal of the read is shown and nothing can be rebased", async () => {
+  commands.rebaseList.mockRejectedValue({ kind: "GitFailed", message: "These commits include a merge. memegit does not rebase merges interactively." });
+  render(<RebaseDialog bench={bench} from={{ Commit: id("a") }} ontoName={null} onClose={onClose} />);
+  await settle();
+  expect(screen.getByText("These commits include a merge. memegit does not rebase merges interactively.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Rebase" })).toBeNull();
+});
+
+test("uncommitted changes are said at once and Rebase stays disabled", async () => {
+  commands.status.mockResolvedValue({ staged: [], unstaged: [{ path: "a.txt", old_path: null, kind: "Modified" }], conflicted: [], in_progress: null });
+  refreshStatus(1);
+  await open(LIST, "main");
+  expect(screen.getByText("Commit or stash your changes first.")).toBeTruthy();
+  expect((rebaseButton() as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("Escape cancels at once, and asks first when a message was edited", async () => {
+  await open();
+  key(document.activeElement ?? document.body, "Escape");
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(confirmMock).not.toHaveBeenCalled();
+  cleanup();
+  onClose.mockClear();
+  await open();
+  fireEvent.change(within(rows()[0]).getByRole("combobox"), { target: { value: "Reword" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "New message for ddddddd" }), { target: { value: "typed" } });
+  confirmMock.mockResolvedValueOnce(false);
+  key(document.activeElement ?? document.body, "Escape");
+  await settle();
+  expect(confirmMock).toHaveBeenCalledTimes(1);
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+test("subjects and names are shown as plain text", async () => {
+  await open({ ...LIST, branch: "evil\u202ename", commits: [{ ...LIST.commits[0], subject: "<b>bold</b>\u0007" }, ...LIST.commits.slice(1)] });
+  expect(screen.getByRole("heading").textContent).not.toContain("\u202e");
+  expect(rows()[0].textContent).toContain("<b>bold</b>");
+  expect(rows()[0].querySelector("b")).toBeNull();
+});
+
+test("it stays quick with 200 lines", async () => {
+  const many: RebaseList = {
+    ...LIST,
+    commits: Array.from({ length: 200 }, (_, i) => {
+      const hex = i.toString(16).padStart(40, "0");
+      return { id: hex, short_id: hex.slice(33), subject: `commit ${i}`, message: `commit ${i}\n`, remote: null };
+    }),
+  };
+  let start = performance.now();
+  await open(many);
+  expect(rows()).toHaveLength(200);
+  rows()[0].focus();
+  start = performance.now();
+  for (let i = 0; i < 20; i++) key(document.activeElement!, "ArrowUp", { altKey: false }), key(document.activeElement!, "ArrowDown", { altKey: true });
+  for (let i = 0; i < 20; i++) key(document.activeElement!, i % 2 ? "s" : "p");
+  const perKey = (performance.now() - start) / 60;
+  expect(perKey).toBeLessThan(50);
+});
+
+test("the conflict banner says how far a rebase is", async () => {
+  const { ConflictBanner } = await import("../conflicts/ConflictBanner");
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Rebase", rebase_step: { number: 3, total: 7 } });
+  refreshStatus(1);
+  render(<ConflictBanner repoId={1} />);
+  await settle();
+  expect(screen.getByText(/Rebasing: commit 3 of 7\./)).toBeTruthy();
+  cleanup();
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Merge" });
+  refreshStatus(1);
+  render(<ConflictBanner repoId={1} />);
+  await settle();
+  expect(screen.queryByText(/Rebasing:/)).toBeNull();
+});
+
+test("the palette's rebase.interactive lists the commits a rebase can start from, then opens the dialog", async () => {
+  const { commitPickers } = await import("../actions/commitActions");
+  const { commitPickerRows } = await import("../palette/sections");
+  const openDialog = vi.fn();
+  const refs = { head: { Branch: "feature/login" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: [], active_remote: null, unborn_upstream: null, worktrees: [] };
+  const pickers = commitPickers({ ...bench, refs: () => refs as never, openDialog }, null);
+  expect(pickers.map((p) => [p.id, p.label, p.disabled])).toEqual([["rebase.interactive", "Rebase feature/login interactively from…", null]]);
+  const rows = commitPickerRows("login", pickers[0], [
+    { id: id("b"), short_id: "bbbbbbb", subject: "Add login form" },
+    { id: id("a"), short_id: "aaaaaaa", subject: "debug printing" },
+  ]);
+  expect(rows.map((r) => r.text)).toEqual(["bbbbbbb Add login form"]);
+  const row = rows[0];
+  if (row.type !== "run") throw new Error("not a run row");
+  row.action.run();
+  expect(openDialog).toHaveBeenCalledWith({ kind: "RebaseInteractive", from: { Commit: id("b") }, ontoName: null });
+  const detachedRefs = { ...refs, head: { Detached: id("a") } };
+  expect(commitPickers({ ...bench, refs: () => detachedRefs as never }, null)[0].disabled).toBe("HEAD is not on a branch");
+  expect(commitPickers({ ...bench, refs: () => ({ ...refs, head: { Unborn: "main" } }) as never }, null)).toEqual([]);
+});
