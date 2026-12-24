@@ -18,7 +18,7 @@ use memegit_core::write::rebase_interactive::MESSAGE_REFUSED;
 use memegit_core::write::rebase_interactive::{
     CHANGED, EMPTY_MESSAGE, NOTHING_LEFT, RebaseAction, RebaseLine, RebasePlan, UNCOMMITTED,
 };
-use memegit_core::write::{OpOutcome, RepoWriter};
+use memegit_core::write::{OpOutcome, RepoWriter, ResetMode};
 
 use RebaseAction::{Drop, Fixup, Pick, Reword, Squash};
 
@@ -636,8 +636,15 @@ async fn what_the_app_writes_is_readable_by_the_person_only() {
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
-    assert_eq!(files.len(), 1, "the todo list is gone; one message is left");
-    assert_eq!(mode(&files[0]), 0o600);
+    assert_eq!(
+        files.len(),
+        2,
+        "the todo list is gone; one message and the stop's record are left"
+    );
+    assert!(kept.join("stop").is_file());
+    for file in &files {
+        assert_eq!(mode(file), 0o600, "{file:?}");
+    }
     writer.op_abort().await.unwrap();
 }
 
@@ -1454,5 +1461,221 @@ async fn a_plain_rebase_git_refuses_for_unstaged_changes_says_to_stage_or_discar
     assert_eq!(error.message, UNSTAGED);
     assert_eq!(status_of(&repo).in_progress, Some(OpKind::Rebase));
     repo.git(&["checkout", "--", "base.txt"]);
+    writer.op_abort().await.unwrap();
+}
+
+// ----- follow-up: the stop as recorded when it happened -----
+
+/// A `commit-msg` hook that lets through a message holding `OK`, and every message once
+/// `.git/accept` exists.
+fn picky_hook(repo: &TestRepo) {
+    common::write_executable(
+        &repo.path().join(".git/hooks/commit-msg"),
+        "#!/bin/sh\ngrep -q OK \"$1\" && exit 0\ntest -e \"$(git rev-parse --git-dir)/accept\" || { echo refused >&2; exit 1; }\n",
+    );
+}
+
+/// Whether any commit from `base` to HEAD has `file`, and which.
+fn commits_with(repo: &TestRepo, base: &str, file: &str) -> Vec<String> {
+    repo.git(&["log", "--format=%s", &format!("{base}..HEAD"), "--", file])
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn s1_a_hook_refusing_a_reword_git_did_not_fast_forward_keeps_the_message() {
+    let (repo, _) = four();
+    picky_hook(&repo);
+    let base = repo.git(&["rev-parse", "HEAD~4"]);
+    let from = RebaseFrom::Commit(repo.git(&["rev-parse", "HEAD~3"]));
+    let l = list(&repo, from.clone());
+    // Oldest first: one Reword (let through), two Reword (refused; Git made a new commit
+    // for it, on the new `one`, before the amend), three and four Pick.
+    let mut p = plan(&l, from, &[Pick, Pick, Reword, Reword]);
+    p.lines[3].message = Some("one OK\n".into());
+    p.lines[2].message = Some("two typed\n".into());
+    let (writer, _) = repo.writer();
+    let stop = run(&writer, &p).await.unwrap_err();
+    assert!(
+        !repo.path().join(".git/rebase-merge/amend").exists(),
+        "Git wrote no amend file"
+    );
+    assert_eq!(stop.message, MESSAGE_REFUSED);
+    let step = status_of(&repo).rebase_step.unwrap();
+    assert!(step.message_refused && !step.drops_joined, "{step:?}");
+    let again = writer.op_continue(false).await.unwrap_err();
+    assert_eq!(again.message, MESSAGE_REFUSED);
+    assert!(status_of(&repo).rebase_step.unwrap().message_refused);
+    std::fs::write(repo.path().join(".git/accept"), "").unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        subjects(&repo, &base),
+        ["four", "three", "two typed", "one OK"]
+    );
+    assert_eq!(message(&repo, "HEAD~2"), b"two typed\n");
+}
+
+/// `conflicting()` with one Pick, two Pick (conflicts) with three squashed into it, four
+/// Pick: stopped at two, `two.txt` resolved and staged.
+async fn stopped_at_a_squash_target(repo: &TestRepo, writer: &RepoWriter) {
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(repo, from.clone());
+    let mut p = plan(&l, from, &[Pick, Squash, Pick, Pick]);
+    p.lines[2].message = Some("two and three\n".into());
+    assert_eq!(run(writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    repo.write("two.txt", b"two resolved\n");
+    writer.conflict_mark_resolved("two.txt").await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn s2_a_stash_at_a_conflict_stop_still_asks_and_drops_the_squashed_commits() {
+    let (repo, _, other) = conflicting();
+    let (writer, _) = repo.writer();
+    stopped_at_a_squash_target(&repo, &writer).await;
+    writer.stash_save(None).await.unwrap();
+    assert!(
+        !repo.path().join(".git/MERGE_MSG").exists(),
+        "the stash removed MERGE_MSG"
+    );
+    assert!(status_of(&repo).rebase_step.unwrap().drops_joined);
+    let asked = writer.op_continue(false).await.unwrap_err();
+    assert_eq!(asked.kind, ErrorKind::ConfirmDrop, "{asked:?}");
+    assert_eq!(
+        writer.op_continue(true).await.unwrap(),
+        OpOutcome::Conflicts
+    );
+    repo.write("four.txt", b"four resolved\n");
+    writer.conflict_mark_resolved("four.txt").await.unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    assert_eq!(subjects(&repo, &other), ["four", "one"]);
+    assert_eq!(
+        commits_with(&repo, &other, "three.txt"),
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn s2_a_hard_reset_at_a_conflict_stop_still_asks_and_skip_drops_the_squashed_commits() {
+    let (repo, _, other) = conflicting();
+    let (writer, _) = repo.writer();
+    stopped_at_a_squash_target(&repo, &writer).await;
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    writer.reset(&head, ResetMode::Hard).await.unwrap();
+    assert!(
+        !repo.path().join(".git/MERGE_MSG").exists(),
+        "the reset removed MERGE_MSG"
+    );
+    let asked = writer.op_skip(false).await.unwrap_err();
+    assert_eq!(asked.kind, ErrorKind::ConfirmDrop, "{asked:?}");
+    assert_eq!(writer.op_skip(true).await.unwrap(), OpOutcome::Conflicts);
+    repo.write("four.txt", b"four resolved\n");
+    writer.conflict_mark_resolved("four.txt").await.unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    assert_eq!(subjects(&repo, &other), ["four", "one"]);
+    assert_eq!(
+        commits_with(&repo, &other, "three.txt"),
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_run_killed_before_its_stop_was_recorded_drops_nothing_and_amends_nothing() {
+    let (repo, _, other) = conflicting();
+    let (writer, _) = repo.writer();
+    stopped_at_a_squash_target(&repo, &writer).await;
+    // As a kill during the run leaves it: the app's folder where the run put it, nothing
+    // recorded of the stop.
+    let git = repo.path().join(".git");
+    std::fs::rename(git.join("rebase-merge/memegit"), git.join("memegit-rebase")).unwrap();
+    for entry in std::fs::read_dir(git.join("memegit-rebase")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().is_some_and(|n| n.len() < 40) {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let (writer, _) = repo.writer();
+    // Nothing staged now would make Git make no commit for two; nothing is asked or dropped.
+    repo.git(&["reset", "-q", "--", "two.txt"]);
+    repo.git(&["checkout", "-q", "--", "two.txt"]);
+    let status = status_of(&repo);
+    assert!(!status.rebase_step.unwrap().drops_joined);
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
+    assert!(git.join("rebase-merge/memegit").is_dir(), "tidied first");
+    repo.write("four.txt", b"four resolved\n");
+    writer.conflict_mark_resolved("four.txt").await.unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    // Git's own doing with nothing dropped: three folded into the commit before.
+    assert_eq!(commits_with(&repo, &other, "three.txt"), ["one"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn git_refusing_over_unstaged_changes_with_a_drop_pending_puts_the_todo_back() {
+    let (repo, _, _) = conflicting();
+    let (writer, _) = repo.writer();
+    stopped_at_a_squash_target(&repo, &writer).await;
+    // Resolved to the base's text: nothing staged, a drop pending; and an unstaged change.
+    repo.write("two.txt", b"other two\n");
+    repo.git(&["add", "two.txt"]);
+    repo.write("base.txt", b"changed, not staged\n");
+    let todo = todo_of(&repo);
+    assert_eq!(
+        writer.op_continue(false).await.unwrap_err().kind,
+        ErrorKind::ConfirmDrop
+    );
+    let error = writer.op_continue(true).await.unwrap_err();
+    assert_eq!(error.message, UNSTAGED);
+    assert_eq!(todo_of(&repo), todo, "the dropped lines are put back");
+    assert!(String::from_utf8_lossy(&todo).contains("fixup"));
+    repo.git(&["checkout", "--", "base.txt"]);
+    writer.op_abort().await.unwrap();
+}
+
+/// `four()` stopped where the hook refused `two`'s typed message, Git not fast-forwarding it.
+async fn refused_not_fast_forwarded(repo: &TestRepo, writer: &RepoWriter) {
+    picky_hook(repo);
+    let from = RebaseFrom::Commit(repo.git(&["rev-parse", "HEAD~3"]));
+    let l = list(repo, from.clone());
+    let mut p = plan(&l, from, &[Pick, Pick, Reword, Reword]);
+    p.lines[3].message = Some("one OK\n".into());
+    p.lines[2].message = Some("two typed\n".into());
+    assert_eq!(run(writer, &p).await.unwrap_err().message, MESSAGE_REFUSED);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_record_of_another_stop_amends_nothing() {
+    let (repo, _) = four();
+    let (writer, _) = repo.writer();
+    refused_not_fast_forwarded(&repo, &writer).await;
+    let record = repo.path().join(".git/rebase-merge/memegit/stop");
+    let text = std::fs::read_to_string(&record).unwrap();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    assert_eq!(words[0], "refused");
+    std::fs::write(
+        &record,
+        format!("refused {} {}\n", "a".repeat(40), words[2]),
+    )
+    .unwrap();
+    assert!(!status_of(&repo).rebase_step.unwrap().message_refused);
+    std::fs::write(repo.path().join(".git/accept"), "").unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    // Git's own Continue: the commit keeps its old message.
+    assert_eq!(message(&repo, "HEAD~2"), b"two\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_amend_failing_for_another_reason_is_told_as_that() {
+    let (repo, _) = four();
+    let (writer, _) = repo.writer();
+    refused_not_fast_forwarded(&repo, &writer).await;
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    let error = writer.op_continue(false).await.unwrap_err();
+    assert_ne!(error.message, MESSAGE_REFUSED, "{error:?}");
+    std::fs::remove_file(lock).unwrap();
+    assert!(status_of(&repo).rebase_step.unwrap().message_refused);
     writer.op_abort().await.unwrap();
 }

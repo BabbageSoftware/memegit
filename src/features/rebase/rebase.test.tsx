@@ -239,7 +239,9 @@ test("a stop where a hook or signing refused the typed message says so, and so d
   skip(1, "Rebase");
   await settle();
   const body = (confirmMock.mock.calls[0] as unknown as [{ body: string }])[0].body;
-  expect(body).toContain("Git made this commit with its old message, and Skip keeps it so: the message you typed is not used.");
+  expect(body).toContain("Git made this commit with its old message, and Skip keeps it so: the message you typed is not used");
+  // Everything Skip does there, Git's reset of the files included.
+  expect(body).toContain("Git's skip also resets the files to this commit: changes you have not committed to tracked files are lost.");
   expect(body).not.toContain("is left out");
   detach();
 });
@@ -528,4 +530,22 @@ test("Continue of a rebase with unstaged changes runs: Git decides, and the core
   expect(commands.opContinue).toHaveBeenCalledTimes(1);
   expect(notifications().some((n) => n.message === "Stage your changes or discard them, then continue.")).toBe(true);
   stop();
+});
+
+test("Escape after an error that left a rebase in progress does not say the rebase is cancelled", async () => {
+  await open();
+  fireEvent.change(within(rows()[0]).getByRole("combobox"), { target: { value: "Reword" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "New message for ddddddd" }), { target: { value: "typed" } });
+  commands.rebaseInteractive.mockRejectedValueOnce({ kind: "GitFailed", message: "Git could not commit the message you typed.", detail: null });
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: [], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: false, message_refused: true } });
+  fireEvent.click(rebaseButton());
+  await settle();
+  refreshStatus(1);
+  await settle();
+  confirmMock.mockResolvedValueOnce(false);
+  key(document.activeElement ?? document.body, "Escape");
+  await settle();
+  const question = (confirmMock.mock.calls[0] as unknown as [{ body: string }])[0];
+  expect(question.body).not.toMatch(/cancelled/);
+  expect(question.body).toContain("The rebase Git began stays in progress");
 });

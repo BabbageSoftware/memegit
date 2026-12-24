@@ -140,7 +140,8 @@ export function skip(repoId: RepoId, op: OpKind): void {
   const step = currentStatus(repoId)?.rebase_step;
   const drops = step?.drops_joined ?? false;
   const body = step?.message_refused
-    ? `Git made this commit with its old message, and Skip keeps it so: the message you typed is not used. The ${name} then goes on with the next commit.`
+    ? `Git made this commit with its old message, and Skip keeps it so: the message you typed is not used, and commits squashed into it still join it. ` +
+      `Git's skip also resets the files to this commit: changes you have not committed to tracked files are lost. The ${name} then goes on with the next commit.`
     : `The commit the ${name} stopped at is left out, with everything done to resolve it: its conflicted ` +
       `files return to how they were before it. The ${name} then goes on with the next commit.` +
       (drops ? ` ${SKIP_DROPS}` : "");
