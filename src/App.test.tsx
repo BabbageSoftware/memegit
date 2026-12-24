@@ -74,6 +74,7 @@ import { runFinish } from "./features/flow/finish";
 import { runWrite } from "./features/layout/writeGate";
 import type { Workbench } from "./features/refs/actions";
 import { priorityOf } from "./features/priority/priority";
+import { foldsOf, toggleFold } from "./features/refs/folds";
 import { heldPulls } from "./features/pulls/store";
 import { passArming } from "./test/clock";
 
@@ -295,6 +296,18 @@ test("closing a tab forgets its priority branches", async () => {
   await tick();
   expect(priorityOf(4)).toEqual([]);
   commands.priorityBranches.mockResolvedValue([]);
+});
+
+test("closing a tab forgets its folded folders", async () => {
+  await openProj();
+  await tick();
+  act(() => toggleFold(4, "L:features"));
+  expect(foldsOf(4).size).toBe(1);
+  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
+  fireEvent.click(screen.getByTitle("Close proj"));
+  await tick();
+  await tick();
+  expect(foldsOf(4).size).toBe(0);
 });
 
 test("closing a tab drops its pull requests", async () => {
