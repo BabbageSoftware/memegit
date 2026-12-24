@@ -557,7 +557,7 @@ export const commands = {
 	 * the first request to GitHub is about to be made. The error's message is the sentence
 	 * to show.
 	 */
-	prCreate: (id: RepoId, input: PrInput, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<PrOutcome>("pr_create", { id, input, opId }, options),
+	prCreate: (id: RepoId, input: PrInput_Deserialize, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<PrOutcome>("pr_create", { id, input, opId }, options),
 	/**
 	 * The open pull requests from repository `id`'s current branch, held for opening, the
 	 * branch and the active remote they are for, and how the account stands (no request for
@@ -576,6 +576,26 @@ export const commands = {
 	 * current branch, owner and repository as they are now.
 	 */
 	prOpen: (id: RepoId, number: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("pr_open", { id, number }, options),
+	/**
+	 * The open pull requests of repository `id`'s GitHub repository (the first 100, newest
+	 * first), `filter`ed in the core: one request. `Err` for a refusal, with its sentence.
+	 */
+	prList: (id: RepoId, filter: PrFilter, options?: InvokeOptions) => __TAURI_INVOKE<PrList_Serialize>("pr_list", { id, filter }, options),
+	/**
+	 * Checks out pull request `number` of repository `id` (one the held list has), as
+	 * operation `op_id`: a head in this repository as its remote branch is switched to (its
+	 * remote fetched first when the branch is not there yet); a fork's head fetched as
+	 * `pr/N`, then switched to.
+	 */
+	prCheckout: (id: RepoId, number: number, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("pr_checkout", { id, number, opId }, options),
+	/**
+	 * Merges pull request `number` of repository `id` on GitHub with `method`, only while
+	 * its head is still `head_oid` (the commit the list showed), as operation `op_id`.
+	 * Nothing local changes. Recorded as a step that cannot be undone.
+	 */
+	prMerge: (id: RepoId, number: number, method: MergeMethod, headOid: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("pr_merge", { id, number, method, headOid, opId }, options),
+	/** Opens the pull request page of repository `id`'s GitHub repository in the browser. */
+	prOpenList: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<null>("pr_open_list", { id }, options),
 };
 
 /** Events */
@@ -801,7 +821,9 @@ export type CannotUndo =
  *  A setting of the remote, or of a branch tracking it, is not text, so it could not
  *  be kept as it is.
  */
-"SettingNotText";
+"SettingNotText" | 
+/**  A merge on GitHub: it was done there, not in this repository. */
+"OnGithub";
 
 /**  How a file changed. */
 export type ChangeKind = "Added" | "Modified" | "Deleted" | "Renamed" | 
@@ -1058,7 +1080,12 @@ export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "
  *  GitHub refused a pull request for a reason memegit does not tell apart (Part 4's
  *  "any other 422"): the interface asks for the branch's open pull requests again.
  */
-"PullRefused";
+"PullRefused" | 
+/**
+ *  A pull request is no longer as the held list says (GitHub's `409` on a merge, or a
+ *  number or head the list does not hold): the interface asks for the list again.
+ */
+"PullChanged";
 
 /**  What the interface shows of a repository's fetches. */
 export type FetchStatus = FetchStatus_Serialize | FetchStatus_Deserialize;
@@ -1810,6 +1837,15 @@ export type MeasureMark =
  */
 "StageShown";
 
+/**  A way to merge a pull request on GitHub. */
+export type MergeMethod = 
+/**  `Create a merge commit`. */
+"Merge" | 
+/**  `Squash and merge`. */
+"Squash" | 
+/**  `Rebase and merge`. */
+"Rebase";
+
 /**  What the merge tool did with the file, as the index tells once it closed. */
 export type MergeToolOutcome = 
 /**  Git resolved the file: the tool succeeded and `git mergetool` staged it. */
@@ -2039,8 +2075,16 @@ export type PrEntry_Serialize =
 /**  The account lacks the `repo` permission. */
 "ConnectAgain";
 
+/**  Which of the open pull requests the section shows. */
+export type PrFilter = 
+/**  Authored by the signed-in login. */
+"Mine" | "All";
+
 /**  What the dialog sends. Untrusted: see the module's comment. */
-export type PrInput = {
+export type PrInput = PrInput_Serialize | PrInput_Deserialize;
+
+/**  What the dialog sends. Untrusted: see the module's comment. */
+export type PrInput_Deserialize = {
 	/**  The current branch, as the dialog named it. */
 	branch: string,
 	/**  The active remote, as the dialog named it. */
@@ -2060,7 +2104,83 @@ export type PrInput = {
 	labels: string[],
 	/**  Push the branch first. */
 	push: boolean,
+	/**
+	 *  Into the repository this one was forked from (as the held pull request list names
+	 *  it), not into this one: `target` is then that repository's default branch, as held.
+	 */
+	into_parent?: boolean,
 };
+
+/**  What the dialog sends. Untrusted: see the module's comment. */
+export type PrInput_Serialize = {
+	/**  The current branch, as the dialog named it. */
+	branch: string,
+	/**  The active remote, as the dialog named it. */
+	remote: string,
+	/**
+	 *  The branch a push goes to on the remote, as the dialog named it (`as NAME on
+	 *  REMOTE`).
+	 */
+	remote_branch: string,
+	/**  The branch chosen in Into: one of the dialog's targets. */
+	target: string,
+	title: string,
+	body: string,
+	draft: boolean,
+	reviewers: string[],
+	assignees: string[],
+	labels: string[],
+	/**  Push the branch first. */
+	push: boolean,
+	/**
+	 *  Into the repository this one was forked from (as the held pull request list names
+	 *  it), not into this one: `target` is then that repository's default branch, as held.
+	 */
+	into_parent?: boolean,
+};
+
+/**  What [`pr_list`] answers. */
+export type PrList = PrList_Serialize | PrList_Deserialize;
+
+/**  What [`pr_list`] answers. */
+export type PrList_Deserialize = 
+/**
+ *  The repository pull requests belong to is not on GitHub (or there is no remote): no
+ *  section. No request.
+ */
+"NotGithub" | 
+/**
+ *  No account is signed in (or sign-in is not set up in this build): `Connect to
+ *  GitHub to see pull requests`. No request, or a `401` dropped the sign-in.
+ */
+"SignIn" | 
+/**  The account lacks the `repo` permission. No request. */
+"ConnectAgain" | 
+/**
+ *  A newer request was made, or the repository's remote or the account changed, before
+ *  this answer came: it was dropped, and what is shown stays.
+ */
+"Dropped" | { Listed: PullList_Deserialize };
+
+/**  What [`pr_list`] answers. */
+export type PrList_Serialize = 
+/**
+ *  The repository pull requests belong to is not on GitHub (or there is no remote): no
+ *  section. No request.
+ */
+"NotGithub" | 
+/**
+ *  No account is signed in (or sign-in is not set up in this build): `Connect to
+ *  GitHub to see pull requests`. No request, or a `401` dropped the sign-in.
+ */
+"SignIn" | 
+/**  The account lacks the `repo` permission. No request. */
+"ConnectAgain" | 
+/**
+ *  A newer request was made, or the repository's remote or the account changed, before
+ *  this answer came: it was dropped, and what is shown stays.
+ */
+"Dropped" | { Listed: PullList_Serialize };
 
 /**  How a create ended when the pull request exists. */
 export type PrOutcome = ({ Created: {
@@ -2186,7 +2306,7 @@ export type PrRefresh_Serialize = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "RebaseInteractive" | "RebaseInteractiveRoot" | "CherryPick" | "CherryPickRun" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "MergeTool" | "MergeToolNoBackup" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete";
+export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "RebaseInteractive" | "RebaseInteractiveRoot" | "CherryPick" | "CherryPickRun" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "MergeTool" | "MergeToolNoBackup" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete" | "PrFetchHead";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {
@@ -2317,6 +2437,124 @@ export type PromptWithdrawn = {
 	/**  A plain TypeScript `number`: never near 2^32. */
 	prompt_id: number,
 };
+
+/**  One open pull request, as kept. */
+export type PullItem = PullItem_Serialize | PullItem_Deserialize;
+
+/**  One open pull request, as kept. */
+export type PullItem_Deserialize = {
+	number: number,
+	/**
+	 *  Trimmed, at most [`MAX_TITLE_CHARS`] characters; may hold control and direction
+	 *  characters, which the interface marks. Never logged.
+	 */
+	title: string,
+	/**  The author's login; `None` when GitHub names none (a deleted account). */
+	author?: string | null,
+	draft: boolean,
+	state: PullState,
+	/**  The head branch's name, in the repository the head is in. */
+	head: string,
+	/**  The head is in another repository (a fork). */
+	head_in_fork: boolean,
+	/**  The head commit's id: 40 or 64 lower-case hex digits. */
+	head_oid: string,
+	/**
+	 *  The base branch, only when it is byte for byte one of the remote's branches the
+	 *  caller lists.
+	 */
+	base?: string | null,
+};
+
+/**  One open pull request, as kept. */
+export type PullItem_Serialize = {
+	number: number,
+	/**
+	 *  Trimmed, at most [`MAX_TITLE_CHARS`] characters; may hold control and direction
+	 *  characters, which the interface marks. Never logged.
+	 */
+	title: string,
+	/**  The author's login; `None` when GitHub names none (a deleted account). */
+	author: string | null,
+	draft: boolean,
+	state: PullState,
+	/**  The head branch's name, in the repository the head is in. */
+	head: string,
+	/**  The head is in another repository (a fork). */
+	head_in_fork: boolean,
+	/**  The head commit's id: 40 or 64 lower-case hex digits. */
+	head_oid: string,
+	/**
+	 *  The base branch, only when it is byte for byte one of the remote's branches the
+	 *  caller lists.
+	 */
+	base: string | null,
+};
+
+/**  The open pull requests of the repository pull requests belong to. */
+export type PullList = PullList_Serialize | PullList_Deserialize;
+
+/**  The open pull requests of the repository pull requests belong to. */
+export type PullList_Deserialize = {
+	/**  `OWNER/REPO`: the repository the list is for. */
+	repo_key: string,
+	/**  Newest first; only the signed-in login's for [`PrFilter::Mine`]. */
+	items: PullItem_Deserialize[],
+	/**  GitHub has more open pull requests than the first 100: `More on GitHub…`. */
+	more: boolean,
+	/**
+	 *  The merge methods the repository allows (all three when GitHub does not say), in
+	 *  the dialog's order.
+	 */
+	methods: MergeMethod[],
+	/**  The repository this one was forked from, when it is a fork. */
+	parent?: PullParent_Deserialize | null,
+};
+
+/**  The open pull requests of the repository pull requests belong to. */
+export type PullList_Serialize = {
+	/**  `OWNER/REPO`: the repository the list is for. */
+	repo_key: string,
+	/**  Newest first; only the signed-in login's for [`PrFilter::Mine`]. */
+	items: PullItem_Serialize[],
+	/**  GitHub has more open pull requests than the first 100: `More on GitHub…`. */
+	more: boolean,
+	/**
+	 *  The merge methods the repository allows (all three when GitHub does not say), in
+	 *  the dialog's order.
+	 */
+	methods: MergeMethod[],
+	/**  The repository this one was forked from, when it is a fork. */
+	parent: PullParent_Serialize | null,
+};
+
+/**  The repository a fork was made from. */
+export type PullParent = PullParent_Serialize | PullParent_Deserialize;
+
+/**  The repository a fork was made from. */
+export type PullParent_Deserialize = {
+	owner: string,
+	name: string,
+	/**  Its default branch, when its name has a branch name's shape. */
+	base?: string | null,
+};
+
+/**  The repository a fork was made from. */
+export type PullParent_Serialize = {
+	owner: string,
+	name: string,
+	/**  Its default branch, when its name has a branch name's shape. */
+	base: string | null,
+};
+
+/**  How a pull request stands, as its line's mark shows it. */
+export type PullState = 
+/**  Checks passed (or there are none) and approved, or no review asked. */
+"Ready" | 
+/**  Checks running, a review pending, or anything not known. */
+"Waiting" | 
+/**  A check failed, or changes were requested. */
+"Blocked";
 
 /**
  *  Where a push of a branch (the current one when none is named) goes: see
@@ -3174,7 +3412,9 @@ export type StepInfo_Serialize = {
 /**  What kind of write a step is. */
 export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "MergeTool" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "WorktreeAdd" | "WorktreeRemove" | "FlowSetup" | 
 /**  An annotated tag (`tag_create`). */
-"Tag" | "Undo";
+"Tag" | 
+/**  A pull request merged on GitHub (`pr_merge_record`): nothing local changes. */
+"PullRequestMerge" | "Undo";
 
 /**  A repository's steps, newest first, and what Cmd+Z means. */
 export type StepList = StepList_Serialize | StepList_Deserialize;

@@ -48,6 +48,9 @@ pub enum ErrorKind {
     /// GitHub refused a pull request for a reason memegit does not tell apart (Part 4's
     /// "any other 422"): the interface asks for the branch's open pull requests again.
     PullRefused,
+    /// A pull request is no longer as the held list says (GitHub's `409` on a merge, or a
+    /// number or head the list does not hold): the interface asks for the list again.
+    PullChanged,
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;

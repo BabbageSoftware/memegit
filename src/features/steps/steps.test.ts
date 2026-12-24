@@ -185,6 +185,7 @@ test("state words for every state", () => {
   expect(says({ undo: { Cannot: { EndedBy: { title: "Commit: a\nb" } } } })).toBe("ended by Commit: a[U+000A]b: cannot be undone");
 
   expect(cannotText("LeftThisMachine")).toBe("left this machine");
+  expect(cannotText("OnGithub")).toBe("it was done on GitHub");
   expect(cannotText("NothingToUndo")).toBe("nothing to undo");
   expect(cannotText("UndoOfUndo")).toBe("an undo cannot be undone");
   expect(cannotText("AddressHeldPassword")).toBe("The old address held a password. It was not kept.");

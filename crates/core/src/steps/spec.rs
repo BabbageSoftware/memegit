@@ -116,6 +116,16 @@ pub(crate) enum StepArgs {
     PushTag {
         name: String,
     },
+    /// A fetch of a pull request's head into `pr/NUMBER` (`pr_fetch`).
+    PullHead {
+        number: u32,
+    },
+    /// A pull request merged on GitHub: its number and its base, empty when the list did
+    /// not keep one. Never its title.
+    PullMerge {
+        number: u32,
+        base: String,
+    },
 }
 
 /// The step's title. `head`: where HEAD was when the step started; `op`: the operation in
@@ -197,8 +207,10 @@ pub(crate) fn title(
         K::Continue => format!("Continue the {op}"),
         K::Skip => format!("Skip this commit of the {op}"),
         K::Abort => format!("Abort the {op}"),
-        K::Fetch => match spec.args {
+        K::Fetch => match &spec.args {
             StepArgs::FetchAll => "Fetch all remotes".into(),
+            StepArgs::PullHead { number } => format!("Fetch #{number}"),
+            StepArgs::Remote { name } if !name.is_empty() => format!("Fetch {name}"),
             _ => "Fetch".into(),
         },
         K::Push => match &spec.args {
@@ -256,6 +268,13 @@ pub(crate) fn title(
                 format!("Tag {} as {name}", rev(target))
             }
             _ => "Make a tag".into(),
+        },
+        K::PullRequestMerge => match &spec.args {
+            StepArgs::PullMerge { number, base } if !base.is_empty() => {
+                format!("Merge #{number} into {base} on GitHub")
+            }
+            StepArgs::PullMerge { number, .. } => format!("Merge #{number} on GitHub"),
+            _ => "Merge a pull request on GitHub".into(),
         },
         K::Undo => {
             let finish = matches!(spec.args, StepArgs::Undo { finish: true, .. });
@@ -350,6 +369,8 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("flow_merge", &[StepKind::Merge]),
     ("flow_delete", &[StepKind::BranchDelete]),
     ("tag_create", &[StepKind::Tag]),
+    ("pr_fetch", &[StepKind::Fetch]),
+    ("pr_merge_record", &[StepKind::PullRequestMerge]),
     ("push_tag", &[StepKind::Push]),
     ("undo_run", &[StepKind::Undo]),
 ];
@@ -644,9 +665,15 @@ mod tests {
         // An undo's main command is its first action (`MainRule::FirstAction`); its keys
         // are the undo commands' templates.
         assert!(main_keys(StepKind::Undo).contains(&PreviewKey::UndoMoveBranch));
+        // A pull request's fetch (`pr_fetch`) files a fetch too.
         assert_eq!(
             main_keys(StepKind::Fetch),
-            &[PreviewKey::Fetch, PreviewKey::FetchAll]
+            &[
+                PreviewKey::Fetch,
+                PreviewKey::FetchAll,
+                PreviewKey::Fetch,
+                PreviewKey::PrFetchHead
+            ]
         );
     }
 }

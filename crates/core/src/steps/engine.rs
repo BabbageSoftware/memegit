@@ -171,7 +171,14 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
         | K::MarkResolved
         | K::MergeTool => Some(files::plan),
         K::ResetMixed | K::ResetHard | K::StashApply | K::StashPop => Some(mixed::plan),
-        K::Fetch | K::Push | K::Undo | K::Continue | K::Skip | K::Abort | K::FlowSetup => None,
+        K::Fetch
+        | K::Push
+        | K::Undo
+        | K::Continue
+        | K::Skip
+        | K::Abort
+        | K::FlowSetup
+        | K::PullRequestMerge => None,
     }
 }
 
@@ -223,6 +230,7 @@ const ALL_KINDS: &[StepKind] = {
         K::WorktreeRemove,
         K::FlowSetup,
         K::Tag,
+        K::PullRequestMerge,
         K::Undo,
     ]
 };
@@ -322,6 +330,7 @@ fn cannot_sentence(reason: &CannotUndo) -> String {
              it as it is."
                 .into()
         }
+        CannotUndo::OnGithub => "Cannot be undone: it was done on GitHub.".into(),
     }
 }
 

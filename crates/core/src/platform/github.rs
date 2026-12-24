@@ -155,13 +155,14 @@ pub fn open_device_page() -> Result<()> {
 const PULL_PAGES: &str = "https://github.com/";
 
 /// Opens `address`, a pull request's page as
-/// [`pulls::page_address`](crate::github::pulls::page_address) builds it, in the default
-/// browser. Anything else is refused: an address not on `https://github.com/`, or holding a
-/// character other than the unreserved ones, `%` and `/`.
+/// [`pulls::page_address`](crate::github::pulls::page_address) builds it, or a
+/// repository's pull request list as [`pulls::list_address`](crate::github::pulls::list_address)
+/// does, in the default browser. Anything else is refused: an address not on
+/// `https://github.com/`, or holding a character other than the unreserved ones, `%` and `/`.
 pub fn open_pull_page(address: &str) -> Result<()> {
     let path = address.strip_prefix(PULL_PAGES).unwrap_or_default();
     let shaped = !path.is_empty()
-        && path.contains("/pull/")
+        && (path.contains("/pull/") || path.ends_with("/pulls"))
         && path.bytes().all(|b| {
             b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'%' | b'/')
         });
@@ -240,6 +241,12 @@ mod tests {
             "https://github.com/o/r/pull/1#x",
             "https://user@github.com/o/r/pull/1",
             "https://github.com/o/r/pull/1\n",
+            "http://github.com/o/r/pulls",
+            "https://github.com/o/r/pulls?q=is:closed",
+            "https://github.com/o/r/pulls#x",
+            "https://github.com/o/r/pullsx",
+            "https://github.com/o/r/pulls\n",
+            "https://evil.example/o/r/pulls",
         ] {
             let err = open_pull_page(address).unwrap_err();
             assert_eq!(err.kind, ErrorKind::Internal, "{address}");

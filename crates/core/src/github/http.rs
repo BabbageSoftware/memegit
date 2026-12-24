@@ -52,8 +52,7 @@ impl Endpoints {
 pub(crate) enum Method {
     Post,
     Patch,
-    // Sent by nothing yet: a pull request's merge (`PUT …/pulls/N/merge`) will.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// A pull request's merge (`PUT …/pulls/N/merge`).
     Put,
 }
 
