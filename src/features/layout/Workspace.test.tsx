@@ -84,6 +84,7 @@ import { forgetPriority } from "../priority/priority";
 import { Workspace } from "./Workspace";
 import { forgetOpenedForTests } from "../working/useWorkingRow";
 import { loadEditor } from "../diff/editorChunk";
+import { resetAccountForTests } from "../github/account";
 
 // The editor chunk loads once before the tests: a test's first `diff-editor` then does not
 // wait on its import within the default second.
@@ -112,6 +113,9 @@ async function emit(name: string, payload: unknown) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // What one test learned of the GitHub account (Add a remote opens on GitHub when it is
+  // known to be connected) is not carried into the next.
+  resetAccountForTests();
   // The steps store listens once for the whole file: its listener stays.
   const steps = listeners.map.get("steps");
   listeners.map.clear();
@@ -612,8 +616,8 @@ test("Change address… withdrawn while the repository picker is open over it: b
     fireEvent.click(within(screen.getByRole("menu", { name: "fork" })).getByRole("menuitem", { name: "Change address…" }));
     await act(async () => new Promise((r) => setTimeout(r, 0)));
     fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
-    await act(async () => new Promise((r) => setTimeout(r, 0)));
-    expect(screen.getByRole("dialog", { name: "Choose a repository" })).toBeTruthy();
+    // The picker loads when first opened.
+    expect(await screen.findByRole("dialog", { name: "Choose a repository" })).toBeTruthy();
     // Removed by another program: the references read no longer lists it.
     commands.refsList.mockResolvedValue(listed(["origin"]));
     await emit("changed", { id: 5, scopes: ["Refs"] });
@@ -633,7 +637,8 @@ test("the plus beside REMOTE opens Add a remote with the remotes' names taken; a
   render(<Workspace repoId={5} onError={() => {}} />);
   await screen.findByText("no branches yet");
   fireEvent.click(screen.getByRole("button", { name: "Add remote" }));
-  const dialog = screen.getByRole("dialog", { name: "Add a remote" });
+  // The dialog loads when first opened.
+  const dialog = await screen.findByRole("dialog", { name: "Add a remote" });
   // origin is taken: Name starts empty.
   const name = within(dialog).getByRole("textbox", { name: "Name" }) as HTMLInputElement;
   expect(name.value).toBe("");
@@ -1296,7 +1301,7 @@ test("with Add a remote open over an open diff, Escape closes the dialog and the
   fireEvent.click(await within(await screen.findByRole("list", { name: "Unstaged changes" })).findByText("w.txt"));
   const editor = await screen.findByTestId("diff-editor");
   fireEvent.click(screen.getByRole("button", { name: "Add remote" }));
-  const dialog = screen.getByRole("dialog", { name: "Add a remote" });
+  const dialog = await screen.findByRole("dialog", { name: "Add a remote" });
   fireEvent.keyDown(within(dialog).getByRole("textbox", { name: "GitHub address" }), { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(diffRegion()).toBeTruthy();

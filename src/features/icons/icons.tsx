@@ -432,3 +432,13 @@ export function CloudIcon({ className }: IconProps) {
     </Svg>
   );
 }
+
+/** Two links of a chain, each half an open loop, hooked into the other: an address. */
+export function LinkIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M7 9a2.5 2.5 0 0 0 3.5 0l2-2a2.5 2.5 0 0 0-3.5-3.5l-.75.75" />
+      <path d="M9 7a2.5 2.5 0 0 0-3.5 0l-2 2a2.5 2.5 0 0 0 3.5 3.5l.75-.75" />
+    </Svg>
+  );
+}

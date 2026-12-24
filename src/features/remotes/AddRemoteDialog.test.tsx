@@ -1,20 +1,29 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
 const notices = vi.hoisted(() => ({ notifyError: vi.fn() }));
 vi.mock("../oplog/Notice", async (actual) => ({ ...(await actual<typeof import("../oplog/Notice")>()), notifyError: notices.notifyError }));
+// The connect dialog is a stand-in: approving or stopping is a press here.
+vi.mock("../github/ConnectDialog", () => ({
+  ConnectDialog: ({ onConnected, onClose }: { onConnected: () => void; onClose: () => void }) => (
+    <div role="dialog" aria-label="Connect to GitHub">
+      <button type="button" onClick={onConnected}>
+        Approved
+      </button>
+      <button type="button" onClick={onClose}>
+        Stopped
+      </button>
+    </div>
+  ),
+}));
 
+import type { Refs_Serialize } from "../../ipc/bindings";
 import { commands, resetBindings } from "../../test/bindings";
+import { accountSignedOut, resetAccountForTests, tellAccount } from "../github/account";
 import { runWrite } from "../layout/writeGate";
 import type { Workbench } from "../refs/actions";
 import { AddRemoteDialog } from "./AddRemoteDialog";
-
-// The repository picker loads when first opened: loaded here once, so opening it takes no
-// longer than a render.
-beforeAll(async () => {
-  await import("../github/RepoPicker");
-});
 
 const REPO = 7;
 const bench: Workbench = {
@@ -42,6 +51,7 @@ async function typeAddress(value: string) {
 beforeEach(() => {
   vi.useFakeTimers();
   resetBindings();
+  resetAccountForTests();
   notices.notifyError.mockReset();
   commands.githubRemoteCheck.mockImplementation((url: string) =>
     url.startsWith("https://github.com/") ? Promise.resolve({ owner: "o", repo: "r" }) : Promise.reject(refusal(REFUSED)),
@@ -53,7 +63,7 @@ afterEach(() => {
 });
 
 test("its title, its fields, and Name prefilled origin with focus in the address", () => {
-  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
   expect(screen.getByRole("dialog", { name: "Add a remote" })).toBeTruthy();
   expect(nameField().value).toBe("origin");
   expect(addressField().value).toBe("");
@@ -63,13 +73,13 @@ test("its title, its fields, and Name prefilled origin with focus in the address
 });
 
 test("Name is empty, with focus in it, when origin is taken", () => {
-  render(<AddRemoteDialog bench={bench} taken={["origin"]} onClose={() => {}} />);
+  render(<AddRemoteDialog bench={bench} taken={["origin"]} onClose={() => {}} onFork={() => {}} />);
   expect(nameField().value).toBe("");
   expect(document.activeElement).toBe(nameField());
 });
 
 test("the hint: empty, then accepted, then refused in the danger colour", async () => {
-  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
   expect(hint().textContent).toBe(EMPTY_HINT);
   expect(hint().className).not.toContain("text-danger");
   await typeAddress("https://github.com/o/r.git");
@@ -87,7 +97,7 @@ test("the hint: empty, then accepted, then refused in the danger colour", async 
 test("the check is asked 150 ms after the last change, and a late answer for an older value is ignored", async () => {
   const answers: Record<string, (v: unknown) => void> = {};
   commands.githubRemoteCheck.mockImplementation((url: string) => new Promise((resolve) => (answers[url] = resolve)));
-  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
   fireEvent.change(addressField(), { target: { value: "https://github.com/o/r" } });
   await act(async () => vi.advanceTimersByTime(100));
   fireEvent.change(addressField(), { target: { value: "https://github.com/o/r2" } });
@@ -108,7 +118,7 @@ test("the check is asked 150 ms after the last change, and a late answer for an 
 });
 
 test("Add remote is disabled while the name is empty or the address is not accepted", async () => {
-  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
   expect(addButton().disabled).toBe(true);
   await typeAddress("https://github.com/o/r.git");
   expect(addButton().disabled).toBe(false);
@@ -123,7 +133,7 @@ test("Add remote is disabled while the name is empty or the address is not accep
 
 test("Add remote is disabled while a write runs, and says which", async () => {
   let finish = () => {};
-  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
   await typeAddress("https://github.com/o/r.git");
   act(() => void runWrite(REPO, "Fetching app", () => new Promise<void>((r) => (finish = r))));
   expect(addButton().disabled).toBe(true);
@@ -140,7 +150,7 @@ test("sending adds the remote as a write labelled Adding remote NAME, and succes
     label = (await import("../layout/writeGate")).writeInFlight(REPO);
     return null;
   });
-  render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} />);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} onFork={() => {}} />);
   await typeAddress(" https://github.com/o/r.git ");
   expect(commands.githubRemoteCheck).toHaveBeenCalledWith("https://github.com/o/r.git");
   fireEvent.click(addButton());
@@ -160,7 +170,7 @@ test("the write's label names the remote only when the name is letters, digits, 
   });
   const names = ["my-fork.2_x", "a".repeat(255), "a".repeat(256), "a b", "é"];
   for (const name of names) {
-    render(<AddRemoteDialog bench={bench} taken={["origin"]} onClose={() => {}} />);
+    render(<AddRemoteDialog bench={bench} taken={["origin"]} onClose={() => {}} onFork={() => {}} />);
     fireEvent.change(nameField(), { target: { value: name } });
     await typeAddress("https://github.com/o/r.git");
     fireEvent.click(addButton());
@@ -187,7 +197,7 @@ test("a password or token pasted into Name reaches no label, no notice, no conso
     "ssh://git:s3cret@github.com/o/r",
     "git@github.com:o/r@s3cret",
   ]) {
-    render(<AddRemoteDialog bench={bench} taken={["origin"]} onClose={() => {}} />);
+    render(<AddRemoteDialog bench={bench} taken={["origin"]} onClose={() => {}} onFork={() => {}} />);
     fireEvent.change(nameField(), { target: { value: name } });
     await typeAddress("https://github.com/o/r.git");
     fireEvent.click(addButton());
@@ -221,7 +231,7 @@ test.each([
 ])("a refusal on sending stays open and is shown under the field it is about: %s", async (message, field) => {
   const onClose = vi.fn();
   commands.remoteAdd.mockRejectedValue(refusal(message));
-  render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} />);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} onFork={() => {}} />);
   await typeAddress("https://github.com/o/r.git");
   fireEvent.click(addButton());
   await flush();
@@ -242,7 +252,7 @@ test.each([
 
 test("Escape and Cancel close", () => {
   const onClose = vi.fn();
-  render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} />);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} onFork={() => {}} />);
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(onClose).toHaveBeenCalledTimes(1);
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
@@ -257,7 +267,7 @@ test.each([
 ])("a failure that is not a refusal (%s) is left to the notice, and the dialog stays open", async (_, error) => {
   const onClose = vi.fn();
   commands.remoteAdd.mockRejectedValue(error);
-  render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} />);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} onFork={() => {}} />);
   await typeAddress("https://github.com/o/r.git");
   fireEvent.click(addButton());
   await flush();
@@ -275,7 +285,7 @@ test.each([
 test("a refusal that arrives after the dialog was closed is left to the usual notice", async () => {
   let refuse!: () => void;
   commands.remoteAdd.mockImplementation(() => new Promise((_, reject) => (refuse = () => reject(refusal("A remote named \"origin\" already exists.")))));
-  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
   await typeAddress("https://github.com/o/r.git");
   fireEvent.click(addButton());
   await flush();
@@ -300,7 +310,7 @@ test("Enter before the check has answered is remembered and sent when the answer
   const answers = heldChecks();
   commands.remoteAdd.mockResolvedValue(null);
   const onClose = vi.fn();
-  render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} />);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} onFork={() => {}} />);
   fireEvent.change(addressField(), { target: { value: "https://github.com/o/r.git" } });
   fireEvent.keyDown(addressField(), { key: "Enter" });
   await act(async () => vi.advanceTimersByTime(150));
@@ -315,7 +325,7 @@ test("Enter before the check has answered is remembered and sent when the answer
 
 test("a remembered Enter is dropped when the address changes, and when the answer is a refusal, which is shown", async () => {
   const answers = heldChecks();
-  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
   fireEvent.change(addressField(), { target: { value: "https://github.com/o/r.git" } });
   await act(async () => vi.advanceTimersByTime(150));
   fireEvent.keyDown(addressField(), { key: "Enter" });
@@ -343,7 +353,7 @@ test("a remembered Enter is dropped when the address changes, and when the answe
 
 test("while the check for a new address is pending the hint is the neutral one", async () => {
   const answers = heldChecks();
-  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
   fireEvent.change(addressField(), { target: { value: "https://gitlab.com/o/r" } });
   await act(async () => vi.advanceTimersByTime(150));
   await act(async () => answers["https://gitlab.com/o/r"].refuse());
@@ -357,18 +367,11 @@ test("while the check for a new address is pending the hint is the neutral one",
   expect(hint().textContent).toBe("o/r on GitHub");
 });
 
-describe("Choose from GitHub…", () => {
+
+describe("the tabs", () => {
   const CONNECTED = { set_up: true, connected: true, login: "octocat", key_fingerprint: null, notice: null, can_list: true };
   const listed = { listing: 1, repos: [{ owner: "octocat", name: "app", private: true }], total: 1, state: { Done: { truncated: false } } };
-
-  async function pickApp() {
-    fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
-    await flush();
-    await flush();
-    fireEvent.doubleClick(screen.getByTestId("github-repo"));
-    await act(async () => vi.advanceTimersByTime(150));
-    await flush();
-  }
+  const tab = (name: string) => screen.getByRole("tab", { name }) as HTMLButtonElement;
 
   beforeEach(() => {
     commands.githubStatus.mockResolvedValue(CONNECTED);
@@ -376,76 +379,437 @@ describe("Choose from GitHub…", () => {
     commands.githubReposRead.mockResolvedValue(listed);
   });
 
-  test("not shown unless connected with the permission", async () => {
-    commands.githubStatus.mockResolvedValue({ ...CONNECTED, can_list: false });
-    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+  test("URL and GitHub, in a tab list; it opens on URL while the account is not known to be connected", async () => {
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
+    const list = screen.getByRole("tablist");
+    expect(within(list).getAllByRole("tab").map((t) => t.textContent)).toEqual(["URL", "GitHub"]);
+    expect(tab("URL").getAttribute("aria-selected")).toBe("true");
+    expect(tab("GitHub").getAttribute("aria-selected")).toBe("false");
+    const panel = screen.getByRole("tabpanel");
+    expect(panel.getAttribute("aria-labelledby")).toBe(tab("URL").id);
+    expect(within(panel).getByRole("textbox", { name: "GitHub address" })).toBeTruthy();
+    // The status is read once when it opens; the answer does not move the tab.
+    await flush();
+    await flush();
+    expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+    expect(tab("URL").getAttribute("aria-selected")).toBe("true");
+    // No listing while only URL has been shown.
+    expect(commands.githubReposStart).not.toHaveBeenCalled();
+    expect(commands.githubRelated).not.toHaveBeenCalled();
+  });
+
+  test("it opens on GitHub when the account is known to be connected", async () => {
+    tellAccount(CONNECTED);
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
+    expect(tab("GitHub").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tab("GitHub"));
+    await flush();
+    await flush();
+    expect(screen.getByRole("textbox", { name: "Filter repositories" })).toBeTruthy();
+    expect(commands.githubReposStart).toHaveBeenCalledTimes(1);
+  });
+
+  test("Left and Right move between the tabs; what was typed in URL is kept", async () => {
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
+    await typeAddress("https://github.com/o/r.git");
+    tab("URL").focus();
+    fireEvent.keyDown(tab("URL"), { key: "ArrowRight" });
+    expect(tab("GitHub").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tab("GitHub"));
+    expect(screen.queryByRole("textbox", { name: "GitHub address" })).toBeNull();
+    fireEvent.keyDown(tab("GitHub"), { key: "ArrowLeft" });
+    expect(tab("URL").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tab("URL"));
+    expect(addressField().value).toBe("https://github.com/o/r.git");
+    expect(hint().textContent).toBe("o/r on GitHub");
+    // Past either end it comes round.
+    fireEvent.keyDown(tab("URL"), { key: "ArrowLeft" });
+    expect(tab("GitHub").getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(tab("GitHub"), { key: "ArrowRight" });
+    expect(tab("URL").getAttribute("aria-selected")).toBe("true");
+  });
+
+  test("URL has no Choose from GitHub…, even when connected with the permission", async () => {
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
+    await flush();
     await flush();
     expect(screen.queryByRole("button", { name: "Choose from GitHub…" })).toBeNull();
   });
+});
 
-  test("picking fills the address as typing would, and nothing else runs", async () => {
-    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+describe("the GitHub tab", () => {
+  const CONNECTED = { set_up: true, connected: true, login: "octocat", key_fingerprint: null, notice: null, can_list: true };
+  const repo = (owner: string, name: string, priv = false) => ({ owner, name, private: priv });
+  const page = (repos: ReturnType<typeof repo>[], state: unknown = { Done: { truncated: false } }) => ({ listing: 1, repos, total: repos.length, state });
+  const MINE = [repo("octocat", "app", true), repo("octocat", "dotfiles"), repo("some-org", "service")];
+  const tab = (name: string) => screen.getByRole("tab", { name }) as HTMLButtonElement;
+  const lines = () => screen.queryAllByTestId("github-repo");
+  const line = (text: string) => lines().find((l) => l.textContent?.startsWith(text))!;
+  const ghName = () => screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement;
+  const chosenLine = () => screen.getByTestId("github-chosen");
+  const FORK_LINE = /^Fork .* on GitHub and add your fork as a remote\.$/;
+
+  type Remote = { name: string; address: string };
+  function benchWith(remotes: Remote[], active: string | null = remotes[0]?.name ?? null): Workbench {
+    const refs = {
+      head: { Branch: "main" },
+      locals: [],
+      remotes: [],
+      tags: [],
+      stashes: [],
+      remote_names: remotes.map((r) => r.name),
+      active_remote: active,
+      unborn_upstream: null,
+      worktrees: [],
+      remote_addresses: remotes.map((r) => ({ name: r.name, address: r.address, separate_push: false, holds_secret: false })),
+    } as unknown as Refs_Serialize;
+    return { ...bench, refs: () => refs };
+  }
+
+  /** Opens the dialog on GitHub (the account known to be connected) and lets the list come. */
+  async function openGithub(props: { b?: Workbench; taken?: string[]; onClose?: () => void; onFork?: (r: string) => void } = {}) {
+    tellAccount(CONNECTED);
+    render(<AddRemoteDialog bench={props.b ?? bench} taken={props.taken ?? []} onClose={props.onClose ?? (() => {})} onFork={props.onFork ?? (() => {})} />);
     await flush();
-    await pickApp();
-    expect(addressField().value).toBe("git@github.com:octocat/app.git");
-    expect(nameField().value).toBe("origin");
-    expect(commands.githubRemoteCheck).toHaveBeenLastCalledWith("git@github.com:octocat/app.git");
-    expect(commands.remoteAdd).not.toHaveBeenCalled();
-    expect(screen.getByRole("dialog", { name: "Add a remote" })).toBeTruthy();
+    await flush();
+    await flush();
+  }
+
+  beforeEach(() => {
+    commands.githubStatus.mockResolvedValue(CONNECTED);
+    commands.githubReposStart.mockResolvedValue(1);
+    commands.githubReposCancel.mockResolvedValue(null);
+    commands.githubReposRead.mockResolvedValue(page(MINE));
+    commands.githubRemoteCheck.mockImplementation((url: string) => {
+      const m = /github\.com[:/]([^/]+)\/([^/]+?)(\.git)?$/.exec(url);
+      return m ? Promise.resolve({ owner: m[1], repo: m[2] }) : Promise.reject(refusal(REFUSED));
+    });
   });
 
-  test("Enter in the picker picks and never reaches Add remote beneath it", async () => {
-    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
-    await flush();
-    // The address typed is the one the pick gives, and its check has not answered yet:
-    // an Enter reaching the dialog would be remembered and sent once it does.
-    commands.githubRemoteCheck.mockResolvedValue({ owner: "octocat", repo: "app" });
-    fireEvent.change(addressField(), { target: { value: "git@github.com:octocat/app.git" } });
-    fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
-    await flush();
-    await flush();
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Filter repositories" }), { key: "Enter" });
-    await flush();
-    expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
-    await act(async () => vi.advanceTimersByTime(150));
+  test.each([
+    ["not set up in this build", { ...CONNECTED, set_up: false, connected: false, login: null, can_list: false }, "GitHub sign-in is not set up in this build.", null],
+    ["not connected", { ...CONNECTED, connected: false, login: null, can_list: false }, "Connect to GitHub to choose from your repositories.", "Connect…"],
+    ["connected but unable to list", { ...CONNECTED, can_list: false }, "memegit cannot list your repositories yet.", "Connect again"],
+  ])("%s: its sentence, and GitHub is asked for nothing", async (_, status, sentence, button) => {
+    commands.githubStatus.mockResolvedValue(status);
+    render(<AddRemoteDialog bench={benchWith([{ name: "origin", address: "https://github.com/up/app.git" }])} taken={["origin"]} onClose={() => {}} onFork={() => {}} />);
+    fireEvent.click(tab("GitHub"));
     await flush();
     await flush();
-    expect(addressField().value).toBe("git@github.com:octocat/app.git");
-    expect(commands.remoteAdd).not.toHaveBeenCalled();
-    expect(screen.getByRole("dialog", { name: "Add a remote" })).toBeTruthy();
+    const panel = screen.getByRole("tabpanel");
+    expect(within(panel).getByText(sentence)).toBeTruthy();
+    if (button) expect(within(panel).getByRole("button", { name: button })).toBeTruthy();
+    expect(within(panel).queryByRole("textbox", { name: "Filter repositories" })).toBeNull();
+    expect(within(panel).queryByText(FORK_LINE)).toBeNull();
+    expect(commands.githubReposStart).not.toHaveBeenCalled();
+    expect(commands.githubRelated).not.toHaveBeenCalled();
   });
 
-  test("Escape closes only the picker", async () => {
-    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
+  test("not connected: Connect… opens the connect dialog; once connected the tab shows the list", async () => {
+    commands.githubStatus.mockResolvedValue({ ...CONNECTED, connected: false, login: null, can_list: false });
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
+    fireEvent.click(tab("GitHub"));
     await flush();
-    fireEvent.click(screen.getByRole("button", { name: "Choose from GitHub…" }));
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Connect…" }));
     await flush();
     await flush();
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Filter repositories" }), { key: "Escape" });
+    commands.githubStatus.mockResolvedValue(CONNECTED);
+    fireEvent.click(screen.getByRole("button", { name: "Approved" }));
     await flush();
-    expect(screen.queryByRole("dialog", { name: "Choose a repository" })).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Add a remote" })).toBeTruthy();
+    await flush();
+    await flush();
+    expect(screen.queryByRole("dialog", { name: "Connect to GitHub" })).toBeNull();
+    expect(commands.githubStatus).toHaveBeenCalledTimes(2);
+    expect(lines().map((l) => l.textContent)).toEqual(["octocat/appprivate", "octocat/dotfiles", "some-org/service"]);
+  });
+
+  test("connected: Repository, the filter and the list; asked once, and kept while the tabs change", async () => {
+    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
+    fireEvent.click(tab("GitHub"));
+    await flush();
+    await flush();
+    await flush();
+    const panel = screen.getByRole("tabpanel");
+    expect(within(panel).getByText("Repository")).toBeTruthy();
+    expect(within(panel).getByRole("textbox", { name: "Filter repositories" })).toBeTruthy();
+    expect(lines().map((l) => l.textContent)).toEqual(["octocat/appprivate", "octocat/dotfiles", "some-org/service"]);
+    // No GitHub remote: no Related group asked for.
+    expect(commands.githubRelated).not.toHaveBeenCalled();
+    fireEvent.click(tab("URL"));
+    fireEvent.click(tab("GitHub"));
+    await flush();
+    expect(commands.githubReposStart).toHaveBeenCalledTimes(1);
+    expect(lines()).toHaveLength(3);
+  });
+
+  test("Related first when the repository has a GitHub remote", async () => {
+    commands.githubRelated.mockResolvedValue({ parent: repo("up", "app"), forks: [] });
+    await openGithub({ b: benchWith([{ name: "origin", address: "https://github.com/up/app.git" }]), taken: ["origin"] });
+    expect(commands.githubRelated).toHaveBeenCalledWith(REPO);
+    expect(screen.getAllByTestId("github-group").map((e) => e.textContent)).toEqual(["Related"]);
+    expect(lines().map((l) => l.textContent)).toEqual(["up/appparent", "octocat/appprivate", "octocat/dotfiles", "some-org/service"]);
+  });
+
+  test("nothing chosen at first: Add remote is disabled, and Enter in Name sends nothing", async () => {
+    await openGithub();
+    expect(lines().every((l) => l.getAttribute("aria-current") === null)).toBe(true);
+    const add = screen.getByRole("button", { name: "Add remote" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    expect(ghName().value).toBe("origin");
+    fireEvent.keyDown(ghName(), { key: "Enter" });
+    fireEvent.submit(ghName().form!);
+    await flush();
+    expect(commands.remoteAdd).not.toHaveBeenCalled();
+  });
+
+  test("choosing a line shows it chosen; Add remote adds with the address the app builds, as a write, and closes", async () => {
+    const onClose = vi.fn();
+    let label: string | null = null;
+    commands.remoteAdd.mockImplementation(async () => {
+      label = (await import("../layout/writeGate")).writeInFlight(REPO);
+      return null;
+    });
+    await openGithub({ onClose });
+    fireEvent.click(line("octocat/app"));
+    expect(line("octocat/app").getAttribute("aria-current")).toBe("true");
+    expect(chosenLine().textContent).toBe("octocat/app on GitHub");
+    expect(ghName().value).toBe("origin");
+    const add = screen.getByRole("button", { name: "Add remote" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(false);
+    fireEvent.click(add);
+    await flush();
+    await flush();
+    expect(commands.remoteAdd).toHaveBeenCalledWith(REPO, "origin", "git@github.com:octocat/app.git", expect.any(String));
+    expect(label).toBe("Adding remote origin");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  test("the arrow keys in the filter choose; the address form switch changes the address of the one chosen", async () => {
+    commands.remoteAdd.mockResolvedValue(null);
+    await openGithub();
+    const filter = screen.getByRole("textbox", { name: "Filter repositories" });
+    fireEvent.keyDown(filter, { key: "ArrowDown" });
+    expect(chosenLine().textContent).toBe("octocat/app on GitHub");
+    fireEvent.keyDown(filter, { key: "ArrowDown" });
+    expect(chosenLine().textContent).toBe("octocat/dotfiles on GitHub");
+    // A filter that still shows it keeps it chosen.
+    fireEvent.change(filter, { target: { value: "dot" } });
+    expect(chosenLine().textContent).toBe("octocat/dotfiles on GitHub");
+    fireEvent.change(screen.getByRole("combobox", { name: "Address form" }), { target: { value: "HTTPS" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add remote" }));
+    await flush();
+    await flush();
+    expect(commands.remoteAdd).toHaveBeenCalledWith(REPO, "origin", "https://github.com/octocat/dotfiles.git", expect.any(String));
+    fireEvent.change(screen.getByRole("combobox", { name: "Address form" }), { target: { value: "SSH" } });
+  });
+
+  test("a filter that hides the chosen line drops the choice, as the picker does: Enter then adds nothing", async () => {
+    commands.remoteAdd.mockResolvedValue(null);
+    await openGithub();
+    fireEvent.click(line("octocat/app"));
+    expect((screen.getByRole("button", { name: "Add remote" }) as HTMLButtonElement).disabled).toBe(false);
+    const filter = screen.getByRole("textbox", { name: "Filter repositories" });
+    fireEvent.change(filter, { target: { value: "service" } });
+    expect(screen.queryByTestId("github-chosen")).toBeNull();
+    expect((screen.getByRole("button", { name: "Add remote" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(filter, { key: "Enter" });
+    fireEvent.submit((filter as HTMLInputElement).form!);
+    await flush();
+    await flush();
+    expect(commands.remoteAdd).not.toHaveBeenCalled();
+    // Cleared again, nothing comes back chosen.
+    fireEvent.change(filter, { target: { value: "" } });
+    expect(lines().every((l) => l.getAttribute("aria-current") === null)).toBe(true);
+  });
+
+  test("Name: origin when free; else the owner's login when valid and free; else empty; a typed name is kept", async () => {
+    await openGithub({ taken: ["origin"] });
+    expect(ghName().value).toBe("");
+    fireEvent.click(line("some-org/service"));
+    expect(ghName().value).toBe("some-org");
+    fireEvent.click(line("octocat/app"));
+    expect(ghName().value).toBe("octocat");
+    cleanup();
+
+    await openGithub({ taken: ["origin", "Octocat"] });
+    fireEvent.click(line("octocat/app"));
+    expect(ghName().value).toBe("");
+    fireEvent.click(line("some-org/service"));
+    expect(ghName().value).toBe("some-org");
+    fireEvent.change(ghName(), { target: { value: "mine" } });
+    fireEvent.click(line("octocat/dotfiles"));
+    expect(ghName().value).toBe("mine");
+    fireEvent.change(ghName(), { target: { value: "" } });
+    fireEvent.click(line("some-org/service"));
+    expect(ghName().value).toBe("");
+  });
+
+  test("an owner's name that would not show as it is never fills Name, and is shown marked", async () => {
+    commands.githubReposRead.mockResolvedValue(page([repo("evil\u202e", "app"), repo("bad.lock", "x")]));
+    await openGithub({ taken: ["origin"] });
+    fireEvent.click(lines()[0]);
+    expect(ghName().value).toBe("");
+    expect(chosenLine().textContent).not.toContain("\u202e");
+    expect(chosenLine().textContent).toBe("evil[U+202E]/app on GitHub");
+    // Not a valid remote name: left empty too.
+    fireEvent.click(lines()[1]);
+    expect(ghName().value).toBe("");
+  });
+
+  test.each([
+    ["A remote named \"origin\" already exists.", "name"],
+    ["This address cannot be added: a user name or token is not accepted in an https:// address. Git asks for it when it is needed.", "address"],
+  ])("a refusal stays open and is shown under what it is about: %s", async (message, about) => {
+    const onClose = vi.fn();
+    commands.remoteAdd.mockRejectedValue(refusal(message));
+    await openGithub({ onClose });
+    fireEvent.click(line("octocat/app"));
+    fireEvent.click(screen.getByRole("button", { name: "Add remote" }));
+    await flush();
+    await flush();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(notices.notifyError).not.toHaveBeenCalled();
+    const shown = screen.getByText(message);
+    expect(shown.className).toContain("text-danger");
+    if (about === "name") {
+      expect(ghName().getAttribute("aria-describedby")).toBe(shown.id);
+      fireEvent.change(ghName(), { target: { value: "upstream" } });
+    } else {
+      expect(shown).toBe(chosenLine());
+      expect(ghName().getAttribute("aria-describedby")).toBeNull();
+      fireEvent.click(line("octocat/dotfiles"));
+    }
+    expect(screen.queryByText(message)).toBeNull();
+  });
+
+  test("a choice and a typed name survive changing tab and coming back", async () => {
+    await openGithub({ taken: ["origin"] });
+    fireEvent.click(line("octocat/dotfiles"));
+    fireEvent.change(ghName(), { target: { value: "mine" } });
+    fireEvent.click(tab("URL"));
+    // Hidden while URL is shown, and kept.
+    expect((chosenLine().closest("[role=tabpanel]") as HTMLElement).hidden).toBe(true);
+    expect(screen.queryByRole("textbox", { name: "Filter repositories" })).toBeNull();
+    fireEvent.click(tab("GitHub"));
+    expect(chosenLine().textContent).toBe("octocat/dotfiles on GitHub");
+    expect(line("octocat/dotfiles").getAttribute("aria-current")).toBe("true");
+    expect(ghName().value).toBe("mine");
+  });
+
+  test("the account disconnecting while the tab is shown: the list goes, and nothing can be added", async () => {
+    await openGithub();
+    fireEvent.click(line("octocat/app"));
+    act(() => accountSignedOut());
+    expect(screen.queryByRole("textbox", { name: "Filter repositories" })).toBeNull();
+    expect(screen.getByText("Connect to GitHub to choose from your repositories.")).toBeTruthy();
     expect(commands.githubReposCancel).toHaveBeenCalledWith(1);
+    expect((screen.getByRole("button", { name: "Add remote" }) as HTMLButtonElement).disabled).toBe(true);
+    // Connected again: nothing is chosen from before.
+    act(() => tellAccount(CONNECTED));
+    await flush();
+    await flush();
+    expect(lines().every((l) => l.getAttribute("aria-current") === null)).toBe(true);
+    expect((screen.getByRole("button", { name: "Add remote" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  test("an empty name is filled by the rule for a new remote: origin when it is free", async () => {
-    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
-    await flush();
-    fireEvent.change(nameField(), { target: { value: "" } });
-    await pickApp();
-    expect(nameField().value).toBe("origin");
+  test("GitHub refusing the listing: its sentence in the list, and the status read again", async () => {
+    const message = "GitHub no longer accepts this sign-in. Connect again.";
+    commands.githubReposRead.mockResolvedValue(page([], { Failed: { problem: "SignedOut", message } }));
+    await openGithub();
+    expect(screen.getByRole("alert").textContent).toBe(message);
+    expect(commands.githubStatus).toHaveBeenCalledTimes(2);
+    expect((screen.getByRole("button", { name: "Add remote" }) as HTMLButtonElement).disabled).toBe(true);
+  });
 
-    cleanup();
-    render(<AddRemoteDialog bench={bench} taken={["origin"]} onClose={() => {}} />);
+  test.each([
+    ["SignedOut", "GitHub no longer accepts this sign-in. Connect again.", { ...CONNECTED, connected: false, login: null, can_list: false }, "Connect to GitHub to choose from your repositories.", "Connect…"],
+    ["NoPermission", "memegit cannot list your repositories yet. Connect again in the GitHub section of Settings.", { ...CONNECTED, can_list: false }, "memegit cannot list your repositories yet.", "Connect again"],
+  ])("GitHub refusing the listing (%s): the status read again moves the tab to its sentence", async (problem, message, after, sentence, button) => {
+    commands.githubReposRead.mockResolvedValue(page([], { Failed: { problem, message } }));
+    commands.githubStatus.mockResolvedValueOnce(CONNECTED).mockResolvedValue(after);
+    await openGithub();
     await flush();
-    await pickApp();
-    expect(nameField().value).toBe("");
+    expect(commands.githubStatus).toHaveBeenCalledTimes(2);
+    const panel = screen.getByRole("tabpanel");
+    expect(within(panel).getByText(sentence)).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: button })).toBeTruthy();
+    expect(within(panel).queryByRole("textbox", { name: "Filter repositories" })).toBeNull();
+    expect((within(panel).getByRole("button", { name: "Add remote" }) as HTMLButtonElement).disabled).toBe(true);
+  });
 
-    cleanup();
-    render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} />);
-    await flush();
-    fireEvent.change(nameField(), { target: { value: "mine" } });
-    await pickApp();
-    expect(nameField().value).toBe("mine");
+  describe("the fork box", () => {
+    test("with a GitHub remote and none of the login's: the sentence names OWNER/REPO, and Fork and add remote… closes and asks for the fork dialog for that remote", async () => {
+      const onClose = vi.fn();
+      const onFork = vi.fn();
+      await openGithub({ b: benchWith([{ name: "origin", address: "https://github.com/up/app.git" }]), taken: ["origin"], onClose, onFork });
+      expect(commands.githubRemoteCheck).toHaveBeenCalledWith("https://github.com/up/app.git");
+      expect(screen.getByText("Fork up/app on GitHub and add your fork as a remote.")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Fork and add remote…" }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onFork).toHaveBeenCalledWith("origin");
+    });
+
+    test("not shown with no GitHub remote, nor when a remote already points at the login's repository", async () => {
+      await openGithub({ b: benchWith([{ name: "origin", address: "https://gitlab.com/up/app.git" }]), taken: ["origin"] });
+      expect(screen.queryByText(FORK_LINE)).toBeNull();
+      expect(commands.githubRemoteCheck).not.toHaveBeenCalled();
+      cleanup();
+      await openGithub({
+        b: benchWith([
+          { name: "origin", address: "https://github.com/up/app.git" },
+          { name: "mine", address: "git@github.com:OctoCat/app.git" },
+        ]),
+        taken: ["origin", "mine"],
+      });
+      expect(screen.queryByText(FORK_LINE)).toBeNull();
+    });
+
+    test("for the active remote when it is on GitHub, else the first GitHub remote", async () => {
+      const onFork = vi.fn();
+      const remotes = [
+        { name: "a", address: "https://gitlab.com/x/y.git" },
+        { name: "b", address: "https://github.com/bee/app.git" },
+        { name: "c", address: "https://github.com/sea/app.git" },
+      ];
+      await openGithub({ b: benchWith(remotes, "c"), taken: ["a", "b", "c"], onFork });
+      expect(screen.getByText("Fork sea/app on GitHub and add your fork as a remote.")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Fork and add remote…" }));
+      expect(onFork).toHaveBeenLastCalledWith("c");
+      cleanup();
+      await openGithub({ b: benchWith(remotes, "a"), taken: ["a", "b", "c"], onFork });
+      expect(screen.getByText("Fork bee/app on GitHub and add your fork as a remote.")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Fork and add remote…" }));
+      expect(onFork).toHaveBeenLastCalledWith("b");
+    });
+
+    test("Fork and add remote… is disabled while a write runs, and the tab says which", async () => {
+      let finish = () => {};
+      const onFork = vi.fn();
+      await openGithub({ b: benchWith([{ name: "origin", address: "https://github.com/up/app.git" }]), taken: ["origin"], onFork });
+      const fork = screen.getByRole("button", { name: "Fork and add remote…" }) as HTMLButtonElement;
+      expect(fork.disabled).toBe(false);
+      act(() => void runWrite(REPO, "Fetching app", () => new Promise<void>((r) => (finish = r))));
+      expect(fork.disabled).toBe(true);
+      expect(within(screen.getByRole("tabpanel")).getByText("Wait for “Fetching app” to finish.")).toBeTruthy();
+      fireEvent.click(fork);
+      expect(onFork).not.toHaveBeenCalled();
+      await act(async () => finish());
+      expect(fork.disabled).toBe(false);
+    });
+
+    test("names in the sentence go through oneLine", async () => {
+      commands.githubRemoteCheck.mockResolvedValue({ owner: "up", repo: "app\u202e" });
+      await openGithub({ b: benchWith([{ name: "origin", address: "https://github.com/up/app.git" }]), taken: ["origin"] });
+      expect(screen.getByText("Fork up/app[U+202E] on GitHub and add your fork as a remote.")).toBeTruthy();
+    });
+
+    test("not shown in the URL tab, and no address asked of the core while only URL was shown", async () => {
+      render(<AddRemoteDialog bench={benchWith([{ name: "origin", address: "https://github.com/up/app.git" }])} taken={["origin"]} onClose={() => {}} onFork={() => {}} />);
+      await flush();
+      await flush();
+      expect(screen.queryByText(FORK_LINE)).toBeNull();
+      expect(commands.githubRemoteCheck).not.toHaveBeenCalled();
+    });
   });
 });
