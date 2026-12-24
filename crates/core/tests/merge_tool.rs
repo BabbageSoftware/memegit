@@ -304,6 +304,53 @@ async fn a_tool_that_cannot_start_is_told_in_the_apps_words_only_when_that_is_ce
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_variant_of_a_tool_git_knows_is_not_refused_as_unknown() {
+    // Git runs `bc3` and `gvimdiff2` with its `bc` and `gvimdiff` scripts. Their programs
+    // are not on this PATH, so Git itself says it did not find them; no tool runs.
+    let (repo, _) = conflicted("#!/bin/sh\nexit 0\n");
+    let (writer, oplog) = writer_with_path(&repo, "/usr/bin:/bin");
+    for tool in ["bc3", "gvimdiff2"] {
+        repo.git(&["config", "merge.tool", tool]);
+        let e = writer.conflict_merge_tool("a.txt", tool).await.unwrap_err();
+        assert_eq!(
+            e.message,
+            format!(
+                "{tool} could not be started: Git did not find its program. Check that it is \
+                 installed and on the PATH a terminal has."
+            ),
+            "{tool}"
+        );
+        assert_eq!(top_names(&repo), FILES, "{tool}");
+    }
+    assert_eq!(mergetool_runs(&oplog), 2);
+    assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn git_mergetool_ended_by_a_signal_leaves_no_copy_and_never_loses_the_file() {
+    let (repo, marks) = conflicted("#!/bin/sh\nprintf 'resolved\\n' > \"$1\"\n");
+    // `git mergetool`'s own shell is killed between its move of the file to the backup
+    // and the copy back (this `cp` is its child): `git` ends with 128 + 9.
+    let bin = marks.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    write_executable(
+        &bin.join("cp"),
+        "#!/bin/sh\ncase \"$2\" in *_BACKUP_*) kill -9 $PPID; exit 1;; esac\nexec /bin/cp \"$@\"\n",
+    );
+    let before = repo.read("a.txt");
+    let (writer, _) = writer_with_path(&repo, &format!("{}:/usr/bin:/bin", bin.display()));
+    let e = writer
+        .conflict_merge_tool("a.txt", "fake")
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::GitFailed);
+    assert_eq!(e.message, "git mergetool ended before fake closed.");
+    assert_eq!(repo.read("a.txt"), before);
+    assert_eq!(top_names(&repo), FILES);
+    assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn what_a_tool_prints_never_makes_it_a_start_failure() {
     // A tool whose own words read like a start failure, then fails: closed without
     // resolving, as any other failure.
