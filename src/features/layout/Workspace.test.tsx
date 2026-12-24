@@ -52,7 +52,7 @@ const { listeners, event } = vi.hoisted(() => {
 });
 vi.mock("../../ipc/bindings", () => ({
   commands,
-  events: { stepsChanged: { listen: () => Promise.resolve(() => {}) }, graphProgress: event("progress"), repoChanged: event("changed"), repoGone: event("gone") },
+  events: { stepsChanged: event("steps"), graphProgress: event("progress"), repoChanged: event("changed"), repoGone: event("gone") },
 }));
 vi.mock("../../measure/measure", () => ({
   markFirstGraphRows: vi.fn(),
@@ -62,12 +62,18 @@ vi.mock("../../measure/measure", () => ({
   stageIfMeasuring: vi.fn(),
   stagedListPainted: vi.fn(),
 }));
+// The workspace calls `backAction` once a render: its calls count the workspace's renders.
+vi.mock("../actions/appActions", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../actions/appActions")>();
+  return { ...real, backAction: vi.fn(real.backAction) };
+});
 vi.mock("../diff/DiffEditor", () => ({
   default: ({ text }: { text: string }) => <pre data-testid="diff-editor">{text}</pre>,
   TextEditor: () => <div data-testid="text-editor" />,
 }));
 
-import { viewActions } from "../actions/appActions";
+import { backAction, viewActions } from "../actions/appActions";
+import { paletteActions } from "../actions/paletteActions";
 import { workspaceContext } from "../actions/context";
 import { ROW_HEIGHT } from "../graph/draw";
 import { gatedWrite } from "./gatedWrite";
@@ -76,6 +82,7 @@ import { resetViews, saveView, viewOf } from "./viewState";
 import { writeInFlight } from "./writeGate";
 import { forgetPriority } from "../priority/priority";
 import { Workspace } from "./Workspace";
+import { forgetOpenedForTests } from "../working/useWorkingRow";
 import { loadEditor } from "../diff/editorChunk";
 
 // The editor chunk loads once before the tests: a test's first `diff-editor` then does not
@@ -105,7 +112,10 @@ async function emit(name: string, payload: unknown) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // The steps store listens once for the whole file: its listener stays.
+  const steps = listeners.map.get("steps");
   listeners.map.clear();
+  if (steps) listeners.map.set("steps", steps);
   frames = [];
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
   vi.stubGlobal("cancelAnimationFrame", () => {});
@@ -1610,5 +1620,504 @@ describe("right-clicking the workspace", () => {
       }
       expect(screen.getByRole("separator", { name }).getAttribute("aria-valuenow"), name).toBe(before);
     }
+  });
+});
+
+describe("the working row steps aside (spec, Part 4)", () => {
+  const CLEAN = { staged: [], unstaged: [], conflicted: [], in_progress: null };
+  const DIRTY = STATUS;
+  const OP = { ...CLEAN, in_progress: "Merge" };
+  const HEAD = oidOf(0);
+  const local = (name: string, i: number, head = false) => ({ name, oid: oidOf(i), upstream: null, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: head });
+  const refsAt = (head: object, mainAt = 0) => ({
+    head,
+    locals: [local("feat/x", 300), local("main", mainAt, true)],
+    remotes: [],
+    tags: [],
+    stashes: [],
+    remote_names: [],
+    active_remote: null,
+    worktrees: [],
+  });
+  const at = (index: number) => index * ROW_HEIGHT + 5;
+  const rowButton = () => screen.queryByRole("button", { name: /^Working changes/ });
+  const selected = (id = 7) => viewOf(id).selectedOid;
+  /** Sets the status the next read answers, and sends the change that reads it. */
+  async function statusNow(s: object, id = 7) {
+    commands.status.mockResolvedValue(s);
+    await emit("changed", { id, scopes: ["Worktree"] });
+    await act(async () => {});
+  }
+  async function open(id = 7) {
+    render(<Workspace repoId={id} onError={() => {}} />);
+    await screen.findByRole("region", { name: "History" });
+    await frame();
+    await frame();
+    await act(async () => {});
+  }
+
+  beforeEach(() => {
+    forgetOpenedForTests();
+    // A context that draws nothing, so the graph loads the rows in view and a click selects.
+    const ctx = new Proxy({}, { get: (_t, name) => (name === "measureText" ? (t: string) => ({ width: t.length * 7 }) : () => {}), set: () => true });
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    commands.refsList.mockResolvedValue(refsAt({ Branch: "main" }));
+    commands.status.mockResolvedValue(CLEAN);
+  });
+
+  test("not in the document when clean and a commit is selected: the graph's scroller starts where the row was", async () => {
+    saveView(7, { selectedOid: oidOf(3) });
+    await open();
+    expect(rowButton()).toBeNull();
+    // The heading line, then the graph: between them only the row's live region, which takes no room.
+    const heading = screen.getByRole("separator", { name: "Resize branch column" }).parentElement!;
+    const live = heading.nextElementSibling as HTMLElement;
+    expect(live.getAttribute("aria-live")).toBe("polite");
+    expect(live.className).toBe("sr-only");
+    expect(live.nextElementSibling!.contains(graph())).toBe(true);
+  });
+
+  test("there with files, with an operation, while nothing is selected", async () => {
+    saveView(7, { selectedOid: oidOf(3) });
+    commands.status.mockResolvedValue(DIRTY);
+    await open();
+    expect(rowButton()!.getAttribute("aria-label")).toBe("Working changes: 1 changed");
+    await statusNow(OP);
+    expect(rowButton()!.getAttribute("aria-label")).toBe("Working changes: Merge in progress");
+    await statusNow(CLEAN);
+    expect(rowButton()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "← Working changes" }));
+    expect(rowButton()!.getAttribute("aria-label")).toBe("Working changes: no changes");
+  });
+
+  test("not there before the first status, even with nothing selected", async () => {
+    const status = held<typeof CLEAN>();
+    commands.status.mockReturnValue(status.promise);
+    await open();
+    expect(rowButton()).toBeNull();
+    expect(screen.getByRole("complementary", { name: "Working changes" })).toBeTruthy();
+  });
+
+  test("a repository opened clean selects HEAD's commit by id, and nothing scrolls", async () => {
+    await open();
+    expect(selected()).toBe(HEAD);
+    expect(rowButton()).toBeNull();
+    expect(graph().scrollTop).toBe(0);
+    expect(await screen.findByText("message of 0")).toBeTruthy();
+  });
+
+  test("a detached HEAD's commit is selected the same way, even one the graph shows no row for", async () => {
+    const away = "f".repeat(40);
+    commands.refsList.mockResolvedValue(refsAt({ Detached: away }));
+    await open();
+    expect(selected()).toBe(away);
+    expect(screen.getByRole("complementary", { name: "Commit details" })).toBeTruthy();
+    expect(graph().scrollTop).toBe(0);
+  });
+
+  test("a repository opened with files keeps the working changes; going clean then selects HEAD's commit", async () => {
+    commands.status.mockResolvedValue(DIRTY);
+    await open();
+    expect(selected()).toBeNull();
+    expect(rowButton()).not.toBeNull();
+    await statusNow(DIRTY);
+    expect(selected()).toBeNull();
+    await statusNow(CLEAN);
+    expect(selected()).toBe(HEAD);
+    expect(rowButton()).toBeNull();
+  });
+
+  test("the selection stays while an operation is in progress, even with no files", async () => {
+    commands.status.mockResolvedValue({ ...DIRTY, in_progress: "Rebase" });
+    await open();
+    await statusNow(OP);
+    expect(selected()).toBeNull();
+    expect(rowButton()!.getAttribute("aria-label")).toBe("Working changes: Merge in progress");
+  });
+
+  test("an empty repository keeps the working changes and the row", async () => {
+    commands.refsList.mockResolvedValue({ ...refsAt({ Unborn: "main" }), locals: [] });
+    await open();
+    expect(selected()).toBeNull();
+    expect(rowButton()!.textContent).toContain("No changes");
+    expect(screen.getByRole("complementary", { name: "Working changes" })).toBeTruthy();
+  });
+
+  test("an amend from the commit box that leaves the tree clean selects the new HEAD commit", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "← Working changes" }));
+    expect(rowButton()).not.toBeNull();
+    commands.commit.mockResolvedValue(oidOf(1));
+    const box = screen.getByRole("complementary", { name: "Working changes" });
+    fireEvent.click(within(box).getByRole("checkbox", { name: "Amend last commit" }));
+    await act(async () => {});
+    fireEvent.change(within(box).getByRole("textbox", { name: "Commit summary" }), { target: { value: "reworded" } });
+    fireEvent.click(within(box).getByRole("button", { name: "Amend" }));
+    await act(async () => {});
+    expect(commands.commit).toHaveBeenCalled();
+    // The core says so: its timeline gained the amend, and HEAD is on the new commit.
+    commands.refsList.mockResolvedValue(refsAt({ Branch: "main" }, 1));
+    commands.stepsList.mockResolvedValue({
+      steps: [{ number: 1, kind: "Amend", title: "Amend", started_ms: 0, duration_ms: 1, ok: true, main_entry: null, main_command: null, main_exit_code: null, undo: "Ready", waiting: null }],
+      target: { Nothing: { older: false } },
+    } as never);
+    await emit("steps", { id: 7 });
+    await act(async () => {});
+    await act(async () => {});
+    expect(selected()).toBe(oidOf(1));
+    expect(rowButton()).toBeNull();
+  });
+
+  test("← Working changes, Commit…, Amend last commit… and a file's diff show the row on a clean tree until a commit is selected", async () => {
+    commands.diffWorktreeFile.mockResolvedValue(WORKTREE_DIFF);
+    await open();
+    expect(rowButton()).toBeNull();
+    const ask: (() => void)[] = [
+      () => fireEvent.click(screen.getByRole("button", { name: "← Working changes" })),
+      () => workspaceContext()!.focusCommitBox(),
+      () => workspaceContext()!.toggleAmend(),
+      () => workspaceContext()!.showFileDiff("Unstaged", "w.txt"),
+    ];
+    for (const each of ask) {
+      act(each);
+      await act(async () => {});
+      expect(rowButton()).not.toBeNull();
+      expect(selected()).toBeNull();
+      // A click on a commit selects it: the row goes.
+      act(() => workspaceContext()!.graph()!.focus());
+      fireEvent.click(graph(), { clientX: 400, clientY: at(2) });
+      await frame();
+      if (diffRegion()) fireEvent.keyDown(diffRegion()!, { key: "Escape" });
+      if (selected() === null) {
+        fireEvent.click(graph(), { clientX: 400, clientY: at(2) });
+        await frame();
+      }
+      expect(selected()).toBe(oidOf(2));
+      expect(rowButton()).toBeNull();
+    }
+  });
+
+  test("a focused menu entry never shows the row: its sentence is in the heading line, and the live region says it", async () => {
+    commands.forecast.mockResolvedValue({ Adds: { parents: [oidOf(0), oidOf(3)], joins: 1 } });
+    await open();
+    expect(rowButton()).toBeNull();
+    fireEvent.contextMenu(graph(), { clientX: 400, clientY: at(3) });
+    await frame();
+    const menu = screen.getByRole("menu");
+    const pick = within(menu).getByRole("menuitem", { name: /^Cherry-pick/ });
+    act(() => pick.focus());
+    fireEvent.focus(pick);
+    await act(async () => {});
+    expect(commands.forecast).toHaveBeenCalled();
+    expect(rowButton()).toBeNull();
+    const heading = screen.getByRole("separator", { name: "Resize branch column" }).parentElement!;
+    const line = heading.querySelector<HTMLElement>("[data-preview]")!;
+    expect(line.textContent).toMatch(/^Cherry-pick:/);
+    expect(line.className).toContain("text-accent");
+    expect(line.className).toContain("truncate");
+    // The row's live region, in the row's place.
+    const live = heading.nextElementSibling!;
+    expect(live.getAttribute("aria-live")).toBe("polite");
+    expect(live.textContent).toBe(line.textContent);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await act(async () => {});
+    expect(heading.querySelector("[data-preview]")).toBeNull();
+    expect(rowButton()).toBeNull();
+    // The live region stays in the document, empty.
+    expect(heading.nextElementSibling!.getAttribute("aria-live")).toBe("polite");
+    expect(heading.nextElementSibling!.textContent).toBe("");
+  });
+
+  test("an open menu holds the row through status flips; it lands once on close and the selection moves at most once", async () => {
+    commands.status.mockResolvedValue(DIRTY);
+    await open();
+    expect(selected()).toBeNull();
+    fireEvent.contextMenu(graph(), { clientX: 400, clientY: at(3) });
+    await frame();
+    expect(screen.getByRole("menu")).toBeTruthy();
+    const reads = commands.refsList.mock.calls.length;
+    const seen: (string | null)[] = [];
+    for (const s of [CLEAN, DIRTY, CLEAN, DIRTY, CLEAN]) {
+      await statusNow(s);
+      // Held as it was when the menu opened.
+      expect(rowButton()).not.toBeNull();
+      seen.push(selected());
+    }
+    expect(seen).toEqual([HEAD, HEAD, HEAD, HEAD, HEAD]);
+    // One read of HEAD, for the one clean arrival with nothing selected.
+    expect(commands.refsList.mock.calls.length - reads).toBe(1);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await act(async () => {});
+    expect(rowButton()).toBeNull();
+  });
+
+  test("a drag that begins while the row is hidden brings it in, and a drop on it is taken", async () => {
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+    commands.forecast.mockResolvedValue({ Adds: { parents: [oidOf(0), oidOf(300)], joins: 2 } });
+    await open();
+    expect(rowButton()).toBeNull();
+    const line = await screen.findByRole("button", { name: "feat/x" });
+    fireEvent.pointerDown(line, { button: 0, clientX: 10, clientY: 200, pointerId: 1 });
+    fireEvent.pointerMove(line, { clientX: 30, clientY: 200, pointerId: 1, buttons: 1 });
+    await act(async () => {});
+    // The row came with the drag; its box is read where the pointer is now.
+    const row = rowButton()!;
+    expect(row.getAttribute("data-drop")).toBe("ready");
+    row.getBoundingClientRect = () => new DOMRect(200, 50, 600, ROW_HEIGHT);
+    const onRow = { clientX: 300, clientY: 60 };
+    fireEvent.pointerMove(line, { ...onRow, pointerId: 1, buttons: 1 });
+    fireEvent.pointerUp(line, { ...onRow, pointerId: 1 });
+    await act(async () => {});
+    expect(screen.getByRole("menu", { name: "feat/x and main" })).toBeTruthy();
+    // Held through the drop menu.
+    expect(rowButton()).toBe(row);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await act(async () => {});
+    expect(rowButton()).toBeNull();
+    fireEvent.pointerDown(document.body);
+  });
+
+  test("a status, a drag target or a step that changes none of the row's facts renders the row, not the workspace", async () => {
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+    commands.forecast.mockResolvedValue({ Adds: { parents: [oidOf(0), oidOf(300)], joins: 2 } });
+    const changed = (n: number) => ({ ...CLEAN, unstaged: Array.from({ length: n }, (_, i) => ({ path: `f${i}.txt`, old_path: null, kind: "Modified" })) });
+    commands.status.mockResolvedValue(changed(3));
+    await open();
+    const renders = () => vi.mocked(backAction).mock.calls.length;
+
+    // 3 files, then 4: the row says so; the workspace does not render.
+    let before = renders();
+    await statusNow(changed(4));
+    expect(rowButton()!.getAttribute("aria-label")).toBe("Working changes: 4 changed");
+    expect(renders()).toBe(before);
+
+    // A step that is not a successful commit or amend.
+    commands.stepsList.mockResolvedValue({
+      steps: [{ number: 1, kind: "Stage", title: "Stage", started_ms: 0, duration_ms: 1, ok: true, main_entry: null, main_command: null, main_exit_code: null, undo: "Ready", waiting: null }],
+      target: { Nothing: { older: false } },
+    } as never);
+    await emit("steps", { id: 7 });
+    await act(async () => {});
+    expect(renders()).toBe(before);
+
+    // A drag that offers the row, moving between targets: once offered, nothing renders here.
+    const line = await screen.findByRole("button", { name: "feat/x" });
+    fireEvent.pointerDown(line, { button: 0, clientX: 10, clientY: 200, pointerId: 1 });
+    fireEvent.pointerMove(line, { clientX: 30, clientY: 200, pointerId: 1, buttons: 1 });
+    await act(async () => {});
+    const row = rowButton()!;
+    expect(row.getAttribute("data-drop")).toBe("ready");
+    row.getBoundingClientRect = () => new DOMRect(200, 50, 600, ROW_HEIGHT);
+    before = renders();
+    for (const at of [{ clientX: 300, clientY: 60 }, { clientX: 30, clientY: 200 }, { clientX: 300, clientY: 60 }]) {
+      fireEvent.pointerMove(line, { ...at, pointerId: 1, buttons: 1 });
+      await act(async () => {});
+    }
+    expect(row.getAttribute("data-drop")).toBe("over");
+    expect(renders()).toBe(before);
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.blur(window);
+    fireEvent.pointerDown(document.body);
+  });
+
+  describe("HEAD's commit selected, then HEAD moves (a reset outside the app)", () => {
+    const NEW_HEAD = oidOf(1);
+    /** The graph answers: generation 1, where the old HEAD commit is no longer; complete. */
+    async function graphAnswers() {
+      commands.graphLen.mockResolvedValue({ generation: 1, known: 100_000, complete: true });
+      commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+        Promise.resolve({ generation: 1, rows: Array.from({ length: end - start }, (_, i) => row(start + i + 1)) }),
+      );
+      commands.graphIndexOf.mockImplementation((_id: number, oid: string) =>
+        Promise.resolve({ generation: 1, index: oid === HEAD ? null : Number(oid) - 1 }),
+      );
+      await emit("progress", { id: 7, generation: 1, known: 100_000, complete: true, truncated: false, scope: "All", limit: 100_000, email: null });
+      await frame();
+      await frame();
+      await act(async () => {});
+    }
+    /** The references answer: HEAD is `head`. */
+    async function refsAnswer(head = refsAt({ Branch: "main" }, 1)) {
+      commands.refsList.mockResolvedValue(head);
+      await emit("changed", { id: 7, scopes: ["Refs"] });
+      await act(async () => {});
+      await act(async () => {});
+    }
+    const detailsOf = (oid: string) => commands.commitDetails.mock.calls.filter((c) => c[1] === oid).length;
+
+    test("the graph answers first, then the references: the new HEAD commit is selected, once", async () => {
+      await open();
+      expect(selected()).toBe(HEAD);
+      await graphAnswers();
+      expect(selected()).toBe(HEAD);
+      await refsAnswer();
+      expect(selected()).toBe(NEW_HEAD);
+      expect(rowButton()).toBeNull();
+      expect(await screen.findByText("message of 1")).toBeTruthy();
+      expect(detailsOf(NEW_HEAD)).toBe(1);
+    });
+
+    test("the references answer first, then the graph: the new HEAD commit is selected, once", async () => {
+      await open();
+      expect(selected()).toBe(HEAD);
+      await refsAnswer();
+      expect(selected()).toBe(HEAD);
+      await graphAnswers();
+      expect(selected()).toBe(NEW_HEAD);
+      expect(rowButton()).toBeNull();
+      expect(await screen.findByText("message of 1")).toBeTruthy();
+      expect(detailsOf(NEW_HEAD)).toBe(1);
+    });
+
+    test("with files in the tree, in either order, no commit is selected and the row is shown", async () => {
+      for (const graphFirst of [true, false]) {
+        cleanup();
+        resetViews();
+        commands.graphLen.mockResolvedValue({ generation: 0, known: 100_000, complete: true });
+        commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+          Promise.resolve({ generation: 0, rows: Array.from({ length: end - start }, (_, i) => row(start + i)) }),
+        );
+        commands.graphIndexOf.mockImplementation((_id: number, oid: string) => Promise.resolve({ generation: 0, index: Number(oid) }));
+        commands.refsList.mockResolvedValue(refsAt({ Branch: "main" }));
+        commands.status.mockResolvedValue(DIRTY);
+        await open();
+        fireEvent.click(graph(), { clientX: 400, clientY: at(0) });
+        await frame();
+        expect(selected()).toBe(HEAD);
+        if (graphFirst) {
+          await graphAnswers();
+          await refsAnswer();
+        } else {
+          await refsAnswer();
+          await graphAnswers();
+        }
+        expect(selected()).toBeNull();
+        expect(rowButton()!.getAttribute("aria-label")).toBe("Working changes: 1 changed");
+      }
+    });
+
+    /** Graph, then references, with the status read they start still out; it then answers `after`. */
+    async function graphRefsThenStatus(after: object, between?: () => Promise<void>) {
+      await open();
+      expect(selected()).toBe(HEAD);
+      await graphAnswers();
+      const status = held<object>();
+      commands.status.mockReturnValue(status.promise);
+      await refsAnswer();
+      await between?.();
+      await act(async () => status.resolve(after));
+      await act(async () => {});
+    }
+
+    test("a reset that leaves files: graph, references, then the status: no commit selected, the working changes shown", async () => {
+      await graphRefsThenStatus(DIRTY);
+      expect(selected()).toBeNull();
+      expect(rowButton()!.getAttribute("aria-label")).toBe("Working changes: 1 changed");
+      expect(screen.getByRole("complementary", { name: "Working changes" })).toBeTruthy();
+    });
+
+    test("a reset that leaves the tree clean, then a file edited later than the window: the new HEAD commit stays selected, the row comes in", async () => {
+      const real = performance.now.bind(performance);
+      let later = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => real() + later);
+      await open();
+      await graphAnswers();
+      await refsAnswer();
+      expect(selected()).toBe(NEW_HEAD);
+      expect(rowButton()).toBeNull();
+      // The person edits a file well after the reset: their own change, not the reset's.
+      later = 5_001;
+      await statusNow(DIRTY);
+      expect(selected()).toBe(NEW_HEAD);
+      expect(rowButton()!.getAttribute("aria-label")).toBe("Working changes: 1 changed");
+    });
+
+    test("a reset that leaves the tree clean: graph, references, and a clean status the store does not send again: the new HEAD commit stays selected, once", async () => {
+      await graphRefsThenStatus(CLEAN);
+      expect(selected()).toBe(NEW_HEAD);
+      expect(rowButton()).toBeNull();
+      expect(await screen.findByText("message of 1")).toBeTruthy();
+      expect(detailsOf(NEW_HEAD)).toBe(1);
+    });
+
+    test("a commit the person clicks between the references and the status stays selected whatever the status says", async () => {
+      await graphRefsThenStatus(DIRTY, async () => {
+        fireEvent.click(graph(), { clientX: 400, clientY: at(2) });
+        await frame();
+        expect(selected()).toBe(oidOf(3));
+      });
+      expect(selected()).toBe(oidOf(3));
+      expect(rowButton()).not.toBeNull();
+    });
+
+    test("HEAD left with no commit (an empty branch): no commit is selected", async () => {
+      await open();
+      expect(selected()).toBe(HEAD);
+      await graphAnswers();
+      await refsAnswer({ ...refsAt({ Unborn: "main" }), locals: [] });
+      expect(selected()).toBeNull();
+      expect(rowButton()!.textContent).toContain("No changes");
+    });
+  });
+
+  test("Up from the graph's first row focuses the row only when it is shown", async () => {
+    await open();
+    expect(selected()).toBe(HEAD);
+    graph().focus();
+    fireEvent.click(graph(), { clientX: 400, clientY: at(0) });
+    await frame();
+    fireEvent.keyDown(graph(), { key: "ArrowUp" });
+    await act(async () => {});
+    expect(rowButton()).toBeNull();
+    expect(selected()).toBe(HEAD);
+    expect(document.activeElement).toBe(graph());
+
+    cleanup();
+    commands.status.mockResolvedValue(DIRTY);
+    await open(8);
+    graph().focus();
+    fireEvent.click(graph(), { clientX: 400, clientY: at(0) });
+    await frame();
+    expect(selected(8)).toBe(HEAD);
+    fireEvent.keyDown(graph(), { key: "ArrowUp" });
+    await act(async () => {});
+    expect(selected(8)).toBeNull();
+    expect(document.activeElement).toBe(rowButton());
+  });
+
+  test("the commit HEAD points at has Amend last commit… on its menu, other commits do not; choosing it opens the working changes with Amend on", async () => {
+    await open();
+    fireEvent.contextMenu(graph(), { clientX: 400, clientY: at(1) });
+    await frame();
+    expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: "Amend last commit…" })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    fireEvent.contextMenu(graph(), { clientX: 400, clientY: at(0) });
+    await frame();
+    const item = within(screen.getByRole("menu")).getByRole("menuitem", { name: "Amend last commit…" });
+    fireEvent.pointerDown(item);
+    fireEvent.click(item);
+    await act(async () => {});
+    await act(async () => {});
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(selected()).toBeNull();
+    expect(rowButton()).not.toBeNull();
+    const box = screen.getByRole("complementary", { name: "Working changes" });
+    expect((within(box).getByRole("checkbox", { name: "Amend last commit" }) as HTMLInputElement).checked).toBe(true);
+    expect(within(box).getByRole("button", { name: "Amend" })).toBeTruthy();
+  });
+
+  test("the palette keeps one Amend last commit…, HEAD's commit selected or not", async () => {
+    await open();
+    expect(selected()).toBe(HEAD);
+    await frame();
+    // HEAD's commit's own entries are listed, without a second amend.
+    expect(paletteActions(null, workspaceContext()).some((e) => e.id === "commit.cherryPick")).toBe(true);
+    const amends = () => paletteActions(null, workspaceContext()).filter((e) => e.id === "changes.amend");
+    expect(amends()).toHaveLength(1);
+    expect(amends()[0]).toMatchObject({ label: "Amend last commit…", preview: "CommitAmend" });
   });
 });

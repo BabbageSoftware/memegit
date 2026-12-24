@@ -105,6 +105,24 @@ export function useSteps(repoId: RepoId | null): StepList | null {
   return list;
 }
 
+/**
+ * Calls `cb` with `repoId`'s steps whenever a new list is held (read when not held, as
+ * `useSteps`), without a render; returns the function that stops.
+ */
+export function followSteps(repoId: RepoId, cb: (list: StepList) => void): () => void {
+  let seen: StepList | null = null;
+  const look = () => {
+    const list = entries.get(repoId)?.list ?? null;
+    if (list === null || list === seen) return;
+    seen = list;
+    cb(list);
+  };
+  const stop = subscribeSteps(look);
+  want(repoId);
+  look();
+  return stop;
+}
+
 /** What is held now for `repoId`, without asking the core (the palette). */
 export function stepsOf(repoId: RepoId): StepList | null {
   return entries.get(repoId)?.list ?? null;

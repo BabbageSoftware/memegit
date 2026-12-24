@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { GraphRow, RefLabel } from "../../ipc/bindings";
+import type { BranchInfo_Serialize, GraphRow, RefLabel, Refs_Serialize } from "../../ipc/bindings";
 import { currentBranch, drawGraph, fullLabels, hiddenLabels, labelAt, PAD, paintColour, pillAt, PILL_STYLES, REFS_MIN, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme } from "./draw";
-import { MARK_GAP, MARK_SIZE, marksFor, type RemoteMarks } from "./remoteMarks";
+import { MARK_GAP, MARK_SIZE, marksFor, pillMarks, type BranchMarks, type PillMarks } from "./remoteMarks";
 
 const local = (name: string): RefLabel => ({ name, kind: "Local" });
 const HEAD: RefLabel = { name: "HEAD", kind: "Head" };
 const tag = (name: string): RefLabel => ({ name, kind: "Tag" });
 const remote = (name: string): RefLabel => ({ name, kind: "Remote" });
+
+/** Marks for these local branches alone: nothing folds, no remote label has a known server. */
+const localMarks = (entries: [string, BranchMarks][]): PillMarks => ({ local: new Map(entries), foldsInto: new Map(), kindOf: new Map() });
 
 function row(refs: RefLabel[]): GraphRow {
   return { oid: "0".repeat(40), lane: 0, color: 0, edges: [], is_merge: false, summary: "s", author: "a", time: 0, refs };
@@ -189,7 +192,7 @@ test("the rows of a run are filled as the selected row is; a row between them th
 describe("a local branch on a remote carries its server's icons", () => {
   const github = { remote: "origin", server: { kind: "github" as const, host: "github.com" } };
   const other = { remote: "mirror", server: { kind: "other" as const, host: null } };
-  const marks = new Map([
+  const marks = localMarks([
     ["main", marksFor([github])],
     ["fix", marksFor([github, other])],
     ["2026-12-21-memegit-look", marksFor([github])],
@@ -199,7 +202,7 @@ describe("a local branch on a remote carries its server's icons", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   /** Draws a one-row graph; records texts, and each mark drawn as the path's first characters and its x. */
-  function frame(r: GraphRow, refsWidth: number, current: CurrentBranch | null, m: RemoteMarks | null) {
+  function frame(r: GraphRow, refsWidth: number, current: CurrentBranch | null, m: PillMarks | null) {
     vi.stubGlobal(
       "Path2D",
       class {
@@ -262,8 +265,9 @@ describe("a local branch on a remote carries its server's icons", () => {
     expect(drawnMarks[1].x - drawnMarks[0].x).toBe(one);
   });
 
-  test("a branch on no remote, and remote branches, tags and worktrees of the same name, carry none", () => {
-    const r = row([local("wip"), remote("main"), tag("main"), { name: "main", kind: "Worktree" }]);
+  test("a branch on no remote, and tags and worktrees of the same name, carry none", () => {
+    // A remote branch's pill carries its own server's icon, first: see "a remote branch's pill".
+    const r = row([local("wip"), tag("main"), { name: "main", kind: "Worktree" }]);
     expect(frame(r, 360, null, marks).drawnMarks).toEqual([]);
     expect(frame(row([local("main")]), 360, null, null).drawnMarks).toEqual([]);
   });
@@ -289,7 +293,7 @@ describe("a local branch on a remote carries its server's icons", () => {
 
   test("more than three kinds: three marks, then the count in the pill", () => {
     const all = (kind: "github" | "gitlab" | "bitbucket" | "other", remote: string) => ({ remote, server: { kind, host: null } });
-    const many = new Map([["main", marksFor([all("gitlab", "a"), all("github", "b"), all("other", "c"), all("bitbucket", "d")])]]);
+    const many = localMarks([["main", marksFor([all("gitlab", "a"), all("github", "b"), all("other", "c"), all("bitbucket", "d")])]]);
     const { texts, drawnMarks } = frame(row([local("main")]), 360, null, many);
     expect(drawnMarks.map((m) => m.d)).toEqual(["m23.60", "M12 .2", "M3.5 2"]);
     expect(texts).toEqual(["main", "+1"]);
@@ -300,7 +304,7 @@ describe("a local branch on a remote carries its server's icons", () => {
     const four = marksFor([all("gitlab", "a"), all("github", "b"), all("other", "c"), all("bitbucket", "d")]);
     const three = marksFor([all("gitlab", "a"), all("github", "b"), all("other", "c")]);
     const LONG = "2026-12-21-memegit-look";
-    const narrow = new Map([
+    const narrow = localMarks([
       [LONG, four],
       ["x", three],
     ]);
@@ -372,5 +376,186 @@ describe("a local branch on a remote carries its server's icons", () => {
     const r = row([local("main"), local("bb"), local("cccccccccccccc")]);
     const text = new TextFitter();
     expect(pillAt(r, PAD + 36 + one + 4 + 22 + 4, 130, null, null, text, marks)).toBe("count");
+  });
+});
+
+describe("a remote branch's pill starts with its server's icon; a local pill folds it on the same commit", () => {
+  const A = "a".repeat(40);
+  const B = "b".repeat(40);
+  const one = MARK_GAP + MARK_SIZE;
+  const GITHUB = "M12 .2";
+  const GLYPH = "M3.5 2";
+  function branch(name: string, oid: string, upstream: string | null): BranchInfo_Serialize {
+    return {
+      name,
+      oid,
+      upstream,
+      upstream_configured: upstream !== null,
+      upstream_remote: upstream === null ? null : upstream.split("/")[0],
+      upstream_branch: null,
+      ahead: 0,
+      behind: 0,
+      is_head: false,
+      worktree: null,
+    };
+  }
+  const github = (name: string) => ({ name, address: `git@github.com:${name}/app.git`, separate_push: false, holds_secret: false });
+  function refsOf(over: Partial<Refs_Serialize>): Refs_Serialize {
+    return {
+      head: { Branch: "main" },
+      locals: [],
+      remotes: [],
+      tags: [],
+      stashes: [],
+      remote_names: ["origin"],
+      active_remote: "origin",
+      unborn_upstream: null,
+      worktrees: [],
+      remote_addresses: [github("origin")],
+      ...over,
+    };
+  }
+  /** `main` and `origin/main` on the same commit, on GitHub. */
+  const same = pillMarks(refsOf({ locals: [branch("main", A, "origin/main")], remotes: [{ name: "origin/main", oid: A }] }));
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Draws a one-row graph; records each text and mark drawn in the branch column, with its x. */
+  function frame(r: GraphRow, refsWidth: number, m: PillMarks | null, current: CurrentBranch | null = null) {
+    vi.stubGlobal(
+      "Path2D",
+      class {
+        constructor(public d: string) {}
+      },
+    );
+    const out: { what: string; x: number; right: number }[] = [];
+    let tx = 0;
+    const ctx = new Proxy(
+      {},
+      {
+        get: (_t, name) => {
+          if (name === "measureText") return (s: string) => ({ width: s.length * 7 });
+          if (name === "fillText") return (s: string, at: number) => at < refsWidth && out.push({ what: s, x: at, right: at + s.length * 7 });
+          if (name === "translate") return (at: number) => (tx = at);
+          if (name === "fill" || name === "stroke") return (p?: { d: string }) => p && out.push({ what: p.d.slice(0, 6), x: tx, right: tx + MARK_SIZE });
+          return () => {};
+        },
+        set: () => true,
+      },
+    ) as unknown as CanvasRenderingContext2D;
+    drawGraph({
+      ctx,
+      width: 800,
+      height: ROW_HEIGHT,
+      dpr: 1,
+      scrollTop: 0,
+      rowCount: 1,
+      row: () => r,
+      selectedOid: null,
+      run: null,
+      theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "13px x" },
+      lanes: 1,
+      now: 0,
+      text: new TextFitter(),
+      ghost: null,
+      refsWidth,
+      current,
+      target: null,
+      marks: m,
+    });
+    return out;
+  }
+
+  test("same commit: one pill, `main` then the icon; the hit test, the hidden count and the card's labels agree", () => {
+    const r = row([local("main"), remote("origin/main")]);
+    const drawn = frame(r, 360, same);
+    expect(drawn.map((d) => d.what)).toEqual(["main", GITHUB]);
+    expect(drawn[1].x).toBe(PAD + 4 + 28 + MARK_GAP);
+    const text = new TextFitter();
+    // The folded pill is the local branch's, all along; past it there is nothing.
+    const end = PAD + 28 + 8 + one;
+    for (let x = PAD; x < end; x++) expect(labelAt(r, x, 360, null, null, text, same)).toEqual(local("main"));
+    for (let x = end; x < 360; x++) expect(pillAt(r, x, 360, null, null, text, same)).toBeNull();
+    expect(hiddenLabels(r, 360, null, text, same)).toBe(false);
+    expect(fullLabels(r, null, same)).toEqual([{ label: local("main"), ticked: false }]);
+    // The current branch's ticked pill folds it too.
+    const ticked = row([HEAD, local("main"), remote("origin/main")]);
+    expect(frame(ticked, 360, same, currentBranch("main")).map((d) => d.what)).toEqual(["✓ main", GITHUB]);
+    expect(hiddenLabels(ticked, 360, currentBranch("main"), text, same)).toBe(false);
+    expect(fullLabels(ticked, currentBranch("main"), same)).toEqual([{ label: local("main"), ticked: true }]);
+  });
+
+  test("a row with only the remote branch: an outlined pill that starts with the icon, then `origin/main`", () => {
+    const r = row([remote("origin/main")]);
+    const drawn = frame(r, 360, same);
+    expect(drawn).toEqual([
+      { what: GITHUB, x: PAD + 4, right: PAD + 4 + MARK_SIZE },
+      { what: "origin/main", x: PAD + 4 + one, right: PAD + 4 + one + 77 },
+    ]);
+    const text = new TextFitter();
+    const w = 77 + 8 + one;
+    expect(labelAt(r, PAD, 360, null, null, text, same)).toEqual(remote("origin/main"));
+    expect(labelAt(r, PAD + w - 1, 360, null, null, text, same)).toEqual(remote("origin/main"));
+    expect(labelAt(r, PAD + w, 360, null, null, text, same)).toBeNull();
+    expect(hiddenLabels(r, 360, null, text, same)).toBe(false);
+    // With no references read yet, the same room, and the generic glyph.
+    expect(frame(r, 360, null).map((d) => d.what)).toEqual([GLYPH, "origin/main"]);
+    expect(labelAt(r, PAD + w - 1, 360, null, null, text, null)).toEqual(remote("origin/main"));
+  });
+
+  test("different commits: the local pill carries no icon, the remote keeps its own pill", () => {
+    const behind = pillMarks(refsOf({ locals: [branch("main", A, "origin/main")], remotes: [{ name: "origin/main", oid: B }] }));
+    // Only possible while the rows are older than the references; drawn whole all the same.
+    expect(frame(row([local("main"), remote("origin/main")]), 360, behind).map((d) => d.what)).toEqual(["main", GITHUB, "origin/main"]);
+    expect(frame(row([local("main")]), 360, behind).map((d) => d.what)).toEqual(["main"]);
+  });
+
+  test("a remote label whose local branch's pill is on another row is drawn, never left out", () => {
+    const r = row([remote("origin/main"), tag("v1")]);
+    expect(frame(r, 360, same).map((d) => d.what)).toEqual([GITHUB, "origin/main", "v1"]);
+    expect(fullLabels(r, null, same).map((l) => l.label)).toEqual([remote("origin/main"), tag("v1")]);
+  });
+
+  test("the narrowest column: a remote pill keeps its icon and shortens its name, then joins the hidden labels whole", () => {
+    const LONG = "origin/2026-12-21-memegit-look";
+    const end = REFS_MIN - PAD;
+    // First on its row: the icon stays, the name is cut.
+    const alone = row([remote(LONG)]);
+    const drawn = frame(alone, REFS_MIN, same);
+    expect(drawn[0]).toEqual({ what: GLYPH, x: PAD + 4, right: PAD + 4 + MARK_SIZE });
+    expect(drawn[1].what.endsWith("…")).toBe(true);
+    for (const d of drawn) expect(d.right, `${d.what} at ${d.x}`).toBeLessThanOrEqual(end);
+    expect(hiddenLabels(alone, REFS_MIN, null, new TextFitter(), same)).toBe(true);
+    // Not first: no room for it whole, so it is counted, icon and all.
+    const after = row([tag("v1"), remote(LONG)]);
+    expect(frame(after, REFS_MIN, same).map((d) => d.what)).toEqual(["v1", "+1"]);
+    expect(pillAt(after, PAD + 14 + 8 + 4, REFS_MIN, null, null, new TextFitter(), same)).toBe("count");
+    // A folded remote is not counted: nothing is hidden beside `main` and its icon.
+    expect(frame(row([local("main"), remote("origin/main")]), REFS_MIN, same).map((d) => d.what)).toEqual(["main", GITHUB]);
+    expect(hiddenLabels(row([local("main"), remote("origin/main")]), REFS_MIN, null, new TextFitter(), same)).toBe(false);
+  });
+
+  test("two remotes on the same server, one behind: one icon on `main`, `fork/main` folded, `origin/main` on its own row with its icon", () => {
+    const m = pillMarks(
+      refsOf({
+        locals: [branch("main", A, "origin/main")],
+        remotes: [
+          { name: "fork/main", oid: A },
+          { name: "origin/main", oid: B },
+        ],
+        remote_names: ["fork", "origin"],
+        remote_addresses: [github("fork"), github("origin")],
+      }),
+    );
+    const here = row([local("main"), remote("fork/main")]);
+    const there = row([remote("origin/main")]);
+    expect(frame(here, 360, m).map((d) => d.what)).toEqual(["main", GITHUB]);
+    expect(frame(there, 360, m).map((d) => d.what)).toEqual([GITHUB, "origin/main"]);
+    const text = new TextFitter();
+    expect(labelAt(here, PAD + 28 + 8 + one + 2, 360, null, null, text, m)).toBeNull();
+    expect(labelAt(there, PAD + 2, 360, null, null, text, m)).toEqual(remote("origin/main"));
+    expect(hiddenLabels(here, 360, null, text, m)).toBe(false);
+    expect(fullLabels(here, null, m)).toEqual([{ label: local("main"), ticked: false }]);
+    expect(m.local.get("main")!.where).toEqual(["On fork (github.com)"]);
   });
 });

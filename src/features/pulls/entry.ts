@@ -16,7 +16,7 @@
  *
  * Another branch's entry is offered on a local branch only when a branch of the active
  * remote is its counterpart (its upstream there, else the same name there: the graph's
- * own rule, `branchRemotes`, decided here for the one branch) and the repository has that
+ * own rule, `counterparts`, decided here for the one branch) and the repository has that
  * remote branch; on a remote branch only of the active remote; never for the branch the
  * current one pushes to.
  */
@@ -60,7 +60,7 @@ export function counterpart(refs: Refs_Serialize, branch: string): string | null
   const name = active === null ? null : nameOnActive(refs, branch);
   if (active === null || name === null) return null;
   const full = `${active}/${name}`;
-  // A remote whose name holds a `/` owns the branches under it, as `branchRemotes` says.
+  // A remote whose name holds a `/` owns the branches under it, as `counterparts` says.
   return refs.remotes.some((r) => r.name === full) && remoteOf(full, refs.remote_names) === active ? name : null;
 }
 

@@ -17,6 +17,7 @@ import { refMenuEntries, switchOnDoubleClick } from "../actions/refActions";
 import type { Action } from "../actions/types";
 import { drawGraph, hiddenLabels, labelText, ROW_HEIGHT, TextFitter } from "../graph/draw";
 import type { Workbench } from "../refs/actions";
+import { HomeIcon, WorktreeIcon } from "../icons/icons";
 import { RefsPanel } from "../refs/RefsPanel";
 import { NewWorktreeDialog } from "./NewWorktreeDialog";
 import { commitsLine, detachedLine, filesLine, RemoveWorktreeDialog, removeButton, submodulesLine } from "./RemoveWorktreeDialog";
@@ -95,9 +96,7 @@ test("WORKTREES is the fifth section: each worktree's folder, branch and chips, 
   expect(groups).toEqual(["Local", "Remote", "Tags", "Stashes", "Worktrees"]);
   const line = (name: string) => within(group).getByText(name).closest<HTMLElement>("[title]")!;
   expect(line("app").getAttribute("title")).toBe("/r/app\nThe main worktree cannot be removed.");
-  expect(line("app").textContent).toContain("here");
   expect(line("app-feat").textContent).toContain("feat");
-  expect(line("app-feat").textContent).not.toContain("here");
   // No branch: the short commit; locked and missing as chips.
   expect(line("app-old").textContent).toContain("ccccccc");
   expect(line("app-old").textContent).toContain("locked");
@@ -111,20 +110,135 @@ test("WORKTREES is the fifth section: each worktree's folder, branch and chips, 
   expect(onAdd).toHaveBeenCalledOnce();
 });
 
-test("the main worktree's line shows the chip main worktree before the others, and its tip says it cannot be removed", async () => {
+test("the main worktree's line has no chip of its own: only locked and missing are chips, and its tip says it cannot be removed", async () => {
   refsNow = { ...REFS, worktrees: [wt({ locked: true, missing: true }), FEAT, LOCKED] };
   commands.refsList.mockResolvedValue(refsNow);
   render(<RefsPanel repoId={1} onJump={() => {}} onAddRemote={() => {}} />);
   const group = await screen.findByRole("group", { name: "Worktrees (3)" });
   const line = (name: string) => within(group).getByText(name).closest<HTMLElement>("[title]")!;
   const chips = (name: string) => [...line(name).querySelectorAll("span.rounded-sm")].map((c) => c.textContent);
-  expect(chips("app")).toEqual(["main worktree", "here", "locked", "missing"]);
+  expect(chips("app")).toEqual(["locked", "missing"]);
   expect(line("app").getAttribute("title")).toBe("/r/app\nThe main worktree cannot be removed.");
-  // Screen readers hear it as text, like the other chips.
-  expect(within(line("app")).getByText("main worktree").getAttribute("aria-hidden")).toBeNull();
+  // Screen readers hear the chips as text.
+  expect(within(line("app")).getByText("locked").getAttribute("aria-hidden")).toBeNull();
   expect(chips("app-feat")).toEqual([]);
   expect(line("app-feat").getAttribute("title")).toBe("/r/app-feat");
   expect(chips("app-old")).toEqual(["locked", "missing"]);
+  // The chips main worktree and here are gone from the whole panel.
+  const all = [...document.querySelectorAll("span.rounded-sm")].map((c) => c.textContent);
+  expect(all).not.toContain("main worktree");
+  expect(all).not.toContain("here");
+});
+
+/** The drawing of an icon, to tell which one a line starts with. */
+const drawingOf = (Icon: typeof HomeIcon) => {
+  const { container, unmount } = render(<Icon />);
+  const inner = container.querySelector("svg")!.innerHTML;
+  unmount();
+  return inner;
+};
+
+test("the main worktree's line starts with the home icon, a linked one's with the worktree icon", async () => {
+  const home = drawingOf(HomeIcon);
+  const tree = drawingOf(WorktreeIcon);
+  render(<RefsPanel repoId={1} onJump={() => {}} onAddRemote={() => {}} />);
+  const group = await screen.findByRole("group", { name: "Worktrees (3)" });
+  const line = (name: string) => within(group).getByText(name).closest<HTMLElement>("[title]")!;
+  const first = (name: string) => line(name).firstElementChild!;
+  expect(first("app").tagName.toLowerCase()).toBe("svg");
+  expect(first("app").getAttribute("aria-hidden")).toBe("true");
+  expect(first("app").innerHTML).toBe(home);
+  expect(first("app-feat").innerHTML).toBe(tree);
+  expect(first("app-old").innerHTML).toBe(tree);
+});
+
+test("for a screen reader the main worktree's name ends , main worktree and this window's ends , shown in this window", async () => {
+  refsNow = { ...REFS, worktrees: [wt({ is_current: false }), wt({ ...FEAT, is_current: true }), LOCKED] };
+  commands.refsList.mockResolvedValue(refsNow);
+  render(<RefsPanel repoId={1} onJump={() => {}} onAddRemote={() => {}} />);
+  const group = await screen.findByRole("group", { name: "Worktrees (3)" });
+  const name = (n: string) => within(group).getByText(n);
+  expect(name("app").textContent).toBe("app, main worktree");
+  expect(name("app-feat").textContent).toBe("app-feat, shown in this window");
+  expect(name("app-old").textContent).toBe("app-old");
+  // The endings are for a screen reader only: the line shows the name alone.
+  expect(within(name("app")).getByText(", main worktree").className).toBe("sr-only");
+  expect(within(name("app-feat")).getByText(", shown in this window").className).toBe("sr-only");
+});
+
+test("the main worktree shown in this window: both endings, the main one's first", async () => {
+  render(<RefsPanel repoId={1} onJump={() => {}} onAddRemote={() => {}} />);
+  const group = await screen.findByRole("group", { name: "Worktrees (3)" });
+  expect(within(group).getByText("app").textContent).toBe("app, main worktree, shown in this window");
+});
+
+/** The current line's highlight: the accent tint and the 2 px accent bar, inside the line. */
+const HIGHLIGHT = ["bg-accent/15", "before:absolute", "before:inset-y-0", "before:left-0", "before:w-0.5", "before:bg-accent"];
+const lit = (box: HTMLElement) => HIGHLIGHT.every((c) => box.classList.contains(c));
+
+test("the worktree this window shows is highlighted as the current branch is, with aria-current; no other is", async () => {
+  refsNow = { ...REFS, worktrees: [wt({ is_current: false }), wt({ ...FEAT, is_current: true }), LOCKED] };
+  commands.refsList.mockResolvedValue(refsNow);
+  render(<RefsPanel repoId={1} onJump={() => {}} onAddRemote={() => {}} onMenu={() => {}} />);
+  const group = await screen.findByRole("group", { name: "Worktrees (3)" });
+  const box = (name: string) => within(group).getByText(name).closest<HTMLElement>("div.absolute")!;
+  const line = (name: string) => within(group).getByText(name).closest<HTMLElement>("[title]")!;
+  expect(lit(box("app-feat"))).toBe(true);
+  expect(lit(box("app"))).toBe(false);
+  expect(lit(box("app-old"))).toBe(false);
+  expect(line("app-feat").getAttribute("aria-current")).toBe("true");
+  expect(line("app").getAttribute("aria-current")).toBeNull();
+  expect(line("app-old").getAttribute("aria-current")).toBeNull();
+  // The same look as the current branch's line under LOCAL.
+  const local = screen.getByRole("group", { name: /^Local/ });
+  const branchBox = within(local).getByText("main").closest<HTMLElement>("div.absolute")!;
+  expect(lit(branchBox)).toBe(true);
+  expect(box("app-feat").className).toBe(branchBox.className);
+  // The whole line: its menu's button is inside the lit box.
+  expect(within(box("app-feat")).getByRole("button", { name: "Actions for worktree app-feat" })).toBeTruthy();
+  // Filtered, the highlight follows the line, never the place it had.
+  fireEvent.change(screen.getByRole("searchbox", { name: "Filter references" }), { target: { value: "app-" } });
+  const kept = screen.getByRole("group", { name: "Worktrees (2)" });
+  expect(lit(within(kept).getByText("app-feat").closest<HTMLElement>("div.absolute")!)).toBe(true);
+  expect(lit(within(kept).getByText("app-old").closest<HTMLElement>("div.absolute")!)).toBe(false);
+});
+
+test("on this window's worktree line the branch, the chips and the menu button are fg; on another they stay fg-muted", async () => {
+  refsNow = { ...REFS, worktrees: [wt({ is_current: false }), wt({ ...LOCKED, is_current: true }), wt({ ...LOCKED, path: "/r/app-gone", name: "app-gone", is_current: false })] };
+  commands.refsList.mockResolvedValue(refsNow);
+  render(<RefsPanel repoId={1} onJump={() => {}} onAddRemote={() => {}} onMenu={() => {}} />);
+  const group = await screen.findByRole("group", { name: "Worktrees (3)" });
+  const line = (name: string) => within(group).getByText(name).closest<HTMLElement>("[title]")!;
+  const muted = (el: Element) => el.classList.contains("text-fg-muted");
+  const fg = (el: Element) => el.classList.contains("text-fg");
+  const shown = line("app-old");
+  expect(fg(within(shown).getByText("ccccccc"))).toBe(true);
+  expect(muted(within(shown).getByText("ccccccc"))).toBe(false);
+  expect(fg(within(shown).getByText("locked"))).toBe(true);
+  expect(muted(within(shown).getByText("locked"))).toBe(false);
+  expect(fg(screen.getByRole("button", { name: "Actions for worktree app-old" }))).toBe(true);
+  const other = line("app-gone");
+  expect(muted(within(other).getByText("ccccccc"))).toBe(true);
+  expect(muted(within(other).getByText("locked"))).toBe(true);
+  expect(muted(within(line("app")).getByText("main"))).toBe(true);
+});
+
+test("in a narrow panel the branch's name is cut before the worktree's: the branch takes only the room left over", async () => {
+  render(<RefsPanel repoId={1} onJump={() => {}} onAddRemote={() => {}} />);
+  const group = await screen.findByRole("group", { name: "Worktrees (3)" });
+  const line = within(group).getByText("app-feat").closest<HTMLElement>("[title]")!;
+  const name = within(group).getByText("app-feat");
+  const branch = within(line).getByText("feat");
+  // The name keeps its own width (flex 0 1 auto) and is cut only when nothing else is left
+  // to give; the branch starts from nothing (flex 1 1 0%) and grows into the room left.
+  expect(name.classList).toContain("truncate");
+  expect(name.classList).toContain("min-w-0");
+  expect([...name.classList].some((c) => /^(flex-1|grow|basis-|shrink-0)/.test(c))).toBe(false);
+  expect(branch.classList).toContain("flex-1");
+  expect(branch.classList).toContain("min-w-0");
+  expect(branch.classList).toContain("truncate");
+  // The icon never gives its room.
+  expect(line.firstElementChild!.getAttribute("class")).toContain("shrink-0");
 });
 
 test("the filter keeps a worktree by its folder's name or its branch's", async () => {

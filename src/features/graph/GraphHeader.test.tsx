@@ -105,3 +105,11 @@ test("AUTHOR and DATE stand over their columns, which end where the scroller's s
   expect(date.style.left).toBe("calc(100% - 92px - var(--mg-scrollbar, 0px))");
   expect(date.style.right).toBe("var(--mg-scrollbar, 0px)");
 });
+
+test("a preview is drawn over the captions and under the divider; nothing moves for it", () => {
+  const { container } = render(<GraphHeader refsWidth={160} onRefsWidth={() => {}} preview={<div data-testid="preview">Merge: …</div>} />);
+  const root = container.firstElementChild!;
+  const preview = screen.getByTestId("preview");
+  expect([...root.children]).toEqual([root.querySelector('[aria-hidden="true"]'), preview, separator()]);
+  expect(separator().style.left).toBe(`${160 - 2}px`);
+});

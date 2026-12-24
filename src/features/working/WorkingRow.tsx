@@ -20,17 +20,24 @@
  * colour, and the ghost of the pair's first action.
  *
  * It reads the status, the ghost and the drag itself, so a change of any renders this row
- * and nothing around it.
- * It is `ROW_HEIGHT` (28 px) tall whatever it holds, before the first status too: the
- * graph's scroller below it redraws whenever its height changes.
+ * and nothing around it; the workspace renders only when one of the facts that place the
+ * row changes (`useWorkingRow`).
+ * It is `ROW_HEIGHT` (28 px) tall whatever it holds: the graph's scroller below it redraws
+ * whenever its height changes.
+ *
+ * Whether it is in the layout at all is the workspace's (`shown`, from `useWorkingRow`):
+ * while it is not, only the polite live region is rendered, so what an action about to be
+ * chosen would do is still said; its sentence is then shown in the graph's heading line
+ * (`PreviewLine`).
  */
-import type { KeyboardEvent, MouseEvent, Ref } from "react";
+import type { CSSProperties, KeyboardEvent, MouseEvent, Ref } from "react";
 import type { RepoId } from "../../ipc/bindings";
 import { useStatus } from "../changes/statusStore";
 import { useDrag } from "../drag/drag";
 import { useGhost, type Ghost } from "../ghost/ghostStore";
 import { ghostSentence } from "../ghost/ghostText";
 import { LANE_0_X, ROW_HEIGHT } from "../graph/draw";
+import { SECOND_BAR } from "../layout/bars";
 import { nameOf, summaryOf, workingParts } from "./workingText";
 
 const RING = 9;
@@ -57,13 +64,15 @@ type Props = {
   repoId: RepoId;
   /** No commit is selected. */
   selected: boolean;
+  /** The row is in the layout (default true); when not, only its live region is rendered. */
+  shown?: boolean;
   onChoose: () => void;
   /** Down was pressed on the row. */
   onDown: () => void;
   ref?: Ref<HTMLButtonElement>;
 };
 
-export function WorkingRow({ repoId, selected, onChoose, onDown, ref }: Props) {
+export function WorkingRow({ repoId, selected, shown = true, onChoose, onDown, ref }: Props) {
   const status = useStatus(repoId);
   // Worked out once a render, for the name and the summary.
   const parts = workingParts(status);
@@ -72,45 +81,77 @@ export function WorkingRow({ repoId, selected, onChoose, onDown, ref }: Props) {
   const kind = ghost === null ? undefined : outcome(ghost);
   const drag = useDrag(repoId);
   const drop = drag?.offered ? (drag.over?.kind === "Working" ? "over" : "ready") : undefined;
+  // Outside the button, whose content assistive technology reads as its name only; in the
+  // document whether the row is shown or not.
+  const live = (
+    <span aria-live="polite" className="sr-only">
+      {sentence ?? ""}
+    </span>
+  );
+  // One fragment either way: the live region keeps its place, and is not mounted again, as
+  // the row comes and goes.
   return (
     <>
-      <button
-        ref={ref}
-        type="button"
-        aria-label={nameOf(parts)}
-        aria-pressed={selected}
-        data-ghost={kind}
-        data-drop={drop}
-        style={{ height: `${ROW_HEIGHT}px`, paddingLeft: TEXT_LEFT }}
-        className={`${ROW} ${selected ? "bg-(--mg-selection)" : "hover:bg-surface"} ${drop === "over" ? DROP_OVER : ""}`}
-        onClick={(e: MouseEvent<HTMLButtonElement>) => {
-          e.currentTarget.focus();
-          onChoose();
-        }}
-        onKeyDown={(e: KeyboardEvent) => {
-          if (e.key !== "ArrowDown") return;
-          e.preventDefault();
-          onDown();
-        }}
-      >
-        <span
-          aria-hidden="true"
-          style={{ left: RING_LEFT, width: `${RING}px`, height: `${RING}px` }}
-          className={`absolute top-1/2 -translate-y-1/2 rounded-full border ${kind === "adds" ? "border-dashed border-accent" : "border-fg-muted"}`}
-        />
-        <span className="shrink-0 text-fg">Working changes</span>
-        {drop === "ready" ? (
-          <span className="min-w-0 truncate text-fg-muted">{`Drop ${drag!.name} here to choose what to do with ${drag!.branch}`}</span>
-        ) : sentence === null ? (
-          <span className="min-w-0 truncate text-fg-muted">{summaryOf(parts)}</span>
-        ) : (
-          <span className="min-w-0 truncate text-accent">{sentence}</span>
-        )}
-      </button>
-      {/* Outside the button, whose content assistive technology reads as its name only. */}
-      <span aria-live="polite" className="sr-only">
-        {sentence ?? ""}
-      </span>
+      {shown && (
+        <button
+          ref={ref}
+          type="button"
+          aria-label={nameOf(parts)}
+          aria-pressed={selected}
+          data-ghost={kind}
+          data-drop={drop}
+          style={{ height: `${ROW_HEIGHT}px`, paddingLeft: TEXT_LEFT }}
+          className={`${ROW} ${selected ? "bg-(--mg-selection)" : "hover:bg-surface"} ${drop === "over" ? DROP_OVER : ""}`}
+          onClick={(e: MouseEvent<HTMLButtonElement>) => {
+            e.currentTarget.focus();
+            onChoose();
+          }}
+          onKeyDown={(e: KeyboardEvent) => {
+            if (e.key !== "ArrowDown") return;
+            e.preventDefault();
+            onDown();
+          }}
+        >
+          <span
+            aria-hidden="true"
+            style={{ left: RING_LEFT, width: `${RING}px`, height: `${RING}px` }}
+            className={`absolute top-1/2 -translate-y-1/2 rounded-full border ${kind === "adds" ? "border-dashed border-accent" : "border-fg-muted"}`}
+          />
+          <span className="shrink-0 text-fg">Working changes</span>
+          {drop === "ready" ? (
+            <span className="min-w-0 truncate text-fg-muted">{`Drop ${drag!.name} here to choose what to do with ${drag!.branch}`}</span>
+          ) : sentence === null ? (
+            <span className="min-w-0 truncate text-fg-muted">{summaryOf(parts)}</span>
+          ) : (
+            <span className="min-w-0 truncate text-accent">{sentence}</span>
+          )}
+        </button>
+      )}
+      {live}
     </>
+  );
+}
+
+/** One line, centred in the heading line as its captions are. */
+const PREVIEW: CSSProperties = { lineHeight: `${SECOND_BAR - 1}px` };
+
+/**
+ * The sentence of the action about to be chosen, in the graph's heading line while the
+ * working row is not shown: over the column titles, in the accent colour, cut with an
+ * ellipsis; nothing while there is none. Hidden from assistive technology: the row's live
+ * region says it.
+ */
+export function PreviewLine({ repoId }: { repoId: RepoId }) {
+  const ghost = useGhost(repoId);
+  if (ghost === null) return null;
+  return (
+    <div
+      aria-hidden="true"
+      data-preview=""
+      style={PREVIEW}
+      className="absolute inset-0 truncate bg-raised px-2 text-xs text-accent"
+    >
+      {ghostSentence(ghost)}
+    </div>
   );
 }

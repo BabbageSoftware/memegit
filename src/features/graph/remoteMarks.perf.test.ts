@@ -4,12 +4,26 @@
  *
  *   MEMEGIT_PERF=1 NODE_OPTIONS=--expose-gc npx vitest run src/features/graph/remoteMarks.perf.test.ts
  *
- * What always runs: a frame makes no `Path2D` after the first and works out no marks.
+ * What always runs: a frame makes no `Path2D` after the first and works out no marks; with
+ * 1,000 rows of labels in view, a frame, the hit test and the hidden count allocate no map,
+ * set or array and work out no marks.
  */
 import { afterEach, expect, test, vi } from "vitest";
 import type { GraphRow, RefLabel } from "../../ipc/bindings";
-import { drawGraph, ROW_HEIGHT, TextFitter, type DrawInput } from "./draw";
-import { marksFor, type RemoteMarks } from "./remoteMarks";
+import { drawGraph, hiddenLabels, labelAt, ROW_HEIGHT, TextFitter, type DrawInput } from "./draw";
+import { marksFor, type PillMarks } from "./remoteMarks";
+
+const calls = vi.hoisted(() => ({ pillMarks: 0 }));
+vi.mock("./remoteMarks", async (original) => {
+  const real = await original<typeof import("./remoteMarks")>();
+  return {
+    ...real,
+    pillMarks: (...args: Parameters<typeof real.pillMarks>) => {
+      calls.pillMarks++;
+      return real.pillMarks(...args);
+    },
+  };
+});
 
 const ROWS = 40;
 const github = { remote: "origin", server: { kind: "github" as const, host: "github.com" } };
@@ -26,13 +40,18 @@ function rows(): GraphRow[] {
   });
 }
 
-function everyBranchMarked(): RemoteMarks {
-  const m = new Map();
-  for (let i = 0; i < ROWS; i++) {
-    m.set(`feature/branch-${i}`, marksFor([github]));
-    m.set(`fix-${i}`, marksFor([github, other]));
+function everyBranchMarked(rows = ROWS): PillMarks {
+  const local = new Map();
+  const foldsInto = new Map<string, string[]>();
+  const kindOf = new Map<string, "github">();
+  for (let i = 0; i < rows; i++) {
+    local.set(`feature/branch-${i}`, marksFor([github]));
+    local.set(`fix-${i}`, marksFor([github, other]));
+    foldsInto.set(`origin/feature/branch-${i}`, [`feature/branch-${i}`]);
+    kindOf.set(`origin/feature/branch-${i}`, "github");
+    kindOf.set(`origin/fix-${i}`, "github");
   }
-  return m;
+  return { local, foldsInto, kindOf };
 }
 
 /** A canvas whose every call does nothing, as cheap as a stand-in can be. */
@@ -43,14 +62,14 @@ function quietCtx(): CanvasRenderingContext2D {
   return ctx as unknown as CanvasRenderingContext2D;
 }
 
-function input(marks: RemoteMarks | null, data: GraphRow[]): DrawInput {
+function input(marks: PillMarks | null, data: GraphRow[]): DrawInput {
   return {
     ctx: quietCtx(),
     width: 1200,
-    height: ROWS * ROW_HEIGHT,
+    height: data.length * ROW_HEIGHT,
     dpr: 2,
     scrollTop: 0,
-    rowCount: ROWS,
+    rowCount: data.length,
     row: (i) => data[i],
     selectedOid: null,
     run: null,
@@ -84,6 +103,84 @@ test("after the first frame, a frame with every branch marked makes no Path2D", 
   expect(first).toBeLessThanOrEqual(4);
   for (let i = 0; i < 100; i++) drawGraph(frame);
   expect(made).toBe(first);
+});
+
+test("with 1,000 rows of labels, folded and not, placing them allocates no map, set or array and works out no marks", () => {
+  const COUNT = 1000;
+  const data: GraphRow[] = Array.from({ length: COUNT }, (_, i) => ({
+    oid: String(i).padStart(40, "0"),
+    lane: 0,
+    color: 0,
+    edges: [],
+    is_merge: false,
+    summary: `summary ${i}`,
+    author: "ana",
+    time: 0,
+    refs: [
+      { name: `feature/branch-${i}`, kind: "Local" },
+      // Folded into the pill before it.
+      { name: `origin/feature/branch-${i}`, kind: "Remote" },
+      // Its own pill, with its server's icon.
+      { name: `origin/fix-${i}`, kind: "Remote" },
+      { name: `v${i}`, kind: "Tag" },
+    ],
+  }));
+  const marks = everyBranchMarked(COUNT);
+  let paths = 0;
+  vi.stubGlobal(
+    "Path2D",
+    class {
+      constructor() {
+        paths++;
+      }
+    },
+  );
+  const frame = input(marks, data);
+  const text = frame.text;
+  const placeAll = () => {
+    for (const r of data) {
+      hiddenLabels(r, 360, null, text, marks);
+      labelAt(r, 100, 360, null, null, text, marks);
+    }
+  };
+  // The first frame and the first pass measure and remember the texts and prepare the paths.
+  drawGraph(frame);
+  placeAll();
+  const first = paths;
+  const before = calls.pillMarks;
+  // From here on, count every map, set and array made.
+  let made = 0;
+  const RealMap = Map;
+  const RealSet = Set;
+  const RealArray = Array;
+  vi.stubGlobal(
+    "Map",
+    class<K, V> extends RealMap<K, V> {
+      constructor(entries?: Iterable<readonly [K, V]> | null) {
+        super(entries);
+        made++;
+      }
+    },
+  );
+  vi.stubGlobal(
+    "Set",
+    class<T> extends RealSet<T> {
+      constructor(values?: Iterable<T> | null) {
+        super(values);
+        made++;
+      }
+    },
+  );
+  const spies = (["slice", "map", "filter", "concat"] as const).map((name) => vi.spyOn(RealArray.prototype, name));
+  placeAll();
+  const allocated = made + spies.reduce((n, s) => n + s.mock.calls.length, 0);
+  for (const s of spies) s.mockRestore();
+  vi.stubGlobal("Map", RealMap);
+  vi.stubGlobal("Set", RealSet);
+  expect(allocated).toBe(0);
+  for (let i = 0; i < 10; i++) drawGraph(frame);
+  expect(paths).toBe(first);
+  expect(calls.pillMarks).toBe(before);
 });
 
 test.skipIf(!process.env.MEMEGIT_PERF)("measure: a frame with every local branch marked against the same frame without", () => {

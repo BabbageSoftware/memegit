@@ -39,6 +39,14 @@
  *
  * A branch, tag or commit dragged from the list or the graph onto the working row opens
  * the drop menu there (`drag/`); the drag itself renders only the row and its chip.
+ *
+ * The working row is in the layout only while it has something to say (`useWorkingRow`):
+ * files, an operation in progress, a drag that offers it, or no commit selected; held as it
+ * was while a menu is open. While it is not, Up from the graph's first row stays in the
+ * graph, and the sentence of an action about to be chosen is shown in the graph's heading
+ * line. The menu of the commit HEAD points at offers `Amend last commit…`. A selected commit
+ * the graph drops (no longer in the history) gives way to HEAD's commit on a clean, idle
+ * tree, else to none; HEAD's commit itself is kept until the references read says HEAD moved.
  */
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
@@ -71,8 +79,9 @@ import { loadPriority, usePriority } from "../priority/priority";
 import { PriorityDialog } from "../priority/PriorityDialog";
 import { openCreatePull } from "../pulls/entry";
 import { RebaseDialog } from "../rebase/RebaseDialog";
-import { WorkingRow } from "../working/WorkingRow";
-import type { CommitTarget, DialogRequest, Watch, Workbench } from "../refs/actions";
+import { PreviewLine, WorkingRow } from "../working/WorkingRow";
+import { useWorkingRow, type DropPick } from "../working/useWorkingRow";
+import { headOid, type CommitTarget, type DialogRequest, type Watch, type Workbench } from "../refs/actions";
 import { BranchDialog } from "../refs/BranchDialog";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
@@ -142,8 +151,24 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   runNow.current = run;
   const [left, setLeftWidth] = useState(initial.left);
   const [right, setRightWidth] = useState(initial.right);
+  // HEAD's commit the graph dropped while the references last read still named it HEAD: kept
+  // selected, and decided again when the references are next read (any other selection
+  // change forgets it).
+  const keptDrop = useRef<string | null>(null);
+  // The commit the app chose when the graph dropped the selection, and when, while still
+  // selected by nobody else (`useWorkingRow`'s `dropPick`): a status of the same change
+  // (within `DROP_STATUS_MS`) that has files takes it back.
+  const dropPick = useRef<DropPick | null>(null);
+  /** The graph dropped the selection: HEAD's commit on a clean, idle tree, else none; marked as the app's choice. */
+  const dropTo = (head: string | null) => {
+    const pick = row.afterDrop(head);
+    setSelectedOid(pick);
+    dropPick.current = pick === null ? null : { oid: pick, at: performance.now() };
+  };
   /** Selects one commit (or none); a run that commit does not anchor goes. */
   const setSelectedOid = (oid: string | null) => {
+    keptDrop.current = null;
+    dropPick.current = null;
     saveView(repoId, { selectedOid: oid });
     setSelected(oid);
     if (runNow.current !== null && runNow.current.anchor !== oid) {
@@ -280,6 +305,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   // reading what is current when called.
   const context = useMemo<WorkspaceContext>(() => {
     const selectNone = () => {
+      keptDrop.current = null;
+      dropPick.current = null;
       saveView(repoId, { selectedOid: null });
       setSelected(null);
       runNow.current = null;
@@ -360,6 +387,9 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   function takeRefs(r: Refs_Serialize) {
     refsNow.current = r;
     setRefsShown(r);
+    // The graph dropped HEAD's commit before this read: if HEAD has moved, the drop stands.
+    const kept = keptDrop.current;
+    if (kept !== null && kept === selectedNow.current && kept !== headOid(r)) dropTo(headOid(r));
     // A change of the priority list (here or in another tab) comes as a references change.
     void loadPriority(repoId);
     for (const w of watches.current) {
@@ -422,6 +452,10 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   }, [repoId]);
 
   useDropTarget(repoId, bench, workingRow, (source, at, x, y) => setMenu({ kind: "Drop", source, at, x, y }));
+
+  // Whether the working row is in the layout: held while any menu here is open.
+  const row = useWorkingRow({ repoId, active: gone === false, selectedOid, menuOpen: menu !== null, refs: refsShown, select: setSelectedOid, dropPick, onError });
+  const rowShown = row.shown;
 
   // Measurement mode only: after the scripted scroll, time the 2,000-line diff.
   useEffect(
@@ -529,10 +563,11 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               inputRef={searchInput}
               before={<ScopeChips info={graphInfo} onChoose={(scope) => graph.current?.setScope(scope)} />}
             />
-            <GraphHeader refsWidth={refsCol} onRefsWidth={setRefsCol} />
+            <GraphHeader refsWidth={refsCol} onRefsWidth={setRefsCol} preview={rowShown ? null : <PreviewLine repoId={repoId} />} />
             <WorkingRow
               ref={workingRow}
               repoId={repoId}
+              shown={rowShown}
               selected={selectedOid === null}
               onChoose={() => setSelectedOid(null)}
               onDown={() => graph.current?.focus()}
@@ -541,7 +576,19 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               ref={graph}
               repoId={repoId}
               selectedOid={selectedOid}
-              onSelect={setSelectedOid}
+              onSelect={(oid) => {
+                if (oid !== null) return setSelectedOid(oid);
+                // The graph drops a selection it has no row for. HEAD's commit, as the
+                // references last read say, stays selected all the same, its details shown
+                // (spec, Part 4); the next references read decides again. Any other goes for
+                // HEAD's commit on a clean, idle tree, else none (`afterDrop`).
+                const head = headOid(refsNow.current);
+                if (selectedNow.current !== null && selectedNow.current === head) {
+                  keptDrop.current = head;
+                  return;
+                }
+                dropTo(head);
+              }}
               run={run}
               onRun={takeRun}
               onRunMenu={(r, x, y) => setMenu({ kind: "Run", run: r, x, y })}
@@ -556,10 +603,14 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               head={head}
               refsWidth={refsCol}
               onGraphWidth={showGraphWidth}
-              onLeaveTop={() => {
-                setSelectedOid(null);
-                workingRow.current?.focus();
-              }}
+              onLeaveTop={
+                rowShown
+                  ? () => {
+                      setSelectedOid(null);
+                      workingRow.current?.focus();
+                    }
+                  : undefined
+              }
             />
           </div>
           {/* Filled by the commit details or the working changes. */}
@@ -607,7 +658,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       <BottomPanel repoId={repoId} />
       {menu?.kind === "Ref" && <RefMenu bench={bench} target={menu.target} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />}
       {menu?.kind === "Commit" && (
-        <CommitMenu bench={bench} commit={menu.commit} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />
+        <CommitMenu bench={bench} commit={menu.commit} x={menu.x} y={menu.y} onClose={() => setMenu(null)} onAmend={context.toggleAmend} />
       )}
       {menu?.kind === "Run" && <RunMenu bench={bench} run={menu.run} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />}
       {menu?.kind === "Drop" && (

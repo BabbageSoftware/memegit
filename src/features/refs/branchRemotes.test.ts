@@ -1,11 +1,14 @@
 import { expect, test } from "vitest";
 import type { BranchInfo_Serialize, Refs_Serialize } from "../../ipc/bindings";
-import { branchRemotes } from "./branchRemotes";
+import { counterparts } from "./branchRemotes";
 
-function branch(name: string, upstream: string | null = null, upstreamRemote: string | null = null): BranchInfo_Serialize {
+const A = "a".repeat(40);
+const B = "b".repeat(40);
+
+function branch(name: string, upstream: string | null = null, upstreamRemote: string | null = null, oid = A): BranchInfo_Serialize {
   return {
     name,
-    oid: "a".repeat(40),
+    oid,
     upstream,
     upstream_configured: upstream !== null,
     upstream_remote: upstreamRemote ?? (upstream === null ? null : upstream.split("/")[0]),
@@ -33,19 +36,20 @@ function refs(over: Partial<Refs_Serialize>): Refs_Serialize {
   };
 }
 
-const remote = (name: string) => ({ name, oid: "b".repeat(40) });
+const remote = (name: string, oid: string | null = B) => ({ name, oid });
 const address = (name: string, a: string | null) => ({ name, address: a, separate_push: false, holds_secret: false });
-const names = (m: Map<string, readonly { remote: string }[]>, branchName: string) => m.get(branchName)?.map((p) => p.remote);
+const names = (m: ReadonlyMap<string, readonly { branch: string }[]>, branchName: string) => m.get(branchName)?.map((c) => c.branch);
 
-test("a branch is on the remote its upstream is a branch of, under another name too", () => {
-  const m = branchRemotes(
-    refs({ locals: [branch("feature", "origin/feat")], remotes: [remote("origin/feat")], remote_names: ["origin"], active_remote: "origin" }),
+test("a branch's counterpart is its upstream on that remote, under another name too", () => {
+  const m = counterparts(
+    refs({ locals: [branch("feature", "origin/feat")], remotes: [remote("origin/feat"), remote("origin/feature")], remote_names: ["origin"], active_remote: "origin" }),
   );
-  expect(names(m, "feature")).toEqual(["origin"]);
+  // The upstream wins over the branch of the same name on the same remote.
+  expect(names(m, "feature")).toEqual(["origin/feat"]);
 });
 
-test("a branch with no upstream is on each remote that has a branch of its name", () => {
-  const m = branchRemotes(
+test("with no upstream, the counterpart is the branch of the same name on each remote that has one", () => {
+  const m = counterparts(
     refs({
       locals: [branch("fix")],
       remotes: [remote("origin/other"), remote("upstream/fix")],
@@ -53,23 +57,37 @@ test("a branch with no upstream is on each remote that has a branch of its name"
       active_remote: "origin",
     }),
   );
-  expect(names(m, "fix")).toEqual(["upstream"]);
+  expect(names(m, "fix")).toEqual(["upstream/fix"]);
 });
 
-test("a branch on several remotes lists each once, the active remote first, then the panel's order", () => {
-  const m = branchRemotes(
+test("upstream on one remote and the same name on another: one counterpart per remote, the active remote first, then the panel's order", () => {
+  const m = counterparts(
     refs({
-      locals: [branch("main", "upstream/main")],
-      remotes: [remote("a/main"), remote("origin/main"), remote("upstream/main"), remote("zed/other")],
+      locals: [branch("main", "upstream/trunk")],
+      remotes: [remote("a/main"), remote("origin/main"), remote("upstream/main"), remote("upstream/trunk"), remote("zed/other")],
       remote_names: ["a", "origin", "upstream", "zed"],
       active_remote: "origin",
     }),
   );
-  expect(names(m, "main")).toEqual(["origin", "a", "upstream"]);
+  expect(names(m, "main")).toEqual(["origin/main", "a/main", "upstream/trunk"]);
+  expect(m.get("main")!.map((c) => c.remote)).toEqual(["origin", "a", "upstream"]);
 });
 
-test("a branch on no remote is not listed", () => {
-  const m = branchRemotes(
+test("each counterpart carries its commit id: null when the references read gives none", () => {
+  const m = counterparts(
+    refs({
+      locals: [branch("main", "origin/main"), branch("dev")],
+      remotes: [remote("origin/main", A), remote("origin/dev", null)],
+      remote_names: ["origin"],
+      active_remote: "origin",
+    }),
+  );
+  expect(m.get("main")!.map((c) => c.oid)).toEqual([A]);
+  expect(m.get("dev")!.map((c) => c.oid)).toEqual([null]);
+});
+
+test("a branch with no counterpart is not listed", () => {
+  const m = counterparts(
     refs({
       locals: [branch("wip"), branch("local-up", "main", "."), branch("gone", "old/gone", "old")],
       // `old` was removed; a local upstream is not a remote.
@@ -85,14 +103,12 @@ test("a branch on no remote is not listed", () => {
 });
 
 test("a remote's name that is the start of another's is not confused with it", () => {
-  const m = branchRemotes(
-    refs({ locals: [branch("x")], remotes: [remote("up/stream/x")], remote_names: ["up", "up/stream"], active_remote: null }),
-  );
-  expect(names(m, "x")).toEqual(["up/stream"]);
+  const m = counterparts(refs({ locals: [branch("x")], remotes: [remote("up/stream/x")], remote_names: ["up", "up/stream"], active_remote: null }));
+  expect(m.get("x")!.map((c) => [c.remote, c.branch])).toEqual([["up/stream", "up/stream/x"]]);
 });
 
-test("each place carries its remote's server, read from its address", () => {
-  const m = branchRemotes(
+test("each counterpart carries its remote's server, read from its address", () => {
+  const m = counterparts(
     refs({
       locals: [branch("main", "origin/main")],
       remotes: [remote("origin/main"), remote("mirror/main"), remote("disk/main")],
@@ -102,14 +118,14 @@ test("each place carries its remote's server, read from its address", () => {
     }),
   );
   expect(m.get("main")).toEqual([
-    { remote: "origin", server: { kind: "github", host: "github.com" } },
-    { remote: "disk", server: { kind: "other", host: null } },
-    { remote: "mirror", server: { kind: "other", host: "git.example.com" } },
+    { remote: "origin", branch: "origin/main", oid: B, server: { kind: "github", host: "github.com" } },
+    { remote: "disk", branch: "disk/main", oid: B, server: { kind: "other", host: null } },
+    { remote: "mirror", branch: "mirror/main", oid: B, server: { kind: "other", host: "git.example.com" } },
   ]);
 });
 
 test("no references, or no addresses, still answer", () => {
-  expect(branchRemotes(null).size).toBe(0);
-  const m = branchRemotes(refs({ locals: [branch("main")], remotes: [remote("origin/main")], remote_names: ["origin"], remote_addresses: undefined }));
-  expect(m.get("main")).toEqual([{ remote: "origin", server: { kind: "other", host: null } }]);
+  expect(counterparts(null).size).toBe(0);
+  const m = counterparts(refs({ locals: [branch("main")], remotes: [remote("origin/main")], remote_names: ["origin"], remote_addresses: undefined }));
+  expect(m.get("main")).toEqual([{ remote: "origin", branch: "origin/main", oid: B, server: { kind: "other", host: null } }]);
 });

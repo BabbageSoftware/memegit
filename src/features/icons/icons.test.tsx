@@ -32,6 +32,7 @@ const NAMES = [
   "ArrowDownIcon",
   "ServerIcon",
   "PullRequestIcon",
+  "HomeIcon",
 ] as const;
 
 test("the icon set exports exactly the icons other parts import", () => {

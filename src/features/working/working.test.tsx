@@ -23,7 +23,7 @@ vi.mock("../../ipc/bindings", () => ({
 import { refreshStatus } from "../changes/statusStore";
 import { setDropTarget, watchPress } from "../drag/drag";
 import { showGhost } from "../ghost/ghostStore";
-import { WorkingRow } from "./WorkingRow";
+import { PreviewLine, WorkingRow } from "./WorkingRow";
 import { workingName, workingParts, workingSummary } from "./workingText";
 
 const f = (path: string, kind: ChangeKind): FileChange => ({ path, old_path: null, kind });
@@ -195,6 +195,47 @@ describe("WorkingRow with a ghost", () => {
     act(() => showGhost(4, null));
     expect(row.textContent).toContain("3 staged · 5 changed · 2 untracked");
     expect(row.hasAttribute("data-ghost")).toBe(false);
+    expect(live()?.textContent).toBe("");
+  });
+
+  test("the live region keeps its place, the same element, as the row shows and hides", async () => {
+    const props = { repoId: 4, selected: false, onChoose: vi.fn(), onDown: vi.fn() };
+    const { rerender } = render(<WorkingRow {...props} shown={true} />);
+    await act(async () => answer(busy));
+    const region = live();
+    expect(region).not.toBeNull();
+    rerender(<WorkingRow {...props} shown={false} />);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(live()).toBe(region);
+    rerender(<WorkingRow {...props} shown={true} />);
+    expect(screen.getByRole("button")).toBeTruthy();
+    expect(live()).toBe(region);
+  });
+
+  test("not shown, only its live region is in the document, saying the sentence; the heading line's PreviewLine shows it", async () => {
+    render(
+      <>
+        <WorkingRow repoId={4} selected={false} shown={false} onChoose={vi.fn()} onDown={vi.fn()} />
+        <PreviewLine repoId={4} />
+      </>,
+    );
+    await act(async () => answer(busy));
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(document.querySelector("[data-preview]")).toBeNull();
+    expect(live()?.textContent).toBe("");
+    commands.forecast.mockResolvedValue({ Adds: { parents: ["a".repeat(40), "b".repeat(40)], joins: 2 } });
+    showGhost(4, { kind: "Merge", rev: "refs/heads/feature", name: "feature", branch: "main" });
+    await settle();
+    const sentence = "Merge: a new merge commit would join feature into main, bringing in 2 commits.";
+    expect(live()?.textContent).toBe(sentence);
+    const line = document.querySelector<HTMLElement>("[data-preview]")!;
+    expect(line.textContent).toBe(sentence);
+    expect(line.getAttribute("aria-hidden")).toBe("true");
+    expect(line.className).toContain("text-accent");
+    expect(line.className).toContain("truncate");
+    expect(screen.queryByRole("button")).toBeNull();
+    act(() => showGhost(4, null));
+    expect(document.querySelector("[data-preview]")).toBeNull();
     expect(live()?.textContent).toBe("");
   });
 });

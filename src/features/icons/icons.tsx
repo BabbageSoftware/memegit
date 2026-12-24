@@ -323,6 +323,17 @@ export function WorktreeIcon({ className }: IconProps) {
   );
 }
 
+/** A house: a roof over walls, a door in the middle. The main worktree, the repository's own folder. */
+export function HomeIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M2.5 7.5 8 3l5.5 4.5" />
+      <path d="M4 6.5V13h8V6.5" />
+      <path d="M6.75 13v-3h2.5v3" />
+    </Svg>
+  );
+}
+
 /** A branch rising from its tip and turning, an arrowhead pointing at a line: a branch asking to go into another. */
 export function PullRequestIcon({ className }: IconProps) {
   return (
