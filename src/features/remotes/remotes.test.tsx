@@ -311,6 +311,7 @@ test("prompt text renders as text", async () => {
   expect(dialog.querySelector("img, b")).toBeNull();
   const shown = within(dialog).getByText((_, el) => el?.tagName === "P" && el.textContent === text);
   expect(shown.className).toContain("whitespace-pre-wrap");
+  expect(shown.classList).toContain("select-text");
   // A yes/no question is answered by typing, not by buttons that hide what was asked.
   expect(within(dialog).queryByRole("button", { name: /^yes$/i })).toBeNull();
 });
@@ -793,6 +794,7 @@ test("CloneDialog takes a URL, picks a destination through pick_directory, and o
   fireEvent.click(button("Choose folder…"));
   await settle();
   expect(dialog.textContent).toContain("a new folder inside /Users/me/src, named after the repository");
+  expect(within(dialog).getByText("/Users/me/src").classList).toContain("select-text");
 
   const run = deferred<unknown>();
   commands.clone.mockReturnValueOnce(run.promise);

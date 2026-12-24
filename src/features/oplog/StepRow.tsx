@@ -43,7 +43,8 @@ export const EntryRow = memo(function EntryRow({ entry: e, expanded, marked, mar
         <span className={`shrink-0 ${e.exit_code === 0 ? "text-fg-muted" : "text-danger"}`}>{entryStatus(e)}</span>
       </button>
       {expanded && (
-        <pre className="mx-3 mb-1 max-h-60 overflow-auto rounded bg-surface p-2 break-words whitespace-pre-wrap [unicode-bidi:isolate]">
+        <pre className="mx-3 mb-1 max-h-60 overflow-auto rounded bg-surface p-2 break-words whitespace-pre-wrap select-text [unicode-bidi:isolate]">
+          {`$ ${visibleText(e.command)}\n`}
           {e.output === "" ? "(no output)" : visibleText(e.output)}
         </pre>
       )}

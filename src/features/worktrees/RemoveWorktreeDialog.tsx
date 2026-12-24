@@ -150,7 +150,7 @@ export function RemoveWorktreeDialog({ bench, path, from, branch: asked, onClose
               `Delete the branch ${oneLine(branch)}?`
             : `Remove the worktree ${name}?`}
           </h2>
-          <div id={linesId} className="flex flex-col gap-2 break-words">
+          <div id={linesId} className="flex select-text flex-col gap-2 break-words">
             {locked ?
               <p>{lockedText(worktree.name)}</p>
             : gone ? null

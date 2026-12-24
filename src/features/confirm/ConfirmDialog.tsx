@@ -78,7 +78,7 @@ function Dialog({ request, waiting }: { request: ConfirmRequest; waiting: number
           <h2 id={titleId} className="max-h-24 min-h-0 shrink-0 overflow-y-auto font-semibold break-words">
             {oneLine(options.title)}
           </h2>
-          <p id={bodyId} className="min-h-0 overflow-y-auto break-words whitespace-pre-wrap">
+          <p id={bodyId} className="min-h-0 select-text overflow-y-auto break-words whitespace-pre-wrap">
             {visibleText(options.body)}
           </p>
           {waiting > 0 && (

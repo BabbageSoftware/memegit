@@ -299,7 +299,7 @@ export function PromptDialog({ request, waiting, withdrawn = false }: DialogProp
         ) : null}
         {withdrawn && <p className="shrink-0 text-xs text-fg-muted">Stop typing to close this with the keyboard.</p>}
         {withdrawn ? null : (
-          <p id={textId} className="max-h-60 min-h-0 shrink overflow-y-auto rounded border border-border bg-surface p-2 font-mono text-xs break-words whitespace-pre-wrap">
+          <p id={textId} className="max-h-60 min-h-0 shrink select-text overflow-y-auto rounded border border-border bg-surface p-2 font-mono text-xs break-words whitespace-pre-wrap">
             <bdi>{request.text}</bdi>
           </p>
         )}

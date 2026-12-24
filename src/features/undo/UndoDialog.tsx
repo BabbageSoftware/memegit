@@ -152,7 +152,7 @@ function Dialog({ id, plan, onClose }: { id: RepoId; plan: UndoPlan; onClose: ()
             </div>
           )}
           {plan.commands.length > 0 && (
-            <ul aria-label="Commands" className="flex max-h-40 min-h-0 flex-col gap-0.5 overflow-auto text-xs text-fg-muted">
+            <ul aria-label="Commands" className="select-text flex max-h-40 min-h-0 flex-col gap-0.5 overflow-auto text-xs text-fg-muted">
               {plan.commands.map((command, i) => (
                 <li key={i} className="font-mono whitespace-pre">
                   {oneLine(command)}

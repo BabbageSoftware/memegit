@@ -282,6 +282,9 @@ test("Show more is offered when the output is cut, as measured after layout, in 
   fail("fetch failed", { detail });
   const card = cards()[0];
   const pre = card.querySelector("pre")!;
+  // The message and the detail can be copied.
+  expect(pre.classList).toContain("select-text");
+  expect(within(card).getByText("fetch failed").classList).toContain("select-text");
   fireEvent.click(within(card).getByRole("button", { name: "Show more" }));
   expect(pre.className).not.toContain("line-clamp-3");
   fireEvent.click(within(card).getByRole("button", { name: "Show less" }));

@@ -113,6 +113,7 @@ test("Cmd+Z opens the dialog for the active repository with focus on Undo; Enter
   const items = within(list).getAllByRole("listitem");
   expect(items.map((i) => i.textContent)).toEqual(PLAN.commands);
   expect(items.every((i) => i.className.includes("font-mono"))).toBe(true);
+  expect(list.classList).toContain("select-text");
   expect(commands.undoRun).not.toHaveBeenCalled();
 
   fireEvent.keyDown(document.activeElement!, { key: "Enter" });

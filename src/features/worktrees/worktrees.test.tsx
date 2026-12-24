@@ -304,6 +304,7 @@ test("Remove worktree: what goes and what is lost, Cancel first, the tick, then 
   expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" }));
   expect(within(dialog).getByText("The folder /r/app-feat is deleted, with everything in it.")).toBeTruthy();
   expect(within(dialog).getByText("The branch feat is deleted.")).toBeTruthy();
+  expect(document.getElementById(dialog.getAttribute("aria-describedby")!)!.classList).toContain("select-text");
   const lost = within(dialog).getByRole("list", { name: "What is lost" });
   expect(within(lost).getAllByRole("listitem").map((l) => l.textContent)).toEqual([filesLine(3), commitsLine(2, false, "feat")]);
   // Unticked: the branch stays, so its commits are not lost.

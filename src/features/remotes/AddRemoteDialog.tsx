@@ -189,7 +189,7 @@ export function AddRemoteDialog({ bench, taken, onClose }: Props) {
               />
             </label>
             {nameError && (
-              <p id={nameErrorId} className="text-xs text-danger">
+              <p id={nameErrorId} className="select-text text-xs text-danger">
                 {nameError}
               </p>
             )}
@@ -223,7 +223,7 @@ export function AddRemoteDialog({ bench, taken, onClose }: Props) {
               }}
             />
             </div>
-            <p id={hintId} className={`text-xs break-words ${hint.danger ? "text-danger" : "text-fg-muted"}`}>
+            <p id={hintId} className={`select-text text-xs break-words ${hint.danger ? "text-danger" : "text-fg-muted"}`}>
               {hint.text}
             </p>
           </div>

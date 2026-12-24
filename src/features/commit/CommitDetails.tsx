@@ -231,18 +231,18 @@ function Header({ details }: { details: Details }) {
   const { author, committer } = details;
   return (
     <header className="flex max-h-[45%] shrink-0 flex-col gap-1 overflow-y-auto border-b border-line bg-raised p-3">
-      <p className="font-semibold break-words whitespace-pre-wrap text-fg">{summary}</p>
-      {body && <p className="text-xs break-words whitespace-pre-wrap text-fg">{body}</p>}
-      <p className="text-xs text-fg-muted">
+      <p className="select-text font-semibold break-words whitespace-pre-wrap text-fg">{summary}</p>
+      {body && <p className="select-text text-xs break-words whitespace-pre-wrap text-fg">{body}</p>}
+      <p className="select-text text-xs text-fg-muted">
         {author.name} &lt;{author.email}&gt; · {formatTime(details.time)}
       </p>
       {(committer.name !== author.name || committer.email !== author.email) && (
-        <p className="text-xs text-fg-muted">
+        <p className="select-text text-xs text-fg-muted">
           committed by {committer.name} &lt;{committer.email}&gt;
         </p>
       )}
-      <p className="font-mono text-xs text-fg-muted">
-        {details.oid.slice(0, 10)}
+      <p className="select-text font-mono text-xs break-all text-fg-muted">
+        {details.oid}
         {details.parents.length > 0 && ` ← ${details.parents.map((p) => p.slice(0, 7)).join(", ")}`}
       </p>
     </header>

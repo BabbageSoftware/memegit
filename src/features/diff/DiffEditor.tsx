@@ -12,7 +12,7 @@
  * With `hunks` each hunk starts with a header line (its text, and a button that acts on
  * the whole hunk: staging or unstaging it), drawn as a block above its first line.
  */
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, selectAll } from "@codemirror/commands";
 import { EditorState, RangeSetBuilder, Text } from "@codemirror/state";
 import {
   Decoration,
@@ -86,6 +86,8 @@ export default function DiffEditor({ text, lineMeta, label = "Diff", onSelection
           // Editable only so the text can be selected; read-only keeps it unchanged.
           EditorView.editable.of(selectable),
           selectable ? selectionReporter((from, to) => report.current?.(from, to)) : [],
+          // Select All selects the diff, never the page around it.
+          keymap.of([{ key: "Mod-a", run: selectAll }]),
           // Control characters and every bidirectional embedding, override and isolate
           // (U+202A–202E, U+2066–2069; CodeMirror's default misses some) are shown as
           // visible marks, never left to reorder or hide text from the reviewer.

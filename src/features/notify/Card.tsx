@@ -78,7 +78,7 @@ export function Card({ n, live, look, onDismiss, beforeAction, header }: Props) 
       <div className="min-w-0 flex-1">
         {header}
         <div className="flex items-start gap-2">
-          <p className={`max-h-24 min-w-0 flex-1 overflow-y-auto break-words whitespace-pre-wrap ${error ? "text-danger" : "text-fg"}`}>
+          <p className={`max-h-24 min-w-0 flex-1 select-text overflow-y-auto break-words whitespace-pre-wrap ${error ? "text-danger" : "text-fg"}`}>
             {visibleText(n.message)}
           </p>
           {n.count > 1 && <span className="shrink-0 text-xs text-fg-muted">×{n.count}</span>}
@@ -87,7 +87,7 @@ export function Card({ n, live, look, onDismiss, beforeAction, header }: Props) 
           <>
             <pre
               ref={pre}
-              className={`mt-1 font-mono text-xs break-words whitespace-pre-wrap text-fg-muted ${more ? "max-h-40 overflow-auto" : "line-clamp-3 overflow-hidden"}`}
+              className={`mt-1 select-text font-mono text-xs break-words whitespace-pre-wrap text-fg-muted ${more ? "max-h-40 overflow-auto" : "line-clamp-3 overflow-hidden"}`}
             >
               {visibleText(n.detail)}
             </pre>

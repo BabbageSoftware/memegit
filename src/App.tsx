@@ -23,6 +23,7 @@ import { StatusBar } from "./features/status/StatusBar";
 import { useActiveRefs } from "./features/status/activeRefs";
 import { useProvideApp } from "./features/actions/context";
 import { installContextGuard } from "./features/menu/contextGuard";
+import { installSelectionGuard } from "./features/selection/guard";
 import { Palette } from "./features/palette/Palette";
 import { installPaletteShortcut } from "./features/palette/shortcut";
 import { openPalette } from "./features/palette/store";
@@ -73,6 +74,7 @@ export default function App() {
   activeRef.current = activeId;
   useEffect(() => installUndoShortcut(() => activeRef.current), []);
   useEffect(() => installContextGuard(), []);
+  useEffect(() => installSelectionGuard(), []);
 
   // The `seq` of the session answer shown. Answers can arrive out of order (the core
   // answers session reads concurrently); one older than this is dropped, so a late read

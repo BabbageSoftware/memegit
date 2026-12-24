@@ -70,6 +70,22 @@ test("the read-only diff editors gain no editing keys", () => {
   }
 });
 
+test("Select All in a read-only diff selects the whole diff, not the page", () => {
+  const meta: LineMeta[] = [0, 1].map((i) => ({ kind: "Context", oldNo: i + 1, newNo: i + 1, hunkStart: false, noNewline: false, hunk: 0, line: i }));
+  for (const onSelectionChange of [undefined, () => {}]) {
+    const { container, unmount } = render(<DiffEditor text={"first\nsecond"} lineMeta={meta} onSelectionChange={onSelectionChange} />);
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    view.contentDOM.focus();
+    const e = new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true });
+    act(() => void view.contentDOM.dispatchEvent(e));
+    expect(view.state.selection.main.from).toBe(0);
+    expect(view.state.selection.main.to).toBe(view.state.doc.length);
+    // The page's own Select All does not run.
+    expect(e.defaultPrevented).toBe(true);
+    unmount();
+  }
+});
+
 test("each hunk gets a visible header, and its button acts on that hunk", () => {
   const meta: LineMeta[] = [
     { kind: "Context", oldNo: 1, newNo: 1, hunkStart: false, noNewline: false, hunk: 0, line: 0 },

@@ -86,6 +86,7 @@ describe("Rename", () => {
     const under = document.getElementById(field("Name").getAttribute("aria-describedby")!)!;
     expect(under.textContent).toBe(message);
     expect(under.className).toContain("text-danger");
+    expect(under.classList).toContain("select-text");
     expect(onClose).not.toHaveBeenCalled();
     expect(notices.notifyError).not.toHaveBeenCalled();
     // Typing takes it away.
@@ -226,6 +227,7 @@ describe("Remove", () => {
       "Its 4 branches leave the list. Nothing on the server is touched.",
       "2 local branches lose their upstream: main, feature/login.",
     ]);
+    expect(document.getElementById(dialog.getAttribute("aria-describedby")!)!.classList).toContain("select-text");
     expect(document.activeElement).toBe(button("Cancel"));
     expect(button("Remove remote").className).toContain("text-danger");
     expect(button("Remove remote").type).toBe("button");

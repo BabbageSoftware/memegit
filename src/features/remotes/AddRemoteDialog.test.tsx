@@ -224,6 +224,7 @@ test.each([
   expect(notices.notifyError).not.toHaveBeenCalled();
   const shown = screen.getByText(message);
   expect(shown.className).toContain("text-danger");
+  expect(shown.classList).toContain("select-text");
   const input = screen.getByRole("textbox", { name: field });
   expect(input.getAttribute("aria-describedby")?.split(" ")).toContain(shown.id);
   const other = field === "Name" ? addressField() : nameField();

@@ -315,3 +315,20 @@ test("the header is on the raised colour and each kind letter has a colour as we
   expect((b.firstElementChild as HTMLElement).className).toContain("text-warn");
   expect(container.querySelector("header")!.className).toContain("bg-raised");
 });
+
+test("the header's text can be copied, the commit id in full", async () => {
+  const OID = "0123456789abcdef0123456789abcdef01234567";
+  commands.commitDetails.mockResolvedValue({
+    ...details(OID, "Summary\n\nBody text", []),
+    committer: { name: "Cy Committer", email: "cy@example.com" },
+    parents: [],
+  });
+  render(<CommitDetails repoId={3} oid={OID} onError={() => {}} />);
+  expect((await screen.findByText(OID)).classList).toContain("select-text");
+  for (const text of ["Summary", "Body text", /^Ana Author/, /^committed by Cy Committer/]) expect(screen.getByText(text).classList).toContain("select-text");
+});
+
+test("the id line names the parents by 7 characters", async () => {
+  render(<CommitDetails repoId={3} oid={A} onError={() => {}} />);
+  expect((await screen.findByText(new RegExp(`^${A}`))).textContent).toBe(`${A} ← ccccccc`);
+});

@@ -143,7 +143,7 @@ export function RemoteFieldDialog({ bench, name, what, onClose }: Props) {
             )}
             </div>
             {error && (
-              <p id={errorId} className="text-xs break-words text-danger">
+              <p id={errorId} className="select-text text-xs break-words text-danger">
                 {error}
               </p>
             )}

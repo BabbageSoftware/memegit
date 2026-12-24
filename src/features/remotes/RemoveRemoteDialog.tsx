@@ -104,7 +104,7 @@ export function RemoveRemoteDialog({ bench, name, onClose }: Props) {
           <h2 id={titleId} className="font-semibold break-words">
             {`Remove the remote ${oneLine(name)}?`}
           </h2>
-          <div id={linesId} className="flex flex-col gap-2 break-words">
+          <div id={linesId} className="flex select-text flex-col gap-2 break-words">
             {look === null ?
               <p className="text-fg-muted">Looking at the remote…</p>
             : <>

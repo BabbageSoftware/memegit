@@ -31,6 +31,7 @@ test("focus starts on Cancel, Escape cancels, and focus returns to the invoking 
   await settle();
   const dialog = screen.getByRole("alertdialog", { name: "First" });
   expect(dialog.textContent).toContain("First body");
+  expect(screen.getByText("First body").classList).toContain("select-text");
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
   fireEvent.keyDown(dialog, { key: "Escape" });
   await settle();

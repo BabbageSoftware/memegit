@@ -184,7 +184,7 @@ test("a failed operation raises a notice whose link opens that log entry", async
   expect(pressed()).toBe("true");
   const marked = screen.getByRole("listitem", { current: true });
   expect(marked.querySelector("[data-command]")!.textContent).toBe("git command-2");
-  expect(within(marked).getByText("output of 2")).toBeTruthy();
+  expect(within(marked).getByText(/output of 2$/)).toBeTruthy();
   // The only one marked: matched by its id, not by its text.
   expect(screen.getAllByRole("listitem", { current: true })).toHaveLength(1);
   expect(scrolled).toHaveBeenCalled();
@@ -192,9 +192,9 @@ test("a failed operation raises a notice whose link opens that log entry", async
 
   // Closed by the person, it stays closed as entries arrive.
   fireEvent.click(within(marked).getByRole("button"));
-  expect(within(marked).queryByText("output of 2")).toBeNull();
+  expect(within(marked).queryByText(/output of 2$/)).toBeNull();
   await act(async () => added.listeners.forEach((l) => l({ payload: entry(4) })));
-  expect(within(screen.getByRole("listitem", { current: true })).queryByText("output of 2")).toBeNull();
+  expect(within(screen.getByRole("listitem", { current: true })).queryByText(/output of 2$/)).toBeNull();
 
   // A failure that ran no command has no link.
   act(() => notifyError({ kind: "Io", message: "disk full", detail: null }));
@@ -223,6 +223,21 @@ test("a notice's message shows invisible characters as code points, and is bound
   expect(oneLine("a\nb\tc\u2066d")).toBe("a[U+000A]b[U+0009]c[U+2066]d");
 });
 
+test("an open entry shows its command, then its output, as text that can be copied", async () => {
+  commands.oplogList.mockResolvedValue([entry(1, { command: "git status", output: "clean" }), entry(2, { command: "git fetch", output: "" })]);
+  render(<OpLogPanel repoId={null} />);
+  await settle();
+  const row = (command: string) => screen.getAllByRole("listitem").find((li) => li.querySelector("[data-command]")!.textContent === command)!;
+  const [first, second] = [row("git status"), row("git fetch")];
+  expect(first.querySelector("pre")).toBeNull();
+  fireEvent.click(within(first).getByRole("button", { expanded: false }));
+  const output = first.querySelector("pre")!;
+  expect(output.textContent).toBe("$ git status\nclean");
+  expect(output.classList).toContain("select-text");
+  fireEvent.click(within(second).getByRole("button", { expanded: false }));
+  expect(second.querySelector("pre")!.textContent).toBe("$ git fetch\n(no output)");
+});
+
 test("log output renders as text", async () => {
   const hostile = '<img src=x onerror="alert(1)"><b>bold</b>\u202Eexe.txt\u0007';
   commands.oplogList.mockResolvedValue([entry(1, { command: "git <i>push</i>", output: hostile, exit_code: 128 })]);
@@ -236,7 +251,7 @@ test("log output renders as text", async () => {
   expect(item.querySelector("img, b, i")).toBeNull();
   // Markup stays literal; bidirectional and control characters are shown as their
   // code points, so they cannot reorder or hide what is around them.
-  expect(output.textContent).toBe('<img src=x onerror="alert(1)"><b>bold</b>[U+202E]exe.txt[U+0007]');
+  expect(output.textContent).toBe('$ git <i>push</i>\n<img src=x onerror="alert(1)"><b>bold</b>[U+202E]exe.txt[U+0007]');
   // Long output scrolls inside a bounded region.
   expect(output.className).toMatch(/max-h-/);
   expect(output.className).toMatch(/overflow-auto/);
@@ -456,7 +471,7 @@ test("a step row opens to show its commands as before", async () => {
   const inner = row.querySelector("[data-command]")!.closest("li")!;
   expect(inner.textContent).toContain("12 ms");
   fireEvent.click(within(inner).getByRole("button", { expanded: false }));
-  expect(within(inner).getByText("output of 3")).toBeTruthy();
+  expect(within(inner).getByText(/output of 3$/)).toBeTruthy();
   // A command added to the step appears under it.
   commands.stepsList.mockResolvedValue({ steps: [step(1, { started_ms: 3000, title: "Stage 2 files" })], target: NOTHING });
   await act(async () => added.listeners.forEach((l) => l({ payload: entry(11, { command: "git add c", started_ms: 3200, repo: 1, step: 1 }) })));
@@ -482,7 +497,7 @@ test("a notice's link opens the step holding the entry", async () => {
   await settle();
   const marked = screen.getByRole("listitem", { current: true });
   expect(marked.querySelector("[data-command]")!.textContent).toBe("git add b");
-  expect(within(marked).getByText("output of 4")).toBeTruthy();
+  expect(within(marked).getByText(/output of 4$/)).toBeTruthy();
   expect(screen.getAllByRole("listitem", { current: true })).toHaveLength(1);
   const holder = stepRow("Stage 2 files");
   expect(holder.contains(marked)).toBe(true);

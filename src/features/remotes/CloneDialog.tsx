@@ -161,7 +161,7 @@ export function CloneDialog({ onClose, onCloned, initial, onRetry }: Props) {
           <button type="button" className="rounded border border-border px-3 py-1 hover:bg-surface disabled:opacity-50" disabled={picking} onClick={pick}>
             Choose folder…
           </button>
-          <span className="min-w-0 flex-1 truncate font-mono text-xs" title={dest ?? undefined}>
+          <span className="min-w-0 flex-1 truncate font-mono text-xs select-text" title={dest ?? undefined}>
             {dest ?? "No folder chosen"}
           </span>
         </div>
