@@ -1251,6 +1251,14 @@ describe("remote branches nest under their remote", () => {
     vi.restoreAllMocks();
   });
 
+  test("a nested remote branch's tip shows its full name on one line, a control character marked", async () => {
+    commands.refsList.mockResolvedValue({ ...nested, remotes: [{ name: "origin/features/lo\u202Egin", oid: oid("b") }, ...nested.remotes.slice(1)] });
+    render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onMenu={() => {}} />);
+    await screen.findByRole("group", { name: /^Remote/ });
+    const line = within(remote()).getByRole("button", { name: "lo[U+202E]gin" });
+    expect(line.getAttribute("title")).toBe("origin/features/lo[U+202E]gin");
+  });
+
   test("with the filter a remote's branches are flat and still without the remote's name", async () => {
     await show();
     fireEvent.change(screen.getByRole("searchbox", { name: "Filter references" }), { target: { value: "s" } });
@@ -1309,6 +1317,12 @@ describe("folders", () => {
     // Indented one step (12 px) under the folder, on top of the section's.
     expect(login.style.paddingLeft).toBe("36px");
     expect(screen.getByRole("button", { name: "hotfix-1" }).style.paddingLeft).toBe("");
+  });
+
+  test("a nested branch's tip shows its full name on one line, a control character marked", async () => {
+    await show({ ...grouped, locals: grouped.locals.map((b) => (b.name === "features/login" ? { ...b, name: "features/lo\u202Egin" } : b)) });
+    const line = screen.getByRole("button", { name: "lo[U+202E]gin" });
+    expect(line.getAttribute("title")).toBe("features/lo[U+202E]gin");
   });
 
   test("a folder's line is a named button that folds by click, Enter, Space, Left and Right", async () => {

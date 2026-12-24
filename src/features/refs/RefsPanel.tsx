@@ -600,7 +600,7 @@ function lines(
     const b = refs.locals[at];
     const target: RefTarget = { kind: "Local", name: b.name, oid: b.oid, isHead: b.is_head };
     // Inside a folder the line shows part of the name: its tip starts with the whole.
-    const tip = [short === b.name ? null : b.name, b.upstream, b.worktree == null ? null : checkedOutAt(b.worktree)].filter((t) => t != null).join("\n");
+    const tip = [short === b.name ? null : oneLine(b.name), b.upstream, b.worktree == null ? null : checkedOutAt(b.worktree)].filter((t) => t != null).join("\n");
     if (b.is_head) current = local.length;
     localLine.set(b.name, local.length);
     local.push({
@@ -751,7 +751,7 @@ function remoteLines(
         onPress={r.oid ? press({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
         onMenu={r.oid ? menu({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
         menuLabel={`Actions for ${r.name}`}
-        title={nested ? r.name : undefined}
+        title={nested ? oneLine(r.name) : undefined}
       >
         <span className="truncate">{nested ? oneLine(short) : r.name}</span>
       </Item>
