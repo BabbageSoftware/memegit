@@ -393,3 +393,68 @@ test("Skip of a commit others are joined into says they go with it", async () =>
   expect((confirmMock.mock.calls[0] as unknown as [{ body: string }])[0].body).not.toContain("squashed into it");
   stop();
 });
+
+test("a drag in progress when Rebase is pressed moves nothing on release, and a refusal gives the focus back to Rebase", async () => {
+  let answer: (v: unknown) => void = () => {};
+  commands.rebaseInteractive.mockImplementation(() => new Promise((_, reject) => (answer = reject)));
+  await open(LIST, "main");
+  const order = () => rows().map((r) => within(r).getByText(/^[a-d]{7}$/).textContent);
+  // Hold the oldest line's handle and drag it to the top, then press Rebase by keyboard.
+  fireEvent.pointerDown(rows()[3].querySelector("[title='Drag to move']")!, { pointerId: 1, clientY: 100 });
+  fireEvent.pointerMove(theList(), { pointerId: 1, clientY: -10 });
+  fireEvent.click(rebaseButton());
+  fireEvent.pointerUp(theList(), { pointerId: 1 });
+  await settle();
+  expect(order()).toEqual(["ddddddd", "ccccccc", "bbbbbbb", "aaaaaaa"]);
+  expect(commands.rebaseInteractive.mock.calls[0][1].lines.map((l: { id: string }) => l.id)).toEqual([id("d"), id("c"), id("b"), id("a")]);
+  await act(async () => answer({ kind: "Busy", message: "Refused.", detail: null }));
+  await settle();
+  expect(order()).toEqual(["ddddddd", "ccccccc", "bbbbbbb", "aaaaaaa"]);
+  expect(document.activeElement).toBe(rebaseButton());
+});
+
+test("Escape asks about discarding only when a message was typed", async () => {
+  const blank = { ...LIST, commits: LIST.commits.map((c, i) => (i === 2 ? { ...c, message: "\n\nAdd login form\n" } : c)) };
+  await open(blank);
+  // A Reword with a Fixup on it: the field shows the message without its leading blank lines.
+  fireEvent.change(within(rows()[2]).getByRole("combobox"), { target: { value: "Reword" } });
+  fireEvent.change(within(rows()[1]).getByRole("combobox"), { target: { value: "Fixup" } });
+  key(document.body, "Escape");
+  await settle();
+  expect(confirmMock).not.toHaveBeenCalled();
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("Continue of a rebase with unstaged changes to tracked files says to stage or discard them and runs nothing", async () => {
+  const { cont } = await import("../conflicts/finish");
+  const { notifications } = await import("../notify/store");
+  const stop = subscribeStatus(1, { status: () => {} });
+  commands.status.mockResolvedValue({
+    staged: [],
+    unstaged: [{ path: "a", old_path: null, kind: "Modified" }],
+    conflicted: [],
+    in_progress: "Rebase",
+    rebase_step: { number: 2, total: 4, drops_joined: true },
+  });
+  refreshStatus(1);
+  await settle();
+  cont(1, "Rebase");
+  await settle();
+  expect(confirmMock).not.toHaveBeenCalled();
+  expect(commands.opContinue).not.toHaveBeenCalled();
+  expect(notifications().some((n) => n.message === "Stage your changes or discard them, then continue.")).toBe(true);
+  // Untracked files are not Git's concern here.
+  commands.status.mockResolvedValue({
+    staged: [{ path: "a", old_path: null, kind: "Modified" }],
+    unstaged: [{ path: "new", old_path: null, kind: "Untracked" }],
+    conflicted: [],
+    in_progress: "Rebase",
+    rebase_step: { number: 2, total: 4, drops_joined: true },
+  });
+  refreshStatus(1);
+  await settle();
+  cont(1, "Rebase");
+  await settle();
+  expect(commands.opContinue).toHaveBeenCalledTimes(1);
+  stop();
+});

@@ -57,7 +57,7 @@ use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::history_ops::{
     OpOutcome, ensure_not_stopped, read_status, refused, run_may_stop,
 };
-use crate::write::{GitCmd, RepoWriter};
+use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Repo, Result};
 
 /// What happens to one commit.
@@ -232,7 +232,7 @@ impl RepoWriter {
                     path_text(&git_dir.join("rebase-merge/done"))?,
                 ),
             ];
-            let outcome = in_own_words(run_may_stop(turn, cmd).await);
+            let outcome = told(turn, run_may_stop(turn, cmd).await).await;
             keep_or_remove(&git_dir);
             outcome
         })
@@ -592,11 +592,9 @@ fn message_for_stop(repo: &Repo, rebase: &Path, kept: &Path) -> Option<MessageFi
             let commit = gix.find_commit(id).ok()?;
             as_git_saves(&commit, rebase)?
         }
-        // HEAD is a commit Git made in this rebase: its message is UTF-8 already.
-        "fixup" | "f" | "squash" | "s" => {
-            let commit = gix.find_commit(gix.head_id().ok()?.detach()).ok()?;
-            commit.message_raw_sloppy().to_vec()
-        }
+        // The message the joined group keeps is its target's, as Git itself prepared it
+        // (converted to UTF-8 when the target is a commit Git kept as it was).
+        "fixup" | "f" | "squash" | "s" => git_fixup_message(&gix, rebase)?,
         _ => return None,
     };
     platform::write_private_file(&file, &bytes).ok()?;
@@ -618,6 +616,17 @@ fn as_git_saves(commit: &gix::Commit<'_>, rebase: &Path) -> Option<Vec<u8>> {
         return without_conflict_list(&prepared).map(<[u8]>::to_vec);
     }
     Some(latin1_where_not_utf8(raw))
+}
+
+/// The message Git keeps for a chain of `fixup` lines: the one it wrote for it
+/// (`rebase-merge/message-fixup`, the target's message converted to UTF-8); else HEAD's
+/// own when it is stored as UTF-8; else none, and Git's prepared message stays.
+fn git_fixup_message(gix: &gix::Repository, rebase: &Path) -> Option<Vec<u8>> {
+    if let Ok(bytes) = std::fs::read(rebase.join("message-fixup")) {
+        return Some(bytes);
+    }
+    let head = gix.find_commit(gix.head_id().ok()?.detach()).ok()?;
+    rebase_list::stored_as_utf8(&head).then(|| head.message_raw_sloppy().to_vec())
 }
 
 /// `bytes` with each byte that is not part of a UTF-8 sequence read as Latin-1.
@@ -677,41 +686,80 @@ struct TodoBefore {
 }
 
 impl Finishing {
-    /// After the command, with its `outcome`: when Git carried it out (done, or stopped
-    /// again) the dropped lines stay; otherwise the todo list goes back to how it was,
-    /// unless Git has changed it since. A failure of a run the app steers is told in the
-    /// app's words ([`in_own_words`]).
-    pub(crate) fn ended(mut self, outcome: Result<OpOutcome>) -> Result<OpOutcome> {
-        if outcome.is_ok() {
-            self.todo = None;
+    /// The dropped lines stay when the command ran (`ran`); otherwise Git's todo list goes
+    /// back to how it was, unless Git has changed it since.
+    fn settle(&mut self, ran: bool) {
+        let todo = self.todo.take();
+        if !ran && let Some(todo) = todo {
+            todo.put_back();
         }
+    }
+
+    /// After the command run in `turn`, with its `outcome`: when Git carried it out (done,
+    /// or stopped again) the dropped lines stay; otherwise the todo list goes back to how
+    /// it was, unless Git has changed it since. A failure of a run the app steers is told
+    /// in the app's words ([`told`]).
+    pub(crate) async fn ended(
+        mut self,
+        turn: &WriteTurn<'_>,
+        outcome: Result<OpOutcome>,
+    ) -> Result<OpOutcome> {
+        self.settle(outcome.is_ok());
         if self.steered {
-            in_own_words(outcome)
+            told(turn, outcome).await
         } else {
             outcome
         }
     }
 }
 
-/// Shown when a run the app steers stops at a commit Git could not apply with no conflict
-/// (an untracked file in the way, say): Git's own words name the commit's subject.
-pub const NOT_APPLIED: &str = "Git could not apply a commit.";
-/// Shown when a run the app steers fails otherwise.
+/// Shown when a run the app steers fails and the rebase is still in progress with
+/// conflicted files.
+pub const NOT_APPLIED: &str =
+    "Git could not apply a commit. The rebase is still in progress: continue or abort it.";
+/// Shown when a run the app steers fails and the rebase is still in progress with no
+/// conflicted file (unstaged changes at Continue, an untracked file in the way, a failing
+/// hook, a signing failure).
+pub const STOPPED: &str = "Git stopped the rebase. It is still in progress: continue or abort it.";
+/// Shown when a run the app steers fails and no rebase is in progress.
 pub const FAILED: &str = "Git could not carry out the rebase.";
 
-/// `outcome`, with a failure of Git's told in the app's words: Git's text can carry a
-/// commit's subject (`could not apply <id>... <subject>`). What Git said, subjects taken
-/// out, stays in the error's detail and the operation log. The app's own sentences (an
+/// What the core sees after a failed run: a rebase in progress with conflicted files,
+/// one with none, or no rebase in progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    Conflicted,
+    Stopped,
+    Ended,
+}
+
+/// `outcome` of a run the app steers in `turn`, with a failure told in the app's words
+/// for what a fresh status read shows ([`in_own_words`]).
+async fn told(turn: &WriteTurn<'_>, outcome: Result<OpOutcome>) -> Result<OpOutcome> {
+    if outcome.is_ok() {
+        return outcome;
+    }
+    let after = match read_status(turn).await {
+        Ok(s) if s.in_progress.is_some() && !s.conflicted.is_empty() => After::Conflicted,
+        Ok(s) if s.in_progress.is_some() => After::Stopped,
+        _ => After::Ended,
+    };
+    in_own_words(outcome, after)
+}
+
+/// `outcome`, with a failure of Git's told in the app's words for what the core sees
+/// `after` it: Git's text can carry a commit's subject. What Git said, subjects taken out,
+/// stays in the error's detail and the operation log. The app's own sentences (an
 /// `index.lock` in the way, a refusal) stay as they are.
-fn in_own_words(outcome: Result<OpOutcome>) -> Result<OpOutcome> {
-    const STILL: &str = " The rebase is still in progress: continue or abort it.";
+fn in_own_words(outcome: Result<OpOutcome>, after: After) -> Result<OpOutcome> {
     outcome.map_err(|mut e| {
         if e.kind == ErrorKind::GitFailed && e.message.starts_with("git rebase ") {
-            e.message = if e.message.ends_with(STILL) {
-                format!("{NOT_APPLIED}{STILL}")
-            } else {
-                FAILED.into()
-            };
+            e.message = match after {
+                After::Conflicted => NOT_APPLIED,
+                After::Stopped => STOPPED,
+                After::Ended => FAILED,
+            }
+            .into();
         }
         e
     })
@@ -719,10 +767,16 @@ fn in_own_words(outcome: Result<OpOutcome>) -> Result<OpOutcome> {
 
 impl Drop for Finishing {
     fn drop(&mut self) {
-        if let Some(todo) = self.todo.take()
-            && std::fs::read_to_string(&todo.path).is_ok_and(|now| now == todo.written)
-        {
-            let _ = std::fs::write(&todo.path, todo.before);
+        // Ended without `settle` (the step was dropped): as when the command did not run.
+        self.settle(false);
+    }
+}
+
+impl TodoBefore {
+    /// Writes the list back as it was, unless Git has changed it since it was written.
+    fn put_back(self) {
+        if std::fs::read_to_string(&self.path).is_ok_and(|now| now == self.written) {
+            let _ = std::fs::write(&self.path, self.before);
         }
     }
 }
@@ -845,35 +899,34 @@ mod tests {
         let read =
             |git: &Path| std::fs::read_to_string(git.join("rebase-merge/git-rebase-todo")).unwrap();
         let dropped = format!("drop {}\npick {}\n", "b".repeat(40), "c".repeat(40));
-        let failed = || Err(refused("no"));
         // It failed: the list is as it was.
         let (_dir, git, todo) = stopped();
-        let finish = Finishing {
+        let mut finish = Finishing {
             message: None,
             todo: drop_joined_after_stop(&git),
             steered: false,
         };
         assert_eq!(read(&git), dropped);
-        let _ = finish.ended(failed());
+        finish.settle(false);
         assert_eq!(read(&git), todo);
         // It ran: the drops stay.
         let (_dir, git, _) = stopped();
-        let finish = Finishing {
+        let mut finish = Finishing {
             message: None,
             todo: drop_joined_after_stop(&git),
             steered: false,
         };
-        let _ = finish.ended(Ok(OpOutcome::Done));
+        finish.settle(true);
         assert_eq!(read(&git), dropped);
         // It failed after Git changed the list: Git's list stays.
         let (_dir, git, _) = stopped();
-        let finish = Finishing {
+        let mut finish = Finishing {
             message: None,
             todo: drop_joined_after_stop(&git),
             steered: false,
         };
         std::fs::write(git.join("rebase-merge/git-rebase-todo"), "pick x\n").unwrap();
-        let _ = finish.ended(failed());
+        finish.settle(false);
         assert_eq!(read(&git), "pick x\n");
     }
 
@@ -887,21 +940,18 @@ mod tests {
                 log_entry: None,
             })
         };
-        let still = " The rebase is still in progress: continue or abort it.";
         let message = |o: Result<OpOutcome>| o.unwrap_err().message;
+        let typed = "git rebase failed: error: could not apply 1a... Typed";
         assert_eq!(
-            message(in_own_words(git(&format!(
-                "git rebase failed: error: could not apply 1a... Typed{still}"
-            )))),
-            format!("{NOT_APPLIED}{still}")
+            message(in_own_words(git(typed), After::Conflicted)),
+            NOT_APPLIED
         );
-        assert_eq!(message(in_own_words(git("git rebase failed: x"))), FAILED);
+        assert_eq!(message(in_own_words(git(typed), After::Stopped)), STOPPED);
+        assert_eq!(message(in_own_words(git(typed), After::Ended)), FAILED);
         let lock = "Git could not lock the index: the file index.lock exists.";
-        assert_eq!(message(in_own_words(git(lock))), lock);
-        assert_eq!(
-            message(in_own_words(Err(refused("Own words.")))),
-            "Own words."
-        );
+        assert_eq!(message(in_own_words(git(lock), After::Stopped)), lock);
+        let own = Err(refused("Own words."));
+        assert_eq!(message(in_own_words(own, After::Ended)), "Own words.");
     }
 
     #[test]

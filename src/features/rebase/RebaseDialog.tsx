@@ -23,11 +23,11 @@
  *
  * Keys in the list: Up / Down move the focus, `p` `r` `s` `f` `d` set the focused line's
  * action (never while a text field or a menu has the focus), Alt+Up / Alt+Down move it,
- * Enter does nothing. Escape cancels, asking first when a message was edited.
+ * Enter does nothing. Escape cancels, asking first when a message was typed.
  *
  * Every text from the repository (subjects, ids, branch names) goes through `oneLine`.
  */
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { commands, type CoreError, type RebaseAction, type RebaseFrom, type RebaseList_Serialize as RebaseList, type Status } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { busyText } from "../actions/types";
@@ -37,7 +37,7 @@ import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { oneLine } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
-import { ACTIONS, actionBlock, blocker, edited, initialLines, lineInfo, messageOf, move, moveTo, resultText, setAction, setMessage, toPlan, utf8Note, warningText, type Line } from "./plan";
+import { ACTIONS, actionBlock, blocker, initialLines, lineInfo, messageOf, move, moveTo, reducePlan, resultText, setAction, setMessage, toPlan, typed, utf8Note, warningText, type Line } from "./plan";
 
 export const UNCOMMITTED = "Commit or stash your changes first.";
 export const SAVED_AS_UTF8 = "Git saves this message as UTF-8 when it rewrites the commit.";
@@ -62,9 +62,13 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
   const repoId = bench.repoId;
   const [list, setList] = useState<RebaseList | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const [lines, setLines] = useState<Line[]>([]);
+  // The lines and the lock: while the core works on what was sent, no change of the lines
+  // takes effect, whatever asked for it (`reducePlan`).
+  const [plan, change] = useReducer(reducePlan, { lines: [], locked: false });
+  const lines = plan.lines;
+  const sending = plan.locked;
+  const edit = useCallback((e: (ls: Line[]) => Line[]) => change({ kind: "edit", edit: e }), []);
   const [focus, setFocus] = useState(0);
-  const [sending, setSending] = useState(false);
   // For the stable callbacks below.
   const lockedRef = useRef(false);
   lockedRef.current = sending;
@@ -81,6 +85,8 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
   const titleId = useId();
   const listRef = useRef<HTMLOListElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const rebaseRef = useRef<HTMLButtonElement>(null);
+  const focusRebase = useRef(false);
   const focusAfter = useRef<number | null>(null);
 
   useEffect(() => {
@@ -89,7 +95,7 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
       (l) => {
         if (!alive) return;
         setList(l);
-        setLines(initialLines(l));
+        change({ kind: "load", lines: initialLines(l) });
         focusAfter.current = 0;
       },
       (e) => alive && setFailed(toCoreError(e).message),
@@ -107,6 +113,13 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
     listRef.current?.querySelectorAll<HTMLElement>("[data-row]")[at]?.focus();
   });
 
+  // After a refusal unlocks the dialog, the focus goes back to `Rebase`.
+  useEffect(() => {
+    if (!focusRebase.current || sending) return;
+    focusRebase.current = false;
+    rebaseRef.current?.focus();
+  });
+
   const onto = ontoName !== null;
   const info = useMemo(() => lineInfo(lines), [lines]);
   const why = list ? (sending ? "Rebasing…" : (busyText(running) ?? (uncommitted(status) ? UNCOMMITTED : blocker(list, lines, onto)))) : null;
@@ -114,7 +127,7 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
   function cancel() {
     // While the core works the rebase is not cancelled: nothing closes the dialog but its answer.
     if (sending) return;
-    if (!edited(lines)) return onClose();
+    if (!typed(lines)) return onClose();
     void confirm({
       title: "Discard the messages you typed?",
       body: "The rebase is cancelled and the messages you typed are lost.",
@@ -125,8 +138,10 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
 
   function run() {
     if (!list || why !== null) return;
-    const plan = toPlan(list, from, lines);
-    setSending(true);
+    const sent = toPlan(list, from, lines);
+    // A drag in progress ends without moving anything.
+    setDrag(null);
+    change({ kind: "lock" });
     setRefusal(null);
     // A failure is shown here while the dialog is open; once it is closed, as a notice.
     const here = (e: CoreError) => {
@@ -134,17 +149,17 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
       setRefusal(e.message);
       return true;
     };
-    void write(bench, `Rebasing ${list.branch} interactively`, (opId) => commands.rebaseInteractive(repoId, plan, opId), here).then((r) => {
+    void write(bench, `Rebasing ${list.branch} interactively`, (opId) => commands.rebaseInteractive(repoId, sent, opId), here).then((r) => {
       if (!alive.current) return;
-      setSending(false);
-      if (r?.ok) onClose();
+      if (r?.ok) return onClose();
+      focusRebase.current = true;
+      change({ kind: "unlock" });
     });
   }
 
   function moveLine(i: number, by: -1 | 1) {
-    const next = move(lines, i, by);
-    if (next === lines) return;
-    setLines(next);
+    if (sending || move(lines, i, by) === lines) return;
+    edit((ls) => move(ls, i, by));
     setFocus(i + by);
     focusAfter.current = i + by;
   }
@@ -170,7 +185,7 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
     const action = !e.metaKey && !e.ctrlKey && !e.altKey ? KEYS[e.key.toLowerCase()] : undefined;
     if (action && allowed(row, action)) {
       e.preventDefault();
-      setLines(setAction(lines, row, action));
+      edit((ls) => setAction(ls, row, action));
     }
   }
 
@@ -181,8 +196,8 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
   }
 
   // Stable, so a line redraws only when what it shows changes.
-  const onAction = useCallback((i: number, a: RebaseAction) => setLines((ls) => setAction(ls, i, a)), []);
-  const onMessage = useCallback((i: number, text: string) => setLines((ls) => setMessage(ls, i, text)), []);
+  const onAction = useCallback((i: number, a: RebaseAction) => edit((ls) => setAction(ls, i, a)), [edit]);
+  const onMessage = useCallback((i: number, text: string) => edit((ls) => setMessage(ls, i, text)), [edit]);
 
   // Dragging a line by its handle. The lines' middles are measured once, when it starts
   // (the list does not scroll under a captured pointer), not on every move.
@@ -207,10 +222,11 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
   }
   function dragEnd() {
     if (!drag) return;
-    setLines(moveTo(lines, drag.from, drag.to));
+    setDrag(null);
+    if (sending) return;
+    edit((ls) => moveTo(ls, drag.from, drag.to));
     setFocus(drag.to);
     focusAfter.current = drag.to;
-    setDrag(null);
   }
 
   const count = list?.commits.length ?? 0;
@@ -284,6 +300,7 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
             </button>
             {list && (
               <button
+                ref={rebaseRef}
                 type="button"
                 disabled={why !== null}
                 title={why ?? undefined}
