@@ -1,8 +1,9 @@
 /**
  * The diff editor: one read-only CodeMirror view over a diff document, and the text
- * editor the conflict editor edits a file in. The only file that imports CodeMirror; it
- * is loaded with `React.lazy` through `editorChunk.ts`, so its code stays out of the
- * first bundle until an editor is shown. Each view is created on mount and destroyed on
+ * editor the conflict editor edits a file in. The door to CodeMirror: it and the files
+ * only it imports (`conflictBlocks.ts`, `SidePane.tsx`) are loaded with `React.lazy`
+ * through `editorChunk.ts`, so their code stays out of the first bundle until an editor
+ * is shown. Each view is created on mount and destroyed on
  * unmount, never hidden and kept.
  *
  * With `onSelectionChange` the diff can be selected (still never changed), by mouse or
@@ -28,6 +29,9 @@ import {
 } from "@codemirror/view";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import { diffPainted } from "../../measure/measure";
+import type { BlockAction } from "../conflicts/blocks";
+export { SidePanes } from "./SidePane";
+import { blockField, conflictBlocks, type ConflictHooks, moveToBlock, revealBlock, takeBlock } from "./conflictBlocks";
 import type { LineMeta } from "./toDocument";
 
 type Props = {
@@ -302,6 +306,17 @@ export type TextHandle = {
   text(): string;
   /** `text` was saved: it is the file's content now, and edits are measured from it. */
   saved(text: string): void;
+  /** The text's lines, without their line endings. */
+  lines(): string[];
+  /**
+   * With `conflicts`: moves the cursor to the next (`1`) or previous (`-1`) conflict
+   * block, wrapping round, and returns its index (-1 when there is none).
+   */
+  moveToBlock(direction: 1 | -1): number;
+  /** With `conflicts`: resolves block `index` by `action`, as its line of actions does. */
+  takeBlock(index: number, action: BlockAction): boolean;
+  /** With `conflicts`: scrolls block `index` to the middle, leaving the cursor. */
+  revealBlock(index: number): void;
 };
 
 type TextEditorProps = {
@@ -316,6 +331,8 @@ type TextEditorProps = {
   /** Called with the text as edited when the editor goes away. */
   onUnmount?: (text: string) => void;
   handle: Ref<TextHandle>;
+  /** Conflict blocks: a line of actions above each, and the handle's block commands. */
+  conflicts?: ConflictHooks;
 };
 
 /**
@@ -324,12 +341,14 @@ type TextEditorProps = {
  * changes only what was edited. Lines that look like conflict markers are marked.
  * Edits can be undone and redone (Cmd+Z, Cmd+Shift+Z or Cmd+Y).
  */
-export function TextEditor({ initial, base, label, onDirty, onUnmount, handle }: TextEditorProps) {
+export function TextEditor({ initial, base, label, onDirty, onUnmount, handle, conflicts }: TextEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const baseDoc = useRef<Text | null>(null);
   const callbacks = useRef({ onDirty, onUnmount });
   callbacks.current = { onDirty, onUnmount };
+  const hooks = useRef(conflicts);
+  hooks.current = conflicts;
 
   useImperativeHandle(handle, () => ({
     text: () => view.current?.state.sliceDoc() ?? initial,
@@ -338,6 +357,12 @@ export function TextEditor({ initial, base, label, onDirty, onUnmount, handle }:
       if (!v) return;
       baseDoc.current = v.state.toText(text);
       callbacks.current.onDirty(!v.state.doc.eq(baseDoc.current));
+    },
+    lines: () => view.current?.state.doc.toJSON() ?? initial.split(/\r?\n/),
+    moveToBlock: (direction) => (view.current && hooks.current ? moveToBlock(view.current, direction) : -1),
+    takeBlock: (index, action) => (view.current && hooks.current ? takeBlock(view.current, index, action) : false),
+    revealBlock: (index) => {
+      if (view.current && hooks.current) revealBlock(view.current, index, false);
     },
   }));
 
@@ -363,12 +388,14 @@ export function TextEditor({ initial, base, label, onDirty, onUnmount, handle }:
         diffTheme,
         caretTheme,
         textTheme,
+        hooks.current ? conflictBlocks(hooks as { current: ConflictHooks }) : [],
       ],
     });
     baseDoc.current = state.toText(base);
     const v = new EditorView({ parent: host.current!, state });
     view.current = v;
     callbacks.current.onDirty(!state.doc.eq(baseDoc.current));
+    hooks.current?.onBlocks(state.field(blockField, false) ?? []);
     return () => {
       callbacks.current.onUnmount?.(v.state.sliceDoc());
       view.current = null;

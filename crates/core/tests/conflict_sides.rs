@@ -8,9 +8,12 @@ use memegit_core::ErrorKind;
 use memegit_core::read::diff::MAX_DIFF_BYTES;
 use memegit_core::read::{SideText, conflict_sides};
 
+/// A file's path and its content at the base, on `main` (ours) and on `other` (theirs).
+type Versions<'a> = (&'a str, &'a [u8], &'a [u8], &'a [u8]);
+
 /// `files` with `base` content, changed to `ours` on `main` and `theirs` on `other`, then
 /// `other` merged into `main`, which stops with them conflicted.
-fn merged(files: &[(&str, &[u8], &[u8], &[u8])]) -> TestRepo {
+fn merged(files: &[Versions]) -> TestRepo {
     let repo = TestRepo::new();
     for (path, base, _, _) in files {
         repo.write(path, base);
