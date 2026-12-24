@@ -202,10 +202,18 @@ describe("a run of commits", () => {
   }
 
   test("a run reported by the graph shows the run's details in place of the commit's", async () => {
+    // Below the anchor, commits whose ids start differently: the list's order shows.
+    commands.graphRun.mockImplementation((_id: number, anchor: string) =>
+      Promise.resolve({
+        generation: 0,
+        commits: [anchor, "3".repeat(40), "4".repeat(40)].map((oid, i) => ({ oid, row: 2 + i, summary: `summary ${2 + i}`, author: "a", time: 0, is_merge: false })),
+        capped: false,
+      }),
+    );
     await selectRun();
     const details = screen.getByRole("complementary", { name: "Commit details" });
     expect(within(details).getByRole("heading", { name: "3 commits selected" })).toBeTruthy();
-    expect(within(details).getAllByRole("listitem").map((l) => l.textContent?.slice(0, 7))).toEqual(["0000000", "0000000", "0000000"]);
+    expect(within(details).getAllByRole("listitem").map((l) => l.textContent?.slice(0, 7))).toEqual(["0000000", "3333333", "4444444"]);
     expect(within(details).getByText("summary 2")).toBeTruthy();
     expect(within(details).queryByText("message of 2")).toBeNull();
     expect(commands.graphRun).toHaveBeenCalledWith(5, oidOf(2), { Row: oidOf(4) });

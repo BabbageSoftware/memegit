@@ -523,7 +523,14 @@ function CardMarks({ name, marks }: { name: string; marks: BranchMarks }) {
  * scrolled into view); `renew`: the graph was read again with the run selected. `epoch` is
  * the view's when asked: an answer to an ask made before the run was last dropped is not taken.
  */
-type Ask = { anchor: string; to: RunTo; why: "extend" | "key" | "renew"; epoch: number };
+type Ask = {
+  anchor: string;
+  to: RunTo;
+  why: "extend" | "key" | "renew";
+  epoch: number;
+  /** The view's graph when the ask was last sent: how far its walk had gone. */
+  sentAt?: { known: number; complete: boolean };
+};
 
 /** Everything that changes per frame lives here, outside React. */
 class GraphView {
@@ -563,6 +570,18 @@ class GraphView {
   private askAfter = -1;
   /** Moves on whenever the run is dropped: answers to asks made before are not taken. */
   private askEpoch = 0;
+  /** The generation the run's rows are of; -1 when not known. A row number is used only in it. */
+  private runGeneration = -1;
+  /**
+   * The graph was read again with the run held, and is not yet known to keep it: asked again
+   * as its walk goes on, and decided once an answer has every commit or the walk is complete.
+   * Until then the run stays held and drawn by its ids, and the owner is told nothing.
+   */
+  private renewing = false;
+  /** The Shift+arrow ask on its way or waiting; null when none. */
+  private keyAsk: Ask | null = null;
+  /** Shift+arrows pressed while `keyAsk` was on its way, in order (1: Down, -1: Up). */
+  private readonly keySteps: (1 | -1)[] = [];
   /** During a sweep: the commit last asked for (the anchor's at first); null otherwise. */
   private sweepOid: string | null = null;
   /** During a sweep: the pointer's y in the window. */
@@ -756,7 +775,11 @@ class GraphView {
   refresh() {
     commands.graphLen(this.id).then(
       (len) => this.apply(len),
-      (e) => this.report(e),
+      (e) => {
+        // Asks held for the newer graph are held no longer: the next one goes out.
+        this.askAfter = -1;
+        this.report(e);
+      },
     );
   }
 
@@ -810,7 +833,8 @@ class GraphView {
     if ((this.selectedOid && this.selectedIndex < 0) || this.revealOid) this.locate();
     // A run held is asked for again in this graph (an extension waiting is asked anyway).
     if (this.askAfter >= 0 && this.generation >= this.askAfter) this.askAfter = -1;
-    if (replaced && this.run && this.nextAsk === null) this.ask({ Row: far(this.run).oid }, "renew");
+    if (replaced && this.run) this.renewing = true;
+    if (this.renewing && this.run && this.nextAsk === null && !this.asking) this.ask({ Row: far(this.run).oid }, "renew");
     this.sendNext();
     this.setShownRows();
     this.schedule();
@@ -1186,9 +1210,13 @@ class GraphView {
     if (this.disposed || this.sweepOid === null) return;
     const step = this.edgeStepNow();
     if (step === 0) return;
+    const before = this.scroller.scrollTop;
     this.scroller.scrollTop += step;
-    this.scrolled();
-    this.sweepTo();
+    // At the end it cannot scroll past: no frame to draw, no row to ask for.
+    if (this.scroller.scrollTop !== before) {
+      this.scrolled();
+      this.sweepTo();
+    }
     this.edgeFrame = requestAnimationFrame(this.edgeTick);
   };
 
@@ -1202,14 +1230,13 @@ class GraphView {
   /** The run as the owner holds it; dropped from outside (a new selection), the asks on their way go with it. */
   setRun(run: Run | null) {
     if (run === this.run) return;
-    if (run === null) {
-      this.askEpoch++;
-      this.nextAsk = null;
-    }
-    this.holdRun(run);
+    if (run === null) this.forgetAsks();
+    this.holdRun(run, -1);
   }
 
-  private holdRun(run: Run | null) {
+  /** Holds `run`, whose rows are of graph `generation`. */
+  private holdRun(run: Run | null, generation: number) {
+    this.runGeneration = run === null ? -1 : generation;
     if (sameRun(run, this.run) && run !== null) {
       // The same commits (rows renewed): the frame's set stays.
       this.run = run;
@@ -1220,18 +1247,31 @@ class GraphView {
     this.schedule();
   }
 
-  /** The person's run: held, drawn, and told to the owner. */
-  private takeRun(run: Run | null) {
+  /** The person's run (rows of graph `generation`): held, drawn, and told to the owner. */
+  private takeRun(run: Run | null, generation = this.generation) {
     if (run === this.run) return;
-    this.holdRun(run);
+    this.holdRun(run, generation);
     this.hooks.current.onRun?.(run);
+  }
+
+  /** No answer to an ask made before is taken, no waiting ask is sent, and no Shift+arrow pressed meanwhile acts. */
+  private forgetAsks() {
+    this.askEpoch++;
+    this.nextAsk = null;
+    this.renewing = false;
+    this.keyAsk = null;
+    this.keySteps.length = 0;
   }
 
   /** Back to the anchor alone (or nothing): no answer asked for before is taken. */
   private dropRun() {
-    this.askEpoch++;
-    this.nextAsk = null;
+    this.forgetAsks();
     this.takeRun(null);
+  }
+
+  /** The row of the run's far end in the graph in place; -1 while its rows are of another graph. */
+  private farRow(run: Run): number {
+    return this.runGeneration === this.generation ? far(run).row : -1;
   }
 
   /** Says the run in the live region, or the anchor once the run is gone. */
@@ -1242,11 +1282,18 @@ class GraphView {
   }
 
   /** Asks the core for the run from the selected commit toward `to`; one ask on its way at a time, the newest waiting. */
-  private ask(to: RunTo, why: Ask["why"]) {
+  private ask(to: RunTo, why: Ask["why"]): Ask | null {
     const anchor = this.selectedOid;
-    if (anchor === null || this.disposed) return;
-    this.nextAsk = { anchor, to, why, epoch: this.askEpoch };
+    if (anchor === null || this.disposed) return null;
+    // A Shift+arrow ask still waiting is replaced: the steps pressed after it go with it.
+    if (this.nextAsk !== null && this.nextAsk === this.keyAsk) {
+      this.keyAsk = null;
+      this.keySteps.length = 0;
+    }
+    const q: Ask = { anchor, to, why, epoch: this.askEpoch };
+    this.nextAsk = q;
     this.sendNext();
+    return q;
   }
 
   private sendNext() {
@@ -1254,6 +1301,7 @@ class GraphView {
     if (q === null || this.asking || this.askAfter >= 0 || this.disposed) return;
     this.nextAsk = null;
     this.asking = true;
+    q.sentAt = { known: this.known, complete: this.complete };
     commands.graphRun(this.id, q.anchor, q.to).then(
       (answer) => {
         this.asking = false;
@@ -1263,6 +1311,7 @@ class GraphView {
       },
       (e) => {
         this.asking = false;
+        this.endKeyAsk(q);
         this.report(e);
         this.sendNext();
       },
@@ -1280,22 +1329,57 @@ class GraphView {
       }
       return;
     }
-    if (q.epoch !== this.askEpoch || q.anchor !== this.selectedOid) return;
+    if (q.epoch !== this.askEpoch || q.anchor !== this.selectedOid) return this.endKeyAsk(q);
     const run = runOf(q.anchor, answer);
-    if (q.why === "renew") {
-      // The same commits keep the run (its rows renewed); anything else leaves the anchor.
-      if (run !== null && sameRun(run, this.run)) this.takeRun(run);
-      else this.takeRun(null);
-      return;
-    }
+    if (q.why === "renew") return this.renewed(q, run);
+    this.renewing = false;
     this.takeRun(run);
     this.speakRun();
     const end = run ? far(run).row : this.selectedIndex;
     if (q.why === "key" && end >= 0) this.scrollIntoView(end);
+    if (q === this.keyAsk) {
+      // The steps pressed meanwhile act on the run this answer brought, one after another.
+      this.keyAsk = null;
+      while (this.keyAsk === null && this.keySteps.length > 0) this.extendByKey(this.keySteps.shift()!);
+    }
+  }
+
+  /** The Shift+arrow ask `q` will bring nothing: the steps pressed after it go too. */
+  private endKeyAsk(q: Ask) {
+    if (q !== this.keyAsk) return;
+    this.keyAsk = null;
+    this.keySteps.length = 0;
+  }
+
+  /**
+   * The answer to a renew, `run` in the graph in place: the same commits keep the run (its rows
+   * renewed). Anything else leaves the anchor alone, but only when the walk was complete when
+   * asked; before that a commit may not have its row yet, and the run is asked for again once
+   * the walk has gone further (now, if it already has).
+   */
+  private renewed(q: Ask, run: Run | null) {
+    if (!this.renewing || !this.run) return;
+    if (run !== null && sameRun(run, this.run)) {
+      this.renewing = false;
+      this.takeRun(run);
+      return;
+    }
+    if (q.sentAt?.complete) {
+      this.renewing = false;
+      this.takeRun(null);
+      this.speakRun();
+      return;
+    }
+    if (this.nextAsk === null && (this.complete || this.known !== q.sentAt?.known)) this.ask({ Row: far(this.run).oid }, "renew");
   }
 
   /** Shift+Down (1) or Shift+Up (-1): the far end one commit along the run's line, away from or toward the anchor. */
   private extendByKey(step: 1 | -1) {
+    // A step pressed while one is on its way acts on the run that one brings.
+    if (this.keyAsk !== null) {
+      this.keySteps.push(step);
+      return;
+    }
     const run = this.run;
     // With no run the far end is the anchor.
     const farAbove = run !== null && run.commits[0].oid !== run.anchor;
@@ -1304,14 +1388,15 @@ class GraphView {
       const next = shorter(run);
       this.askEpoch++;
       this.nextAsk = null;
-      this.takeRun(next);
+      // Its rows are the run's: of the same graph, or of none known.
+      this.takeRun(next, this.runGeneration);
       this.speakRun();
-      const index = next ? far(next).row : this.selectedIndex;
+      const index = next ? this.farRow(next) : this.selectedIndex;
       if (index >= 0) this.scrollIntoView(index);
       return;
     }
     const end = run ? far(run).oid : this.selectedOid!;
-    this.ask(step > 0 ? { Older: end } : { Newer: end }, "key");
+    this.keyAsk = this.ask(step > 0 ? { Older: end } : { Newer: end }, "key");
   }
 
   /** The scroller scrolled: a frame is drawn, and the hover card goes with the row it was on. */
@@ -1662,8 +1747,12 @@ class GraphView {
     if (run) {
       const onRunMenu = this.hooks.current.onRunMenu;
       if (!onRunMenu) return;
-      const at = far(run).row;
-      this.scrollIntoView(at);
+      // While the run's rows are of an older graph: at the anchor's row, not scrolled to; with
+      // neither known, nothing opens (as for one commit whose row is not known).
+      const end = this.farRow(run);
+      const at = end >= 0 ? end : this.selectedIndex;
+      if (at < 0) return;
+      if (end >= 0) this.scrollIntoView(at);
       const box = this.scroller.getBoundingClientRect();
       onRunMenu(run, box.left + this.refsWidth + 48, box.top + (at + 1) * ROW_HEIGHT - this.scroller.scrollTop);
       return;

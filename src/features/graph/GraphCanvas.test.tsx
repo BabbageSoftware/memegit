@@ -3304,6 +3304,121 @@ describe("a run of commits", () => {
     expect(filled()).toEqual([3]);
   });
 
+  /**
+   * The graph replaced by one whose walk has reached row `walked` only, each commit a row
+   * lower; `graph_run` answers as the core does: no commits when the anchor has no row yet, the
+   * anchor alone when the target has none.
+   */
+  async function replaceWalking(walked: { rows: number }, known: number, complete: boolean) {
+    core.generation = 1;
+    core.rowAt = (i) => row(i - 1);
+    core.indexOf = (oid) => (plainIndex(oid) === null ? null : plainIndex(oid)! + 1);
+    core.runFor = (anchor, to) => {
+      const a = core.indexOf(anchor);
+      if (a === null || a >= walked.rows) return { commits: [], capped: false };
+      const t = core.indexOf(to.Row!);
+      if (t === null || t >= walked.rows) return { commits: [runCommit(a)], capped: false };
+      return lineRun(anchor, to);
+    };
+    await replaceGraph(1, known, complete);
+    await settle();
+    await frame();
+  }
+
+  test("a graph read again whose walk has not reached the far end keeps the run; complete with the same commits, it keeps it with the new rows", async () => {
+    await show();
+    await shiftClick(4);
+    onRun.mockClear();
+    // The far end (row 4, row 5 now) is not walked yet; the anchor and the commit after it are.
+    const walked = { rows: 5 };
+    await replaceWalking(walked, 5, false);
+    expect(onRun).not.toHaveBeenCalled();
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+    // The new graph's rows walked so far are drawn: the run's two among them stay filled.
+    expect(filled()).toEqual([3, 4]);
+    walked.rows = 100_000;
+    await replaceGraph(1, 100_000, true);
+    await settle();
+    await frame();
+    expect(onRun).toHaveBeenCalledTimes(1);
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+    expect(held.run!.commits.map((c) => c.row)).toEqual([3, 4, 5]);
+    expect(filled()).toEqual([3, 4, 5]);
+  });
+
+  test("a renew held while the walk ran is decided once it is complete, with no further length change: other commits leave the anchor", async () => {
+    await show();
+    await shiftClick(4);
+    onRun.mockClear();
+    const walked = { rows: 5 };
+    await replaceWalking(walked, 5, false);
+    expect(held.run).not.toBeNull();
+    // Complete at the same length: the far end is not in this graph.
+    await replaceGraph(1, 5, true);
+    await settle();
+    await frame();
+    expect(onRun.mock.calls).toEqual([[null]]);
+    expect(held).toEqual({ selected: row(2).oid, run: null });
+  });
+
+  test("while the rows of the run are of an older graph, the run's menu by keyboard is placed at the anchor's row, not at an old row number", async () => {
+    await show(row(2).oid, { refsWidth: 200 });
+    await shiftClick(4);
+    await replaceWalking({ rows: 5 }, 5, false);
+    fireEvent.keyDown(scroller(), { key: "ContextMenu" });
+    // The anchor is at row 3 in this graph; the far end's old row number (4) is not used.
+    expect(onRunMenu).toHaveBeenCalledWith(held.run, 200 + 48, 4 * ROW_HEIGHT);
+  });
+
+  test("two quick Shift+Down extend by two; a Shift+Up pressed while an extension is on its way acts on the run it brings", async () => {
+    const answers = holdAnswers();
+    await show(row(5).oid);
+    const key = (k: string) => fireEvent.keyDown(scroller(), { key: k, shiftKey: true });
+    key("ArrowDown");
+    key("ArrowDown");
+    await act(async () => answers.shift()!());
+    await act(async () => answers.shift()!());
+    await frame();
+    expect(commands.graphRun.mock.calls.map(([, , to]) => to)).toEqual([{ Older: row(5).oid }, { Older: row(6).oid }]);
+    expect(idsOf(held.run!)).toEqual(oids(5, 6, 7));
+    key("ArrowDown");
+    key("ArrowUp");
+    await act(async () => answers.shift()!());
+    await frame();
+    expect(idsOf(held.run!)).toEqual(oids(5, 6, 7));
+    expect(commands.graphRun).toHaveBeenCalledTimes(3);
+  });
+
+  test("after a failed read of a newer graph's length, a person's ask is still sent", async () => {
+    const answers = holdAnswers();
+    await show();
+    fireEvent.click(scroller(), { clientX: 400, clientY: at(4), shiftKey: true });
+    commands.graphLen.mockRejectedValue(new Error("gone"));
+    await act(async () => answers.shift()!(1));
+    await frame();
+    expect(commands.graphRun).toHaveBeenCalledTimes(1);
+    fireEvent.click(scroller(), { clientX: 400, clientY: at(6), shiftKey: true });
+    await act(async () => {});
+    expect(commands.graphRun).toHaveBeenCalledTimes(2);
+  });
+
+  test("with the pointer past an edge the graph cannot scroll beyond, a sweep's frames draw nothing and ask nothing", async () => {
+    await show(null);
+    // The graph at its top: a scroll above it stays at 0.
+    let top = 0;
+    Object.defineProperty(scroller(), "scrollTop", { configurable: true, get: () => top, set: (v: number) => (top = Math.max(0, v)) });
+    pressAt(1);
+    moveTo(-20);
+    await settle();
+    const asked = commands.graphRun.mock.calls.length;
+    await frame();
+    await frame();
+    // Only the sweep's own frame is waiting: no draw was asked for.
+    expect(frames).toHaveLength(1);
+    expect(commands.graphRun).toHaveBeenCalledTimes(asked);
+    release(-20);
+  });
+
   test("an answer of an old generation is dropped, and asked again in the new one", async () => {
     const answers = holdAnswers();
     await show();

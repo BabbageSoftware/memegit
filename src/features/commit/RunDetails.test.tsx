@@ -44,7 +44,11 @@ test("the capped sentence shows only when the run stopped at the most commits a 
   expect(screen.getByText("A selection holds at most 200 commits.")).toBeTruthy();
 });
 
-test("no diff and no file list", () => {
+test("it holds the heading and the list, and nothing else: no diff, no file list", () => {
   render(<RunDetails run={run} />);
-  expect(screen.queryByRole("button")).toBeNull();
+  const panel = screen.getByRole("region", { name: "3 commits selected" });
+  expect([...panel.children].map((c) => c.tagName)).toEqual(["HEADER", "UL"]);
+  expect([...panel.children[0].children].map((c) => c.tagName)).toEqual(["H2"]);
+  expect(within(panel).getAllByRole("listitem")).toHaveLength(3);
+  expect(within(panel).queryByRole("button")).toBeNull();
 });
