@@ -18,7 +18,9 @@ use memegit_core::github::{GithubAccount, is_login};
 use memegit_core::read::pull_request::{
     NoPull, PrContext, PrHead, PrPrepare, pr_context, pr_head, with_targets,
 };
+use memegit_core::read::upstream::{Upstream, upstream_of};
 use memegit_core::write::progress::Progress;
+use memegit_core::write::remote_ops::PushTo;
 use memegit_core::{CoreError, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -582,12 +584,23 @@ pub(crate) async fn create(
     };
 
     // 2. The push: the existing push, of the branch the fresh look saw (named, so a
-    // switch since cannot send another), with its own log entry and step.
+    // switch since cannot send another), to the remote branch it saw, with its own log
+    // entry and step. A branch with no upstream gets that one as its upstream.
     if input.push {
+        let has_upstream = matches!(
+            upstream_of(&state.repo(id)?, &input.branch)?,
+            Some(Upstream::Remote { .. })
+        );
+        let to = PushTo {
+            remote: ctx.prepare.remote.clone(),
+            name: ctx.prepare.remote_branch.clone(),
+            set_upstream: !has_upstream,
+        };
         let pushed = writer
             .push(
                 Some(op.id()),
                 Some(&input.branch),
+                Some(&to),
                 None,
                 on_progress,
                 op.cancel_token(),

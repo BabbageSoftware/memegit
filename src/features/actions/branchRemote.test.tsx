@@ -15,7 +15,7 @@ const commands = vi.hoisted(() => ({
   status: vi.fn(() => Promise.resolve({ staged: [], unstaged: [], conflicted: [], in_progress: null })),
   pull: vi.fn(),
   pullBranch: vi.fn(),
-  push: vi.fn(),
+  pushBranch: vi.fn(),
   pushTarget: vi.fn(),
   refsList: vi.fn(),
   opCancel: vi.fn(),
@@ -25,8 +25,7 @@ const commands = vi.hoisted(() => ({
     Promise.resolve(
       (
         [
-          ["Pull", "pull --progress"],
-          ["PullFrom", "pull --progress -- <remote> <refspec>"],
+          ["Fetch", "fetch --prune --progress -- <remote>"],
           ["PullBranchFetch", "fetch --progress --write-fetch-head -- <remote> <refspec>"],
           ["Push", "push --progress --porcelain --no-follow-tags -- <remote> <refspec>"],
           ["PushSetUpstream", "push --progress --porcelain --no-follow-tags --set-upstream -- <remote> <refspec>"],
@@ -75,11 +74,11 @@ const branch = (name: string, over: object = {}) => ({
 const REFS: Refs_Serialize = {
   head: { Branch: "main" },
   locals: [
-    branch("main", { oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", is_head: true }),
+    branch("main", { oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", upstream_kind: { Remote: { remote: "origin", branch: "main" } }, is_head: true }),
     // Tracks origin/main under another name.
-    branch("mine", { upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main" }),
+    branch("mine", { upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", upstream_kind: { Remote: { remote: "origin", branch: "main" } } }),
     // Tracks a branch on another remote.
-    branch("side", { upstream: "fork/side", upstream_configured: true, upstream_remote: "fork", upstream_branch: "side" }),
+    branch("side", { upstream: "fork/side", upstream_configured: true, upstream_remote: "fork", upstream_branch: "side", upstream_kind: { Remote: { remote: "fork", branch: "side" } } }),
     // No upstream.
     branch("feat", { oid: oid("c") }),
   ],
@@ -94,6 +93,9 @@ const REFS: Refs_Serialize = {
   unborn_upstream: null,
   worktrees: [],
 };
+
+/** Where a push of `feat`, which has no upstream, goes. */
+const FEAT_TO = { remote: "origin", name: "feat", set_upstream: true };
 
 let current: Refs_Serialize = REFS;
 const bench: Workbench = {
@@ -155,7 +157,7 @@ test("tips and commands name the remote and the branch each entry uses, by the t
     `${GIT} push --progress --porcelain --no-follow-tags${upstream ? " --set-upstream" : ""} -- origin refs/heads/${from}:refs/heads/${to}`;
 
   // The current branch: what the toolbar's Pull and Push do, in the toolbar's words.
-  expect(tipAndCommand("main", "ref.pull")).toEqual(["Pull main from origin into the current branch, as your Git settings say (merge or rebase)", "Pull", `${GIT} pull --progress`]);
+  expect(tipAndCommand("main", "ref.pull")).toEqual(["Pull main from origin into the current branch, as your Git settings say (merge or rebase)", "Fetch", `${GIT} fetch --prune --progress -- origin`]);
   expect(tipAndCommand("main", "ref.push")).toEqual(["Push main to origin/main", "Push", push("main", "main")]);
   // Upstream on the active remote under another name.
   expect(tipAndCommand("mine", "ref.pull")).toEqual(["Pull main from origin into mine (fast-forward only)", "PullBranchFetch", fetch("main")]);
@@ -187,18 +189,19 @@ test("with no remote they are disabled, saying to add one; while a write runs, w
 
 test("Pull NAME runs the core's pull of that branch; Push NAME pushes that branch", async () => {
   commands.pullBranch.mockResolvedValue("Done");
-  commands.push.mockResolvedValue(null);
+  commands.pushBranch.mockResolvedValue(null);
   entry(local("feat"), "ref.pull")!.run();
   await settle();
-  expect(commands.pullBranch).toHaveBeenCalledExactlyOnceWith(1, "feat", expect.stringMatching(UUID));
+  expect(commands.pullBranch).toHaveBeenCalledExactlyOnceWith(1, "feat", null, expect.stringMatching(UUID));
   // The current branch too: the core pulls it as the toolbar's Pull does.
   entry(local("main"), "ref.pull")!.run();
   await settle();
-  expect(commands.pullBranch).toHaveBeenLastCalledWith(1, "main", expect.stringMatching(UUID));
+  expect(commands.pullBranch).toHaveBeenLastCalledWith(1, "main", null, expect.stringMatching(UUID));
   expect(commands.pull).not.toHaveBeenCalled();
   entry(local("feat"), "ref.push")!.run();
   await settle();
-  expect(commands.push).toHaveBeenCalledExactlyOnceWith(1, "feat", null, expect.stringMatching(UUID));
+  // No upstream: to the active remote under its own name, making it the upstream.
+  expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, "feat", FEAT_TO, null, expect.stringMatching(UUID));
 });
 
 test("a rejected Push NAME offers force for that branch, confirmed and sent to where it was confirmed", async () => {
@@ -208,7 +211,7 @@ test("a rejected Push NAME offers force for that branch, confirmed and sent to w
       <ConfirmDialog />
     </>,
   );
-  commands.push.mockRejectedValueOnce({ kind: "PushRejected", message: "The push was refused: origin/feat has commits that this branch does not have.", detail: null });
+  commands.pushBranch.mockRejectedValueOnce({ kind: "PushRejected", message: "The push was refused: origin/feat has commits that this branch does not have.", detail: null });
   entry(local("feat"), "ref.push")!.run();
   await settle();
   const notice = screen.getAllByRole("alert").find((n) => n.textContent?.includes("refused"))!;
@@ -219,17 +222,18 @@ test("a rejected Push NAME offers force for that branch, confirmed and sent to w
   commands.pushTarget.mockResolvedValueOnce(target);
   fireEvent.click(within(notice).getByRole("button", { name: "Force push…" }));
   await settle();
-  expect(commands.pushTarget).toHaveBeenCalledExactlyOnceWith(1, "feat");
+  expect(commands.pushTarget).toHaveBeenCalledExactlyOnceWith(1, "feat", FEAT_TO);
   const dialog = screen.getByRole("alertdialog");
   expect(dialog.textContent).toContain("Force push feat to origin/feat?");
 
-  commands.push.mockResolvedValueOnce(null);
+  commands.pushBranch.mockResolvedValueOnce(null);
   passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Force push" }));
   await settle();
-  expect(commands.push).toHaveBeenLastCalledWith(
+  expect(commands.pushBranch).toHaveBeenLastCalledWith(
     1,
     "feat",
+    FEAT_TO,
     { lease: oid("d"), remote: "origin", branch: "feat", source: "feat", source_oid: oid("c") },
     expect.stringMatching(UUID),
   );
@@ -242,7 +246,7 @@ test("the force offer for a branch is not asked when that branch moved since the
       <ConfirmDialog />
     </>,
   );
-  commands.push.mockRejectedValueOnce({ kind: "PushRejected", message: "The push was refused.", detail: null });
+  commands.pushBranch.mockRejectedValueOnce({ kind: "PushRejected", message: "The push was refused.", detail: null });
   entry(local("feat"), "ref.push")!.run();
   await settle();
   const notice = screen.getAllByRole("alert").find((n) => n.textContent?.includes("refused"))!;
@@ -253,5 +257,5 @@ test("the force offer for a branch is not asked when that branch moved since the
   fireEvent.click(within(notice).getByRole("button", { name: "Force push…" }));
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
-  expect(commands.push).toHaveBeenCalledTimes(1);
+  expect(commands.pushBranch).toHaveBeenCalledTimes(1);
 });

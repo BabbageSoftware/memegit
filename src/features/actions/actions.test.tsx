@@ -281,7 +281,8 @@ test("every action names the preview key of what it runs", () => {
   ];
   expect(keysOf(paletteActions(app, ws))).toEqual([
     ["remote.fetch", "Fetch"],
-    ["remote.pull", "Pull"],
+    // Pull's first run: the fetch of the upstream's remote.
+    ["remote.pull", "Fetch"],
     ["remote.push", "Push"],
     ["changes.commit", "Commit"],
     ["branch.new", "BranchCreateSwitch"],
@@ -291,7 +292,8 @@ test("every action names the preview key of what it runs", () => {
     ["changes.unstageAll", "Unstage"],
     ["undo.newest", null],
     ["remote.add", "RemoteAdd"],
-    ["remote.fetchAll", "FetchAll"],
+    // One fetch per remote.
+    ["remote.fetchAll", "Fetch"],
     // Runs no Git command until its push, which has its own.
     ["github.createPullRequest", null],
     ["worktree.add", "WorktreeAdd"],
@@ -409,7 +411,7 @@ test("every action names the preview key of what it runs", () => {
     ["branch.priority", null],
   ]);
   expect(menu(TARGETS[1])).toEqual([
-    ["ref.pull", "Pull"],
+    ["ref.pull", "Fetch"],
     ["ref.push", "Push"],
     ["github.createPullRequest", null],
     ["ref.branch", "BranchCreateSwitch"],
@@ -580,26 +582,26 @@ describe("the active remote", () => {
       withActive(active, { remote_names, locals: REFS.locals.map((b) => (b.is_head ? { ...b, ...u } : b)) });
     // [case, refs, Push tip, Push preview, Pull tip, Pull preview]: what the core runs, as the review's table says.
     const cases: [string, Refs_Serialize, string, string, string, string][] = [
-      ["no upstream, origin", with_("origin", up(null, null, null, false)), "Push main to origin and make the remote branch its upstream", "PushSetUpstream", PULL("main", "origin"), "PullFrom"],
-      ["no upstream, fork", with_("fork", up(null, null, null, false)), "Push main to fork and make the remote branch its upstream", "PushSetUpstream", PULL("main", "fork"), "PullFrom"],
-      ["origin/main, origin", with_("origin", up("origin/main", "origin", "main")), "Push main to origin/main", "Push", PULL("main", "origin"), "Pull"],
-      ["origin/main, fork", with_("fork", up("origin/main", "origin", "main")), "Push main to fork/main; its upstream stays origin/main", "Push", PULL("main", "fork"), "PullFrom"],
+      ["no upstream, origin", with_("origin", up(null, null, null, false)), "Push main to origin and make the remote branch its upstream", "PushSetUpstream", PULL("main", "origin"), "Fetch"],
+      ["no upstream, fork", with_("fork", up(null, null, null, false)), "Push main to fork and make the remote branch its upstream", "PushSetUpstream", PULL("main", "fork"), "Fetch"],
+      ["origin/main, origin", with_("origin", up("origin/main", "origin", "main")), "Push main to origin/main", "Push", PULL("main", "origin"), "Fetch"],
+      ["origin/main, fork", with_("fork", up("origin/main", "origin", "main")), "Push main to fork/main; its upstream stays origin/main", "Push", PULL("main", "fork"), "Fetch"],
       // On the active remote under another name.
-      ["origin/trunk, origin", with_("origin", up("origin/trunk", "origin", "trunk")), "Push main to origin/trunk", "Push", PULL("trunk", "origin"), "Pull"],
-      ["origin/trunk, fork", with_("fork", up("origin/trunk", "origin", "trunk")), "Push main to fork/main; its upstream stays origin/trunk", "Push", PULL("main", "fork"), "PullFrom"],
+      ["origin/trunk, origin", with_("origin", up("origin/trunk", "origin", "trunk")), "Push main to origin/trunk", "Push", PULL("trunk", "origin"), "Fetch"],
+      ["origin/trunk, fork", with_("fork", up("origin/trunk", "origin", "trunk")), "Push main to fork/main; its upstream stays origin/trunk", "Push", PULL("main", "fork"), "Fetch"],
       // (a) Configured on the active remote as trunk, its tracking reference pruned: git pull pulls trunk.
-      ["(a) pruned trunk, origin", with_("origin", up(null, "origin", "trunk")), "Push main to origin/trunk", "Push", PULL("trunk", "origin"), "Pull"],
+      ["(a) pruned trunk, origin", with_("origin", up(null, "origin", "trunk")), "Push main to origin/trunk", "Push", PULL("trunk", "origin"), "Fetch"],
       // Pruned on another remote: pull -- fork refs/heads/main (Minor 1).
-      ["pruned on origin, fork", with_("fork", up(null, "origin", "main")), "Push main to fork/main", "Push", PULL("main", "fork"), "PullFrom"],
+      ["pruned on origin, fork", with_("fork", up(null, "origin", "main")), "Push main to fork/main", "Push", PULL("main", "fork"), "Fetch"],
       // Half configured (a remote, no merge): the core finds no upstream; push and pull name the branch on the active remote (Minor 1).
-      ["remote only, origin", with_("origin", up(null, "origin", null)), "Push main to origin/main", "Push", PULL("main", "origin"), "PullFrom"],
+      ["remote only, origin", with_("origin", up(null, "origin", null)), "Push main to origin/main", "Push", PULL("main", "origin"), "Fetch"],
       // A remote that was removed: not named.
-      ["removed remote, origin", with_("origin", up(null, null, "main")), "Push main to origin/main", "Push", PULL("main", "origin"), "PullFrom"],
-      ["local upstream dev, fork", with_("fork", up("dev", ".", "dev")), "Push main to fork/main; its upstream stays dev", "Push", PULL("main", "fork"), "PullFrom"],
+      ["removed remote, origin", with_("origin", up(null, null, "main")), "Push main to origin/main", "Push", PULL("main", "origin"), "Fetch"],
+      ["local upstream dev, fork", with_("fork", up("dev", ".", "dev")), "Push main to fork/main; its upstream stays dev", "Push", PULL("main", "fork"), "Fetch"],
       // (b) A local upstream to a local branch named fork/trunk: the core pushes and pulls fork main.
-      ["(b) local fork/trunk, fork", with_("fork", up("fork/trunk", ".", "fork/trunk")), "Push main to fork/main; its upstream stays fork/trunk", "Push", PULL("main", "fork"), "PullFrom"],
+      ["(b) local fork/trunk, fork", with_("fork", up("fork/trunk", ".", "fork/trunk")), "Push main to fork/main; its upstream stays fork/trunk", "Push", PULL("main", "fork"), "Fetch"],
       // (c) Remotes origin and origin/x; main tracks origin's x/main: the core pushes and pulls origin x/main.
-      ["(c) origin x/main, origin", with_("origin", up("origin/x/main", "origin", "x/main"), ["origin", "origin/x"]), "Push main to origin/x/main", "Push", PULL("x/main", "origin"), "Pull"],
+      ["(c) origin x/main, origin", with_("origin", up("origin/x/main", "origin", "x/main"), ["origin", "origin/x"]), "Push main to origin/x/main", "Push", PULL("x/main", "origin"), "Fetch"],
     ];
     for (const [name, refs, push, pushKey, pull, pullKey] of cases) {
       const [fetch, pullTip, pushTip] = tips(refs);
@@ -617,19 +619,19 @@ describe("the active remote", () => {
     // "Pull the upstream branch into the current branch, …" with the preview "Pull".
     const [fetch, pull, push] = tips(unborn("origin", null));
     expect(fetch).toEqual([FETCH("origin"), "Fetch"]);
-    expect(pull).toEqual([PULL("main", "origin"), "PullFrom"]);
+    expect(pull).toEqual([PULL("main", "origin"), "Fetch"]);
     expect(push[0]).toBe("Push the current branch");
     // Its upstream on the active remote: `git pull`, of that branch.
-    expect(tips(unborn("origin", { remote: "origin", branch: "other" }))[1]).toEqual([PULL("other", "origin"), "Pull"]);
+    expect(tips(unborn("origin", { remote: "origin", branch: "other" }))[1]).toEqual([PULL("other", "origin"), "Fetch"]);
     // On another remote, or on a removed one: its own name from the active remote (fix round 3).
-    expect(tips(unborn("fork", { remote: "origin", branch: "other" }))[1]).toEqual([PULL("main", "fork"), "PullFrom"]);
-    expect(tips(unborn("origin", { remote: null, branch: "other" }))[1]).toEqual([PULL("main", "origin"), "PullFrom"]);
+    expect(tips(unborn("fork", { remote: "origin", branch: "other" }))[1]).toEqual([PULL("main", "fork"), "Fetch"]);
+    expect(tips(unborn("origin", { remote: null, branch: "other" }))[1]).toEqual([PULL("main", "origin"), "Fetch"]);
   });
 
   test("before the references are read, or with no active remote, the tips are as before", () => {
     const before = [
       ["Fetch every remote and remove remote branches that are gone from it", "Fetch"],
-      ["Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)", "Pull"],
+      ["Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)", "Fetch"],
     ];
     expect(tips(null).slice(0, 2)).toEqual(before);
     expect(tips(null)[2]).toEqual(["Push the current branch", "Push"]);
@@ -664,13 +666,14 @@ describe("the active remote", () => {
     // What the core logs for the same state (`crates/core/tests/active_remote.rs`).
     const GIT = "git -c protocol.ext.allow=never -c protocol.fd.allow=never";
     const fetch = (r: string) => `${GIT} fetch --prune --progress -- ${r}`;
-    const pullFrom = (r: string, b: string) => `${GIT} pull --progress -- ${r} refs/heads/${b}`;
+    // Pull's first run: the fetch of the remote it pulls from.
+    const pullFrom = (r: string, _b: string) => fetch(r);
     const push = (r: string, to: string) => `${GIT} push --progress --porcelain --no-follow-tags -- ${r} refs/heads/main:refs/heads/${to}`;
     const cases: [string, Refs_Serialize | null, (string | null)[]][] = [
       ["no upstream, fork", with_("fork", up(null, null, null, false)), [fetch("fork"), pullFrom("fork", "main"), `${GIT} push --progress --porcelain --no-follow-tags --set-upstream -- fork refs/heads/main:refs/heads/main`]],
-      ["origin/main, origin", with_("origin", up("origin/main", "origin", "main")), [fetch("origin"), `${GIT} pull --progress`, push("origin", "main")]],
+      ["origin/main, origin", with_("origin", up("origin/main", "origin", "main")), [fetch("origin"), fetch("origin"), push("origin", "main")]],
       ["origin/main, fork", with_("fork", up("origin/main", "origin", "main")), [fetch("fork"), pullFrom("fork", "main"), push("fork", "main")]],
-      ["origin/trunk, origin", with_("origin", up("origin/trunk", "origin", "trunk")), [fetch("origin"), `${GIT} pull --progress`, push("origin", "trunk")]],
+      ["origin/trunk, origin", with_("origin", up("origin/trunk", "origin", "trunk")), [fetch("origin"), fetch("origin"), push("origin", "trunk")]],
       // A branch with no commits: Pull takes its own name; the core refuses Push.
       ["unborn, origin", withActive("origin", { head: { Unborn: "main" }, locals: [] }), [fetch("origin"), pullFrom("origin", "main"), null]],
       // Detached: Fetch still knows where it goes; Pull and Push have no branch.

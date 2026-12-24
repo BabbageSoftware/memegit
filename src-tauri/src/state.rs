@@ -12,6 +12,7 @@ use memegit_core::platform::GitLocation;
 use memegit_core::prompt::{PromptHub, PromptRequest};
 use memegit_core::terminal::{OUTPUT_WINDOW, OutputWindow, TermSession};
 use memegit_core::watch::{ChangeScope, Watcher};
+use memegit_core::write::remote_ops::PullMode;
 use memegit_core::write::{CancelToken, EnvSource, FastForward, GitRunner, RepoWriter};
 use memegit_core::{CoreError, ErrorKind, HeadState, Repo, Result, is_branch_name};
 use serde::{Deserialize, Serialize};
@@ -1303,6 +1304,27 @@ impl AppState {
         Ok(())
     }
 
+    /// How a pull joins the upstream when the person does not choose, from the settings.
+    pub fn pull_mode(&self) -> PullMode {
+        self.lock().settings.pull_mode
+    }
+
+    /// Saves how a pull joins the upstream when the person does not choose; the next pull
+    /// uses it. Without a settings file (measurement mode) it is kept for this run only.
+    pub fn set_pull_mode(&self, mode: PullMode) -> Result<()> {
+        let mut session = self.lock();
+        if session.settings.pull_mode == mode {
+            return Ok(());
+        }
+        let mut next = session.settings.clone();
+        next.pull_mode = mode;
+        if let Some(dir) = &self.config_dir {
+            settings::save(dir, &next, true)?;
+        }
+        session.settings = next;
+        Ok(())
+    }
+
     /// Seconds between background fetches, from the settings; 0: off.
     pub fn auto_fetch_seconds(&self) -> u32 {
         self.lock().settings.auto_fetch_seconds
@@ -2258,6 +2280,24 @@ pub(crate) mod tests {
         state.set_merge_fast_forward(true).unwrap();
         drop(state);
         assert!(f.state().merge_fast_forward());
+    }
+
+    #[test]
+    fn the_pull_mode_is_saved_with_the_settings() {
+        let f = Fixture::new();
+        let state = f.state();
+        assert_eq!(state.pull_mode(), PullMode::FfIfPossible);
+        state.set_pull_mode(PullMode::Rebase).unwrap();
+        assert_eq!(state.pull_mode(), PullMode::Rebase);
+        assert_eq!(settings::load(&f.config()).pull_mode, PullMode::Rebase);
+        // The same value again saves nothing.
+        std::fs::remove_file(f.config().join("settings.json")).unwrap();
+        state.set_pull_mode(PullMode::Rebase).unwrap();
+        assert!(!f.config().join("settings.json").exists());
+        // A later start uses the saved value.
+        state.set_pull_mode(PullMode::FfOnly).unwrap();
+        drop(state);
+        assert_eq!(f.state().pull_mode(), PullMode::FfOnly);
     }
 
     #[test]

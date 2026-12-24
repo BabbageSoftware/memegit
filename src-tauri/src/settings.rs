@@ -1,6 +1,6 @@
 //! The settings file: theme, recent repositories, the open tabs, how many commits a
-//! graph loads, whether a merge fast-forwards, how often to fetch in the background, and
-//! each repository's priority branches.
+//! graph loads, whether a merge fast-forwards, how a pull joins the upstream, how often to
+//! fetch in the background, and each repository's priority branches.
 //!
 //! Lives at `<app_config_dir>/settings.json`. Every function takes the directory,
 //! so the logic runs in tests without an app.
@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
+use memegit_core::write::remote_ops::PullMode;
 use memegit_core::{CoreError, ErrorKind, Result, is_branch_name};
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +48,10 @@ pub struct Settings {
     /// off by default: every merge makes a merge commit.
     #[serde(deserialize_with = "true_or_false")]
     pub merge_fast_forward: bool,
+    /// How a pull joins the upstream when the person does not choose: fast-forward if
+    /// possible by default, and for a file written before the setting existed.
+    #[serde(deserialize_with = "pull_mode_or_default")]
+    pub pull_mode: PullMode,
     /// Seconds between background fetches of the active tab's repository; 0 turns them
     /// off, anything else is within [`AUTO_FETCH_SECONDS`]. [`DEFAULT_AUTO_FETCH_SECONDS`]
     /// by default, and for a file written before the setting existed.
@@ -69,6 +74,7 @@ impl Default for Settings {
             active_tab: 0,
             graph_commit_limit: DEFAULT_GRAPH_COMMIT_LIMIT,
             merge_fast_forward: false,
+            pull_mode: PullMode::default(),
             auto_fetch_seconds: DEFAULT_AUTO_FETCH_SECONDS,
             priority_branches: BTreeMap::new(),
         }
@@ -91,6 +97,18 @@ fn theme_or_system<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Resul
         Some("Light") => Theme::Light,
         Some("Dark") => Theme::Dark,
         _ => Theme::System,
+    })
+}
+
+/// A pull mode as saved; a hand-edited value that is not one of the three is the default,
+/// and the rest of the file is kept.
+fn pull_mode_or_default<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<PullMode, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)?.as_str() {
+        Some("FfOnly") => PullMode::FfOnly,
+        Some("Rebase") => PullMode::Rebase,
+        _ => PullMode::FfIfPossible,
     })
 }
 
@@ -275,6 +293,7 @@ mod tests {
             active_tab: 0,
             graph_commit_limit: 2500,
             merge_fast_forward: true,
+            pull_mode: PullMode::Rebase,
             auto_fetch_seconds: 300,
             priority_branches: BTreeMap::from([(
                 "/r/.git".to_string(),
@@ -283,6 +302,34 @@ mod tests {
         };
         save(&dir.path().join("nested"), &s, true).unwrap();
         assert_eq!(load(&dir.path().join("nested")), s);
+    }
+
+    #[test]
+    fn a_pull_mode_that_is_not_one_of_the_three_is_the_default_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Settings::default().pull_mode, PullMode::FfIfPossible);
+        assert_eq!(
+            load(dir.path()).pull_mode,
+            PullMode::FfIfPossible,
+            "missing file"
+        );
+        for (value, mode) in [
+            (r#""FfOnly""#, PullMode::FfOnly),
+            (r#""Rebase""#, PullMode::Rebase),
+            (r#""FfIfPossible""#, PullMode::FfIfPossible),
+            (r#""rebase""#, PullMode::FfIfPossible),
+            ("3", PullMode::FfIfPossible),
+            ("null", PullMode::FfIfPossible),
+        ] {
+            std::fs::write(
+                dir.path().join(FILE),
+                format!(r#"{{"pull_mode": {value}, "recent": ["/a"]}}"#),
+            )
+            .unwrap();
+            let s = load(dir.path());
+            assert_eq!(s.pull_mode, mode, "{value}");
+            assert_eq!(s.recent, vec!["/a".to_string()], "{value}");
+        }
     }
 
     #[test]

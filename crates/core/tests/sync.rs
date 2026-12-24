@@ -1,0 +1,870 @@
+//! The sync model (design `2026-12-24-remotes-and-github`, Part 1): push and pull follow
+//! each branch's validated upstream, fetch means every remote, an upstream can be set and
+//! removed (steps that can be undone), and a remote branch can be deleted (a step that
+//! cannot). Against local bare repositories over `file://` only.
+
+mod common;
+
+use common::{TestRepo, newest, undo_newest};
+use memegit_core::oplog::OpLog;
+use memegit_core::read::refs;
+use memegit_core::read::upstream::Upstream;
+use memegit_core::steps::{CannotUndo, StepKind, UndoState};
+use memegit_core::write::progress::Progress;
+use memegit_core::write::remote_ops::{ForcedPush, PullMode, PushTo};
+use memegit_core::write::{CancelToken, OpOutcome};
+use memegit_core::{CoreError, ErrorKind};
+
+fn ignore() -> impl Fn(Progress) + Send + 'static {
+    |_| {}
+}
+
+/// A bare remote whose `main` has one commit (`a.txt`).
+fn remote_with_commit() -> TestRepo {
+    let remote = TestRepo::new_bare();
+    let seed = TestRepo::clone_from(&remote);
+    seed.write("a.txt", b"base\n");
+    seed.commit("base");
+    seed.git(&["push", "-q", "origin", "main"]);
+    remote
+}
+
+/// A second clone of `remote` that commits `file` with `content` on `branch` and pushes it.
+fn push_from_elsewhere(remote: &TestRepo, branch: &str, file: &str, content: &[u8]) -> String {
+    let other = TestRepo::clone_from(remote);
+    if branch != "main" {
+        if other.try_git(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("origin/{branch}"),
+        ]) {
+            other.git(&["switch", "-q", branch]);
+        } else {
+            other.git(&["switch", "-q", "-c", branch]);
+        }
+    }
+    other.write(file, content);
+    let tip = other.commit(&format!("{file} elsewhere"));
+    other.git(&["push", "-q", "origin", branch]);
+    tip
+}
+
+/// Adds the bare repository `remote` as remote `name` of `repo`.
+fn add_remote(repo: &TestRepo, name: &str, remote: &TestRepo) {
+    repo.git(&["remote", "add", name, &remote.url()]);
+}
+
+fn tip(repo: &TestRepo, rev: &str) -> String {
+    repo.git(&["rev-parse", rev])
+}
+
+fn has_ref(repo: &TestRepo, name: &str) -> bool {
+    repo.try_git(&["rev-parse", "--verify", "--quiet", name])
+}
+
+fn config(repo: &TestRepo, key: &str) -> Option<String> {
+    repo.try_git(&["config", "--get", key])
+        .then(|| repo.git(&["config", "--get", key]))
+}
+
+fn commands(oplog: &OpLog) -> Vec<String> {
+    oplog.list().into_iter().map(|e| e.command).collect()
+}
+
+fn ran(oplog: &OpLog, needle: &str) -> bool {
+    commands(oplog).iter().any(|c| c.contains(needle))
+}
+
+fn assert_refusal_has(err: &CoreError, needle: &str) {
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert!(
+        err.message.contains(needle),
+        "{needle:?} in {:?}",
+        err.message
+    );
+}
+
+fn to(remote: &str, name: &str, set_upstream: bool) -> PushTo {
+    PushTo {
+        remote: remote.into(),
+        name: name.into(),
+        set_upstream,
+    }
+}
+
+// ---- push ----
+
+/// `main` tracks `fork/trunk`; origin is the active remote: the push goes to the upstream.
+#[tokio::test(flavor = "current_thread")]
+async fn push_follows_an_upstream_on_a_remote_that_is_not_active_under_another_name() {
+    let origin = remote_with_commit();
+    let fork = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    add_remote(&local, "fork", &fork);
+    local.git(&["fetch", "-q", "fork"]);
+    local.git(&["push", "-q", "fork", "origin/main:refs/heads/trunk"]);
+    local.git(&["fetch", "-q", "fork"]);
+    local.git(&["branch", "--set-upstream-to=fork/trunk", "main"]);
+    let origin_main = tip(&origin, "main");
+    local.write("b.txt", b"b\n");
+    let made = local.commit("b");
+
+    let (writer, oplog) = local.writer();
+    writer
+        .push(None, None, None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(tip(&fork, "trunk"), made);
+    assert_eq!(tip(&origin, "main"), origin_main, "origin untouched");
+    assert!(
+        commands(&oplog).iter().any(|c| c.ends_with(
+            "push --progress --porcelain --no-follow-tags -- fork refs/heads/main:refs/heads/trunk"
+        )),
+        "{:?}",
+        commands(&oplog)
+    );
+    assert_eq!(
+        config(&local, "branch.main.remote").as_deref(),
+        Some("fork")
+    );
+}
+
+/// With `to`, the branch goes to the remote and name given, and the upstream is set only
+/// when asked.
+#[tokio::test(flavor = "current_thread")]
+async fn push_with_to_goes_there_and_sets_the_upstream_only_when_asked() {
+    let origin = remote_with_commit();
+    let fork = TestRepo::new_bare();
+    let local = TestRepo::clone_from(&origin);
+    add_remote(&local, "fork", &fork);
+    local.git(&["switch", "-q", "-c", "feat"]);
+    local.write("f.txt", b"f\n");
+    let made = local.commit("f");
+
+    let (writer, oplog) = local.writer();
+    writer
+        .push(
+            None,
+            Some("feat"),
+            Some(&to("fork", "feature", false)),
+            None,
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tip(&fork, "feature"), made);
+    assert_eq!(
+        config(&local, "branch.feat.remote"),
+        None,
+        "no upstream set"
+    );
+
+    writer
+        .push(
+            None,
+            Some("feat"),
+            Some(&to("fork", "feature", true)),
+            None,
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        config(&local, "branch.feat.remote").as_deref(),
+        Some("fork")
+    );
+    assert_eq!(
+        config(&local, "branch.feat.merge").as_deref(),
+        Some("refs/heads/feature")
+    );
+    assert!(
+        commands(&oplog).iter().any(|c| c.ends_with(
+            "push --progress --porcelain --no-follow-tags --set-upstream -- fork \
+             refs/heads/feat:refs/heads/feature"
+        )),
+        "{:?}",
+        commands(&oplog)
+    );
+    assert_eq!(newest(&writer).title, "Push feat");
+}
+
+/// Without an upstream and without `to`, or with a local upstream, nothing is pushed.
+#[tokio::test(flavor = "current_thread")]
+async fn push_without_an_upstream_or_with_a_local_one_needs_to() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["switch", "-q", "-c", "feat"]);
+    local.commit("f");
+    let (writer, oplog) = local.writer();
+    let err = writer
+        .push(None, None, None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_refusal_has(&err, "feat has no upstream");
+    local.git(&["branch", "--set-upstream-to=main", "feat"]);
+    let err = writer
+        .push(None, None, None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_refusal_has(&err, "feat has no upstream");
+    assert!(!ran(&oplog, " push "));
+}
+
+/// A `to` whose remote is not listed byte for byte, or whose name is not a valid branch
+/// name, is refused before Git pushes.
+#[tokio::test(flavor = "current_thread")]
+async fn push_to_an_unlisted_remote_or_an_invalid_name_is_refused() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    let (writer, oplog) = local.writer();
+    for (remote, name) in [
+        ("upstream", "main"),
+        ("Origin", "main"),
+        ("origin", "-x"),
+        ("origin", "a..b"),
+        ("origin", "HEAD"),
+        ("origin", "@{-1}"),
+    ] {
+        let err = writer
+            .push(
+                None,
+                None,
+                Some(&to(remote, name, true)),
+                None,
+                ignore(),
+                &CancelToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{remote} {name}: {err:?}");
+    }
+    assert!(!ran(&oplog, " push "));
+}
+
+/// A push to a `to` target that is refused as behind can be forced with a lease on that
+/// target; the push target names it.
+#[tokio::test(flavor = "current_thread")]
+async fn force_with_lease_works_against_a_chosen_target() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    push_from_elsewhere(&origin, "other", "o.txt", b"o\n");
+    local.git(&["fetch", "-q", "origin"]);
+    local.git(&["switch", "-q", "-c", "mine"]);
+    local.write("m.txt", b"m\n");
+    let made = local.commit("m");
+    let target = to("origin", "other", false);
+    let (writer, _) = local.writer();
+    let err = writer
+        .push(
+            None,
+            Some("mine"),
+            Some(&target),
+            None,
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::PushRejected, "{err:?}");
+
+    let planned = writer
+        .push_target(Some("mine"), Some(&target), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        (planned.remote.as_str(), planned.branch.as_str()),
+        ("origin", "other")
+    );
+    assert!(!planned.sets_upstream);
+    let forced = ForcedPush {
+        lease: planned.tracking_oid.clone().unwrap(),
+        remote: planned.remote.clone(),
+        branch: planned.branch.clone(),
+        source: planned.source.clone(),
+        source_oid: planned.source_oid.clone(),
+    };
+    writer
+        .push(
+            None,
+            Some("mine"),
+            Some(&target),
+            Some(&forced),
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tip(&origin, "other"), made);
+}
+
+// ---- pull ----
+
+/// `main` is behind, ahead and behind, or in conflict with `origin/main`, for each mode.
+enum Shape {
+    Behind,
+    Diverged,
+    Conflicting,
+}
+
+/// A clone of a remote, shaped as `shape` against it (not yet fetched).
+fn shaped(shape: Shape) -> (TestRepo, TestRepo) {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    match shape {
+        Shape::Behind => {
+            push_from_elsewhere(&origin, "main", "r.txt", b"remote\n");
+        }
+        Shape::Diverged => {
+            push_from_elsewhere(&origin, "main", "r.txt", b"remote\n");
+            local.write("l.txt", b"local\n");
+            local.commit("local");
+        }
+        Shape::Conflicting => {
+            push_from_elsewhere(&origin, "main", "a.txt", b"remote\n");
+            local.write("a.txt", b"local\n");
+            local.commit("local");
+        }
+    }
+    (origin, local)
+}
+
+type Pulled = (
+    Result<OpOutcome, CoreError>,
+    std::sync::Arc<OpLog>,
+    memegit_core::write::RepoWriter,
+);
+
+async fn pull(local: &TestRepo, mode: PullMode) -> Pulled {
+    let (writer, oplog) = local.writer();
+    let result = writer.pull(None, mode, ignore(), &CancelToken::new()).await;
+    (result, oplog, writer)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn every_mode_fast_forwards_a_branch_that_is_behind() {
+    for mode in [PullMode::FfIfPossible, PullMode::FfOnly, PullMode::Rebase] {
+        let (origin, local) = shaped(Shape::Behind);
+        let (result, oplog, writer) = pull(&local, mode).await;
+        assert_eq!(result.unwrap(), OpOutcome::Done, "{mode:?}");
+        assert_eq!(tip(&local, "main"), tip(&origin, "main"), "{mode:?}");
+        // Fetch of the upstream's remote first, then the local merge or rebase.
+        let all = commands(&oplog);
+        let fetch = all
+            .iter()
+            .position(|c| c.ends_with("fetch --prune --progress -- origin"))
+            .unwrap_or_else(|| panic!("{mode:?}: {all:?}"));
+        let local_run = all
+            .iter()
+            .position(|c| c.contains(" merge ") || c.contains(" rebase "))
+            .unwrap();
+        assert!(fetch < local_run, "{all:?}");
+        assert!(!all.iter().any(|c| c.contains(" pull ")), "{all:?}");
+        let step = newest(&writer);
+        assert_eq!(
+            (step.kind, step.title.as_str()),
+            (StepKind::Pull, "Pull main")
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_diverged_branch_merges_rebases_or_is_refused_by_fast_forward_only() {
+    let (origin, local) = shaped(Shape::Diverged);
+    let (result, oplog, _) = pull(&local, PullMode::FfIfPossible).await;
+    assert_eq!(result.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        local
+            .git(&["rev-list", "--parents", "-n", "1", "HEAD"])
+            .split(' ')
+            .count(),
+        3
+    );
+    assert!(ran(&oplog, "merge --ff --no-edit --end-of-options"));
+
+    let (origin2, local2) = shaped(Shape::Diverged);
+    let before = tip(&local2, "main");
+    let (result, oplog, _) = pull(&local2, PullMode::FfOnly).await;
+    let err = result.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert!(
+        format!("{} {:?}", err.message, err.detail).contains("Not possible to fast-forward"),
+        "{err:?}"
+    );
+    assert!(ran(&oplog, "merge --ff-only --no-edit --end-of-options"));
+    assert_eq!(tip(&local2, "main"), before, "nothing moved");
+    drop((origin, origin2));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rebase_replays_a_diverged_branch_on_its_upstream() {
+    let (origin, local) = shaped(Shape::Diverged);
+    let (result, oplog, _) = pull(&local, PullMode::Rebase).await;
+    assert_eq!(result.unwrap(), OpOutcome::Done);
+    assert_eq!(tip(&local, "main~1"), tip(&origin, "main"));
+    assert!(ran(&oplog, " rebase --end-of-options"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn merge_and_rebase_enter_the_conflict_state_and_fast_forward_only_refuses() {
+    let (_o1, local) = shaped(Shape::Conflicting);
+    let (result, _, writer) = pull(&local, PullMode::FfIfPossible).await;
+    assert_eq!(result.unwrap(), OpOutcome::Conflicts);
+    assert!(local.path().join(".git/MERGE_HEAD").exists());
+    assert!(matches!(newest(&writer).undo, UndoState::InProgress(_)));
+
+    let (_o2, local) = shaped(Shape::Conflicting);
+    let (result, _, _) = pull(&local, PullMode::Rebase).await;
+    assert_eq!(result.unwrap(), OpOutcome::Conflicts);
+    assert!(
+        local.path().join(".git/rebase-merge").exists()
+            || local.path().join(".git/rebase-apply").exists()
+    );
+
+    let (_o3, local) = shaped(Shape::Conflicting);
+    let (result, _, _) = pull(&local, PullMode::FfOnly).await;
+    assert_eq!(result.unwrap_err().kind, ErrorKind::GitFailed);
+    assert!(!local.path().join(".git/MERGE_HEAD").exists());
+}
+
+/// The pull is one step: undo takes the branch back to where it was before the pull; what
+/// was fetched stays.
+#[tokio::test(flavor = "current_thread")]
+async fn a_pull_is_one_step_and_undo_takes_the_branch_back() {
+    let (origin, local) = shaped(Shape::Behind);
+    let before = tip(&local, "main");
+    let (result, _, writer) = pull(&local, PullMode::FfIfPossible).await;
+    result.unwrap();
+    assert_eq!(writer.steps().steps.len(), 1);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(tip(&local, "main"), before);
+    assert_eq!(tip(&local, "origin/main"), tip(&origin, "main"));
+}
+
+/// A local upstream (`branch.<b>.remote` is `.`): nothing is fetched.
+#[tokio::test(flavor = "current_thread")]
+async fn a_pull_from_a_local_upstream_fetches_nothing() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["switch", "-q", "-c", "base"]);
+    local.write("b.txt", b"b\n");
+    let made = local.commit("b");
+    local.git(&["switch", "-q", "-c", "feat", "main"]);
+    local.git(&["branch", "--set-upstream-to=base", "feat"]);
+    let (writer, oplog) = local.writer();
+    let done = writer
+        .pull(None, PullMode::FfOnly, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(done, OpOutcome::Done);
+    assert_eq!(tip(&local, "feat"), made);
+    assert!(!ran(&oplog, " fetch"), "{:?}", commands(&oplog));
+}
+
+/// The upstream's remote is fetched even when it is not the active remote.
+#[tokio::test(flavor = "current_thread")]
+async fn a_pull_fetches_the_upstreams_remote_not_the_active_one() {
+    let origin = remote_with_commit();
+    let fork = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    add_remote(&local, "fork", &fork);
+    local.git(&["fetch", "-q", "fork"]);
+    local.git(&["switch", "-q", "-c", "fk", "fork/main"]);
+    let moved = push_from_elsewhere(&fork, "main", "x.txt", b"x\n");
+    let (writer, oplog) = local.writer();
+    writer
+        .pull(None, PullMode::FfOnly, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(tip(&local, "fk"), moved);
+    assert!(ran(&oplog, "fetch --prune --progress -- fork"));
+    assert!(!ran(&oplog, "-- origin"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_pull_with_no_upstream_is_refused() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["switch", "-q", "-c", "feat"]);
+    let (writer, oplog) = local.writer();
+    let err = writer
+        .pull(None, PullMode::FfIfPossible, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert_eq!(err.message, "feat has no upstream. Set one from its menu.");
+    assert!(!ran(&oplog, " fetch"));
+}
+
+/// A branch that is not checked out pulls from its upstream, wherever that is.
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_not_checked_out_pulls_from_its_upstream_by_fast_forward() {
+    let origin = remote_with_commit();
+    let fork = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    add_remote(&local, "fork", &fork);
+    local.git(&["fetch", "-q", "fork"]);
+    local.git(&["branch", "fk", "fork/main"]);
+    local.git(&["branch", "--set-upstream-to=fork/main", "fk"]);
+    let moved = push_from_elsewhere(&fork, "main", "x.txt", b"x\n");
+    let (writer, oplog) = local.writer();
+    writer
+        .pull_branch(
+            None,
+            "fk",
+            PullMode::FfIfPossible,
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tip(&local, "fk"), moved);
+    assert!(ran(&oplog, "-- fork refs/heads/main"));
+    // With no upstream: refused.
+    local.git(&["branch", "loose", "main"]);
+    let err = writer
+        .pull_branch(
+            None,
+            "loose",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, "loose has no upstream. Set one from its menu.");
+}
+
+// ---- fetch ----
+
+/// Fetch all: one run per remote; a remote whose folder is gone fails and is named, the
+/// other is still fetched.
+#[tokio::test(flavor = "current_thread")]
+async fn fetch_all_fetches_every_remote_and_names_the_one_that_failed() {
+    let origin = remote_with_commit();
+    let fork = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    add_remote(&local, "aaa-gone", &fork);
+    add_remote(&local, "fork", &fork);
+    local.git(&[
+        "remote",
+        "set-url",
+        "aaa-gone",
+        "file:///nonexistent/memegit/gone.git",
+    ]);
+    let moved = push_from_elsewhere(&origin, "main", "x.txt", b"x\n");
+    let (writer, oplog) = local.writer();
+    let err = writer
+        .fetch_all(None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("aaa-gone"), "{err:?}");
+    assert!(
+        !err.message.contains("origin") && !err.message.contains("fork"),
+        "{err:?}"
+    );
+    assert_eq!(tip(&local, "origin/main"), moved);
+    assert!(has_ref(&local, "refs/remotes/fork/main"));
+    let fetches: Vec<String> = commands(&oplog)
+        .into_iter()
+        .filter(|c| c.contains(" fetch "))
+        .collect();
+    assert_eq!(fetches.len(), 3, "{fetches:?}");
+    assert!(
+        fetches
+            .iter()
+            .all(|c| c.contains("fetch --prune --progress -- "))
+    );
+    assert!(!fetches.iter().any(|c| c.contains("--all")));
+    let step = newest(&writer);
+    assert_eq!(
+        (step.kind, step.title.as_str()),
+        (StepKind::Fetch, "Fetch all remotes")
+    );
+    assert_eq!(step.undo, UndoState::Cannot(CannotUndo::NothingToUndo));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn fetch_one_remote() {
+    let origin = remote_with_commit();
+    let fork = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    add_remote(&local, "fork", &fork);
+    let (writer, oplog) = local.writer();
+    writer
+        .fetch_remote(None, "fork", ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert!(has_ref(&local, "refs/remotes/fork/main"));
+    assert!(!ran(&oplog, "-- origin"));
+    let step = newest(&writer);
+    assert_eq!(
+        (step.kind, step.title.as_str()),
+        (StepKind::Fetch, "Fetch fork")
+    );
+    for name in ["nope", "Fork", "-x"] {
+        let err = writer
+            .fetch_remote(None, name, ignore(), &CancelToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{name}");
+    }
+}
+
+/// Auto fetch fetches every remote.
+#[tokio::test(flavor = "current_thread")]
+async fn the_background_fetch_fetches_every_remote() {
+    let origin = remote_with_commit();
+    let fork = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    add_remote(&local, "fork", &fork);
+    let (writer, _) = local.writer();
+    let outcome = writer.background_fetch(None, &CancelToken::new()).await;
+    assert!(
+        matches!(
+            outcome,
+            memegit_core::write::background_fetch::BackgroundFetch::Changed { .. }
+        ),
+        "{outcome:?}"
+    );
+    assert!(has_ref(&local, "refs/remotes/fork/main"));
+}
+
+// ---- upstream ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn set_change_and_unset_an_upstream_with_undo() {
+    let origin = remote_with_commit();
+    let fork = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    add_remote(&local, "fork", &fork);
+    local.git(&["fetch", "-q", "fork"]);
+    local.git(&["branch", "feat", "main"]);
+    let (writer, oplog) = local.writer();
+
+    writer.set_upstream("feat", "origin", "main").await.unwrap();
+    assert_eq!(
+        config(&local, "branch.feat.remote").as_deref(),
+        Some("origin")
+    );
+    assert_eq!(
+        config(&local, "branch.feat.merge").as_deref(),
+        Some("refs/heads/main")
+    );
+    assert!(ran(&oplog, "branch --set-upstream-to=origin/main -- feat"));
+    let step = newest(&writer);
+    assert_eq!(step.kind, StepKind::SetUpstream);
+    assert_eq!(step.title, "Set upstream of feat to origin/main");
+    assert_eq!(step.undo, UndoState::CanBeUndone);
+
+    writer.set_upstream("feat", "fork", "main").await.unwrap();
+    assert_eq!(
+        config(&local, "branch.feat.remote").as_deref(),
+        Some("fork")
+    );
+    let info = refs::list(&local.repo()).unwrap();
+    let feat = info.locals.iter().find(|b| b.name == "feat").unwrap();
+    assert_eq!(
+        feat.upstream_kind,
+        Some(Upstream::Remote {
+            remote: "fork".into(),
+            branch: "main".into()
+        })
+    );
+
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(
+        config(&local, "branch.feat.remote").as_deref(),
+        Some("origin")
+    );
+    assert_eq!(
+        config(&local, "branch.feat.merge").as_deref(),
+        Some("refs/heads/main")
+    );
+
+    writer.unset_upstream("feat").await.unwrap();
+    assert_eq!(config(&local, "branch.feat.remote"), None);
+    assert_eq!(config(&local, "branch.feat.merge"), None);
+    assert!(ran(&oplog, "branch --unset-upstream -- feat"));
+    let step = newest(&writer);
+    assert_eq!(
+        (step.kind, step.title.as_str()),
+        (StepKind::UnsetUpstream, "Remove upstream of feat")
+    );
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(
+        config(&local, "branch.feat.remote").as_deref(),
+        Some("origin")
+    );
+    assert_eq!(
+        config(&local, "branch.feat.merge").as_deref(),
+        Some("refs/heads/main")
+    );
+
+    // Back to none: the first set undone.
+    writer.unset_upstream("feat").await.unwrap();
+    writer.set_upstream("feat", "origin", "main").await.unwrap();
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(config(&local, "branch.feat.remote"), None);
+    assert_eq!(config(&local, "branch.feat.merge"), None);
+}
+
+/// An upstream to a branch the remote does not have yet: the two settings are written,
+/// and the next push goes there.
+#[tokio::test(flavor = "current_thread")]
+async fn an_upstream_to_a_branch_not_yet_on_the_remote() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["switch", "-q", "-c", "feat"]);
+    local.write("f.txt", b"f\n");
+    let made = local.commit("f");
+    let (writer, oplog) = local.writer();
+    writer
+        .set_upstream("feat", "origin", "later")
+        .await
+        .unwrap();
+    assert_eq!(
+        config(&local, "branch.feat.remote").as_deref(),
+        Some("origin")
+    );
+    assert_eq!(
+        config(&local, "branch.feat.merge").as_deref(),
+        Some("refs/heads/later")
+    );
+    assert!(!ran(&oplog, "--set-upstream-to"));
+    assert!(ran(
+        &oplog,
+        "config --local --replace-all -- branch.feat.merge refs/heads/later"
+    ));
+    writer
+        .push(None, None, None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert_eq!(tip(&origin, "later"), made);
+    // The push published the branch: the step that set the upstream waits below it.
+    assert!(matches!(
+        writer.steps().target,
+        memegit_core::steps::UndoTarget::Blocked { .. }
+    ));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn set_upstream_refuses_what_is_not_listed_or_valid() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    let (writer, oplog) = local.writer();
+    for (branch, remote, name) in [
+        ("nope", "origin", "main"),
+        ("main", "nope", "main"),
+        ("main", "Origin", "main"),
+        ("main", "origin", "-x"),
+        ("main", "origin", "a..b"),
+    ] {
+        let err = writer.set_upstream(branch, remote, name).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{branch} {remote} {name}");
+    }
+    assert!(!ran(&oplog, "--set-upstream-to"));
+    assert!(!ran(&oplog, "git config"));
+}
+
+// ---- delete a remote branch ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn delete_a_remote_branch_with_a_lease() {
+    let origin = remote_with_commit();
+    push_from_elsewhere(&origin, "gone", "g.txt", b"g\n");
+    let local = TestRepo::clone_from(&origin);
+    let seen = tip(&local, "refs/remotes/origin/gone");
+    let (writer, oplog) = local.writer();
+    writer
+        .delete_remote_branch("origin", "gone", &seen)
+        .await
+        .unwrap();
+    assert!(!has_ref(&origin, "refs/heads/gone"));
+    assert!(!has_ref(&local, "refs/remotes/origin/gone"));
+    assert!(
+        commands(&oplog).iter().any(|c| c.ends_with(&format!(
+            "push --porcelain --force-with-lease=refs/heads/gone:{seen} -- origin :refs/heads/gone"
+        ))),
+        "{:?}",
+        commands(&oplog)
+    );
+    let step = newest(&writer);
+    assert_eq!(step.kind, StepKind::DeleteRemoteBranch);
+    assert_eq!(step.title, "Delete origin/gone");
+    assert_eq!(step.undo, UndoState::Cannot(CannotUndo::LeftThisMachine));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_moved_remote_branch_is_not_deleted() {
+    let origin = remote_with_commit();
+    push_from_elsewhere(&origin, "x", "g.txt", b"g\n");
+    let local = TestRepo::clone_from(&origin);
+    let seen = tip(&local, "refs/remotes/origin/x");
+    let (writer, oplog) = local.writer();
+    // What the person saw is not what the core reads now.
+    let err = writer
+        .delete_remote_branch("origin", "x", &tip(&local, "main"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert!(!ran(&oplog, " push "));
+    // The server's branch moved since the last fetch: the lease refuses.
+    let moved = push_from_elsewhere(&origin, "x", "h.txt", b"h\n");
+    let err = writer
+        .delete_remote_branch("origin", "x", &seen)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert_eq!(tip(&origin, "x"), moved);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn head_and_names_not_listed_are_never_deleted() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    let main = tip(&local, "origin/main");
+    let (writer, oplog) = local.writer();
+    for (remote, name) in [
+        ("origin", "HEAD"),
+        ("origin", "nope"),
+        ("nope", "main"),
+        ("Origin", "main"),
+        ("origin", "-main"),
+    ] {
+        let err = writer
+            .delete_remote_branch(remote, name, &main)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{remote} {name}");
+    }
+    assert!(!ran(&oplog, " push "));
+    assert!(has_ref(&origin, "refs/heads/main"));
+}
+
+// ---- the pull request context ----
+
+/// The pull request's repository is the remote the current branch's upstream is on;
+/// with no upstream, the active remote. Nothing here contacts a server.
+#[test]
+fn the_pull_request_context_follows_the_upstreams_remote() {
+    let local = TestRepo::new();
+    local.write("a.txt", b"a\n");
+    local.commit("a");
+    local.git(&["remote", "add", "origin", "https://github.com/octo/app.git"]);
+    local.git(&["remote", "add", "fork", "https://github.com/me/app.git"]);
+    let head = || {
+        memegit_core::read::pull_request::pr_head(&local.repo())
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(head().repo.owner, "octo");
+    local.git(&["config", "branch.main.remote", "fork"]);
+    local.git(&["config", "branch.main.merge", "refs/heads/trunk"]);
+    let now = head();
+    assert_eq!(now.repo.owner, "me");
+    assert_eq!(now.remote, "fork");
+    assert_eq!(now.remote_branch, "trunk");
+}

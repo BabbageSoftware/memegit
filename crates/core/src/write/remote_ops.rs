@@ -28,11 +28,14 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::platform::{self, DirIdentity};
 use crate::prompt::{PromptAsker, PromptContext, PromptOperation};
-use crate::read::refs::{upstream_branch, upstream_on, upstream_settings};
+use crate::read::upstream::{Upstream, validated as upstream_in};
 use crate::read::worktrees;
+use crate::write::branch_ops::check_new_branch_name;
 pub use crate::write::clone_url::{CloneUrl, check_clone_url, clone_folder_name};
 pub use crate::write::github_remote::GithubRemote;
-use crate::write::history_ops::{OpOutcome, ensure_not_stopped, refused, run_may_stop_as};
+use crate::write::history_ops::{
+    OpOutcome, ensure_not_stopped, refused, revision_arg, run_may_stop_cancellable,
+};
 use crate::write::net::{NetRun, NetTarget, net_plan};
 use crate::write::progress::{Progress, Throttle, parse_line};
 use crate::write::{CancelToken, GitCmd, GitRunner, RepoWriter, WriteTurn};
@@ -291,47 +294,12 @@ fn claim_destination(dest: &Path, claim_name: ClaimName) -> Result<Claim> {
 }
 
 impl RepoWriter {
-    /// `git fetch --prune -- <active>`: fetches the active remote (see
-    /// [`choose_active_remote`]) and removes its remote branches that are gone from it. A
-    /// repository with no remotes succeeds having done nothing.
-    pub async fn fetch(
-        &self,
-        op_id: Option<&str>,
-        on_progress: impl Fn(Progress) + Send + 'static,
-        cancel: &CancelToken,
-    ) -> Result<()> {
-        let spec = StepSpec {
-            kind: StepKind::Fetch,
-            args: StepArgs::None,
-        };
-        self.step_cancellable(spec, cancel, async |turn| {
-            let remotes = remote_names(turn, cancel).await?;
-            let Some(active) = active_remote(turn, &remotes)? else {
-                return Ok(());
-            };
-            let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
-            args.extend(["fetch", "--prune", "--progress", "--", active.as_str()]);
-            let mut cmd = net_plan(
-                turn.runner(),
-                Some(turn.repo().workdir()),
-                NetRun::Fetch,
-                NetTarget::Remote(&active),
-            )
-            .await
-            .apply(GitCmd::new(args));
-            cmd.remote_addresses = remote_addresses(turn, std::slice::from_ref(&active))?;
-            let (cmd, pacer) = with_progress(cmd, on_progress);
-            let result = turn
-                .run_as(cmd, PromptOperation::Fetch, op_id, cancel)
-                .await;
-            flush(&pacer);
-            result.map(|_| ())
-        })
-        .await
-    }
-
-    /// `git fetch --all --prune`: fetches every remote and removes remote branches that
-    /// are gone from it. A repository with no remotes succeeds having done nothing.
+    /// Fetches every remote, one run per remote in the order `git remote` lists them
+    /// (`git fetch --prune --progress -- <name>`, each through [`net_plan`]), removing
+    /// remote branches that are gone from it. One remote failing does not stop the others:
+    /// the error, once all have run, names the remotes that failed (see
+    /// [`fetch_outcome`]). A cancellation stops at once. A repository with no remotes
+    /// succeeds having done nothing. One step, which cannot be undone.
     pub async fn fetch_all(
         &self,
         op_id: Option<&str>,
@@ -344,45 +312,89 @@ impl RepoWriter {
         };
         self.step_cancellable(spec, cancel, async |turn| {
             let remotes = remote_names(turn, cancel).await?;
-            if remotes.is_empty() {
-                return Ok(());
+            let shared = Arc::new(Mutex::new(on_progress));
+            let mut failed = Vec::new();
+            for name in &remotes {
+                if !is_usable_remote(name) {
+                    failed.push((name.clone(), unusable_remote(name)));
+                    continue;
+                }
+                let feed = shared.clone();
+                let progress = move |update: Progress| {
+                    (feed.lock().unwrap_or_else(|e| e.into_inner()))(update);
+                };
+                match fetch_one(turn, name, PromptOperation::Fetch, op_id, progress, cancel).await {
+                    Ok(()) => {}
+                    Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
+                    Err(e) => failed.push((name.clone(), e)),
+                }
             }
-            let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
-            args.extend(["fetch", "--all", "--prune", "--progress"]);
-            // Not through `net_plan`: one run for every remote has no one target, so it is
-            // never a run the sign-in may answer. Fetch all becomes one run per remote.
-            let mut cmd = GitCmd::new(args);
-            cmd.remote_addresses = remote_addresses(turn, &remotes)?;
-            let (cmd, pacer) = with_progress(cmd, on_progress);
-            let result = turn
-                .run_as(cmd, PromptOperation::Fetch, op_id, cancel)
-                .await;
-            flush(&pacer);
-            result.map(|_| ())
+            fetch_outcome(remotes.len(), failed)
         })
         .await
     }
 
-    /// Pulls into the current branch. A plain `git pull --progress` (Git reading the
-    /// branch's settings itself) runs only when the upstream is on the active remote (see
-    /// [`choose_active_remote`] and [`upstream_on`]), or when there is no remote and the
-    /// upstream is local (`branch.<name>.remote` is `.`, with a valid `.merge`). Any other
-    /// branch pulls the branch of its own name from the active remote (`git pull --progress
-    /// -- <active> refs/heads/<branch>`), its upstream setting untouched; with no remote it
-    /// is refused. So Git never reads a `.remote` value the core has not compared.
+    /// Fetches remote `remote` only (`git fetch --prune --progress -- <remote>`, through
+    /// [`net_plan`]). Refused before Git runs unless `remote` is, byte for byte, one of the
+    /// names `git remote` lists and may reach Git (see [`listed_remote`]). One step, which
+    /// cannot be undone.
+    pub async fn fetch_remote(
+        &self,
+        op_id: Option<&str>,
+        remote: &str,
+        on_progress: impl Fn(Progress) + Send + 'static,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        let spec = StepSpec {
+            kind: StepKind::Fetch,
+            args: StepArgs::Remote {
+                // Only a name inside the rule, which holds no password or token.
+                name: if is_remote_name(remote) {
+                    remote.into()
+                } else {
+                    String::new()
+                },
+            },
+        };
+        self.step_cancellable(spec, cancel, async |turn| {
+            let remotes = remote_names(turn, cancel).await?;
+            listed_remote(&remotes, remote)?;
+            fetch_one(
+                turn,
+                remote,
+                PromptOperation::Fetch,
+                op_id,
+                on_progress,
+                cancel,
+            )
+            .await
+        })
+        .await
+    }
+
+    /// Pulls into the current branch from its validated upstream
+    /// ([`upstream_of`](crate::read::upstream::upstream_of)), as one step with two runs:
+    /// for an upstream on a remote, first `git fetch --prune --progress -- <remote>`
+    /// (through [`net_plan`]; when it fails nothing else runs), then, onto the upstream's
+    /// remote-tracking branch, `git merge --ff` ([`PullMode::FfIfPossible`]), `git merge
+    /// --ff-only` ([`PullMode::FfOnly`]) or `git rebase` ([`PullMode::Rebase`]). An upstream
+    /// in this repository (`branch.<name>.remote` is `.`) fetches nothing and merges or
+    /// rebases onto that branch. The person's `pull.rebase`, `pull.ff` and `merge.ff` do not
+    /// decide: the mode does, said to Git explicitly. A branch with no commits yet takes the
+    /// upstream's commit by `git merge --ff-only` in every mode.
     ///
-    /// The person's configuration (`pull.rebase`, `pull.ff`) decides between merge,
-    /// rebase and fast-forward only; with none set and diverged histories, Git's own
-    /// message is returned. `Conflicts` when it stops with conflicted paths; a stop
-    /// without one is `GitFailed`, the operation left in progress as Git left it.
+    /// `Conflicts` when the merge or rebase stops with conflicted paths (the existing
+    /// conflict flow follows); a stop without one is `GitFailed`, the operation left in
+    /// progress as Git left it. A fast-forward that is not possible fails in Git's words.
     ///
-    /// Refused before Git runs on a detached HEAD, on a branch with no upstream when there
-    /// is no remote, and while a merge, rebase, cherry-pick or revert is in progress. A
-    /// branch with no commits yet (a clone of an empty repository, or a new repository with
-    /// a remote added) pulls by the same rule as any other.
+    /// Refused before Git runs on a detached HEAD, on a branch with no valid upstream (`NAME
+    /// has no upstream. Set one from its menu.`), and while a merge, rebase, cherry-pick or
+    /// revert is in progress. Undo takes the branch back to where it was; what was fetched
+    /// stays.
     pub async fn pull(
         &self,
         op_id: Option<&str>,
+        mode: PullMode,
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
     ) -> Result<OpOutcome> {
@@ -391,40 +403,42 @@ impl RepoWriter {
             args: StepArgs::None,
         };
         self.step_cancellable(spec, cancel, async |turn| {
-            pull_in_turn(turn, None, op_id, on_progress, cancel).await
+            pull_in_turn(turn, None, mode, op_id, on_progress, cancel).await
         })
         .await
     }
 
     /// Pulls local branch `branch`. Which way is chosen from HEAD before the write turn, and
     /// checked again inside it, before Git runs: when HEAD is on `branch` this is
-    /// [`RepoWriter::pull`] (its step is a `Pull`), refused in its turn if HEAD is no longer
-    /// on `branch` then; otherwise a fast-forward, refused in its turn if `branch` has become
-    /// the current branch. So it pulls `branch` or nothing, never another branch. A branch
-    /// that is not checked out is pulled by a fast-forward only:
-    /// fetches the branch it pulls from (`git fetch --progress --write-fetch-head --
-    /// <active> refs/heads/<from>`), then moves `branch` to what was fetched with `git
-    /// update-ref --no-deref -m <reason> refs/heads/<branch> <new> <old>`, which fails if the branch
-    /// moved meanwhile. It pulls from the branch's upstream when that is on the active
-    /// remote (see [`upstream_on`]), else from the branch of its own name on the active
-    /// remote; its upstream setting is not changed. No checkout: HEAD, the index and the
-    /// working tree are not touched. What was fetched stays, whatever the outcome.
+    /// [`RepoWriter::pull`] with `mode` (its step is a `Pull`), refused in its turn if HEAD
+    /// is no longer on `branch` then; otherwise a fast-forward, refused in its turn if
+    /// `branch` has become the current branch. So it pulls `branch` or nothing, never
+    /// another branch. A branch that is not checked out is pulled from its validated
+    /// upstream by a fast-forward only, whatever `mode` says: for an upstream on a remote,
+    /// fetches the upstream's branch (`git fetch --progress --write-fetch-head -- <remote>
+    /// refs/heads/<from>`, through [`net_plan`]); for an upstream in this repository,
+    /// fetches nothing and takes that branch's commit. Then it moves `branch` there with
+    /// `git update-ref --no-deref -m <reason> refs/heads/<branch> <new> <old>`, which fails
+    /// if the branch moved meanwhile. No checkout: HEAD, the index and the working tree are
+    /// not touched. What was fetched stays, whatever the outcome.
     ///
     /// Fetch, then compare, then `update-ref` (not `git fetch <remote> <src>:<dst>`), so the
-    /// refusals are the core's own words and never Git's text. When the fetched commit does
-    /// not contain the branch, nothing moves: `NAME is already ahead of REMOTE/BRANCH: there
-    /// is nothing to pull.` when the branch contains it, else `NAME cannot be pulled without
-    /// switching to it: it and REMOTE/BRANCH have each got commits the other lacks. Switch to
-    /// NAME, then pull.` Already there: succeeds and moves nothing.
+    /// refusals are the core's own words and never Git's text. When the commit pulled does
+    /// not contain the branch, nothing moves: `NAME is already ahead of FROM: there is
+    /// nothing to pull.` when the branch contains it, else `NAME cannot be pulled without
+    /// switching to it: it and FROM have each got commits the other lacks. Switch to NAME,
+    /// then pull.` Already there: succeeds and moves nothing.
     ///
     /// Refused before Git runs when there is no such branch, or it is a symbolic reference
-    /// (see [`find_branch`]), when it became the current branch while the pull waited its
-    /// turn, when it is checked out in another worktree or being rebased here, and when there
-    /// is no remote. The checkout checks run again after the fetch, just before the move.
+    /// (see [`find_branch`]), when it has no valid upstream (`NAME has no upstream. Set one
+    /// from its menu.`), when it became the current branch while the pull waited its turn,
+    /// and when it is checked out in another worktree or being rebased here. The checkout
+    /// checks run again after the fetch, just before the move.
     pub async fn pull_branch(
         &self,
         op_id: Option<&str>,
         branch: &str,
+        mode: PullMode,
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
     ) -> Result<OpOutcome> {
@@ -438,7 +452,7 @@ impl RepoWriter {
             };
             return self
                 .step_cancellable(spec, cancel, async |turn| {
-                    pull_in_turn(turn, Some(branch), op_id, on_progress, cancel).await
+                    pull_in_turn(turn, Some(branch), mode, op_id, on_progress, cancel).await
                 })
                 .await;
         }
@@ -447,62 +461,72 @@ impl RepoWriter {
             args: StepArgs::Branch(kept_branch(self.repo(), branch)),
         };
         self.step_cancellable(spec, cancel, async |turn| {
-            let (full, from, remote) = {
+            let (full, upstream) = {
                 let gix = turn.repo().gix_for_read()?;
                 let (full, _) = find_branch(&gix, branch)?;
                 not_moved_here(turn, &gix, branch, &full, "while the pull waited its turn")?;
-                let remotes = remote_names(turn, cancel).await?;
-                let remote = active_remote(turn, &remotes)?.ok_or_else(|| {
-                    refused("There is no remote to pull from. Add a remote first.")
-                })?;
-                // Only a validated NAME reaches Git.
-                let name = branch.as_bytes().as_bstr();
-                let from = upstream_on(&gix, name, &remote).unwrap_or_else(|| branch.to_string());
-                (full, from, remote)
+                let upstream = upstream_in(&gix, branch).ok_or_else(|| no_upstream(branch))?;
+                (full, upstream)
             };
-            let source = format!("refs/heads/{from}");
-            let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
-            args.extend([
-                "fetch",
-                "--progress",
-                "--write-fetch-head",
-                "--",
-                remote.as_str(),
-                source.as_str(),
-            ]);
-            let mut cmd = net_plan(
-                turn.runner(),
-                Some(turn.repo().workdir()),
-                NetRun::Fetch,
-                NetTarget::Remote(&remote),
-            )
-            .await
-            .apply(GitCmd::new(args));
-            cmd.remote_addresses = remote_addresses(turn, std::slice::from_ref(&remote))?;
-            let (cmd, pacer) = with_progress(cmd, on_progress);
-            let result = turn
-                .run_as(cmd, PromptOperation::Pull, op_id, cancel)
-                .await;
-            flush(&pacer);
-            result?;
-            let fetched = commit_id(turn, "FETCH_HEAD", cancel)
-                .await?
-                .ok_or_else(|| refused("The fetch brought no commit to pull."))?;
+            let (fetched, from) = match &upstream {
+                Upstream::Remote {
+                    remote,
+                    branch: from,
+                } => {
+                    let remotes = remote_names(turn, cancel).await?;
+                    listed_remote(&remotes, remote).map_err(|_| no_upstream(branch))?;
+                    let source = format!("refs/heads/{from}");
+                    let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
+                    args.extend([
+                        "fetch",
+                        "--progress",
+                        "--write-fetch-head",
+                        "--",
+                        remote.as_str(),
+                        source.as_str(),
+                    ]);
+                    let mut cmd = net_plan(
+                        turn.runner(),
+                        Some(turn.repo().workdir()),
+                        NetRun::Fetch,
+                        NetTarget::Remote(remote),
+                    )
+                    .await
+                    .apply(GitCmd::new(args));
+                    cmd.remote_addresses = remote_addresses(turn, std::slice::from_ref(remote))?;
+                    let (cmd, pacer) = with_progress(cmd, on_progress);
+                    let result = turn.run_as(cmd, PromptOperation::Pull, op_id, cancel).await;
+                    flush(&pacer);
+                    result?;
+                    let fetched = commit_id(turn, "FETCH_HEAD", cancel)
+                        .await?
+                        .ok_or_else(|| refused("The fetch brought no commit to pull."))?;
+                    (fetched, format!("{remote}/{from}"))
+                }
+                Upstream::Local { branch: from } => {
+                    let gix = turn.repo().gix_for_read()?;
+                    let (_, id) = find_branch(&gix, from).map_err(|_| {
+                        refused(format!(
+                            "There is no branch {from} to pull into {branch} from."
+                        ))
+                    })?;
+                    (id.to_string(), from.clone())
+                }
+            };
             let gix = turn.repo().gix_for_read()?;
             let (_, old) = find_branch(&gix, branch)?;
             let old = old.to_string();
             if old == fetched {
                 return Ok(OpOutcome::Done);
             }
-            let remote_branch = format!("{remote}/{from}");
             if !is_ancestor(turn, &old, &fetched, cancel).await? {
                 return Err(refused(
                     if is_ancestor(turn, &fetched, &old, cancel).await? {
-                        format!("{branch} is already ahead of {remote_branch}: there is nothing to pull.")
+                        format!("{branch} is already ahead of {from}: there is nothing to pull.")
                     } else {
                         format!(
                             "{branch} cannot be pulled without switching to it: it and \
-                             {remote_branch} have each got commits the other lacks. Switch to \
+                             {from} have each got commits the other lacks. Switch to \
                              {branch}, then pull."
                         )
                     },
@@ -510,7 +534,7 @@ impl RepoWriter {
             }
             // Someone may have checked it out while the fetch ran.
             not_moved_here(turn, &gix, branch, &full, "while its fetch ran")?;
-            let reason = format!("memegit: pull {branch} from {remote_branch} (fast-forward)");
+            let reason = format!("memegit: pull {branch} from {from} (fast-forward)");
             turn.run(GitCmd::new([
                 "update-ref",
                 "--no-deref",
@@ -526,27 +550,33 @@ impl RepoWriter {
         .await
     }
 
-    /// Pushes `branch` (a local branch's name; `None`: the current branch) to the active
-    /// remote (see [`choose_active_remote`]); never tags. A branch that is not checked out
-    /// is pushed by the same rule, and HEAD, the index and the working tree are not
-    /// touched. A named branch is found as `refs/heads/<branch>` before any Git command
-    /// sees it (see [`find_branch`]); refused in words when there is none or its name
-    /// starts with `-`. With no remote it fails with "no remote to push to". A branch whose
-    /// upstream is on the active remote goes to the upstream branch; any other, to the
-    /// branch of the same name. With no upstream configured (neither `branch.<name>.remote`
-    /// nor `.merge`), the push also sets one (`-u`); any other upstream, resolvable or not,
-    /// is left as it is. `remote.pushDefault` and
-    /// `branch.<name>.pushRemote` are not read. [`RepoWriter::push_target`] says which.
+    /// Pushes `branch` (a local branch's name; `None`: the current branch); never tags. A
+    /// branch that is not checked out is pushed by the same rule, and HEAD, the index and
+    /// the working tree are not touched. A named branch is found as `refs/heads/<branch>`
+    /// before any Git command sees it (see [`find_branch`]); refused in words when there is
+    /// none or its name starts with `-`.
+    ///
+    /// Where it goes: with `to`, to `to.remote` under `to.name`, with `--set-upstream` when
+    /// `to.set_upstream` (refused before Git runs unless the remote is, byte for byte, one
+    /// of the names `git remote` lists and may reach Git, and the name passes `git
+    /// check-ref-format --branch` and the app's shape check). Without `to`, to the branch's
+    /// validated upstream on a remote, as `git push --progress --porcelain
+    /// --no-follow-tags -- REMOTE refs/heads/LOCAL:refs/heads/UPSTREAM`, the upstream left
+    /// as it is; a branch with no upstream, or with one in this repository, is refused
+    /// (`NAME has no upstream. Choose where to push it.`): the interface asks where.
+    /// `remote.pushDefault` and `branch.<name>.pushRemote` are not read.
+    /// [`RepoWriter::push_target`] says where a push goes.
     ///
     /// `forced`: force the push, replacing the remote branch only if it is still at the
     /// lease, the commit id the person saw when they confirmed
     /// (`--force-with-lease=<remote ref>:<lease>`, see [`PushTarget::tracking_oid`]). Never
     /// `--force`. It also carries the remote and the branch that were confirmed, and the
-    /// local branch and its commit: the push is planned afresh and refused, with nothing
-    /// pushed, when the plan's remote, branch, local branch or that branch's commit is not
-    /// those (`The push changed since you confirmed it. Push again to see what it does
-    /// now.`). Those four are only compared: never passed to Git, logged or shown. The lease
-    /// and the confirmed commit are refused before Git runs unless both are object ids. A forced push the remote refuses because its branch moved fails as
+    /// local branch and its commit: the push is planned afresh (with the same `to`) and
+    /// refused, with nothing pushed, when the plan's remote, branch, local branch or that
+    /// branch's commit is not those (`The push changed since you confirmed it. Push again to
+    /// see what it does now.`). Those four are only compared: never passed to Git, logged or
+    /// shown. The lease and the confirmed commit are refused before Git runs unless both are
+    /// object ids. A forced push the remote refuses because its branch moved fails as
     /// `GitFailed`, never `PushRejected`, so it is not offered again as is.
     ///
     /// `PushRejected` when a push that is not forced is refused because the remote
@@ -557,6 +587,7 @@ impl RepoWriter {
         &self,
         op_id: Option<&str>,
         branch: Option<&str>,
+        to: Option<&PushTo>,
         forced: Option<&ForcedPush>,
         on_progress: impl Fn(Progress) + Send + 'static,
         cancel: &CancelToken,
@@ -577,7 +608,7 @@ impl RepoWriter {
             },
         };
         self.step_cancellable(spec, cancel, async |turn| {
-            let plan = push_plan(turn, branch, cancel).await?;
+            let plan = push_plan(turn, branch, to, cancel).await?;
             if let Some(forced) = forced
                 && (forced.remote != plan.remote
                     || forced.branch != plan.branch()
@@ -653,16 +684,18 @@ impl RepoWriter {
         .await
     }
 
-    /// Where [`RepoWriter::push`] would push `branch` (`None`: the current branch) now, and
-    /// the commit the remote branch was at when this repository last fetched it. Refused
-    /// as `push` is (detached HEAD, no commits, no such branch, no remote).
+    /// Where [`RepoWriter::push`] would push `branch` (`None`: the current branch) with
+    /// `to` now, and the commit the remote branch was at when this repository last fetched
+    /// it. Refused as `push` is (detached HEAD, no commits, no such branch, no upstream and
+    /// no `to`, a `to` that is refused).
     pub async fn push_target(
         &self,
         branch: Option<&str>,
+        to: Option<&PushTo>,
         cancel: &CancelToken,
     ) -> Result<PushTarget> {
         let turn = self.turn_cancellable(cancel).await?;
-        let plan = push_plan(&turn, branch, cancel).await?;
+        let plan = push_plan(&turn, branch, to, cancel).await?;
         let tracking_oid = ref_id(&turn, &plan.tracking, cancel).await?;
         Ok(PushTarget {
             source: plan.source_branch().to_string(),
@@ -679,6 +712,121 @@ impl RepoWriter {
         })
     }
 
+    /// Deletes branch `name` on remote `remote`:
+    /// `git push --porcelain --force-with-lease=refs/heads/NAME:SEEN_OID -- REMOTE
+    /// :refs/heads/NAME` (through [`net_plan`]), so a branch that moved on the server since
+    /// the last fetch is not deleted. One step, which cannot be undone.
+    ///
+    /// Refused before Git runs unless `remote` is, byte for byte, one of the names `git
+    /// remote` lists and may reach Git ([`listed_remote`]); for `HEAD` (the remote's pointer
+    /// to its default branch); unless `name` is a branch name and this repository has the
+    /// remote branch now (its copy, as the remote's fetch refspec maps `refs/heads/NAME`,
+    /// not a symbolic reference); and unless `seen_oid` is the commit that copy is at now
+    /// (`REMOTE/NAME has moved since you looked at it.`). A lease that no longer holds on
+    /// the server fails in the core's words; any other refusal in Git's.
+    pub async fn delete_remote_branch(
+        &self,
+        remote: &str,
+        name: &str,
+        seen_oid: &str,
+    ) -> Result<()> {
+        let spec = StepSpec {
+            kind: StepKind::DeleteRemoteBranch,
+            args: StepArgs::RemoteBranch {
+                // Only names inside the rules, which hold no password or token.
+                remote: if is_remote_name(remote) {
+                    remote.into()
+                } else {
+                    String::new()
+                },
+                name: if crate::is_branch_name(name) {
+                    name.into()
+                } else {
+                    String::new()
+                },
+            },
+        };
+        self.step(spec, async |turn| {
+            let remotes = remote_names(turn, turn.cancel()).await?;
+            listed_remote(&remotes, remote)?;
+            if name == "HEAD" {
+                return Err(refused(format!(
+                    "{remote}/HEAD only points at the remote's default branch, so it is not \
+                     deleted."
+                )));
+            }
+            let gone = || {
+                refused(format!(
+                    "There is no branch {remote}/{name} now: it may have been deleted already. \
+                     Fetch to see the remote's branches."
+                ))
+            };
+            if !crate::is_branch_name(name) {
+                return Err(gone());
+            }
+            let target = format!("refs/heads/{name}");
+            let now = {
+                let gix = turn.repo().gix_for_read()?;
+                let tracking = tracking_ref(&gix, remote, &target);
+                let found = gix
+                    .try_find_reference(tracking.as_str())
+                    .ok()
+                    .flatten()
+                    .ok_or_else(gone)?;
+                // A symbolic reference is a pointer, not the remote's branch.
+                found
+                    .target()
+                    .try_id()
+                    .map(|id| id.to_string())
+                    .ok_or_else(gone)?
+            };
+            if !is_object_id(seen_oid) || seen_oid != now {
+                return Err(refused(format!(
+                    "{remote}/{name} has moved since you looked at it (it is at {} now). Look \
+                     at it again, then delete it if you still want to.",
+                    &now[..now.len().min(7)]
+                )));
+            }
+            let mut args: Vec<String> = NO_PROGRAM_TRANSPORTS.map(String::from).to_vec();
+            args.extend([
+                "push".to_string(),
+                "--porcelain".to_string(),
+                format!("--force-with-lease={target}:{seen_oid}"),
+                "--".to_string(),
+                remote.to_string(),
+                format!(":{target}"),
+            ]);
+            let Some(PushRefused { err, line }) = run_push(
+                turn,
+                args,
+                remote,
+                ("(delete)", &target),
+                None,
+                |_| {},
+                turn.cancel(),
+            )
+            .await?
+            else {
+                return Ok(());
+            };
+            let status = line
+                .as_ref()
+                .and_then(|(flag, summary)| classify(flag, summary));
+            Err(match status {
+                Some(PushStatus::StaleLease) => CoreError {
+                    kind: ErrorKind::GitFailed,
+                    message: format!(
+                        "{remote}/{name} was not deleted: it has moved on the server since the \
+                         last fetch. Fetch, look at what changed, and decide again."
+                    ),
+                    detail: err.detail,
+                    log_entry: err.log_entry,
+                },
+                _ => err,
+            })
+        })
+        .await
+    }
     /// Adds remote `name` with the GitHub address `url`, stored as [`GithubRemote::parse`]
     /// gives it; nothing is fetched. A refused address runs no Git command and is not kept
     /// in the step. `name` is refused before `git remote add` runs: see
@@ -918,7 +1066,7 @@ pub struct PushTarget {
     pub source: String,
     /// The commit `source` is at: what the push sends.
     pub source_oid: String,
-    /// The remote pushed to: the active remote.
+    /// The remote pushed to: the upstream's, or the one the push was given.
     pub remote: String,
     /// The branch on the remote, e.g. `main`.
     pub branch: String,
@@ -928,9 +1076,35 @@ pub struct PushTarget {
     /// `None` when there is no such copy (never fetched): a forced push is then not
     /// possible.
     pub tracking_oid: Option<String>,
-    /// True when the push also sets the branch's upstream: it has none configured (neither
-    /// `branch.<name>.remote` nor `.merge`).
+    /// True when the push also sets the branch's upstream (`--set-upstream`): asked for
+    /// with [`PushTo::set_upstream`].
     pub sets_upstream: bool,
+}
+
+/// Where a push goes when it is not to the branch's upstream: see [`RepoWriter::push`].
+#[derive(serde::Deserialize, specta::Type, Clone, Debug, PartialEq, Eq)]
+pub struct PushTo {
+    /// The remote, by its name: refused unless `git remote` lists it, byte for byte.
+    pub remote: String,
+    /// The branch's name on the remote, without `refs/heads/`: one it has, or a new one.
+    pub name: String,
+    /// Also make it the branch's upstream (`--set-upstream`).
+    pub set_upstream: bool,
+}
+
+/// How a pull brings the upstream's commits into the current branch: see
+/// [`RepoWriter::pull`]. The app's saved choice, never the person's `pull.*` settings.
+#[derive(
+    serde::Serialize, serde::Deserialize, specta::Type, Clone, Copy, Debug, Default, PartialEq, Eq,
+)]
+pub enum PullMode {
+    /// `git merge --ff`: fast-forward when possible, else a merge commit.
+    #[default]
+    FfIfPossible,
+    /// `git merge --ff-only`: refused when the branches have diverged.
+    FfOnly,
+    /// `git rebase`: the branch's own commits replayed on the upstream.
+    Rebase,
 }
 
 /// A forced push, as the person confirmed it: see [`RepoWriter::push`].
@@ -979,12 +1153,13 @@ impl PushPlan {
     }
 }
 
-/// Chooses the remote (the active one) and branch [`RepoWriter::push`] pushes `branch` to
-/// (`None`: the current branch). One rule for every branch: the toolbar's Push is the
-/// case of the current one.
+/// Chooses the remote and branch [`RepoWriter::push`] pushes `branch` to (`None`: the
+/// current branch) with `to`. One rule for every branch: the toolbar's Push is the case of
+/// the current one.
 async fn push_plan(
     turn: &WriteTurn<'_>,
     branch: Option<&str>,
+    to: Option<&PushTo>,
     cancel: &CancelToken,
 ) -> Result<PushPlan> {
     let head = turn.repo().head()?;
@@ -1019,13 +1194,29 @@ async fn push_plan(
             )));
         }
     };
-    let remote = push_remote(turn, cancel).await?;
-    // Decided from the settings alone, not from whether Git resolves them: an upstream on a
-    // remote that is gone, given as an address, or outside the remote's fetch refspec is
-    // still the person's, and `--set-upstream` would rewrite it.
+    let remotes = remote_names(turn, cancel).await?;
+    let (remote, on_remote, sets_upstream) = match to {
+        Some(to) => {
+            listed_remote(&remotes, &to.remote)?;
+            check_new_branch_name(turn, &to.name).await?;
+            (to.remote.clone(), to.name.clone(), to.set_upstream)
+        }
+        None => {
+            let gix = turn.repo().gix_for_read()?;
+            match upstream_in(&gix, &branch) {
+                Some(Upstream::Remote {
+                    remote,
+                    branch: upstream,
+                }) if remotes.contains(&remote) => (remote, upstream, false),
+                _ => {
+                    return Err(refused(format!(
+                        "{branch} has no upstream. Choose where to push it."
+                    )));
+                }
+            }
+        }
+    };
     let gix = turn.repo().gix_for_read()?;
-    let name = branch.as_bytes().as_bstr();
-    let configured = upstream_settings(&gix, name).configured();
     let source = format!("refs/heads/{branch}");
     // Read in-process: no Git command, so nothing for the operation log to keep.
     let source_oid = gix
@@ -1038,14 +1229,15 @@ async fn push_plan(
                 "The branch {branch:?} has no commits yet, so there is nothing to push."
             ))
         })?;
-    let (target, tracking) = push_destination(&gix, &branch, &remote);
+    let target = format!("refs/heads/{on_remote}");
+    let tracking = tracking_ref(&gix, &remote, &target);
     Ok(PushPlan {
         remote,
         source,
         source_oid,
         target,
         tracking,
-        sets_upstream: !configured,
+        sets_upstream,
     })
 }
 
@@ -1066,18 +1258,23 @@ pub(crate) fn current_push_branch(gix: &gix::Repository, name: &str) -> Result<g
     find_branch(gix, &direct).map(|(_, id)| id)
 }
 
-/// Where a push of local branch `branch` to `remote` (the active one) goes: the full name
-/// of the branch on the remote, its upstream's there when [`upstream_on`] gives one, else
-/// the same name; and this repository's copy of that branch ([`tracking_ref`]). Only a
-/// validated name reaches the result. [`push_plan`] and the pull request read
-/// ([`pr_context`](crate::read::pull_request::pr_context)) decide from this one rule.
+/// Where a push of local branch `branch` to `remote` goes, as the pull request read
+/// ([`pr_context`](crate::read::pull_request::pr_context)) asks it: the full name of the
+/// branch on the remote, its validated upstream's when that is on `remote`, else the same
+/// name; and this repository's copy of that branch ([`tracking_ref`]). Only a validated
+/// name reaches the result.
 pub(crate) fn push_destination(
     gix: &gix::Repository,
     branch: &str,
     remote: &str,
 ) -> (String, String) {
-    let on_remote =
-        upstream_on(gix, branch.as_bytes().as_bstr(), remote).unwrap_or_else(|| branch.to_string());
+    let on_remote = match upstream_in(gix, branch) {
+        Some(Upstream::Remote {
+            remote: r,
+            branch: upstream,
+        }) if r == remote => upstream,
+        _ => branch.to_string(),
+    };
     let target = format!("refs/heads/{on_remote}");
     let tracking = tracking_ref(gix, remote, &target);
     (target, tracking)
@@ -1160,9 +1357,18 @@ pub(crate) async fn push_remote(turn: &WriteTurn<'_>, cancel: &CancelToken) -> R
 /// `remote`: where the first of the remote's fetch refspecs that maps it keeps it, read
 /// in-process; `refs/remotes/<remote>/<branch>` when none does or the remote cannot be
 /// read. Both of [`push_plan`]'s arms take it from here.
-fn tracking_ref(gix: &gix::Repository, remote: &str, target: &str) -> String {
-    let mapped = gix
-        .try_find_remote(remote.as_bytes().as_bstr())
+pub(crate) fn tracking_ref(gix: &gix::Repository, remote: &str, target: &str) -> String {
+    fetched_into(gix, remote, target).unwrap_or_else(|| {
+        let branch = target.strip_prefix("refs/heads/").unwrap_or(target);
+        format!("refs/remotes/{remote}/{branch}")
+    })
+}
+
+/// Where the first of remote `remote`'s fetch refspecs that maps branch `target` (a full
+/// `refs/heads/` name) keeps it, read in-process; `None` when none does (a fetch never
+/// writes it) or the remote cannot be read.
+fn fetched_into(gix: &gix::Repository, remote: &str, target: &str) -> Option<String> {
+    gix.try_find_remote(remote.as_bytes().as_bstr())
         .and_then(|found| found.ok())
         .and_then(|found| {
             let group = gix::refspec::MatchGroup {
@@ -1182,11 +1388,7 @@ fn tracking_ref(gix: &gix::Repository, remote: &str, target: &str) -> String {
             let rhs = out.mappings.into_iter().next()?.rhs?;
             let full = gix::refs::FullName::try_from(rhs.into_owned()).ok()?;
             Some(full.as_bstr().to_string())
-        });
-    mapped.unwrap_or_else(|| {
-        let branch = target.strip_prefix("refs/heads/").unwrap_or(target);
-        format!("refs/remotes/{remote}/{branch}")
-    })
+        })
 }
 
 /// [`RepoWriter::pull`], in its write turn. With `expected`, refused before Git runs
@@ -1195,6 +1397,7 @@ fn tracking_ref(gix: &gix::Repository, remote: &str, target: &str) -> String {
 async fn pull_in_turn(
     turn: &WriteTurn<'_>,
     expected: Option<&str>,
+    mode: PullMode,
     op_id: Option<&str>,
     on_progress: impl Fn(Progress) + Send + 'static,
     cancel: &CancelToken,
@@ -1210,9 +1413,10 @@ async fn pull_in_turn(
             "{expected} is no longer the current branch, so it was not pulled. Pull again."
         )));
     }
-    let branch = match head {
+    let (branch, unborn) = match head {
+        HeadState::Branch(name) => (name, false),
         // A branch with no commits yet (a clone of an empty repository) pulls too.
-        HeadState::Branch(name) | HeadState::Unborn(name) => name,
+        HeadState::Unborn(name) => (name, true),
         HeadState::Detached(_) => {
             return Err(refused(
                 "HEAD is detached (not on a branch), so there is no upstream to pull \
@@ -1220,43 +1424,183 @@ async fn pull_in_turn(
             ));
         }
     };
-    let mut contacted = Vec::new();
-    let from_active = {
-        let gix = turn.repo().gix_for_read()?;
-        let name = branch.as_bytes().as_bstr();
-        let settings = upstream_settings(&gix, name);
-        // A valid upstream branch, `refs/heads/NAME`: Git's own `pull` reads the same
-        // settings, so a plain `git pull` takes it.
-        let named = upstream_branch(&gix, name).is_some();
-        let remotes = remote_names(turn, cancel).await?;
-        let active = active_remote(turn, &remotes)?;
-        // A plain pull contacts the upstream's remote, which is then the active one.
-        contacted.extend(active.clone());
-        match &active {
-            Some(active) if upstream_on(&gix, name, active).is_some() => None,
-            Some(active) => Some((active.clone(), format!("refs/heads/{branch}"))),
-            // No remote at all: only a local upstream (`.`), which Git reads without
-            // contacting anything. Any other value is never handed to Git to read.
-            None if settings.remote_is(".") && named => None,
-            None => {
-                return Err(refused(
-                    "There is no remote to pull from. Add a remote first.",
-                ));
+    let upstream =
+        upstream_in(&turn.repo().gix_for_read()?, &branch).ok_or_else(|| no_upstream(&branch))?;
+    ensure_not_stopped(turn).await?;
+    let onto = match &upstream {
+        Upstream::Remote {
+            remote,
+            branch: from,
+        } => {
+            let remotes = remote_names(turn, cancel).await?;
+            listed_remote(&remotes, remote).map_err(|_| no_upstream(&branch))?;
+            fetch_one(
+                turn,
+                remote,
+                PromptOperation::Pull,
+                op_id,
+                on_progress,
+                cancel,
+            )
+            .await?;
+            let gix = turn.repo().gix_for_read()?;
+            // Only a copy the fetch just wrote: one its refspecs do not map may be stale.
+            let tracking = fetched_into(&gix, remote, &format!("refs/heads/{from}"));
+            let Some(tracking) =
+                tracking.filter(|t| gix.try_find_reference(t.as_str()).ok().flatten().is_some())
+            else {
+                return Err(refused(format!(
+                    "{remote} has no branch {from} that this repository fetches, so there is \
+                     nothing to pull into {branch}."
+                )));
+            };
+            tracking
+        }
+        Upstream::Local { branch: from } => {
+            let full = format!("refs/heads/{from}");
+            let gix = turn.repo().gix_for_read()?;
+            if gix
+                .try_find_reference(full.as_str())
+                .ok()
+                .flatten()
+                .is_none()
+            {
+                return Err(refused(format!(
+                    "There is no branch {from} to pull into {branch} from."
+                )));
             }
+            full
         }
     };
-    ensure_not_stopped(turn).await?;
+    let onto = revision_arg(turn.repo(), &onto)?;
+    let args: &[&str] = match (mode, unborn) {
+        // Nothing to merge into or replay: the upstream's commit is taken as it is.
+        (_, true) | (PullMode::FfOnly, false) => {
+            &["merge", "--ff-only", "--no-edit", "--end-of-options"]
+        }
+        (PullMode::FfIfPossible, false) => &["merge", "--ff", "--no-edit", "--end-of-options"],
+        (PullMode::Rebase, false) => &["rebase", "--end-of-options"],
+    };
+    let mut cmd = GitCmd::new(args.iter().copied());
+    cmd.args.push(onto);
+    run_may_stop_cancellable(turn, cmd, cancel).await
+}
+
+/// Fetches remote `name` (a name [`listed_remote`] accepted): `git fetch --prune --progress
+/// -- <name>`, through [`net_plan`], its prompts those of `operation`.
+async fn fetch_one(
+    turn: &WriteTurn<'_>,
+    name: &str,
+    operation: PromptOperation,
+    op_id: Option<&str>,
+    on_progress: impl Fn(Progress) + Send + 'static,
+    cancel: &CancelToken,
+) -> Result<()> {
     let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
-    args.extend(["pull", "--progress"]);
-    if let Some((remote, refspec)) = &from_active {
-        args.extend(["--", remote.as_str(), refspec.as_str()]);
-    }
-    let mut cmd = GitCmd::new(args);
-    cmd.remote_addresses = remote_addresses(turn, &contacted)?;
+    args.extend(["fetch", "--prune", "--progress", "--", name]);
+    let mut cmd = net_plan(
+        turn.runner(),
+        Some(turn.repo().workdir()),
+        NetRun::Fetch,
+        NetTarget::Remote(name),
+    )
+    .await
+    .apply(GitCmd::new(args));
+    cmd.remote_addresses = remote_addresses(turn, &[name.to_string()])?;
     let (cmd, pacer) = with_progress(cmd, on_progress);
-    let result = run_may_stop_as(turn, cmd, PromptOperation::Pull, op_id, cancel).await;
+    let result = turn.run_as(cmd, operation, op_id, cancel).await;
     flush(&pacer);
-    result
+    result.map(|_| ())
+}
+
+/// What a fetch of `total` remotes ends with, given the ones that `failed` (name and
+/// error, in order): success when none failed; with one remote in all, its own error;
+/// otherwise the first failure's kind, a message naming every remote that failed (`Could
+/// not fetch fork: <why>.`, or `Could not fetch fork and backup.`), and each one's words
+/// in the detail.
+fn fetch_outcome(total: usize, failed: Vec<(String, CoreError)>) -> Result<()> {
+    let Some((_, first)) = failed.first() else {
+        return Ok(());
+    };
+    if total == 1 {
+        return Err(failed.into_iter().next().expect("one failure").1);
+    }
+    let kind = first.kind;
+    let log_entry = first.log_entry;
+    // A name that could hold a secret is not quoted, as `listed_remote` does.
+    let failed: Vec<(String, CoreError)> = failed
+        .into_iter()
+        .map(|(name, e)| {
+            if may_hold_a_secret(&name) {
+                ("a remote whose name is not shown".to_string(), e)
+            } else {
+                (name, e)
+            }
+        })
+        .collect();
+    let names: Vec<&str> = failed.iter().map(|(name, _)| name.as_str()).collect();
+    let message = match failed.as_slice() {
+        [(name, e)] => format!("Could not fetch {name}: {}", e.message),
+        _ => format!("Could not fetch {}.", and_list(&names)),
+    };
+    let detail = failed
+        .iter()
+        .map(|(name, e)| match &e.detail {
+            Some(detail) if !detail.is_empty() => format!("{name}: {}\n{detail}", e.message),
+            _ => format!("{name}: {}", e.message),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Err(CoreError {
+        kind,
+        message,
+        detail: Some(detail),
+        log_entry,
+    })
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Refuses `name` unless it is, byte for byte, one of `remotes` (from [`remote_names`], in
+/// this turn) and may reach Git ([`is_usable_remote`]); a name that could hold a secret
+/// ([`may_hold_a_secret`]) is not quoted.
+pub(crate) fn listed_remote(remotes: &[String], name: &str) -> Result<()> {
+    if !remotes.iter().any(|r| r == name) {
+        return Err(refused(if may_hold_a_secret(name) {
+            "There is no remote with that name.".into()
+        } else {
+            format!("There is no remote named {name:?}.")
+        }));
+    }
+    if !is_usable_remote(name) {
+        return Err(unusable_remote(name));
+    }
+    Ok(())
+}
+
+/// The refusal of a configured remote whose name may not reach Git: see
+/// [`is_usable_remote`].
+fn unusable_remote(name: &str) -> CoreError {
+    if name == "." {
+        return refused("The remote \".\" cannot be used: Git reads \".\" as this repository.");
+    }
+    refused(if may_hold_a_secret(name) {
+        "That remote cannot be used: its name starts with \"-\".".into()
+    } else {
+        format!("The remote {name:?} cannot be used: its name starts with \"-\".")
+    })
+}
+
+/// The refusal of a pull of branch `branch`, which has no valid upstream.
+fn no_upstream(branch: &str) -> CoreError {
+    refused(format!("{branch} has no upstream. Set one from its menu."))
 }
 
 /// Local branch `name`, as the interface names it: its full name `refs/heads/<name>` and
@@ -1301,7 +1645,7 @@ pub(crate) fn find_branch(gix: &gix::Repository, name: &str) -> Result<(String, 
 
 /// `name` as a step keeps it: only the name of a branch that exists now, which holds no
 /// password or token; empty otherwise.
-fn kept_branch(repo: &Repo, name: &str) -> String {
+pub(crate) fn kept_branch(repo: &Repo, name: &str) -> String {
     let found = repo
         .gix_for_read()
         .is_ok_and(|gix| find_branch(&gix, name).is_ok());

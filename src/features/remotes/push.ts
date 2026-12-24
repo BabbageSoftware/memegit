@@ -5,7 +5,7 @@
  * is told in a notice whose "Force push…" button asks, through a confirmation naming
  * `--force-with-lease`, to push again with a lease (see `Toolbar.tsx`).
  */
-import { commands, type CoreError, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
+import { commands, type CoreError, type PushTo, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onRepoChanged, onRepoGone } from "../../ipc/events";
 import { confirm } from "../confirm/confirm";
@@ -29,6 +29,20 @@ function destinationInputs(refs: Refs_Serialize | null | undefined, branch: stri
 }
 
 /**
+ * Where a push of `branch` (null: the head branch) goes when it has no upstream on a remote:
+ * the active remote under the branch's own name, setting the upstream when none is
+ * configured; null (its upstream) when it has one, or when nothing is known.
+ */
+function pushTo(refs: Refs_Serialize | null | undefined, branch: string | null = null): PushTo | null {
+  if (!refs || refs.active_remote === null) return null;
+  const name = branch ?? headName(refs.head);
+  if (name === null) return null;
+  const info = refs.locals.find((b) => b.name === name);
+  if (info?.upstream_kind && "Remote" in info.upstream_kind) return null;
+  return { remote: refs.active_remote, name, set_upstream: !info?.upstream_configured };
+}
+
+/**
  * Pushes `branch` (null: the current branch), running under `name` (the repository's name,
  * or for a named branch the branch's); when the remote rejects it as behind, says so in a
  * notice that offers force with a lease on the remote-tracking commit the person is then
@@ -40,9 +54,10 @@ export function pushWithForceOffer(bench: Workbench, name: string, branch: strin
   // Named now: the workspace may be gone by the time the remote answers.
   const pushed = branch ?? headName(bench.refs()?.head);
   const refused = destinationInputs(bench.refs(), branch);
-  return pushRepo(repoId, name, branch, null, (e) => {
+  const to = pushTo(bench.refs(), branch);
+  return pushRepo(repoId, name, branch, to, null, (e) => {
     if (e.kind !== "PushRejected") return false;
-    const offer: NoticeAction = { label: "Force push…", repoId, run: (dismiss) => offerForce(repoId, name, branch, e, refused, dismiss) };
+    const offer: NoticeAction = { label: "Force push…", repoId, run: (dismiss) => offerForce(repoId, name, branch, to, e, refused, dismiss) };
     const what = branch === null ? `Pushing ${pushed} in ${name}` : `Pushing ${pushed}`;
     notifyError({ ...e, message: `${what} was refused. ${e.message}` }, offer);
     if (refused !== null) {
@@ -77,8 +92,16 @@ function watchRefs(repoId: RepoId, still: (r: Refs_Serialize) => boolean): { sig
   return { signal: ctrl.signal, stop: () => stops.forEach((s) => s()) };
 }
 
-function offerForce(repoId: RepoId, name: string, pushed: string | null, refused: CoreError, refusedAt: string | null, dismiss: () => void): void {
-  Promise.all([commands.refsList(repoId), commands.pushTarget(repoId, pushed)]).then(
+function offerForce(
+  repoId: RepoId,
+  name: string,
+  pushed: string | null,
+  to: PushTo | null,
+  refused: CoreError,
+  refusedAt: string | null,
+  dismiss: () => void,
+): void {
+  Promise.all([commands.refsList(repoId), commands.pushTarget(repoId, pushed, to)]).then(
     ([refs, target]) => {
       // The push would go elsewhere than where it was refused: the offer no longer holds.
       const inputs = destinationInputs(refs, pushed);
@@ -112,7 +135,6 @@ function offerForce(repoId: RepoId, name: string, pushed: string | null, refused
       const still = (now: Refs_Serialize) =>
         tip(now) === local &&
         (now.remotes.find((r) => r.name === target.tracking)?.oid ?? null) === lease &&
-        now.active_remote === target.remote &&
         destinationInputs(now, pushed) === inputs;
       // The two reads disagree (HEAD or the branch moved between them): nothing is asked;
       // the notice stays until a read shows where the push would go now.
@@ -139,7 +161,7 @@ function offerForce(repoId: RepoId, name: string, pushed: string | null, refused
         watch.stop();
         if (!yes || watch.signal.aborted) return;
         dismiss();
-        return pushRepo(repoId, name, pushed, { lease, remote: target.remote, branch: target.branch, source: target.source, source_oid: target.source_oid }).then(
+        return pushRepo(repoId, name, pushed, to, { lease, remote: target.remote, branch: target.branch, source: target.source, source_oid: target.source_oid }).then(
           () => undefined,
         );
       });

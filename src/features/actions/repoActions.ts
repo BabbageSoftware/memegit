@@ -132,10 +132,10 @@ function pushCommand(refs: Refs_Serialize | null, key: PreviewKey, branch: strin
   return filled(key, to.remote, `refs/heads/${to.name}:refs/heads/${to.upstreamBranch ?? to.name}`);
 }
 
-/** What Pull runs, filled in: `git pull` as configured, or the branch of its own name from the active remote. */
+/** What Pull runs first, filled in: the fetch of the remote it pulls from. */
 function pullCommand(pull: ReturnType<typeof pullFrom>): string | null {
   if (!pull) return null;
-  return pull.fromActive ? filled("PullFrom", pull.remote, `refs/heads/${pull.branch}`) : previewText("Pull");
+  return filled("Fetch", pull.remote, null);
 }
 
 /** Push's variant for `branch` (null: the head branch): one that sets the upstream when it has none configured, as the core decides. */
@@ -187,7 +187,7 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       label: "Pull",
       title: pullTitle(refs),
       disabled: needsRemote,
-      preview: pull?.fromActive ? "PullFrom" : "Pull",
+      preview: "Fetch",
       command: pullCommand(pull),
       run: () => pullRepo(bench.repoId, name),
     },
@@ -255,7 +255,7 @@ export function branchRemoteActions(bench: Workbench, branch: string, busy: stri
       label: `Pull ${branch}`,
       title: pullTitle(refs, current ? null : branch),
       disabled,
-      preview: current ? (pull?.fromActive ? "PullFrom" : "Pull") : "PullBranchFetch",
+      preview: current ? "Fetch" : "PullBranchFetch",
       command: current ? pullCommand(pull) : pull && filled("PullBranchFetch", pull.remote, `refs/heads/${pull.branch}`),
       run: () => pullBranchRepo(bench.repoId, branch),
     },
@@ -280,7 +280,7 @@ export function fetchAllAction(bench: Workbench, refs: Refs_Serialize | null, na
     label: "Fetch all remotes",
     title: FETCH_EVERY,
     disabled: remoteDisabled(refs, busy),
-    preview: "FetchAll",
+    preview: "Fetch",
     run: () => fetchAllRepo(bench.repoId, name),
   };
 }

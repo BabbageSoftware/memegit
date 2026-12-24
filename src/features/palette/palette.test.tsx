@@ -366,7 +366,6 @@ test("Fetch all remotes runs fetch_all; with no remote it and Set the active rem
   fireEvent.click(optionNamed("Fetch all remotes")!);
   await settle();
   expect(commands.fetchAll).toHaveBeenCalledExactlyOnceWith(1, expect.any(String));
-  expect(commands.fetch).not.toHaveBeenCalled();
   cleanup();
   refsNow = { ...REFS, remotes: [], remote_names: [], active_remote: null };
   render(<Harness app={makeApp()} ws={workspace()} />);
@@ -419,7 +418,7 @@ test("action rows follow the write gate while open", async () => {
   expect(combobox().getAttribute("aria-activedescendant")).toBe(fetch.id);
   key("Enter");
   await settle();
-  expect(commands.fetch).not.toHaveBeenCalled();
+  expect(commands.fetchAll).not.toHaveBeenCalled();
   expect(screen.getByRole("combobox")).toBeTruthy();
   await act(async () => {
     release!();
@@ -889,7 +888,7 @@ test("StrictMode: one palette, one shortcut, and the shortcut goes with the app"
   type("fetch");
   key("Enter");
   await settle();
-  expect(commands.fetch).toHaveBeenCalledTimes(1);
+  expect(commands.fetchAll).toHaveBeenCalledTimes(1);
   pressK();
   expect(screen.getAllByRole("combobox").length).toBe(1);
   key("Escape");
@@ -1047,7 +1046,7 @@ test("keys of an input method's composition are left to it: no row runs, the act
     }
   }
   await settle();
-  expect(commands.fetch).not.toHaveBeenCalled();
+  expect(commands.fetchAll).not.toHaveBeenCalled();
   // In step two, Backspace in the empty input during a composition stays there too.
   type("merge into");
   key("Enter");
@@ -1061,7 +1060,7 @@ test("keys of an input method's composition are left to it: no row runs, the act
   pressK();
   key("Enter");
   await settle();
-  expect(commands.fetch).toHaveBeenCalledTimes(1);
+  expect(commands.fetchAll).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("combobox")).toBeNull();
 });
 
@@ -1148,7 +1147,7 @@ test("a held Enter (key repeat) never runs a row, in step one or step two", asyn
   pressK();
   fireEvent.keyDown(combobox(), { key: "Enter", repeat: true });
   await settle();
-  expect(commands.fetch).not.toHaveBeenCalled();
+  expect(commands.fetchAll).not.toHaveBeenCalled();
   type("merge into");
   key("Enter");
   expect(labels()).toEqual(["feat", "origin/main", "v1"]);
