@@ -978,19 +978,9 @@ async fn push_plan(
                 Err(e) => return Err(e),
             }
         }
-        // The current branch goes through the same refusals as a named one: the branch
-        // HEAD names itself, not the one a chain of links ends at.
         (None, HeadState::Branch(name)) => {
             let gix = turn.repo().gix_for_read()?;
-            let direct = gix
-                .find_reference("HEAD")
-                .ok()
-                .and_then(|head| match head.target() {
-                    gix::refs::TargetRef::Symbolic(to) => Some(to.shorten().to_string()),
-                    gix::refs::TargetRef::Object(_) => None,
-                })
-                .unwrap_or_else(|| name.clone());
-            find_branch(&gix, &direct)?;
+            current_push_branch(&gix, &name)?;
             name
         }
         (None, HeadState::Detached(_)) => {
@@ -1024,10 +1014,7 @@ async fn push_plan(
                 "The branch {branch:?} has no commits yet, so there is nothing to push."
             ))
         })?;
-    // Only a validated NAME reaches Git.
-    let on_remote = upstream_on(&gix, name, &remote).unwrap_or_else(|| branch.clone());
-    let target = format!("refs/heads/{on_remote}");
-    let tracking = tracking_ref(&gix, &remote, &target);
+    let (target, tracking) = push_destination(&gix, &branch, &remote);
     Ok(PushPlan {
         remote,
         source,
@@ -1036,6 +1023,40 @@ async fn push_plan(
         tracking,
         sets_upstream: !configured,
     })
+}
+
+/// The current branch `name` (HEAD's, as [`HeadState::Branch`] gives it) as a push of the
+/// current branch takes it, and its commit: it goes through the same refusals as a named
+/// one ([`find_branch`]), checked on the branch HEAD names itself, not the one a chain of
+/// links ends at. [`push_plan`] and the pull request read
+/// ([`pr_context`](crate::read::pull_request::pr_context)) decide from this one rule.
+pub(crate) fn current_push_branch(gix: &gix::Repository, name: &str) -> Result<gix::ObjectId> {
+    let direct = gix
+        .find_reference("HEAD")
+        .ok()
+        .and_then(|head| match head.target() {
+            gix::refs::TargetRef::Symbolic(to) => Some(to.shorten().to_string()),
+            gix::refs::TargetRef::Object(_) => None,
+        })
+        .unwrap_or_else(|| name.to_string());
+    find_branch(gix, &direct).map(|(_, id)| id)
+}
+
+/// Where a push of local branch `branch` to `remote` (the active one) goes: the full name
+/// of the branch on the remote, its upstream's there when [`upstream_on`] gives one, else
+/// the same name; and this repository's copy of that branch ([`tracking_ref`]). Only a
+/// validated name reaches the result. [`push_plan`] and the pull request read
+/// ([`pr_context`](crate::read::pull_request::pr_context)) decide from this one rule.
+pub(crate) fn push_destination(
+    gix: &gix::Repository,
+    branch: &str,
+    remote: &str,
+) -> (String, String) {
+    let on_remote =
+        upstream_on(gix, branch.as_bytes().as_bstr(), remote).unwrap_or_else(|| branch.to_string());
+    let target = format!("refs/heads/{on_remote}");
+    let tracking = tracking_ref(gix, remote, &target);
+    (target, tracking)
 }
 
 /// A push's one ref that Git did not update (exit code 1): see [`run_push`].
