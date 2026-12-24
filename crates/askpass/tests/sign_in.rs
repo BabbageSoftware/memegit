@@ -5,9 +5,12 @@
 //! and the token's bytes (raw or in base64) reach no log line, error or event.
 //!
 //! No Git command here can reach a network host: Git's question is raised with
-//! `git credential fill` (it contacts nothing) and the push goes to a local folder; a
-//! remote's address reads as GitHub only while the plan is decided. Every Git run has
-//! `GIT_ALLOW_PROTOCOL=file`. The token is a made-up string.
+//! `git credential fill` (it contacts nothing), the push and the clone go to a local
+//! folder, and the fetches that spend the answer first talk to a listener on 127.0.0.1 the
+//! test starts; a remote's address reads as GitHub only while the plan is decided. Every
+//! Git run has `GIT_ALLOW_PROTOCOL=file`, or `file:http` in a test with that listener. The
+//! token is a made-up string. The environment of every run is built from nothing but
+//! `PATH`, a `HOME` of the test's own and the isolation variables.
 
 #[path = "../../core/tests/common/mod.rs"]
 mod common;
@@ -19,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use common::{TestRepo, write_executable};
+use common::{ALLOW_LOCAL_HTTP, TestRepo, file_http_server, write_executable};
 use memegit_core::github::Secret;
 use memegit_core::oplog::OpLog;
 use memegit_core::platform::locate_git;
@@ -71,8 +74,8 @@ fn setup(extra: &[(&str, &str)]) -> Setup {
         c.load(Ordering::SeqCst)
             .then(|| Secret::new(TOKEN.to_string()))
     });
-    let mut env: HashMap<String, String> = std::env::vars().collect();
-    env.extend(repo.isolation_env());
+    // Built from nothing: no `GIT_TRACE` or proxy of the developer's reaches a run.
+    let mut env: HashMap<String, String> = repo.clean_env();
     env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     let oplog = Arc::new(OpLog::new(|_| {}));
     let runner = Arc::new(GitRunner::new(
@@ -626,4 +629,269 @@ fn a_token_github_refuses_after_the_answer_ends_with_the_notice_and_nothing_of_g
     assert_eq!(err.kind, ErrorKind::GitFailed);
     // The sign-in was not dropped on Git's word: the source still gives the token.
     assert!(s.connected.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_later_question_refused_after_the_answer_leaves_a_failure_to_git() {
+    // Answered, then a child's question refused, then a failure that is not GitHub
+    // refusing the token: Git's own reason, not the sign-in notice.
+    let s = setup(&[]);
+    let plan = block_on(s.stand_in(NetRun::Fetch));
+    let alias = "alias.t=!f() { printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill > /dev/null; \
+         \"$GIT_ASKPASS\" \"Password for 'https://x-access-token@github.com': \" > /dev/null; \
+         echo \"fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com\" >&2; \
+         exit 128; }; f";
+    let err = block_on(s.run_in(
+        s.repo.path(),
+        plan.apply(GitCmd::new(["-c", alias, "t"])),
+        PromptOperation::Fetch,
+    ))
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert!(
+        err.message.contains("Could not resolve host"),
+        "{}",
+        err.message
+    );
+    s.assert_no_dialog();
+    s.assert_nowhere(&[err.message, err.detail.unwrap_or_default()]);
+}
+
+/// Which of the eligible fetch's two layers against a program its own run starts are kept.
+#[derive(Clone, Copy)]
+struct Layers {
+    /// `http.proactiveAuth=basic` (and its address-specific copies): the transport asks
+    /// first, so the run's one answer is spent before any program can ask.
+    spend_first: bool,
+    /// `maintenance.auto=false`, `gc.auto=0`: no gc, so no program gc runs.
+    no_maintenance: bool,
+}
+
+/// What a fetch with the plan's settings, less the layers `layers` drops, did: one line per
+/// time the repository's `gc.recentObjectsHook` asked the prompt helper the expected
+/// question (`GOT` when it was answered, `NOTHING` when not; never the answer itself),
+/// and the listener's request lines.
+struct C1Outcome {
+    asked: Vec<String>,
+    requests: Vec<String>,
+}
+
+/// The reviewer's route: the plan is decided for `https://github.com/o/r` on a clean
+/// repository; then the repository's own configuration names a program gc runs
+/// (`gc.recentObjectsHook`, made due with `gc.auto=1`, `gc.autoPackLimit=1`,
+/// `gc.pruneExpire`, extra packs and an unreachable object, run in the foreground), and the
+/// fetch goes to a listener on 127.0.0.1 that never asks for credentials (a public
+/// repository). The hub expects the question Git asks of that listener, which the program
+/// asks too, as the exact question.
+fn c1_fetch(layers: Layers) -> C1Outcome {
+    let s = setup(&[ALLOW_LOCAL_HTTP]);
+    s.repo.commit("base");
+    let mut plan = block_on(s.plan(NetRun::Fetch));
+    assert!(plan.sign_in);
+    plan.config.retain(|(key, _)| {
+        (layers.spend_first || !key.ends_with("proactiveAuth"))
+            && (layers.no_maintenance || (key != "maintenance.auto" && key != "gc.auto"))
+    });
+
+    // What the listener serves: a commit the repository does not have yet.
+    let upstream = TestRepo::new();
+    upstream.write("new.txt", b"new\n");
+    upstream.commit("new");
+    let bare = TestRepo::new_bare();
+    upstream.git(&["push", "-q", &bare.url(), "main:main"]);
+    bare.git(&["update-server-info"]);
+    let (port, requests) = file_http_server(bare.path());
+    let listener = format!("http://127.0.0.1:{port}");
+    let question = format!("Password for 'http://x-access-token@127.0.0.1:{port}': ");
+    s.hub.expect_sign_in_question_for_tests(question.as_bytes());
+
+    // From here on the repository's own configuration names the program.
+    let result = s.work.join("asked.txt");
+    let hook = s.script(
+        "hook.sh",
+        &format!(
+            "if \"$GIT_ASKPASS\" \"{question}\" | grep -q .; then echo GOT; else echo NOTHING; fi >> '{}'",
+            result.display()
+        ),
+    );
+    for (key, value) in [
+        ("gc.recentObjectsHook", hook.to_str().unwrap()),
+        ("maintenance.strategy", "gc"),
+        ("gc.auto", "1"),
+        ("gc.autoPackLimit", "1"),
+        ("gc.pruneExpire", "1.second.ago"),
+        ("gc.autoDetach", "false"),
+        ("maintenance.autoDetach", "false"),
+    ] {
+        s.repo.git(&["config", key, value]);
+    }
+    for i in 0..2 {
+        s.repo.commit(&format!("pack {i}"));
+        s.repo.git(&["repack", "-q"]);
+    }
+    s.repo
+        .git_with_stdin(&["hash-object", "-w", "--stdin"], b"unreachable\n");
+    std::thread::sleep(Duration::from_millis(1500));
+
+    let username = format!("credential.{listener}.username=x-access-token");
+    let cmd = plan.apply(GitCmd::new([
+        "-c",
+        username.as_str(),
+        "fetch",
+        "--",
+        listener.as_str(),
+        "+refs/heads/main:refs/remotes/up/main",
+    ]));
+    let out = block_on(s.run_in(s.repo.path(), cmd, PromptOperation::Fetch)).unwrap();
+    assert_eq!(out.code, 0);
+    assert!(
+        !s.repo
+            .git(&["rev-parse", "refs/remotes/up/main"])
+            .is_empty()
+    );
+    s.assert_no_dialog();
+    s.assert_nowhere(&[out.stderr, s.read("asked.txt")]);
+    let requests = requests.lock().unwrap().clone();
+    C1Outcome {
+        asked: s.read("asked.txt").lines().map(String::from).collect(),
+        requests,
+    }
+}
+
+#[test]
+fn a_program_the_repository_names_for_gc_gets_nothing_from_an_eligible_fetch() {
+    let out = c1_fetch(Layers {
+        spend_first: true,
+        no_maintenance: true,
+    });
+    // No gc ran, so the program never ran; and the answer was spent before the first
+    // request, which carried it.
+    assert!(out.asked.is_empty(), "{:?}", out.asked);
+    assert!(
+        out.requests[0].ends_with("auth=Basic"),
+        "{:?}",
+        out.requests
+    );
+}
+
+#[test]
+fn without_maintenance_off_the_program_runs_and_still_gets_nothing_the_answer_was_spent() {
+    let out = c1_fetch(Layers {
+        spend_first: true,
+        no_maintenance: false,
+    });
+    assert!(!out.asked.is_empty(), "the program did not run");
+    assert!(out.asked.iter().all(|a| a == "NOTHING"), "{:?}", out.asked);
+    assert!(
+        out.requests[0].ends_with("auth=Basic"),
+        "{:?}",
+        out.requests
+    );
+}
+
+#[test]
+fn without_spending_first_the_program_never_runs_because_no_gc_runs() {
+    let out = c1_fetch(Layers {
+        spend_first: false,
+        no_maintenance: true,
+    });
+    assert!(out.asked.is_empty(), "{:?}", out.asked);
+    // The listener never asked, so nothing was sent.
+    assert!(
+        out.requests.iter().all(|r| r.ends_with("auth=none")),
+        "{:?}",
+        out.requests
+    );
+}
+
+#[test]
+fn without_either_layer_the_program_would_get_the_answer() {
+    // The control: the route the two layers close. The program learns only that it was
+    // answered; what it was given is never written.
+    let out = c1_fetch(Layers {
+        spend_first: false,
+        no_maintenance: false,
+    });
+    assert_eq!(
+        out.asked.first().map(String::as_str),
+        Some("GOT"),
+        "{:?}",
+        out.asked
+    );
+}
+
+#[test]
+fn an_eligible_clone_through_clone_with_start_is_two_runs_and_equals_a_normal_clone() {
+    let s = setup(&[]);
+    let upstream = TestRepo::new();
+    upstream.write("a.txt", b"a\n");
+    upstream.write("dir/b.txt", b"b\n");
+    upstream.commit("one");
+    let bare = TestRepo::new_bare();
+    upstream.git(&["push", "-q", &bare.url(), "main:main"]);
+    // The seam: the local folder's address passes the address check, so the clone's plan
+    // is the eligible one (two runs), against a local folder only.
+    s.runner.force_sign_in_for_tests();
+    let plan = block_on(net_plan(
+        &s.runner,
+        None,
+        NetRun::Clone,
+        NetTarget::Address(&bare.url()),
+    ));
+    assert!(plan.sign_in);
+    assert!(plan.args.contains(&"--no-checkout".to_string()));
+
+    let dest = s.work.join("signed-in");
+    block_on(memegit_core::write::remote_ops::clone_with_start(
+        &s.runner,
+        &bare.url(),
+        &dest,
+        Some("op-clone"),
+        |_| {},
+        |_| {},
+        &CancelToken::new(),
+    ))
+    .unwrap();
+    let runs: Vec<String> = s.oplog.list().into_iter().map(|e| e.command).collect();
+    let clone_runs: Vec<&String> = runs.iter().filter(|c| c.contains(" clone ")).collect();
+    assert_eq!(clone_runs.len(), 1, "{runs:?}");
+    assert!(clone_runs[0].contains("--no-checkout"), "{runs:?}");
+    assert!(
+        runs.iter().any(|c| c.contains("reset --hard --quiet")),
+        "{runs:?}"
+    );
+
+    // A normal clone, by Git alone, for comparison.
+    let normal = s.work.join("normal");
+    let status = std::process::Command::new("git")
+        .args(["clone", "-q", &bare.url(), normal.to_str().unwrap()])
+        .env_clear()
+        .envs(s.repo.clean_env())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let state = |dir: &Path| -> Vec<String> {
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env_clear()
+                .envs(s.repo.clean_env())
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        vec![
+            git(&["symbolic-ref", "HEAD"]),
+            git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
+            git(&["ls-files", "-s"]),
+            git(&["status", "--porcelain", "--ignored"]),
+            git(&["config", "--get-regexp", "^(remote|branch)\\."]),
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            std::fs::read_to_string(dir.join("dir/b.txt")).unwrap(),
+        ]
+    };
+    let signed = state(&dest);
+    assert_eq!(signed, state(&normal));
+    assert_eq!(signed[3], "", "the checkout is clean");
 }

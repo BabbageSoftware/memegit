@@ -49,6 +49,9 @@ struct Inner {
     state: Mutex<State>,
     /// Where a sign-in run's answer is read, once set (see [`PromptHub::use_sign_in`]).
     sign_in: OnceLock<SignInSource>,
+    /// See [`PromptHub::expect_sign_in_question_for_tests`].
+    #[cfg(feature = "test-support")]
+    sign_in_question: OnceLock<Vec<u8>>,
 }
 
 /// What the hub knows of a run marked "sign-in": whether it has asked, and whether a
@@ -150,6 +153,8 @@ impl PromptHub {
                 noticed: HashSet::new(),
             }),
             sign_in: OnceLock::new(),
+            #[cfg(feature = "test-support")]
+            sign_in_question: OnceLock::new(),
         });
         let accepting = inner.clone();
         spawn("memegit-prompt-accept", move || {
@@ -207,6 +212,16 @@ impl PromptHub {
         source: impl Fn() -> Option<crate::github::Secret> + Send + Sync + 'static,
     ) {
         let _ = self.inner.sign_in.set(Box::new(source));
+    }
+
+    /// Test seam: sign-in runs are answered when their first question is `question` in
+    /// place of [`SIGN_IN_QUESTION`], so a test can have Git ask it of a local listener
+    /// (an `http://127.0.0.1` address, whose question names that address). Later calls
+    /// change nothing. Not in a build of the app (only with the `test-support` feature).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn expect_sign_in_question_for_tests(&self, question: &[u8]) {
+        let _ = self.inner.sign_in_question.set(question.to_vec());
     }
 
     /// Whether the sign-in source gives a token now: GitHub is connected and the Keychain
@@ -358,6 +373,16 @@ impl Inner {
     /// The token the sign-in source gives now; `None` without a source.
     fn sign_in_token(&self) -> Option<crate::github::Secret> {
         self.sign_in.get().and_then(|source| source())
+    }
+
+    /// The question a sign-in run's first question must be, byte for byte:
+    /// [`SIGN_IN_QUESTION`] in every build of the app.
+    fn sign_in_question(&self) -> &[u8] {
+        #[cfg(feature = "test-support")]
+        if let Some(question) = self.sign_in_question.get() {
+            return question;
+        }
+        SIGN_IN_QUESTION
     }
 
     /// Queues the prompt `text` if `token` is live and not a sign-in token. A sign-in
@@ -555,7 +580,7 @@ fn serve(inner: &Inner, mut stream: PromptStream) {
 /// or queued, and no event is raised.
 fn answer_sign_in(inner: &Inner, mark: &SignInMark, text: &[u8], stream: &mut PromptStream) {
     let first = !mark.asked.swap(true, Ordering::SeqCst);
-    if !first || text != SIGN_IN_QUESTION {
+    if !first || text != inner.sign_in_question() {
         mark.refused.store(true, Ordering::SeqCst);
         return;
     }

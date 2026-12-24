@@ -250,6 +250,9 @@ pub struct GitRunner {
     /// The app's own SSH key (the private key's path), once set; see
     /// [`GitRunner::use_ssh_key`].
     ssh_key: OnceLock<PathBuf>,
+    /// See [`GitRunner::force_sign_in_for_tests`].
+    #[cfg(feature = "test-support")]
+    sign_in_forced: AtomicBool,
 }
 
 impl GitRunner {
@@ -275,6 +278,8 @@ impl GitRunner {
             prompts,
             fallback_logged: AtomicBool::new(false),
             ssh_key: OnceLock::new(),
+            #[cfg(feature = "test-support")]
+            sign_in_forced: AtomicBool::new(false),
         }
     }
 
@@ -472,9 +477,13 @@ impl GitRunner {
                 log_entry: entry.unwrap_or(0),
             });
         }
-        let rejected = token.as_ref().is_some_and(|t| t.sign_in_answered())
-            && SIGN_IN_REJECTED.iter().any(|words| stderr.contains(words));
-        if rejected || token.as_ref().is_some_and(|t| t.sign_in_refused()) {
+        // GitHub refused the token the run was answered with, or the run's first question
+        // was refused or not the expected one (a later question refused after an answer is
+        // a child's, and the run fails for Git's own reason).
+        let answered = token.as_ref().is_some_and(|t| t.sign_in_answered());
+        let rejected = answered && SIGN_IN_REJECTED.iter().any(|words| stderr.contains(words));
+        let first_refused = !answered && token.as_ref().is_some_and(|t| t.sign_in_refused());
+        if rejected || first_refused {
             // Nothing of Git's: its words about a refused question, or about GitHub refusing
             // the token, are not what the person needs.
             return Err(CoreError {
@@ -526,6 +535,30 @@ impl GitRunner {
     /// The prompt hub this runner's commands ask, if any.
     pub(crate) fn prompt_hub(&self) -> Option<&Arc<PromptHub>> {
         self.prompts.as_ref()
+    }
+
+    /// The version of the Git this runner starts, as `git version` gave it when the app
+    /// found Git.
+    pub(crate) fn git_version(&self) -> (u32, u32, u32) {
+        self.git.version
+    }
+
+    /// Test seam: from now on every address passes the sign-in's address check (condition
+    /// 2), so a test can decide an eligible plan for a local folder. Not in a build of the
+    /// app (only with the `test-support` feature).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn force_sign_in_for_tests(&self) {
+        self.sign_in_forced.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether [`GitRunner::force_sign_in_for_tests`] was called; always false in a build
+    /// of the app.
+    pub(crate) fn sign_in_forced(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        return self.sign_in_forced.load(Ordering::SeqCst);
+        #[cfg(not(feature = "test-support"))]
+        false
     }
 
     /// The error a command `git args` that ended with `exit_code` and printed `stderr`

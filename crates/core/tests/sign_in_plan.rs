@@ -78,12 +78,10 @@ fn setup() -> Setup {
     }
 }
 
-/// This process's environment with the repository's isolation (its own global file, no
-/// system file, local folders only).
+/// An environment built from nothing but `PATH`, a `HOME` of the test's own and the
+/// repository's isolation (its own global file, no system file, local folders only).
 fn env_of(repo: &TestRepo) -> EnvSource {
-    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-    env.extend(repo.isolation_env());
-    EnvSource::fixed(env)
+    EnvSource::fixed(repo.clean_env())
 }
 
 impl Setup {
@@ -152,15 +150,26 @@ fn pairs(settings: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// The settings every eligible run gets, for `address`.
 fn common_settings(address: &str) -> Vec<(String, String)> {
-    let exact = format!("http.{address}.sslVerify");
+    let ssl = format!("http.{address}.sslVerify");
+    let proactive = format!("http.{address}.proactiveAuth");
+    let empty = format!("http.{address}.emptyAuth");
     pairs(&[
         ("credential.helper", ""),
         ("credential.useHttpPath", "false"),
         ("credential.https://github.com.useHttpPath", "false"),
         ("credential.https://github.com.username", "x-access-token"),
         ("http.sslVerify", "true"),
-        (exact.as_str(), "true"),
+        ("http.proactiveAuth", "basic"),
+        ("http.emptyAuth", "false"),
+        (ssl.as_str(), "true"),
+        (proactive.as_str(), "basic"),
+        (empty.as_str(), "false"),
     ])
+}
+
+/// What keeps auto-maintenance out of an eligible fetch and clone.
+fn no_maintenance() -> Vec<(String, String)> {
+    pairs(&[("maintenance.auto", "false"), ("gc.auto", "0")])
 }
 
 fn eligible(run: NetRun, address: &str) -> NetPlan {
@@ -169,11 +178,13 @@ fn eligible(run: NetRun, address: &str) -> NetPlan {
     match run {
         NetRun::Fetch => {
             config.push(("core.hooksPath".into(), "/dev/null".into()));
+            config.extend(no_maintenance());
             args.push("--no-recurse-submodules".to_string());
         }
         NetRun::Push => config.push(("push.recurseSubmodules".into(), "no".into())),
         NetRun::Clone => {
             config.push(("core.hooksPath".into(), "/dev/null".into()));
+            config.extend(no_maintenance());
             args.push("--no-checkout".to_string());
             args.push("--no-recurse-submodules".to_string());
         }
@@ -247,9 +258,21 @@ async fn applied_the_settings_go_after_every_other_setting_and_the_mark_is_carri
             "-c",
             "http.sslVerify=true",
             "-c",
+            "http.proactiveAuth=basic",
+            "-c",
+            "http.emptyAuth=false",
+            "-c",
             "http.https://github.com/o/r.sslVerify=true",
             "-c",
+            "http.https://github.com/o/r.proactiveAuth=basic",
+            "-c",
+            "http.https://github.com/o/r.emptyAuth=false",
+            "-c",
             "core.hooksPath=/dev/null",
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
             "fetch",
             "--prune",
             "--progress",
@@ -389,13 +412,14 @@ async fn a_push_goes_by_every_pushurl_and_a_remote_with_two_urls_is_never_eligib
         "remote.origin.pushurl",
         "https://github.com/o/q.git",
     ]);
-    push.config.insert(
-        6,
-        (
-            "http.https://github.com/o/q.git.sslVerify".into(),
-            "true".into(),
-        ),
-    );
+    // The second address's three settings follow the first's, before the push's own.
+    let second = pairs(&[
+        ("http.https://github.com/o/q.git.sslVerify", "true"),
+        ("http.https://github.com/o/q.git.proactiveAuth", "basic"),
+        ("http.https://github.com/o/q.git.emptyAuth", "false"),
+    ]);
+    let at = push.config.len() - 1;
+    push.config.splice(at..at, second);
     assert_eq!(s.plan(NetRun::Push).await, push);
     s.repo.git(&[
         "config",
@@ -517,12 +541,106 @@ async fn each_listed_family_in_the_repositorys_own_file_blocks_the_sign_in() {
             );
         }
     }
-    // Another remote's proxy is not this run's.
+}
+
+/// A key of condition 3, set in the repository's own file: the run is plain with the
+/// repository-settings notice (fetch and push); set in the person's global file instead,
+/// the fetch is eligible (only the repository's own files are distrusted).
+async fn assert_blocks_only_in_the_repositorys_own_file(key: &str, value: &str) {
     let s = setup();
+    s.repo.git(&["config", key, value]);
+    for run in [NetRun::Fetch, NetRun::Push] {
+        assert_eq!(
+            s.plan(run).await,
+            notice(SignInNotice::RepoSettings),
+            "{key} {run:?}"
+        );
+    }
+    let g = setup();
+    g.repo.git(&["config", "--global", key, value]);
+    let global = g.plan(NetRun::Fetch).await;
+    assert_eq!(global, eligible(NetRun::Fetch, GITHUB), "global {key}");
+}
+
+/// One test per family the sign-in also distrusts in the repository's own file: each names
+/// a program, a server or a destination a child of the run could use.
+macro_rules! blocks_in_the_repositorys_own_file {
+    ($($name:ident: $key:expr => $value:expr;)*) => {$(
+        #[tokio::test(flavor = "current_thread")]
+        async fn $name() {
+            assert_blocks_only_in_the_repositorys_own_file($key, $value).await;
+        }
+    )*};
+}
+
+blocks_in_the_repositorys_own_file! {
+    extensions_partial_clone_blocks: "extensions.partialClone" => "other";
+    another_remotes_promisor_blocks: "remote.other.promisor" => "true";
+    another_remotes_partial_clone_filter_blocks: "remote.other.partialCloneFilter" => "blob:none";
+    another_remotes_vcs_blocks: "remote.other.vcs" => "evil";
+    another_remotes_proxy_blocks: "remote.other.proxy" => "http://127.0.0.1:9";
+    a_remotes_upload_pack_blocks: "remote.other.uploadpack" => "/bin/echo";
+    a_remotes_receive_pack_blocks: "remote.origin.receivepack" => "/bin/echo";
+    a_dotted_remote_names_upload_pack_blocks: "remote.a.b.uploadpack" => "/bin/echo";
+    fetch_bundle_uri_blocks: "fetch.bundleURI" => "https://github.com/o/r/bundle";
+    transfer_bundle_uri_blocks: "transfer.bundleURI" => "true";
+    a_key_under_bundle_blocks: "bundle.one.uri" => "https://github.com/o/r/bundle";
+    gc_recent_objects_hook_blocks: "gc.recentObjectsHook" => "/bin/echo";
+    a_key_under_maintenance_blocks: "maintenance.strategy" => "gc";
+    a_key_under_trace2_blocks: "trace2.envVars" => "HOME";
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_repositorys_own_hooks_path_and_other_remotes_url_do_not_block() {
+    let s = setup();
+    s.repo.git(&["config", "core.hooksPath", "my-hooks"]);
     s.repo
-        .git(&["config", "remote.other.proxy", "http://127.0.0.1:9"]);
-    s.repo.git(&["config", "remote.Origin.vcs", "evil"]);
+        .git(&["config", "remote.other.url", "/somewhere/else"]);
+    s.repo.git(&["config", "gc.auto", "1"]);
     assert_eq!(s.plan(NetRun::Fetch).await, eligible(NetRun::Fetch, GITHUB));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_git_older_than_2_46_gets_a_plain_plan_and_no_notice() {
+    assert_eq!(memegit_core::write::net::MIN_SIGN_IN_GIT, (2, 46, 0));
+    let s = setup();
+    for (version, eligible_plan) in [((2, 45, 9), false), ((2, 46, 0), true)] {
+        let real = memegit_core::platform::locate_git().unwrap();
+        let git = memegit_core::platform::GitLocation {
+            path: real.path,
+            version,
+        };
+        let runner = GitRunner::new(
+            git,
+            env_of(&s.repo),
+            s.oplog.clone(),
+            None,
+            Some(s.hub.clone()),
+        );
+        let fetch = net_plan(
+            &runner,
+            Some(s.repo.path()),
+            NetRun::Fetch,
+            NetTarget::Remote("origin"),
+        )
+        .await;
+        let want = if eligible_plan {
+            eligible(NetRun::Fetch, GITHUB)
+        } else {
+            plain()
+        };
+        assert_eq!(fetch, want, "{version:?}");
+        // Not even the not-connected notice: the sign-in is not offered at all.
+        s.connected.store(false, Ordering::SeqCst);
+        let clone = net_plan(&runner, None, NetRun::Clone, NetTarget::Address(GITHUB)).await;
+        let want = if eligible_plan {
+            notice(SignInNotice::NotConnected)
+        } else {
+            plain()
+        };
+        assert_eq!(clone, want, "{version:?}");
+        s.connected.store(true, Ordering::SeqCst);
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -19,10 +19,18 @@
 //!    eligible.
 //! 3. The repository's own configuration (its local and per-worktree files and every file
 //!    they include) sets no key under `http.`, `url.`, `credential.`, `include.`,
-//!    `includeIf.`, `protocol.`; none of `core.askPass`, `core.gitProxy`,
-//!    `core.sshCommand`, `core.alternateRefsCommand`, `core.fsmonitor`; no
-//!    `remote.<name>.proxy` or `remote.<name>.vcs` of the run's remote. A clone has no such
-//!    file. The person's global and system settings are honoured.
+//!    `includeIf.`, `protocol.`, `bundle.`, `maintenance.`, `trace2.`; none of
+//!    `core.askPass`, `core.gitProxy`, `core.sshCommand`, `core.alternateRefsCommand`,
+//!    `core.fsmonitor`, `extensions.partialClone`, `fetch.bundleURI`,
+//!    `transfer.bundleURI`, `gc.recentObjectsHook`; and, for any remote, none of
+//!    `remote.<name>.promisor`, `.partialCloneFilter`, `.vcs`, `.proxy`, `.uploadpack`,
+//!    `.receivepack`. (`core.hooksPath` is allowed: a fetch and a clone run no hook, and a
+//!    push follows it to the hooks folder, below.) A clone has no such file. The person's
+//!    global and system settings are honoured.
+//!
+//! The run must also be started by a Git that honours `http.proactiveAuth` (2.46 or newer,
+//! [`MIN_SIGN_IN_GIT`]), as read by `git version` when the app found Git; with an older
+//! Git the plan is plain, with no notice.
 //!
 //! The addresses and condition 3 come from one fresh `git config` read, started where and
 //! as the run will be. An eligible plan carries [`sign_in_settings`], the arguments of its
@@ -31,16 +39,24 @@
 //! (condition 1 failed for an eligible address), the repository's settings (conditions 1
 //! and 2 passed, condition 3 failed), or the push hooks (below).
 //!
-//! No program other than Git's own transport may ask inside a sign-in run:
+//! The run's one answer is spent first: `http.proactiveAuth=basic` makes Git's transport
+//! ask its password question before its first request, even when the server never asks
+//! for credentials (a public repository). Only that first question is answered, so any
+//! program the run starts later gets nothing.
 //!
-//! - A fetch runs no hook (`core.hooksPath=/dev/null`) and no submodule fetch.
+//! No program other than Git's own transport may ask inside a sign-in run either:
+//!
+//! - A fetch runs no hook (`core.hooksPath=/dev/null`), no submodule fetch and no
+//!   maintenance (`maintenance.auto=false`, `gc.auto=0`: auto-maintenance would run gc,
+//!   which runs programs the configuration names).
 //! - A push is not eligible when the effective hooks folder (as `git rev-parse --git-path
 //!   hooks` resolves it: `core.hooksPath` from any scope, else the common Git folder's
 //!   `hooks`) holds an entry named `pre-push` or `reference-transaction`, executable or
 //!   not: those run inside the push. Checked after conditions 1 and 2, with condition 3
 //!   (whose notice wins when both fail).
-//! - A clone runs with `--no-checkout`, `--no-recurse-submodules` and no hooks, so no
-//!   filter or hook runs inside it; [`check_out_cloned`] then checks the files out in a
+//! - A clone runs with `--no-checkout`, `--no-recurse-submodules`, no hooks and no
+//!   maintenance, so no filter, hook or gc runs inside it; [`check_out_cloned`] then checks
+//!   the files out in a
 //!   second, plain run (the person's own helpers and prompts).
 
 use std::path::Path;
@@ -113,26 +129,47 @@ pub const SIGN_IN_ENV_REMOVE: [&str; 7] = [
 
 /// The keys the one configuration read asks for: condition 3's families and the remote
 /// addresses. Git lowercases section and key names (never a subsection) before matching.
-const CONFIG_KEYS: &str = r"^(http\.|url\.|credential\.|include\.|includeif\.|protocol\.|core\.(askpass|gitproxy|sshcommand|alternaterefscommand|fsmonitor)$|remote\..*\.(url|pushurl|proxy|vcs)$)";
+const CONFIG_KEYS: &str = r"^(http\.|url\.|credential\.|include\.|includeif\.|protocol\.|bundle\.|maintenance\.|trace2\.|core\.(askpass|gitproxy|sshcommand|alternaterefscommand|fsmonitor)$|extensions\.partialclone$|(fetch|transfer)\.bundleuri$|gc\.recentobjectshook$|remote\..*\.(url|pushurl|promisor|partialclonefilter|vcs|proxy|uploadpack|receivepack)$)";
 
 /// Condition 3's key families, as prefixes of a lowercased key.
-const BLOCKING_PREFIXES: [&str; 6] = [
+const BLOCKING_PREFIXES: [&str; 9] = [
     "http.",
     "url.",
     "credential.",
     "include.",
     "includeif.",
     "protocol.",
+    "bundle.",
+    "maintenance.",
+    "trace2.",
 ];
 
 /// Condition 3's single keys, lowercased.
-const BLOCKING_KEYS: [&str; 5] = [
+const BLOCKING_KEYS: [&str; 9] = [
     "core.askpass",
     "core.gitproxy",
     "core.sshcommand",
     "core.alternaterefscommand",
     "core.fsmonitor",
+    "extensions.partialclone",
+    "fetch.bundleuri",
+    "transfer.bundleuri",
+    "gc.recentobjectshook",
 ];
+
+/// Condition 3's variables of a remote (`remote.<any name>.<variable>`), lowercased.
+const BLOCKING_REMOTE_VARIABLES: [&str; 6] = [
+    "promisor",
+    "partialclonefilter",
+    "vcs",
+    "proxy",
+    "uploadpack",
+    "receivepack",
+];
+
+/// The oldest Git that honours `http.proactiveAuth` (added in Git 2.46.0), so the run's one
+/// answer is spent before its first request; an older Git's runs are plain.
+pub const MIN_SIGN_IN_GIT: (u32, u32, u32) = (2, 46, 0);
 
 /// The plan for a `run` to `target`, from the repository at `repo_dir` (`None` for a clone,
 /// which has no repository yet), started by `runner`: see the module. Plain when `runner`
@@ -146,6 +183,9 @@ pub async fn net_plan(
     let Some(hub) = runner.prompt_hub() else {
         return NetPlan::default();
     };
+    if runner.git_version() < MIN_SIGN_IN_GIT {
+        return NetPlan::default();
+    }
     // A clone has no repository: read where no repository is, for the global settings.
     let cwd = repo_dir.unwrap_or(Path::new("/"));
     let remove: Vec<String> = SIGN_IN_ENV_REMOVE.map(String::from).to_vec();
@@ -169,7 +209,8 @@ pub async fn net_plan(
     let Some(addresses) = run_addresses(&entries, run, target) else {
         return NetPlan::default();
     };
-    if addresses.is_empty() || !addresses.iter().all(|a| is_eligible_address(a)) {
+    let forced = runner.sign_in_forced();
+    if addresses.is_empty() || !addresses.iter().all(|a| forced || is_eligible_address(a)) {
         return NetPlan::default();
     }
     let hub = hub.clone();
@@ -182,11 +223,7 @@ pub async fn net_plan(
             ..NetPlan::default()
         };
     }
-    let remote = match target {
-        NetTarget::Remote(name) => Some(name),
-        NetTarget::Address(_) => None,
-    };
-    if entries.iter().any(|e| e.blocks_sign_in(remote)) {
+    if entries.iter().any(Entry::blocks_sign_in) {
         return NetPlan {
             notice: Some(SignInNotice::RepoSettings),
             ..NetPlan::default()
@@ -271,6 +308,10 @@ pub async fn check_out_cloned(
         })
 }
 
+/// The settings that keep auto-maintenance (and the gc it runs, with the programs the
+/// configuration names for gc) out of a fetch or a clone the sign-in answers.
+const NO_MAINTENANCE: [(&str, &str); 2] = [("maintenance.auto", "false"), ("gc.auto", "0")];
+
 /// The plan of an eligible `run` whose addresses are `addresses`.
 fn sign_in_plan(run: NetRun, addresses: &[String]) -> NetPlan {
     let mut config = sign_in_settings(addresses);
@@ -278,12 +319,14 @@ fn sign_in_plan(run: NetRun, addresses: &[String]) -> NetPlan {
     match run {
         NetRun::Fetch => {
             config.push(("core.hooksPath".into(), "/dev/null".into()));
+            config.extend(NO_MAINTENANCE.map(|(k, v)| (k.to_string(), v.to_string())));
             args.push("--no-recurse-submodules".into());
         }
         NetRun::Push => config.push(("push.recurseSubmodules".into(), "no".into())),
         NetRun::Clone => {
-            // No filter or hook inside the run; the files come in a plain second run.
+            // No filter, hook or gc inside the run; the files come in a plain second run.
             config.push(("core.hooksPath".into(), "/dev/null".into()));
+            config.extend(NO_MAINTENANCE.map(|(k, v)| (k.to_string(), v.to_string())));
             args.push("--no-checkout".into());
             args.push("--no-recurse-submodules".into());
         }
@@ -300,9 +343,12 @@ fn sign_in_plan(run: NetRun, addresses: &[String]) -> NetPlan {
 /// The settings every eligible run gets, in this order: the list of credential helpers
 /// emptied (none is asked, none is told the token), the path left out of the credential
 /// (generally and for `https://github.com`), the username `x-access-token` for
-/// `https://github.com`, and certificate checks on, generally and for each of `addresses`
-/// exactly (an address-specific setting of the person's would otherwise beat the general
-/// one: Git takes the most specific address match, and the last of equals).
+/// `https://github.com`; then, generally and for each of `addresses` exactly, certificate
+/// checks on, credentials sent before the first request (`proactiveAuth=basic`, so the
+/// run's one answer is spent first) and no empty credentials (`emptyAuth=false`, which
+/// would turn `proactiveAuth` off). An address-specific setting of the person's would
+/// otherwise beat a general one: Git takes the most specific address match, and the last
+/// of equals.
 pub fn sign_in_settings(addresses: &[String]) -> Vec<(String, String)> {
     let mut config: Vec<(String, String)> = vec![
         ("credential.helper".into(), String::new()),
@@ -315,16 +361,26 @@ pub fn sign_in_settings(addresses: &[String]) -> Vec<(String, String)> {
             "credential.https://github.com.username".into(),
             USERNAME.into(),
         ),
-        ("http.sslVerify".into(), "true".into()),
     ];
-    for address in addresses {
-        let setting = (format!("http.{address}.sslVerify"), "true".to_string());
-        if !config.contains(&setting) {
-            config.push(setting);
+    let generic = std::iter::once(String::new());
+    let exact = addresses.iter().map(|a| format!("{a}."));
+    for scope in generic.chain(exact) {
+        for (name, value) in HTTP_SETTINGS {
+            let setting = (format!("http.{scope}{name}"), value.to_string());
+            if !config.contains(&setting) {
+                config.push(setting);
+            }
         }
     }
     config
 }
+
+/// The `http.` settings an eligible run gets generally and for each of its addresses.
+const HTTP_SETTINGS: [(&str, &str); 3] = [
+    ("sslVerify", "true"),
+    ("proactiveAuth", "basic"),
+    ("emptyAuth", "false"),
+];
 
 /// Whether `address` is exactly `https://github.com/OWNER/REPO` with an optional `.git`:
 /// the host in lower case, no user, no port, no trailing `/`, accepted by the GitHub
@@ -352,9 +408,9 @@ impl Entry {
         self.scope == "local" || self.scope == "worktree"
     }
 
-    /// Whether this setting, in the repository's own configuration, keeps a run to the
-    /// remote `remote` (`None`: a clone) from the sign-in (condition 3).
-    fn blocks_sign_in(&self, remote: Option<&str>) -> bool {
+    /// Whether this setting, in the repository's own configuration, keeps a run from the
+    /// sign-in (condition 3).
+    fn blocks_sign_in(&self) -> bool {
         if !self.is_repository_own() {
             return false;
         }
@@ -362,7 +418,10 @@ impl Entry {
         if BLOCKING_PREFIXES.iter().any(|p| key.starts_with(p)) || BLOCKING_KEYS.contains(&key) {
             return true;
         }
-        remote.is_some_and(|name| remote_key(key, name, "proxy") || remote_key(key, name, "vcs"))
+        // `remote.<name>.<variable>`, of any remote (a name may hold dots).
+        key.strip_prefix("remote.")
+            .and_then(|rest| rest.rsplit_once('.'))
+            .is_some_and(|(_, variable)| BLOCKING_REMOTE_VARIABLES.contains(&variable))
     }
 }
 
