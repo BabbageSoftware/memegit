@@ -16,20 +16,20 @@
  *
  * Another branch's entry is offered on a local branch only when a branch of the active
  * remote is its counterpart (its upstream there, else the same name there: the graph's
- * own rule, `branchRemotes`) and the repository has that remote branch; on a remote branch
- * only of the active remote; never for the branch the current one pushes to.
+ * own rule, `branchRemotes`, decided here for the one branch) and the repository has that
+ * remote branch; on a remote branch only of the active remote; never for the branch the
+ * current one pushes to.
  */
 import { commands, type Refs_Serialize } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import type { Action } from "../actions/types";
 import { notifyError } from "../oplog/Notice";
 import { headName, type Workbench } from "../refs/actions";
-import { branchRemotes } from "../refs/branchRemotes";
 import type { RefTarget } from "../refs/RefMenu";
 import { remoteOf } from "../refs/remoteOf";
 import { hostOf } from "../remotes/host";
 import { CHECK_OUT_FIRST, CONNECT_AGAIN_ENTRY, CREATE_ENTRY, createFromInto, NOT_GITHUB, SIGN_IN_ENTRY } from "./pullText";
-import { accountStanding, learnStanding } from "./store";
+import { accountSaid, accountStanding } from "./store";
 
 export const ENTRY_ID = "github.createPullRequest";
 
@@ -51,12 +51,17 @@ function nameOnActive(refs: Refs_Serialize, branch: string): string | null {
   return up !== null && remoteOf(up, refs.remote_names) === active ? up.slice(active.length + 1) : branch;
 }
 
-/** Local branch `branch`'s counterpart on the active remote, as the repository has it; null when none. */
+/**
+ * Local branch `branch`'s counterpart on the active remote, as the repository has it; null
+ * when none. Only this branch is looked at: menus and the palette build it per entry.
+ */
 export function counterpart(refs: Refs_Serialize, branch: string): string | null {
   const active = refs.active_remote ?? null;
-  if (active === null || !branchRemotes(refs).get(branch)?.some((p) => p.remote === active)) return null;
-  const name = nameOnActive(refs, branch);
-  return name !== null && refs.remotes.some((r) => r.name === `${active}/${name}`) ? name : null;
+  const name = active === null ? null : nameOnActive(refs, branch);
+  if (active === null || name === null) return null;
+  const full = `${active}/${name}`;
+  // A remote whose name holds a `/` owns the branches under it, as `branchRemotes` says.
+  return refs.remotes.some((r) => r.name === full) && remoteOf(full, refs.remote_names) === active ? name : null;
 }
 
 /** Why the entry is disabled from what the references say; null when they allow it. */
@@ -114,12 +119,12 @@ export function openCreatePull(bench: Workbench, target?: string): void {
   commands.prEntry(bench.repoId).then(
     (entry) => {
       if (entry === "SignIn" || entry === "ConnectAgain") {
-        learnStanding(entry);
+        accountSaid(entry);
         bench.openDialog({ kind: "GithubConnect" });
         return;
       }
       // The core looks at the account first: anything else means an able one.
-      learnStanding("Ready");
+      accountSaid("Ready");
       if ("Disabled" in entry && entry.Disabled !== undefined) {
         notifyError({ kind: "Internal", message: REASON[entry.Disabled], detail: null });
         return;

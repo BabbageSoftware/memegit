@@ -76,17 +76,17 @@ import { fetchRepo, pullRepo, pushRepo, resetOpsForTests } from "../remotes/ops"
 import { Toolbar } from "../remotes/Toolbar";
 import { PullChips } from "./PullChips";
 import * as text from "./pullText";
-import { dropPulls, pullsKey, refreshPulls, resetPullsForTests, setPulls } from "./store";
+import { accountStanding, dropPulls, pullsKey, refreshPulls, resetPullsForTests, setPulls } from "./store";
 
-type Shape = { branch?: string | null; remote?: string | null; address?: string; tags?: string[]; ahead?: number };
+type Shape = { branch?: string | null; remote?: string | null; address?: string; tags?: string[]; ahead?: number; upstream?: string };
 
-function refsOf({ branch = "main", remote = "origin", address = "git@github.com:o/r.git", tags = [], ahead = 0 }: Shape = {}): Refs_Serialize {
+function refsOf({ branch = "main", remote = "origin", address = "git@github.com:o/r.git", tags = [], ahead = 0, upstream }: Shape = {}): Refs_Serialize {
   return {
     head: branch === null ? { Detached: "b".repeat(40) } : { Branch: branch },
     locals:
       branch === null
         ? []
-        : [{ name: branch, oid: "a".repeat(40), upstream: `origin/${branch}`, upstream_configured: true, upstream_remote: "origin", upstream_branch: branch, ahead, behind: 0, is_head: true, worktree: null }],
+        : [{ name: branch, oid: "a".repeat(40), upstream: upstream ?? `origin/${branch}`, upstream_configured: true, upstream_remote: "origin", upstream_branch: branch, ahead, behind: 0, is_head: true, worktree: null }],
     remotes: [],
     tags: tags.map((name) => ({ name, oid: "c".repeat(40) })),
     stashes: [],
@@ -109,11 +109,16 @@ const pr = (number: number, draft = false, base: string | null = null): OpenPull
 /** Lets promises settle. */
 const flush = () => act(async () => {});
 
-/** Answers the oldest request still waiting, or the `at`th. */
-async function answer(pulls: OpenPull_Serialize[], at = 0) {
+/**
+ * Answers the oldest request still waiting, or the `at`th: for the branch and remote of
+ * `shape` (`main` on `origin` by default), as `over` says otherwise.
+ */
+async function answer(pulls: OpenPull_Serialize[], at = 0, shape: Shape = {}, over: Partial<PrRefresh_Serialize> = {}) {
   const [a] = answers.list.splice(at, 1);
   if (!a) throw new Error("no request is waiting");
-  await act(async () => a.resolve({ account: "Ready", branch: "main", remote: "origin", open: pulls }));
+  const branch = shape.branch === undefined ? "main" : shape.branch;
+  const remote = shape.remote === undefined ? "origin" : shape.remote;
+  await act(async () => a.resolve({ account: "Ready", branch, remote, open: pulls, ...over }));
 }
 
 async function fail() {
@@ -304,7 +309,7 @@ test("a new branch, a new active remote and a new address each ask once; an unre
     r.rerender(<PullChips repoId={1} refs={refsOf(shape)} />);
     await flush();
     expect(commands.prRefresh).toHaveBeenCalledTimes(calls);
-    if (answers.list.length > 0) await answer([]);
+    if (answers.list.length > 0) await answer([], 0, shape);
   };
   await step({ tags: ["v1"], ahead: 3 }, 1);
   await step({ branch: "feature" }, 2);
@@ -463,7 +468,7 @@ for (const [what, shape] of [
     await flush();
     // Not held back by the request in flight for the old key.
     expect(commands.prRefresh).toHaveBeenCalledTimes(2);
-    await answer([pr(14)], 1);
+    await answer([pr(14)], 1, shape);
     expect(chipNames()).toEqual(["#14"]);
     await answer([pr(12)]);
     expect(chipNames()).toEqual(["#14"]);
@@ -476,7 +481,7 @@ for (const [what, shape] of [
     await flush();
     await answer([pr(12)]);
     expect(chipNames()).toEqual([]);
-    await answer([pr(14)]);
+    await answer([pr(14)], 0, shape);
     expect(chipNames()).toEqual(["#14"]);
     expect(commands.prRefresh).toHaveBeenCalledTimes(2);
   });
@@ -497,6 +502,62 @@ test("a repository dropped while a request is in flight shows nothing of its ans
   act(() => dropPulls(1));
   await answer([pr(12)]);
   expect(chipNames()).toEqual([]);
+});
+
+test("an answer for another branch or remote than the key's is dropped", async () => {
+  await show(refsOf());
+  // HEAD moved in a terminal and the references are not read again yet.
+  await answer([pr(21)], 0, { branch: "develop" });
+  expect(chipNames()).toEqual([]);
+  act(() => refreshPulls(1));
+  await flush();
+  await answer([pr(22)], 0, { remote: "upstream" });
+  expect(chipNames()).toEqual([]);
+  act(() => refreshPulls(1));
+  await flush();
+  await answer([pr(12)]);
+  expect(chipNames()).toEqual(["#12"]);
+});
+
+test("the key holds the branch's upstream: a new upstream asks once", async () => {
+  expect(pullsKey(refsOf({ upstream: "origin/trunk" }))).not.toBe(pullsKey(refsOf()));
+  const r = await show(refsOf());
+  await answer([pr(12)]);
+  r.rerender(<PullChips repoId={1} refs={refsOf({ upstream: "origin/trunk" })} />);
+  await flush();
+  expect(commands.prRefresh).toHaveBeenCalledTimes(2);
+  // The old head's chips go at once.
+  expect(chipNames()).toEqual([]);
+});
+
+test("an answer that finds the account gone after it was able asks every repository again", async () => {
+  await show(refsOf());
+  render(<PullChips repoId={2} refs={refsOf()} />);
+  await flush();
+  await answer([pr(12)]);
+  await answer([pr(30)]);
+  expect(commands.prRefresh).toHaveBeenCalledTimes(2);
+  // A 401 met by repository 1's next refresh drops the sign-in in the core.
+  act(() => refreshPulls(1));
+  await flush();
+  await answer([], 0, {}, { account: "SignIn" });
+  await flush();
+  expect(commands.prRefresh.mock.calls.map(([id]) => id).slice(3)).toEqual(expect.arrayContaining([1, 2]));
+  expect(accountStanding()).toBe("SignIn");
+  // The core answers empty for both now.
+  await answer([], 0, {}, { account: "SignIn" });
+  await answer([], 0, {}, { account: "SignIn" });
+  expect(chipNames()).toEqual([]);
+});
+
+test("an answer without the account's standing leaves it as it was", async () => {
+  await show(refsOf());
+  await answer([]);
+  expect(accountStanding()).toBe("Ready");
+  act(() => refreshPulls(1));
+  await flush();
+  await answer([], 0, { branch: null, remote: null }, { account: null });
+  expect(accountStanding()).toBe("Ready");
 });
 
 test("the chips are a list named Pull requests", async () => {

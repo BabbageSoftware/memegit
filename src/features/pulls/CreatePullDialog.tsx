@@ -6,19 +6,24 @@
  * opened.
  *
  * It opens with what the core read when the entry was chosen (`PrPrepare`, no request to
- * GitHub). Into is preset with the branch the menu named when the remote has it, else
- * the core's preset. The people (Reviewers and Assignees) and the labels are asked for
- * when it opens, each by itself; one that has not loaded never blocks creating. The
- * account's own login, read from the same status the Settings section reads, is left out
- * of Reviewers (GitHub refuses the author); with none known, nobody is.
+ * GitHub). Into is preset with the branch the menu named when the remote has it (a branch
+ * the remote lacks leaves Into empty), else, when the menu named none, with the core's
+ * preset. The people (Reviewers and Assignees) and the labels are asked for when it
+ * opens, each by itself; one that has not loaded never blocks creating. The last lists are
+ * kept for the repository (`lists.ts`): shown at once while asked again, a failed re-ask
+ * keeping them silently. A failed list read asks the chips again, so how the account
+ * stands is learned. The account's own login, read from the same status the Settings
+ * section reads, is left out of Reviewers (GitHub refuses the author); with none known (or
+ * the read failed, which is not reported), nobody is.
  *
  * Pressing the button (or Cmd+Enter) sends one create (`createPull`); a second press while
  * one runs sends nothing. Meanwhile every field is disabled and the button reads
  * `Pushing…`, then `Creating…`; Cancel cancels the push while it runs and is disabled
  * during the requests to GitHub. A pull request created closes the dialog (the
  * notification follows from `createPull`); a refusal leaves it open with the sentence and
- * every field as it was; a cancelled push leaves it as it was, with nothing said. Escape
- * with a picker's list open closes that list only; otherwise it cancels while idle only.
+ * every field as it was (the core's sentence shown through `visibleText`); a cancelled push
+ * leaves it as it was, with nothing said. Escape with the focused picker's list shown
+ * closes that list only; otherwise it cancels while idle only.
  *
  * Title and description are capped in characters (code points), as the core counts them:
  * what is typed or pasted past the limit is cut at a character, never inside a pair.
@@ -27,18 +32,19 @@
  * dialog's state and nowhere else.
  */
 import { useEffect, useId, useRef, useState } from "react";
-import { commands, type Label_Serialize as Label, type PrPrepare_Serialize as PrPrepare } from "../../ipc/bindings";
+import { commands, type Label_Serialize as Label, type PrPrepare_Serialize as PrPrepare, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
 import { cancelWrite, useRunningWrite, useWriteInFlight } from "../layout/writeGate";
 import { notifyError } from "../oplog/Notice";
-import { oneLine } from "../oplog/text";
+import { oneLine, visibleText } from "../oplog/text";
 import type { Workbench } from "../refs/actions";
 import { createPull, type Phase } from "./create";
+import { keepList, keptList, listsAge, type KeptList, type ListKind } from "./lists";
 import { Picker, type PickState } from "./Picker";
 import * as t from "./pullText";
-import { pullsKey } from "./store";
+import { pullsKey, refreshPulls } from "./store";
 
 /** The most characters of a title and of a description. */
 export const MAX_TITLE = 256;
@@ -69,16 +75,31 @@ const self = (s: string) => s;
 const labelName = (l: Label) => l.name;
 const labelColour = (l: Label) => l.colour ?? null;
 
-/** A list asked for again each time `ask` changes; its failure is shown in its picker. */
-function useList<T>(load: () => Promise<{ entries: T[]; capped: boolean }>, ask: number): PickState<T> {
-  const [state, setState] = useState<PickState<T>>({ kind: "loading" });
+const shown = <T,>(list: KeptList<T> | undefined): PickState<T> => (list ? { kind: "ready", entries: list.entries, capped: list.capped } : { kind: "loading" });
+
+/**
+ * A list asked for again each time `ask` changes, the one kept for the repository shown
+ * meanwhile. Its failure is shown in its picker when none is kept (kept, it stays,
+ * silently), and `failed` is told either way.
+ */
+function useList<T>(repoId: RepoId, kind: ListKind, load: () => Promise<KeptList<T>>, ask: number, failed: () => void): PickState<T> {
+  const [state, setState] = useState<PickState<T>>(() => shown(keptList<T>(repoId, kind)));
   useEffect(() => {
     let alive = true;
-    setState({ kind: "loading" });
+    const askedAt = listsAge();
+    const before = keptList<T>(repoId, kind);
+    setState(shown(before));
     load().then(
-      (list) => alive && setState({ kind: "ready", entries: list.entries, capped: list.capped }),
+      (list) => {
+        keepList(repoId, kind, list, askedAt);
+        if (alive) setState({ kind: "ready", entries: list.entries, capped: list.capped });
+      },
       // Shown in the picker, as its sentence: never a notice (the dialog may be closed).
-      () => alive && setState({ kind: "failed" }),
+      () => {
+        if (!alive) return;
+        failed();
+        if (before === undefined) setState({ kind: "failed" });
+      },
     );
     return () => {
       alive = false;
@@ -108,8 +129,10 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
   const [draft, setDraft] = useState(false);
   const [peopleAsk, setPeopleAsk] = useState(0);
   const [labelsAsk, setLabelsAsk] = useState(0);
-  const people = useList(() => commands.prPeople(repoId), peopleAsk);
-  const labelList = useList(() => commands.prLabels(repoId), labelsAsk);
+  // A failed read may be a sign-in GitHub no longer accepts: the chips' answer says.
+  const failed = () => refreshPulls(repoId);
+  const people = useList(repoId, "people", () => commands.prPeople(repoId), peopleAsk, failed);
+  const labelList = useList(repoId, "labels", () => commands.prLabels(repoId), labelsAsk, failed);
   const [login, setLogin] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -122,7 +145,9 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
     alive.current = true;
     commands.githubStatus().then(
       (s) => alive.current && setLogin(s.login ?? null),
-      (e) => notifyError(toCoreError(e)),
+      // Not reported: with no login known nobody is left out of Reviewers, and the
+      // dialog's own requests say what is wrong.
+      () => {},
     );
     return () => {
       alive.current = false;
@@ -178,8 +203,8 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
       initialFocus={() => box.current?.querySelector<HTMLElement>("[role=combobox]") ?? null}
       onEscape={() => phase === null && onClose()}
       onKey={(e) => {
-        // Escape with a picker's list open is the picker's: it goes on to its field, which closes the list.
-        if (e.key === "Escape" && box.current?.querySelector('[role=combobox][aria-expanded="true"]')) return true;
+        // Escape with the focused picker's list shown is the picker's: it goes on to its field, which closes the list.
+        if (e.key === "Escape" && box.current?.querySelector('[role=combobox][aria-expanded="true"]') === document.activeElement) return true;
         if (e.key !== "Enter" || !e.metaKey) return false;
         e.preventDefault();
         e.stopPropagation();
@@ -278,7 +303,7 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
           {line && <p className={`text-xs ${diverged ? "text-danger" : "text-fg-muted"}`}>{line}</p>}
           {error && (
             <p role="alert" className="select-text text-xs break-words text-danger">
-              {error}
+              {visibleText(error)}
             </p>
           )}
           {busy && !locked && <p className="text-xs text-fg-muted">{busy}.</p>}

@@ -19,7 +19,7 @@ const commands = vi.hoisted(() => ({
   prLabels: vi.fn((_id: number) => new Promise<PickList<Label_Serialize>>((resolve, reject) => pending.labels.push({ resolve, reject }))),
   prCreate: vi.fn((_id: number, _input: unknown, _op: string) => new Promise<PrOutcome>((resolve, reject) => pending.creates.push({ resolve, reject }))),
   prOpen: vi.fn((_id: number, _n: number) => Promise.resolve(null)),
-  prRefresh: vi.fn((_id: number): Promise<unknown> => Promise.resolve({ account: "Ready", open: [] })),
+  prRefresh: vi.fn((_id: number): Promise<unknown> => Promise.resolve({ account: "Ready", branch: "main", remote: "origin", open: [] })),
   githubStatus: vi.fn(() =>
     Promise.resolve({ set_up: true, connected: true, login: "me", key_fingerprint: null, notice: null, can_list: true }),
   ),
@@ -67,7 +67,7 @@ import type { Workbench } from "../refs/actions";
 import type { RefTarget } from "../refs/RefMenu";
 import { CreatePullDialog } from "./CreatePullDialog";
 import * as text from "./pullText";
-import { followPulls, heldPulls, pullsKey, refreshAllPulls, resetPullsForTests } from "./store";
+import { dropPulls, followPulls, heldPulls, pullsKey, refreshAllPulls, resetPullsForTests } from "./store";
 
 const oid = (c: string) => c.repeat(40);
 
@@ -162,7 +162,7 @@ beforeEach(() => {
   sendings.list = [];
   refsNow = refsOf();
   resetPullsForTests();
-  commands.prRefresh.mockImplementation(() => Promise.resolve({ account: "Ready", open: [] }));
+  commands.prRefresh.mockImplementation(() => Promise.resolve({ account: "Ready", branch: "main", remote: "origin", open: [] }));
 });
 afterEach(async () => {
   // A create still running ends, so its push frees the repository's write gate.
@@ -729,7 +729,7 @@ test("a failure keeps the dialog open with its sentence and every field as it wa
   expect(notifications()).toEqual([]);
 });
 
-test("refused as already open: the chip is asked for again", async () => {
+test.each(["PullAlreadyOpen", "PullRefused"] as const)("refused as %s: the chip is asked for again, told by the error's kind", async (kind) => {
   followPulls(1, pullsKey(refsNow));
   await settle();
   renderDialog();
@@ -737,10 +737,40 @@ test("refused as already open: the chip is asked for again", async () => {
   fireEvent.click(mainButton());
   await settle();
   commands.prRefresh.mockClear();
-  await act(async () => pending.creates[0].reject({ kind: "Io", message: text.alreadyOpen("main", "develop"), detail: null }));
+  // The core's sentence names the branch as it is, an invisible character included.
+  const message = "A pull request from ma\u200Bin into develop is already open.";
+  await act(async () => pending.creates[0].reject({ kind, message, detail: null }));
   await settle();
-  expect(screen.getByRole("alert").textContent).toBe(text.alreadyOpen("main", "develop"));
+  expect(screen.getByRole("alert").textContent).toBe("A pull request from ma[U+200B]in into develop is already open.");
   expect(commands.prRefresh).toHaveBeenCalledWith(1);
+});
+
+test("another refusal does not ask for the chip; the error line shows the core's text through visibleText", async () => {
+  followPulls(1, pullsKey(refsNow));
+  await settle();
+  renderDialog();
+  await settle();
+  fireEvent.click(mainButton());
+  await settle();
+  commands.prRefresh.mockClear();
+  await act(async () => pending.creates[0].reject({ kind: "Io", message: "x\u202Ey has no commits that develop lacks.", detail: null }));
+  await settle();
+  expect(screen.getByRole("alert").textContent).toBe("x[U+202E]y has no commits that develop lacks.");
+  expect(commands.prRefresh).not.toHaveBeenCalled();
+});
+
+test("a create refused as signed out after the account was able asks every repository again", async () => {
+  followPulls(1, pullsKey(refsNow));
+  followPulls(2, pullsKey(refsNow));
+  await settle();
+  renderDialog();
+  await settle();
+  fireEvent.click(mainButton());
+  await settle();
+  commands.prRefresh.mockClear();
+  await act(async () => pending.creates[0].reject({ kind: "Io", message: text.SIGN_IN_AGAIN, detail: null }));
+  await settle();
+  expect(commands.prRefresh.mock.calls.map(([id]) => id).sort()).toEqual([1, 2]);
 });
 
 test("a label's name is in no notification", async () => {
@@ -762,8 +792,6 @@ test("Escape closes while idle, not while creating; Cmd+Enter presses the button
   const user = userEvent.setup();
   const { onClose } = renderDialog();
   await settle();
-  // Away from Into, whose list opens with the focus (an open list takes the first Escape).
-  await user.click(screen.getByLabelText(text.TITLE));
   await user.keyboard("{Meta>}{Enter}{/Meta}");
   await settle();
   expect(commands.prCreate).toHaveBeenCalledTimes(1);
@@ -806,5 +834,156 @@ test("focus stays inside: Tab from the last control comes back to the first", as
   for (let i = 0; i < 30; i++) {
     await user.tab();
     expect(dialog().contains(document.activeElement)).toBe(true);
+  }
+});
+
+// ---- Keys, lists and what is kept (final fix wave) ----
+
+test("a freshly opened dialog closes on one Escape: the first field's list does not open on focus", async () => {
+  const user = userEvent.setup();
+  const { onClose } = renderDialog();
+  await settle();
+  const into = within(picker(text.INTO)).getByRole("combobox");
+  expect(document.activeElement).toBe(into);
+  expect(into.getAttribute("aria-expanded")).toBe("false");
+  expect(within(picker(text.INTO)).queryByRole("listbox")).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("a picker's list opens on a click, on typing or on Down; Tab through the pickers opens none", async () => {
+  const user = userEvent.setup();
+  renderDialog();
+  await settle();
+  await answerLists();
+  const into = within(picker(text.INTO)).getByRole("combobox");
+  const listed = () => into.getAttribute("aria-expanded") === "true";
+  await user.keyboard("{ArrowDown}");
+  expect(listed()).toBe(true);
+  await user.keyboard("{Escape}");
+  expect(listed()).toBe(false);
+  await user.type(into, "d");
+  expect(listed()).toBe(true);
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByLabelText(text.TITLE));
+  await user.click(into);
+  expect(listed()).toBe(true);
+  await user.click(screen.getByLabelText(text.TITLE));
+  for (let i = 0; i < 8; i++) {
+    await user.tab();
+    expect(dialog().querySelector('[role=combobox][aria-expanded="true"]')).toBeNull();
+  }
+});
+
+test("Enter and Up act only on a list that is shown", async () => {
+  const user = userEvent.setup();
+  renderDialog();
+  await settle();
+  const into = within(picker(text.INTO)).getByRole("combobox");
+  // Enter on a closed list leaves Into's choice as it is.
+  await user.keyboard("{Enter}");
+  expect(chips(text.INTO)).toEqual(["develop"]);
+  // Down opens and marks the second; Escape closes; Up is not taken while closed.
+  await user.keyboard("{ArrowDown}");
+  expect(into.getAttribute("aria-activedescendant")).toMatch(/-1$/);
+  await user.keyboard("{Escape}{ArrowUp}{ArrowDown}");
+  expect(into.getAttribute("aria-activedescendant")).toMatch(/-2$/);
+});
+
+test("a picker disabled while its list is open lists nothing, and Escape is the dialog's again after a refusal", async () => {
+  const user = userEvent.setup();
+  const { onClose } = renderDialog();
+  await settle();
+  const into = within(picker(text.INTO)).getByRole("combobox");
+  await user.keyboard("{ArrowDown}");
+  expect(into.getAttribute("aria-expanded")).toBe("true");
+  await user.keyboard("{Meta>}{Enter}{/Meta}");
+  await settle();
+  expect(into.getAttribute("aria-expanded")).toBe("false");
+  expect(within(picker(text.INTO)).queryByRole("listbox")).toBeNull();
+  await act(async () => pending.creates[0].reject({ kind: "Io", message: text.UNREACHABLE, detail: null }));
+  await user.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("a list shown but not focused does not take the dialog's Escape", async () => {
+  const user = userEvent.setup();
+  const { onClose } = renderDialog();
+  await settle();
+  const into = within(picker(text.INTO)).getByRole("combobox");
+  await user.keyboard("{ArrowDown}");
+  expect(into.getAttribute("aria-expanded")).toBe("true");
+  // The focus moves away without a blur reaching the picker (a field disabled under it).
+  act(() => (screen.getByLabelText(text.TITLE) as HTMLInputElement).focus());
+  into.setAttribute("aria-expanded", "true");
+  await user.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("a failed read of the account's status is dropped silently, and nobody is left out of Reviewers", async () => {
+  commands.githubStatus.mockRejectedValueOnce({ kind: "Io", message: "x", detail: null });
+  const user = userEvent.setup();
+  renderDialog();
+  await settle();
+  await answerLists();
+  expect(notifications()).toEqual([]);
+  await user.click(within(picker(text.REVIEWERS)).getByRole("combobox"));
+  expect(within(picker(text.REVIEWERS)).getAllByRole("option").map((o) => o.textContent)).toEqual(["octocat", "hubot", "me"]);
+});
+
+test("a failed list read learns how the account stands", async () => {
+  followPulls(1, pullsKey(refsNow));
+  await settle();
+  renderDialog();
+  await settle();
+  commands.prRefresh.mockClear();
+  await act(async () => pending.people[0].reject({ kind: "Io", message: text.SIGN_IN_AGAIN, detail: null }));
+  await settle();
+  expect(commands.prRefresh).toHaveBeenCalledWith(1);
+});
+
+test("the lists are kept for the repository: a second open shows them at once and asks again in the background", async () => {
+  const user = userEvent.setup();
+  renderDialog();
+  await settle();
+  await answerLists(["octocat"], [{ name: "bug", colour: null }]);
+  cleanup();
+  renderDialog();
+  await settle();
+  expect(commands.prPeople).toHaveBeenCalledTimes(2);
+  expect(commands.prLabels).toHaveBeenCalledTimes(2);
+  expect(within(picker(text.REVIEWERS)).queryByText(text.LOADING)).toBeNull();
+  await user.click(within(picker(text.LABELS)).getByRole("combobox"));
+  expect(within(picker(text.LABELS)).getAllByRole("option").map((o) => o.textContent)).toEqual(["bug"]);
+  // The new answer replaces it.
+  await answerLists(["octocat", "hubot"], [{ name: "bug", colour: null }, { name: "docs", colour: null }]);
+  expect(within(picker(text.LABELS)).getAllByRole("option").map((o) => o.textContent)).toEqual(["bug", "docs"]);
+  // A failed re-ask keeps the old list, silently.
+  cleanup();
+  renderDialog();
+  await settle();
+  await act(async () => {
+    pending.people.at(-1)?.reject({ kind: "Io", message: text.UNREACHABLE, detail: null });
+    pending.labels.at(-1)?.reject({ kind: "Io", message: text.UNREACHABLE, detail: null });
+  });
+  expect(within(picker(text.LABELS)).queryByText(text.COULD_NOT_LOAD_LABELS)).toBeNull();
+  await user.click(within(picker(text.LABELS)).getByRole("combobox"));
+  expect(within(picker(text.LABELS)).getAllByRole("option").map((o) => o.textContent)).toEqual(["bug", "docs"]);
+  expect(notifications()).toEqual([]);
+});
+
+test("the kept lists go when the repository's tab closes and when the account changes", async () => {
+  for (const drop of [() => dropPulls(1), () => refreshAllPulls()]) {
+    renderDialog();
+    await settle();
+    await answerLists();
+    cleanup();
+    act(drop);
+    renderDialog();
+    await settle();
+    expect(within(picker(text.REVIEWERS)).getByText(text.LOADING)).toBeTruthy();
+    expect(within(picker(text.LABELS)).getByText(text.LOADING)).toBeTruthy();
+    await answerLists();
+    cleanup();
   }
 });

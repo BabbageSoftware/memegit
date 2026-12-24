@@ -17,7 +17,9 @@
  * GitHub`; the chip is set at once with what is known (the number, `draft`, the target),
  * only while the store still holds the key the dialog was opened for, and asked again.
  * After a refusal as already open (or any other refusal GitHub gave, as Part 4 says) the
- * chip is asked again. Nothing typed (title, description) and no label's name reaches a
+ * chip is asked again: the core's error says which by its kind (`PullAlreadyOpen`,
+ * `PullRefused`), never by its sentence. Refused as signed out, the store hears the account
+ * is no longer able (`accountSaid`). Nothing typed (title, description) and no label's name reaches a
  * notification.
  */
 import { commands, type PrInput, type PrOutcome, type RepoId } from "../../ipc/bindings";
@@ -29,17 +31,15 @@ import { notifyError, notifyInfo, type NoticeAction } from "../oplog/Notice";
 import { addNotification } from "../notify/store";
 import { newOpId } from "../remotes/ops";
 import {
-  alreadyOpen,
   created,
   createdButAll,
   createdButAssigneesAndLabels,
   createdButReviewers,
   OPEN_ON_GITHUB,
   openButUnreadable,
-  REFUSED,
   SIGN_IN_AGAIN,
 } from "./pullText";
-import { heldPulls, learnStanding, refreshPulls, setPulls } from "./store";
+import { accountSaid, heldPulls, refreshPulls, setPulls } from "./store";
 
 export type Phase = "pushing" | "creating";
 
@@ -97,8 +97,9 @@ export function createPull(repoId: RepoId, input: PrInput, key: string | null, o
       (e) => {
         const err = toCoreError(e);
         if (err.kind === "Cancelled") return { kind: "cancelled" } as const;
-        if (err.message === alreadyOpen(input.branch, input.target) || err.message === REFUSED) refreshPulls(repoId);
-        if (err.message === SIGN_IN_AGAIN) learnStanding("SignIn");
+        if (err.kind === "PullAlreadyOpen" || err.kind === "PullRefused") refreshPulls(repoId);
+        // A fixed sentence, with no name in it.
+        if (err.message === SIGN_IN_AGAIN) accountSaid("SignIn");
         return { kind: "refused", message: err.message } as const;
       },
     );

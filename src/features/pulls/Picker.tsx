@@ -1,21 +1,24 @@
 /**
  * One picker of the Create pull request dialog: Into (one branch), Reviewers, Assignees
  * and Labels (several). A labelled group holds the chosen entries as removable chips and
- * a type-to-filter field; while the field has the focus, the entries that match are
- * listed under it, chosen ones ticked, and the last line says `Showing the first 1,000.`
- * when the list was cut there. While the list loads the picker says `Loading…`; when it
- * failed, its own sentence and `Try again`.
+ * a type-to-filter field; the entries that match are listed under it once a click,
+ * typing or Down in the field opens the list (not the focus alone, so a freshly opened
+ * dialog closes on one Escape and Tab opens nothing), chosen ones ticked, and the last
+ * line says `Showing the first 1,000.` when the list was cut there. The list closes when
+ * the field loses the focus or is disabled. While the list loads the picker says
+ * `Loading…`; when it failed, its own sentence and `Try again`.
  *
- * Keys in the field: Down and Up move through the entries listed, Enter chooses or
- * unchooses the one marked, Backspace in an empty field removes the last chip, Escape
- * closes the list (the dialog lets it through to the field while a list is open). A click
+ * Keys in the field: Down opens the list and moves through the entries listed, Up moves
+ * back, Enter chooses or unchooses the one marked (Up and Enter only while the list is
+ * shown), Backspace in an empty field removes the last chip, Escape closes the list (the
+ * dialog lets it through to the field while the focused field's list is shown). A click
  * on an entry does the same as Enter. Past the limit nothing more can be chosen: the
  * entries not chosen are marked disabled. In a single picker, choosing replaces.
  *
  * Every name (a branch, a login, a label) is shown as plain text on one line (`oneLine`),
  * never as HTML, and is never put in a tip.
  */
-import { useId, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useState, type KeyboardEvent } from "react";
 import { oneLine } from "../oplog/text";
 import { LOADING, SHOWING_FIRST, TRY_AGAIN } from "./pullText";
 
@@ -54,6 +57,10 @@ export function Picker<T>({ label, placeholder, state, failed, onRetry, nameOf, 
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState(false);
   const [at, setAt] = useState(0);
+  // Disabled under the focus, a field may get no blur: its list is closed all the same.
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
 
   const entries = state.kind === "ready" ? state.entries : [];
   const shown = useMemo(() => {
@@ -75,8 +82,8 @@ export function Picker<T>({ label, placeholder, state, failed, onRetry, nameOf, 
     if (e.key === "ArrowDown") {
       setOpen(true);
       setAt(Math.min(marked + 1, Math.max(0, shown.length - 1)));
-    } else if (e.key === "ArrowUp") setAt(Math.max(marked - 1, 0));
-    else if (e.key === "Enter" && !e.metaKey && !e.ctrlKey) {
+    } else if (e.key === "ArrowUp" && listed) setAt(Math.max(marked - 1, 0));
+    else if (e.key === "Enter" && listed && !e.metaKey && !e.ctrlKey) {
       const entry = shown[marked];
       if (entry !== undefined) toggle(nameOf(entry));
     } else if (e.key === "Backspace" && filter === "" && chosen.length > 0) onChange(chosen.slice(0, -1));
@@ -86,7 +93,7 @@ export function Picker<T>({ label, placeholder, state, failed, onRetry, nameOf, 
   }
 
   const optionId = (i: number) => `${listId}-${i}`;
-  const listed = open && state.kind === "ready";
+  const listed = open && !disabled && state.kind === "ready";
 
   return (
     <div role="group" aria-labelledby={labelId} className="flex flex-col gap-1">
@@ -127,7 +134,7 @@ export function Picker<T>({ label, placeholder, state, failed, onRetry, nameOf, 
           autoCapitalize="off"
           autoCorrect="off"
           autoComplete="off"
-          onFocus={() => setOpen(true)}
+          onClick={() => setOpen(true)}
           onBlur={() => setOpen(false)}
           onKeyDown={key}
           onChange={(e) => {

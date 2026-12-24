@@ -4,10 +4,12 @@
  * says when to ask and keeps the answer.
  *
  * What is held is held for one key: the active remote's name, its address as the
- * references give it, and the current branch's name (`pullsKey`). With no branch (HEAD
- * detached or unborn) or no active remote there is no key: nothing is held and nothing
- * asked. A new key clears what was held at once, so no chip is ever shown for a branch it
- * does not belong to.
+ * references give it, the current branch's name and its upstream's (`pullsKey`). With no
+ * branch (HEAD detached or unborn) or no active remote there is no key: nothing is held
+ * and nothing asked. A new key clears what was held at once, so no chip is ever shown for
+ * a branch it does not belong to. Each answer says which branch and active remote the core
+ * read: one that is not the key's (HEAD moved and the references are not read again yet)
+ * is dropped.
  *
  * Asked (design Part 5), and at no other moment, never on a timer:
  * - the key is first known for the repository (its tab first shown) or changes (the
@@ -19,6 +21,9 @@
  * - an account signs in: `refreshAllPulls`, from the connect dialog;
  * - an account is seen signed out (Disconnect, or a refused sign-in seen in the GitHub
  *   section): `refreshAllPulls`, from the section, so the chips go at once;
+ * - an answer, a create or the entry says the account is no longer able after it was (a
+ *   401 met outside Settings): `accountSaid`, the one place that does so;
+ * - a list read in the dialog failed: the dialog, so the standing is learned;
  * - a pull request was created or refused as already open: the dialog, through
  *   `refreshPulls` or `setPulls`.
  *
@@ -33,8 +38,9 @@
  * entry reads it when a menu or the palette is built, with no call. Null before the
  * first answer, and again from the moment the account changes (`refreshAllPulls`, which
  * a sign-in and a sign-out call) until an answer asked for since says how it stands; an
- * answer asked for before is not taken for it. `prEntry`, asked when the entry is
- * chosen, and a create refused as signed out tell it too (`learnStanding`).
+ * answer asked for before is not taken for it, nor one that does not say (the core reads
+ * the account only for a repository on GitHub with a branch). `prEntry`, asked when the
+ * entry is chosen, and a create refused as signed out tell it too (`accountSaid`).
  *
  * A failed refresh keeps what is held for the same key and is not reported: the design's
  * stated exception to the interface's error pattern (the chip is a convenience; a notice
@@ -48,6 +54,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { commands, type OpenPull, type PrAccount, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { subscribeFetched } from "../remotes/autoFetch";
 import { remoteOps, subscribeOps } from "../remotes/ops";
+import { forgetLists } from "./lists";
 
 /** What is held for a repository: the key it was asked for and its open pull requests, lowest number first. */
 export type HeldPulls = { readonly key: string | null; readonly pulls: readonly OpenPull[] };
@@ -81,19 +88,41 @@ export function accountStanding(): PrAccount | null {
 }
 
 /** The account stands as `next` (null: not known); answers asked for before this are not taken. */
-export function learnStanding(next: PrAccount | null): void {
+function learnStanding(next: PrAccount | null): void {
   standing = next;
   standingAge++;
 }
 
-/** The key of `refs`: `${activeRemote}\n${address}\n${branch}`; null with no branch or no active remote. */
+/**
+ * How the account stands, as an answer, a create or the entry just said: the one place
+ * that sees an able account lost. Then every repository is asked again (their chips go)
+ * and the dialog's kept lists are dropped, as when the account changes.
+ */
+export function accountSaid(next: PrAccount): void {
+  if (standing === "Ready" && next !== "Ready") refreshAllPulls(next);
+  else learnStanding(next);
+}
+
+/** A key's parts: the active remote, its address, the current branch, its upstream. */
+type KeyParts = [remote: string, address: string, branch: string, upstream: string];
+
+/** The key of `refs` (`KeyParts`, as JSON); null with no branch or no active remote. */
 export function pullsKey(refs: Refs_Serialize): string | null {
   const head = refs.head;
   if (!("Branch" in head) || head.Branch === undefined) return null;
+  const branch = head.Branch;
   const remote = refs.active_remote ?? null;
   if (remote === null) return null;
   const address = refs.remote_addresses?.find((a) => a.name === remote)?.address ?? "";
-  return `${remote}\n${address}\n${head.Branch}`;
+  const upstream = refs.locals.find((b) => b.name === branch)?.upstream ?? "";
+  const parts: KeyParts = [remote, address, branch, upstream];
+  return JSON.stringify(parts);
+}
+
+/** Whether an answer for `branch` on `remote` is for `key`. */
+function answersKey(key: string, branch: string | null, remote: string | null): boolean {
+  const [r, , b] = JSON.parse(key) as KeyParts;
+  return b === branch && r === remote;
 }
 
 function tell(repoId: RepoId) {
@@ -117,8 +146,9 @@ function ask(repoId: RepoId, e: Entry, key: string) {
     .then(() => commands.prRefresh(repoId))
     .then(
       (answer) => {
-        if (age === standingAge) standing = answer.account;
-        if (entries.get(repoId) === e && e.key === key) hold(repoId, e, answer.open);
+        const ours = answersKey(key, answer.branch, answer.remote);
+        if (ours && entries.get(repoId) === e && e.key === key) hold(repoId, e, answer.open);
+        if (age === standingAge && answer.account !== null) accountSaid(answer.account);
       },
       // Not reported: see the header.
       () => {},
@@ -147,11 +177,13 @@ export function refreshPulls(repoId: RepoId): void {
 }
 
 /**
- * The account changed (signed in, or seen signed out): how it stands is not known until
- * an answer says, and every repository with a key is asked again.
+ * The account changed (signed in, or seen signed out): how it stands is `next` (null: not
+ * known until an answer says), every repository with a key is asked again, and the
+ * dialog's kept lists are dropped.
  */
-export function refreshAllPulls(): void {
-  learnStanding(null);
+export function refreshAllPulls(next: PrAccount | null = null): void {
+  learnStanding(next);
+  forgetLists();
   for (const repoId of [...entries.keys()]) refreshPulls(repoId);
 }
 
@@ -177,6 +209,7 @@ export function setPulls(repoId: RepoId, pulls: readonly OpenPull[]): void {
 
 /** Forgets the repository (its tab closed): an answer still on its way is dropped. */
 export function dropPulls(repoId: RepoId): void {
+  forgetLists(repoId);
   if (!entries.delete(repoId)) return;
   tell(repoId);
 }
@@ -247,4 +280,5 @@ export function resetPullsForTests(): void {
   entries.clear();
   listeners.clear();
   learnStanding(null);
+  forgetLists();
 }
