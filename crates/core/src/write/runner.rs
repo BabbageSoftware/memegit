@@ -100,6 +100,10 @@ pub struct GitCmd {
     /// push addresses), for choosing whether it gets the app's own SSH key (see
     /// [`GitRunner::use_ssh_key`]). Empty for a command that contacts none.
     pub remote_addresses: Vec<String>,
+    /// What the log records as the command's output, in place of what it printed: for a
+    /// command whose output is not Git's own (a merge tool's) and must not be logged raw.
+    /// [`GitOutput`] still holds what it printed.
+    pub log_output_as: Option<String>,
 }
 
 /// Who answers the credential prompts of one command.
@@ -136,6 +140,7 @@ impl GitCmd {
             prompts: Prompts::Ask,
             unlogged: false,
             remote_addresses: Vec::new(),
+            log_output_as: None,
         }
     }
 }
@@ -239,6 +244,12 @@ impl GitRunner {
         }
     }
 
+    /// The value of `key` in the environment `git` children start from (before the
+    /// variables each command sets).
+    pub(crate) async fn source_var(&self, key: &str) -> Option<String> {
+        self.env.get().await.get(key).cloned()
+    }
+
     /// Lets commands that talk to a `github.com` SSH address use the private key at
     /// `private_key` while it exists (see [`ssh_command`](Self::ssh_command)). Later calls change nothing.
     pub fn use_ssh_key(&self, private_key: PathBuf) {
@@ -280,6 +291,7 @@ impl GitRunner {
             prompts,
             unlogged,
             remote_addresses,
+            log_output_as,
         } = cmd;
         let display = display_command(&args);
         let started_ms = epoch_ms();
@@ -394,7 +406,10 @@ impl GitRunner {
         } else {
             stderr
         };
-        let entry = log(exit_code, &format!("{stdout_text}{stderr}"));
+        let entry = match &log_output_as {
+            Some(words) => log(exit_code, words),
+            None => log(exit_code, &format!("{stdout_text}{stderr}")),
+        };
         if let Some(code) = exit_code.filter(|c| ok_codes.contains(c)) {
             return Ok(GitOutput {
                 code,

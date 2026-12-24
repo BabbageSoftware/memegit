@@ -9,7 +9,7 @@
 
 use memegit_core::watch::ChangeScope;
 use memegit_core::write::rebase_interactive::RebasePlan;
-use memegit_core::write::{ConflictSide, FastForward, OpOutcome, ResetMode};
+use memegit_core::write::{ConflictSide, FastForward, MergeToolOutcome, OpOutcome, ResetMode};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
@@ -460,5 +460,45 @@ pub async fn file_write(
     let write = writer.file_write(&path, &contents, expected.as_deref());
     let result = state.run_as_op(op_id.as_deref(), write).await;
     repo_changed(&app, id, vec![ChangeScope::Worktree]);
+    result
+}
+
+/// The merge tool the person's Git settings name (`merge.tool`), read in-process now, for
+/// the conflict editor's `Open in TOOL`; `None` when none is set or its name is not in the
+/// strict shape. Reads only, so it tells the interface nothing changed.
+#[tauri::command]
+pub async fn merge_tool_name(
+    state: State<'_, AppState>,
+    id: RepoId,
+) -> Result<Option<String>, CoreError> {
+    let repo = state.repo(id)?;
+    tauri::async_runtime::spawn_blocking(move || memegit_core::read::merge_tool(&repo))
+        .await
+        .map_err(|e| CoreError {
+            kind: ErrorKind::Internal,
+            message: "Reading the Git settings stopped unexpectedly.".into(),
+            detail: Some(e.to_string()),
+            log_entry: None,
+        })
+}
+
+/// Opens the conflicted file `path` (repo-relative) in the merge tool the Git settings
+/// name, and waits until it closes; the repository takes no other write meanwhile.
+/// `tool`: the name the button shows, only compared with the settings' (refused when
+/// they name another). `op_cancel` (`Stop`) ends the tool.
+#[tauri::command]
+pub async fn conflict_merge_tool(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    path: String,
+    tool: String,
+    op_id: Option<String>,
+) -> Result<MergeToolOutcome, CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.conflict_merge_tool(&path, &tool))
+        .await;
+    repo_changed(&app, id, FILES.to_vec());
     result
 }

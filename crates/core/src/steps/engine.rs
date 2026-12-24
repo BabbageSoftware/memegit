@@ -168,14 +168,15 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
         | K::Discard
         | K::TakeOurs
         | K::TakeTheirs
-        | K::MarkResolved => Some(files::plan),
+        | K::MarkResolved
+        | K::MergeTool => Some(files::plan),
         K::ResetMixed | K::ResetHard | K::StashApply | K::StashPop => Some(mixed::plan),
         K::Fetch | K::Push | K::Undo | K::Continue | K::Skip | K::Abort | K::FlowSetup => None,
     }
 }
 
 /// Every kind, in declaration order.
-const ALL_KINDS: [StepKind; 43] = {
+const ALL_KINDS: [StepKind; 44] = {
     use StepKind as K;
     [
         K::Stage,
@@ -206,6 +207,7 @@ const ALL_KINDS: [StepKind; 43] = {
         K::TakeOurs,
         K::TakeTheirs,
         K::MarkResolved,
+        K::MergeTool,
         K::Continue,
         K::Skip,
         K::Abort,

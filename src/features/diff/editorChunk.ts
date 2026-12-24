@@ -1,13 +1,14 @@
 /**
  * The one door to CodeMirror. `DiffEditor.tsx` is the only file that imports it (with
- * the files only it imports); this module loads that file on first use, as its own
- * chunk, and hands out its editors through `React.lazy`: the read-only diff editor, the
- * editable text editor of the conflict editor and the side panes of its side-by-side
- * view. Nothing here loads CodeMirror until an editor is shown.
+ * the files only it imports); this module loads `chunk.ts` on first use, as its own
+ * chunk, and hands out its parts through `React.lazy`: the read-only diff editor, the
+ * conflict editor's workbench (its text block by block, its part of the bar and its
+ * side-by-side view) and its view switch. Nothing here loads CodeMirror until an editor
+ * is shown.
  */
 import { lazy } from "react";
 
-type EditorModule = typeof import("./DiffEditor");
+type EditorModule = typeof import("./chunk");
 
 let editorModule: EditorModule | null = null;
 let editorLoading: Promise<EditorModule> | null = null;
@@ -19,7 +20,7 @@ export function loadedEditor(): EditorModule | null {
 
 /** Loads the editors' code, once. */
 export function loadEditor(): Promise<EditorModule> {
-  editorLoading ??= import("./DiffEditor").then(
+  editorLoading ??= import("./chunk").then(
     (m) => (editorModule = m),
     (e) => {
       editorLoading = null; // a later editor tries again
@@ -47,5 +48,5 @@ function lazyPart<P>(pick: (m: EditorModule) => React.ComponentType<P>) {
 }
 
 export const LazyDiffEditor = lazyPart((m) => m.default);
-export const LazyTextEditor = lazyPart((m) => m.TextEditor);
-export const LazySidePanes = lazyPart((m) => m.SidePanes);
+export const LazyWorkbench = lazyPart((m) => m.ConflictWorkbench);
+export const LazyViewSwitch = lazyPart((m) => m.ViewSwitch);

@@ -30,6 +30,7 @@ const commands = vi.hoisted(() => ({
   measureConfig: vi.fn(),
   status: vi.fn(),
   fileRead: vi.fn(),
+  mergeToolName: vi.fn(() => Promise.resolve(null)),
   // A finish's first step.
   branchSwitch: vi.fn(),
 }));

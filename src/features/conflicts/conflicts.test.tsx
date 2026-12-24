@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "../layout/viewState";
 import type { Status_Serialize } from "../../ipc/bindings";
 
@@ -16,6 +16,7 @@ const commands = vi.hoisted(() => ({
   opSkip: vi.fn(),
   opAbort: vi.fn(),
   fileRead: vi.fn(),
+  mergeToolName: vi.fn(() => Promise.resolve(null)),
   fileWrite: vi.fn(),
   conflictMarkResolved: vi.fn(),
   conflictTake: vi.fn(),
@@ -84,6 +85,10 @@ import { ConflictEditor } from "./ConflictEditor";
 import { clearDrafts, setDraft } from "./drafts";
 import { runWrite } from "../layout/writeGate";
 import { sideLabels } from "./labels";
+import { loadEditor } from "../diff/editorChunk";
+
+// The editor's code (its chunk) is loaded once, before the first editor opens.
+beforeAll(() => loadEditor());
 
 function status(over: Partial<Status_Serialize> = {}): Status_Serialize {
   return { staged: [], unstaged: [], conflicted: [], in_progress: null, ...over };
@@ -667,4 +672,13 @@ test("the conflict editor's header is a first bar: 30 px on surface over a line,
     expect(b.className, b.textContent!).toMatch(/\bhover:bg-raised\b/);
     expect(b.className, b.textContent!).not.toMatch(/\bhover:bg-surface\b/);
   }
+});
+
+test("when the operation in progress changes, the editor is made afresh with that operation's side names", async () => {
+  await showResolving("Merge", "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> b\n");
+  expect(screen.getByRole("button", { name: "Take Incoming change" })).toBeTruthy();
+  commands.status.mockResolvedValue(status({ in_progress: "Rebase", conflicted: ["a.txt"] }));
+  await emitChanged(["Index", "Refs"]);
+  expect(screen.getByRole("button", { name: "Take Your commit" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Take Incoming change" })).toBeNull();
 });

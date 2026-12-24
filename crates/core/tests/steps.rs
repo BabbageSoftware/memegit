@@ -149,6 +149,7 @@ fn every_kind_has_a_planner_or_a_reason() {
         TakeOurs,
         TakeTheirs,
         MarkResolved,
+        MergeTool,
         RemoteAdd,
         RemoteSetActive,
         RemoteRename,

@@ -48,6 +48,11 @@ You need:
 - [ ] `Save and mark resolved` looks like a plain button while blocks are left.
 - [ ] Press `↓`. The cursor goes to the first block's `<<<<<<<` line. Press F7: the second
       block. Press Shift+F7: the first again. Press `↑` on the first: the third (it wraps).
+- [ ] Below the third block's `>>>>>>> feature/login` line, type a new line `>>>>>>> quoted`.
+      The third block loses its line of actions (it now reads two ways), the bar reads
+      `2 of 3 conflicts left` and then `Some conflict markers cannot be read as blocks.
+      Resolve them by hand.` Press Cmd+Z until the line is gone: the block and its actions
+      are back and the sentence goes.
 - [ ] On the first block press `Take current branch`. Only that block becomes `TWO-current`;
       the lines around it are unchanged. The bar reads `2 of 3 conflicts left` and
       `unsaved edits`.
@@ -105,5 +110,71 @@ In Terminal: `git merge --abort 2>/dev/null; git reset -q --hard current && git 
       `Your commit`.
 - [ ] Take a block with `Take your commit`: it becomes the `-incoming` line (your commit's).
 - [ ] Abort the rebase with the banner's `Abort` when done.
+
+## 5. A merge tool (needs a real tool installed)
+
+These steps open a real application, so they need one installed: `opendiff` (FileMerge),
+which comes with Xcode, is the example. Check it is there: in Terminal, `xcrun --find
+opendiff` prints a path. Name it as the merge tool of the smoke repository only (not your
+global settings):
+
+```sh
+cd ~/memegit-smoke-14/app
+git merge --abort 2>/dev/null; git rebase --abort 2>/dev/null
+git switch -q main && git reset -q --hard current
+git config merge.tool opendiff
+git merge feature/login   # stops with three conflicted files
+```
+
+- [ ] Open `conflict.ts`. The bar has `Open in opendiff`, in the `Text` view and in the
+      `Side by side` view.
+- [ ] In a repository with no `merge.tool` (run `git config --unset merge.tool`, then open
+      the file again), the button is not there. Set it again with
+      `git config merge.tool opendiff` and open the file again.
+- [ ] Type a word in the editor, then press `Open in opendiff`. A question asks
+      `Open conflict.ts in opendiff without your unsaved edits?`. Press `Cancel`: nothing
+      opens. Close the editor and discard the edits.
+- [ ] Open `conflict.ts` again and press `Open in opendiff`. FileMerge opens the file. The
+      bar shows `Waiting for opendiff…` and `Stop`; `Save`, the `Take` buttons and the
+      other writes (Commit, Fetch, a branch switch) are disabled or say a change is
+      running (hovering `Save` reads `Wait for “Editing conflict.ts in opendiff” to
+      finish`). The app still scrolls, opens other files' diffs and the operation log.
+- [ ] Press `Stop` (while it stops, `Stop` is disabled). The bar shows `Open in opendiff`
+      again and the note reads
+      `opendiff was stopped. conflict.ts is as opendiff left it, still conflicted.`;
+      `conflict.ts` is still in the conflicted files. FileMerge's window may stay open
+      (macOS started it, not memegit); close it without saving. In Terminal, `ls` shows no
+      `conflict_BACKUP_…`, `_BASE_`, `_LOCAL_`, `_REMOTE_` file and no `conflict.ts.orig`.
+- [ ] Press `Open in opendiff` again. In FileMerge, choose a side for each difference,
+      save (Cmd+S) and quit FileMerge. The note reads
+      `opendiff closed. Git marked conflict.ts resolved.`; `conflict.ts` leaves the
+      conflicted files, and the editor shows what FileMerge saved. `ls` shows no backup
+      or temporary file. The step list has `Merge tool: conflict.ts`; Cmd+Z puts the file
+      back with its conflict.
+- [ ] Press `Open in opendiff` once more and quit FileMerge without saving. The note reads
+      `opendiff closed without resolving conflict.ts; it still has conflicts.` In
+      Terminal, `echo x >> conflict.ts`: the editor shows the new text and the note is
+      gone.
+- [ ] opendiff's exit code is not trusted (`mergetool.opendiff.trustExitCode` is unset,
+      Git's default for it), so Git stages whatever FileMerge saved, resolved or not,
+      exactly as when `git mergetool` is typed: saving a file that still has conflict
+      markers and quitting marks it resolved.
+- [ ] With the editor open, run `git config merge.tool meld` in Terminal, then press
+      `Open in opendiff`. Nothing opens; a notice reads `Your Git settings now name meld
+      as the merge tool. Open the file in meld to use it.` and the button reads
+      `Open in meld`. Run `git config merge.tool opendiff` and open the file again.
+- [ ] Set a tool that cannot start: `git config merge.tool nosuchtool`, open the file again
+      and press `Open in nosuchtool`. A notice reads `nosuchtool could not be started: Git
+      has no merge tool of that name, and mergetool.nosuchtool.cmd is not set in your Git
+      settings.` The operation log has no `git mergetool` entry (nothing ran). Back on
+      opendiff, every `git mergetool` entry shows a note in place of the tool's output.
+- [ ] Set the tool back (`git config merge.tool opendiff`), open the file again and press
+      `Open in opendiff`. While the bar shows `Waiting for opendiff…`, quit memegit
+      (Cmd+Q). Start memegit again: the repository takes writes at once (no lock is left),
+      and `conflict.ts` is still conflicted. Known gap: `ls` may show the
+      `conflict_BACKUP_…`, `_BASE_`, `_LOCAL_` and `_REMOTE_` copies `git mergetool` made,
+      since the app quits before it can remove them; delete them. If memegit crashes
+      instead, FileMerge and `git mergetool` keep running, and Git stages the file when
+      FileMerge is closed later, as when the command is typed.
 
 When finished, delete `~/memegit-smoke-14`.

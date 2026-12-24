@@ -94,6 +94,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::file_read,
             commands::history::file_write,
             commands::history::conflict_sides,
+            commands::history::merge_tool_name,
+            commands::history::conflict_merge_tool,
             commands::remote::prompt_answer,
             commands::remote::prompt_current,
             commands::remote::clone,

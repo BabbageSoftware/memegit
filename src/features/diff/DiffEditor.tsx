@@ -1,9 +1,9 @@
 /**
  * The diff editor: one read-only CodeMirror view over a diff document, and the text
  * editor the conflict editor edits a file in. The door to CodeMirror: it and the files
- * only it imports (`conflictBlocks.ts`, `SidePane.tsx`) are loaded with `React.lazy`
- * through `editorChunk.ts`, so their code stays out of the first bundle until an editor
- * is shown. Each view is created on mount and destroyed on
+ * that use CodeMirror beside it (`conflictBlocks.ts`, `SidePane.tsx`) are loaded with
+ * `React.lazy` through `editorChunk.ts` (`chunk.ts`), so their code stays out of the
+ * first bundle until an editor is shown. Each view is created on mount and destroyed on
  * unmount, never hidden and kept.
  *
  * With `onSelectionChange` the diff can be selected (still never changed), by mouse or
@@ -30,8 +30,7 @@ import {
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import { diffPainted } from "../../measure/measure";
 import type { BlockAction } from "../conflicts/blocks";
-export { SidePanes } from "./SidePane";
-import { blockField, conflictBlocks, type ConflictHooks, moveToBlock, revealBlock, takeBlock } from "./conflictBlocks";
+import { conflictBlocks, conflictsField, type ConflictHooks, moveToBlock, revealBlock, takeBlock } from "./conflictBlocks";
 import type { LineMeta } from "./toDocument";
 
 type Props = {
@@ -395,7 +394,8 @@ export function TextEditor({ initial, base, label, onDirty, onUnmount, handle, c
     const v = new EditorView({ parent: host.current!, state });
     view.current = v;
     callbacks.current.onDirty(!state.doc.eq(baseDoc.current));
-    hooks.current?.onBlocks(state.field(blockField, false) ?? []);
+    const found = state.field(conflictsField, false);
+    if (found) hooks.current?.onBlocks(found.blocks, found.unread);
     return () => {
       callbacks.current.onUnmount?.(v.state.sliceDoc());
       view.current = null;

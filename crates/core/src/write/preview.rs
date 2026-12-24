@@ -80,6 +80,9 @@ pub enum PreviewKey {
     TakeTheirs,
     TakeDeletion,
     MarkResolved,
+    // Without and with `-c mergetool.keepBackup=false` (no backup asked for).
+    MergeTool,
+    MergeToolNoBackup,
     UndoMoveBranch,
     UndoMoveDetached,
     UndoDeleteFirstCommit,
@@ -116,7 +119,7 @@ pub enum PreviewKey {
 
 impl PreviewKey {
     /// Every key, in declaration order.
-    pub const ALL: [PreviewKey; 87] = [
+    pub const ALL: [PreviewKey; 89] = [
         PreviewKey::Fetch,
         PreviewKey::Pull,
         PreviewKey::Push,
@@ -172,6 +175,8 @@ impl PreviewKey {
         PreviewKey::TakeTheirs,
         PreviewKey::TakeDeletion,
         PreviewKey::MarkResolved,
+        PreviewKey::MergeTool,
+        PreviewKey::MergeToolNoBackup,
         PreviewKey::UndoMoveBranch,
         PreviewKey::UndoMoveDetached,
         PreviewKey::UndoDeleteFirstCommit,
@@ -305,6 +310,11 @@ impl PreviewKey {
             PreviewKey::TakeTheirs => "git checkout-index --force --stage=3 -- <path>",
             PreviewKey::TakeDeletion => "git --literal-pathspecs rm --quiet --force -- <path>",
             PreviewKey::MarkResolved => "git update-index --add --remove -- <path>",
+            // merge_tool_ops
+            PreviewKey::MergeTool => "git mergetool --no-prompt --tool=<tool> -- <path>",
+            PreviewKey::MergeToolNoBackup => {
+                "git -c mergetool.keepBackup=false mergetool --no-prompt --tool=<tool> -- <path>"
+            }
             // steps (undo)
             PreviewKey::UndoMoveBranch => {
                 "git update-ref -m <reason> <ref> <new-commit> <old-commit>"
@@ -511,6 +521,10 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
         ],
     ),
     ("conflict_mark_resolved", &[PreviewKey::MarkResolved]),
+    (
+        "conflict_merge_tool",
+        &[PreviewKey::MergeTool, PreviewKey::MergeToolNoBackup],
+    ),
     ("merge", &[PreviewKey::Merge, PreviewKey::MergeFastForward]),
     ("rebase", &[PreviewKey::Rebase]),
     (
@@ -674,13 +688,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 87);
+        assert_eq!(t.len(), 89);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            87
+            89
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }

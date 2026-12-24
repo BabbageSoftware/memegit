@@ -82,6 +82,7 @@ pub enum StepKind {
     TakeOurs,
     TakeTheirs,
     MarkResolved,
+    MergeTool,
     Continue,
     Skip,
     Abort,

@@ -20,6 +20,7 @@ const commands = vi.hoisted(() => ({
   refsList: vi.fn(),
   commitDetails: vi.fn(),
   fileRead: vi.fn(),
+  mergeToolName: vi.fn(() => Promise.resolve(null)),
   oplogList: vi.fn(() => Promise.resolve([])),
 }));
 type Listener = (e: { payload: unknown }) => void;

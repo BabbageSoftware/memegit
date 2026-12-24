@@ -289,14 +289,14 @@ fn command(kind: OpKind) -> &'static str {
 
 /// An index entry of a conflicted path: its mode and object.
 #[derive(Clone, Copy)]
-struct StageEntry {
-    mode: gix::index::entry::Mode,
-    id: gix::ObjectId,
+pub(crate) struct StageEntry {
+    pub(crate) mode: gix::index::entry::Mode,
+    pub(crate) id: gix::ObjectId,
 }
 
 /// The base, ours and theirs entries of `path`, read fresh from the index. An error,
 /// before anything runs, when `path` is not a valid path or is not conflicted.
-fn conflict_stages(repo: &Repo, path: &str) -> Result<[Option<StageEntry>; 3]> {
+pub(crate) fn conflict_stages(repo: &Repo, path: &str) -> Result<[Option<StageEntry>; 3]> {
     repo.check_relative(path)?;
     let gix = repo.gix_for_read()?;
     let not_conflicted = || refused(format!("{path:?} has no conflict to resolve."));

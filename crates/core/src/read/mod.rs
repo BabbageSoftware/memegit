@@ -14,6 +14,7 @@ pub mod diff;
 mod file;
 pub mod flow;
 pub mod forecast;
+pub(crate) mod merge_tool;
 pub mod rebase_list;
 pub mod refs;
 pub mod renames;
@@ -22,6 +23,7 @@ pub mod worktrees;
 
 pub use conflict_sides::{ConflictSides, SideText, conflict_sides};
 pub use file::file_text;
+pub use merge_tool::merge_tool;
 
 use gix::bstr::BStr;
 

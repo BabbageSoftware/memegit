@@ -13,67 +13,67 @@
  * edit like typing: the editor reports its text unsaved.
  */
 import { isolateHistory } from "@codemirror/commands";
-import { EditorSelection, type EditorState, type Extension, RangeSetBuilder, StateField, Text } from "@codemirror/state";
+import { EditorSelection, type EditorState, type Extension, RangeSetBuilder, StateField, Text, type TransactionSpec } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
-import { actionLabel, BLOCK_ACTIONS, blockAt, type Block, type BlockAction, parseBlocks } from "../conflicts/blocks";
+import { actionLabel, BLOCK_ACTIONS, blockAt, type Block, type BlockAction, blockEdit, type Conflicts, parseConflicts } from "../conflicts/blocks";
 
 export type ConflictHooks = {
   /** The side names (`labels.ts`). */
   labels: { ours: string; theirs: string };
-  /** The blocks changed (taken, typed, undone); also called once at the start. */
-  onBlocks: (blocks: readonly Block[]) => void;
+  /**
+   * The blocks changed (taken, typed, undone), or the count of marker lines in no block
+   * did; also called once at the start.
+   */
+  onBlocks: (blocks: readonly Block[], unread: number) => void;
   /** The cursor moved into block `index` (or out of every block: -1). */
   onCursorBlock?: (index: number) => void;
 };
 
 /**
- * The blocks of the text, found again whenever it changes. When they are where they
- * were (typing inside a line), the field keeps the same array, so nothing that follows
- * the blocks does any work.
+ * The blocks of the text (and the count of marker lines in none), found again whenever it
+ * changes. When nothing moved (typing inside a line), the field keeps the same value, so
+ * nothing that follows the blocks does any work.
  */
-export const blockField = StateField.define<readonly Block[]>({
-  create: (state) => parseBlocks(state.doc.iterLines()),
-  update: (blocks, tr) => {
-    if (!tr.docChanged) return blocks;
-    const found = parseBlocks(tr.state.doc.iterLines());
-    return sameBlocks(blocks, found) ? blocks : found;
+export const conflictsField = StateField.define<Conflicts>({
+  create: (state) => parseConflicts(state.doc.iterLines()),
+  update: (was, tr) => {
+    if (!tr.docChanged) return was;
+    const found = parseConflicts(tr.state.doc.iterLines());
+    return found.unread === was.unread && sameBlocks(was.blocks, found.blocks) ? was : found;
   },
 });
+
+/** The field's blocks. */
+export const blocksOf = (state: EditorState): readonly Block[] => state.field(conflictsField).blocks;
 
 function sameBlocks(a: readonly Block[], b: readonly Block[]): boolean {
   return a.length === b.length && a.every((x, i) => x.start === b[i].start && x.base === b[i].base && x.separator === b[i].separator && x.end === b[i].end);
 }
 
-/** The change that resolves `block` by `action`, as `blocks.ts`'s `applyToText` does. */
-function blockChange(state: EditorState, block: Block, action: BlockAction) {
+/**
+ * The transaction that resolves block `index` by `action` (`blocks.ts`'s `blockEdit`,
+ * the one replacement), as its own undo step; null when there is no such block.
+ */
+export function applyBlock(state: EditorState, index: number, action: BlockAction): TransactionSpec | null {
+  const block = blocksOf(state)[index];
+  if (!block) return null;
   const { doc } = state;
-  const line = (n: number) => doc.line(n + 1);
-  const part = (from: number, to: number) => {
-    const out: string[] = [];
-    for (let n = from; n < to; n++) out.push(line(n).text);
-    return out;
+  const lineDoc = { lines: doc.lines, line: (n: number) => doc.line(n + 1).text, start: (n: number) => doc.line(n + 1).from, end: (n: number) => doc.line(n + 1).to, length: doc.length };
+  const edit = blockEdit(lineDoc, block, action);
+  return {
+    changes: { from: edit.from, to: edit.to, insert: edit.insert.length > 0 ? Text.of(edit.insert) : "" },
+    selection: EditorSelection.cursor(edit.from),
+    annotations: isolateHistory.of("full"),
+    userEvent: "input.conflict",
+    scrollIntoView: true,
   };
-  const ours = part(block.start + 1, block.base ?? block.separator);
-  const theirs = part(block.separator + 1, block.end);
-  const lines = action === "ours" ? ours : action === "theirs" ? theirs : action === "both" ? [...ours, ...theirs] : [...theirs, ...ours];
-  if (lines.length > 0) return { from: line(block.start).from, to: line(block.end).to, insert: Text.of(lines) };
-  if (block.end + 1 < doc.lines) return { from: line(block.start).from, to: line(block.end + 1).from };
-  if (block.start > 0) return { from: line(block.start - 1).to, to: line(block.end).to };
-  return { from: 0, to: doc.length };
 }
 
 /** Resolves block `index` by `action`; false when there is no such block. */
 export function takeBlock(view: EditorView, index: number, action: BlockAction): boolean {
-  const block = view.state.field(blockField)[index];
-  if (!block) return false;
-  const change = blockChange(view.state, block, action);
-  view.dispatch({
-    changes: change,
-    selection: EditorSelection.cursor(change.from),
-    annotations: isolateHistory.of("full"),
-    userEvent: "input.conflict",
-    scrollIntoView: true,
-  });
+  const spec = applyBlock(view.state, index, action);
+  if (!spec) return false;
+  view.dispatch(spec);
   return true;
 }
 
@@ -82,7 +82,7 @@ export function takeBlock(view: EditorView, index: number, action: BlockAction):
  * (`-1`), wrapping round at the end, and scrolls it to the middle. Returns its index.
  */
 export function moveToBlock(view: EditorView, direction: 1 | -1): number {
-  const blocks = view.state.field(blockField);
+  const blocks = blocksOf(view.state);
   if (blocks.length === 0) return -1;
   const line = view.state.doc.lineAt(view.state.selection.main.head).number - 1;
   let index: number;
@@ -100,7 +100,7 @@ export function moveToBlock(view: EditorView, direction: 1 | -1): number {
 
 /** Scrolls block `index` to the middle; `select`: and puts the cursor at its start. */
 export function revealBlock(view: EditorView, index: number, select: boolean): void {
-  const block = view.state.field(blockField)[index];
+  const block = blocksOf(view.state)[index];
   if (!block) return;
   const from = view.state.doc.line(block.start + 1).from;
   view.dispatch({
@@ -136,7 +136,7 @@ class ActionLine extends WidgetType {
       button.addEventListener("click", () => {
         // The block is found from where the line is drawn now, not from when it was made.
         const at = view.state.doc.lineAt(view.posAtDOM(row)).number - 1;
-        const index = blockAt(view.state.field(blockField), at);
+        const index = blockAt(blocksOf(view.state), at);
         if (index >= 0 && takeBlock(view, index, action)) view.focus();
       });
       row.append(button);
@@ -168,7 +168,7 @@ const sideTint = ViewPlugin.fromClass(
 
 function tint(view: EditorView): DecorationSet {
   const builder = new RangeSetBuilder<Decoration>();
-  const blocks = view.state.field(blockField);
+  const blocks = blocksOf(view.state);
   const { doc } = view.state;
   for (const { from, to } of view.visibleRanges) {
     const first = doc.lineAt(from).number - 1;
@@ -189,8 +189,8 @@ function tint(view: EditorView): DecorationSet {
 /** The block features of the conflict editor's text editor. */
 export function conflictBlocks(hooks: { current: ConflictHooks }): Extension {
   const labels = hooks.current.labels;
-  const actionLines = EditorView.decorations.compute([blockField], (state) => {
-    const blocks = state.field(blockField);
+  const actionLines = EditorView.decorations.compute([conflictsField], (state) => {
+    const blocks = blocksOf(state);
     const builder = new RangeSetBuilder<Decoration>();
     blocks.forEach((b, index) => {
       const from = state.doc.line(b.start + 1).from;
@@ -200,8 +200,9 @@ export function conflictBlocks(hooks: { current: ConflictHooks }): Extension {
   });
   let cursorBlock = -2;
   const report = EditorView.updateListener.of((update) => {
-    const blocks = update.state.field(blockField);
-    if (blocks !== update.startState.field(blockField)) hooks.current.onBlocks(blocks);
+    const found = update.state.field(conflictsField);
+    const blocks = found.blocks;
+    if (found !== update.startState.field(conflictsField)) hooks.current.onBlocks(blocks, found.unread);
     if (update.selectionSet || update.docChanged) {
       const index = blockAt(blocks, update.state.doc.lineAt(update.state.selection.main.head).number - 1);
       if (index !== cursorBlock) {
@@ -210,7 +211,7 @@ export function conflictBlocks(hooks: { current: ConflictHooks }): Extension {
       }
     }
   });
-  return [blockField, actionLines, sideTint, report, blockTheme];
+  return [conflictsField, actionLines, sideTint, report, blockTheme];
 }
 
 const blockTheme = EditorView.theme({
@@ -224,6 +225,6 @@ const blockTheme = EditorView.theme({
     fontSize: "11px",
   },
   ".mg-block-action": { color: "var(--mg-accent)", padding: "0 2px", borderRadius: "3px" },
-  ".mg-block-action:hover": { textDecoration: "underline" },
+  ".mg-block-action:hover": { backgroundColor: "var(--mg-raised)" },
   ".mg-block-action:focus-visible": { outline: "2px solid var(--mg-accent)", outlineOffset: "1px" },
 });
