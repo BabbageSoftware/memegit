@@ -27,7 +27,7 @@ import { oneLine } from "../oplog/text";
 import { MAX_PRIORITY, priorityOf, setPriority } from "../priority/priority";
 import { mergePreview } from "../settings/fastForward";
 import type { WorkspaceContext } from "./context";
-import { detached, NOT_ON_BRANCH } from "../rebase/open";
+import { DETACHED, detached } from "../rebase/open";
 import { branchRemoteActions, remoteDisabled } from "./repoActions";
 import type { Action, Entry, RefPicker } from "./types";
 
@@ -111,7 +111,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
           kind: "run",
           id: "ref.rebaseInteractive",
           label: `Rebase interactively onto ${name}…`,
-          disabled: busy ?? (detached(head) ? NOT_ON_BRANCH : null),
+          disabled: busy ?? (detached(head) ? DETACHED : null),
           preview: "RebaseInteractive",
           run: () => bench.openDialog({ kind: "RebaseInteractive", from: { Onto: full }, ontoName: name }),
         },
@@ -375,7 +375,7 @@ export function refPickers(ws: WorkspaceContext, busy: string | null): RefPicker
               "RebaseInteractive",
               branchLike,
             ),
-            disabled: busy ?? (detached(head) ? NOT_ON_BRANCH : null),
+            disabled: busy ?? (detached(head) ? DETACHED : null),
           },
         ]),
     {

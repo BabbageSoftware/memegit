@@ -8,6 +8,12 @@
 //! refused in the app's own words; the write ([`RepoWriter::rebase_interactive`]) makes
 //! the same look again inside its write turn and refuses when it differs.
 //!
+//! The read is bounded: the walk from HEAD stops after `MAX_COMMITS + 1` commits. Only
+//! when it stops there without meeting the commit the dialog starts from is that commit
+//! looked for further, to tell "too many" from "not on the branch": a walk from HEAD over
+//! the commits dated no earlier than a day before that commit, which ends at the commit
+//! when it is on the branch.
+//!
 //! [`RepoWriter::rebase_interactive`]: crate::write::RepoWriter::rebase_interactive
 
 use gix::hash::ObjectId;
@@ -67,6 +73,9 @@ pub struct RebaseCommit {
     pub subject: String,
     /// The whole message, as stored (bytes that are not UTF-8 replaced).
     pub message: String,
+    /// Whether the message as stored is UTF-8: when it is not, `message` is not its bytes,
+    /// and a message typed from it is saved as UTF-8.
+    pub utf8: bool,
     /// The first remote-tracking branch, in the order of [`RebaseList::published_on`],
     /// that reaches this commit; `None` when none does.
     pub remote: Option<String>,
@@ -77,6 +86,9 @@ pub const DETACHED: &str =
     "HEAD is not on a branch. Switch to a branch to rebase its commits interactively.";
 /// Refused when the commit is not on the current branch.
 pub const NOT_ON_BRANCH: &str = "That commit is not on the current branch.";
+/// Refused when the range is longer than [`MAX_COMMITS`].
+pub const TOO_MANY: &str =
+    "That is more than 200 commits. memegit rebases up to 200 interactively.";
 /// Refused when the range holds a merge commit.
 pub const HOLDS_MERGE: &str =
     "These commits include a merge. memegit does not rebase merges interactively.";
@@ -209,31 +221,26 @@ pub(crate) fn look(repo: &Repo, from: &RebaseFrom) -> Result<Look> {
         .all()
         .map_err(|e| read_error("Could not read the branch's commits.", e))?;
     let mut ids = Vec::new();
-    let mut count = 0usize;
     let mut merge = false;
     let mut found = start.is_none();
     for info in walk {
         let info = info.map_err(|e| read_error("Could not read the branch's commits.", e))?;
         merge |= info.parent_ids.len() > 1;
         found |= Some(info.id) == start;
-        if ids.len() <= MAX_COMMITS {
-            ids.push(info.id);
-        }
-        count += 1;
-        if merge && found {
+        ids.push(info.id);
+        if ids.len() > MAX_COMMITS || merge && found {
             break;
         }
     }
-    if !found {
+    let too_many = ids.len() > MAX_COMMITS;
+    if !found && !(too_many && on_branch(&gix, tip, start.expect("found when none"))?) {
         return Err(refused(NOT_ON_BRANCH));
     }
-    if merge {
+    if merge && found {
         return Err(refused(HOLDS_MERGE));
     }
-    if count > MAX_COMMITS {
-        return Err(refused(format!(
-            "That is {count} commits. memegit rebases up to {MAX_COMMITS} interactively."
-        )));
+    if too_many {
+        return Err(refused(TOO_MANY));
     }
     if ids.is_empty() {
         let name = match from {
@@ -252,6 +259,33 @@ pub(crate) fn look(repo: &Repo, from: &RebaseFrom) -> Result<Look> {
     })
 }
 
+/// Whether `commit` is reachable from `tip`, walking from `tip` only over the commits dated
+/// no earlier than [`CLOCK_SKEW_SECONDS`] before it.
+fn on_branch(gix: &gix::Repository, tip: ObjectId, commit: ObjectId) -> Result<bool> {
+    let unreadable =
+        |e: &dyn std::fmt::Display| read_error("Could not read the branch's commits.", e);
+    let time = gix
+        .find_commit(commit)
+        .map_err(|e| unreadable(&e))?
+        .time()
+        .map(|t| t.seconds)
+        .unwrap_or(i64::MIN);
+    let walk = gix
+        .rev_walk([tip])
+        .sorting(Sorting::ByCommitTimeCutoff {
+            order: CommitTimeOrder::NewestFirst,
+            seconds: time.saturating_sub(CLOCK_SKEW_SECONDS),
+        })
+        .all()
+        .map_err(|e| unreadable(&e))?;
+    for info in walk {
+        if info.map_err(|e| unreadable(&e))?.id == commit {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Each commit of `look` with its texts and the first remote-tracking branch that
 /// reaches it.
 fn describe(gix: &gix::Repository, look: &Look) -> Result<Vec<RebaseCommit>> {
@@ -268,6 +302,7 @@ fn describe(gix: &gix::Repository, look: &Look) -> Result<Vec<RebaseCommit>> {
             short_id: id.to_hex_with_len(7).to_string(),
             subject,
             message: lossy(message),
+            utf8: std::str::from_utf8(message).is_ok(),
             remote: None,
         });
     }

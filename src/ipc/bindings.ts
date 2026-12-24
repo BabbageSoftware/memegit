@@ -1838,6 +1838,11 @@ export type RebaseCommit_Deserialize = {
 	/**  The whole message, as stored (bytes that are not UTF-8 replaced). */
 	message: string,
 	/**
+	 *  Whether the message as stored is UTF-8: when it is not, `message` is not its bytes,
+	 *  and a message typed from it is saved as UTF-8.
+	 */
+	utf8: boolean,
+	/**
 	 *  The first remote-tracking branch, in the order of [`RebaseList::published_on`],
 	 *  that reaches this commit; `None` when none does.
 	 */
@@ -1854,6 +1859,11 @@ export type RebaseCommit_Serialize = {
 	subject: string,
 	/**  The whole message, as stored (bytes that are not UTF-8 replaced). */
 	message: string,
+	/**
+	 *  Whether the message as stored is UTF-8: when it is not, `message` is not its bytes,
+	 *  and a message typed from it is saved as UTF-8.
+	 */
+	utf8: boolean,
 	/**
 	 *  The first remote-tracking branch, in the order of [`RebaseList::published_on`],
 	 *  that reaches this commit; `None` when none does.
@@ -1883,8 +1893,10 @@ export type RebaseLine_Deserialize = {
 	id: string,
 	action: RebaseAction,
 	/**
-	 *  The new message: on a `Reword` line, and on a line others are squashed into (the
-	 *  joined message). `None` everywhere else.
+	 *  The new message: on a `Reword` line, and on a line others are squashed into when
+	 *  the joined message was edited. `None` everywhere else; on a line others are squashed
+	 *  into, `None` is the commits' own messages joined as the dialog prefilled them
+	 *  ([`joined_message`]).
 	 */
 	message?: string | null,
 };
@@ -1895,8 +1907,10 @@ export type RebaseLine_Serialize = {
 	id: string,
 	action: RebaseAction,
 	/**
-	 *  The new message: on a `Reword` line, and on a line others are squashed into (the
-	 *  joined message). `None` everywhere else.
+	 *  The new message: on a `Reword` line, and on a line others are squashed into when
+	 *  the joined message was edited. `None` everywhere else; on a line others are squashed
+	 *  into, `None` is the commits' own messages joined as the dialog prefilled them
+	 *  ([`joined_message`]).
 	 */
 	message: string | null,
 };
@@ -1958,6 +1972,8 @@ export type RebasePlan = RebasePlan_Serialize | RebasePlan_Deserialize;
  */
 export type RebasePlan_Deserialize = {
 	from: RebaseFrom,
+	/**  [`RebaseList::branch`](crate::read::rebase_list::RebaseList::branch) as read. */
+	branch: string,
 	/**  [`RebaseList::tip`](crate::read::rebase_list::RebaseList::tip) as read. */
 	tip: string,
 	/**  [`RebaseList::base`](crate::read::rebase_list::RebaseList::base) as read. */
@@ -1971,6 +1987,8 @@ export type RebasePlan_Deserialize = {
  */
 export type RebasePlan_Serialize = {
 	from: RebaseFrom,
+	/**  [`RebaseList::branch`](crate::read::rebase_list::RebaseList::branch) as read. */
+	branch: string,
 	/**  [`RebaseList::tip`](crate::read::rebase_list::RebaseList::tip) as read. */
 	tip: string,
 	/**  [`RebaseList::base`](crate::read::rebase_list::RebaseList::base) as read. */
@@ -1988,10 +2006,19 @@ export type RebaseStart = {
 	subject: string,
 };
 
-/**  How far a stopped rebase has come: it stopped at commit `number` of `total`. */
+/**
+ *  How far a stopped rebase has come: it stopped at commit `number` of `total`. For an
+ *  interactive rebase the app started, these count the dialog's lines from the oldest,
+ *  each line once (a joined or dropped one too).
+ */
 export type RebaseStep = {
 	number: number,
 	total: number,
+	/**
+	 *  Whether skipping the commit it stopped at also drops the commits joined into it
+	 *  (an interactive rebase the app started only).
+	 */
+	drops_joined: boolean,
 };
 
 /**  What a reference label stands for. */

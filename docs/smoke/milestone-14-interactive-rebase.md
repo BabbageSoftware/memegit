@@ -81,7 +81,8 @@ window).
   Choose `main`: the dialog opens onto `main`. Cancel.
 - [ ] Right-click the `Start` commit in `clash` after switching `clash` to a detached
   HEAD (`git -C ~/Desktop/memegit-smoke-14/clash switch -q --detach topic`):
-  `Rebase interactively from here…` is disabled and says HEAD is not on a branch. Switch
+  `Rebase interactively from here…` is disabled and says `HEAD is not on a branch.
+  Switch to a branch to rebase its commits interactively.` Switch
   back: `git -C ~/Desktop/memegit-smoke-14/clash switch -q topic`.
 
 ## 2. The dialog's keys and looks
@@ -159,6 +160,11 @@ In `clash`, open `Rebase interactively from here…` on `Two` and drag `Three` b
 - [ ] Again, set `Other file` to `Reword` with the message `Reworded while stopped`, keep
   the drag, and `Rebase`. On the stop press `Skip`, then `Continue` on any later stop.
   `Other file` carries the new message.
+- [ ] Again, set `Other file` to `Squash` (it joins into `Two`, below it after the drag),
+  keep the drag, and `Rebase`. Resolve and `Continue` the first stop; at the stop on
+  `Two` the banner says `Rebasing: commit 2 of 3.` Press `Skip`: the confirmation adds
+  `Skipping this commit also drops the commits squashed into it.` Skip it. The result has
+  only `Three`; `b.txt` (from `Other file`) is not in it. Cmd+Z.
 - [ ] Again, and on the first stop press `Abort`. The branch, the files and the graph are
   as before the rebase. `ls ~/Desktop/memegit-smoke-14/clash/.git` lists no
   `memegit-rebase` folder and no `rebase-merge` folder.
@@ -170,10 +176,12 @@ In `clash`, open `Rebase interactively from here…` on `Two` and drag `Three` b
   Undo the change. An untracked new file does not block it.
 - [ ] Open the dialog, then in Terminal run
   `git -C ~/Desktop/memegit-smoke-14/tidy commit -q --allow-empty -m "Behind your back"`,
-  then press `Rebase` in the dialog: a notice says
-  `The branch changed since you opened this. Open it again.` and nothing ran.
+  then press `Rebase` in the dialog: the button reads `Rebasing…` for a moment, then the
+  dialog itself says `The branch changed since you opened this. Open it again.`, stays
+  open with the lines, actions and typed messages as they were, and nothing ran.
 - [ ] In `long`, right-click `Commit 1`: the dialog says
-  `That is 250 commits. memegit rebases up to 200 interactively.` and offers no `Rebase`.
+  `That is more than 200 commits. memegit rebases up to 200 interactively.` and offers no
+  `Rebase`.
 - [ ] Make a merge in `tidy` (`git -C ~/Desktop/memegit-smoke-14/tidy merge -q --no-ff
   --no-edit main` after a commit on `main`), then right-click the merge commit:
   `Rebase interactively from here…` is disabled with `These commits include a merge.
@@ -204,6 +212,7 @@ git config core.commentChar ";"
 git config commit.cleanup strip
 git config core.editor false
 git config sequence.editor false
+git config rebase.rebaseMerges true
 ```
 
 - [ ] The result is what the dialog showed, the `#` line and trailing spaces included,
@@ -211,7 +220,8 @@ git config sequence.editor false
 - [ ] What the run overrides, for that run only: `commit.cleanup` (verbatim, so the
   message is kept as typed), `rebase.updateRefs` (off: other branches pointing into the
   range are not moved, as the dialog did not show them), `rebase.autoSquash` and
-  `rebase.autoStash` (off: `--no-autosquash`, `--no-autostash`), and the editors
+  `rebase.autoStash` (off: `--no-autosquash`, `--no-autostash`), `rebase.rebaseMerges`
+  (off: `--no-rebase-merges`), and the editors
   (`GIT_SEQUENCE_EDITOR` and `GIT_EDITOR` are the app's). The others are left as you set
   them. Remove the settings afterwards: `git config --remove-section rebase; git config
   --unset core.commentChar; git config --unset commit.cleanup; git config --unset
@@ -219,5 +229,11 @@ git config sequence.editor false
 - [ ] A `commit-msg` hook that appends a line (`printf 'echo Signed >> "$1"\n' >
   .git/hooks/commit-msg && chmod +x .git/hooks/commit-msg`) runs for a reworded commit,
   as Git runs it: the message gains its line. Remove the hook afterwards.
+- [ ] **Needs a real signing key** (skip it if you have none; do not make one for this):
+  in `tidy`, `git config commit.gpgSign true` (with your usual `user.signingKey`, and
+  `gpg.format` if you sign with SSH). Reword one commit and squash two others, `Rebase`.
+  `git -C ~/Desktop/memegit-smoke-14/tidy log --show-signature -3` shows a good signature
+  on each rewritten commit, and the messages are as the dialog showed. Then
+  `git config --unset commit.gpgSign`.
 
 When done, delete `~/Desktop/memegit-smoke-14`.

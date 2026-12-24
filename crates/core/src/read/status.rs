@@ -57,11 +57,16 @@ pub struct Status {
     pub rebase_step: Option<RebaseStep>,
 }
 
-/// How far a stopped rebase has come: it stopped at commit `number` of `total`.
+/// How far a stopped rebase has come: it stopped at commit `number` of `total`. For an
+/// interactive rebase the app started, these count the dialog's lines from the oldest,
+/// each line once (a joined or dropped one too).
 #[derive(Serialize, specta::Type, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RebaseStep {
     pub number: u32,
     pub total: u32,
+    /// Whether skipping the commit it stopped at also drops the commits joined into it
+    /// (an interactive rebase the app started only).
+    pub drops_joined: bool,
 }
 
 /// How long `git status` may run before it is stopped and the read fails.
@@ -193,6 +198,9 @@ fn run_git_status(
     let mut status = parse_porcelain_v2(&output)?;
     status.in_progress = in_progress(repo.git_dir());
     status.rebase_step = rebase_step(repo.git_dir());
+    if status.in_progress.is_none() {
+        crate::write::rebase_interactive::forget_leftover(repo.git_dir());
+    }
     sort(&mut status);
     Ok(status)
 }
@@ -336,6 +344,9 @@ pub fn status_with_gix(repo: &Repo) -> Result<Status> {
     status.unstaged.extend(untracked?.into_iter().flatten());
     status.in_progress = in_progress(repo.git_dir());
     status.rebase_step = rebase_step(repo.git_dir());
+    if status.in_progress.is_none() {
+        crate::write::rebase_interactive::forget_leftover(repo.git_dir());
+    }
     sort(&mut status);
     Ok(status)
 }
@@ -648,7 +659,11 @@ pub(crate) fn rebase_step(git_dir: &Path) -> Option<RebaseStep> {
     } else {
         return None;
     };
-    (number >= 1 && number <= total).then_some(RebaseStep { number, total })
+    (number >= 1 && number <= total).then(|| RebaseStep {
+        number,
+        total,
+        drops_joined: crate::write::rebase_interactive::joined_after_stop(git_dir),
+    })
 }
 
 /// A cherry-pick or revert of several commits that stopped between two of them (its

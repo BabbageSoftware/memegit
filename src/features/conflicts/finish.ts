@@ -13,6 +13,7 @@ import { useSyncExternalStore } from "react";
 import { commands, type OpKind, type RepoId, type Status } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { confirm } from "../confirm/confirm";
+import { currentStatus } from "../changes/statusStore";
 import { gatedWrite } from "../layout/gatedWrite";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
@@ -112,6 +113,7 @@ export function skip(repoId: RepoId, op: OpKind): void {
     body:
       `The commit the ${name} stopped at is left out, with everything done to resolve it: its conflicted ` +
       `files return to how they were before it. The ${name} then goes on with the next commit.` +
+      (currentStatus(repoId)?.rebase_step?.drops_joined ? " Skipping this commit also drops the commits squashed into it." : "") +
       unsavedNote(repoId),
     action: "Skip commit",
   }).then((yes) => {
