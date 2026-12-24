@@ -325,6 +325,17 @@ impl GithubAccount {
         &self,
         f: impl FnOnce(&Endpoints, &Secret) -> std::result::Result<T, PullProblem>,
     ) -> std::result::Result<T, PullProblem> {
+        self.with_token_noting(|e, t, _| f(e, t))
+    }
+
+    /// [`with_token`](Self::with_token), for several requests whose outcome is not a
+    /// `SignedOut` though one of them met a `401` (a follow-up that failed, a recheck
+    /// whose failure has its own sentence): `f` sets `refused` then, and the sign-in is
+    /// dropped as for a `SignedOut`. The outcome is `f`'s, unchanged.
+    pub fn with_token_noting<T>(
+        &self,
+        f: impl FnOnce(&Endpoints, &Secret, &mut bool) -> std::result::Result<T, PullProblem>,
+    ) -> std::result::Result<T, PullProblem> {
         if !self.set_up() {
             return Err(PullProblem::SignedOut);
         }
@@ -338,8 +349,9 @@ impl GithubAccount {
         let Some(token) = token else {
             return Err(PullProblem::SignedOut);
         };
-        let result = f(&self.endpoints, &token);
-        if matches!(result, Err(PullProblem::SignedOut)) {
+        let mut refused = false;
+        let result = f(&self.endpoints, &token, &mut refused);
+        if refused || matches!(result, Err(PullProblem::SignedOut)) {
             self.signed_out(&token);
         }
         result
@@ -1409,6 +1421,26 @@ mod tests {
             seen.last().unwrap().header("authorization"),
             Some(format!("Bearer {TOKEN}").as_str())
         );
+        assert_nothing_leaked(&f, &[]);
+    }
+
+    #[test]
+    fn with_token_noting_drops_the_sign_in_on_a_401_noted_under_another_outcome() {
+        // Nothing noted: the outcome alone decides, as for `with_token`.
+        let f = connected(vec![]);
+        assert_eq!(f.account.with_token_noting(|_, _, _| Ok(1)), Ok(1));
+        assert!(f.account.status().connected);
+        // A 401 noted while the outcome is another: dropped all the same, outcome kept.
+        let got = f.account.with_token_noting(|_, _, refused| {
+            *refused = true;
+            Ok::<_, PullProblem>(2)
+        });
+        assert_eq!(got, Ok(2));
+        let status = f.account.status();
+        assert!(!status.connected && !status.can_list);
+        assert_eq!(status.notice.as_deref(), Some(api::UNAUTHORIZED));
+        assert_eq!(f.store.value(), None);
+        assert_eq!(f.account.signed_in(), None);
         assert_nothing_leaked(&f, &[]);
     }
 

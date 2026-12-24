@@ -488,7 +488,16 @@ fn send(
     targets: &[String],
     chosen: &Chosen,
 ) -> std::result::Result<(PrOutcome, OpenPull), PullProblem> {
-    github.with_token(|e, t| {
+    // A `401` met where the outcome keeps its own words (the recheck, a follow-up) is
+    // noted, so the sign-in is dropped all the same.
+    github.with_token_noting(|e, t, refused| {
+        let mut note = |r: std::result::Result<(), PullProblem>| match r {
+            Ok(()) => true,
+            Err(p) => {
+                *refused |= p == PullProblem::SignedOut;
+                false
+            }
+        };
         let new = NewPull {
             title: &chosen.title,
             body: &chosen.body,
@@ -499,19 +508,34 @@ fn send(
         let number = match pulls::create(e, t, repo, &new)? {
             Created::Number(number) => number,
             Created::Unreadable => {
-                let found = pulls::list_open(e, t, repo, head, Some(target), targets)
-                    .map_err(|_| PullProblem::Unreachable)?;
-                return match found.as_slice() {
-                    [one] => Ok((PrOutcome::OpenUnread { number: one.number }, one.clone())),
-                    _ => Err(PullProblem::Unreachable),
+                let found = pulls::list_open(e, t, repo, head, Some(target), targets);
+                return match found.as_deref() {
+                    Ok([one]) => Ok((PrOutcome::OpenUnread { number: one.number }, one.clone())),
+                    Ok(_) => Err(PullProblem::Unreachable),
+                    Err(p) => {
+                        note(Err(*p));
+                        Err(PullProblem::Unreachable)
+                    }
                 };
             }
         };
         let labelled = (chosen.assignees.is_empty() && chosen.labels.is_empty())
-            || pulls::set_assignees_labels(e, t, repo, number, &chosen.assignees, &chosen.labels)
-                .is_ok();
+            || note(pulls::set_assignees_labels(
+                e,
+                t,
+                repo,
+                number,
+                &chosen.assignees,
+                &chosen.labels,
+            ));
         let reviewed = chosen.reviewers.is_empty()
-            || pulls::request_reviewers(e, t, repo, number, &chosen.reviewers).is_ok();
+            || note(pulls::request_reviewers(
+                e,
+                t,
+                repo,
+                number,
+                &chosen.reviewers,
+            ));
         let follow_up = match (labelled, reviewed) {
             (true, true) => FollowUp::Done,
             (false, true) => FollowUp::AssigneesLabels,
@@ -1305,6 +1329,53 @@ mod tests {
         let err = create_in(&a, input(false)).0.unwrap_err();
         assert_eq!(err.message, "Sign in to GitHub again.");
         assert_eq!(server.seen().len(), 1);
+    }
+
+    #[test]
+    fn a_401_on_the_recheck_or_a_follow_up_drops_the_sign_in_and_keeps_the_outcome() {
+        let bad = || json_reply(401, json!({ "message": "Bad credentials" }));
+        let repos = Repos::new();
+        let chosen = || PrInput {
+            reviewers: vec!["hubot".into()],
+            assignees: vec!["octocat".into()],
+            labels: vec!["bug".into()],
+            ..input(false)
+        };
+        let dropped = |a: &App| {
+            let status = a.state.github().status();
+            assert!(!status.connected);
+            assert!(status.notice.is_some());
+            assert_eq!(a.store.load().unwrap(), None);
+        };
+        // The create's answer cannot be read, and the recheck is refused: still the
+        // design's sentence for that case.
+        let server = TestServer::start(vec![Reply::cut(), bad()]);
+        let a = app(&repos, Account::Signed, &server.base);
+        let err = create_in(&a, chosen()).0.unwrap_err();
+        assert_eq!(err.message, "Could not reach GitHub. Try again.");
+        assert_eq!(server.seen().len(), 2);
+        dropped(&a);
+        // A follow-up refused: still a follow-up's failure.
+        for (patch, post, expected) in [
+            (401, 201, FollowUp::AssigneesLabels),
+            (200, 401, FollowUp::Reviewers),
+        ] {
+            let server = TestServer::start(vec![
+                json_reply(201, json!({ "number": 7 })),
+                json_reply(patch, json!({})),
+                json_reply(post, json!({})),
+            ]);
+            let a = app(&repos, Account::Signed, &server.base);
+            assert_eq!(
+                create_in(&a, chosen()).0.unwrap(),
+                PrOutcome::Created {
+                    number: 7,
+                    follow_up: expected
+                }
+            );
+            assert_eq!(server.seen().len(), 3, "{expected:?}");
+            dropped(&a);
+        }
     }
 
     static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
