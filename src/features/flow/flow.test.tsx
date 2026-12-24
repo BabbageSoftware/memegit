@@ -468,6 +468,31 @@ describe("Set up git flow", () => {
     expect(commands.branchCreate).not.toHaveBeenCalled();
   });
 
+  it("offers no branch, and fills no field with a name, that would not show as it is", () => {
+    const odd = "evil\u202Eniam";
+    // Not offered, and not the production branch even when it is the current one.
+    open({ ...PLAIN, head: { Branch: odd }, locals: [local(odd, { is_head: true }), local("trunk")] });
+    expect([...production().options].map((o) => o.value).filter((v) => v !== "")).toEqual(["trunk"]);
+    expect(production().value).toBe("");
+    expect(document.body.innerHTML).not.toContain("\u202E");
+    cleanup();
+
+    // Saved settings holding such names: those fields start empty, nothing said about them.
+    open({
+      ...PLAIN,
+      locals: [local(odd), local("main", { is_head: true })],
+      flow: { ...FLOW, production: odd, development: `dev\u202E`, feature: "f\u202E/", state: "Ready" },
+    });
+    expect(values()).toEqual(["", "", "", "release/", "hotfix/", ""]);
+    expect([...production().options].map((o) => o.value)).toEqual(["", "main"]);
+    expect(screen.queryByText(/does not exist yet/)).toBeNull();
+    expect(document.body.innerHTML).not.toContain("\u202E");
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    // A name the person types is theirs.
+    fireEvent.change(text("Development branch"), { target: { value: "develop\u202E" } });
+    expect(text("Development branch").value).toBe("develop\u202E");
+  });
+
   it("is Git flow settings with Save once set up", async () => {
     const dialog = open(READY);
     expect(within(dialog).getByRole("heading").textContent).toBe("Git flow settings");
@@ -724,6 +749,23 @@ describe("the Git flow section of the settings", () => {
     expect(values()).toEqual(["main", "develop", "feat/", "release/", "hotfix/", ""]);
     expect(within(section()).getByRole("button", { name: "Save" })).toBeTruthy();
     expect(within(section()).queryByText(/does not exist yet/)).toBeNull();
+  });
+
+  it("starts from what the repository has when shown, and follows its settings until a field is changed", async () => {
+    // Opened before the repository's first references read.
+    const repo = workbench(1, null as unknown as Refs_Serialize);
+    open(workspace(repo.bench, "memegit"));
+    await settle();
+    await repo.read(READY);
+    fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
+    expect(values()).toEqual(["main", "develop", "feature/", "release/", "hotfix/", ""]);
+    expect([...production().options].map((o) => o.value)).toEqual(["develop", "feature/login", "main"]);
+    expect(within(section()).getByRole("button", { name: "Save" })).toBeTruthy();
+
+    // Changed elsewhere while shown: the form follows, except where the person typed.
+    fireEvent.change(text("Hotfix"), { target: { value: "x/" } });
+    await repo.read({ ...READY, flow: { ...FLOW, feature: "f/", hotfix: "h/" } });
+    expect(values()).toEqual(["main", "develop", "f/", "release/", "x/", ""]);
   });
 
   it("saves the settings of a repository set up", async () => {

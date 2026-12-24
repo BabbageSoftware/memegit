@@ -16,7 +16,7 @@
  *   `Remove key`. The key stays (and is shown) after a disconnect.
  *
  * Everything shown comes from the core's `githubStatus`, re-read after each action: the
- * login name (only when it has a GitHub login's shape), whether there is a key and its
+ * login name (only when it has a GitHub login's shape, and shown through `oneLine`), whether there is a key and its
  * fingerprint. The token never reaches the interface.
  *
  * A status that says connected no more, after one that did (`Disconnect`, or a sign-in
@@ -31,6 +31,7 @@ import { useEffect, useRef, useState } from "react";
 import { commands, type GithubStatus } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
+import { oneLine } from "../oplog/text";
 import { refreshAllPulls } from "../pulls/store";
 import { Row } from "../settings/Row";
 import { tellAccount } from "./account";
@@ -118,7 +119,7 @@ export function GithubSection({ top }: { top: boolean }) {
                 )}
                 {status.connected ? (
                   <div className="flex items-center gap-2">
-                    <span className="flex-1 truncate">{status.login ? `Connected as ${status.login}` : "Connected to GitHub"}</span>
+                    <span className="flex-1 truncate">{status.login ? `Connected as ${oneLine(status.login)}` : "Connected to GitHub"}</span>
                     <button type="button" className={button} disabled={busy} onClick={() => act(() => commands.githubDisconnect())}>
                       Disconnect
                     </button>

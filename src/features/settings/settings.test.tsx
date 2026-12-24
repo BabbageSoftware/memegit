@@ -659,3 +659,37 @@ test("the repository group follows the active tab: its name, through oneLine, an
   expect(entry("General").getAttribute("aria-current")).toBe("page");
   expect(screen.getByRole("heading", { level: 2, name: "General" })).toBeTruthy();
 });
+
+test("the repository group gone while its entry or its form has the focus: General is shown and its entry has the focus", async () => {
+  const shownWith = (ctx: WorkspaceContext | null) => (
+    <>
+      <Active ctx={ctx} />
+      <SettingsDialog onClose={() => {}} />
+    </>
+  );
+  const { rerender } = render(shownWith(workspace(1, "app")));
+  await settle();
+  fireEvent.click(entry("Git flow"));
+  entry("Git flow").focus();
+  rerender(shownWith(null));
+  await settle();
+  expect(document.activeElement).toBe(entry("General"));
+  expect(entry("General").getAttribute("aria-current")).toBe("page");
+  expect(screen.getByRole("heading", { level: 2, name: "General" })).toBeTruthy();
+
+  // The focus in the form.
+  rerender(shownWith(workspace(2, "web")));
+  await settle();
+  fireEvent.click(entry("Git flow"));
+  within(screen.getByRole("region", { name: "Git flow" })).getByRole("textbox", { name: "Development" }).focus();
+  rerender(shownWith(null));
+  await settle();
+  expect(document.activeElement).toBe(entry("General"));
+  expect(entry("General").getAttribute("aria-current")).toBe("page");
+
+  // A workspace coming back later does not take the screen to Git flow again.
+  rerender(shownWith(workspace(3, "lib")));
+  await settle();
+  expect(entry("General").getAttribute("aria-current")).toBe("page");
+  expect(document.activeElement).toBe(entry("General"));
+});

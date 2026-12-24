@@ -4,8 +4,11 @@
  * local branches, the development branch by name, and the prefixes; then `Set up git flow`,
  * or `Save` once set up (or naming a branch that does not exist).
  *
- * It starts from the repository's own settings, else from `main` (or `master`, or the current
- * branch), `develop` and the usual prefixes. A development branch that does not exist is said
+ * It shows the repository's own settings, else `main` (or `master`, or the current branch),
+ * `develop` and the usual prefixes, as they are when drawn: a field follows them as they
+ * arrive or change until the person changes it. A name that would not show as it is
+ * (`oneLine(n) !== n`) is never offered nor put into a field: such a branch is not in the
+ * production list, and such a saved name leaves its field empty. A development branch that does not exist is said
  * beside its field. Before it is created the core checks the settings as set up would,
  * that branch aside (`flowSetupCheck`); a refusal is said under the form and nothing is
  * created. Then it is created, without switching to it, from the active remote's branch of
@@ -42,6 +45,28 @@ const PREFIXES = [
   { key: "version_tag", label: "Version tag" },
 ] as const;
 
+/** Whether `name` shows as it is: only such a name is offered or put into a field. */
+const shows = (name: string) => oneLine(name) === name;
+
+/**
+ * What the form starts from: the repository's own settings, else `main` (or `master`, or the
+ * current branch), `develop` and the usual prefixes. A saved name that would not show as it
+ * is leaves its field empty (a field left empty says nothing about what is saved).
+ */
+function startValues(refs: Refs_Serialize | null): FlowSettings {
+  const flow = flowOf(refs);
+  const kept = (saved: string | undefined, usual: string) => (saved ? (shows(saved) ? saved : "") : usual);
+  const production = flow?.production || defaultProduction(refs);
+  return {
+    production: shows(production) ? production : "",
+    development: kept(flow?.development, "develop"),
+    feature: kept(flow?.feature, "feature/"),
+    release: kept(flow?.release, "release/"),
+    hotfix: kept(flow?.hotfix, "hotfix/"),
+    version_tag: kept(flow?.version_tag, ""),
+  };
+}
+
 /** Whether the repository has git flow settings to change (`Save`) rather than to set up. */
 export function flowSettingsMode(refs: Refs_Serialize | null): boolean {
   const flow = flowOf(refs);
@@ -69,16 +94,11 @@ type Props = {
 
 export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, productionRef, header, onCancel, formProps }: Props) {
   const refs = bench.refs();
-  const flow = flowOf(refs);
   const settingsMode = flowSettingsMode(refs);
-  const [form, setForm] = useState<FlowSettings>(() => ({
-    production: flow?.production || defaultProduction(refs),
-    development: flow?.development || "develop",
-    feature: flow?.feature || "feature/",
-    release: flow?.release || "release/",
-    hotfix: flow?.hotfix || "hotfix/",
-    version_tag: flow?.version_tag ?? "",
-  }));
+  // What the person changed; every other field shows what the repository has now, so the
+  // form follows the repository's settings as they arrive or change, never over a typed field.
+  const [edits, setEdits] = useState<Partial<FlowSettings>>({});
+  const form: FlowSettings = { ...startValues(refs), ...edits };
   const [refusal, setRefusal] = useState<{ sent: string; text: string } | null>(null);
   const [sending, setSending] = useState(false);
   const noteId = useId();
@@ -102,7 +122,8 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
     hotfix: form.hotfix.trim(),
     version_tag: form.version_tag.trim(),
   };
-  const branches = (refs?.locals ?? []).map((b) => b.name);
+  // Only a branch whose name shows as it is can be chosen.
+  const branches = (refs?.locals ?? []).map((b) => b.name).filter(shows);
   if (form.production !== "" && !branches.includes(form.production)) branches.push(form.production);
   const created = settings.development === "" ? null : developmentStart(refs, settings.development, settings.production);
   const sameBranch = settings.development !== "" && settings.development === settings.production ? SAME_BRANCH : null;
@@ -113,7 +134,7 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
 
   const set = (key: keyof FlowSettings) => (value: string) => {
     onEdit?.();
-    setForm((f) => ({ ...f, [key]: value }));
+    setEdits((f) => ({ ...f, [key]: value }));
   };
 
   async function submit(e: FormEvent) {
@@ -180,6 +201,7 @@ export function FlowForm({ bench, layout, onSaved, onEdit, gone: given, producti
   );
   const productionSelect = (id?: string) => (
     <select id={id} ref={productionRef} value={form.production} onChange={(e) => set("production")(e.target.value)} className={field}>
+      {form.production === "" && branches.length > 0 && <option value="" />}
       {branches.map((b) => (
         <option key={b} value={b}>
           {oneLine(b)}

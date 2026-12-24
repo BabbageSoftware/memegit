@@ -11,7 +11,8 @@
  * (`GitFlowSection`). The chosen entry is marked (`aria-current="page"`); Up and Down move
  * between entries, choosing each. When the repository group goes (its tab closed or no
  * longer active) while `Git flow` is chosen, `General` is shown; with another tab active,
- * its group and its `Git flow` are shown.
+ * its group and its `Git flow` are shown. When what went had the focus, the focus goes to
+ * the `General` entry (no repository) or to the chosen entry (another tab's).
  *
  * It opens at `General`, or at the section asked for (`askSettingsAt` in
  * `github/account.ts`: the profile button asks for `GitHub`). Focus starts on the chosen
@@ -24,7 +25,7 @@
  * so a key meant for them never acts here, and when they close focus comes back to the
  * control that had it.
  */
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentType, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type KeyboardEvent } from "react";
 import { toCoreError } from "../../ipc/errors";
 import { subscribeContext, workspaceContext } from "../actions/context";
 import { settingsSectionAsked, settingsSectionOpened, type SettingsSection } from "../github/account";
@@ -70,6 +71,17 @@ export function SettingsDialog({ onClose, onError }: Props) {
   const shown: SettingsSection = chosen === "GitFlow" && workspace === null ? "General" : chosen;
 
   const current = () => box.current?.querySelector<HTMLElement>('nav [aria-current="page"]') ?? null;
+
+  // The repository group gone (or another tab's) with the focus in what went: with no
+  // repository, `General` is shown and its entry has the focus; else the chosen entry.
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && active.isConnected) return;
+    if (workspace === null) setChosen((c) => (c === "GitFlow" ? "General" : c));
+    const target = workspace === null ? "General" : null;
+    const entry = target ? box.current?.querySelector<HTMLElement>(`nav [data-entry="${target}"]`) : current();
+    entry?.focus();
+  }, [workspace]);
 
   /** Up and Down: the entry above or below, chosen. */
   function onNavKey(e: KeyboardEvent<HTMLElement>) {

@@ -64,6 +64,13 @@ test("not connected: Connect to GitHub, and the notice of a dropped sign-in", as
   expect(screen.queryByText(/Generate an SSH key/)).toBeNull();
 });
 
+test("the login is shown through oneLine, whatever it holds", async () => {
+  commands.githubStatus.mockResolvedValue(status({ connected: true, login: "octo\u202Ecat\nx" }));
+  render(<GithubSection top />);
+  await settle();
+  expect(screen.getByText("Connected as octo[U+202E]cat[U+000A]x")).toBeTruthy();
+});
+
 test("connected without a key: generate one, then its fingerprint shows", async () => {
   commands.githubStatus.mockResolvedValue(status({ connected: true, login: "octocat" }));
   commands.githubGenerateKey.mockResolvedValue(status({ connected: true, login: "octocat", key_fingerprint: FP }));
