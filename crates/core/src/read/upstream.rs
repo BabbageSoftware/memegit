@@ -4,15 +4,17 @@
 //!
 //! `branch.<b>.remote` and `branch.<b>.merge` are untrusted input: the remote counts only
 //! when it is, byte for byte, one of the configured remotes' names that may reach Git
-//! ([`is_usable_remote`]: not empty, not starting with `-`, not `.`), or exactly `.` for an
+//! ([`is_usable_remote`](crate::write::remote_ops::is_usable_remote): not empty, not starting with `-`, not `.`), or exactly `.` for an
 //! upstream in this repository; the merge value only when it is `refs/heads/NAME` with a
 //! valid NAME, set once ([`upstream_branch`]). Anything else means "no upstream", and
 //! nothing of the raw values is returned.
 
 use gix::bstr::ByteSlice;
 
-use super::refs::{active_remote, remote_names, upstream_branch, upstream_settings};
-use crate::write::remote_ops::is_usable_remote;
+use super::refs::{
+    UpstreamSettings, active_remote, carried_remote, remote_names, upstream_branch,
+    upstream_settings,
+};
 use crate::{Repo, Result};
 
 /// Where a local branch's upstream is, once validated.
@@ -58,17 +60,30 @@ pub(crate) fn home_remote_in(gix: &gix::Repository, local: Option<&str>) -> Opti
 /// [`upstream_of`] on an open handle.
 pub(crate) fn validated(gix: &gix::Repository, local: &str) -> Option<Upstream> {
     let name = local.as_bytes().as_bstr();
-    let settings = upstream_settings(gix, name);
+    validated_with(
+        &upstream_settings(gix, name),
+        upstream_branch(gix, name),
+        &remote_names(gix),
+    )
+}
+
+/// [`validated`] from what a caller already read: the branch's `settings`, its
+/// [`upstream_branch`], and the configured remotes' `remote_names`; the references read
+/// validates each branch once with it. The remote counts when [`carried_remote`] carries
+/// it (`.`, or a listed name that may reach Git).
+pub(crate) fn validated_with(
+    settings: &UpstreamSettings,
+    branch: Option<String>,
+    remote_names: &[String],
+) -> Option<Upstream> {
     if !settings.remote_is_text {
         return None;
     }
-    let remote = settings.remote?;
-    let branch = upstream_branch(gix, name)?;
-    if remote.as_slice() == b"." {
-        return Some(Upstream::Local { branch });
-    }
-    let remote = remote_names(gix)
-        .into_iter()
-        .find(|n| n.as_bytes() == remote.as_slice() && is_usable_remote(n))?;
-    Some(Upstream::Remote { remote, branch })
+    let branch = branch?;
+    let remote = carried_remote(settings, remote_names)?;
+    Some(if remote == "." {
+        Upstream::Local { branch }
+    } else {
+        Upstream::Remote { remote, branch }
+    })
 }

@@ -46,7 +46,12 @@ pub(crate) struct RefsRecord {
     /// `BranchDelete`: the `branch.<name>.<var>` entries of the repository's config file,
     /// in file order; `None` for a setting written without a value. `SetUpstream` and
     /// `UnsetUpstream`: only its `remote` and `merge` entries ([`upstream_config`]).
+    /// `BranchDelete` and `WorktreeRemove`: an upstream whose values fail the shape rule
+    /// ([`upstream_value_passes`]) is left out, both its entries ([`kept_branch_config`]).
     pub branch_config: Vec<(String, Option<String>)>,
+    /// `BranchDelete` and `WorktreeRemove`: the branch had an upstream that was left out
+    /// of `branch_config`; the undo then says nothing of the branch's settings.
+    pub upstream_left_out: bool,
     /// `RemoteAdd`: the `remote.<name>.<var>` entries of the repository's config file, in
     /// file order; `None` for a setting written without a value.
     pub remote_config: Vec<(String, Option<String>)>,
@@ -174,7 +179,8 @@ pub(crate) fn record(
         (K::BranchDelete, StepArgs::Delete { name, .. }) => {
             names.push(format!("refs/heads/{name}"));
             let gix = repo.gix_for_read()?;
-            record.branch_config = branch_config(&gix, name)?;
+            (record.branch_config, record.upstream_left_out) =
+                kept_branch_config(name, branch_config(&gix, name)?);
             opened = Some(gix);
         }
         (K::RemoteAdd, StepArgs::RemoteAdd { name, .. }) => {
@@ -203,7 +209,8 @@ pub(crate) fn record(
             if let Some(branch) = branch {
                 names.push(format!("refs/heads/{branch}"));
                 if *delete_branch {
-                    record.branch_config = branch_config(&gix, branch)?;
+                    (record.branch_config, record.upstream_left_out) =
+                        kept_branch_config(branch, branch_config(&gix, branch)?);
                 }
             }
             record.worktree = super::worktrees::listed(&gix, path);
@@ -360,11 +367,49 @@ pub(crate) fn section_config(
         .collect())
 }
 
+/// Whether a `branch.<b>.<var>` value of an upstream may be kept, written back and shown
+/// (design constraint 3): for `remote`, exactly `.` or a name inside the remote-name rule
+/// ([`is_remote_name`]); for `merge`, `refs/heads/NAME` with a valid NAME
+/// ([`branch_of_merge`](crate::read::refs::branch_of_merge)). `var` is lower-case; a
+/// setting written without a value never passes. Other variables are not an upstream's.
+pub(super) fn upstream_value_passes(var: &str, value: Option<&str>) -> bool {
+    match (var, value) {
+        ("remote", Some(v)) => v == "." || is_remote_name(v),
+        ("merge", Some(v)) => crate::read::refs::branch_of_merge(v).is_some(),
+        ("remote" | "merge", None) => false,
+        _ => true,
+    }
+}
+
+/// Branch `name`'s settings (from [`branch_config`]) without its upstream when any of the
+/// upstream's values fails [`upstream_value_passes`]: both `remote` and `merge` entries are
+/// then left out, so such a value is never written back or shown. The flag says whether
+/// they were.
+fn kept_branch_config(name: &str, settings: Vec<Setting>) -> (Vec<Setting>, bool) {
+    let prefix = format!("branch.{name}.");
+    let var = |key: &str| {
+        key.strip_prefix(&prefix)
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    };
+    let passes = settings
+        .iter()
+        .all(|(key, value)| upstream_value_passes(&var(key), value.as_deref()));
+    if passes {
+        return (settings, false);
+    }
+    let kept = settings
+        .into_iter()
+        .filter(|(key, _)| !matches!(var(key).as_str(), "remote" | "merge"))
+        .collect();
+    (kept, true)
+}
+
 /// The `branch.<name>.remote` and `branch.<name>.merge` entries of the repository's own
 /// config file, in file order, keyed `branch.<name>.remote` and `branch.<name>.merge`; or
 /// why they may not be kept: a value that is not text, or that may hold a password or a
-/// token ([`holds_secret`](crate::write::remote_address::holds_secret)), is never kept,
-/// and the step cannot be undone.
+/// token ([`holds_secret`](crate::write::remote_address::holds_secret)), or that fails the
+/// shape rule ([`upstream_value_passes`]), is never kept, and the step cannot be undone.
 pub(super) fn upstream_config(
     gix: &gix::Repository,
     name: &str,
@@ -387,6 +432,9 @@ pub(super) fn upstream_config(
             .is_some_and(crate::write::remote_address::holds_secret)
         {
             return Ok(Err(CannotUndo::AddressHeldPassword));
+        }
+        if !upstream_value_passes(&var, setting.value.as_deref()) {
+            return Ok(Err(CannotUndo::UpstreamNotKept));
         }
         kept.push((format!("branch.{name}.{var}"), setting.value));
     }
@@ -1678,15 +1726,26 @@ fn undo_delete(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         notes: vec![format!("branch {name}: {id}")],
         ..planned(
             vec![
-                line(format!(
-                    "Brings back the branch {name} at {}, with its settings.",
-                    short(&id)
-                )),
+                line(brings_back(name, &id, &ctx.before.refs)),
                 line("Its reflog is not brought back."),
             ],
             actions,
         )
     })
+}
+
+/// The undo's line for a branch brought back at `id`: "with its settings" only when none
+/// of them was left out ([`RefsRecord::upstream_left_out`]); nothing is said of one that
+/// was.
+pub(super) fn brings_back(name: &str, id: &ObjectId, record: &RefsRecord) -> String {
+    if record.upstream_left_out {
+        format!("Brings back the branch {name} at {}.", short(id))
+    } else {
+        format!(
+            "Brings back the branch {name} at {}, with its settings.",
+            short(id)
+        )
+    }
 }
 
 /// Add remote: `git remote remove -- <name>`, which also deletes the remote's branches and

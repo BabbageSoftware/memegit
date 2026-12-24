@@ -297,7 +297,7 @@ fn ready(state: &AppState, id: RepoId) -> Result<PrContext> {
             ErrorKind::Internal,
             match no {
                 NoPull::NoBranch => "Check out a branch first.",
-                NoPull::NotGithub => "The active remote is not a GitHub repository.",
+                NoPull::NotGithub => "This branch's remote is not a GitHub repository.",
             },
         )
     })
@@ -1167,6 +1167,14 @@ mod tests {
             entry(&a.state, a.id).unwrap(),
             PrEntry::Disabled(NoPull::NotGithub)
         ));
+        // The interface's sentence, word for word.
+        let Err(refused) = ready(&a.state, a.id) else {
+            panic!("ready");
+        };
+        assert_eq!(
+            refused.message,
+            "This branch's remote is not a GitHub repository."
+        );
         assert!(server.seen().is_empty());
     }
 

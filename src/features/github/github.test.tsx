@@ -367,14 +367,20 @@ test("what the section reads is what the profile button shows", async () => {
   expect(knownAccount()).toEqual({ setUp: true, connected: false, login: null });
 });
 
-test("a connect approved in a dialog opened anywhere (the pull request entry's) tells the account store, with no read", async () => {
+test("a connect approved in a dialog opened anywhere (the pull request entry's) tells the account store, then reads its login once", async () => {
   resetAccountForTests();
   tellAccount(status({ connected: false }));
   commands.githubConnectStatus.mockResolvedValue("Connected");
+  let answer!: (s: unknown) => void;
+  commands.githubStatus.mockReturnValue(new Promise((r) => (answer = r)));
   const onConnected = vi.fn();
   render(<ConnectDialog onConnected={onConnected} onClose={() => {}} />);
   await settle();
   expect(onConnected).toHaveBeenCalledTimes(1);
+  // Connected at once; the login once the core's status is read (changed on purpose: one
+  // read in the dialog, wherever it was opened from).
   expect(knownAccount()).toEqual({ setUp: true, connected: true, login: null });
-  expect(commands.githubStatus).not.toHaveBeenCalled();
+  expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+  await act(async () => answer(status({ connected: true, login: "octocat" })));
+  expect(knownAccount()).toEqual({ setUp: true, connected: true, login: "octocat" });
 });

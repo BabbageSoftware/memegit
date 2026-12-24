@@ -18,7 +18,7 @@ use memegit_core::github::pull_merge::{self, MergeProblem};
 use memegit_core::github::pulls::{self, PullProblem};
 use memegit_core::read::pull_request::{PullHome, pull_home, with_targets};
 use memegit_core::write::progress::Progress;
-use memegit_core::write::pull_ops::{PrFetch, pr_branch};
+use memegit_core::write::pull_ops::{PrFetch, not_fetched, pr_branch};
 use memegit_core::{CoreError, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -304,10 +304,7 @@ pub(crate) async fn checkout(
         if !listed()? {
             return Err(refusal(
                 ErrorKind::Internal,
-                format!(
-                    "{remote}/{} is not fetched. Fetch {remote}, then try again.",
-                    item.head
-                ),
+                not_fetched(remote, &item.head),
             ));
         }
     }

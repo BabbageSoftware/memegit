@@ -468,7 +468,7 @@ async fn upstream_operations_run_their_templates() {
 
     let seen = ours.git(&["rev-parse", "refs/remotes/origin/gone"]);
     writer
-        .delete_remote_branch("origin", "gone", &seen)
+        .delete_remote_branch(None, "origin", "gone", &seen, |_| {}, &CancelToken::new())
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::DeleteRemoteBranch);

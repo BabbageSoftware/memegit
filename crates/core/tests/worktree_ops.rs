@@ -316,6 +316,44 @@ async fn remove_takes_the_worktree_then_its_branch_and_undo_brings_both_back() {
     );
 }
 
+/// The branch removed with its worktree had an upstream whose values fail the shape rule:
+/// the undo brings the branch back without that upstream and does not quote it.
+#[tokio::test]
+async fn remove_undo_does_not_put_back_an_upstream_outside_the_rule() {
+    let t = based();
+    let folder = beside(&t, "repo-odd");
+    add_linked(&t, "odd", &folder);
+    let tip = t.git(&["rev-parse", "odd"]);
+    t.git(&["config", "branch.odd.remote", "ghp_made_up\u{202e}"]);
+    t.git(&["config", "branch.odd.merge", "refs/heads/odd"]);
+    t.git(&["config", "branch.odd.description", "the odd one"]);
+    let (w, oplog) = t.writer();
+    let seen = look(&t, &folder);
+    w.worktree_remove(&text(&folder), true, &seen)
+        .await
+        .unwrap();
+    assert_eq!(newest(&w).undo, UndoState::CanBeUndone);
+    let plan = w.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    let lines: Vec<String> = plan.lines.into_iter().map(|l| l.text).collect();
+    assert_eq!(
+        lines,
+        [
+            format!("Brings back the branch odd at {}.", &tip[..7]),
+            format!("Adds the worktree at {} again.", text(&folder)),
+        ]
+    );
+    undo_newest(&w).await.unwrap();
+    assert_eq!(t.git(&["rev-parse", "odd"]), tip);
+    assert_eq!(t.git(&["config", "branch.odd.description"]), "the odd one");
+    assert!(!t.try_git(&["config", "--get", "branch.odd.remote"]));
+    assert!(!t.try_git(&["config", "--get", "branch.odd.merge"]));
+    for entry in oplog.list() {
+        assert!(!entry.command.contains('\u{202e}'), "{}", entry.command);
+        assert!(!entry.command.contains("ghp_made_up"), "{}", entry.command);
+    }
+}
+
 #[tokio::test]
 async fn remove_without_the_branch_keeps_it() {
     let t = based();

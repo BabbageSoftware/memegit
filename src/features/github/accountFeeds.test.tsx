@@ -18,7 +18,8 @@ const commands = vi.hoisted(() => ({
 vi.mock("../../ipc/bindings", () => ({ commands }));
 vi.mock("../oplog/Notice", () => ({ notifyError: () => {} }));
 
-import { knownAccount, resetAccountForTests, tellAccount } from "./account";
+import { knownAccount, readAccount, resetAccountForTests, tellAccount } from "./account";
+import { accountSaid, resetPullsForTests } from "../pulls/store";
 import { ChooseFromGithub } from "./ChooseFromGithub";
 import { useGithubAccount } from "./NewRepositoryDialog";
 import { resetListsForTests, startList } from "../pulls/listStore";
@@ -37,6 +38,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetAccountForTests();
   resetListsForTests();
+  resetPullsForTests();
   commands.githubOwners.mockResolvedValue([]);
 });
 
@@ -77,4 +79,36 @@ test("the new repository and fork dialogs' status read tells the account store",
   await settle();
   expect(commands.githubStatus).toHaveBeenCalledTimes(1);
   expect(knownAccount()).toEqual({ setUp: true, connected: false, login: null });
+});
+
+test("readAccount: one read at a time; asked again while one runs, it reads once more after it, and that answer is kept", async () => {
+  let answer!: (s: unknown) => void;
+  commands.githubStatus.mockReturnValueOnce(new Promise((r) => (answer = r))).mockResolvedValueOnce(status("octocat"));
+  void readAccount();
+  void readAccount();
+  void readAccount();
+  await settle();
+  expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+  // The older read answers last-but-one: not connected, from before a connect.
+  await act(async () => answer(status(null)));
+  await settle();
+  expect(commands.githubStatus).toHaveBeenCalledTimes(2);
+  expect(knownAccount()).toEqual({ setUp: true, connected: true, login: "octocat" });
+});
+
+test("the pull requests store's first Ready answer while the account is unknown reads it, once; known, it is not read", async () => {
+  commands.githubStatus.mockResolvedValue(status("octocat"));
+  accountSaid("Ready");
+  accountSaid("Ready");
+  await settle();
+  expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+  expect(knownAccount()?.login).toBe("octocat");
+  accountSaid("Ready");
+  await settle();
+  expect(commands.githubStatus).toHaveBeenCalledTimes(1);
+  // Nothing is read for an answer that is not Ready.
+  resetAccountForTests();
+  accountSaid("ConnectAgain");
+  await settle();
+  expect(commands.githubStatus).toHaveBeenCalledTimes(1);
 });

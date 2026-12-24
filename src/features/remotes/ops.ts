@@ -257,6 +257,13 @@ export const pushRepo = (
   );
 
 /**
+ * Deletes branch `name` on remote `remote` of `repoId`, leased on `oid`, running under
+ * `label`: a push, so it is an operation like one (progress, Cancel). Cannot be undone.
+ */
+export const deleteRemoteBranchRepo = (repoId: RepoId, label: string, remote: string, name: string, oid: string) =>
+  repoOp("Push", repoId, label, (opId) => commands.deleteRemoteBranch(repoId, remote, name, oid, opId));
+
+/**
  * Pushes tag `name` of `repoId` to the active remote (a default only), never forced: a Push step that cannot
  * be undone and ends undo for the steps before it. A tag the remote refuses is the core's
  * failure, in Git's words.

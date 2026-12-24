@@ -223,6 +223,12 @@ test("a notice's message shows invisible characters as code points, and is bound
   expect(oneLine("a\nb\tc\u2066d")).toBe("a[U+000A]b[U+0009]c[U+2066]d");
 });
 
+test("oneLine is idempotent: a name already made one line is unchanged by a second pass", () => {
+  for (const name of ["a\nb\tc\u2066d", "feat\u202Eevil", "\u0000\u200b\u2028\ufeffx", "[U+202E] plain", "main"]) {
+    expect(oneLine(oneLine(name))).toBe(oneLine(name));
+  }
+});
+
 test("an open entry shows its command, then its output, as text that can be copied", async () => {
   commands.oplogList.mockResolvedValue([entry(1, { command: "git status", output: "clean" }), entry(2, { command: "git fetch", output: "" })]);
   render(<OpLogPanel repoId={null} />);

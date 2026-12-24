@@ -326,6 +326,7 @@ pub async fn unset_upstream(
 /// `seen_oid`, the commit the interface showed for `REMOTE/NAME`: refused as stale when this
 /// repository's copy is no longer there, and by Git when the remote's branch moved. Refused
 /// for `HEAD` and for a remote or name that is not, byte for byte, listed. Cannot be undone.
+/// A network push like [`push_branch`]: operation `op_id`, with progress and Cancel.
 #[tauri::command]
 pub async fn delete_remote_branch(
     app: AppHandle,
@@ -334,9 +335,20 @@ pub async fn delete_remote_branch(
     remote: String,
     name: String,
     seen_oid: String,
+    op_id: String,
 ) -> Result<(), CoreError> {
+    let op = state.op_begin(&op_id)?;
     let writer = state.writer(id)?;
-    let result = writer.delete_remote_branch(&remote, &name, &seen_oid).await;
+    let result = writer
+        .delete_remote_branch(
+            Some(op.id()),
+            &remote,
+            &name,
+            &seen_oid,
+            op_progress(&app, &op_id),
+            op.cancel_token(),
+        )
+        .await;
     after_push(&app, id, result.is_ok());
     result
 }

@@ -28,7 +28,7 @@ use memegit_core::oplog::OpLog;
 use memegit_core::platform::locate_git;
 use memegit_core::prompt::{PromptAsker, PromptContext, PromptEvent, PromptHub, PromptOperation};
 use memegit_core::write::net::{NetPlan, NetRun, NetTarget, net_plan};
-use memegit_core::write::runner::{Prompts, SIGN_IN_FAILED};
+use memegit_core::write::runner::{PUSH_DENIED, Prompts, SIGN_IN_FAILED};
 use memegit_core::write::{CancelToken, EnvSource, GitCmd, GitOutput, GitRunner};
 use memegit_core::{CoreError, ErrorKind};
 
@@ -629,6 +629,91 @@ fn a_token_github_refuses_after_the_answer_ends_with_the_notice_and_nothing_of_g
     assert_eq!(err.kind, ErrorKind::GitFailed);
     // The sign-in was not dropped on Git's word: the source still gives the token.
     assert!(s.connected.load(Ordering::SeqCst));
+}
+
+/// A stand-in for Git's transport that prints each of `lines` on standard error and fails
+/// as Git does, after the run's question was answered with the token (when `ask`).
+fn failing_after_lines(ask: bool, lines: &[&str]) -> GitCmd {
+    let asking = if ask {
+        "printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill > /dev/null; "
+    } else {
+        ""
+    };
+    let printed: String = lines
+        .iter()
+        .map(|l| format!("echo \"{l}\" >&2; "))
+        .collect();
+    let alias = format!("alias.t=!f() {{ {asking}{printed}exit 128; }}; f");
+    GitCmd::new(["-c".to_string(), alias, "t".to_string()])
+}
+
+/// What GitHub prints, through Git, when a signed-in account may not push to a repository.
+const PERMISSION_DENIED: [&str; 2] = [
+    "remote: Permission to o/r.git denied to someone.",
+    "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403",
+];
+
+/// An answered push GitHub refuses for want of permission ends as `GitFailed` with the
+/// app's sentence pointing to `Fork on GitHub…`, and nothing of Git's; any other 403 on an
+/// answered run stays `SignInFailed`, and so does a fetch with the permission line.
+#[test]
+fn a_push_github_refuses_for_want_of_permission_points_to_a_fork_not_to_connecting() {
+    let s = setup(&[]);
+    let plan = block_on(s.stand_in(NetRun::Push));
+    let err = block_on(s.run_in(
+        s.repo.path(),
+        plan.apply(failing_after_lines(true, &PERMISSION_DENIED)),
+        PromptOperation::Push,
+    ))
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert_eq!(err.message, PUSH_DENIED);
+    assert_eq!(
+        PUSH_DENIED,
+        "GitHub refused this push: your account cannot write to this repository. Fork it \
+         with Fork on GitHub\u{2026} on the remote's menu, then push to your fork."
+    );
+    assert_eq!(err.detail, None, "nothing of Git's");
+    assert!(err.log_entry.is_some());
+    s.assert_no_dialog();
+    s.assert_nowhere(&[err.message]);
+    assert!(s.connected.load(Ordering::SeqCst));
+
+    // A 403 without the permission line: an organisation that restricts apps.
+    let s = setup(&[]);
+    let plan = block_on(s.stand_in(NetRun::Push));
+    let err = block_on(s.run_in(
+        s.repo.path(),
+        plan.apply(failing_after_lines(true, &PERMISSION_DENIED[1..])),
+        PromptOperation::Push,
+    ))
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::SignInFailed, "{err:?}");
+    assert_eq!(err.message, SIGN_IN_FAILED);
+
+    // A fetch with the permission line stays as it was: the 403 makes it `SignInFailed`.
+    let s = setup(&[]);
+    let plan = block_on(s.stand_in(NetRun::Fetch));
+    let err = block_on(s.run_in(
+        s.repo.path(),
+        plan.apply(failing_after_lines(true, &PERMISSION_DENIED)),
+        PromptOperation::Fetch,
+    ))
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::SignInFailed, "{err:?}");
+    assert_eq!(err.detail, None);
+
+    // A push that was not answered: Git's own words, as today.
+    let s = setup(&[]);
+    let plan = block_on(s.stand_in(NetRun::Push));
+    let err = block_on(s.run_in(
+        s.repo.path(),
+        plan.apply(failing_after_lines(false, &PERMISSION_DENIED)),
+        PromptOperation::Push,
+    ))
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert_ne!(err.message, PUSH_DENIED);
 }
 
 #[test]

@@ -38,9 +38,14 @@ export function closeConnect(): void {
   if (asked !== null) set(null);
 }
 
+/** What the dialog was asked with; null while not asked for. */
+export function connectAsk(): ConnectAsk | null {
+  return asked;
+}
+
 /** What the dialog was asked with, re-rendering when it changes; null while not asked for. */
 export function useConnectAsk(): ConnectAsk | null {
-  return useSyncExternalStore(subscribe, () => asked);
+  return useSyncExternalStore(subscribe, connectAsk);
 }
 
 /**

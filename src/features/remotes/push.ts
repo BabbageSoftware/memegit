@@ -146,8 +146,9 @@ function offerForce(
             : null;
       // Withdrawn when the subject moves: HEAD is no longer on the source (for the current
       // branch), the source moved, or the remote-tracking branch moved; and when where the
-      // push goes may have changed: the active remote, or the branch's configured upstream
-      // (remote or branch).
+      // push goes may have changed: the branch's configured upstream (remote or branch). The
+      // inputs still hold the active remote too, so a change of it also withdraws the offer,
+      // though it no longer decides where a push with an upstream goes.
       const still = (now: Refs_Serialize) =>
         tip(now) === local &&
         (now.remotes.find((r) => r.name === target.tracking)?.oid ?? null) === lease &&

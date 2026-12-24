@@ -16,7 +16,8 @@ use crate::write::history_ops::refused;
 use crate::write::net::{NetRun, NetTarget, net_plan};
 use crate::write::progress::{Progress, Throttle, parse_line};
 use crate::write::remote_ops::{
-    NO_PROGRAM_TRANSPORTS, is_usable_remote, remote_addresses, remote_names,
+    NO_PROGRAM_TRANSPORTS, kept_remote, listed_remote, may_hold_a_secret, remote_addresses,
+    remote_names,
 };
 use crate::write::worktree_ops::checked_out_elsewhere;
 use crate::write::{CancelToken, GitCmd, RepoWriter};
@@ -39,6 +40,20 @@ pub fn pr_branch(number: u32) -> String {
     format!("pr/{number}")
 }
 
+/// The refusal of a pull request's checkout whose branch `head` on `remote` is still not
+/// there after a fetch. A remote name that could hold a secret ([`may_hold_a_secret`]) is
+/// not quoted.
+pub fn not_fetched(remote: &str, head: &str) -> String {
+    if may_hold_a_secret(remote) {
+        format!(
+            "The branch {head} of this pull request is not fetched. Fetch its remote, then try \
+             again."
+        )
+    } else {
+        format!("{remote}/{head} is not fetched. Fetch {remote}, then try again.")
+    }
+}
+
 impl RepoWriter {
     /// Fetches from `remote` (a name `git remote` lists) what a pull request's checkout
     /// needs: its branches (`fetch --prune --progress -- REMOTE`, as the toolbar's Fetch),
@@ -56,11 +71,7 @@ impl RepoWriter {
     ) -> Result<()> {
         let args = match what {
             PrFetch::Remote => StepArgs::Remote {
-                name: if is_usable_remote(remote) {
-                    remote.into()
-                } else {
-                    String::new()
-                },
+                name: kept_remote(remote),
             },
             PrFetch::Head(number) => StepArgs::PullHead { number },
         };
@@ -70,9 +81,7 @@ impl RepoWriter {
         };
         self.step_cancellable(spec, cancel, async |turn| {
             let remotes = remote_names(turn, cancel).await?;
-            if !is_usable_remote(remote) || !remotes.iter().any(|r| r == remote) {
-                return Err(refused(format!("There is no remote named {remote:?}.")));
-            }
+            listed_remote(&remotes, remote)?;
             let refspec;
             let mut args: Vec<&str> = NO_PROGRAM_TRANSPORTS.to_vec();
             match what {

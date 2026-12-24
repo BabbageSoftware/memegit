@@ -37,7 +37,7 @@
  * the core takes. A pull request created asks the pull requests' list again.
  */
 import { useEffect, useId, useRef, useState } from "react";
-import { commands, type Label_Serialize as Label, type PrPrepare_Serialize as PrPrepare, type RepoId } from "../../ipc/bindings";
+import { commands, type Label_Serialize as Label, type PrPrepare_Serialize as PrPrepare, type PullParent_Serialize as PullParent, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
@@ -152,7 +152,13 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
   // A fork's parent, as the pull requests' list holds it; the list is asked for when none is held.
   const held = useHeldList(repoId);
   const listed = held.shown.kind === "listed" ? held.shown.list : null;
-  const parent = listed?.parent ?? null;
+  // Latched: the parent the dialog has seen is never dropped while it is open (a list gone
+  // unknown does not move the pull request back to the fork); one that first arrives after
+  // the person changed the form shows up with the fork kept chosen.
+  const [seen, setSeen] = useState<{ parent: PullParent; fork: string } | null>(() =>
+    listed?.parent ? { parent: listed.parent, fork: listed.repo_key } : null,
+  );
+  const parent = seen?.parent ?? null;
   const [toFork, setToFork] = useState(false);
   const intoParent = parent !== null && !toFork;
   useEffect(() => {
@@ -175,6 +181,22 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
       alive.current = false;
     };
   }, []);
+
+  // What the form opened with, to tell whether the person has changed it.
+  const [opened] = useState(() => ({ into: into[0] ?? null, title }));
+  const changed =
+    (into[0] ?? null) !== opened.into ||
+    title !== opened.title ||
+    body !== "" ||
+    reviewers.length > 0 ||
+    assignees.length > 0 ||
+    labels.length > 0 ||
+    draft;
+  useEffect(() => {
+    if (!listed?.parent) return;
+    if (seen === null && changed) setToFork(true);
+    setSeen({ parent: listed.parent, fork: listed.repo_key });
+  }, [listed]);
 
   const own = login?.toLowerCase() ?? null;
   const reviewerList: PickState<string> =
@@ -253,12 +275,12 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
             <span className="truncate font-mono text-xs">{oneLine(branch)}</span>
             {remoteBranch !== branch && <span className="text-xs text-fg-muted">{t.asOn(remoteBranch, remote)}</span>}
           </div>
-          {parent !== null && listed !== null && (
+          {seen !== null && (
             <label className="flex flex-col gap-1">
               <span className="text-xs text-fg-muted">{INTO_REPOSITORY}</span>
               <select value={toFork ? "fork" : "parent"} disabled={locked} onChange={(e) => setToFork(e.target.value === "fork")} className={field}>
-                <option value="parent">{`${oneLine(parent.owner)}/${oneLine(parent.name)}`}</option>
-                <option value="fork">{oneLine(listed.repo_key)}</option>
+                <option value="parent">{`${oneLine(seen.parent.owner)}/${oneLine(seen.parent.name)}`}</option>
+                <option value="fork">{oneLine(seen.fork)}</option>
               </select>
             </label>
           )}

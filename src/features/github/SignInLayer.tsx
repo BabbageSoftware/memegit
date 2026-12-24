@@ -19,11 +19,8 @@
  * cannot be listened to, the others are stopped too and the failure is logged.
  */
 import { lazy, Suspense, useEffect } from "react";
-import { commands, events, type RepoId } from "../../ipc/bindings";
-import { toCoreError } from "../../ipc/errors";
-import { notifyError } from "../oplog/Notice";
+import { events, type RepoId } from "../../ipc/bindings";
 import { addNotification } from "../notify/store";
-import { tellAccount } from "./account";
 import { closeConnect, connectAction, useConnectAsk } from "./connect";
 
 // Loaded when first opened: not part of the first paint.
@@ -66,10 +63,9 @@ export function SignInLayer() {
     <Suspense fallback={null}>
       <ConnectDialog
         onConnected={() => {
+          // The dialog reads the account (its login) itself.
           closeConnect();
           ask.onConnected();
-          // Connected: the login the profile button shows is read.
-          commands.githubStatus().then(tellAccount, (e) => notifyError(toCoreError(e)));
         }}
         onClose={closeConnect}
       />

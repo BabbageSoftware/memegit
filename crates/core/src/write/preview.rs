@@ -265,7 +265,7 @@ impl PreviewKey {
                 "push --progress --porcelain --no-follow-tags --set-upstream --force-with-lease=<lease> -- <remote> <refspec>"
             ),
             PreviewKey::DeleteRemoteBranch => remote!(
-                "push --porcelain --force-with-lease=refs/heads/<name>:<commit> -- <remote> \
+                "push --progress --porcelain --force-with-lease=refs/heads/<name>:<commit> -- <remote> \
                  :refs/heads/<name>"
             ),
             PreviewKey::Clone => remote!("clone --progress -- <url> <folder>"),

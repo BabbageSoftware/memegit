@@ -151,13 +151,13 @@ async fn delete_a_remote_branch() {
     let seen = local.git(&["rev-parse", "refs/remotes/origin/old"]);
     let (writer, oplog) = local.writer();
     writer
-        .delete_remote_branch("origin", "old", &seen)
+        .delete_remote_branch(None, "origin", "old", &seen, |_| {}, &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(
         logged(&oplog, " push "),
         [format!(
-            "{SAFE} push --porcelain --force-with-lease=refs/heads/old:{seen} -- origin \
+            "{SAFE} push --progress --porcelain --force-with-lease=refs/heads/old:{seen} -- origin \
              :refs/heads/old"
         )]
     );

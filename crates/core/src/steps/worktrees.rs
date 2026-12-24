@@ -16,7 +16,7 @@ use crate::read::worktrees;
 use crate::steps::engine::{PlanCtx, Planned, Refusal};
 use crate::steps::refs::{
     Shared, WorktreeRecord, action, all, current_status, data, failed, git, line,
-    no_branch_settings, not_supported, nothing_to_check, planned, ref_at, short,
+    no_branch_settings, not_supported, nothing_to_check, planned, ref_at,
 };
 use crate::steps::spec::StepArgs;
 use crate::write::preview::PreviewKey;
@@ -206,10 +206,7 @@ pub(super) fn undo_remove(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
                 ));
             }
             notes.push(format!("branch {name}: {id}"));
-            lines.push(line(format!(
-                "Brings back the branch {name} at {}, with its settings.",
-                short(&id)
-            )));
+            lines.push(line(super::refs::brings_back(name, &id, &ctx.before.refs)));
         }
         Some(name) => {
             let full = format!("refs/heads/{name}");
