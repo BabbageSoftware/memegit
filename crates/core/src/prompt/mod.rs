@@ -44,6 +44,10 @@ pub enum SignInNotice {
     /// GitHub is not connected (or the Keychain gave no token): the run is started as
     /// before, with the person's own credential helpers and prompts.
     NotConnected,
+    /// A push that would otherwise be answered, but the repository's hooks folder holds a
+    /// `pre-push` or `reference-transaction` hook, a program that runs inside the push:
+    /// the push is started as before.
+    PushHooks,
 }
 
 /// How long a prompt waits for the person before it is cancelled. The helper gives

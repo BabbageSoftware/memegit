@@ -138,6 +138,18 @@ pub struct GithubSignInNeeded {
     pub op_id: Option<String>,
 }
 
+/// The GitHub sign-in will not answer pushes for repository `id` because its hooks folder
+/// holds a `pre-push` or `reference-transaction` hook, a program that runs inside a push.
+/// Sent before a foreground push to an eligible `https://github.com/…` address starts, at
+/// most once per repository per app run; the push goes on as before. Carries nothing from
+/// Git or from the address. The interface says: `This repository runs its own program when
+/// you push. memegit will not use your GitHub sign-in for pushes here.`
+#[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
+pub struct GithubSignInPushBlocked {
+    pub id: Option<RepoId>,
+    pub op_id: Option<String>,
+}
+
 /// Every event the interface can listen to.
 pub fn all() -> tauri_specta::Events {
     tauri_specta::collect_events![
@@ -146,6 +158,7 @@ pub fn all() -> tauri_specta::Events {
         FetchStatusChanged,
         GithubSignInBlocked,
         GithubSignInNeeded,
+        GithubSignInPushBlocked,
         GraphProgress,
         OpLogAdded,
         OpProgress,

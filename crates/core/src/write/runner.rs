@@ -52,6 +52,11 @@ const ASKPASS_TOKEN: &str = "MEMEGIT_ASKPASS_TOKEN";
 pub const SIGN_IN_FAILED: &str = "memegit could not sign in to GitHub for this run. Connect \
                                   again, or ask the organisation to allow memegit.";
 
+/// What Git prints when the server refused the credential it was given: a sign-in run
+/// answered with the token that then fails with either ends as `SignInFailed` (a revoked
+/// token, an organisation that restricts apps). The sign-in itself is kept.
+const SIGN_IN_REJECTED: [&str; 2] = ["Authentication failed", "returned error: 403"];
+
 /// How long output is still read after `git` exits, for a background process
 /// that inherited its pipes and keeps them open.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
@@ -291,8 +296,9 @@ impl GitRunner {
     /// `GitFailed` (stderr in `detail`) when the exit code is not in `ok_codes`;
     /// `PromptRefused` instead when a credential prompt of this command was
     /// cancelled or timed out; `SignInFailed` instead, with no text of Git's, when the
-    /// command is a sign-in run and one of its questions was refused (see
-    /// [`SIGN_IN_FAILED`]); `Cancelled` when `cancel` fires first; `Io` when
+    /// command is a sign-in run and one of its questions was refused, or it was answered
+    /// and Git says the server refused the credential (`Authentication failed`, `returned
+    /// error: 403`) (see [`SIGN_IN_FAILED`]); `Cancelled` when `cancel` fires first; `Io` when
     /// `git` cannot start.
     pub async fn run(
         &self,
@@ -466,8 +472,11 @@ impl GitRunner {
                 log_entry: entry.unwrap_or(0),
             });
         }
-        if token.as_ref().is_some_and(|t| t.sign_in_refused()) {
-            // Nothing of Git's: its words about a refused question are not the reason.
+        let rejected = token.as_ref().is_some_and(|t| t.sign_in_answered())
+            && SIGN_IN_REJECTED.iter().any(|words| stderr.contains(words));
+        if rejected || token.as_ref().is_some_and(|t| t.sign_in_refused()) {
+            // Nothing of Git's: its words about a refused question, or about GitHub refusing
+            // the token, are not what the person needs.
             return Err(CoreError {
                 kind: ErrorKind::SignInFailed,
                 message: SIGN_IN_FAILED.to_string(),

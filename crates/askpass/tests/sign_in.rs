@@ -353,6 +353,9 @@ fn a_hook_asking_after_the_runs_one_answer_gets_nothing() {
         s.work.join("second.txt"),
         s.work.join("code.txt"),
     );
+    // Installed after the decision: with it in place the push would not be eligible
+    // (`sign_in_plan.rs`). This checks the hub alone, should a program inside a sign-in run
+    // ask anyway.
     // The hook first asks as Git's connection would (spending the run's one answer), then
     // runs the prompt helper itself with the exact question.
     s.repo.hook(
@@ -542,4 +545,85 @@ fn traces_injected_settings_and_key_logs_are_removed_and_the_token_is_in_no_envi
     let events: Vec<String> = s.events().iter().map(|e| format!("{e:?}")).collect();
     s.assert_nowhere(&events);
     assert!(events.is_empty(), "{events:?}");
+}
+
+/// A stand-in for Git's transport: answered with the token (it asks Git's question through
+/// `git credential fill`, unless `ask` is false), then prints `words` and fails as Git does.
+fn failing_after(ask: bool, words: &str) -> GitCmd {
+    let asking = if ask {
+        "printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill > /dev/null; "
+    } else {
+        ""
+    };
+    let alias = format!("alias.t=!f() {{ {asking}echo \"{words}\" >&2; exit 128; }}; f");
+    GitCmd::new(["-c".to_string(), alias, "t".to_string()])
+}
+
+#[test]
+fn a_token_github_refuses_after_the_answer_ends_with_the_notice_and_nothing_of_gits() {
+    for words in [
+        "fatal: Authentication failed for 'https://github.com/o/r/'",
+        "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403",
+    ] {
+        let s = setup(&[]);
+        let plan = block_on(s.stand_in(NetRun::Fetch));
+        let err = block_on(s.run_in(
+            s.repo.path(),
+            plan.apply(failing_after(true, words)),
+            PromptOperation::Fetch,
+        ))
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::SignInFailed, "{words}");
+        assert_eq!(err.message, SIGN_IN_FAILED);
+        assert_eq!(err.detail, None, "nothing of Git's");
+        assert!(err.log_entry.is_some());
+        s.assert_no_dialog();
+        s.assert_nowhere(&[err.message]);
+    }
+
+    // Answered, then any other failure: Git's own, as today.
+    let s = setup(&[]);
+    let plan = block_on(s.stand_in(NetRun::Fetch));
+    let err = block_on(s.run_in(
+        s.repo.path(),
+        plan.apply(failing_after(
+            true,
+            "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com",
+        )),
+        PromptOperation::Fetch,
+    ))
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert!(
+        err.message.contains("Could not resolve host"),
+        "{}",
+        err.message
+    );
+
+    // Not answered (nothing asked): Git's words about authentication stay Git's.
+    let s = setup(&[]);
+    let plan = block_on(s.stand_in(NetRun::Fetch));
+    let err = block_on(s.run_in(
+        s.repo.path(),
+        plan.apply(failing_after(
+            false,
+            "fatal: Authentication failed for 'https://github.com/o/r/'",
+        )),
+        PromptOperation::Fetch,
+    ))
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    // And a run that is not a sign-in run is never mapped.
+    let err = block_on(s.run_in(
+        s.repo.path(),
+        failing_after(
+            false,
+            "fatal: Authentication failed for 'https://github.com/o/r/'",
+        ),
+        PromptOperation::Fetch,
+    ))
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    // The sign-in was not dropped on Git's word: the source still gives the token.
+    assert!(s.connected.load(Ordering::SeqCst));
 }

@@ -585,6 +585,7 @@ export const events = {
 	fetchStatusChanged: makeEvent<FetchStatusChanged_Serialize, FetchStatusChanged_Deserialize>("fetch-status-changed"),
 	githubSignInBlocked: makeEvent<GithubSignInBlocked_Serialize, GithubSignInBlocked_Deserialize>("github-sign-in-blocked"),
 	githubSignInNeeded: makeEvent<GithubSignInNeeded_Serialize, GithubSignInNeeded_Deserialize>("github-sign-in-needed"),
+	githubSignInPushBlocked: makeEvent<GithubSignInPushBlocked_Serialize, GithubSignInPushBlocked_Deserialize>("github-sign-in-push-blocked"),
 	graphProgress: makeEvent<GraphProgress_Serialize, GraphProgress_Deserialize>("graph-progress"),
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
 	opProgress: makeEvent<OpProgress_Serialize, OpProgress_Deserialize>("op-progress"),
@@ -1494,6 +1495,42 @@ export type GithubSignInNeeded_Serialize = {
 	op_id: string | null,
 };
 
+/**
+ *  The GitHub sign-in will not answer pushes for repository `id` because its hooks folder
+ *  holds a `pre-push` or `reference-transaction` hook, a program that runs inside a push.
+ *  Sent before a foreground push to an eligible `https://github.com/…` address starts, at
+ *  most once per repository per app run; the push goes on as before. Carries nothing from
+ *  Git or from the address. The interface says: `This repository runs its own program when
+ *  you push. memegit will not use your GitHub sign-in for pushes here.`
+ */
+export type GithubSignInPushBlocked = GithubSignInPushBlocked_Serialize | GithubSignInPushBlocked_Deserialize;
+
+/**
+ *  The GitHub sign-in will not answer pushes for repository `id` because its hooks folder
+ *  holds a `pre-push` or `reference-transaction` hook, a program that runs inside a push.
+ *  Sent before a foreground push to an eligible `https://github.com/…` address starts, at
+ *  most once per repository per app run; the push goes on as before. Carries nothing from
+ *  Git or from the address. The interface says: `This repository runs its own program when
+ *  you push. memegit will not use your GitHub sign-in for pushes here.`
+ */
+export type GithubSignInPushBlocked_Deserialize = {
+	id?: RepoId | null,
+	op_id?: string | null,
+};
+
+/**
+ *  The GitHub sign-in will not answer pushes for repository `id` because its hooks folder
+ *  holds a `pre-push` or `reference-transaction` hook, a program that runs inside a push.
+ *  Sent before a foreground push to an eligible `https://github.com/…` address starts, at
+ *  most once per repository per app run; the push goes on as before. Carries nothing from
+ *  Git or from the address. The interface says: `This repository runs its own program when
+ *  you push. memegit will not use your GitHub sign-in for pushes here.`
+ */
+export type GithubSignInPushBlocked_Serialize = {
+	id: RepoId | null,
+	op_id: string | null,
+};
+
 /**  What the interface is told about the sign-in. */
 export type GithubStatus = GithubStatus_Serialize | GithubStatus_Deserialize;
 
@@ -2267,7 +2304,9 @@ export type PrRefresh_Serialize = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "RebaseInteractive" | "RebaseInteractiveRoot" | "CherryPick" | "CherryPickRun" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "MergeTool" | "MergeToolNoBackup" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete";
+export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "RebaseInteractive" | "RebaseInteractiveRoot" | "CherryPick" | "CherryPickRun" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "MergeTool" | "MergeToolNoBackup" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete" | 
+/**  The second run of a clone the GitHub sign-in answers: its files checked out. */
+"CloneCheckout";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {

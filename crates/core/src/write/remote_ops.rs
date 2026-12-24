@@ -152,6 +152,8 @@ async fn clone_claiming(
     )
     .await
     .apply(GitCmd::new(args));
+    // A clone the sign-in answers checks its files out in a second, plain run.
+    let check_out = cmd.sign_in;
     cmd.remote_addresses = vec![url.as_str().to_string()];
     let (cmd, pacer) = with_progress(cmd, on_progress);
     let context = PromptContext {
@@ -166,11 +168,18 @@ async fn clone_claiming(
         },
     };
     on_start(&url);
+    let checkout_context = context.clone();
     let result = runner.run(parent, cmd, context, cancel).await;
     flush(&pacer);
     let mut err = match result {
         // A finished clone is kept even if it cannot be opened: the error says why.
-        Ok(_) => return Repo::open(&dest),
+        Ok(_) => {
+            if check_out {
+                crate::write::net::check_out_cloned(runner, &dest, checkout_context, cancel)
+                    .await?;
+            }
+            return Repo::open(&dest);
+        }
         Err(err) => err,
     };
     let target = dest.clone();

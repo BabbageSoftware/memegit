@@ -28,14 +28,30 @@
 //! as the run will be. An eligible plan carries [`sign_in_settings`], the arguments of its
 //! kind, the removal of [`SIGN_IN_ENV_REMOVE`] and the sign-in mark. A plain plan may carry
 //! a notice ([`SignInNotice`]) the runner raises before a foreground run: not connected
-//! (condition 1 failed for an eligible address), or the repository's settings (only
-//! condition 3 failed).
+//! (condition 1 failed for an eligible address), the repository's settings (conditions 1
+//! and 2 passed, condition 3 failed), or the push hooks (below).
+//!
+//! No program other than Git's own transport may ask inside a sign-in run:
+//!
+//! - A fetch runs no hook (`core.hooksPath=/dev/null`) and no submodule fetch.
+//! - A push is not eligible when the effective hooks folder (as `git rev-parse --git-path
+//!   hooks` resolves it: `core.hooksPath` from any scope, else the common Git folder's
+//!   `hooks`) holds an entry named `pre-push` or `reference-transaction`, executable or
+//!   not: those run inside the push. Checked after conditions 1 and 2, with condition 3
+//!   (whose notice wins when both fail).
+//! - A clone runs with `--no-checkout`, `--no-recurse-submodules` and no hooks, so no
+//!   filter or hook runs inside it; [`check_out_cloned`] then checks the files out in a
+//!   second, plain run (the person's own helpers and prompts).
 
 use std::path::Path;
 
-use crate::prompt::SignInNotice;
+use crate::prompt::{PromptContext, SignInNotice};
 use crate::write::github_remote::GithubRemote;
-use crate::write::{GitCmd, GitRunner};
+use crate::write::{CancelToken, GitCmd, GitRunner};
+use crate::{CoreError, Result};
+
+/// The hooks that run inside a push; either in the hooks folder keeps a push plain.
+const PUSH_HOOKS: [&str; 2] = ["pre-push", "reference-transaction"];
 
 /// The kind of run that talks to a server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,7 +192,83 @@ pub async fn net_plan(
             ..NetPlan::default()
         };
     }
+    if run == NetRun::Push {
+        match runs_push_hooks(runner, cwd, &remove).await {
+            Some(false) => {}
+            Some(true) => {
+                return NetPlan {
+                    notice: Some(SignInNotice::PushHooks),
+                    ..NetPlan::default()
+                };
+            }
+            // The hooks folder could not be told: started as before.
+            None => return NetPlan::default(),
+        }
+    }
     sign_in_plan(run, &addresses)
+}
+
+/// Whether the hooks folder Git uses in `cwd` (with the environment a run gets, less
+/// `remove`) holds an entry named as one of [`PUSH_HOOKS`]; `None` when Git cannot say.
+async fn runs_push_hooks(runner: &GitRunner, cwd: &Path, remove: &[String]) -> Option<bool> {
+    let (code, out) = runner
+        .probe(cwd, &["rev-parse", "--git-path", "hooks"], remove)
+        .await?;
+    if code != 0 {
+        return None;
+    }
+    let text = String::from_utf8(out).ok()?;
+    let folder = cwd.join(text.strip_suffix('\n').unwrap_or(&text));
+    Some(
+        PUSH_HOOKS
+            .iter()
+            .any(|hook| std::fs::symlink_metadata(folder.join(hook)).is_ok()),
+    )
+}
+
+/// The words a checkout after a sign-in clone fails with; Git's own message is its detail.
+fn not_checked_out(dest: &Path) -> String {
+    format!(
+        "The repository was cloned into {}, but its files could not be checked out.",
+        dest.display()
+    )
+}
+
+/// The second run of a clone the sign-in answered (whose first run used `--no-checkout`):
+/// checks the default branch's files out into `dest` with `git reset --hard --quiet`, a
+/// plain run (no plan, no mark: the person's own helpers, prompts, filters and hooks, as
+/// before this work), logged as any run is. Nothing runs when the clone has no commit (an
+/// empty repository). A failure says the repository was cloned and its files were not
+/// checked out, with Git's own message as its detail; the folder is kept.
+pub async fn check_out_cloned(
+    runner: &GitRunner,
+    dest: &Path,
+    context: PromptContext,
+    cancel: &CancelToken,
+) -> Result<()> {
+    match runner
+        .probe(dest, &["rev-parse", "--verify", "--quiet", "HEAD"], &[])
+        .await
+    {
+        Some((0, _)) => {}
+        // No commit: nothing to check out.
+        Some((1, _)) => return Ok(()),
+        _ => {
+            return Err(CoreError::new(
+                crate::ErrorKind::GitFailed,
+                not_checked_out(dest),
+            ));
+        }
+    }
+    let cmd = GitCmd::new(["reset", "--hard", "--quiet"]);
+    runner
+        .run(dest, cmd, context, cancel)
+        .await
+        .map(drop)
+        .map_err(|e| CoreError {
+            message: not_checked_out(dest),
+            ..e
+        })
 }
 
 /// The plan of an eligible `run` whose addresses are `addresses`.
@@ -189,7 +281,12 @@ fn sign_in_plan(run: NetRun, addresses: &[String]) -> NetPlan {
             args.push("--no-recurse-submodules".into());
         }
         NetRun::Push => config.push(("push.recurseSubmodules".into(), "no".into())),
-        NetRun::Clone => {}
+        NetRun::Clone => {
+            // No filter or hook inside the run; the files come in a plain second run.
+            config.push(("core.hooksPath".into(), "/dev/null".into()));
+            args.push("--no-checkout".into());
+            args.push("--no-recurse-submodules".into());
+        }
     }
     NetPlan {
         config,

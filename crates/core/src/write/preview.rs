@@ -5,7 +5,9 @@
 //! text. One exception, decided only when a run starts: a fetch, push or clone the GitHub
 //! sign-in answers (see [`crate::write::net`]) is logged with the sign-in's settings as
 //! more `-c` options after the remote options (and, for a fetch,
-//! `--no-recurse-submodules`); its template shows the run without them. `tests/preview.rs` runs each variant and checks its logged command against its
+//! `--no-recurse-submodules`); its template shows the run without them. Such a clone also
+//! runs `--no-checkout --no-recurse-submodules` and is followed by a second run,
+//! [`PreviewKey::CloneCheckout`]. `tests/preview.rs` runs each variant and checks its logged command against its
 //! template with [`matches`].
 
 use serde::{Deserialize, Serialize};
@@ -119,6 +121,8 @@ pub enum PreviewKey {
     TagCreate,
     PushTag,
     UndoTagDelete,
+    /// The second run of a clone the GitHub sign-in answers: its files checked out.
+    CloneCheckout,
 }
 
 impl PreviewKey {
@@ -226,6 +230,7 @@ impl PreviewKey {
         PreviewKey::TagCreate,
         PreviewKey::PushTag,
         PreviewKey::UndoTagDelete,
+        PreviewKey::CloneCheckout,
     ];
 
     /// The logged command with its variable arguments as placeholders (S1).
@@ -386,6 +391,7 @@ impl PreviewKey {
             PreviewKey::UndoTagDelete => {
                 "git update-ref -m <reason> -d refs/tags/<name> <tag-object>"
             }
+            PreviewKey::CloneCheckout => "git reset --hard --quiet",
         }
     }
 }
@@ -577,6 +583,8 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
     ),
     ("clone", &[PreviewKey::Clone]),
     ("clone_with_start", &[PreviewKey::Clone]),
+    // After a clone the sign-in answered, which ran with `--no-checkout`.
+    ("check_out_cloned", &[PreviewKey::CloneCheckout]),
     ("fetch", &[PreviewKey::Fetch]),
     ("fetch_all", &[PreviewKey::FetchAll]),
     // The toolbar's Fetch, run in the background: no step, no prompt.
@@ -727,13 +735,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 90);
+        assert_eq!(t.len(), 91);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            90
+            91
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }

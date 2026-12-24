@@ -225,6 +225,9 @@ pub fn run() {
                             SignInNotice::NotConnected => {
                                 events::GithubSignInNeeded { id, op_id }.emit(&handle)
                             }
+                            SignInNotice::PushHooks => {
+                                events::GithubSignInPushBlocked { id, op_id }.emit(&handle)
+                            }
                         }
                     }
                 };

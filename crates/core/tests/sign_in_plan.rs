@@ -23,7 +23,7 @@ use memegit_core::prompt::{
     PromptAsker, PromptContext, PromptEvent, PromptHub, PromptOperation, SignInNotice,
 };
 use memegit_core::write::net::{
-    NetPlan, NetRun, NetTarget, SIGN_IN_ENV_REMOVE, is_eligible_address, net_plan,
+    NetPlan, NetRun, NetTarget, SIGN_IN_ENV_REMOVE, check_out_cloned, is_eligible_address, net_plan,
 };
 use memegit_core::write::runner::Prompts;
 use memegit_core::write::{CancelToken, EnvSource, GitCmd, GitRunner};
@@ -172,7 +172,11 @@ fn eligible(run: NetRun, address: &str) -> NetPlan {
             args.push("--no-recurse-submodules".to_string());
         }
         NetRun::Push => config.push(("push.recurseSubmodules".into(), "no".into())),
-        NetRun::Clone => {}
+        NetRun::Clone => {
+            config.push(("core.hooksPath".into(), "/dev/null".into()));
+            args.push("--no-checkout".to_string());
+            args.push("--no-recurse-submodules".to_string());
+        }
     }
     NetPlan {
         config,
@@ -635,4 +639,246 @@ async fn each_notice_is_raised_once_per_repository_before_a_foreground_run_only(
         "{logged:?}"
     );
     drop(s.hub);
+}
+
+/// A push is never a sign-in run when a program of the repository's runs inside it: an
+/// entry named `pre-push` or `reference-transaction` in the hooks folder Git uses (its
+/// own, a local `core.hooksPath`, the person's global one), executable or not. Its notice
+/// is raised once per repository, before a foreground push only; a fetch stays eligible.
+#[tokio::test(flavor = "current_thread")]
+async fn a_push_hook_in_the_hooks_folder_git_uses_keeps_the_push_plain_with_its_notice() {
+    let hooks_notice = notice(SignInNotice::PushHooks);
+    // Git's sample files (`pre-push.sample`) are not hooks.
+    let s = setup();
+    assert!(s.repo.path().join(".git/hooks/pre-push.sample").exists());
+    assert_eq!(s.plan(NetRun::Push).await, eligible(NetRun::Push, GITHUB));
+
+    for hook in ["pre-push", "reference-transaction"] {
+        let s = setup();
+        std::fs::write(
+            s.repo.path().join(".git/hooks").join(hook),
+            "not executable",
+        )
+        .unwrap();
+        assert_eq!(s.plan(NetRun::Push).await, hooks_notice, "{hook}");
+        assert_eq!(s.plan(NetRun::Fetch).await, eligible(NetRun::Fetch, GITHUB));
+    }
+
+    // A local `core.hooksPath`, relative to the working tree (husky's).
+    let s = setup();
+    std::fs::create_dir(s.repo.path().join(".husky")).unwrap();
+    common::write_executable(&s.repo.path().join(".husky/pre-push"), "#!/bin/sh\n");
+    s.repo.git(&["config", "core.hooksPath", ".husky"]);
+    assert_eq!(s.plan(NetRun::Push).await, hooks_notice);
+    // The same folder without the hook: eligible (`core.hooksPath` is not a listed family).
+    std::fs::remove_file(s.repo.path().join(".husky/pre-push")).unwrap();
+    assert_eq!(s.plan(NetRun::Push).await, eligible(NetRun::Push, GITHUB));
+
+    // The person's global `core.hooksPath` (the test's own global file).
+    let s = setup();
+    let global_hooks = s._dir.path().join("global-hooks");
+    std::fs::create_dir(&global_hooks).unwrap();
+    std::fs::write(global_hooks.join("reference-transaction"), "").unwrap();
+    s.repo.git(&[
+        "config",
+        "--global",
+        "core.hooksPath",
+        global_hooks.to_str().unwrap(),
+    ]);
+    assert_eq!(s.plan(NetRun::Push).await, hooks_notice);
+
+    // Both the settings and a hook: the settings' notice wins.
+    let s = setup();
+    std::fs::write(s.repo.path().join(".git/hooks/pre-push"), "").unwrap();
+    s.repo.git(&["config", "http.proxy", "http://127.0.0.1:9"]);
+    assert_eq!(
+        s.plan(NetRun::Push).await,
+        notice(SignInNotice::RepoSettings)
+    );
+    // Not connected: that notice instead.
+    s.connected.store(false, Ordering::SeqCst);
+    assert_eq!(
+        s.plan(NetRun::Push).await,
+        notice(SignInNotice::NotConnected)
+    );
+
+    // Raised once per repository, before a foreground push only.
+    let s = setup();
+    std::fs::write(s.repo.path().join(".git/hooks/pre-push"), "").unwrap();
+    let path = s.repo.path().to_path_buf();
+    s.run_with(s.plan(NetRun::Push).await, Prompts::Refuse, &path)
+        .await;
+    assert!(s.notices().is_empty());
+    for _ in 0..2 {
+        s.run_with(s.plan(NetRun::Push).await, Prompts::Ask, &path)
+            .await;
+    }
+    assert_eq!(
+        s.notices(),
+        [PromptEvent::SignIn {
+            notice: SignInNotice::PushHooks,
+            repo: Some(7),
+            op_id: Some("op-7".into()),
+        }]
+    );
+}
+
+/// What a finished clone looks like, to compare a two-run clone with a normal one.
+fn clone_state(dir: &Path) -> Vec<String> {
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    vec![
+        git(&[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--untracked-files=all",
+        ]),
+        git(&["rev-parse", "HEAD"]),
+        git(&["symbolic-ref", "HEAD"]),
+        git(&["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        // Mode, object and path of every entry the index holds.
+        git(&["ls-files", "--stage"]),
+    ]
+}
+
+fn clone_context() -> PromptContext {
+    PromptContext {
+        op_id: Some("op-c".into()),
+        operation: PromptOperation::Clone,
+        asker: PromptAsker::Clone {
+            folder: "copy".into(),
+            address: GITHUB.into(),
+        },
+    }
+}
+
+/// An eligible clone is two runs: the clone with the plan (`--no-checkout`, no hooks, no
+/// submodules), then a plain `git reset --hard` that checks the files out. Run here
+/// against a LOCAL repository: the plan is decided for the GitHub address, the clone
+/// command goes to a local folder.
+#[tokio::test(flavor = "current_thread")]
+async fn an_eligible_clone_is_the_clone_without_checkout_then_a_plain_checkout() {
+    let s = setup();
+    let source = TestRepo::new();
+    source.write("a.txt", b"a\n");
+    source.write("d/b.txt", b"b\n");
+    source.commit("base");
+    source.git(&["branch", "other"]);
+    let plan = net_plan(&s.runner, None, NetRun::Clone, NetTarget::Address(GITHUB)).await;
+    assert!(plan.sign_in);
+    let parent = s._dir.path().canonicalize().unwrap();
+    let dest = parent.join("copy");
+    let local = source.path().to_str().unwrap().to_string();
+    let cmd = plan.apply(GitCmd::new([
+        "clone",
+        "--progress",
+        "--",
+        local.as_str(),
+        dest.to_str().unwrap(),
+    ]));
+    s.runner
+        .run(&parent, cmd, clone_context(), &CancelToken::new())
+        .await
+        .unwrap();
+    // Nothing checked out by the first run.
+    assert!(!dest.join("a.txt").exists());
+    check_out_cloned(&s.runner, &dest, clone_context(), &CancelToken::new())
+        .await
+        .unwrap();
+    let normal = parent.join("normal");
+    let status = std::process::Command::new("git")
+        .args([
+            "clone",
+            "-q",
+            "--",
+            local.as_str(),
+            normal.to_str().unwrap(),
+        ])
+        .envs(source.isolation_env())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(clone_state(&dest), clone_state(&normal));
+    assert_eq!(std::fs::read(dest.join("d/b.txt")).unwrap(), b"b\n");
+    // Both command lines are in the log.
+    let logged: Vec<String> = s.oplog.list().into_iter().map(|e| e.command).collect();
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    assert!(logged[0].contains(" clone --progress --no-checkout --no-recurse-submodules -- "));
+    assert!(logged[0].contains("-c core.hooksPath=/dev/null"));
+    assert_eq!(logged[1], "git reset --hard --quiet");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_clone_of_an_empty_repository_has_nothing_to_check_out() {
+    let s = setup();
+    let empty = TestRepo::new_bare();
+    let parent = s._dir.path().canonicalize().unwrap();
+    let dest = parent.join("copy");
+    let status = std::process::Command::new("git")
+        .args([
+            "clone",
+            "-q",
+            "--no-checkout",
+            "--",
+            &empty.url(),
+            dest.to_str().unwrap(),
+        ])
+        .envs(empty.isolation_env())
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    check_out_cloned(&s.runner, &dest, clone_context(), &CancelToken::new())
+        .await
+        .unwrap();
+    assert!(s.oplog.list().is_empty(), "no checkout ran");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_checkout_that_fails_says_the_repository_was_cloned_and_keeps_the_folder() {
+    let s = setup();
+    let source = TestRepo::new();
+    source.write("a.txt", b"a\n");
+    source.commit("base");
+    let parent = s._dir.path().canonicalize().unwrap();
+    let dest = parent.join("copy");
+    let status = std::process::Command::new("git")
+        .args([
+            "clone",
+            "-q",
+            "--no-checkout",
+            "--",
+            source.path().to_str().unwrap(),
+            dest.to_str().unwrap(),
+        ])
+        .envs(source.isolation_env())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    // Another Git process holds the index.
+    std::fs::write(dest.join(".git/index.lock"), "").unwrap();
+    let err = check_out_cloned(&s.runner, &dest, clone_context(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, memegit_core::ErrorKind::GitFailed);
+    assert_eq!(
+        err.message,
+        format!(
+            "The repository was cloned into {}, but its files could not be checked out.",
+            dest.display()
+        )
+    );
+    assert!(err.detail.unwrap_or_default().contains("index.lock"));
+    assert!(err.log_entry.is_some());
+    assert!(dest.join(".git").is_dir(), "the folder is kept");
 }

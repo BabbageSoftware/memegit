@@ -59,6 +59,8 @@ struct SignInMark {
     asked: AtomicBool,
     /// A question of the run was refused (not the exact one, not the first, or no token).
     refused: AtomicBool,
+    /// The run's one question was answered with the token.
+    answered: AtomicBool,
 }
 
 struct State {
@@ -323,6 +325,14 @@ impl PromptToken {
             .as_ref()
             .is_some_and(|m| m.refused.load(Ordering::SeqCst))
     }
+
+    /// True once this sign-in token's run was answered with the token. Always false for a
+    /// token that is not a sign-in token.
+    pub fn sign_in_answered(&self) -> bool {
+        self.sign_in
+            .as_ref()
+            .is_some_and(|m| m.answered.load(Ordering::SeqCst))
+    }
 }
 
 impl Drop for PromptToken {
@@ -554,8 +564,9 @@ fn answer_sign_in(inner: &Inner, mark: &SignInMark, text: &[u8], stream: &mut Pr
         return;
     };
     // Dropped at the end of this function, which overwrites it.
-    if super::write_secret_frame(stream, token.expose().as_bytes()).is_err() {
-        mark.refused.store(true, Ordering::SeqCst);
+    match super::write_secret_frame(stream, token.expose().as_bytes()) {
+        Ok(()) => mark.answered.store(true, Ordering::SeqCst),
+        Err(_) => mark.refused.store(true, Ordering::SeqCst),
     }
 }
 
