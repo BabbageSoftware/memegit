@@ -1,14 +1,14 @@
 /**
  * What can be done with something dragged onto a branch.
  *
- * Onto the working row or the current branch's name: the reference menu's and the commit
- * menu's own actions for it, picked by id, so their labels, disabled reasons,
+ * Onto the working row or the current branch's name: the reference menu's, the commit
+ * menu's and the run menu's own actions for it, picked by id, so their labels, disabled reasons,
  * confirmations and undo are the menus' own.
  *
  * Onto another local branch B: two steps, each an existing write with its own receipt and
  * undo, and the entry's words say both. The switch to B (the reference menu's own), then,
  * only if it succeeded, the write the working row's entry makes (merge, rebase,
- * cherry-pick, revert), given revisions captured when the entries were built, never HEAD,
+ * cherry-pick, revert, cherry-pick of a run), given revisions captured when the entries were built, never HEAD,
  * so nothing between the two steps reads stale state. No reset is offered behind a switch.
  * A branch or tag dropped on B also offers merging the current branch C into B, by C's full
  * name as it was when the entries were built.
@@ -20,8 +20,10 @@
  */
 import { MERGE_COMMIT, commitMenuEntries } from "./commitActions";
 import { refMenuEntries } from "./refActions";
+import { RUN_HOLDS_MERGE, runMenuEntries } from "./runActions";
+import { holdsMerge } from "../graph/run";
 import type { Action, Entry } from "./types";
-import { cherryPick, headName, mergeInto, rebaseOnto, revert, short, switchTo, writeLabels, type Workbench } from "../refs/actions";
+import { cherryPick, cherryPickRun, headName, mergeInto, rebaseOnto, revert, short, switchTo, writeLabels, type Workbench } from "../refs/actions";
 import { fullName } from "../refs/RefMenu";
 import type { DragSource } from "../drag/drag";
 import { notifyInfo } from "../oplog/Notice";
@@ -29,6 +31,7 @@ import { notifyInfo } from "../oplog/Notice";
 /** The drop menu's actions, in its order. */
 const REF_PAIR = ["ref.merge", "ref.rebase"];
 const COMMIT_PAIR = ["commit.cherryPick", "commit.revert", "commit.reset.soft", "commit.reset.mixed", "commit.reset.hard"];
+const RUN_PAIR = ["run.cherryPick"];
 
 /** The title of every entry that switches first. */
 const TWO_STEPS = "Two steps: the switch and the action. Each can be undone on its own.";
@@ -38,12 +41,14 @@ const TWO_STEPS = "Two steps: the switch and the action. Each can be undone on i
  * menu's order; disabled ones included.
  */
 export function pairEntries(bench: Workbench, source: DragSource, busy: string | null, target?: { name: string }): Action[] {
-  // A run's entries are not offered yet: a run dropped anywhere opens nothing.
-  if (source.kind === "Run") return [];
   if (target !== undefined && target.name !== headName(bench.refs()?.head)) return switchFirst(bench, source, busy, target.name);
   const entries: Entry[] =
-    source.kind === "Ref" ? refMenuEntries(bench, source.target, busy) : commitMenuEntries(bench, source.commit, busy);
-  const order = source.kind === "Ref" ? REF_PAIR : COMMIT_PAIR;
+    source.kind === "Ref"
+      ? refMenuEntries(bench, source.target, busy)
+      : source.kind === "Commit"
+        ? commitMenuEntries(bench, source.commit, busy)
+        : runMenuEntries(bench, source.run, busy);
+  const order = source.kind === "Ref" ? REF_PAIR : source.kind === "Commit" ? COMMIT_PAIR : RUN_PAIR;
   const actions: Action[] = [];
   for (const id of order) {
     const action = entries.find((e): e is Action => e !== "separator" && e.id === id);
@@ -53,7 +58,7 @@ export function pairEntries(bench: Workbench, source: DragSource, busy: string |
 }
 
 /** The entries for `source` onto local branch `b`, which is not the current one. */
-function switchFirst(bench: Workbench, source: Exclude<DragSource, { kind: "Run" }>, busy: string | null, b: string): Action[] {
+function switchFirst(bench: Workbench, source: DragSource, busy: string | null, b: string): Action[] {
   if (!(bench.refs()?.locals.some((l) => l.name === b) ?? false)) return [];
   /** `second` runs under `secondLabel`, the label its write carries. */
   const entry = (id: string, label: string, why: string | null, secondLabel: string, second: () => Promise<{ ok: boolean } | null>): Action => ({
@@ -79,6 +84,13 @@ function switchFirst(bench: Workbench, source: Exclude<DragSource, { kind: "Run"
       entry("pair.switch.cherryPick", `Switch to ${b}, then cherry-pick ${id}`, why, writeLabels.cherryPick(commit), () => cherryPick(bench, commit)),
       entry("pair.switch.revert", `Switch to ${b}, then revert ${id}`, why, writeLabels.revert(commit), () => revert(bench, commit)),
     ];
+  }
+  if (source.kind === "Run") {
+    // Disabled as the run menu's cherry-pick, except for no commit yet: the switch may lead to one.
+    const run = source.run;
+    const why = holdsMerge(run) ? RUN_HOLDS_MERGE : null;
+    const n = run.commits.length;
+    return [entry("pair.switch.cherryPickRun", `Switch to ${b}, then cherry-pick ${n} commits`, why, writeLabels.cherryPickRun(run), () => cherryPickRun(bench, run))];
   }
   const a = source.target;
   if (a.kind === "Stash" || a.kind === "RemoteRepo" || (a.kind === "Local" && a.name === b)) return [];

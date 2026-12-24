@@ -220,6 +220,24 @@ describe("a run of commits", () => {
     expect(commands.graphRun).toHaveBeenCalledWith(5, oidOf(2), { Row: oidOf(4) });
   });
 
+  test("the run's menu opens for the run and closes", async () => {
+    await selectRun();
+    fireEvent.contextMenu(graph(), { clientX: 400, clientY: at(3) });
+    await frame();
+    const menu = screen.getByRole("menu", { name: "3 commits" });
+    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent)).toEqual([
+      "Cherry-pick 3 commits",
+      "Squash 3 commits…",
+      "Drop 3 commits…",
+      "Rebase interactively from here…",
+      "Copy 3 commit ids",
+    ]);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    // The run stays selected.
+    expect(workspaceContext()!.run!()!.commits).toHaveLength(3);
+  });
+
   test("ws.run() gives the run", async () => {
     await selectRun();
     const run = workspaceContext()!.run!()!;

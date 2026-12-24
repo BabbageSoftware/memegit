@@ -55,6 +55,7 @@ import { closeOnEscape, DiffBar, type CentreShown } from "../diff/DiffBar";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
 import { discardAll } from "../conflicts/drafts";
 import { CommitMenu } from "../graph/CommitMenu";
+import { RunMenu } from "../graph/RunMenu";
 import { GraphCanvas, type GraphHandle, type GraphInfo } from "../graph/GraphCanvas";
 import { GraphHeader } from "../graph/GraphHeader";
 import type { Run } from "../graph/run";
@@ -599,6 +600,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       {menu?.kind === "Commit" && (
         <CommitMenu bench={bench} commit={menu.commit} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />
       )}
+      {menu?.kind === "Run" && <RunMenu bench={bench} run={menu.run} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />}
       {menu?.kind === "Drop" && (
         <DropMenu bench={bench} source={menu.source} at={menu.at} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />
       )}
@@ -618,7 +620,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       {dialog?.kind === "FlowSetup" && <FlowSetupDialog bench={bench} onClose={() => setDialog(null)} />}
       {dialog?.kind === "FlowStart" && <FlowStartDialog key={dialog.flow} bench={bench} flow={dialog.flow} onClose={() => setDialog(null)} />}
       {dialog?.kind === "FlowFinish" && <FlowFinishDialog key={dialog.branch} bench={bench} branch={dialog.branch} refs={refsShown} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "RebaseInteractive" && <RebaseDialog bench={bench} from={dialog.from} ontoName={dialog.ontoName} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "RebaseInteractive" && <RebaseDialog bench={bench} from={dialog.from} ontoName={dialog.ontoName} preset={dialog.preset} onClose={() => setDialog(null)} />}
     </div>
   );
 }

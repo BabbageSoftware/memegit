@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { RebaseList_Serialize as RebaseList } from "../../ipc/bindings";
-import { blocker, changed, edited, initialLines, joinedDefault, lineInfo, messageOf, move, notUtf8, resultText, setAction, setMessage, tidyMessage, toPlan, warningText } from "./plan";
+import { blocker, changed, edited, initialLines, joinedDefault, lineInfo, messageOf, move, NOTHING_LEFT, notUtf8, presetLines, resultText, setAction, setMessage, tidyMessage, toPlan, warningText } from "./plan";
 
 const id = (c: string) => c.repeat(40);
 
@@ -150,5 +150,31 @@ describe("fix round 1", () => {
     expect(notUtf8(setAction(lines, 1, "Squash"), 2)).toBe(true);
     expect(notUtf8(setAction(lines, 2, "Reword"), 2)).toBe(false);
     expect(notUtf8(setAction(lines, 1, "Fixup"), 2)).toBe(false);
+  });
+});
+
+describe("a preset from the run's menu", () => {
+  const actions = (lines: ReturnType<typeof initialLines>) => lines.map((l) => l.action);
+
+  test("Squash on the two newest sets those two and leaves the rest", () => {
+    const lines = presetLines(initialLines(list), { action: "Squash", ids: [id("d"), id("c")] });
+    expect(actions(lines)).toEqual(["Squash", "Squash", "Pick", "Pick"]);
+    expect(edited(lines)).toBe(false);
+  });
+
+  test("Squash naming the oldest line leaves it Pick: it has nothing below to join into", () => {
+    const lines = presetLines(initialLines(list), { action: "Squash", ids: [id("d"), id("c"), id("b"), id("a")] });
+    expect(actions(lines)).toEqual(["Squash", "Squash", "Squash", "Pick"]);
+  });
+
+  test("Drop on all four drops them all, and nothing would be left", () => {
+    const lines = presetLines(initialLines(list), { action: "Drop", ids: [id("d"), id("c"), id("b"), id("a")] });
+    expect(actions(lines)).toEqual(["Drop", "Drop", "Drop", "Drop"]);
+    expect(blocker(list, lines, false)).toBe(NOTHING_LEFT);
+  });
+
+  test("no preset gives the lines as they are", () => {
+    const lines = initialLines(list);
+    expect(presetLines(lines, undefined)).toBe(lines);
   });
 });

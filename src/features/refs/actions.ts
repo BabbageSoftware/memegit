@@ -18,6 +18,8 @@ import type { CoverRequest } from "../steps/store";
 import { gatedWrite } from "../layout/gatedWrite";
 import { oneLine } from "../oplog/text";
 import type { WriteResult } from "../layout/writeGate";
+import { idsOf, type Run } from "../graph/run";
+import type { RebasePreset } from "../rebase/plan";
 
 /** A subject being watched: `signal` aborts when it changes or the workspace closes. */
 export type Watch = { signal: AbortSignal; stop(): void };
@@ -52,8 +54,11 @@ export type DialogRequest =
   | { kind: "FlowStart"; flow: FlowKind }
   /** Finishing the feature, release or hotfix branch `branch`. */
   | { kind: "FlowFinish"; branch: string }
-  /** Rebasing the current branch's commits interactively: from a commit, or onto a reference shown as `ontoName`. */
-  | { kind: "RebaseInteractive"; from: RebaseFrom; ontoName: string | null };
+  /**
+   * Rebasing the current branch's commits interactively: from a commit, or onto a reference
+   * shown as `ontoName`; with `preset`, the listed lines start squashed or dropped.
+   */
+  | { kind: "RebaseInteractive"; from: RebaseFrom; ontoName: string | null; preset?: RebasePreset };
 
 /** What actions need from the workspace they run in. */
 export type Workbench = {
@@ -138,6 +143,7 @@ export const writeLabels = {
   rebase: (name: string) => `Rebasing onto ${name}`,
   cherryPick: (c: CommitTarget) => `Cherry-picking ${short(c.oid)}`,
   revert: (c: CommitTarget) => `Reverting ${short(c.oid)}`,
+  cherryPickRun: (run: Run) => `Cherry-picking ${run.commits.length} commits`,
 };
 
 /** Merges the reference `fullName` (shown as `name`) into HEAD. */
@@ -150,6 +156,10 @@ export const rebaseOnto = (bench: Workbench, onto: string, name: string) =>
 
 export const cherryPick = (bench: Workbench, c: CommitTarget) =>
   op(bench, writeLabels.cherryPick(c), (opId) => commands.cherryPick(bench.repoId, c.oid, opId));
+
+/** Cherry-picks the run's commits onto HEAD: sent newest first, applied oldest first by the core. */
+export const cherryPickRun = (bench: Workbench, run: Run) =>
+  op(bench, writeLabels.cherryPickRun(run), (opId) => commands.cherryPickRun(bench.repoId, idsOf(run), opId));
 
 export const revert = (bench: Workbench, c: CommitTarget) =>
   op(bench, writeLabels.revert(c), (opId) => commands.revert(bench.repoId, c.oid, opId));

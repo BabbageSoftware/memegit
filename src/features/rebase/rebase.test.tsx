@@ -3,7 +3,7 @@
  * what `Rebase` sends, and that it stays quick with 200 lines.
  */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { RebaseList_Serialize as RebaseList } from "../../ipc/bindings";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
@@ -333,4 +333,44 @@ test("Skip of a commit others are joined into says they go with it", async () =>
   await settle();
   expect((confirmMock.mock.calls[0] as unknown as [{ body: string }])[0].body).not.toContain("squashed into it");
   stop();
+});
+
+describe("a preset from the run's menu", () => {
+  const squash = { action: "Squash" as const, ids: [id("d"), id("c"), id("b")] };
+  async function openPreset(preset: { action: "Squash" | "Drop"; ids: string[] }) {
+    commands.rebaseList.mockResolvedValue(LIST);
+    render(<RebaseDialog bench={bench} from={{ Commit: id("a") }} ontoName={null} preset={preset} onClose={onClose} />);
+    await settle();
+  }
+  const actionOf = (r: HTMLElement) => (within(r).getByRole("combobox") as HTMLSelectElement).value;
+
+  test("a squash preset opens with those lines set and the joined message in the oldest's field", async () => {
+    await openPreset(squash);
+    expect(rows().map(actionOf)).toEqual(["Squash", "Squash", "Squash", "Pick"]);
+    const field = screen.getByRole("textbox", { name: "Joined message for aaaaaaa" }) as HTMLTextAreaElement;
+    expect(field.value).toBe("debug printing\n\nAdd login form\n\nwip\n\nFix the typo in the login error\n");
+    expect(screen.getByText("Result: 1 commit.")).toBeTruthy();
+  });
+
+  test("Escape on an untouched preset closes without asking", async () => {
+    await openPreset(squash);
+    key(document.activeElement ?? document.body, "Escape");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  test("Rebase sends the plan with the preset's actions", async () => {
+    commands.rebaseInteractive.mockResolvedValue("Done");
+    await openPreset({ action: "Drop", ids: [id("d"), id("c")] });
+    expect(rows().map(actionOf)).toEqual(["Drop", "Drop", "Pick", "Pick"]);
+    fireEvent.click(rebaseButton());
+    await settle();
+    expect(commands.rebaseInteractive).toHaveBeenCalledTimes(1);
+    expect(commands.rebaseInteractive.mock.calls[0][1].lines).toEqual([
+      { id: id("d"), action: "Drop", message: null },
+      { id: id("c"), action: "Drop", message: null },
+      { id: id("b"), action: "Pick", message: null },
+      { id: id("a"), action: "Pick", message: null },
+    ]);
+  });
 });

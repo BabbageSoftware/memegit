@@ -3,8 +3,8 @@
  * first, then the working changes', the stopped operation's, the running write's
  * cancel, undo of the newest step, adding a remote, fetching every remote, a new worktree, the
  * priority branches' dialog, git flow's set up and starts, the reference pickers (choosing the active
- * remote first), the commit picker of an interactive rebase, the selected commit's, the repositories' and the
- * view's. With no workspace shown, only opening, creating, cloning, Settings and showing the
+ * remote first), the commit picker of an interactive rebase, the selected commit's (the selected run's in
+ * their place while a run is selected), the repositories' and the view's. With no workspace shown, only opening, creating, cloning, Settings and showing the
  * notifications.
  */
 import { flowPalette } from "../flow/flowActions";
@@ -13,6 +13,7 @@ import { remoteOps } from "../remotes/ops";
 import { stepsOf } from "../steps/store";
 import { closeTabAction, notificationsAction, tabBarActions, viewActions } from "./appActions";
 import { commitMenuEntries, commitPickers } from "./commitActions";
+import { runMenuEntries } from "./runActions";
 import type { AppContext, WorkspaceContext } from "./context";
 import { priorityDialogAction, refPickers } from "./refActions";
 import {
@@ -48,7 +49,9 @@ export function paletteActions(app: AppContext | null, ws: WorkspaceContext | nu
   const cancel = write ? [cancelAction(write.label, write.cancelling || (remote?.cancelling ?? false), ws.cancelRunning)] : [];
 
   const selected = ws.selected();
-  const commit = selected ? commitMenuEntries(bench, selected, busy).filter((e): e is Action => e !== "separator") : [];
+  const run = ws.run?.() ?? null;
+  const entries = run ? runMenuEntries(bench, run, busy) : selected ? commitMenuEntries(bench, selected, busy) : [];
+  const commit = entries.filter((e): e is Action => e !== "separator");
 
   const close = app && app.activeId !== null ? [closeTabAction(app.activeId, ws.name, app.closeTab)] : [];
 

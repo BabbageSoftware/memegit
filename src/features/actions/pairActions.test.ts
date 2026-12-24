@@ -13,6 +13,7 @@ const commands = vi.hoisted(() => ({
   rebase: vi.fn(),
   cherryPick: vi.fn(),
   revert: vi.fn(),
+  cherryPickRun: vi.fn(),
 }));
 vi.mock("../../ipc/bindings", () => {
   const quiet = { listen: () => Promise.resolve(() => {}) };
@@ -56,6 +57,9 @@ const tag: DragSource = { kind: "Ref", target: { kind: "Tag", name: "v1", oid: o
 const stash: DragSource = { kind: "Ref", target: { kind: "Stash", index: 0, oid: oid("e"), message: "WIP" } };
 const commitOf = (c: Partial<CommitTarget> = {}): DragSource => ({ kind: "Commit", commit: { oid: oid("d"), summary: "Fix it", isMerge: false, ...c } });
 
+const runCommit = (c: string, row: number, is_merge = false) => ({ oid: oid(c), row, summary: `summary ${c}`, author: "ana", time: 0, is_merge });
+const runOf = (merge = false): DragSource => ({ kind: "Run", run: { anchor: oid("d"), commits: [runCommit("d", 1), runCommit("8", 2, merge), runCommit("7", 3)], capped: false } });
+
 const TITLE = "Two steps: the switch and the action. Each can be undone on its own.";
 /** What a menu shows of an entry; `run` and the ghost's identity aside. */
 const shown = (a: Action) => ({ id: a.id, label: a.label, title: a.title, disabled: a.disabled, ghost: a.ghost, preview: a.preview });
@@ -68,6 +72,7 @@ beforeEach(() => {
   commands.rebase.mockResolvedValue("Done");
   commands.cherryPick.mockResolvedValue("Done");
   commands.revert.mockResolvedValue("Done");
+  commands.cherryPickRun.mockResolvedValue("Done");
 });
 
 describe("pairEntries with a target", () => {
@@ -290,5 +295,51 @@ describe("pairEntries with a target", () => {
     expect(commands.merge).not.toHaveBeenCalled();
     finish();
     await settle();
+  });
+});
+
+describe("a run dropped", () => {
+  test("on the current branch or the working row: the run menu's own cherry-pick", () => {
+    expect(pairEntries(bench, runOf(), null).map((a) => a.id)).toEqual(["run.cherryPick"]);
+    expect(pairEntries(bench, runOf(), null, { name: "main" }).map((a) => a.id)).toEqual(["run.cherryPick"]);
+    expect(pairEntries(bench, runOf(), null)[0].label).toBe("Cherry-pick 3 commits");
+  });
+
+  test("on another branch: switch, then cherry-pick the run, disabled as the menu's cherry-pick", () => {
+    expect(pairEntries(bench, runOf(), null, { name: "release" }).map(shown)).toEqual([
+      { id: "pair.switch.cherryPickRun", label: "Switch to release, then cherry-pick 3 commits", title: TITLE, disabled: null, ghost: undefined, preview: null },
+    ]);
+    expect(pairEntries(bench, runOf(true), null, { name: "release" })[0].disabled).toBe("These commits include a merge.");
+    expect(pairEntries(bench, runOf(), "Wait for it", { name: "release" })[0].disabled).toBe("Wait for it");
+    // On an unborn branch the switch may still go somewhere with commits.
+    const unborn: Workbench = { ...bench, refs: () => ({ ...REFS, head: { Unborn: "main" } }) };
+    expect(pairEntries(unborn, runOf(), null, { name: "release" })[0].disabled).toBeNull();
+    expect(pairEntries(bench, runOf(), null, { name: "gone" })).toEqual([]);
+  });
+
+  test("on another branch it switches, then picks the run's ids newest first under its label", async () => {
+    const order: string[] = [];
+    commands.branchSwitch.mockImplementation(() => (order.push("switch"), Promise.resolve(null)));
+    commands.cherryPickRun.mockImplementation(() => (order.push("pick"), Promise.resolve("Done")));
+    pairEntries(bench, runOf(), null, { name: "release" })[0].run();
+    await settle();
+    await settle();
+    expect(order).toEqual(["switch", "pick"]);
+    expect(commands.cherryPickRun).toHaveBeenCalledWith(9, [oid("d"), oid("8"), oid("7")], expect.any(String));
+  });
+
+  test("a failed switch runs no pick; a pick that fails after the switch says the switch ran", async () => {
+    commands.branchSwitch.mockRejectedValueOnce({ kind: "Git", message: "Your local changes would be overwritten by checkout", detail: null });
+    pairEntries(bench, runOf(), null, { name: "release" })[0].run();
+    await settle();
+    await settle();
+    expect(commands.cherryPickRun).not.toHaveBeenCalled();
+    expect(notice.notifyInfo).not.toHaveBeenCalled();
+
+    commands.cherryPickRun.mockRejectedValueOnce({ kind: "Git", message: "bad", detail: null });
+    pairEntries(bench, runOf(), null, { name: "release" })[0].run();
+    await settle();
+    await settle();
+    expect(notice.notifyInfo.mock.calls).toEqual([["You are on release now: the switch ran, “Cherry-picking 3 commits” did not. Undo (⌘Z) switches back."]]);
   });
 });

@@ -94,9 +94,15 @@ describe("pairEntries", () => {
       "commit.reset.hard",
     ]);
   });
-  test("a run: nothing yet, onto the current branch or another", () => {
-    expect(pairEntries(benchOf(refs), run, null)).toEqual([]);
-    expect(pairEntries(benchOf(refs), run, null, { name: "feature" })).toEqual([]);
+  test("a run: its cherry-pick onto the current branch; switch, then cherry-pick onto another", () => {
+    expect(ids(pairEntries(benchOf(refs), run, null))).toEqual(["run.cherryPick"]);
+    expect(ids(pairEntries(benchOf(refs), run, null, { name: "feature" }))).toEqual(["pair.switch.cherryPickRun"]);
+  });
+  test("a run's drop menu is named N commits and B", () => {
+    render(<DropMenu bench={benchOf(refs)} source={run} at={{ kind: "Branch", name: "feature", current: false }} x={0} y={0} onClose={() => {}} />);
+    const menu = screen.getByRole("menu", { name: "3 commits and feature" });
+    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Switch to feature, then cherry-pick 3 commits"]);
+    cleanup();
   });
   test("a reference while the current branch has no commit: nothing", () => {
     expect(pairEntries(benchOf(unborn), feature, null)).toEqual([]);
@@ -647,15 +653,16 @@ describe("dropping on a branch", () => {
     expect(document.querySelector<HTMLElement>("[data-drag-chip]")!.style.transform).toBe("translate(52px, 622px)");
   });
 
-  test("a run: the chip says how many commits; no branch takes it, and a release drops nothing", async () => {
+  test("a run: the chip says how many commits; another branch takes it, and a release there drops it", async () => {
     source = run;
     await start();
     expect(chip()).toBe("3 commits");
     await move(RELEASE);
-    expect(over()).toBeNull();
+    expect(over()).toEqual(branch("release"));
+    expect(chip()).toBe("3 commits → release");
     fireEvent.pointerUp(from, { clientX: 40, clientY: RELEASE, pointerId: 1 });
     await settle();
-    expect(dropped).not.toHaveBeenCalled();
+    expect(dropped).toHaveBeenCalledWith(run, branch("release"), 40, RELEASE);
   });
 
   test("a commit over another branch: the chip names the commit and the branch", async () => {

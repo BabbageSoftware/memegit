@@ -43,6 +43,21 @@ export function initialLines(list: RebaseList): Line[] {
   return list.commits.map((c) => ({ id: c.id, shortId: c.short_id, subject: c.subject, message: c.message, utf8: c.utf8, action: "Pick", typed: null }));
 }
 
+/** Actions set on lines before the dialog shows them: the run menu's squash or drop. */
+export type RebasePreset = { action: "Squash" | "Drop"; ids: string[] };
+
+/**
+ * `lines` with `preset`'s action on each line whose id it lists, the others left as they
+ * are; never `Squash` on the last (oldest) line, which has nothing below to join into.
+ * The same array with no preset.
+ */
+export function presetLines(lines: Line[], preset: RebasePreset | undefined): Line[] {
+  if (preset === undefined) return lines;
+  const ids = new Set(preset.ids);
+  const last = lines.length - 1;
+  return lines.map((l, i) => (ids.has(l.id) && !(preset.action === "Squash" && i === last) ? { ...l, action: preset.action } : l));
+}
+
 /** `lines` with line `i` moved one place up (`-1`) or down (`1`); the same array when it cannot move. */
 export function move(lines: Line[], i: number, by: -1 | 1): Line[] {
   const to = i + by;

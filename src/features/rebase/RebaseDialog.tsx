@@ -18,6 +18,10 @@
  * none there. A field built from a message that is not UTF-8 says so. A dropped line is
  * struck through and stays.
  *
+ * Opened with a preset (the run menu's `Squash N commits…` or `Drop N commits…`), the
+ * listed lines start with its action, set once when the list is read. A preset action is
+ * not an edit: Escape closes an untouched dialog without asking.
+ *
  * Keys in the list: Up / Down move the focus, `p` `r` `s` `f` `d` set the focused line's
  * action (never while a text field or a menu has the focus), Alt+Up / Alt+Down move it,
  * Enter does nothing. Escape cancels, asking first when a message was edited.
@@ -34,7 +38,7 @@ import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { oneLine } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
-import { ACTIONS, blocker, edited, initialLines, lineInfo, messageOf, move, moveTo, notUtf8, resultText, setAction, setMessage, tidyMessage, toPlan, warningText, type Line } from "./plan";
+import { ACTIONS, blocker, edited, initialLines, lineInfo, messageOf, move, moveTo, notUtf8, presetLines, resultText, setAction, setMessage, tidyMessage, toPlan, warningText, type Line, type RebasePreset } from "./plan";
 
 export const UNCOMMITTED = "Commit or stash your changes first.";
 export const NOT_UTF8 = "This message is not UTF-8. Editing it saves it as UTF-8.";
@@ -44,6 +48,8 @@ type Props = {
   from: RebaseFrom;
   /** For `Rebase interactively onto NAME…`: NAME, as shown. */
   ontoName: string | null;
+  /** Actions set on the listed lines when the list is read (the run menu's squash or drop). */
+  preset?: RebasePreset;
   onClose: () => void;
 };
 
@@ -55,7 +61,7 @@ function uncommitted(status: Status | null): boolean {
   return status.staged.length > 0 || status.conflicted.length > 0 || status.unstaged.some((f) => f.kind !== "Untracked");
 }
 
-export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
+export function RebaseDialog({ bench, from, ontoName, preset, onClose }: Props) {
   const repoId = bench.repoId;
   const [list, setList] = useState<RebaseList | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -83,7 +89,7 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
       (l) => {
         if (!alive) return;
         setList(l);
-        setLines(initialLines(l));
+        setLines(presetLines(initialLines(l), preset));
         focusAfter.current = 0;
       },
       (e) => alive && setFailed(toCoreError(e).message),

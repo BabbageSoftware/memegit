@@ -1,7 +1,8 @@
 /**
- * The menu a drop opens, at the pointer: named `X and B`, B being the branch dropped on
- * (the current one for the working row), it holds the actions of the pair. On the working
- * row and the current branch's name they are the reference and commit menus' own (labels,
+ * The menu a drop opens, at the pointer: named `X and B`, X being what was dragged (a run
+ * of N commits is `N commits`) and B the branch dropped on (the current one for the working
+ * row), it holds the actions of the pair. On the working row and the current branch's name
+ * they are the reference, commit and run menus' own (labels,
  * disabled reasons, confirmations, undo); on another branch, each switches to it first
  * (`pairActions.ts`). The item with the focus shows its ghost, when it has one; closing
  * the menu clears it. What was dropped, and where, is held as it was when dropped.

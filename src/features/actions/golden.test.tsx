@@ -42,6 +42,8 @@ vi.mock("../../measure/measure", () => ({
 import { ChangesPanel } from "../changes/ChangesPanel";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
 import { CommitMenu } from "../graph/CommitMenu";
+import type { Run } from "../graph/run";
+import { RunMenu } from "../graph/RunMenu";
 import { cancelWrite, runWrite } from "../layout/writeGate";
 import { resetViews } from "../layout/viewState";
 import { Workspace } from "../layout/Workspace";
@@ -1191,6 +1193,164 @@ test("commit menu, while a write runs", async () => {
         "disabled": true,
         "text": "Check out ddddddd",
         "title": "Wait for “Merging feat” to finish",
+      },
+    ]
+  `);
+});
+
+const runCommit = (c: string, row: number, is_merge = false) => ({ oid: oid(c), row, summary: `summary ${c}`, author: "ana", time: 0, is_merge });
+/** Three commits below main's tip, newest first. */
+const RUN: Run = { anchor: oid("7"), commits: [runCommit("7", 1), runCommit("8", 2), runCommit("9", 3)], capped: false };
+function runMenu(run: Run): Item[] {
+  render(<RunMenu bench={bench} run={run} x={0} y={0} onClose={() => {}} />);
+  return items(screen.getByRole("menu", { name: "3 commits" }));
+}
+
+test("run menu, three commits", () => {
+  expect(runMenu(RUN)).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Cherry-pick 3 commits",
+        "title": "Applies these 3 commits on top of main, oldest first",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Squash 3 commits…",
+        "title": "Joins these 3 commits into one. Opens the interactive rebase to edit the message.",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Drop 3 commits…",
+        "title": "Removes these 3 commits from main. Opens the interactive rebase to confirm.",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Rebase interactively from here…",
+        "title": "Reorders, rewords, squashes or drops the oldest of these commits and every later one of main",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Copy 3 commit ids",
+        "title": null,
+      },
+    ]
+  `);
+});
+
+test("run menu, a merge in it", () => {
+  expect(runMenu({ ...RUN, commits: [runCommit("7", 1), runCommit("8", 2, true), runCommit("9", 3)] })).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Cherry-pick 3 commits",
+        "title": "These commits include a merge.",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Squash 3 commits…",
+        "title": "These commits include a merge. memegit does not rebase merges interactively.",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Drop 3 commits…",
+        "title": "These commits include a merge. memegit does not rebase merges interactively.",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Rebase interactively from here…",
+        "title": "These commits include a merge. memegit does not rebase merges interactively.",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Copy 3 commit ids",
+        "title": null,
+      },
+    ]
+  `);
+});
+
+test("run menu, the branch's newest commits", () => {
+  // main's tip is the run's newest commit.
+  expect(runMenu({ ...RUN, anchor: oid("a"), commits: [runCommit("a", 0), runCommit("8", 1), runCommit("9", 2)] })).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Cherry-pick 3 commits",
+        "title": "Applies these 3 commits on top of main, oldest first",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Squash 3 commits…",
+        "title": "Joins these 3 commits into one. Opens the interactive rebase to edit the message.",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Drop 3 commits…",
+        "title": "These are the newest commits of main. Reset main to the commit below them instead.",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Rebase interactively from here…",
+        "title": "Reorders, rewords, squashes or drops the oldest of these commits and every later one of main",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Copy 3 commit ids",
+        "title": null,
+      },
+    ]
+  `);
+});
+
+test("run menu, busy", async () => {
+  await hold();
+  expect(runMenu(RUN)).toMatchInlineSnapshot(`
+    [
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Cherry-pick 3 commits",
+        "title": "Wait for “Merging feat” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Squash 3 commits…",
+        "title": "Wait for “Merging feat” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Drop 3 commits…",
+        "title": "Wait for “Merging feat” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Rebase interactively from here…",
+        "title": "Wait for “Merging feat” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "Copy 3 commit ids",
+        "title": null,
       },
     ]
   `);

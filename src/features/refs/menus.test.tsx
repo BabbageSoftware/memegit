@@ -37,6 +37,7 @@ vi.mock("../../ipc/bindings", () => ({
 import { passArming } from "../../test/clock";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { commitMenuEntries } from "../actions/commitActions";
+import { runMenuEntries } from "../actions/runActions";
 import { refMenuEntries, switchOnDoubleClick } from "../actions/refActions";
 import type { Action } from "../actions/types";
 import { currentGhost } from "../ghost/ghostStore";
@@ -271,6 +272,14 @@ test("the commit menu's cherry-pick, revert and resets carry the forecast to ask
     ["commit.reset.mixed", asked("Reset")],
     ["commit.reset.hard", asked("Reset")],
   ]);
+});
+
+test("no entry of the run's menu carries a ghost", () => {
+  const commit = (c: string) => ({ oid: oid(c), row: 0, summary: c, author: "ana", time: 0, is_merge: false });
+  const run = { anchor: oid("7"), commits: [commit("7"), commit("8"), commit("9")], capped: false };
+  const entries = actions(runMenuEntries(bench, run, null));
+  expect(entries.map((a) => a.id)).toEqual(["run.cherryPick", "run.squash", "run.drop", "run.rebaseInteractive", "run.copyIds"]);
+  expect(entries.filter((a) => a.ghost !== undefined)).toEqual([]);
 });
 
 test("in the commit menu the item with the focus asks for its forecast; closing the menu clears the ghost", async () => {

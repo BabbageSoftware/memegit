@@ -331,6 +331,25 @@ test("every action names the preview key of what it runs", () => {
     ...VIEW,
   ]);
 
+  // With a run selected, the run's entries stand where the selected commit's stood.
+  const runCommit = (c: string, row: number) => ({ oid: oid(c), row, summary: `summary ${c}`, author: "ana", time: 0, is_merge: false });
+  const run = () => ({ anchor: oid("d"), commits: [runCommit("d", 1), runCommit("c", 2)], capped: false });
+  const withRun = keysOf(paletteActions(app, workspace({ selected: ws.selected, run })));
+  const plain = keysOf(paletteActions(app, ws));
+  const first = plain.findIndex(([id]) => id === "commit.cherryPick");
+  const commitKeys = plain.filter(([id]) => String(id).startsWith("commit."));
+  expect(withRun).toEqual([
+    ...plain.slice(0, first),
+    ["run.cherryPick", "CherryPickRun"],
+    ["run.squash", "RebaseInteractive"],
+    ["run.drop", "RebaseInteractive"],
+    ["run.rebaseInteractive", "RebaseInteractive"],
+    ["run.copyIds", null],
+    ...plain.slice(first + commitKeys.length),
+  ]);
+  // Without a run (none, or the context has no run), the list is as above.
+  expect(keysOf(paletteActions(app, workspace({ selected: ws.selected, run: () => null })))).toEqual(plain);
+
   // Push sets the upstream when the head branch has none configured.
   const noUpstream: Refs_Serialize = { ...REFS, locals: REFS.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null })) };
   const pushOf = (refs: Refs_Serialize) => paletteActions(app, workspace({ bench: { ...bench, refs: () => refs } })).find((a) => a.id === "remote.push")!.preview;
