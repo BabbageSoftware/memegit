@@ -1,0 +1,199 @@
+/**
+ * The open pull requests of each repository's current branch, for the chips after the
+ * branch's name. The core asks GitHub (`prRefresh`, off the main thread); this store only
+ * says when to ask and keeps the answer.
+ *
+ * What is held is held for one key: the active remote's name, its address as the
+ * references give it, and the current branch's name (`pullsKey`). With no branch (HEAD
+ * detached or unborn) or no active remote there is no key: nothing is held and nothing
+ * asked. A new key clears what was held at once, so no chip is ever shown for a branch it
+ * does not belong to.
+ *
+ * Asked (design Part 5), and at no other moment, never on a timer:
+ * - the key is first known for the repository (its tab first shown) or changes (the
+ *   current branch, the active remote or its address): `followPulls`, from the chips;
+ * - a fetch, pull or push run by the person ends: the remote operations' store;
+ * - a fetch ends that the person did not run (the automatic fetch): the core's
+ *   `FetchStatusChanged`, told while no fetch, pull or push of the repository runs (one
+ *   that runs tells its own end, so a fetch by hand asks once);
+ * - an account signs in: `refreshAllPulls`, from the connect dialog;
+ * - a pull request was created or refused as already open: the dialog, through
+ *   `refreshPulls` or `setPulls`.
+ *
+ * Never two requests in flight for one repository: one asked for the same key while one
+ * runs is not made; one for a new key is made once the running one ends, whose answer is
+ * then dropped. A late answer for another key, or for a repository dropped, is dropped.
+ *
+ * A failed refresh keeps what is held for the same key and is not reported: the design's
+ * stated exception to the interface's error pattern (the chip is a convenience; a notice
+ * at every failure would be worse than a chip briefly stale). The core takes a 401 through
+ * the existing signed-out handling.
+ *
+ * Nothing here runs at launch: the operations and fetch status are listened to from the
+ * first key on, which comes from a references read after the first paint.
+ */
+import { useCallback, useSyncExternalStore } from "react";
+import { commands, type OpenPull, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
+import { subscribeFetched } from "../remotes/autoFetch";
+import { remoteOps, subscribeOps } from "../remotes/ops";
+
+/** What is held for a repository: the key it was asked for and its open pull requests, lowest number first. */
+export type HeldPulls = { readonly key: string | null; readonly pulls: readonly OpenPull[] };
+
+const NONE: HeldPulls = { key: null, pulls: [] };
+
+type Entry = {
+  /** Undefined until the chips first tell the key. */
+  key: string | null | undefined;
+  held: HeldPulls;
+  /** The key of the request in flight; undefined when none is. */
+  asked: string | undefined;
+};
+
+const entries = new Map<RepoId, Entry>();
+const listeners = new Map<RepoId, Set<() => void>>();
+
+/** The key of `refs`: `${activeRemote}\n${address}\n${branch}`; null with no branch or no active remote. */
+export function pullsKey(refs: Refs_Serialize): string | null {
+  const head = refs.head;
+  if (!("Branch" in head) || head.Branch === undefined) return null;
+  const remote = refs.active_remote ?? null;
+  if (remote === null) return null;
+  const address = refs.remote_addresses?.find((a) => a.name === remote)?.address ?? "";
+  return `${remote}\n${address}\n${head.Branch}`;
+}
+
+function tell(repoId: RepoId) {
+  for (const l of [...(listeners.get(repoId) ?? [])]) l();
+}
+
+function hold(repoId: RepoId, e: Entry, pulls: readonly OpenPull[]) {
+  if (pulls.length === 0 && e.held.pulls.length === 0 && e.held.key === (e.key ?? null)) return;
+  e.held = { key: e.key ?? null, pulls: [...pulls].sort((a, b) => a.number - b.number) };
+  tell(repoId);
+}
+
+function ask(repoId: RepoId, e: Entry, key: string) {
+  e.asked = key;
+  // A microtask later: never inside a render or an event's handler, and a command missing
+  // or throwing is a failed refresh like any other.
+  Promise.resolve()
+    .then(() => commands.prRefresh(repoId))
+    .then(
+      (pulls) => {
+        if (entries.get(repoId) === e && e.key === key) hold(repoId, e, pulls);
+      },
+      // Not reported: see the header.
+      () => {},
+    )
+    .then(() => {
+      e.asked = undefined;
+      // The key changed while this one ran: the new one is asked now.
+      if (entries.get(repoId) === e && typeof e.key === "string" && e.key !== key) ask(repoId, e, e.key);
+    });
+}
+
+/** Asks for `repoId`'s open pull requests, unless one is in flight or there is no key. */
+export function refreshPulls(repoId: RepoId): void {
+  const e = entries.get(repoId);
+  if (!e || typeof e.key !== "string" || e.asked !== undefined) return;
+  ask(repoId, e, e.key);
+}
+
+/** Asks again for every repository with a key: an account signed in. */
+export function refreshAllPulls(): void {
+  for (const repoId of [...entries.keys()]) refreshPulls(repoId);
+}
+
+/**
+ * The chips tell the key their references give. A new key (the first included) clears
+ * what is held and asks; the same key does nothing.
+ */
+export function followPulls(repoId: RepoId, key: string | null): void {
+  listen();
+  let e = entries.get(repoId);
+  if (!e) entries.set(repoId, (e = { key: undefined, held: NONE, asked: undefined }));
+  if (e.key === key) return;
+  e.key = key;
+  hold(repoId, e, []);
+  refreshPulls(repoId);
+}
+
+/** Holds `pulls` for the repository's current key: the dialog, after a create. */
+export function setPulls(repoId: RepoId, pulls: readonly OpenPull[]): void {
+  const e = entries.get(repoId);
+  if (e && typeof e.key === "string") hold(repoId, e, pulls);
+}
+
+/** Forgets the repository (its tab closed): an answer still on its way is dropped. */
+export function dropPulls(repoId: RepoId): void {
+  if (!entries.delete(repoId)) return;
+  tell(repoId);
+}
+
+/** What is held for `repoId` now. */
+export function heldPulls(repoId: RepoId): HeldPulls {
+  return entries.get(repoId)?.held ?? NONE;
+}
+
+function subscribe(repoId: RepoId, cb: () => void): () => void {
+  let set = listeners.get(repoId);
+  if (!set) listeners.set(repoId, (set = new Set()));
+  set.add(cb);
+  return () => {
+    set.delete(cb);
+    if (set.size === 0 && listeners.get(repoId) === set) listeners.delete(repoId);
+  };
+}
+
+/** What is held for `repoId`, with its key, rendering on each change. */
+export function useHeldPulls(repoId: RepoId): HeldPulls {
+  const sub = useCallback((cb: () => void) => subscribe(repoId, cb), [repoId]);
+  return useSyncExternalStore(sub, () => heldPulls(repoId));
+}
+
+/** The open pull requests held for `repoId`, lowest number first. */
+export function usePulls(repoId: RepoId): readonly OpenPull[] {
+  return useHeldPulls(repoId).pulls;
+}
+
+// ---- The ends of fetches, pulls and pushes ----
+
+/** The fetches, pulls and pushes running, by operation id. */
+const running = new Map<string, RepoId>();
+let stops: (() => void)[] | null = null;
+
+function opsChanged() {
+  const now = new Set<string>();
+  for (const o of remoteOps()) {
+    if (o.repoId === null || o.ended !== null || o.kind === "Clone") continue;
+    now.add(o.opId);
+    running.set(o.opId, o.repoId);
+  }
+  for (const [opId, repoId] of [...running]) {
+    if (now.has(opId)) continue;
+    running.delete(opId);
+    refreshPulls(repoId);
+  }
+}
+
+function listen() {
+  if (stops) return;
+  opsChanged();
+  stops = [
+    subscribeOps(opsChanged),
+    subscribeFetched((repoId) => {
+      // A run of the person's tells its own end.
+      if (![...running.values()].includes(repoId)) refreshPulls(repoId);
+    }),
+  ];
+}
+
+/** Tests only: forgets everything and stops listening. */
+export function resetPullsForTests(): void {
+  stops?.forEach((s) => s());
+  stops = null;
+  running.clear();
+  entries.clear();
+  listeners.clear();
+}
