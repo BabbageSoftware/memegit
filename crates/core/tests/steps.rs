@@ -290,7 +290,7 @@ async fn an_operation_that_stops_is_one_open_step_until_continued() {
     writer.conflict_mark_resolved("b.txt").await.unwrap();
     assert_eq!(newest(&writer).number, 3);
 
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
     assert_eq!(
         writer.steps().steps.len(),
         3,
@@ -428,7 +428,7 @@ async fn continue_for_a_rebase_not_started_here_is_its_own_step() {
     repo.write("a.txt", b"resolved\n");
     repo.git(&["add", "a.txt"]);
     let (writer, _) = repo.writer();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
     let step = newest(&writer);
     assert_eq!((step.number, step.kind), (1, StepKind::Continue));
     assert_eq!(step.title, "Continue the rebase");
@@ -450,7 +450,7 @@ async fn a_stopped_rebase_finished_outside_the_app_cannot_be_undone() {
     repo.write("d.txt", b"later\n");
     repo.commit("made in the terminal");
 
-    assert!(writer.op_continue().await.is_err());
+    assert!(writer.op_continue(false).await.is_err());
     assert_eq!(
         states(&writer),
         [
@@ -863,7 +863,7 @@ async fn the_listener_hears_every_change() {
     );
     repo.write("a.txt", b"resolved\n");
     repo.git(&["add", "a.txt"]);
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
     assert!(heard.load(Ordering::SeqCst) >= 3);
 }
 

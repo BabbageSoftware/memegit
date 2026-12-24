@@ -247,10 +247,16 @@ export const commands = {
 	 * first.
 	 */
 	stashDrop: (id: RepoId, index: number, oid: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("stash_drop", { id, index, oid, opId }, options),
-	/** Continues the merge, rebase, cherry-pick or revert in progress. */
-	opContinue: (id: RepoId, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("op_continue", { id, opId }, options),
-	/** Skips the commit the rebase, cherry-pick or revert in progress stopped at. */
-	opSkip: (id: RepoId, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("op_skip", { id, opId }, options),
+	/**
+	 * Continues the merge, rebase, cherry-pick or revert in progress. `drop_squashed`: the
+	 * person agreed that the commits squashed into the stopped commit go with it.
+	 */
+	opContinue: (id: RepoId, dropSquashed: boolean, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("op_continue", { id, dropSquashed, opId }, options),
+	/**
+	 * Skips the commit the rebase, cherry-pick or revert in progress stopped at.
+	 * `drop_squashed` as for [`op_continue`].
+	 */
+	opSkip: (id: RepoId, dropSquashed: boolean, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("op_skip", { id, dropSquashed, opId }, options),
 	/** Aborts the operation in progress with Git's own abort. */
 	opAbort: (id: RepoId, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("op_abort", { id, opId }, options),
 	/** Resolves the conflicted `path` (repo-relative) by taking one side whole. */
@@ -990,7 +996,13 @@ export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "
  *  A file save refused because the file on disk is no longer what was read (the
  *  conflict editor's `expected` text): nothing was written.
  */
-"FileChanged";
+"FileChanged" | 
+/**
+ *  A continue or skip of a stopped rebase that would drop the commits squashed into the
+ *  commit it stopped at, sent without the person's agreement: nothing was run. Asked,
+ *  the interface sends it again with the agreement.
+ */
+"ConfirmDrop";
 
 /**  What the interface shows of a repository's fetches. */
 export type FetchStatus = FetchStatus_Serialize | FetchStatus_Deserialize;
@@ -2259,6 +2271,12 @@ export type RebaseStep = {
 	 *  (an interactive rebase the app started only).
 	 */
 	drops_joined: boolean,
+	/**
+	 *  Whether Git made the commit it stopped at but a hook or signing refused its new
+	 *  message (a Reword or a Squash target of an interactive rebase the app started):
+	 *  Continue tries the message again; Skip keeps the commit with its old message.
+	 */
+	message_refused: boolean,
 };
 
 /**  What a reference label stands for. */

@@ -256,6 +256,12 @@ pub(crate) async fn run_may_stop_as(
         Err(e) if e.kind == ErrorKind::GitFailed => e,
         Err(e) => return Err(e),
     };
+    after_failure(turn, err).await
+}
+
+/// What [`run_may_stop`] makes of `err`, a command's `GitFailed` error, by the state the
+/// repository is left in.
+pub(crate) async fn after_failure(turn: &WriteTurn<'_>, err: CoreError) -> Result<OpOutcome> {
     let Ok(state) = read_status(turn).await else {
         return Err(err);
     };

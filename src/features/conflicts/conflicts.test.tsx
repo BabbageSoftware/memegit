@@ -177,7 +177,7 @@ test("Continue is disabled while conflicted files remain", async () => {
   commands.opContinue.mockResolvedValue("Done");
   fireEvent.click(cont);
   await settle();
-  expect(commands.opContinue).toHaveBeenCalledWith(1, expect.any(String));
+  expect(commands.opContinue).toHaveBeenCalledWith(1, false, expect.any(String));
 });
 
 test("a stop with nothing conflicted still shows the banner with what applies", async () => {

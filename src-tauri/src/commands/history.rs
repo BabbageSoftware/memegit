@@ -324,32 +324,38 @@ pub async fn stash_drop(
     result
 }
 
-/// Continues the merge, rebase, cherry-pick or revert in progress.
+/// Continues the merge, rebase, cherry-pick or revert in progress. `drop_squashed`: the
+/// person agreed that the commits squashed into the stopped commit go with it.
 #[tauri::command]
 pub async fn op_continue(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
+    drop_squashed: bool,
     op_id: Option<String>,
 ) -> Result<OpOutcome, CoreError> {
     let writer = state.writer(id)?;
     let result = state
-        .run_as_op(op_id.as_deref(), writer.op_continue())
+        .run_as_op(op_id.as_deref(), writer.op_continue(drop_squashed))
         .await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
 
 /// Skips the commit the rebase, cherry-pick or revert in progress stopped at.
+/// `drop_squashed` as for [`op_continue`].
 #[tauri::command]
 pub async fn op_skip(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
+    drop_squashed: bool,
     op_id: Option<String>,
 ) -> Result<OpOutcome, CoreError> {
     let writer = state.writer(id)?;
-    let result = state.run_as_op(op_id.as_deref(), writer.op_skip()).await;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.op_skip(drop_squashed))
+        .await;
     repo_changed(&app, id, ALL.to_vec());
     result
 }
