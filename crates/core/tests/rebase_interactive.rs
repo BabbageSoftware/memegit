@@ -6,12 +6,15 @@
 mod common;
 
 use common::{TestRepo, newest, undo_newest};
+use memegit_core::ErrorKind;
 use memegit_core::read::rebase_list::{
     DETACHED, HOLDS_MERGE, MAX_COMMITS, NOT_ON_BRANCH, RebaseFrom, RebaseList, rebase_list,
     rebase_starts,
 };
 use memegit_core::read::status::{OpKind, RebaseStep};
 use memegit_core::steps::{StepKind, UndoState};
+use memegit_core::write::conflict_ops::UNSTAGED;
+use memegit_core::write::rebase_interactive::MESSAGE_REFUSED;
 use memegit_core::write::rebase_interactive::{
     CHANGED, EMPTY_MESSAGE, NOTHING_LEFT, RebaseAction, RebaseLine, RebasePlan, UNCOMMITTED,
 };
@@ -488,7 +491,8 @@ async fn a_conflict_stops_and_continue_carries_on_with_every_message() {
         Some(RebaseStep {
             number: 2,
             total: 4,
-            drops_joined: false
+            drops_joined: false,
+            message_refused: false,
         })
     );
     assert_eq!(newest(&writer).undo, UndoState::InProgress(OpKind::Rebase));
@@ -496,18 +500,22 @@ async fn a_conflict_stops_and_continue_carries_on_with_every_message() {
 
     repo.write("two.txt", b"two resolved\n");
     writer.conflict_mark_resolved("two.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     assert_eq!(
         status_of(&repo).rebase_step,
         Some(RebaseStep {
             number: 4,
             total: 4,
-            drops_joined: false
+            drops_joined: false,
+            message_refused: false,
         })
     );
     repo.write("four.txt", b"four resolved\n");
     writer.conflict_mark_resolved("four.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
 
     assert_eq!(
         subjects(&repo, &other),
@@ -548,9 +556,12 @@ async fn a_conflict_in_a_joined_commit_keeps_the_joined_message() {
     assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
     repo.write("two.txt", b"two resolved\n");
     writer.conflict_mark_resolved("two.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     // Skip `four`: its changes are left out.
-    assert_eq!(writer.op_skip().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_skip(false).await.unwrap(), OpOutcome::Done);
     assert_eq!(subjects(&repo, &other), ["three", "one and two"]);
     assert_eq!(message(&repo, "HEAD~1"), joined.as_bytes());
     assert_eq!(repo.git(&["show", "HEAD:four.txt"]), "other four");
@@ -774,13 +785,16 @@ async fn the_step_counts_the_dialog_lines_from_the_oldest() {
     assert_eq!((step.number, step.total), (2, 4));
     repo.write("two.txt", b"two resolved\n");
     writer.conflict_mark_resolved("two.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     let step = status_of(&repo).rebase_step.unwrap();
     assert_eq!((step.number, step.total), (4, 4));
     assert!(!step.drops_joined);
     repo.write("four.txt", b"four resolved\n");
     writer.conflict_mark_resolved("four.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
     assert_eq!(subjects(&repo, &other), ["three", "two"]);
 }
 
@@ -796,13 +810,22 @@ async fn skipping_a_commit_others_are_joined_into_drops_them_too() {
     assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
     let step = status_of(&repo).rebase_step.unwrap();
     assert_eq!((step.number, step.drops_joined), (2, true));
+    // Without the person's agreement nothing runs: the core answers that it must ask.
+    let todo = std::fs::read(repo.path().join(".git/rebase-merge/git-rebase-todo")).unwrap();
+    let asked = writer.op_skip(false).await.unwrap_err();
+    assert_eq!(asked.kind, ErrorKind::ConfirmDrop, "{asked:?}");
+    assert_eq!(status_of(&repo).rebase_step.unwrap().number, 2);
+    assert_eq!(
+        std::fs::read(repo.path().join(".git/rebase-merge/git-rebase-todo")).unwrap(),
+        todo
+    );
     // Four stops too.
-    assert_eq!(writer.op_skip().await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(writer.op_skip(true).await.unwrap(), OpOutcome::Conflicts);
     let step = status_of(&repo).rebase_step.unwrap();
     assert_eq!((step.number, step.drops_joined), (4, false));
     repo.write("four.txt", b"four resolved\n");
     writer.conflict_mark_resolved("four.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
     assert_eq!(subjects(&repo, &other), ["four", "one"]);
     assert_eq!(
         message(&repo, "HEAD~1"),
@@ -824,10 +847,13 @@ async fn undo_after_a_stop_and_a_continue_and_after_an_abort() {
     assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
     repo.write("two.txt", b"two resolved\n");
     writer.conflict_mark_resolved("two.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     repo.write("four.txt", b"four resolved\n");
     writer.conflict_mark_resolved("four.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
     undo_newest(&writer).await.unwrap();
     assert_eq!(repo.state(), before);
 
@@ -857,10 +883,13 @@ async fn continue_after_the_app_started_again() {
     let (writer, _) = repo.writer();
     repo.write("two.txt", b"two resolved\n");
     writer.conflict_mark_resolved("two.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     repo.write("four.txt", b"four resolved\n");
     writer.conflict_mark_resolved("four.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
     assert_eq!(
         message(&repo, "HEAD"),
         b"four, typed before the restart  \n# kept\n"
@@ -1017,10 +1046,13 @@ async fn a_continued_pick_of_a_message_not_stored_as_utf8_is_saved_as_git_saves_
         assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
         repo.write("two.txt", b"two resolved\n");
         writer.conflict_mark_resolved("two.txt").await.unwrap();
-        assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Conflicts);
+        assert_eq!(
+            writer.op_continue(false).await.unwrap(),
+            OpOutcome::Conflicts
+        );
         repo.write("two.txt", b"two resolved again\n");
         writer.conflict_mark_resolved("two.txt").await.unwrap();
-        assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+        assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
         assert_eq!(message(&repo, "HEAD"), saved.as_bytes(), "{headers:?}");
         assert_eq!(subjects(&repo, &other).len(), 5);
         for entry in oplog.list() {
@@ -1046,7 +1078,10 @@ async fn a_stop_names_no_subject_on_stderr() {
     assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
     repo.write("two.txt", b"two resolved\n");
     writer.conflict_mark_resolved("two.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     let mut stops = 0;
     for entry in oplog.list() {
         for line in entry.output.lines() {
@@ -1081,10 +1116,16 @@ async fn a_stop_resolved_to_no_change_drops_the_commits_squashed_into_it_on_cont
     let status = status_of(&repo);
     assert!(status.staged.is_empty() && status.conflicted.is_empty());
     assert!(status.rebase_step.unwrap().drops_joined);
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Conflicts);
+    let asked = writer.op_continue(false).await.unwrap_err();
+    assert_eq!(asked.kind, ErrorKind::ConfirmDrop, "{asked:?}");
+    assert_eq!(status_of(&repo).rebase_step.unwrap().number, 2);
+    assert_eq!(
+        writer.op_continue(true).await.unwrap(),
+        OpOutcome::Conflicts
+    );
     repo.write("four.txt", b"four resolved\n");
     writer.conflict_mark_resolved("four.txt").await.unwrap();
-    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
     assert_eq!(subjects(&repo, &other), ["four", "one"]);
     assert_eq!(
         message(&repo, "HEAD~1"),
@@ -1113,7 +1154,7 @@ async fn a_step_git_cannot_apply_is_told_in_the_apps_words_with_no_subject() {
     repo.write("two.txt", b"two resolved\n");
     writer.conflict_mark_resolved("two.txt").await.unwrap();
     repo.write("five.txt", b"in the way\n");
-    let error = writer.op_continue().await.unwrap_err();
+    let error = writer.op_continue(false).await.unwrap_err();
     assert_eq!(
         error.message,
         "Git stopped the rebase. It is still in progress: continue or abort it."
@@ -1177,11 +1218,11 @@ async fn a_fixup_stop_on_a_target_git_kept_is_continued_with_the_message_git_sav
     assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
     repo.write("t.txt", b"t\nf\n");
     writer.conflict_mark_resolved("t.txt").await.unwrap();
-    let mut outcome = writer.op_continue().await.unwrap();
+    let mut outcome = writer.op_continue(false).await.unwrap();
     if outcome == OpOutcome::Conflicts {
         repo.write("t.txt", b"t\nf\nx\n");
         writer.conflict_mark_resolved("t.txt").await.unwrap();
-        outcome = writer.op_continue().await.unwrap();
+        outcome = writer.op_continue(false).await.unwrap();
     }
     assert_eq!(outcome, OpOutcome::Done);
     // As a plain pick of t gives: its message converted to UTF-8, no `encoding` header.
@@ -1192,7 +1233,7 @@ async fn a_fixup_stop_on_a_target_git_kept_is_continued_with_the_message_git_sav
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn continue_with_unstaged_changes_says_git_stopped_the_rebase() {
+async fn continue_with_unstaged_changes_says_to_stage_or_discard_them() {
     let (repo, _, _) = conflicting();
     let from = RebaseFrom::Onto("refs/heads/other".into());
     let l = list(&repo, from.clone());
@@ -1202,11 +1243,14 @@ async fn continue_with_unstaged_changes_says_git_stopped_the_rebase() {
     repo.write("two.txt", b"two resolved\n");
     writer.conflict_mark_resolved("two.txt").await.unwrap();
     repo.write("base.txt", b"changed, not staged\n");
-    let error = writer.op_continue().await.unwrap_err();
+    let todo = std::fs::read(repo.path().join(".git/rebase-merge/git-rebase-todo")).unwrap();
+    let error = writer.op_continue(false).await.unwrap_err();
+    assert_eq!(error.message, UNSTAGED);
     assert_eq!(
-        error.message,
-        "Git stopped the rebase. It is still in progress: continue or abort it."
+        std::fs::read(repo.path().join(".git/rebase-merge/git-rebase-todo")).unwrap(),
+        todo
     );
+    assert_eq!(status_of(&repo).rebase_step.unwrap().number, 2);
     repo.git(&["checkout", "--", "base.txt"]);
     writer.op_abort().await.unwrap();
 }
@@ -1266,12 +1310,12 @@ async fn modify_delete_and_rename_delete_stops_name_no_subject() {
     // resolved is refused; its error is checked too.
     assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
     for keep in ["f.txt", "h.txt", "k.txt", "c.txt"] {
-        let refused = writer.op_continue().await.unwrap_err();
+        let refused = writer.op_continue(false).await.unwrap_err();
         shown(&refused.message);
         shown(refused.detail.as_deref().unwrap_or_default());
         repo.write(keep, b"resolved\n");
         writer.conflict_mark_resolved(keep).await.unwrap();
-        let outcome = writer.op_continue().await;
+        let outcome = writer.op_continue(false).await;
         if keep == "c.txt" {
             assert_eq!(outcome.unwrap(), OpOutcome::Done);
         } else {
@@ -1298,4 +1342,117 @@ async fn modify_delete_and_rename_delete_stops_name_no_subject() {
         .unwrap()
         .output;
     assert!(last.ends_with("Git finished the rebase.\n"), "{last}");
+}
+
+// ----- final fix wave -----
+
+/// A `commit-msg` hook that refuses every message until `.git/accept` exists.
+fn refusing_hook(repo: &TestRepo) {
+    common::write_executable(
+        &repo.path().join(".git/hooks/commit-msg"),
+        "#!/bin/sh\ntest -e \"$(git rev-parse --git-dir)/accept\" || { echo refused >&2; exit 1; }\n",
+    );
+}
+
+fn todo_of(repo: &TestRepo) -> Vec<u8> {
+    std::fs::read(repo.path().join(".git/rebase-merge/git-rebase-todo")).unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_commit_made_by_hand_at_a_stop_keeps_the_commits_squashed_into_it() {
+    let (repo, _, other) = conflicting();
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(&repo, from.clone());
+    // Oldest first: one Pick, two Pick (conflicts) with three fixed up into it, four Pick.
+    let p = plan(&l, from, &[Pick, Fixup, Pick, Pick]);
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    repo.write("two.txt", b"two resolved\n");
+    writer.conflict_mark_resolved("two.txt").await.unwrap();
+    // The commit box at the stop: the stopped commit is made by hand.
+    writer.commit("by hand\n", false).await.unwrap();
+    let status = status_of(&repo);
+    assert!(status.staged.is_empty());
+    assert!(!status.rebase_step.unwrap().drops_joined);
+    // Nothing is asked; an agreement sent anyway changes nothing.
+    assert_eq!(
+        writer.op_continue(true).await.unwrap(),
+        OpOutcome::Conflicts
+    );
+    repo.write("four.txt", b"four resolved\n");
+    writer.conflict_mark_resolved("four.txt").await.unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    assert_eq!(subjects(&repo, &other), ["four", "by hand", "one"]);
+    assert!(files_at(&repo, "HEAD~1").contains(&"three.txt".to_string()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_hook_refusing_a_reword_keeps_the_typed_message_for_the_next_continue() {
+    let (repo, _) = four();
+    refusing_hook(&repo);
+    let base = repo.git(&["rev-parse", "HEAD~4"]);
+    let from = RebaseFrom::Commit(repo.git(&["rev-parse", "HEAD~3"]));
+    let l = list(&repo, from.clone());
+    let mut p = plan(&l, from, &[Pick, Pick, Reword, Pick]);
+    let typed = b"typed words  \r\n\n\tbody\n";
+    p.lines[2].message = Some(String::from_utf8(typed.to_vec()).unwrap());
+    let (writer, _) = repo.writer();
+    let stop = run(&writer, &p).await.unwrap_err();
+    assert_eq!(stop.message, MESSAGE_REFUSED);
+    let step = status_of(&repo).rebase_step.unwrap();
+    assert!(step.message_refused && !step.drops_joined, "{step:?}");
+    // Still refused: nothing is asked or dropped, the message is kept.
+    let again = writer.op_continue(false).await.unwrap_err();
+    assert_eq!(again.message, MESSAGE_REFUSED);
+    assert!(status_of(&repo).rebase_step.unwrap().message_refused);
+    std::fs::write(repo.path().join(".git/accept"), "").unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        subjects(&repo, &base),
+        ["four", "three", "typed words", "one"]
+    );
+    assert_eq!(message(&repo, "HEAD~2"), typed);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_hook_refusing_a_squash_target_drops_nothing_and_keeps_the_message() {
+    let (repo, _) = four();
+    refusing_hook(&repo);
+    let base = repo.git(&["rev-parse", "HEAD~4"]);
+    let from = RebaseFrom::Commit(repo.git(&["rev-parse", "HEAD~3"]));
+    let l = list(&repo, from.clone());
+    // Oldest first: one Pick, two Pick with three squashed into it, four Pick.
+    let mut p = plan(&l, from, &[Pick, Squash, Pick, Pick]);
+    p.lines[2].message = Some("two and three\n".into());
+    let (writer, _) = repo.writer();
+    let stop = run(&writer, &p).await.unwrap_err();
+    assert_eq!(stop.message, MESSAGE_REFUSED);
+    let status = status_of(&repo);
+    assert!(status.staged.is_empty() && status.conflicted.is_empty());
+    let step = status.rebase_step.unwrap();
+    assert!(step.message_refused && !step.drops_joined, "{step:?}");
+    let todo = todo_of(&repo);
+    let again = writer.op_continue(false).await.unwrap_err();
+    assert_eq!(again.message, MESSAGE_REFUSED);
+    assert_eq!(todo_of(&repo), todo, "nothing dropped");
+    std::fs::write(repo.path().join(".git/accept"), "").unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    assert_eq!(subjects(&repo, &base), ["four", "two and three", "one"]);
+    assert_eq!(message(&repo, "HEAD~1"), b"two and three\n");
+    assert!(files_at(&repo, "HEAD~1").contains(&"three.txt".to_string()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_plain_rebase_git_refuses_for_unstaged_changes_says_to_stage_or_discard_them() {
+    let (repo, _, _) = conflicting();
+    assert!(!repo.try_git(&["rebase", "other"]));
+    repo.write("two.txt", b"two resolved\n");
+    repo.git(&["add", "two.txt"]);
+    repo.write("base.txt", b"changed, not staged\n");
+    let (writer, _) = repo.writer();
+    let error = writer.op_continue(false).await.unwrap_err();
+    assert_eq!(error.message, UNSTAGED);
+    assert_eq!(status_of(&repo).in_progress, Some(OpKind::Rebase));
+    repo.git(&["checkout", "--", "base.txt"]);
+    writer.op_abort().await.unwrap();
 }

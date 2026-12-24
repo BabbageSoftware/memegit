@@ -33,6 +33,7 @@ You need:
   git push -q -u origin feature/login
   echo wip >> form.txt && git commit -qam "wip"
   echo typo > typo.txt && git add typo.txt && git commit -qm "Fix the typo in the login error"
+  git tag v1 main
   cd ..
 
   # clash: three commits on topic that touch one line, for a stop in the middle.
@@ -70,7 +71,7 @@ window).
 - [ ] In the branches panel, right-click `main`. The menu has
   `Rebase interactively onto main…`. Choose it. The same four lines show, `onto main` on
   the right, and `Rebase` is enabled at once. Cancel.
-- [ ] Right-click `origin/main` and the tag list (if any): each offers
+- [ ] Right-click `origin/main`, then the tag `v1`: each offers
   `Rebase interactively onto NAME…`.
 - [ ] Cmd+K, type `interactively`. Two rows: `Rebase feature/login interactively from…`
   and `Rebase feature/login interactively onto…`. Choose the first: the commits of the
@@ -151,9 +152,11 @@ In `clash`, open `Rebase interactively from here…` on `Two` and drag `Three` b
 
 - [ ] Press `Rebase`. The conflict banner appears: `The rebase stopped.`, the conflicted
   file, and `Rebasing: commit 1 of 3.`
-- [ ] Resolve `a.txt` (take either side), stage it, press `Continue`. Either the next
-  stop shows `Rebasing: commit 2 of 3.` (or 3 of 3), or the rebase finishes. No editor
-  window opens at any point.
+- [ ] Resolve `a.txt` by taking `Your commit` (so the commit keeps its change), stage it,
+  press `Continue`. Either the next stop shows `Rebasing: commit 2 of 3.` (or 3 of 3), or
+  the rebase finishes. No editor window opens at any point. (Taking `Branch being rebased
+  onto` instead resolves to no change: Git then makes no commit there, and the commit
+  goes.)
 - [ ] Finish with `Continue` on each stop. `git -C ~/Desktop/memegit-smoke-14/clash log
   --format=%B topic` shows each message as it was, with no `# Conflicts` lines.
 - [ ] Cmd+Z: the branch is back where it was.
@@ -165,6 +168,23 @@ In `clash`, open `Rebase interactively from here…` on `Two` and drag `Three` b
   `Two` the banner says `Rebasing: commit 2 of 3.` Press `Skip`: the confirmation adds
   `Skipping this commit also drops the commits squashed into it.` Skip it. The result has
   only `Three`; `b.txt` (from `Other file`) is not in it. Cmd+Z.
+- [ ] Again with `Other file` squashed into `Two`. At the stop on `Two`, resolve `a.txt` by
+  taking `Branch being rebased onto` (no change), mark it resolved, and press `Continue`.
+  A question asks `Nothing is left of this commit. Continuing drops it and the commits
+  squashed into it.` Cancel it: nothing ran, the banner still reads
+  `Rebasing: commit 2 of 3.` Press `Continue` and confirm: the result has only `Three`;
+  `b.txt` is not in it. Cmd+Z.
+- [ ] Again with `Other file` squashed into `Two`. At the stop on `Two`, take
+  `Your commit`, mark it resolved, type `By hand` in the commit box and press `Commit`.
+  Then press `Continue`: nothing is asked. The result has `Three` and `By hand`, and
+  `git -C ~/Desktop/memegit-smoke-14/clash show --stat HEAD` lists `b.txt` (the squashed
+  commit folded into the one made by hand). Cmd+Z.
+- [ ] At any stop, change a tracked file in Terminal without staging it
+  (`echo x >> ~/Desktop/memegit-smoke-14/clash/a.txt` after resolving), then press
+  `Continue`. Git refuses, and the app says
+  `Stage your changes or discard them, then continue.`; the banner still shows the same
+  step. Undo the change (`git -C ~/Desktop/memegit-smoke-14/clash checkout -- a.txt`) and
+  `Continue`.
 - [ ] Again, and on the first stop press `Abort`. The branch, the files and the graph are
   as before the rebase. `ls ~/Desktop/memegit-smoke-14/clash/.git` lists no
   `memegit-rebase` folder and no `rebase-merge` folder.
@@ -230,11 +250,52 @@ git config rebase.rebaseMerges true
 - [ ] A `commit-msg` hook that appends a line (`printf 'echo Signed >> "$1"\n' >
   .git/hooks/commit-msg && chmod +x .git/hooks/commit-msg`) runs for a reworded commit,
   as Git runs it: the message gains its line. Remove the hook afterwards.
+- [ ] A `commit-msg` hook that refuses: `printf '#!/bin/sh\ntest -e .git/accept || exit 1\n' >
+  .git/hooks/commit-msg && chmod +x .git/hooks/commit-msg`. Reword `wip` to
+  `More of the form` and squash `Fix the typo…` into `Add login form` with the message
+  `Form and typo`, then `Rebase`. The dialog closes; the app says
+  `Git could not commit the message you typed: a hook or signing refused it. The rebase is
+  still in progress: continue to try again, or abort it.` and the banner says
+  `A hook or signing refused the message you typed for this commit, which Git made with
+  its old message: Continue to try the message again, Skip to keep the commit with its old
+  message, or Abort to end the rebase.` Press `Continue`: the same sentence again, and
+  nothing is asked. Run `touch ~/Desktop/memegit-smoke-14/tidy/.git/accept` and press
+  `Continue` until the rebase finishes. `git log --format=%s main..` shows
+  `More of the form` and `Form and typo`, and `git show --stat` of `Form and typo` lists
+  `typo.txt`. Cmd+Z, then `rm .git/hooks/commit-msg .git/accept`.
 - [ ] **Needs a real signing key** (skip it if you have none; do not make one for this):
   in `tidy`, `git config commit.gpgSign true` (with your usual `user.signingKey`, and
   `gpg.format` if you sign with SSH). Reword one commit and squash two others, `Rebase`.
   `git -C ~/Desktop/memegit-smoke-14/tidy log --show-signature -3` shows a good signature
   on each rewritten commit, and the messages are as the dialog showed. Then
   `git config --unset commit.gpgSign`.
+
+## 8. Both streams at one stop
+
+This runs the interactive rebase and the conflict editor together. It needs FileMerge
+(Xcode's `opendiff`), as the conflict-resolution list does.
+
+- [ ] In Terminal: `git -C ~/Desktop/memegit-smoke-14/clash config merge.tool opendiff`.
+- [ ] In `clash`, open `Rebase interactively from here…` on `Two`, drag `Three` below
+  `Two`, set `Other file` to `Squash` (it joins into `Two`) and type `Two and other` in
+  the joined field. Press `Rebase`. The banner reads `The rebase stopped.` and
+  `Rebasing: commit 1 of 3.`
+- [ ] Open `a.txt` from the working changes. The block's line reads
+  `Take branch being rebased onto · Take your commit · Take both · Take both, your commit
+  first`. Press `Take your commit`: only that block changes. Press Cmd+Z: the block is
+  back. Press `Side by side`: the panes are headed `Branch being rebased onto` and
+  `Your commit`. Press `◂ Take` in the right pane, then `Save and mark resolved`.
+- [ ] Press `Continue`. The next stop is on `Two` (`Rebasing: commit 2 of 3.`). Open
+  `a.txt` and press `Open in opendiff`. In FileMerge choose the right side for each
+  difference, save and quit. The editor closes and the app's notice reads
+  `opendiff closed. Git marked a.txt resolved.`; the step list has `Merge tool: a.txt`.
+- [ ] Press `Continue`. The rebase finishes; no question is asked and no editor window
+  opens. `git -C ~/Desktop/memegit-smoke-14/clash log --format=%B -2` shows
+  `Two and other` as typed and `Three`; `git show --stat HEAD` lists `b.txt`.
+- [ ] The operation log holds the rebase's runs with no message text, and one
+  `git mergetool` entry.
+- [ ] Cmd+Z once: the whole rebase is undone and `topic` is back on `Three` as it was
+  before section 8. Then
+  `git -C ~/Desktop/memegit-smoke-14/clash config --unset merge.tool`.
 
 When done, delete `~/Desktop/memegit-smoke-14`.

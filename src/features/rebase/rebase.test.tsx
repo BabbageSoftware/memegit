@@ -209,7 +209,7 @@ test("it stays quick with 200 lines", async () => {
 
 test("the conflict banner says how far a rebase is", async () => {
   const { ConflictBanner } = await import("../conflicts/ConflictBanner");
-  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Rebase", rebase_step: { number: 3, total: 7, drops_joined: false } });
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Rebase", rebase_step: { number: 3, total: 7, drops_joined: false, message_refused: false } });
   refreshStatus(1);
   render(<ConflictBanner repoId={1} />);
   await settle();
@@ -220,6 +220,28 @@ test("the conflict banner says how far a rebase is", async () => {
   render(<ConflictBanner repoId={1} />);
   await settle();
   expect(screen.queryByText(/Rebasing:/)).toBeNull();
+});
+
+test("a stop where a hook or signing refused the typed message says so, and so does Skip's confirmation", async () => {
+  const { ConflictBanner } = await import("../conflicts/ConflictBanner");
+  const { skip, attachFinish } = await import("../conflicts/finish");
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: [], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: false, message_refused: true } });
+  refreshStatus(1);
+  render(<ConflictBanner repoId={1} />);
+  await settle();
+  expect(
+    screen.getByText(
+      /A hook or signing refused the message you typed for this commit, which Git made with its old message: Continue to try the message again, Skip to keep the commit with its old message, or Abort to end the rebase\./,
+    ),
+  ).toBeTruthy();
+  const detach = attachFinish(1);
+  confirmMock.mockResolvedValueOnce(false);
+  skip(1, "Rebase");
+  await settle();
+  const body = (confirmMock.mock.calls[0] as unknown as [{ body: string }])[0].body;
+  expect(body).toContain("Git made this commit with its old message, and Skip keeps it so: the message you typed is not used.");
+  expect(body).not.toContain("is left out");
+  detach();
 });
 
 test("the palette's rebase.interactive lists the commits a rebase can start from, then opens the dialog", async () => {
@@ -333,28 +355,62 @@ test("while Rebasing… shows, nothing in the dialog can change and nothing clos
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-test("Continue of a commit resolved to no change asks first when commits are squashed into it", async () => {
-  const { cont } = await import("../conflicts/finish");
+test("Continue asks about dropping squashed commits only when the core answers that it must, then sends the agreement", async () => {
+  const { cont, attachFinish } = await import("../conflicts/finish");
+  const detach = attachFinish(1);
   const stop = subscribeStatus(1, { status: () => {} });
-  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: [], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: true } });
+  // The status the interface has says nothing would be dropped; the core's own look decides.
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: [], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: false, message_refused: false } });
   refreshStatus(1);
   await settle();
+  commands.opContinue.mockRejectedValueOnce({ kind: "ConfirmDrop", message: "x", detail: null });
   confirmMock.mockResolvedValueOnce(false);
   cont(1, "Rebase");
   await settle();
+  expect(commands.opContinue).toHaveBeenCalledTimes(1);
+  expect(commands.opContinue.mock.calls[0][1]).toBe(false);
   expect(confirmMock).toHaveBeenCalledTimes(1);
   expect((confirmMock.mock.calls[0] as unknown as [{ body: string }])[0].body).toBe("Nothing is left of this commit. Continuing drops it and the commits squashed into it.");
-  expect(commands.opContinue).not.toHaveBeenCalled();
-  // Something staged: Git makes the commit; Continue runs at once.
-  confirmMock.mockClear();
-  commands.status.mockResolvedValue({ staged: [{ path: "a", old_path: null, kind: "Modified" }], unstaged: [], conflicted: [], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: true } });
-  refreshStatus(1);
-  await settle();
+  // Declined: nothing more is sent. Agreed: sent again with the agreement.
+  commands.opContinue.mockRejectedValueOnce({ kind: "ConfirmDrop", message: "x", detail: null });
+  commands.opContinue.mockResolvedValueOnce("Done");
+  confirmMock.mockResolvedValueOnce(true);
   cont(1, "Rebase");
   await settle();
-  expect(confirmMock).not.toHaveBeenCalled();
-  expect(commands.opContinue).toHaveBeenCalledTimes(1);
+  expect(commands.opContinue).toHaveBeenCalledTimes(3);
+  expect(commands.opContinue.mock.calls[2][1]).toBe(true);
   stop();
+  detach();
+});
+
+test("Skip sends the agreement it asked for, and asks when the core finds a drop the confirmation did not name", async () => {
+  const { skip } = await import("../conflicts/finish");
+  const { attachFinish } = await import("../conflicts/finish");
+  const detach = attachFinish(1);
+  const stop = subscribeStatus(1, { status: () => {} });
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a"], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: true, message_refused: false } });
+  refreshStatus(1);
+  await settle();
+  commands.opSkip.mockResolvedValueOnce("Conflicts");
+  skip(1, "Rebase");
+  await settle();
+  expect((confirmMock.mock.calls[0] as unknown as [{ body: string }])[0].body).toContain("Skipping this commit also drops the commits squashed into it.");
+  expect(commands.opSkip.mock.calls[0][1]).toBe(true);
+  // The status said nothing would go; the core finds otherwise and runs nothing: asked, then sent again.
+  confirmMock.mockClear();
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a"], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: false, message_refused: false } });
+  refreshStatus(1);
+  await settle();
+  commands.opSkip.mockRejectedValueOnce({ kind: "ConfirmDrop", message: "x", detail: null });
+  commands.opSkip.mockResolvedValueOnce("Conflicts");
+  skip(1, "Rebase");
+  await settle();
+  expect(commands.opSkip.mock.calls[1][1]).toBe(false);
+  expect(confirmMock).toHaveBeenCalledTimes(2);
+  expect((confirmMock.mock.calls[1] as unknown as [{ body: string }])[0].body).toBe("Skipping this commit also drops the commits squashed into it.");
+  expect(commands.opSkip.mock.calls[2][1]).toBe(true);
+  stop();
+  detach();
 });
 
 test("a drag measures the lines once, when it starts", async () => {
@@ -375,7 +431,7 @@ test("Skip of a commit others are joined into says they go with it", async () =>
   const { skip } = await import("../conflicts/finish");
   // The banner that offers Skip follows the status, as here.
   const stop = subscribeStatus(1, { status: () => {} });
-  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: true } });
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: true, message_refused: false } });
   refreshStatus(1);
   await settle();
   confirmMock.mockResolvedValueOnce(false);
@@ -384,7 +440,7 @@ test("Skip of a commit others are joined into says they go with it", async () =>
   expect(confirmMock).toHaveBeenCalledTimes(1);
   expect((confirmMock.mock.calls[0] as unknown as [{ body: string }])[0].body).toContain("Skipping this commit also drops the commits squashed into it.");
   confirmMock.mockClear();
-  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: false } });
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: ["a.txt"], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: false, message_refused: false } });
   refreshStatus(1);
   await settle();
   confirmMock.mockResolvedValueOnce(false);
@@ -428,6 +484,18 @@ test("a refusal that leaves Rebase disabled gives the focus to Cancel", async ()
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
 });
 
+test("a rebase cancelled while it runs says so when the dialog unlocks", async () => {
+  let answer: (v: unknown) => void = () => {};
+  commands.rebaseInteractive.mockImplementation(() => new Promise((_, reject) => (answer = reject)));
+  await open(LIST, "main");
+  fireEvent.click(rebaseButton());
+  await settle();
+  await act(async () => answer({ kind: "Cancelled", message: "Cancelled.", detail: null }));
+  await settle();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.getByText("The rebase was cancelled. If Git had begun it, the conflict banner shows it in progress: continue or abort it there.")).toBeTruthy();
+});
+
 test("Escape asks about discarding only when a message was typed", async () => {
   const blank = { ...LIST, commits: LIST.commits.map((c, i) => (i === 2 ? { ...c, message: "\n\nAdd login form\n" } : c)) };
   await open(blank);
@@ -440,7 +508,7 @@ test("Escape asks about discarding only when a message was typed", async () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-test("Continue of a rebase with unstaged changes to tracked files says to stage or discard them and runs nothing", async () => {
+test("Continue of a rebase with unstaged changes runs: Git decides, and the core's sentence is shown", async () => {
   const { cont } = await import("../conflicts/finish");
   const { notifications } = await import("../notify/store");
   const stop = subscribeStatus(1, { status: () => {} });
@@ -449,27 +517,15 @@ test("Continue of a rebase with unstaged changes to tracked files says to stage 
     unstaged: [{ path: "a", old_path: null, kind: "Modified" }],
     conflicted: [],
     in_progress: "Rebase",
-    rebase_step: { number: 2, total: 4, drops_joined: true },
+    rebase_step: { number: 2, total: 4, drops_joined: false, message_refused: false },
   });
   refreshStatus(1);
   await settle();
+  commands.opContinue.mockRejectedValueOnce({ kind: "GitFailed", message: "Stage your changes or discard them, then continue.", detail: null });
   cont(1, "Rebase");
   await settle();
   expect(confirmMock).not.toHaveBeenCalled();
-  expect(commands.opContinue).not.toHaveBeenCalled();
-  expect(notifications().some((n) => n.message === "Stage your changes or discard them, then continue.")).toBe(true);
-  // Untracked files are not Git's concern here.
-  commands.status.mockResolvedValue({
-    staged: [{ path: "a", old_path: null, kind: "Modified" }],
-    unstaged: [{ path: "new", old_path: null, kind: "Untracked" }],
-    conflicted: [],
-    in_progress: "Rebase",
-    rebase_step: { number: 2, total: 4, drops_joined: true },
-  });
-  refreshStatus(1);
-  await settle();
-  cont(1, "Rebase");
-  await settle();
   expect(commands.opContinue).toHaveBeenCalledTimes(1);
+  expect(notifications().some((n) => n.message === "Stage your changes or discard them, then continue.")).toBe(true);
   stop();
 });

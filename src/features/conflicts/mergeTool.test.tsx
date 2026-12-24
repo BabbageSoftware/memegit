@@ -161,7 +161,9 @@ test("Open in TOOL runs the tool on the file, waits with Stop, and reads the fil
   await settle();
   await settle();
   expect(within(bar()).queryByText("Waiting for opendiff…")).toBeNull();
-  expect(screen.getByText("opendiff closed. Git marked a.txt resolved.")).toBeTruthy();
+  // The editor closes once the file is no longer conflicted: the result is the app's ordinary notice.
+  const { notifications } = await import("../notify/store");
+  expect(notifications().some((n) => n.kind === "info" && n.message === "opendiff closed. Git marked a.txt resolved.")).toBe(true);
   expect((screen.getByRole("textbox", { name: "Resolve a.txt" }) as HTMLTextAreaElement).value).toBe("resolved\n");
 });
 
@@ -210,6 +212,8 @@ test("with unsaved edits the app asks before opening the tool", async () => {
   await settle();
   const dialog = screen.getByRole("alertdialog");
   expect(dialog.textContent).toContain("Open a.txt in opendiff without your unsaved edits?");
+  expect(dialog.textContent).toContain("The tool does not see your unsaved edits. If it resolves the file, they are lost.");
+  expect(dialog.textContent).not.toContain("stay in this editor");
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await settle();
   expect(commands.conflictMergeTool).not.toHaveBeenCalled();

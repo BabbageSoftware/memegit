@@ -67,6 +67,10 @@ pub struct RebaseStep {
     /// Whether skipping the commit it stopped at also drops the commits joined into it
     /// (an interactive rebase the app started only).
     pub drops_joined: bool,
+    /// Whether Git made the commit it stopped at but a hook or signing refused its new
+    /// message (a Reword or a Squash target of an interactive rebase the app started):
+    /// Continue tries the message again; Skip keeps the commit with its old message.
+    pub message_refused: bool,
 }
 
 /// How long `git status` may run before it is stopped and the read fails.
@@ -663,6 +667,8 @@ pub(crate) fn rebase_step(git_dir: &Path) -> Option<RebaseStep> {
         number,
         total,
         drops_joined: crate::write::rebase_interactive::joined_after_stop(git_dir),
+        message_refused: crate::write::rebase_interactive::stop(git_dir)
+            == crate::write::rebase_interactive::Stop::MessageRefused,
     })
 }
 

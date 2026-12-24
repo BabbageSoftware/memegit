@@ -17,14 +17,21 @@ vi.mock("../../ipc/bindings", () => ({
     repoGone: { listen: () => Promise.resolve(() => {}) },
   },
 }));
-const chunk = vi.hoisted(() => ({ load: (): Promise<never> => new Promise(() => {}) }));
+const chunk = vi.hoisted(() => ({
+  load: (): Promise<unknown> => new Promise(() => {}),
+  workbench: (_props: { handle: { current: unknown } }): null => null,
+}));
 vi.mock("../diff/editorChunk", () => ({
   loadedEditor: () => null,
   loadEditor: () => chunk.load(),
-  LazyWorkbench: () => null,
+  LazyWorkbench: (props: { handle: { current: unknown } }) => chunk.workbench(props),
   LazyDiffEditor: () => null,
 }));
 
+const confirmMock = vi.hoisted(() => vi.fn(() => Promise.resolve(false)));
+vi.mock("../confirm/confirm", async (original) => ({ ...(await original<typeof import("../confirm/confirm")>()), confirm: confirmMock }));
+
+import { fireEvent } from "@testing-library/react";
 import { ConflictEditor } from "./ConflictEditor";
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
@@ -58,4 +65,21 @@ test("when the editor's code cannot be loaded, the switch is shown disabled with
   await settle();
   expect(side().disabled).toBe(true);
   expect(side().title).toBe("The editor could not be loaded.");
+});
+
+test("Save and mark resolved asks about markers when the marker check cannot run (the editor's code is not in)", async () => {
+  // The load says it is done, but the module's marker check is not at hand.
+  chunk.load = () => Promise.resolve({});
+  chunk.workbench = ({ handle }) => {
+    handle.current = { text: () => "plain text\n", saved: () => {}, lines: () => ["plain text"], moveToBlock: () => -1, takeBlock: () => false, revealBlock: () => {} };
+    return null;
+  };
+  // No marker line at all: only the missing check makes it ask.
+  commands.fileRead.mockResolvedValue("plain text\n");
+  render(<ConflictEditor repoId={1} path="a.txt" op="Merge" onClose={() => {}} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+  await settle();
+  expect(confirmMock).toHaveBeenCalledTimes(1);
+  expect((confirmMock.mock.calls[0] as unknown as [{ title: string }])[0].title).toBe("Mark a.txt resolved with conflict markers in it?");
 });

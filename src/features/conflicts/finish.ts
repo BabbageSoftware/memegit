@@ -10,12 +10,12 @@
  * expects.
  */
 import { useSyncExternalStore } from "react";
-import { commands, type OpKind, type RepoId, type Status } from "../../ipc/bindings";
+import { commands, type CoreError, type OpKind, type RepoId, type Status } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { confirm } from "../confirm/confirm";
 import { currentStatus } from "../changes/statusStore";
 import { gatedWrite } from "../layout/gatedWrite";
-import { notifyError, notifyInfo } from "../oplog/Notice";
+import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { discardAll, draftPaths } from "./drafts";
 import { OP_NAME } from "./labels";
@@ -94,54 +94,72 @@ function ask(repoId: RepoId, op: OpKind, options: { title: string; body: string;
  * Runs `call`; when it succeeds, the stop has ended: its editor edits go (they were
  * named in the confirmation, or none can exist after a Continue) and a new stop begins.
  */
-function run<T>(repoId: RepoId, label: string, call: (opId: string) => Promise<T>) {
-  return gatedWrite(repoId, label, call).then((r) => {
+function run<T>(repoId: RepoId, label: string, call: (opId: string) => Promise<T>, handled?: (e: CoreError) => boolean) {
+  return gatedWrite(repoId, label, call, { handled }).then((r) => {
     if (r?.ok) discardAll(repoId);
     return r;
   });
 }
 
-/** Why Continue of a rebase runs nothing: tracked files have changes that are not staged. */
-export const UNSTAGED = "Stage your changes or discard them, then continue.";
+/**
+ * Runs `call` with `drop` (whether the person agreed that the commits squashed into the
+ * stopped commit go with it). When the core's own look finds that they would go and the
+ * call did not carry the agreement, it runs nothing and answers `ConfirmDrop`: then the
+ * question is asked, and on yes the call is sent again with the agreement.
+ */
+function runAgreeing(
+  repoId: RepoId,
+  op: OpKind,
+  label: string,
+  call: (drop: boolean, opId: string) => Promise<unknown>,
+  drop: boolean,
+  question: { title: string; body: string; action: string },
+): void {
+  run(repoId, label, (opId) => call(drop, opId), (e) => {
+    if (e.kind !== "ConfirmDrop") return false;
+    ask(repoId, op, question).then((yes) => {
+      if (yes) run(repoId, label, (opId) => call(true, opId));
+    });
+    return true;
+  });
+}
 
 export function cont(repoId: RepoId, op: OpKind): void {
   setAfterAbort(repoId, null);
-  const go = (): void => {
-    run(repoId, `Continuing the ${OP_NAME[op]}`, (opId) => commands.opContinue(repoId, opId));
-  };
-  // Nothing staged at a commit others are squashed into: Git makes no commit, and the core
-  // drops them with it, as a Skip would.
-  const status = currentStatus(repoId);
-  // Git refuses to continue a rebase over changes to tracked files it was not given.
-  if (op === "Rebase" && status?.unstaged.some((f) => f.kind !== "Untracked")) {
-    notifyInfo(UNSTAGED);
-    return;
-  }
-  if (!(status?.rebase_step?.drops_joined && status.staged.length === 0 && status.conflicted.length === 0)) return go();
-  ask(repoId, op, {
+  // Git decides what it continues over; the core asks first, through `ConfirmDrop`, when
+  // the commits squashed into a commit Git will not make would go with it.
+  runAgreeing(repoId, op, `Continuing the ${OP_NAME[op]}`, (drop, opId) => commands.opContinue(repoId, drop, opId), false, {
     title: `Continue the ${OP_NAME[op]}?`,
     body: "Nothing is left of this commit. Continuing drops it and the commits squashed into it.",
     action: "Continue",
-  }).then((yes) => {
-    if (yes) go();
   });
 }
 
 export function skip(repoId: RepoId, op: OpKind): void {
   const name = OP_NAME[op];
+  const step = currentStatus(repoId)?.rebase_step;
+  const drops = step?.drops_joined ?? false;
+  const body = step?.message_refused
+    ? `Git made this commit with its old message, and Skip keeps it so: the message you typed is not used. The ${name} then goes on with the next commit.`
+    : `The commit the ${name} stopped at is left out, with everything done to resolve it: its conflicted ` +
+      `files return to how they were before it. The ${name} then goes on with the next commit.` +
+      (drops ? ` ${SKIP_DROPS}` : "");
   ask(repoId, op, {
     title: `Skip this commit of the ${name}?`,
-    body:
-      `The commit the ${name} stopped at is left out, with everything done to resolve it: its conflicted ` +
-      `files return to how they were before it. The ${name} then goes on with the next commit.` +
-      (currentStatus(repoId)?.rebase_step?.drops_joined ? " Skipping this commit also drops the commits squashed into it." : "") +
-      unsavedNote(repoId),
+    body: body + unsavedNote(repoId),
     action: "Skip commit",
   }).then((yes) => {
     if (!yes) return;
-    run(repoId, `Skipping a commit of the ${name}`, (opId) => commands.opSkip(repoId, opId));
+    // The agreement is what the confirmation named; the core asks again if it finds otherwise.
+    runAgreeing(repoId, op, `Skipping a commit of the ${name}`, (drop, opId) => commands.opSkip(repoId, drop, opId), drops, {
+      title: `Skip this commit of the ${name}?`,
+      body: SKIP_DROPS,
+      action: "Skip commit",
+    });
   });
 }
+
+const SKIP_DROPS = "Skipping this commit also drops the commits squashed into it.";
 
 export function abort(repoId: RepoId, op: OpKind): void {
   const name = OP_NAME[op];
