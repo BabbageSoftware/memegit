@@ -551,6 +551,14 @@ export const commands = {
 	githubConnectCancel: (connect: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("github_connect_cancel", { connect }, options),
 	/** Opens `https://github.com/login/device` in the default browser; no other address. */
 	githubOpenDevicePage: (options?: InvokeOptions) => __TAURI_INVOKE<null>("github_open_device_page", undefined, options),
+	/**
+	 * Connect `connect` has its code on show: the first call for it puts the user code on the
+	 * clipboard and opens GitHub's device page in the browser, and says whether each worked;
+	 * a later call for the same connect does neither and answers the same. `None` while
+	 * `connect` is not the current connect or has no code. The interface sends only the
+	 * connect's id: the code comes from the core.
+	 */
+	githubConnectShow: (connect: number, options?: InvokeOptions) => __TAURI_INVOKE<ConnectShown | null>("github_connect_show", { connect }, options),
 	/** Makes the app's SSH key and adds it to the account; on failure no key is left. */
 	githubGenerateKey: (options?: InvokeOptions) => __TAURI_INVOKE<GithubStatus_Serialize>("github_generate_key", undefined, options),
 	/** Deletes the app's SSH key from this Mac; it stays listed on GitHub. */
@@ -1001,6 +1009,15 @@ export type ConflictSide = "Ours" | "Theirs";
 export type ConflictSides = {
 	ours: SideText,
 	theirs: SideText,
+};
+
+/**
+ *  What the app did when a connect first had its code to show: whether GitHub's device
+ *  page opened in the browser, and whether the user code went on the clipboard.
+ */
+export type ConnectShown = {
+	opened: boolean,
+	copied: boolean,
 };
 
 /**  A connect, as the dialog shows it. */
