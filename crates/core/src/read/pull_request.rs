@@ -199,11 +199,14 @@ fn tracked(gix: &gix::Repository, tracking: &str) -> Option<ObjectId> {
         .and_then(|mut r| r.peel_to_id().ok().map(|id| id.detach()))
 }
 
-/// The check [`with_targets`] gives: one remote's branches, looked up one by one.
+/// The check [`with_targets`] gives: one remote's branches, listed once, on the first
+/// name asked about.
 struct Targets<'a> {
     gix: &'a gix::Repository,
     /// `refs/remotes/REMOTE/`.
     prefix: String,
+    /// The full names under `prefix` that are not symbolic references, as Git lists them.
+    listed: std::cell::OnceCell<Vec<Vec<u8>>>,
 }
 
 impl<'a> Targets<'a> {
@@ -211,21 +214,38 @@ impl<'a> Targets<'a> {
         Targets {
             gix,
             prefix: format!("refs/remotes/{remote}/"),
+            listed: std::cell::OnceCell::new(),
         }
     }
 
     /// Whether `name` is one of the remote's branches as [`remote_branches`] lists them:
-    /// not `HEAD`, not a symbolic reference.
+    /// not `HEAD`, not a symbolic reference. Byte for byte a listed name, never a lookup
+    /// by name (a file system that ignores case or Unicode normalisation finds `main`
+    /// for `Main`).
     fn has(&self, name: &str) -> bool {
         if name.is_empty() || name == "HEAD" {
             return false;
         }
         let full = format!("{}{name}", self.prefix);
-        self.gix
-            .try_find_reference(full.as_str())
-            .ok()
-            .flatten()
-            .is_some_and(|r| r.target().try_name().is_none())
+        self.listed
+            .get_or_init(|| self.list())
+            .iter()
+            .any(|listed| listed.as_slice() == full.as_bytes())
+    }
+
+    /// The full names under `prefix`; none when the references cannot be read.
+    fn list(&self) -> Vec<Vec<u8>> {
+        let Ok(platform) = self.gix.references() else {
+            return Vec::new();
+        };
+        let Ok(iter) = platform.prefixed(self.prefix.as_bytes()) else {
+            return Vec::new();
+        };
+        // A ref file that cannot be read or decoded is skipped, as the references read does.
+        iter.flatten()
+            .filter(|r| r.target().try_name().is_none())
+            .map(|r| r.name().as_bstr().to_vec())
+            .collect()
     }
 }
 
@@ -641,6 +661,27 @@ mod tests {
         let checks = Targets::new(&gix, "origin");
         assert!(checks.has("alpha") && checks.has("main"));
         assert!(!checks.has("HEAD") && !checks.has("gone"));
+    }
+
+    #[test]
+    fn a_target_is_a_listed_name_byte_for_byte_never_a_lookup() {
+        let (_root, dir, bare) = fixture();
+        // `café` with é as one code point (NFC).
+        git(&bare, &["branch", "caf\u{e9}", "main"]);
+        git(
+            &dir,
+            &["remote", "set-url", "origin", bare.to_str().unwrap()],
+        );
+        git(&dir, &["fetch", "-q", "origin"]);
+        // Loose references: a file system that ignores case or Unicode normalisation
+        // opens `Main` or `café` spelled with a combining accent (NFD) as these files.
+        let refs = dir.join(".git/refs/remotes/origin");
+        assert!(refs.join("main").is_file() && refs.join("caf\u{e9}").is_file());
+        let gix = gix::open_opts(&dir, gix::open::Options::isolated()).unwrap();
+        let checks = Targets::new(&gix, "origin");
+        assert!(checks.has("main") && checks.has("caf\u{e9}"));
+        assert!(!checks.has("Main") && !checks.has("MAIN"));
+        assert!(!checks.has("cafe\u{301}") && !checks.has("CAF\u{c9}"));
     }
 
     #[test]
