@@ -148,6 +148,8 @@ pub fn page_address(repo: &GithubRepo, number: u32) -> String {
 }
 
 /// The repository's pull request page on GitHub: `https://github.com/OWNER/REPO/pulls`.
+/// The platform opener must accept this shape (`/OWNER/REPO/pulls`): stream R's rewrite
+/// of its check adds it.
 pub fn list_address(repo: &GithubRepo) -> String {
     format!(
         "https://github.com/{}/{}/pulls",
