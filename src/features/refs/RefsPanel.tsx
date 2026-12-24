@@ -48,9 +48,12 @@
  *
  * Under WORKTREES each worktree of the repository has a line: the main one first, then the
  * linked ones by folder name (the core's order). It shows the folder's name and the branch
- * checked out there (the short commit id when there is none), with chips: `main worktree`
- * on the main one, `here` on the worktree this tab shows, `locked`, and `missing` when its
- * folder is gone; its tip is the full path (the main one's adds that it cannot be removed).
+ * checked out there (the short commit id when there is none), with chips `locked`, and
+ * `missing` when its folder is gone. The main one starts with a home icon, a linked one with
+ * the worktree icon; for a screen reader the main one's name ends `, main worktree`. The
+ * worktree this tab shows is highlighted as the current branch is under LOCAL, and its name
+ * ends `, shown in this window`. The name gets the room first: the branch takes only what is
+ * left. Its tip is the full path (the main one's adds that it cannot be removed).
  * Like a remote's line it has a menu and a double-click (opens it in a tab), no click, and
  * is neither dragged nor dropped on. A local branch checked out in another
  * worktree has a worktree mark, and its tip says where.
@@ -79,7 +82,7 @@ import { commands, type RepoId, type Refs_Serialize } from "../../ipc/bindings";
 import { addDropSurface, useDrag, watchPress, type DropAt } from "../drag/drag";
 import { BAR_FIELD, BAR_FIELD_CLASS, FIRST_BAR } from "../layout/bars";
 import { HostIcon } from "../icons/HostIcon";
-import { ChevronDownIcon, ChevronRightIcon, LocalIcon, PlusIcon, RemoteIcon, StashesIcon, TagIcon, WorktreeIcon } from "../icons/icons";
+import { ChevronDownIcon, ChevronRightIcon, HomeIcon, LocalIcon, PlusIcon, RemoteIcon, StashesIcon, TagIcon, WorktreeIcon } from "../icons/icons";
 import { oneLine, visibleText } from "../oplog/text";
 import { hostOf, serverName } from "../remotes/host";
 import { byPriority, ranked } from "../priority/priority";
@@ -112,7 +115,7 @@ const ICONS: Record<SectionName, (props: { className?: string }) => ReactNode> =
  */
 type Line = { draw: () => ReactNode; local?: number };
 
-/** Every section's lines, and under LOCAL where the current branch is drawn and each branch's line. */
+/** Every section's lines, under LOCAL where the current branch is drawn and each branch's line, and the worktree this window shows. */
 type Built = {
   sections: Record<SectionName, Line[]>;
   /** The Local line that stands for the current branch (its own, or the folded folder holding it); -1 for none. */
@@ -121,6 +124,8 @@ type Built = {
   localLine: ReadonlyMap<string, number>;
   /** How many lines HEAD has of its own under LOCAL (detached or unborn): 0 or 1. */
   heads: number;
+  /** The Worktrees line of the worktree this window shows; -1 for none. */
+  currentWorktree: number;
 };
 
 /** One step of a folder's depth, added to the section's indent. */
@@ -409,8 +414,8 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
       // The branch the drag is over, by its line in this section.
       const mark = name === "Local" && dropOn !== null ? (built!.localLine.get(dropOn) ?? -1) : -1;
       // The current branch's line (or the folded folder holding it); with HEAD detached or
-      // unborn no branch is current.
-      const current = name === "Local" ? built!.current : -1;
+      // unborn no branch is current. Under WORKTREES, the worktree this window shows.
+      const current = name === "Local" ? built!.current : name === "Worktrees" ? built!.currentWorktree : -1;
       for (let i = from; i < to; i++) {
         // Over the current branch's line the drop mark's background takes the tint's place.
         const look = `${i === mark ? DROP_MARK : i === current ? CURRENT_TINT : ""} ${i === current ? CURRENT_BAR : ""}`;
@@ -644,10 +649,12 @@ function lines(
       local.push({ draw: () => <FolderLine line={t} nested={false} slot={slot(undefined, t.holdsCurrent)} onFold={() => fold(t.key)} /> });
     }
   }
+  const currentWorktree = refs.worktrees.findIndex((w) => w.is_current);
   return {
     current,
     localLine,
     heads,
+    currentWorktree,
     sections: {
       Local: local,
       Remote: remoteLines(refs, folded, flat, onJump, press, menu, switchTo, fold),
@@ -665,15 +672,33 @@ function lines(
       })),
       Worktrees: refs.worktrees.map((w) => {
         const target = worktreeTarget(w);
-        const chips = [w.is_main && "main worktree", w.is_current && "here", w.locked && "locked", w.missing && "missing"].filter((c): c is string => c !== false);
+        const chips = [w.locked && "locked", w.missing && "missing"].filter((c): c is string => c !== false);
         const tip = w.is_main ? `${visibleText(w.path)}\nThe main worktree cannot be removed.` : visibleText(w.path);
+        const Mark = w.is_main ? HomeIcon : WorktreeIcon;
+        // What the icon and the highlight show, said for a screen reader.
+        const endings = `${w.is_main ? ", main worktree" : ""}${w.is_current ? ", shown in this window" : ""}`;
         return {
           draw: () => (
-            <Item onDoubleClick={switchTo(target)} onMenu={menu(target)} menuLabel={`Actions for worktree ${oneLine(w.name)}`} title={tip}>
-              <span className="truncate">{oneLine(w.name)}</span>
-              <span className="truncate text-xs text-fg-muted">{w.branch === null ? (w.head?.slice(0, 7) ?? "") : oneLine(w.branch)}</span>
-              {chips.map((c, i) => (
-                <Chip key={c} text={c} first={i === 0} />
+            <Item
+              current={w.is_current}
+              onDoubleClick={switchTo(target)}
+              onMenu={menu(target)}
+              menuLabel={`Actions for worktree ${oneLine(w.name)}`}
+              title={tip}
+            >
+              <Mark className="size-3.5 shrink-0" />
+              {/* The name keeps its width and is cut only when the branch has nothing left to give. */}
+              <span className="min-w-0 truncate">
+                {oneLine(w.name)}
+                {endings !== "" && <span className="sr-only">{endings}</span>}
+              </span>
+              {/* The branch starts from nothing and takes only the room left over. On the current
+                  line's tint secondary text is fg: fg-muted would not keep 4.5:1. */}
+              <span className={`min-w-0 flex-1 truncate text-xs ${w.is_current ? "text-fg" : "text-fg-muted"}`}>
+                {w.branch === null ? (w.head?.slice(0, 7) ?? "") : oneLine(w.branch)}
+              </span>
+              {chips.map((c) => (
+                <Chip key={c} text={c} current={w.is_current} />
               ))}
             </Item>
           ),
@@ -945,10 +970,14 @@ function ActiveMark() {
   );
 }
 
-/** A worktree's chip (`main worktree`, `here`, `locked`, `missing`): the active remote's ring, in muted text; the first one is pushed to the line's end. */
-function Chip({ text, first }: { text: string; first: boolean }) {
+/**
+ * A worktree's chip (`locked`, `missing`): the active remote's ring, in muted text (fg on the
+ * current line's tint, where fg-muted would not keep 4.5:1). The branch before it takes the
+ * room left over, so the chips sit at the line's end.
+ */
+function Chip({ text, current }: { text: string; current: boolean }) {
   return (
-    <span className={`${first ? "ml-auto" : ""} shrink-0 rounded-sm px-1 text-[10px] leading-4 font-semibold text-fg-muted ring-1 ring-border ring-inset`}>
+    <span className={`shrink-0 rounded-sm px-1 text-[10px] leading-4 font-semibold ${current ? "text-fg" : "text-fg-muted"} ring-1 ring-border ring-inset`}>
       {text}
     </span>
   );
