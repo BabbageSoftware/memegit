@@ -4,7 +4,7 @@
  */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import type { Label_Serialize, PickList, PrEntry_Serialize, PrOutcome, PrPrepare_Serialize, Refs_Serialize } from "../../ipc/bindings";
 
 type Pending<T> = { resolve: (v: T) => void; reject: (e: unknown) => void };
@@ -823,6 +823,29 @@ test("Escape with a picker's list open closes the list only; a second Escape clo
   expect((screen.getByLabelText(text.DESCRIPTION) as HTMLTextAreaElement).value).toBe("Body");
   await user.keyboard("{Escape}");
   expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("Escape is the focused picker's even when an earlier picker's list was left shown", async () => {
+  const user = userEvent.setup();
+  const { onClose } = renderDialog();
+  await settle();
+  await answerLists();
+  const into = within(picker(text.INTO)).getByRole("combobox");
+  await user.type(into, "m");
+  expect(into.getAttribute("aria-expanded")).toBe("true");
+  // As WebKit may: the focus leaves Into with no blur heard, so its list stays shown.
+  const deaf = (e: Event) => e.stopImmediatePropagation();
+  window.addEventListener("focusout", deaf, true);
+  onTestFinished(() => window.removeEventListener("focusout", deaf, true));
+  const reviewers = within(picker(text.REVIEWERS)).getByRole("combobox");
+  act(() => reviewers.focus());
+  window.removeEventListener("focusout", deaf, true);
+  expect(into.getAttribute("aria-expanded")).toBe("true");
+  await user.type(reviewers, "o");
+  expect(reviewers.getAttribute("aria-expanded")).toBe("true");
+  await user.keyboard("{Escape}");
+  expect(reviewers.getAttribute("aria-expanded")).toBe("false");
+  expect(onClose).not.toHaveBeenCalled();
 });
 
 test("focus stays inside: Tab from the last control comes back to the first", async () => {

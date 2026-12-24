@@ -204,7 +204,8 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
       onEscape={() => phase === null && onClose()}
       onKey={(e) => {
         // Escape with the focused picker's list shown is the picker's: it goes on to its field, which closes the list.
-        if (e.key === "Escape" && box.current?.querySelector('[role=combobox][aria-expanded="true"]') === document.activeElement) return true;
+        const focused = document.activeElement;
+        if (e.key === "Escape" && focused?.matches('[role=combobox][aria-expanded="true"]') && box.current?.contains(focused)) return true;
         if (e.key !== "Enter" || !e.metaKey) return false;
         e.preventDefault();
         e.stopPropagation();
