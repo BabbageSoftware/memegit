@@ -66,6 +66,13 @@ nothing more. It does not run for a second remote (the branches usually have the
 then, and matching to a remote that is not the active one would surprise), nor on later fetches.
 A branch made later gets its upstream from the Push dialog, as today.
 
+**4. A remote's branches read as its children.** (Added 2026-12-25, from the owner's screenshot
+of the left panel.) Under REMOTE, a branch line and a folder line under a remote's line start
+under the remote's name, not under its server's icon: the remote line's indent plus the icon's
+width plus the gap between icon and name (24 + 14 + 8 = 46 px), one named constant derived from
+those values; folder depth adds its usual step on top, and a folder's arrow still hangs in the
+indent. Lines under LOCAL and the branches of no configured remote do not move.
+
 ## Not goals
 
 No implicit upstream (a branch without the setting is not treated as if it had one). No change
