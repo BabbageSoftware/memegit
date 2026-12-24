@@ -234,3 +234,49 @@ test("a mark follows an edit inside its block", async () => {
   await vi.waitFor(() => expect(within(ours).getAllByRole("button", { name: /Take current branch, conflict/ })).toHaveLength(1));
   expect(within(ours).getByRole("button", { name: /Take current branch, conflict 2/ })).toBeTruthy();
 });
+
+test("Save and mark resolved asks while any marker line is left, of any length the blocks are read in", async () => {
+  // A block of nine-character markers, and a ten-character marker line in no block.
+  for (const text of ["top\n<<<<<<<<< HEAD\nmine\n=========\ntheirs\n>>>>>>>>> b\nend\n", "Title\n==========\nbody\n"]) {
+    commands.fileRead.mockResolvedValue(text);
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+    await settle();
+    expect(screen.getByText("Mark a.txt resolved with conflict markers in it?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await settle();
+    expect(commands.fileWrite).not.toHaveBeenCalled();
+    cleanup();
+  }
+});
+
+test("with no block left but marker lines that cannot be read as blocks, Save and mark resolved is not the default button", async () => {
+  commands.fileRead.mockResolvedValue("top\n>>>>>>> quoted\nend\n");
+  await open();
+  expect(within(document.querySelector("header") as HTMLElement).getByText(/cannot be read as blocks/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Save and mark resolved" }).className).not.toContain("border-accent");
+});
+
+test("an index change that leaves the file's text the same reads the two sides again", async () => {
+  const indexChanged = () =>
+    act(async () => {
+      for (const l of changed.listeners) l({ payload: { id: 1, scopes: ["Index"] } });
+    });
+  await open();
+  fireEvent.click(screen.getByRole("button", { name: "Side by side" }));
+  await settle();
+  expect(commands.conflictSides).toHaveBeenCalledTimes(1);
+  commands.conflictSides.mockResolvedValue({ ours: { Text: "top\nmine now\nmid\nmine 2\nend\n" }, theirs: { Text: "top\ntheirs\nmid\ntheirs 2\nend\n" } });
+  await indexChanged();
+  for (let i = 0; i < 4; i++) await settle();
+  expect(commands.conflictSides).toHaveBeenCalledTimes(2);
+  expect(within(screen.getByRole("region", { name: "Current branch" })).getByText("mine now")).toBeTruthy();
+  // Changed while the text view is shown: read again when the sides are next shown.
+  fireEvent.click(screen.getByRole("button", { name: "Text" }));
+  await indexChanged();
+  for (let i = 0; i < 4; i++) await settle();
+  expect(commands.conflictSides).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: "Side by side" }));
+  await settle();
+  expect(commands.conflictSides).toHaveBeenCalledTimes(3);
+});

@@ -12,7 +12,9 @@
  * - Side by side: the file as each side has it, read from the index (`conflict_sides`)
  *   when the view is first opened for this text and never before, in two read-only panes
  *   above the text. The conflict editor makes this afresh whenever it reads the file
- *   again, so the sides are read again then too. The choice of view is kept for the
+ *   again, so the sides are read again then too; and after every index change
+ *   (`indexChanges`), which can change the sides and leave the file's text as it was, they
+ *   are read again when they are next shown (at once, if they are shown). The choice of view is kept for the
  *   session (`conflictView.ts`); the view is not offered when neither side can be shown.
  */
 import { useEffect, useRef, useState, type Ref } from "react";
@@ -23,6 +25,7 @@ import { TextEditor, type TextHandle } from "../diff/DiffEditor";
 import { SidePanes } from "../diff/SidePane";
 import type { Block } from "./blocks";
 import { conflictView, setConflictView } from "./conflictView";
+import { ViewSwitch } from "./ViewSwitch";
 
 type Props = {
   repoId: RepoId;
@@ -35,11 +38,14 @@ type Props = {
   onUnmount: (text: string) => void;
   /** The place in the conflict editor's bar for the count, the arrows and the switch. */
   bar: HTMLElement | null;
-  /** How many blocks are left, whenever that changes. */
-  onLeft: (left: number) => void;
+  /** How many blocks are left, and marker lines in no block, whenever that changes. */
+  onLeft: (left: { blocks: number; unread: number }) => void;
+  /** Increases with every change of the index seen while this is shown. */
+  indexChanges: number;
 };
 
-type Sides = { k: "idle" } | { k: "loading" } | { k: "ready"; sides: ConflictSides } | { k: "failed"; reason: string };
+/** The sides, as read for the index as it was after `at` changes. */
+type Sides = { k: "idle" } | { at: number } & ({ k: "loading" } | { k: "ready"; sides: ConflictSides } | { k: "failed"; reason: string });
 type Chosen = { index: number; from: string; seq: number };
 
 const BUTTON = "rounded border border-border px-2 py-px hover:bg-raised disabled:opacity-50 disabled:hover:bg-transparent";
@@ -47,13 +53,15 @@ const BUTTON = "rounded border border-border px-2 py-px hover:bg-raised disabled
 /** How long after the last edit the panes' marks are worked out again. */
 const RELOCATE_MS = 150;
 
-export function ConflictWorkbench({ repoId, path, labels, handle, initial, base, onDirty, onUnmount, bar, onLeft }: Props) {
+export function ConflictWorkbench({ repoId, path, labels, handle, initial, base, onDirty, onUnmount, bar, onLeft, indexChanges }: Props) {
   const editor = useRef<TextHandle | null>(null);
   const [blocks, setBlocks] = useState<readonly Block[] | null>(null);
   const [unread, setUnread] = useState(0);
   const [total, setTotal] = useState(0);
   const [view, setView] = useState(conflictView);
-  const [sides, setSides] = useState<Sides>({ k: "idle" });
+  const [read, setSides] = useState<Sides>({ k: "idle" });
+  // Read for an older index: read again before they are shown.
+  const sides: Sides = read.k !== "idle" && read.at === indexChanges ? read : { k: "idle" };
   const [chosen, setChosen] = useState<Chosen | null>(null);
   // Changes with the text (shortly after the last edit) while the panes are shown.
   const [revision, setRevision] = useState(0);
@@ -99,12 +107,15 @@ export function ConflictWorkbench({ repoId, path, labels, handle, initial, base,
 
   useEffect(() => {
     if (!sideBySide || sides.k !== "idle") return;
-    setSides({ k: "loading" });
+    const at = indexChanges;
+    setSides({ k: "loading", at });
+    // An answer for an older index is not used.
+    const use = (next: Sides) => alive.current && setSides((was) => (was.k !== "idle" && was.at === at ? next : was));
     commands.conflictSides(repoId, path).then(
-      (read) => alive.current && setSides({ k: "ready", sides: read }),
-      (e) => alive.current && setSides({ k: "failed", reason: toCoreError(e).message }),
+      (both) => use({ k: "ready", sides: both, at }),
+      (e) => use({ k: "failed", reason: toCoreError(e).message, at }),
     );
-  }, [sideBySide, sides.k, repoId, path]);
+  }, [sideBySide, sides.k, indexChanges, repoId, path]);
 
   function changed(dirty: boolean) {
     onDirty(dirty);
@@ -117,7 +128,7 @@ export function ConflictWorkbench({ repoId, path, labels, handle, initial, base,
     setBlocks(next);
     setUnread(markers);
     setTotal((t) => Math.max(t, next.length));
-    onLeft(next.length);
+    onLeft({ blocks: next.length, unread: markers });
   }
 
   function choose(index: number, from: string) {
@@ -182,30 +193,5 @@ export function ConflictWorkbench({ repoId, path, labels, handle, initial, base,
         />
       </div>
     </div>
-  );
-}
-
-/**
- * `Text | Side by side`. Disabled, with `reason` as its title, when the side-by-side view
- * cannot be offered; with no `onPick`, it only shows why (the file cannot be shown here).
- */
-export function ViewSwitch({ side = false, reason, onPick }: { side?: boolean; reason: string | null; onPick?: (view: "text" | "side") => void }) {
-  const why = onPick ? reason : `${reason} The two sides cannot be shown here.`;
-  const option = (which: "text" | "side", name: string) => (
-    <button
-      className={`px-2 py-px disabled:opacity-50 ${side === (which === "side") ? "bg-raised text-fg hover:bg-raised" : "text-fg-muted hover:bg-raised"}`}
-      aria-pressed={side === (which === "side")}
-      disabled={!onPick || (which === "side" && why !== null)}
-      title={which === "side" && why !== null ? why : undefined}
-      onClick={() => onPick?.(which)}
-    >
-      {name}
-    </button>
-  );
-  return (
-    <span role="group" aria-label="View" className="flex shrink-0 overflow-hidden rounded border border-border">
-      {option("text", "Text")}
-      {option("side", "Side by side")}
-    </span>
   );
 }

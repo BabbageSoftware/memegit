@@ -95,6 +95,11 @@ function markerOf(text: string, line: number): Marker | null {
   return { line, char, size };
 }
 
+/** Whether `text` has a marker line, in a block or in none, its lines read as the editor reads them. */
+export function hasMarkerLine(text: string): boolean {
+  return splitText(text).lines.some((line, n) => markerOf(line, n) !== null);
+}
+
 /** The blocks of `lines`, in order, and the marker lines in none. Each line is read once. */
 export function parseConflicts(lines: Iterable<string>): Conflicts {
   const bySize = new Map<number, Marker[]>();
