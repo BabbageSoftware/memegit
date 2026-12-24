@@ -6,7 +6,7 @@
  * `/`; a branch alone under its prefix is a plain line with its full name. Inside a folder
  * the rule applies again to what follows the folder's prefix, so a level that only one
  * branch continues stays joined (`release` ▸ `2026/q1`, `hotfix`). At each level the lines
- * are ordered by name, a folder standing where its name sorts. A name with an empty part
+ * keep the list's order (by name), a folder standing where its name sorts. A name with an empty part
  * (`a//b`, `a/`, `/a`), which Git does not allow, is a plain line with its full name.
  *
  * The lines are built in one walk: each name is looked at once per level it sits in, and
@@ -35,7 +35,29 @@ export function hasEmptyPart(name: string): boolean {
 /** One entry of a level before it is ordered: a plain name, or a group sharing the next part. */
 type Entry = { text: string; plain: number } | { text: string; members: number[] };
 
-const byText = (a: Entry, b: Entry) => (a.text < b.text ? -1 : a.text > b.text ? 1 : 0);
+/**
+ * A level's entries in order: the plain lines (a branch alone under its prefix included)
+ * keep the order they came in, by the name they show; each folder is merged in where its
+ * name sorts among them. With no folder nothing moves.
+ */
+function ordered(entries: readonly Entry[], names: readonly string[], offset: number): Entry[] {
+  const plain: Entry[] = [];
+  const folders: Entry[] = [];
+  for (const e of entries) {
+    if ("plain" in e) plain.push(e);
+    else if (e.members.length === 1) plain.push({ text: names[e.members[0]].slice(offset), plain: e.members[0] });
+    else folders.push(e);
+  }
+  if (folders.length === 0) return plain;
+  const out: Entry[] = [];
+  let i = 0;
+  for (const f of folders) {
+    while (i < plain.length && plain[i].text <= f.text) out.push(plain[i++]);
+    out.push(f);
+  }
+  while (i < plain.length) out.push(plain[i++]);
+  return out;
+}
 
 /**
  * Folders by the spec's rules 1–3 and 12–13 over `names` (already in display order); a
@@ -75,8 +97,7 @@ export function foldersOf(
         entries.push({ text: part, members: fresh });
       }
     }
-    entries.sort(byText);
-    for (const e of entries) {
+    for (const e of ordered(entries, names, offset)) {
       if ("plain" in e || e.members.length === 1) {
         const i = "plain" in e ? e.plain : e.members[0];
         out.push({ kind: "branch", depth, short: names[i].slice(offset), full: names[i], index: i });

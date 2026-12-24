@@ -49,6 +49,23 @@ describe("foldersOf", () => {
     expect(shape(foldersOf(inner, "Local", null, NONE, null))).toEqual(["▾ r (4)", "  b", "  ▾ c (2)", "    1", "    2", "  d"]);
   });
 
+  test("a_branch_alone_under_its_prefix_sorts_by_its_full_name", () => {
+    // The core's order: '-' sorts before '/'. A branch alone under its prefix is a plain
+    // line and keeps its place by its whole name, not by its first part.
+    expect(shape(foldersOf(["fix-1", "fix/a"], "Local", null, NONE, null))).toEqual(["fix-1", "fix/a"]);
+    expect(shape(foldersOf(["hotfix-1", "sdd-old", "sdd/mem-probe"], "Local", null, NONE, null))).toEqual(["hotfix-1", "sdd-old", "sdd/mem-probe"]);
+    // Inside a folder too.
+    expect(shape(foldersOf(["r/fix-1", "r/fix/a"], "Local", null, NONE, null))).toEqual(["▾ r (2)", "  fix-1", "  fix/a"]);
+  });
+
+  test("a_list_with_no_folders_keeps_the_order_it_came_in", () => {
+    const names = ["a-b", "a/b", "a.c", "b/x", "b0", "c//d", "c/", "d/e/f", "z"];
+    expect(shape(foldersOf(names, "Local", null, NONE, null))).toEqual(names);
+    // Even an order that is not code-unit order: no folder, nothing moves.
+    const odd = ["z/1", "a/1", "m"];
+    expect(shape(foldersOf(odd, "Local", null, NONE, null))).toEqual(odd);
+  });
+
   test("a_folded_folder_hides_its_lines_and_keeps_its_count", () => {
     const names = ["a/b/1", "a/b/2", "a/c", "z"];
     const folded = new Set([key("a")]);
@@ -72,7 +89,8 @@ describe("foldersOf", () => {
   });
 
   test("an_empty_part_is_a_plain_line", () => {
-    const names = ["a//b", "a/", "a/x", "a/y", "/c"];
+    // In the core's order.
+    const names = ["/c", "a/", "a//b", "a/x", "a/y"];
     const lines = foldersOf(names, "Local", null, NONE, null);
     expect(shape(lines)).toEqual(["/c", "▾ a (2)", "  x", "  y", "a/", "a//b"]);
     expect(lines.find((l) => l.kind === "branch" && l.full === "a//b")).toMatchObject({ depth: 0, short: "a//b" });
