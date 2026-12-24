@@ -110,9 +110,13 @@ const FETCH_EVERY = "Fetch every remote and remove remote branches that are gone
 export const remoteDisabled = (refs: Refs_Serialize | null, busy: string | null) =>
   busy ?? (refs && refs.remote_names.length === 0 ? NO_REMOTE : null);
 
-/** Why a pull of `t` is disabled: a running write, no remote, or no upstream. */
+/**
+ * Why a pull of `t` is disabled: a running write, no remote, or no upstream. A local
+ * upstream (`.`) fetches nothing, so it needs no remote.
+ */
 const pullDisabled = (refs: Refs_Serialize | null, t: Tracked | null, busy: string | null) =>
-  remoteDisabled(refs, busy) ?? (t !== null && t.upstream === null ? noUpstream(t.name) : null);
+  t?.upstream?.kind === "Local" ? busy
+  : (remoteDisabled(refs, busy) ?? (t !== null && t.upstream === null ? noUpstream(t.name) : null));
 
 /** Fetch, with the command it runs where there is one remote. */
 function fetchAction(bench: Workbench, refs: Refs_Serialize | null, name: string, busy: string | null, id: string, label: string): Action {
@@ -237,7 +241,8 @@ export function branchRemoteActions(bench: Workbench, branch: string, busy: stri
     {
       kind: "run",
       id: "ref.push",
-      label: `Push ${branch}`,
+      // Opening the `Push NAME` dialog (no upstream on a remote): the label says it asks.
+      label: pushPlan(refs, branch).kind === "Ask" ? `Push ${branch}…` : `Push ${branch}`,
       title: pushTitle(refs, branch),
       disabled,
       preview: pushPreview(refs, branch),

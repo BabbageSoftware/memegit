@@ -39,7 +39,7 @@ export const COULD_NOT_LOAD_ASSIGNEES = "Could not load the assignees.";
 export const COULD_NOT_LOAD_LABELS = "Could not load the labels.";
 export const TRY_AGAIN = "Try again";
 export const SHOWING_FIRST = "Showing the first 1,000.";
-/** The line above the buttons: the branch is not on the active remote. */
+/** The line above the buttons: the branch is not on its remote (the one pull requests belong to). */
 export const notOnRemote = (remote: string) => `This branch is not on ${oneLine(remote)} yet. It is pushed first.`;
 /** The line above the buttons: the branch is `n` commits ahead of REMOTE/NAME. */
 export const aheadOf = (n: number, remote: string, name: string) =>

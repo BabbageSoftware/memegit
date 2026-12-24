@@ -296,7 +296,7 @@ test("reference menus, idle", () => {
         {
           "danger": false,
           "disabled": false,
-          "text": "Push feat",
+          "text": "Push feat…",
           "title": "Push feat… (choose where)",
         },
         {
@@ -636,7 +636,7 @@ test("reference menus, while a write runs", async () => {
         {
           "danger": false,
           "disabled": true,
-          "text": "Push feat",
+          "text": "Push feat…",
           "title": "Wait for “Merging feat” to finish",
         },
         {
@@ -874,7 +874,7 @@ test("reference menus, on an unborn branch", () => {
         {
           "danger": false,
           "disabled": false,
-          "text": "Push main",
+          "text": "Push main…",
           "title": "Push main… (choose where)",
         },
         {

@@ -151,7 +151,8 @@ test("every local branch, current or not, has Pull NAME and Push NAME; no other 
     "ref.delete",
     ...priority,
   ]);
-  expect([entry(local("feat"), "ref.pull")?.label, entry(local("feat"), "ref.push")?.label]).toEqual(["Pull feat", "Push feat"]);
+  // feat has no upstream on a remote: Push opens its dialog, and says so.
+  expect([entry(local("feat"), "ref.pull")?.label, entry(local("feat"), "ref.push")?.label]).toEqual(["Pull feat", "Push feat…"]);
   const others: RefTarget[] = [
     { kind: "Remote", name: "origin/feat", oid: oid("d") },
     { kind: "Tag", name: "v1", oid: oid("a") },

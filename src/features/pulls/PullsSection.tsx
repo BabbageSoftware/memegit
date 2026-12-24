@@ -27,7 +27,7 @@ import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
 import { hostOf } from "../remotes/host";
-import { homeRemote, tracked } from "../remotes/upstream";
+import { pullsRemote } from "../remotes/upstream";
 import { chooseFilter, refreshList, type ListShown } from "./listStore";
 
 // Loaded when first opened, as the other dialogs the panel opens: not part of the first paint.
@@ -68,7 +68,7 @@ export function pullKept(item: PullItem, text: string): boolean {
 export function pullsHome(refs: Refs_Serialize | null): string | null {
   if (refs === null) return null;
   // The same rule as the chips' (`pullsKey`) and the create entry's.
-  const remote = homeRemote(refs, tracked(refs)?.upstream ?? null);
+  const remote = pullsRemote(refs);
   if (remote === null) return null;
   const address = refs.remote_addresses?.find((a) => a.name === remote)?.address;
   return hostOf(address).kind === "github" ? `${remote}\n${address}` : null;

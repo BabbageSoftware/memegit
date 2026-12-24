@@ -56,7 +56,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { commands, type OpenPull, type PrAccount, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { subscribeFetched } from "../remotes/autoFetch";
 import { remoteOps, subscribeOps } from "../remotes/ops";
-import { homeRemote, tracked } from "../remotes/upstream";
+import { pullsRemote } from "../remotes/upstream";
 import { forgetLists } from "./lists";
 import { accountSignedOut, readAccountIfUnknown } from "../github/account";
 
@@ -122,7 +122,7 @@ export function pullsKey(refs: Refs_Serialize): string | null {
   const head = refs.head;
   if (!("Branch" in head) || head.Branch === undefined) return null;
   const branch = head.Branch;
-  const remote = homeRemote(refs, tracked(refs)?.upstream ?? null);
+  const remote = pullsRemote(refs);
   if (remote === null) return null;
   const address = refs.remote_addresses?.find((a) => a.name === remote)?.address ?? "";
   const upstream = refs.locals.find((b) => b.name === branch)?.upstream ?? "";
