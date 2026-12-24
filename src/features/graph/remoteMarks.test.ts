@@ -1,7 +1,7 @@
-import { afterEach, expect, test, vi } from "vitest";
-import type { GraphRow, RefLabel } from "../../ipc/bindings";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import type { BranchInfo_Serialize, GraphRow, RefLabel, Refs_Serialize } from "../../ipc/bindings";
 import type { RemotePlace } from "../refs/branchRemotes";
-import { drawHostMark, MARK_SIZE, marksFor, rowOnRemote, spokenPlaces, whereLine } from "./remoteMarks";
+import { drawHostMark, foldedOnRow, MARK_SIZE, marksFor, pillMarks, rowOnRemote, spokenPlaces, whereLine, type PillMarks } from "./remoteMarks";
 
 const place = (remote: string, kind: RemotePlace["server"]["kind"], host: string | null): RemotePlace => ({ remote, server: { kind, host } });
 
@@ -43,7 +43,7 @@ test("a screen reader hears which remotes, in order", () => {
 });
 
 test("rowOnRemote is true only for a row with a local branch that carries icons", () => {
-  const marks = new Map([["main", marksFor([place("origin", "github", "github.com")])]]);
+  const marks: PillMarks = { local: new Map([["main", marksFor([place("origin", "github", "github.com")])]]), foldsInto: new Map(), kindOf: new Map() };
   const row = (refs: RefLabel[]): GraphRow => ({ oid: "0".repeat(40), lane: 0, color: 0, edges: [], is_merge: false, summary: "s", author: "a", time: 0, refs });
   expect(rowOnRemote(row([{ name: "main", kind: "Local" }]), marks)).toBe(true);
   expect(rowOnRemote(row([{ name: "main", kind: "Remote" }, { name: "main", kind: "Tag" }]), marks)).toBe(false);
@@ -96,4 +96,141 @@ test("with no Path2D (a test's document), nothing is drawn and nothing throws", 
   vi.stubGlobal("Path2D", undefined);
   const ctx = new Proxy({}, { get: () => () => { throw new Error("drawn"); } }) as unknown as CanvasRenderingContext2D;
   expect(() => drawHostMark(ctx, "gitlab", 0, 0, "#000")).not.toThrow();
+});
+
+describe("which pills carry a server's icon and which remote labels fold", () => {
+  const A = "a".repeat(40);
+  const B = "b".repeat(40);
+  function branch(name: string, oid: string, upstream: string | null = null): BranchInfo_Serialize {
+    return {
+      name,
+      oid,
+      upstream,
+      upstream_configured: upstream !== null,
+      upstream_remote: upstream === null ? null : upstream.split("/")[0],
+      upstream_branch: null,
+      ahead: 0,
+      behind: 0,
+      is_head: false,
+      worktree: null,
+    };
+  }
+  const github = (name: string) => ({ name, address: `git@github.com:${name}/app.git`, separate_push: false, holds_secret: false });
+  function refs(over: Partial<Refs_Serialize>): Refs_Serialize {
+    return {
+      head: { Branch: "main" },
+      locals: [],
+      remotes: [],
+      tags: [],
+      stashes: [],
+      remote_names: ["origin"],
+      active_remote: "origin",
+      unborn_upstream: null,
+      worktrees: [],
+      remote_addresses: [github("origin")],
+      ...over,
+    };
+  }
+  const L = (name: string): RefLabel => ({ name, kind: "Local" });
+  const R = (name: string): RefLabel => ({ name, kind: "Remote" });
+
+  test("same commit: the local carries the mark, the remote folds into it", () => {
+    const m = pillMarks(refs({ locals: [branch("main", A, "origin/main")], remotes: [{ name: "origin/main", oid: A }] }));
+    expect(m.local.get("main")?.kinds).toEqual(["github"]);
+    expect(m.local.get("main")?.where).toEqual(["On origin (github.com)"]);
+    expect(m.local.get("main")?.spoken).toBe("on origin");
+    expect(m.foldsInto.get("origin/main")).toEqual(["main"]);
+    expect(m.kindOf.get("origin/main")).toBe("github");
+  });
+
+  test("same name, no upstream, same commit: it folds too", () => {
+    const m = pillMarks(refs({ locals: [branch("fix", A)], remotes: [{ name: "origin/fix", oid: A }] }));
+    expect(m.local.has("fix")).toBe(true);
+    expect(m.foldsInto.get("origin/fix")).toEqual(["fix"]);
+  });
+
+  test("different commits: the local carries nothing and nothing folds", () => {
+    const m = pillMarks(refs({ locals: [branch("main", A, "origin/main")], remotes: [{ name: "origin/main", oid: B }] }));
+    expect(m.local.has("main")).toBe(false);
+    expect(m.foldsInto.size).toBe(0);
+    expect(m.kindOf.get("origin/main")).toBe("github");
+  });
+
+  test("a remote branch with no commit id is never on the same commit", () => {
+    const m = pillMarks(refs({ locals: [branch("main", A, "origin/main")], remotes: [{ name: "origin/main", oid: null }] }));
+    expect(m.local.has("main")).toBe(false);
+    expect(m.foldsInto.size).toBe(0);
+  });
+
+  test("only the counterparts on the same commit are marked: two remotes on the same server, one behind", () => {
+    const m = pillMarks(
+      refs({
+        locals: [branch("main", A, "origin/main")],
+        remotes: [
+          { name: "fork/main", oid: A },
+          { name: "origin/main", oid: B },
+        ],
+        remote_names: ["fork", "origin"],
+        remote_addresses: [github("fork"), github("origin")],
+      }),
+    );
+    expect(m.local.get("main")?.kinds).toEqual(["github"]);
+    expect(m.local.get("main")?.where).toEqual(["On fork (github.com)"]);
+    expect(m.foldsInto.get("fork/main")).toEqual(["main"]);
+    expect(m.foldsInto.has("origin/main")).toBe(false);
+  });
+
+  test("a remote's HEAD pointer gets a kind and never folds", () => {
+    const m = pillMarks(
+      refs({
+        locals: [branch("HEAD", A), branch("main", A, "origin/HEAD")],
+        remotes: [
+          { name: "origin/HEAD", oid: A },
+          { name: "origin/main", oid: B },
+        ],
+      }),
+    );
+    expect(m.kindOf.get("origin/HEAD")).toBe("github");
+    expect(m.foldsInto.has("origin/HEAD")).toBe(false);
+    expect(m.local.has("main")).toBe(false);
+    expect(foldedOnRow(R("origin/HEAD"), [L("main"), L("HEAD"), R("origin/HEAD")], m)).toBe(false);
+  });
+
+  test("a branch of no configured remote gets the generic kind", () => {
+    const m = pillMarks(refs({ remotes: [{ name: "old/main", oid: A }], remote_addresses: [github("origin")] }));
+    expect(m.kindOf.get("old/main")).toBe("other");
+  });
+
+  test("a remote's name with a `/` owns its branches: the longest name wins", () => {
+    const m = pillMarks(
+      refs({
+        remotes: [{ name: "up/stream/x", oid: A }],
+        remote_names: ["up", "up/stream"],
+        remote_addresses: [{ name: "up", address: "/srv/a.git", separate_push: false, holds_secret: false }, github("up/stream")],
+      }),
+    );
+    expect(m.kindOf.get("up/stream/x")).toBe("github");
+  });
+
+  test("two locals whose counterpart is the same remote branch: it folds into both", () => {
+    const m = pillMarks(refs({ locals: [branch("main", A, "origin/main"), branch("mirror", A, "origin/main")], remotes: [{ name: "origin/main", oid: A }] }));
+    expect(m.foldsInto.get("origin/main")).toEqual(["main", "mirror"]);
+    expect(foldedOnRow(R("origin/main"), [L("mirror"), R("origin/main")], m)).toBe(true);
+  });
+
+  test("a remote label folds only on a row that carries a local it folds into", () => {
+    const m = pillMarks(refs({ locals: [branch("main", A, "origin/main")], remotes: [{ name: "origin/main", oid: A }] }));
+    expect(foldedOnRow(R("origin/main"), [L("main"), R("origin/main")], m)).toBe(true);
+    // The rows are older than the references: the local's pill is on another row.
+    expect(foldedOnRow(R("origin/main"), [R("origin/main")], m)).toBe(false);
+    expect(foldedOnRow(R("origin/main"), [L("other"), { name: "main", kind: "Tag" }, R("origin/main")], m)).toBe(false);
+    // Only remote labels fold.
+    expect(foldedOnRow(L("main"), [L("main"), R("origin/main")], m)).toBe(false);
+    expect(foldedOnRow(R("origin/main"), [L("main"), R("origin/main")], null)).toBe(false);
+  });
+
+  test("no references: nothing is marked and nothing folds", () => {
+    const m = pillMarks(null);
+    expect(m.local.size + m.foldsInto.size + m.kindOf.size).toBe(0);
+  });
 });

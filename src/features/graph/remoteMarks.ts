@@ -1,13 +1,16 @@
 /**
- * The icons a local branch's pill carries in the graph when the branch is on a remote, and
- * what its hover card and its spoken description say about where: worked out once per
- * references read (`remoteMarks`), never while drawing. Each mark is prepared once as a
- * `Path2D`; a frame only looks a branch up and fills prepared paths.
+ * What the graph's pills say about remotes, worked out once per references read
+ * (`pillMarks`), never while drawing: the icons a local branch's pill carries when a
+ * counterpart of it is on the same commit, which remote labels fold into such a pill on its
+ * row, and the server icon each remote branch's own pill starts with; and what a hover card
+ * and a spoken description say about where. Each mark is prepared once as a `Path2D`; a
+ * frame only looks labels up and fills prepared paths.
  */
 import type { GraphRow, RefLabel, Refs_Serialize } from "../../ipc/bindings";
 import { HOST_MARKS, SERVER_GLYPH } from "../icons/hostPaths";
 import { oneLine } from "../oplog/text";
-import { branchRemotes, type RemotePlace } from "../refs/branchRemotes";
+import { counterparts, serversOf, type Counterpart, type RemotePlace } from "../refs/branchRemotes";
+import { remoteOf } from "../refs/remoteOf";
 import type { HostKind } from "../remotes/host";
 
 /** A mark's height and width in the pill, in CSS pixels. */
@@ -19,7 +22,7 @@ const MOST = 3;
 /** `+0`…`+4`, made once: the kinds of server a pill does not show (there are four kinds). */
 const MORE = ["+0", "+1", "+2", "+3", "+4"];
 
-/** What a local branch on a remote carries. */
+/** What a local branch on the same commit as a counterpart carries. */
 export type BranchMarks = {
   /** One per kind of server, in the order of its remotes, at most three. */
   kinds: readonly HostKind[];
@@ -33,14 +36,45 @@ export type BranchMarks = {
   spoken: string;
 };
 
-/** Each local branch on a remote, by name, and what it carries. */
-export type RemoteMarks = ReadonlyMap<string, BranchMarks>;
+export type PillMarks = {
+  /** Local branch → the marks its pill carries: only counterparts on the same commit id as the branch. */
+  local: ReadonlyMap<string, BranchMarks>;
+  /** Remote branch (full name, `origin/main`) → the local branches it folds into when their pill is on the same row. */
+  foldsInto: ReadonlyMap<string, readonly string[]>;
+  /** Remote label (full name) → its server's kind, for the icon its own pill starts with; the generic kind for a branch of no configured remote. */
+  kindOf: ReadonlyMap<string, HostKind>;
+};
 
-/** What every local branch of `refs` on a remote carries; empty with no references. */
-export function remoteMarks(refs: Refs_Serialize | null): RemoteMarks {
-  const out = new Map<string, BranchMarks>();
-  for (const [name, places] of branchRemotes(refs)) out.set(name, marksFor(places));
-  return out;
+/**
+ * What the pills of `refs` carry; empty with no references. A counterpart is on the same
+ * commit when both have the same commit id; a remote branch with none never is. A remote's
+ * `HEAD` pointer (`origin/HEAD`) gets its kind and never folds.
+ */
+export function pillMarks(refs: Refs_Serialize | null): PillMarks {
+  const local = new Map<string, BranchMarks>();
+  const foldsInto = new Map<string, string[]>();
+  const kindOf = new Map<string, HostKind>();
+  if (refs === null) return { local, foldsInto, kindOf };
+  const servers = serversOf(refs);
+  for (const r of refs.remotes) {
+    const owner = remoteOf(r.name, refs.remote_names);
+    kindOf.set(r.name, owner === null ? "other" : servers.get(owner)!.kind);
+  }
+  const oids = new Map<string, string>();
+  for (const b of refs.locals) oids.set(b.name, b.oid);
+  for (const [name, all] of counterparts(refs)) {
+    const oid = oids.get(name);
+    const same: Counterpart[] = [];
+    for (const c of all) if (c.oid !== null && c.oid === oid && c.branch !== `${c.remote}/HEAD`) same.push(c);
+    if (same.length === 0) continue;
+    local.set(name, marksFor(same));
+    for (const c of same) {
+      const into = foldsInto.get(c.branch);
+      if (into === undefined) foldsInto.set(c.branch, [name]);
+      else into.push(name);
+    }
+  }
+  return { local, foldsInto, kindOf };
 }
 
 /** What a branch on `places` (in order, at least one) carries. */
@@ -70,16 +104,33 @@ export function spokenPlaces(remotes: readonly string[]): string {
 }
 
 /** Whether a local branch of `row` carries marks. Allocates nothing. */
-export function rowOnRemote(row: GraphRow, marks: RemoteMarks | null): boolean {
-  if (marks === null || marks.size === 0) return false;
-  for (const label of row.refs) if (label.kind === "Local" && marks.has(label.name)) return true;
+export function rowOnRemote(row: GraphRow, marks: PillMarks | null): boolean {
+  if (marks === null || marks.local.size === 0) return false;
+  for (const label of row.refs) if (label.kind === "Local" && marks.local.has(label.name)) return true;
   return false;
 }
 
-/** The marks a label's pill carries: a local branch's on a remote; undefined for any other label, and with no marks. */
-export function marksOf(label: RefLabel, marks: RemoteMarks | null): BranchMarks | undefined {
-  return marks === null || label.kind !== "Local" ? undefined : marks.get(label.name);
+/** The marks a label's pill carries: a local branch's on the same commit as a counterpart; undefined for any other label, and with no marks. */
+export function marksOf(label: RefLabel, marks: PillMarks | null): BranchMarks | undefined {
+  return marks === null || label.kind !== "Local" ? undefined : marks.local.get(label.name);
 }
+
+/** Whether `label` (a Remote label) is left out on a row with these labels: it folds into a Local label present on the row. Allocates nothing. */
+export function foldedOnRow(label: RefLabel, row: readonly RefLabel[], marks: PillMarks | null): boolean {
+  if (marks === null || label.kind !== "Remote") return false;
+  const into = marks.foldsInto.get(label.name);
+  if (into === undefined) return false;
+  for (const other of row) if (other.kind === "Local" && into.includes(other.name)) return true;
+  return false;
+}
+
+/** The kind of server whose icon a remote label's pill starts with: the generic kind when the references do not say, and for any other label. */
+export function remoteKind(label: RefLabel, marks: PillMarks | null): HostKind {
+  return (label.kind === "Remote" && marks?.kindOf.get(label.name)) || "other";
+}
+
+/** The room a remote branch's pill keeps before its name for its server's icon: a mark and a gap. */
+export const REMOTE_ROOM = MARK_SIZE + MARK_GAP;
 
 /**
  * The room a pill keeps after its name for the first `shown` of `marks` (all it carries when

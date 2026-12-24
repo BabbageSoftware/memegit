@@ -104,6 +104,7 @@ import { notifyInfo } from "../oplog/Notice";
 import type { CommitTarget } from "../refs/actions";
 import type { RefTarget } from "../refs/RefMenu";
 import { oneLine } from "../oplog/text";
+import type { HostKind } from "../remotes/host";
 import { worktreeAt, worktreeTarget } from "../worktrees/worktrees";
 import {
   BAR_WIDTH,
@@ -128,7 +129,7 @@ import {
   visibleRange,
 } from "./draw";
 import { endLine, NO_EMAIL, noneMine, olderThanLoaded, SHOWING_ALL } from "./limitText";
-import { MARK_GAP, MARK_SIZE, marksOf, remoteMarks, rowOnRemote, type BranchMarks, type RemoteMarks } from "./remoteMarks";
+import { MARK_GAP, MARK_SIZE, marksOf, pillMarks, remoteKind, rowOnRemote, type BranchMarks, type PillMarks } from "./remoteMarks";
 import { createRowCache, type RowCache } from "./rowCache";
 import { CAPPED, far, idsOf, runOf, sameRun, selectedText, shorter, type Run } from "./run";
 import { edgeStep, watchSweep } from "./sweep";
@@ -425,8 +426,8 @@ function HoverCard({ view, target, repoId }: { view: GraphView; target: HoverTar
   // A name cut by the section's width carries the whole name as its title.
   useLayoutEffect(() => {
     for (const pill of ref.current?.querySelectorAll<HTMLElement>("[data-label-index]") ?? []) {
-      // A pill with marks cuts its name alone.
-      const name = pill.dataset.marked === undefined ? pill : (pill.firstElementChild as HTMLElement);
+      // A pill with marks, or a remote branch's with its icon, cuts its name alone.
+      const name = pill.dataset.marked === undefined ? pill : (pill.querySelector<HTMLElement>("[data-pill-name]") ?? pill);
       if (name.scrollWidth > name.clientWidth) pill.title = pill.dataset.name!;
     }
   }, [target]);
@@ -461,12 +462,15 @@ function HoverCard({ view, target, repoId }: { view: GraphView; target: HoverTar
         const fill = style.fill === null ? "transparent" : paintColour(style.fill, theme, lane);
         const name = ticked ? card.tick : view.cardText(label);
         const marks = card.marksOf(label);
+        // A remote branch's pill starts with its server's icon, as the canvas draws it.
+        const server = !ticked && label.kind === "Remote" ? card.kindOf(label) : null;
+        const iconed = marks !== undefined || server !== null;
         return (
           <Fragment key={i}>
             <span
               data-label-index={i}
               data-name={name}
-              data-marked={marks === undefined ? undefined : ""}
+              data-marked={iconed ? "" : undefined}
               style={{
                 height: PILL_HEIGHT,
                 lineHeight: `${PILL_HEIGHT - 2}px`,
@@ -476,9 +480,9 @@ function HoverCard({ view, target, repoId }: { view: GraphView; target: HoverTar
                 background: fill,
                 color: paintColour(style.text, theme, lane),
               }}
-              className={marks === undefined ? "block max-w-full shrink-0 truncate" : "flex max-w-full shrink-0 items-center"}
+              className={iconed ? "flex max-w-full shrink-0 items-center" : "block max-w-full shrink-0 truncate"}
             >
-              {marks === undefined ? name : <CardMarks name={name} marks={marks} />}
+              {marks !== undefined ? <CardMarks name={name} marks={marks} /> : server !== null ? <CardServer name={name} kind={server} /> : name}
             </span>
             {marks?.where.map((line, n) => (
               <span
@@ -502,7 +506,9 @@ function CardMarks({ name, marks }: { name: string; marks: BranchMarks }) {
   const box = { width: MARK_SIZE, height: MARK_SIZE, marginLeft: MARK_GAP };
   return (
     <>
-      <span className="truncate">{name}</span>
+      <span data-pill-name="" className="truncate">
+        {name}
+      </span>
       {marks.kinds.map((kind, k) => (
         <span key={k} style={box} className="flex shrink-0">
           <HostIcon kind={kind} className="size-full" />
@@ -513,6 +519,20 @@ function CardMarks({ name, marks }: { name: string; marks: BranchMarks }) {
           {marks.more}
         </span>
       )}
+    </>
+  );
+}
+
+/** A remote branch's card pill: its server's icon, as the canvas draws it, then its name, cut alone when it must be. */
+function CardServer({ name, kind }: { name: string; kind: HostKind }) {
+  return (
+    <>
+      <span style={{ width: MARK_SIZE, height: MARK_SIZE, marginRight: MARK_GAP }} className="flex shrink-0">
+        <HostIcon kind={kind} className="size-full" />
+      </span>
+      <span data-pill-name="" className="truncate">
+        {name}
+      </span>
     </>
   );
 }
@@ -658,8 +678,11 @@ class GraphView {
   private target: { oid: string; name: string } | null = null;
   /** The references the marks were worked out from; undefined before the first. */
   private refsSeen: Refs_Serialize | null | undefined = undefined;
-  /** Which local branches are on a remote and what their pills carry; null when none is. */
-  private marks: RemoteMarks | null = null;
+  /**
+   * What the pills carry and which remote labels fold (`pillMarks`), worked out once per
+   * references read; null before the first read and with no references.
+   */
+  private marks: PillMarks | null = null;
   /** The graph column's width as last told to the owner; -1 before the first frame. */
   private graphWidth = -1;
   /** Whether author and date were drawn, as last told to the owner. */
@@ -771,15 +794,14 @@ class GraphView {
   }
 
   /**
-   * The references as last read: which local branches are on a remote is worked out here,
-   * once per read (one compare otherwise), and a change schedules a frame.
+   * The references as last read: what the pills carry and which remote labels fold is worked
+   * out here, once per read (one compare otherwise), and a change schedules a frame.
    */
   setRefs(refs: Refs_Serialize | null) {
     if (refs === this.refsSeen) return;
     this.refsSeen = refs;
-    const marks = remoteMarks(refs);
-    if (marks.size === 0 && this.marks === null) return;
-    this.marks = marks.size === 0 ? null : marks;
+    if (refs === null && this.marks === null) return;
+    this.marks = refs === null ? null : pillMarks(refs);
     this.schedule();
   }
 
@@ -1084,12 +1106,15 @@ class GraphView {
     this.schedule();
   }
 
-  /** What a screen reader hears of a selected row: its summary, then each of its local branches on a remote, `main, on origin`. */
+  /**
+   * What a screen reader hears of a selected row: its summary, then each of its local
+   * branches whose pill carries marks (a remote branch on the same commit), `main, on origin`.
+   */
   private spoken(row: GraphRow): string {
     if (!rowOnRemote(row, this.marks)) return row.summary;
     const parts = [row.summary];
     for (const label of row.refs) {
-      const m = label.kind === "Local" ? this.marks!.get(label.name) : undefined;
+      const m = marksOf(label, this.marks);
       if (m !== undefined) parts.push(`${oneLine(label.name)}, ${m.spoken}`);
     }
     return parts.join("; ");
@@ -1615,7 +1640,7 @@ class GraphView {
   card(target: HoverTarget) {
     const row = this.cache.get(target.index);
     if (!row || row.oid !== target.oid) return null;
-    const labels = fullLabels(row, this.current);
+    const labels = fullLabels(row, this.current, this.marks);
     const marks = this.marks;
     // A pill with marks is followed by one line per remote it is on.
     let lines = labels.length;
@@ -1629,6 +1654,7 @@ class GraphView {
     return {
       labels,
       marksOf: (label: RefLabel) => marksOf(label, marks),
+      kindOf: (label: RefLabel) => remoteKind(label, marks),
       tick: this.current?.text ?? "",
       theme: this.theme,
       lane: this.theme.lanes[row.color % this.theme.lanes.length],

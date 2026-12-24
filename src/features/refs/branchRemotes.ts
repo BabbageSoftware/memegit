@@ -1,40 +1,60 @@
 /**
- * Which remotes each local branch is on, as the last references read saw them: a branch is
- * on a remote when its upstream is a branch of that remote, or the remote has a branch of
- * the same name. It says nothing about being up to date. Worked out once per references
- * read, never while drawing.
+ * Each local branch's counterparts, as the last references read saw them: on each
+ * configured remote, at most one of its branches is the local branch's counterpart there:
+ * the branch's upstream when it is on that remote, otherwise the branch of the same name on
+ * that remote. It says nothing about being up to date; each counterpart carries its commit
+ * id so that the graph can tell. Worked out once per references read, never while drawing.
  */
 import type { Refs_Serialize } from "../../ipc/bindings";
 import { hostOf, type Host } from "../remotes/host";
 import { remoteOf } from "./remoteOf";
 
-/** A remote a branch is on, and that remote's server. */
-export type RemotePlace = { remote: string; server: Host };
+/** A remote's server. */
+export type Server = Host;
+
+/** A remote, and that remote's server. */
+export type RemotePlace = { remote: string; server: Server };
+
+/** Per local branch: its counterpart on each configured remote (its upstream when on that remote, else the same name there), with that branch's commit id (null when it has none). */
+export type Counterpart = { remote: string; branch: string; oid: string | null; server: Server };
+
+/** Each configured remote's server, by its name. */
+export function serversOf(refs: Refs_Serialize): Map<string, Server> {
+  const out = new Map<string, Server>();
+  for (const name of refs.remote_names) out.set(name, hostOf(refs.remote_addresses?.find((a) => a.name === name)?.address));
+  return out;
+}
 
 /**
- * For each local branch on at least one remote, the remotes it is on, each once: the active
- * remote first, then in the left panel's order (`remote_names`). A branch on none is not in
- * the map.
+ * For each local branch with at least one counterpart, its counterparts, one per remote:
+ * the active remote first, then in the left panel's order (`remote_names`). A branch with
+ * none is not in the map. Only branches the references read has are counterparts.
  */
-export function branchRemotes(refs: Refs_Serialize | null): Map<string, readonly RemotePlace[]> {
-  const out = new Map<string, readonly RemotePlace[]>();
+export function counterparts(refs: Refs_Serialize | null): ReadonlyMap<string, readonly Counterpart[]> {
+  const out = new Map<string, readonly Counterpart[]>();
   if (refs === null) return out;
   const names = refs.remote_names;
   const active = refs.active_remote ?? null;
   const order = active !== null && names.includes(active) ? [active, ...names.filter((n) => n !== active)] : names;
-  const servers = new Map<string, Host>();
-  for (const name of order) servers.set(name, hostOf(refs.remote_addresses?.find((a) => a.name === name)?.address));
-  const fetched = new Set(refs.remotes.map((r) => r.name));
+  const servers = serversOf(refs);
+  const fetched = new Map<string, string | null>();
+  for (const r of refs.remotes) fetched.set(r.name, r.oid);
   for (const b of refs.locals) {
-    // A local upstream (`.`) is no remote's branch.
-    const up = b.upstream && b.upstream_remote !== "." ? remoteOf(b.upstream, names) : null;
-    const places: RemotePlace[] = [];
+    // A local upstream (`.`) is no remote's branch; the core sends an upstream only when it exists.
+    const up = b.upstream && b.upstream_remote !== "." ? b.upstream : null;
+    const upOn = up === null ? null : remoteOf(up, names);
+    const found: Counterpart[] = [];
     for (const name of order) {
-      if (name === up || (fetched.has(`${name}/${b.name}`) && remoteOf(`${name}/${b.name}`, names) === name)) {
-        places.push({ remote: name, server: servers.get(name)! });
+      let branch: string | null = null;
+      if (name === upOn) branch = up;
+      else {
+        const same = `${name}/${b.name}`;
+        // A remote whose name is the start of another's does not own the other's branches.
+        if (fetched.has(same) && remoteOf(same, names) === name) branch = same;
       }
+      if (branch !== null) found.push({ remote: name, branch, oid: fetched.get(branch) ?? null, server: servers.get(name)! });
     }
-    if (places.length > 0) out.set(b.name, places);
+    if (found.length > 0) out.set(b.name, found);
   }
   return out;
 }

@@ -1,7 +1,9 @@
 /**
- * The graph's side of remote icons: a local branch on a remote carries its server's mark in
- * its pill, the marks are worked out once per references read, the hover card says where,
- * and the selected row's spoken description says which remotes.
+ * The graph's side of remote icons: a local branch on the same commit as a counterpart
+ * carries its server's mark in its pill and that remote branch's pill folds into it on the
+ * row, a remote branch's own pill starts with its server's icon, the marks are worked out
+ * once per references read, the hover card says where, and the selected row's spoken
+ * description says which remotes.
  */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -33,9 +35,9 @@ vi.mock("./remoteMarks", async (original) => {
   const real = await original<typeof import("./remoteMarks")>();
   return {
     ...real,
-    remoteMarks: (refs: Refs_Serialize | null) => {
+    pillMarks: (refs: Refs_Serialize | null) => {
       spy.calls++;
-      return real.remoteMarks(refs);
+      return real.pillMarks(refs);
     },
   };
 });
@@ -75,12 +77,12 @@ function branch(name: string, upstream: string | null): BranchInfo_Serialize {
   };
 }
 
-/** `main` pushed to `origin` on GitHub, `feature` not pushed. */
+/** `main` pushed to `origin` on GitHub and on the same commit there, `feature` not pushed. */
 function refsOf(pushed = true): Refs_Serialize {
   return {
     head: { Branch: "dev" },
     locals: [branch("main", pushed ? "origin/main" : null), branch("feature", null)],
-    remotes: pushed ? [{ name: "origin/main", oid: "b".repeat(40) }] : [],
+    remotes: pushed ? [{ name: "origin/main", oid: "a".repeat(40) }] : [],
     tags: [],
     stashes: [],
     remote_names: ["origin"],
@@ -194,9 +196,9 @@ describe("the hover card", () => {
     const refs: Refs_Serialize = {
       ...refsOf(true),
       remotes: [
-        { name: "origin/main", oid: "b".repeat(40) },
-        { name: "upstream/main", oid: "b".repeat(40) },
-        { name: "disk/main", oid: "b".repeat(40) },
+        { name: "origin/main", oid: "a".repeat(40) },
+        { name: "upstream/main", oid: "a".repeat(40) },
+        { name: "disk/main", oid: "a".repeat(40) },
       ],
       remote_names: ["disk", "origin", "upstream"],
       remote_addresses: [
@@ -274,4 +276,95 @@ test("the selected row's spoken description says which remotes its pushed branch
   view.rerender(<GraphCanvas repoId={3} selectedOid={row(5).oid} onSelect={() => {}} refs={() => refsOf(true)} refsWidth={360} />);
   await frame();
   expect(live()).toBe("summary 5");
+});
+
+describe("two remotes on the same server, one behind: drawing, hit test, hidden count, card and spoken text agree", () => {
+  const A = "a".repeat(40);
+  const remoteLabel = (name: string): RefLabel => ({ name, kind: "Remote" });
+  /** `main` is on `fork/main`'s commit; `origin/main`, its upstream, is behind. Both on GitHub. */
+  const refs = (): Refs_Serialize => ({
+    ...refsOf(true),
+    remotes: [
+      { name: "fork/main", oid: A },
+      { name: "origin/main", oid: "b".repeat(40) },
+    ],
+    remote_names: ["fork", "origin"],
+    remote_addresses: [
+      { name: "fork", address: "git@github.com:f/app.git", separate_push: false, holds_secret: false },
+      { name: "origin", address: "git@github.com:o/app.git", separate_push: false, holds_secret: false },
+    ],
+  });
+  const scroller = () => screen.getByLabelText("Commit graph");
+  const card = () => document.querySelector<HTMLElement>("[data-hover-card]");
+  const move = (x: number, y: number) => fireEvent.pointerMove(scroller(), { clientX: x, clientY: y, buttons: 0, pointerId: 1 });
+  const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+  /** `main` is 28 px of text, 8 of padding, then the gap and GitHub's mark. */
+  const MAIN_END = 8 + 28 + 8 + 14;
+
+  beforeEach(() => {
+    rowsAt = (i) => (i === 3 ? row(3, [local("main"), remoteLabel("fork/main")]) : i === 4 ? row(4, [remoteLabel("origin/main")]) : row(i));
+  });
+
+  test("one pill on `main`'s row with one icon; `origin/main` on its own row starts with its icon", async () => {
+    await show(refs);
+    // `main`'s mark (row 3), then `origin/main`'s own icon (row 4): GitHub's both times.
+    expect(marks).toEqual(["M12 .2", "M12 .2"]);
+  });
+
+  test("the folded pill is `main` for a double-click and a menu; where `fork/main` would be there is nothing", async () => {
+    const onSwitch = vi.fn();
+    const onRefMenu = vi.fn();
+    render(<GraphCanvas repoId={3} selectedOid={null} onSelect={() => {}} refs={refs} refsWidth={360} onSwitch={onSwitch} onRefMenu={onRefMenu} />);
+    await frame();
+    await frame();
+    await frame();
+    const y = 3 * ROW_HEIGHT + 10;
+    fireEvent.doubleClick(scroller(), { clientX: MAIN_END - 1, clientY: y });
+    expect(onSwitch).toHaveBeenLastCalledWith({ kind: "Local", name: "main", oid: row(3).oid, isHead: false });
+    fireEvent.contextMenu(scroller(), { clientX: MAIN_END - 1, clientY: y });
+    expect(onRefMenu.mock.calls[0][0]).toEqual({ kind: "Local", name: "main", oid: row(3).oid, isHead: false });
+    fireEvent.doubleClick(scroller(), { clientX: MAIN_END + 6, clientY: y });
+    expect(onSwitch).toHaveBeenCalledTimes(1);
+    // `origin/main`'s pill, icon first, takes a double-click from its left edge.
+    fireEvent.doubleClick(scroller(), { clientX: 9, clientY: 4 * ROW_HEIGHT + 10 });
+    expect(onSwitch).toHaveBeenLastCalledWith({ kind: "Remote", name: "origin/main", oid: row(4).oid });
+  });
+
+  test("the card lists `main` alone, with one icon and one line: On fork (github.com)", async () => {
+    await show(refs);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    move(20, 3 * ROW_HEIGHT + 10);
+    await wait(120);
+    const pills = [...card()!.querySelectorAll<HTMLElement>("[data-label-index]")];
+    expect(pills.map((p) => p.textContent)).toEqual(["main"]);
+    expect([...pills[0].querySelectorAll("svg")].map((s) => s.getAttribute("viewBox"))).toEqual(["0 0 24 24"]);
+    expect([...card()!.querySelectorAll("[data-where]")].map((l) => l.textContent)).toEqual(["On fork (github.com)"]);
+    // Nothing hidden on `origin/main`'s row, and its pill carries no marks: no card.
+    move(20, 4 * ROW_HEIGHT + 10);
+    await wait(500);
+    expect(card()).toBeNull();
+  });
+
+  test("a cut remote pill's card shows it whole, its server's icon first", async () => {
+    // `origin/main` is 77 px of text, 8 of padding and its icon's 14: more than the 92 px the column gives.
+    await show(refs, 100);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    move(20, 4 * ROW_HEIGHT + 10);
+    await wait(120);
+    const pill = card()!.querySelector<HTMLElement>("[data-label-index]")!;
+    expect(pill.textContent).toBe("origin/main");
+    expect(pill.firstElementChild!.querySelector("svg")!.getAttribute("viewBox")).toBe("0 0 24 24");
+    expect(card()!.querySelectorAll("[data-where]")).toHaveLength(0);
+  });
+
+  test("the spoken description says `main, on fork`, and nothing of the remote rows", async () => {
+    const live = () => document.getElementById(screen.getByLabelText("Commit graph").getAttribute("aria-describedby")!)!.textContent;
+    const view = await show(refs);
+    view.rerender(<GraphCanvas repoId={3} selectedOid={row(3).oid} onSelect={() => {}} refs={refs} refsWidth={360} />);
+    await frame();
+    expect(live()).toBe("summary 3; main, on fork");
+    view.rerender(<GraphCanvas repoId={3} selectedOid={row(4).oid} onSelect={() => {}} refs={refs} refsWidth={360} />);
+    await frame();
+    expect(live()).toBe("summary 4");
+  });
 });
