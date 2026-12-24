@@ -8,11 +8,25 @@
  * or a remote branch's line hands the owner that branch to switch to; each click of the
  * pair still jumps.
  *
- * Under REMOTE each configured remote has a line (its name; `active` on the active remote,
- * the one Fetch, Pull and Push work with; `no branches yet` when it has none), followed by
- * its branches. A remote's line has a menu and a double-click (both handed to the owner),
- * no click, and is neither dragged nor dropped on. A remote branch that belongs to no
- * configured remote comes after the last remote.
+ * Under REMOTE each configured remote has a line (a fold arrow; its name; `active` on the
+ * active remote, the one Fetch, Pull and Push work with; then the number of its branches,
+ * or `no branches yet` with no arrow and no number when it has none), followed by its
+ * branches, each shown without the remote's name (`main`, its tip the full name). The arrow,
+ * and Left / Right on the line, fold and open it. A remote's line has a menu and a
+ * double-click (both handed to the owner), no click, and is neither dragged nor dropped
+ * on. A remote branch that belongs to no configured remote comes after the last remote,
+ * flat, with its full name.
+ *
+ * Under LOCAL and under each remote, branches that share a prefix group into folders
+ * (`tree.ts`): a folder's line is a button named `NAME, folder, N branches` that folds by
+ * click, Enter, Space, Left and Right, and has no menu, no drag and no drop; a branch inside
+ * shows the part after the folder's prefix and its tip starts with the full name. The folds
+ * (`folds.ts`) are the repository's for as long as the app runs, and one whose folder is
+ * gone is forgotten. A folded folder holding the current branch carries its highlight.
+ * The lines of every section are built once per change of the references, the filter or a
+ * fold, and drawing, the section heights, the drop hit test, the current branch's line and
+ * the drag mark all read that one list: a folder's line is one line, a branch inside a
+ * folded folder is none.
  *
  * A local branch (the current one included), a remote branch and a tag that names a commit
  * can be dragged (`drag/drag.ts`): a press on its line is watched, and the list's own
@@ -26,10 +40,11 @@
  * HEAD's own line do not. The line the drag is over is marked.
  *
  * Under LOCAL the priority branches that exist come first, in the list's order, each with
- * its number (its place among them, so also its lane in the graph); the other branches
- * follow by name. The branches are put in that order once, where the panel takes the
- * references it draws, so the lines, the drop hit test, the current branch's line and the
- * drag mark all count in the same order. HEAD's own line stays first.
+ * its number (its place among them, so also its lane in the graph), flat and outside every
+ * folder; the other branches follow by name, in their folders. The branches are put in
+ * that order once, where the panel takes the references it draws, so the lines, the drop
+ * hit test, the current branch's line and the drag mark all count in the same order.
+ * HEAD's own line stays first.
  *
  * Under WORKTREES each worktree of the repository has a line: the main one first, then the
  * linked ones by folder name (the core's order). It shows the folder's name and the branch
@@ -44,8 +59,9 @@
  * its text, letter case ignored (a remote's line also when one of its branches is kept; a
  * worktree's by its folder's name or its branch's);
  * the kept lists are made once per change of the text or the references, never per line
- * drawn. While the field has text every section starts
- * open, and its headings fold their sections; emptying it brings back the folds of before.
+ * drawn. While the field has text every section and every remote starts open, the lists are
+ * flat with full names (a remote's branches still without the remote's name), and the
+ * headings and remotes' arrows fold; emptying it brings back the folds and folders of before.
  */
 import {
   useEffect,
@@ -68,8 +84,10 @@ import { oneLine, visibleText } from "../oplog/text";
 import { hostOf, serverName } from "../remotes/host";
 import { byPriority, ranked } from "../priority/priority";
 import { checkedOutAt, worktreeTarget } from "../worktrees/worktrees";
+import { forgetFolds, foldsOf, toggleFold, useFolds } from "./folds";
 import type { RefTarget } from "./RefMenu";
 import { remoteOf } from "./remoteOf";
+import { folderExists, foldersOf, foldKey, type FoldKey, type TreeLine } from "./tree";
 
 /** Height of one line of the panel; only the lines in view are in the document. */
 const LINE_HEIGHT = 26;
@@ -88,8 +106,25 @@ const ICONS: Record<SectionName, (props: { className?: string }) => ReactNode> =
   Worktrees: WorktreeIcon,
 };
 
-/** One line's content, made only when the line is in view. */
-type Line = () => ReactNode;
+/**
+ * One line: its content, made only when the line is in view, and under LOCAL the place in
+ * the drawn list of local branches of the branch it is (none for HEAD's own line and a folder).
+ */
+type Line = { draw: () => ReactNode; local?: number };
+
+/** Every section's lines, and under LOCAL where the current branch is drawn and each branch's line. */
+type Built = {
+  sections: Record<SectionName, Line[]>;
+  /** The Local line that stands for the current branch (its own, or the folded folder holding it); -1 for none. */
+  current: number;
+  /** Each local branch that has a line, by name: its line under LOCAL. */
+  localLine: ReadonlyMap<string, number>;
+  /** How many lines HEAD has of its own under LOCAL (detached or unborn): 0 or 1. */
+  heads: number;
+};
+
+/** One step of a folder's depth, added to the section's indent. */
+const INDENT_STEP = 12;
 
 /** The mark of the line a drag is over. */
 const DROP_MARK = "outline-2 -outline-offset-2 outline-accent bg-(--mg-selection)";
@@ -128,9 +163,6 @@ function layout(sections: Record<SectionName, Line[]> | null, folded: ReadonlySe
   return { placed, total: at };
 }
 
-/** How many lines of the Local section come before its branches: HEAD's own (detached or unborn), or none. */
-const headLines = (sections: Record<SectionName, Line[]>, refs: Refs_Serialize) => sections.Local.length - refs.locals.length;
-
 /** Opens the menu of `target` at a point in the window. */
 type OpenMenu = (target: RefTarget, x: number, y: number) => void;
 
@@ -139,6 +171,18 @@ type OnSwitch = (target: RefTarget) => void;
 
 /** The press handler of a line that drags `target`. */
 type Press = (target: RefTarget) => (e: PointerEvent) => void;
+
+/** What the lines hand on, read when they are used: the owner's newest handlers. */
+type Acts = {
+  onJump: (oid: string) => void;
+  press: Press;
+  /** Present only when the owner takes menus (else the lines have no menu button). */
+  menu?: (target: RefTarget) => (x: number, y: number) => void;
+  /** Present only when the owner takes double-clicks. */
+  switchTo?: (target: RefTarget) => () => void;
+  /** Folds or opens `key` (while the field has text, in this panel's own folds). */
+  fold: (key: FoldKey) => void;
+};
 
 /** What other parts of the interface can ask of the panel. */
 export type RefsHandle = {
@@ -180,6 +224,10 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   const [text, setText] = useState("");
   /** The sections folded while the field has text; those of before stay in `closed`. */
   const [closedFiltered, setClosedFiltered] = useState<ReadonlySet<SectionName>>(new Set());
+  // The folded folders and remotes, the repository's (they outlive the panel); while the
+  // field has text the remotes' folds are this panel's own, from all open.
+  const folds = useFolds(repoId);
+  const [foldsFiltered, setFoldsFiltered] = useState<ReadonlySet<FoldKey>>(new Set());
   // The references as drawn: the local branches in priority order, here and nowhere else.
   const ordered = useMemo(() => (refs ? { ...refs, locals: byPriority(refs.locals, priority) } : null), [refs, priority]);
   // Each priority branch's number, by its place among those that exist (the filter changes none).
@@ -228,15 +276,46 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   /** Sets the field's text; new text starts with every section open, and the list at its top. */
   function filter(next: string) {
     if (next === text) return;
-    if (!text) setClosedFiltered(new Set());
+    if (!text) {
+      setClosedFiltered(new Set());
+      setFoldsFiltered(new Set());
+    }
     setText(next);
     if (scroller.current) scroller.current.scrollTop = 0;
     setScrollTop(0);
   }
   const folded = text ? closedFiltered : closed;
   const setFolded = text ? setClosedFiltered : setClosed;
-  const sections = kept ? lines(kept, numbers, onJump, press, onMenu, onSwitch) : null;
+  // The lines read the owner's handlers when used, so they need not be built again when
+  // only a handler changed.
+  const acts = useRef<Acts>(null!);
+  acts.current = {
+    onJump,
+    press,
+    menu: onMenu ? (target) => (x, y) => onMenu(target, x, y) : undefined,
+    switchTo: onSwitch ? (target) => () => onSwitch(target) : undefined,
+    fold: (key) =>
+      text
+        ? setFoldsFiltered((c) => {
+            const next = new Set(c);
+            if (!next.delete(key)) next.add(key);
+            return next;
+          })
+        : toggleFold(repoId, key),
+  };
+  const hasMenu = !!onMenu;
+  const hasSwitch = !!onSwitch;
+  const filtered = text !== "";
+  const built = useMemo(
+    () => (kept ? lines(kept, numbers, filtered ? foldsFiltered : folds, filtered, acts, hasMenu, hasSwitch) : null),
+    [kept, numbers, filtered, foldsFiltered, folds, hasMenu, hasSwitch],
+  );
+  const sections = built?.sections ?? null;
   const { placed, total } = layout(sections, folded);
+  // A remembered fold whose folder (or remote) is gone is forgotten, once per references read.
+  useEffect(() => {
+    if (ordered && foldsOf(repoId).size > 0) forgetFolds(repoId, stillThere(ordered, numbers, foldsOf(repoId)));
+  }, [ordered, numbers, repoId]);
   // What the drop surface reads: the lines as drawn now.
   const drawn = useRef({ kept, sections, placed });
   drawn.current = { kept, sections, placed };
@@ -252,7 +331,8 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
           const local = placed[0];
           const i = Math.floor((y - box.top + nav.scrollTop) / LINE_HEIGHT) - local.top - 1;
           if (!local.open || i < 0 || i >= local.count) return null;
-          const b = kept.locals[i - headLines(sections, kept)];
+          const at = sections.Local[i].local;
+          const b = at === undefined ? undefined : kept.locals[at];
           return b ? { kind: "Branch", name: b.name, current: b.is_head } : null;
         },
       }),
@@ -264,8 +344,9 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   for (const { name, top, open } of placed) {
     const items = sections?.[name] ?? [];
     // A remote's own line is a line of the section (`layout` places it), but not a remote
-    // branch: the heading's count stays the branches'.
-    const count = name === "Remote" ? (kept?.remotes.length ?? 0) : items.length;
+    // branch: the heading's count stays the branches'. Under LOCAL a folder's line is not a
+    // branch either: the count stays HEAD's own line and the branches.
+    const count = name === "Remote" ? (kept?.remotes.length ?? 0) : name === "Local" && built ? built.heads + kept!.locals.length : items.length;
     const end = top + 1 + (open ? items.length : 0);
     if (!sections || end <= first || top >= last) continue;
     const shown: ReactNode[] = [];
@@ -326,17 +407,16 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
       const from = Math.max(0, first - top - 1);
       const to = Math.min(items.length, last - top - 1);
       // The branch the drag is over, by its line in this section.
-      const found = name === "Local" && dropOn !== null && kept ? kept.locals.findIndex((b) => b.name === dropOn) : -1;
-      const mark = found < 0 ? -1 : found + headLines(sections, kept!);
-      // The current branch's line; with HEAD detached or unborn no branch is current.
-      const head = name === "Local" && kept ? kept.locals.findIndex((b) => b.is_head) : -1;
-      const current = head < 0 ? -1 : head + headLines(sections, kept!);
+      const mark = name === "Local" && dropOn !== null ? (built!.localLine.get(dropOn) ?? -1) : -1;
+      // The current branch's line (or the folded folder holding it); with HEAD detached or
+      // unborn no branch is current.
+      const current = name === "Local" ? built!.current : -1;
       for (let i = from; i < to; i++) {
         // Over the current branch's line the drop mark's background takes the tint's place.
         const look = `${i === mark ? DROP_MARK : i === current ? CURRENT_TINT : ""} ${i === current ? CURRENT_BAR : ""}`;
         shown.push(
           <div key={i} style={{ top: (top + 1 + i) * LINE_HEIGHT, height: LINE_HEIGHT }} className={`absolute inset-x-0 ${look}`}>
-            {items[i]()}
+            {items[i].draw()}
           </div>,
         );
       }
@@ -415,21 +495,64 @@ function keep(refs: Refs_Serialize, text: string): Refs_Serialize {
   };
 }
 
+/** The non-priority local branches' names and each configured remote's branches' names without the remote's: what folders are made of. */
+function folderLists(refs: Refs_Serialize, numbers: ReadonlyMap<string, number>): { local: string[]; remote: Map<string, string[]> } {
+  const { of } = byRemote(refs);
+  const remote = new Map<string, string[]>();
+  for (const [name, branches] of of) remote.set(name, branches.map((r) => r.name.slice(name.length + 1)));
+  return { local: refs.locals.filter((b) => !numbers.has(b.name)).map((b) => b.name), remote };
+}
+
+/** The folds of `folded` whose folder (or remote, for a remote's own line) is still there. */
+function stillThere(refs: Refs_Serialize, numbers: ReadonlyMap<string, number>, folded: ReadonlySet<FoldKey>): Set<FoldKey> {
+  const lists = folderLists(refs, numbers);
+  const keep = new Set<FoldKey>();
+  for (const key of folded) {
+    const [section, remote, prefix] = key.split("\n");
+    const names = section === "Local" ? lists.local : lists.remote.get(remote);
+    if (names === undefined) continue;
+    if (prefix === "" ? section === "Remote" : folderExists(names, prefix)) keep.add(key);
+  }
+  return keep;
+}
+
+/** Each configured remote's branches (a branch belongs to the longest remote name it starts with, followed by `/`), and those of none. */
+function byRemote(refs: Refs_Serialize): { of: Map<string, Refs_Serialize["remotes"]>; stray: Refs_Serialize["remotes"] } {
+  const names = refs.remote_names;
+  const of = new Map<string, Refs_Serialize["remotes"]>(names.map((n) => [n, []]));
+  const stray: Refs_Serialize["remotes"] = [];
+  for (const r of refs.remotes) {
+    const owner = remoteOf(r.name, names);
+    (owner === null ? stray : of.get(owner)!).push(r);
+  }
+  return { of, stray };
+}
+
+/** The folder lines of `names` (or, while the field has text, each one flat with its name). */
+function treeOf(names: readonly string[], section: "Local" | "Remote", remote: string | null, folded: ReadonlySet<FoldKey>, current: string | null, flat: boolean): TreeLine[] {
+  return flat ? names.map((n, index) => ({ kind: "branch", depth: 0, short: n, full: n, index })) : foldersOf(names, section, remote, folded, current);
+}
+
 /**
  * Every line of every section, each drawn on demand. `numbers` holds each priority
  * branch's number; when it holds any, every local line starts with the number's slot,
- * empty on a line that has none.
+ * empty on a line that has none. `folded` holds the folded folders and remotes; `flat`:
+ * the field has text, and the lists have no folders.
  */
 function lines(
   refs: Refs_Serialize,
   numbers: ReadonlyMap<string, number>,
-  onJump: (oid: string) => void,
-  press: Press,
-  onMenu?: OpenMenu,
-  onSwitch?: OnSwitch,
-): Record<SectionName, Line[]> {
-  const menu = (target: RefTarget) => (onMenu ? (x: number, y: number) => onMenu(target, x, y) : undefined);
-  const switchTo = (target: RefTarget) => (onSwitch ? () => onSwitch(target) : undefined);
+  folded: ReadonlySet<FoldKey>,
+  flat: boolean,
+  acts: { current: Acts },
+  hasMenu: boolean,
+  hasSwitch: boolean,
+): Built {
+  const onJump = (oid: string) => acts.current.onJump(oid);
+  const press: Press = (target) => (e) => acts.current.press(target)(e);
+  const menu = (target: RefTarget) => (hasMenu ? (x: number, y: number) => acts.current.menu?.(target)(x, y) : undefined);
+  const switchTo = (target: RefTarget) => (hasSwitch ? () => acts.current.switchTo?.(target)() : undefined);
+  const fold = (key: FoldKey) => acts.current.fold(key);
   const slot = (n: number | undefined, current: boolean) =>
     numbers.size === 0 ? null : n === undefined ? (
       <span aria-hidden="true" className={slotClass(current)} />
@@ -440,135 +563,177 @@ function lines(
     );
   const head = refs.head;
   const local: Line[] = [];
+  const localLine = new Map<string, number>();
+  let current = -1;
   if ("Detached" in head && head.Detached !== undefined) {
     const oid = head.Detached;
-    local.push(() => (
-      <Item current onClick={() => onJump(oid)}>
-        {slot(undefined, true)}
-        <span className="truncate">detached at {oid.slice(0, 7)}</span>
-        <HeadMark />
-      </Item>
-    ));
+    local.push({
+      draw: () => (
+        <Item current onClick={() => onJump(oid)}>
+          {slot(undefined, true)}
+          <span className="truncate">detached at {oid.slice(0, 7)}</span>
+          <HeadMark />
+        </Item>
+      ),
+    });
   }
   if ("Unborn" in head && head.Unborn !== undefined) {
     const name = head.Unborn;
-    local.push(() => (
-      <Item current>
-        {slot(undefined, true)}
-        <span className="truncate">{name}</span>
-        <span className="shrink-0 text-xs text-fg-muted">no commits</span>
-        <HeadMark />
-      </Item>
-    ));
+    local.push({
+      draw: () => (
+        <Item current>
+          {slot(undefined, true)}
+          <span className="truncate">{name}</span>
+          <span className="shrink-0 text-xs text-fg-muted">no commits</span>
+          <HeadMark />
+        </Item>
+      ),
+    });
   }
-  for (const b of refs.locals) {
+  /** The line of local branch `at` (its place in `refs.locals`), showing `short` at `depth`. */
+  const branchLine = (at: number, depth: number, short: string) => {
+    const b = refs.locals[at];
     const target: RefTarget = { kind: "Local", name: b.name, oid: b.oid, isHead: b.is_head };
-    local.push(() => (
-      <Item
-        current={b.is_head}
-        onClick={() => onJump(b.oid)}
-        onDoubleClick={switchTo(target)}
-        onPress={press(target)}
-        onMenu={menu(target)}
-        menuLabel={`Actions for ${b.name}`}
-        title={[b.upstream, b.worktree == null ? null : checkedOutAt(b.worktree)].filter((t) => t != null).join("\n") || undefined}
-      >
-        {slot(numbers.get(b.name), b.is_head)}
-        <span className="truncate">{b.name}</span>
-        {b.worktree != null && <WorktreeMark />}
-        {(b.ahead > 0 || b.behind > 0) && (
-          <span
-            // On the current branch's tint secondary text is fg: fg-muted would not keep 4.5:1.
-            className={`shrink-0 text-xs tabular-nums ${b.is_head ? "text-fg" : "text-fg-muted"}`}
-            title={`${b.ahead} ahead of and ${b.behind} behind ${b.upstream ?? "its upstream"}`}
-          >
-            {b.ahead > 0 && `↑${b.ahead}`}
-            {b.ahead > 0 && b.behind > 0 && " "}
-            {b.behind > 0 && `↓${b.behind}`}
-          </span>
-        )}
-        {b.is_head && <HeadMark />}
-      </Item>
-    ));
+    // Inside a folder the line shows part of the name: its tip starts with the whole.
+    const tip = [short === b.name ? null : b.name, b.upstream, b.worktree == null ? null : checkedOutAt(b.worktree)].filter((t) => t != null).join("\n");
+    if (b.is_head) current = local.length;
+    localLine.set(b.name, local.length);
+    local.push({
+      local: at,
+      draw: () => (
+        <Item
+          current={b.is_head}
+          depth={depth}
+          onClick={() => onJump(b.oid)}
+          onDoubleClick={switchTo(target)}
+          onPress={press(target)}
+          onMenu={menu(target)}
+          menuLabel={`Actions for ${b.name}`}
+          title={tip || undefined}
+        >
+          {slot(numbers.get(b.name), b.is_head)}
+          <span className="truncate">{short === b.name ? b.name : oneLine(short)}</span>
+          {b.worktree != null && <WorktreeMark />}
+          {(b.ahead > 0 || b.behind > 0) && (
+            <span
+              // On the current branch's tint secondary text is fg: fg-muted would not keep 4.5:1.
+              className={`shrink-0 text-xs tabular-nums ${b.is_head ? "text-fg" : "text-fg-muted"}`}
+              title={`${b.ahead} ahead of and ${b.behind} behind ${b.upstream ?? "its upstream"}`}
+            >
+              {b.ahead > 0 && `↑${b.ahead}`}
+              {b.ahead > 0 && b.behind > 0 && " "}
+              {b.behind > 0 && `↓${b.behind}`}
+            </span>
+          )}
+          {b.is_head && <HeadMark />}
+        </Item>
+      ),
+    });
+  };
+  // The priority branches lead the list (`byPriority`): flat, outside every folder.
+  const heads = local.length;
+  let ranked = 0;
+  for (; ranked < refs.locals.length && numbers.has(refs.locals[ranked].name); ranked++) branchLine(ranked, 0, refs.locals[ranked].name);
+  const rest = refs.locals.slice(ranked);
+  const headName = rest.find((b) => b.is_head)?.name ?? null;
+  const restNames = rest.map((b) => b.name);
+  for (const t of treeOf(restNames, "Local", null, folded, headName, flat)) {
+    if (t.kind === "branch") branchLine(ranked + t.index, t.depth, t.short);
+    else if (t.kind === "folder") {
+      if (t.holdsCurrent) current = local.length;
+      local.push({ draw: () => <FolderLine line={t} nested={false} slot={slot(undefined, t.holdsCurrent)} onFold={() => fold(t.key)} /> });
+    }
   }
   return {
-    Local: local,
-    Remote: remoteLines(refs, onJump, press, menu, switchTo),
-    Tags: refs.tags.map((t) => () => (
-      <Item
-        onClick={t.oid ? () => onJump(t.oid!) : undefined}
-        onPress={t.oid ? press({ kind: "Tag", name: t.name, oid: t.oid }) : undefined}
-        onMenu={t.oid ? menu({ kind: "Tag", name: t.name, oid: t.oid }) : undefined}
-        menuLabel={`Actions for ${t.name}`}
-      >
-        <span className="truncate">{t.name}</span>
-      </Item>
-    )),
-    Worktrees: refs.worktrees.map((w) => {
-      const target = worktreeTarget(w);
-      const chips = [w.is_main && "main worktree", w.is_current && "here", w.locked && "locked", w.missing && "missing"].filter((c): c is string => c !== false);
-      const tip = w.is_main ? `${visibleText(w.path)}\nThe main worktree cannot be removed.` : visibleText(w.path);
-      return () => (
-        <Item onDoubleClick={switchTo(target)} onMenu={menu(target)} menuLabel={`Actions for worktree ${oneLine(w.name)}`} title={tip}>
-          <span className="truncate">{oneLine(w.name)}</span>
-          <span className="truncate text-xs text-fg-muted">{w.branch === null ? (w.head?.slice(0, 7) ?? "") : oneLine(w.branch)}</span>
-          {chips.map((c, i) => (
-            <Chip key={c} text={c} first={i === 0} />
-          ))}
-        </Item>
-      );
-    }),
-    Stashes: refs.stashes.map((st) => () => (
-      <Item
-        onClick={() => onJump(st.oid)}
-        onMenu={menu({ kind: "Stash", index: st.index, oid: st.oid, message: st.message })}
-        menuLabel={`Actions for stash ${st.index}`}
-        title={st.message}
-      >
-        <span className="shrink-0 text-fg-muted tabular-nums">{st.index}</span>
-        <span className="truncate">{st.message}</span>
-      </Item>
-    )),
+    current,
+    localLine,
+    heads,
+    sections: {
+      Local: local,
+      Remote: remoteLines(refs, folded, flat, onJump, press, menu, switchTo, fold),
+      Tags: refs.tags.map((t) => ({
+        draw: () => (
+          <Item
+            onClick={t.oid ? () => onJump(t.oid!) : undefined}
+            onPress={t.oid ? press({ kind: "Tag", name: t.name, oid: t.oid }) : undefined}
+            onMenu={t.oid ? menu({ kind: "Tag", name: t.name, oid: t.oid }) : undefined}
+            menuLabel={`Actions for ${t.name}`}
+          >
+            <span className="truncate">{t.name}</span>
+          </Item>
+        ),
+      })),
+      Worktrees: refs.worktrees.map((w) => {
+        const target = worktreeTarget(w);
+        const chips = [w.is_main && "main worktree", w.is_current && "here", w.locked && "locked", w.missing && "missing"].filter((c): c is string => c !== false);
+        const tip = w.is_main ? `${visibleText(w.path)}\nThe main worktree cannot be removed.` : visibleText(w.path);
+        return {
+          draw: () => (
+            <Item onDoubleClick={switchTo(target)} onMenu={menu(target)} menuLabel={`Actions for worktree ${oneLine(w.name)}`} title={tip}>
+              <span className="truncate">{oneLine(w.name)}</span>
+              <span className="truncate text-xs text-fg-muted">{w.branch === null ? (w.head?.slice(0, 7) ?? "") : oneLine(w.branch)}</span>
+              {chips.map((c, i) => (
+                <Chip key={c} text={c} first={i === 0} />
+              ))}
+            </Item>
+          ),
+        };
+      }),
+      Stashes: refs.stashes.map((st) => ({
+        draw: () => (
+          <Item
+            onClick={() => onJump(st.oid)}
+            onMenu={menu({ kind: "Stash", index: st.index, oid: st.oid, message: st.message })}
+            menuLabel={`Actions for stash ${st.index}`}
+            title={st.message}
+          >
+            <span className="shrink-0 text-fg-muted tabular-nums">{st.index}</span>
+            <span className="truncate">{st.message}</span>
+          </Item>
+        ),
+      })),
+    },
   };
 }
 
 /**
- * Each configured remote's line, its server's icon first (`HostIcon`, from its address), in
- * the order given, followed by its branches (a branch belongs to the longest remote name it
- * starts with, followed by `/`), in name order; then
- * the branches of no configured remote. A remote's line says `active` on the active remote
- * and `no branches yet` when none of its branches is listed (with a filter too: a remote
- * kept by its name keeps all its branches).
+ * Each configured remote's line, its fold arrow and its server's icon first (`HostIcon`,
+ * from its address), in the order given, followed while it is open by its branches (each
+ * without the remote's name, in folders), in name order; then the branches of no configured
+ * remote, flat, full name. A remote's line says `active` on the active remote, then how many
+ * branches it has, or `no branches yet` (no arrow, no number) when none of its branches is
+ * listed (with a filter too: a remote kept by its name keeps all its branches).
  */
 function remoteLines(
   refs: Refs_Serialize,
+  folded: ReadonlySet<FoldKey>,
+  flat: boolean,
   onJump: (oid: string) => void,
   press: Press,
   menu: (target: RefTarget) => ((x: number, y: number) => void) | undefined,
   switchTo: (target: RefTarget) => (() => void) | undefined,
+  fold: (key: FoldKey) => void,
 ): Line[] {
-  const names = refs.remote_names;
-  const of = new Map<string, Refs_Serialize["remotes"]>(names.map((n) => [n, []]));
-  const stray: Refs_Serialize["remotes"] = [];
-  for (const r of refs.remotes) {
-    const owner = remoteOf(r.name, names);
-    (owner === null ? stray : of.get(owner)!).push(r);
-  }
-  const branchLine = (r: Refs_Serialize["remotes"][number], nested: boolean) => () => (
-    // A tag on something other than a commit has no commit to show.
-    <Item
-      nested={nested}
-      onClick={r.oid ? () => onJump(r.oid!) : undefined}
-      onDoubleClick={r.oid ? switchTo({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
-      onPress={r.oid ? press({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
-      onMenu={r.oid ? menu({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
-      menuLabel={`Actions for ${r.name}`}
-    >
-      <span className="truncate">{r.name}</span>
-    </Item>
-  );
+  const { of, stray } = byRemote(refs);
+  const branchLine = (r: Refs_Serialize["remotes"][number], nested: boolean, depth: number, short: string): Line => ({
+    draw: () => (
+      // A tag on something other than a commit has no commit to show.
+      <Item
+        nested={nested}
+        depth={depth}
+        onClick={r.oid ? () => onJump(r.oid!) : undefined}
+        onDoubleClick={r.oid ? switchTo({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
+        onPress={r.oid ? press({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
+        onMenu={r.oid ? menu({ kind: "Remote", name: r.name, oid: r.oid }) : undefined}
+        menuLabel={`Actions for ${r.name}`}
+        title={nested ? r.name : undefined}
+      >
+        <span className="truncate">{nested ? oneLine(short) : r.name}</span>
+      </Item>
+    ),
+  });
   const out: Line[] = [];
-  for (const name of names) {
+  for (const name of refs.remote_names) {
     const branches = of.get(name)!;
     const target: RefTarget = { kind: "RemoteRepo", name };
     const active = refs.active_remote === name;
@@ -577,25 +742,96 @@ function remoteLines(
     // Its server, read from that address only: its icon, and its name for a screen reader.
     const server = hostOf(address);
     const said = serverName(server);
-    out.push(() => (
-      <Item onDoubleClick={switchTo(target)} onMenu={menu(target)} menuLabel={`Actions for remote ${oneLine(name)}`} title={address ? visibleText(address) : undefined}>
-        <HostIcon kind={server.kind} className="size-3.5 shrink-0" />
-        <span className="truncate">{oneLine(name)}</span>
-        {said !== null && <span className="sr-only">, on {said}</span>}
-        {branches.length === 0 && <span className="shrink-0 text-xs text-fg-muted">no branches yet</span>}
-        {active && <ActiveMark />}
-      </Item>
-    ));
-    for (const r of branches) out.push(branchLine(r, true));
+    const key = foldKey("Remote", name, "");
+    const open = !folded.has(key);
+    const count = branches.length;
+    const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+    // Left folds the line and Right opens it, from its arrow or its menu's button.
+    const keys = count === 0 ? undefined : (e: KeyboardEvent) => {
+      if ((e.key === "ArrowLeft" && open) || (e.key === "ArrowRight" && !open)) {
+        e.preventDefault();
+        fold(key);
+      }
+    };
+    out.push({
+      draw: () => (
+        <Item onDoubleClick={switchTo(target)} onMenu={menu(target)} onKeys={keys} menuLabel={`Actions for remote ${oneLine(name)}`} title={address ? visibleText(address) : undefined}>
+          {count > 0 && (
+            <button
+              aria-label={`Branches of ${oneLine(name)}`}
+              aria-expanded={open}
+              // Hung in the line's indent, so the icon and the name stay where they were.
+              className="-ml-7 flex w-5 shrink-0 items-center justify-center self-stretch text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+              onClick={() => fold(key)}
+              onDoubleClick={(e) => e.stopPropagation()}
+            >
+              <Chevron className="size-3" />
+            </button>
+          )}
+          <HostIcon kind={server.kind} className="size-3.5 shrink-0" />
+          <span className="truncate">{oneLine(name)}</span>
+          {said !== null && <span className="sr-only">, on {said}</span>}
+          {count === 0 && <span className="shrink-0 text-xs text-fg-muted">no branches yet</span>}
+          {active && <ActiveMark />}
+          {count > 0 && <span className={`${active ? "" : "ml-auto"} shrink-0 text-xs text-fg-muted tabular-nums`}>{count}</span>}
+        </Item>
+      ),
+    });
+    if (!open) continue;
+    const short = branches.map((r) => r.name.slice(name.length + 1));
+    for (const t of treeOf(short, "Remote", name, folded, null, flat)) {
+      if (t.kind === "branch") out.push(branchLine(branches[t.index], true, t.depth, t.short));
+      else if (t.kind === "folder") out.push({ draw: () => <FolderLine line={t} nested slot={null} onFold={() => fold(t.key)} /> });
+    }
   }
-  for (const r of stray) out.push(branchLine(r, false));
+  for (const r of stray) out.push(branchLine(r, false, 0, r.name));
   return out;
+}
+
+/**
+ * A folder's line: a button named `NAME, folder, N branches` (and `, holds the current
+ * branch` when it is folded holding it) that folds and opens by click, Enter, Space, Left
+ * and Right. Its arrow hangs in the indent, so its name lines up with the lines beside it.
+ * No menu, no double-click, no drag, no drop.
+ */
+function FolderLine({ line, nested, slot, onFold }: { line: Extract<TreeLine, { kind: "folder" }>; nested: boolean; slot: ReactNode; onFold: () => void }) {
+  const Chevron = line.open ? ChevronDownIcon : ChevronRightIcon;
+  const name = oneLine(line.name);
+  return (
+    <button
+      aria-expanded={line.open}
+      aria-label={`${name}, folder, ${line.count} branches${line.holdsCurrent ? ", holds the current branch" : ""}`}
+      style={indent(nested, line.depth)}
+      className={`flex h-full w-full min-w-0 items-center gap-2 pr-3 ${nested ? "pl-9" : "pl-6"} text-left text-fg hover:bg-raised ${line.holdsCurrent ? "font-semibold" : ""}`}
+      onClick={onFold}
+      onKeyDown={(e) => {
+        if ((e.key === "ArrowLeft" && line.open) || (e.key === "ArrowRight" && !line.open)) {
+          e.preventDefault();
+          onFold();
+        }
+      }}
+    >
+      {slot}
+      <Chevron className={`-ml-5 size-3 shrink-0 ${line.holdsCurrent ? "text-fg" : "text-fg-muted"}`} />
+      <span className="truncate">{name}</span>
+      <span className={`ml-auto shrink-0 text-xs tabular-nums ${line.holdsCurrent ? "text-fg" : "text-fg-muted"}`}>{line.count}</span>
+    </button>
+  );
+}
+
+/** A line's own indent at folder `depth`: one step per level on top of the section's (none at depth 0: the class's). */
+function indent(nested: boolean, depth: number) {
+  return depth === 0 ? undefined : { paddingLeft: (nested ? 36 : 24) + INDENT_STEP * depth };
 }
 
 type ItemProps = {
   current?: boolean;
   /** A remote branch under its remote's line: indented one step more. */
   nested?: boolean;
+  /** How deep in folders the line is: one step of indent each. */
+  depth?: number;
+  /** Keys pressed on the line or its menu's button. */
+  onKeys?: (e: KeyboardEvent) => void;
   onClick?: () => void;
   /** A double-click on the line (each of its clicks is a click too). */
   onDoubleClick?: () => void;
@@ -614,11 +850,11 @@ type ItemProps = {
  * visible button that opens it (as the context-menu key on the line does); a right-click
  * anywhere on such a line, that button included, opens it at the pointer.
  */
-function Item({ current, nested, onClick, onDoubleClick, onPress, onMenu, menuLabel, title, children }: ItemProps) {
+function Item({ current, nested, depth = 0, onKeys, onClick, onDoubleClick, onPress, onMenu, menuLabel, title, children }: ItemProps) {
   if (onMenu && menuLabel) {
     return (
-      <div className="group flex h-full w-full min-w-0 items-stretch hover:bg-raised">
-        <Item current={current} nested={nested} onClick={onClick} onDoubleClick={onDoubleClick} onPress={onPress} onMenu={onMenu} title={title}>
+      <div className="group flex h-full w-full min-w-0 items-stretch hover:bg-raised" onKeyDown={onKeys}>
+        <Item current={current} nested={nested} depth={depth} onClick={onClick} onDoubleClick={onDoubleClick} onPress={onPress} onMenu={onMenu} title={title}>
           {children}
         </Item>
         <button
@@ -643,6 +879,7 @@ function Item({ current, nested, onClick, onDoubleClick, onPress, onMenu, menuLa
   return onClick ? (
     <button
       className={`${className} hover:bg-raised`}
+      style={indent(nested ?? false, depth)}
       aria-current={current ? "true" : undefined}
       title={title}
       onClick={onClick}
@@ -671,10 +908,12 @@ function Item({ current, nested, onClick, onDoubleClick, onPress, onMenu, menuLa
   ) : (
     <div
       className={className}
+      style={indent(nested ?? false, depth)}
       aria-current={current ? "true" : undefined}
       title={title}
       onDoubleClick={onDoubleClick}
       onContextMenu={onMenu && menuAtPointer(onMenu)}
+      onKeyDown={onKeys}
     >
       {children}
     </div>

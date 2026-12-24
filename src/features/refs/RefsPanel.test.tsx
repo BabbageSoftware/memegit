@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Refs_Serialize } from "../../ipc/bindings";
@@ -19,6 +20,7 @@ vi.mock("../../ipc/bindings", () => {
 });
 
 import { currentDrag, dropAt, setDropTarget, type DropAt } from "../drag/drag";
+import { forgetFolds, foldsOf } from "./folds";
 import { RefsPanel, type RefsHandle } from "./RefsPanel";
 
 const oid = (c: string) => c.repeat(40);
@@ -29,7 +31,8 @@ const refs: Refs_Serialize = {
     { name: "feat/x", oid: oid("b"), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, ahead: 0, behind: 0, is_head: false, worktree: null },
     { name: "main", oid: oid("a"), upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 2, behind: 1, is_head: true, worktree: null },
   ],
-  remotes: [{ name: "origin/main", oid: oid("a") }],
+  // Shown under origin as `trunk`: no line of Remote reads like a local one.
+  remotes: [{ name: "origin/trunk", oid: oid("a") }],
   tags: [
     { name: "v1.0", oid: oid("f") },
     { name: "on-a-blob", oid: null },
@@ -57,7 +60,7 @@ test("RefsPanel groups Local, Remote, Tags, Stashes and marks HEAD", async () =>
   expect(main.textContent).toContain("↑2");
   expect(main.textContent).toContain("↓1");
   expect(within(local).getByRole("button", { name: /^feat\/x/ }).getAttribute("aria-current")).toBeNull();
-  expect(within(screen.getByRole("group", { name: /Remote/ })).getByText("origin/main")).toBeTruthy();
+  expect(within(screen.getByRole("group", { name: /Remote/ })).getByText("trunk")).toBeTruthy();
   expect(within(screen.getByRole("group", { name: /Tags/ })).getByText("v1.0")).toBeTruthy();
   expect(within(screen.getByRole("group", { name: /Stashes/ })).getByText(/WIP on main: tidy/)).toBeTruthy();
   expect(commands.refsList).toHaveBeenCalledWith(2);
@@ -83,7 +86,7 @@ test("choosing a branch jumps to its commit", async () => {
 test("remote branches and tags jump to their commit; a tag with none is plain text", async () => {
   const onJump = vi.fn();
   render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={onJump} />);
-  fireEvent.click(await screen.findByRole("button", { name: "origin/main" }));
+  fireEvent.click(await screen.findByRole("button", { name: "trunk" }));
   fireEvent.click(screen.getByRole("button", { name: "v1.0" }));
   expect(onJump.mock.calls).toEqual([[oid("a")], [oid("f")]]);
   expect(screen.getByText("on-a-blob")).toBeTruthy();
@@ -103,8 +106,8 @@ test("a double-click on a local or a remote branch's line asks to switch to it; 
   // The current branch's line hands itself over too: the menu's switch, which it has not, decides.
   fireEvent.doubleClick(screen.getByRole("button", { name: /^main/ }));
   expect(onSwitch).toHaveBeenLastCalledWith({ kind: "Local", name: "main", oid: oid("a"), isHead: true });
-  fireEvent.doubleClick(screen.getByRole("button", { name: "origin/main" }));
-  expect(onSwitch).toHaveBeenLastCalledWith({ kind: "Remote", name: "origin/main", oid: oid("a") });
+  fireEvent.doubleClick(screen.getByRole("button", { name: "trunk" }));
+  expect(onSwitch).toHaveBeenLastCalledWith({ kind: "Remote", name: "origin/trunk", oid: oid("a") });
   expect(onSwitch).toHaveBeenCalledTimes(3);
 });
 
@@ -237,7 +240,7 @@ describe("the filter", () => {
     expect(field().getAttribute("placeholder")).toBe("Filter");
     type("FEAT");
     expect(within(screen.getByRole("group", { name: "Local (1)" })).getByText("feat/x")).toBeTruthy();
-    expect(within(screen.getByRole("group", { name: "Remote (1)" })).getByText("origin/Feat-y")).toBeTruthy();
+    expect(within(screen.getByRole("group", { name: "Remote (1)" })).getByText("Feat-y")).toBeTruthy();
     expect(within(screen.getByRole("group", { name: "Tags (1)" })).getByText("feature-freeze")).toBeTruthy();
     expect(screen.getByRole("group", { name: "Stashes (0)" })).toBeTruthy();
     for (const gone of ["main", "origin/main", "v1.0", "on-a-blob", "WIP on main: tidy"]) expect(screen.queryByText(gone)).toBeNull();
@@ -386,7 +389,7 @@ describe("dragging from the list", () => {
     expect(drag(screen.getByRole("button", { name: /^feat\/x/ }))).toEqual({ kind: "Ref", target: { kind: "Local", name: "feat/x", oid: oid("b"), isHead: false } });
     expect(Element.prototype.setPointerCapture).toHaveBeenLastCalledWith(1);
     expect(vi.mocked(Element.prototype.setPointerCapture).mock.contexts.at(-1)).toBe(nav);
-    expect(drag(screen.getByRole("button", { name: "origin/main" }))).toEqual({ kind: "Ref", target: { kind: "Remote", name: "origin/main", oid: oid("a") } });
+    expect(drag(screen.getByRole("button", { name: "trunk" }))).toEqual({ kind: "Ref", target: { kind: "Remote", name: "origin/trunk", oid: oid("a") } });
     expect(drag(screen.getByRole("button", { name: "v1.0" }))).toEqual({ kind: "Ref", target: { kind: "Tag", name: "v1.0", oid: oid("f") } });
   });
 
@@ -520,7 +523,7 @@ describe("the Remote heading's plus and a remote with no branches", () => {
     commands.refsList.mockResolvedValue({ ...refs, remote_names: ["origin"], active_remote: "origin" });
     render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
     const group = await screen.findByRole("group", { name: "Remote (1)" });
-    expect(within(group).getByText("origin/main")).toBeTruthy();
+    expect(within(group).getByText("trunk")).toBeTruthy();
     expect(screen.queryByText("no branches yet")).toBeNull();
   });
 
@@ -528,7 +531,7 @@ describe("the Remote heading's plus and a remote with no branches", () => {
     commands.refsList.mockResolvedValue({ ...refs, remote_names: ["origin", "upstream"], active_remote: "origin" });
     render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} />);
     const group = await screen.findByRole("group", { name: "Remote (1)" });
-    expect(group.textContent).toBe("Remote 1originactiveorigin/mainupstreamno branches yet");
+    expect(group.textContent).toBe("Remote 1originactive1trunkupstreamno branches yet");
   });
 
   test("the filter keeps or drops the line by the remote's name", async () => {
@@ -795,7 +798,7 @@ describe("right-clicking the list", () => {
     const cases: [string, string, unknown][] = [
       ["feat/x", "Actions for feat/x", { kind: "Local", name: "feat/x", oid: oid("b"), isHead: false }],
       ["main", "Actions for main", { kind: "Local", name: "main", oid: oid("a"), isHead: true }],
-      ["origin/main", "Actions for origin/main", { kind: "Remote", name: "origin/main", oid: oid("a") }],
+      ["trunk", "Actions for origin/trunk", { kind: "Remote", name: "origin/trunk", oid: oid("a") }],
       ["v1.0", "Actions for v1.0", { kind: "Tag", name: "v1.0", oid: oid("f") }],
       ["0", "Actions for stash 0", { kind: "Stash", index: 0, oid: oid("c"), message: "WIP on main: tidy" }],
     ];
@@ -858,6 +861,8 @@ describe("a line per remote", () => {
   const lineY = (index: number) => TOP + index * 26 + 5;
   const nav = () => screen.getByRole("navigation", { name: "References" });
   const top = (text: string) => screen.getByText(text, { exact: true }).closest<HTMLElement>("div.absolute")!.style.top;
+  /** Where the line of remote branch `name` is: its tip is its full name. */
+  const topOf = (name: string) => screen.getByTitle(name).closest<HTMLElement>("div.absolute")!.style.top;
   const type = (text: string) => fireEvent.change(screen.getByRole("searchbox", { name: "Filter references" }), { target: { value: text } });
 
   async function show(props: Partial<Parameters<typeof RefsPanel>[0]> = {}) {
@@ -870,10 +875,11 @@ describe("a line per remote", () => {
   test("every configured remote has a line, in the order given, above its own branches; a branch of no remote comes last", async () => {
     await show();
     const group = screen.getByRole("group", { name: "Remote (4)" });
-    expect(group.textContent).toBe("Remote 4emptyno branches yetupactiveup/mainupstreamupstream/mainupstream/up/xstale/old");
+    // Each remote's branches without its name; one of no remote with its full name.
+    expect(group.textContent).toBe("Remote 4emptyno branches yetupactive1mainupstream2mainup/xstale/old");
     // 0 Local, 1 feat/x, 2 main, 3 Remote, 4 empty, 5 up, 6 up/main, 7 upstream, 8 upstream/main, 9 upstream/up/x, 10 stale/old, 11 Tags.
-    expect(["empty", "up", "up/main", "upstream", "upstream/main", "upstream/up/x", "stale/old", "v1.0"].map(top)).toEqual(
-      [4, 5, 6, 7, 8, 9, 10, 12].map((i) => `${i * 26}px`),
+    expect([...["empty", "up", "upstream"].map(top), ...["up/main", "upstream/main", "upstream/up/x"].map(topOf), top("stale/old"), top("v1.0")]).toEqual(
+      [4, 5, 7, 6, 8, 9, 10, 12].map((i) => `${i * 26}px`),
     );
     // The heading's count is the remote branches'.
     expect(screen.getByRole("button", { name: "Remote 4", expanded: true })).toBeTruthy();
@@ -928,15 +934,15 @@ describe("a line per remote", () => {
     await show();
     // `x`: feat/x, and upstream/up/x under upstream, whose name does not match.
     type("x");
-    expect(screen.getByRole("group", { name: "Remote (1)" }).textContent).toBe("Remote 1upstreamupstream/up/x");
+    expect(screen.getByRole("group", { name: "Remote (1)" }).textContent).toBe("Remote 1upstream1up/x");
     // 0 Local, 1 feat/x, 2 Remote, 3 upstream, 4 upstream/up/x, 5 Tags.
-    expect(["upstream", "upstream/up/x"].map(top)).toEqual([`${3 * 26}px`, `${4 * 26}px`]);
+    expect([top("upstream"), topOf("upstream/up/x")]).toEqual([`${3 * 26}px`, `${4 * 26}px`]);
     nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 800);
     expect(dropAt(2, 50, lineY(1))).toEqual({ kind: "Branch", name: "feat/x", current: false });
     for (const i of [2, 3, 4, 5]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
     // `main`: up/main under up, upstream/main under upstream, and the local main.
     type("main");
-    expect(screen.getByRole("group", { name: "Remote (2)" }).textContent).toBe("Remote 2upactiveup/mainupstreamupstream/main");
+    expect(screen.getByRole("group", { name: "Remote (2)" }).textContent).toBe("Remote 2upactive1mainupstream1main");
     expect(dropAt(2, 50, lineY(1))).toEqual({ kind: "Branch", name: "main", current: true });
     for (const i of [2, 3, 4, 5, 6]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
     // `empt`: a remote kept by its name alone, still with no branches yet.
@@ -950,7 +956,7 @@ describe("a line per remote", () => {
   test("folded, the Remote section draws no remote line and the lines below move up; the hit test follows", async () => {
     await show();
     fireEvent.click(screen.getByRole("button", { name: "Remote 4" }));
-    for (const name of ["empty", "up", "upstream", "up/main", "stale/old"]) expect(screen.queryByText(name, { exact: true }), name).toBeNull();
+    for (const name of ["empty", "up", "upstream", "main", "stale/old"]) expect(within(screen.getByRole("group", { name: /^Remote/ })).queryByText(name, { exact: true }), name).toBeNull();
     expect(screen.queryByText("active", { exact: true })).toBeNull();
     // 0 Local, 1 feat/x, 2 main, 3 Remote (folded), 4 Tags, 5 v1.0.
     expect(top("v1.0")).toBe(`${5 * 26}px`);
@@ -984,8 +990,8 @@ describe("a line per remote", () => {
     fireEvent.scroll(nav);
     const r050 = await screen.findByText("r050", { exact: true });
     expect(r050.closest<HTMLElement>("div.absolute")!.style.top).toBe(`${(4 + 3 * 50) * 26}px`);
-    expect(top("r050/a")).toBe(`${(5 + 3 * 50) * 26}px`);
-    expect(r050.parentElement!.textContent).toBe("r050active");
+    expect(topOf("r050/a")).toBe(`${(5 + 3 * 50) * 26}px`);
+    expect(r050.parentElement!.textContent).toBe("r050active2");
     expect(screen.getAllByText("active", { exact: true })).toHaveLength(1);
     expect(screen.queryByText("r000", { exact: true })).toBeNull();
     expect(screen.getByRole("group", { name: "Remote (200)" }).childElementCount).toBeLessThan(100);
@@ -993,9 +999,8 @@ describe("a line per remote", () => {
 
   test("a branch under a remote is indented under its line; a branch of no remote is not", async () => {
     await show();
-    const indent = (text: string) => screen.getByRole("button", { name: text }).className;
-    expect(indent("up/main")).toContain("pl-9");
-    expect(indent("stale/old")).toContain("pl-6");
+    expect(screen.getByTitle("up/main").className).toContain("pl-9");
+    expect(screen.getByRole("button", { name: "stale/old" }).className).toContain("pl-6");
     expect(screen.getByText("up", { exact: true }).parentElement!.className).toContain("pl-6");
   });
 });
@@ -1019,7 +1024,7 @@ describe("priority branches", () => {
   /** The names of the lines under LOCAL, top to bottom. */
   const localNames = () => [...screen.getByRole("group", { name: /^Local/ }).querySelectorAll("span.truncate")].map((s) => s.textContent);
   /** The positioned box of the line that shows `name`. */
-  const boxOf = (name: string) => screen.getByText(name, { selector: "span.truncate" }).closest<HTMLElement>("div.absolute")!;
+  const boxOf = (name: string) => within(screen.getByRole("group", { name: /^Local/ })).getByText(name, { selector: "span.truncate" }).closest<HTMLElement>("div.absolute")!;
 
   /** The references as last shown, for the drop target's workbench. */
   let shown: Refs_Serialize = refs;
@@ -1126,6 +1131,366 @@ describe("priority branches", () => {
       expect(boxOf("develop").classList.contains(MARK)).toBe(true);
       expect(boxOf("b").classList.contains(MARK)).toBe(false);
       fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(2), pointerId: 1 });
+    });
+  });
+});
+
+describe("remote branches nest under their remote", () => {
+  const nested: Refs_Serialize = {
+    ...refs,
+    remotes: [
+      { name: "origin/features/login", oid: oid("b") },
+      { name: "origin/features/search", oid: oid("c") },
+      { name: "origin/main", oid: oid("a") },
+      { name: "stale/old", oid: oid("e") },
+    ],
+    remote_names: ["origin", "upstream"],
+    active_remote: "origin",
+  };
+  const remote = () => screen.getByRole("group", { name: /^Remote/ });
+  const arrow = () => screen.getByRole("button", { name: "Branches of origin" });
+  afterEach(() => forgetFolds(2, new Set()));
+
+  async function show(props: Partial<Parameters<typeof RefsPanel>[0]> = {}) {
+    commands.refsList.mockResolvedValue(nested);
+    render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onMenu={() => {}} {...props} />);
+    await screen.findByRole("group", { name: "Remote (4)" });
+  }
+
+  test("a remote's line has a fold arrow and, after active, its branch count; no branches yet has neither", async () => {
+    await show();
+    const line = screen.getByText("origin", { exact: true }).parentElement!;
+    expect(line.firstElementChild).toBe(arrow());
+    expect(arrow().getAttribute("aria-expanded")).toBe("true");
+    expect(line.textContent).toBe("originactive3");
+    expect(line.lastElementChild!.textContent).toBe("3");
+    const empty = screen.getByText("upstream", { exact: true }).parentElement!;
+    expect(empty.textContent).toBe("upstreamno branches yet");
+    expect(within(empty).queryByRole("button")).toBeNull();
+    expect(empty.firstElementChild!.tagName.toLowerCase()).toBe("svg");
+  });
+
+  test("the arrow, and Left / Right on the line, fold and open it; its menu and double-click stay", async () => {
+    const onMenu = vi.fn();
+    const onSwitch = vi.fn();
+    await show({ onMenu, onSwitch });
+    fireEvent.click(arrow());
+    expect(arrow().getAttribute("aria-expanded")).toBe("false");
+    expect(within(remote()).queryByText("main", { exact: true })).toBeNull();
+    // The heading's count stays the remote branches'.
+    expect(screen.getByRole("group", { name: "Remote (4)" })).toBeTruthy();
+    expect(within(remote()).getByText("stale/old")).toBeTruthy();
+    fireEvent.keyDown(arrow(), { key: "ArrowRight" });
+    expect(arrow().getAttribute("aria-expanded")).toBe("true");
+    expect(within(remote()).getByText("main", { exact: true })).toBeTruthy();
+    // Left on the line's menu button folds it too; Right opens it.
+    const more = screen.getByRole("button", { name: "Actions for remote origin" });
+    fireEvent.keyDown(more, { key: "ArrowLeft" });
+    expect(arrow().getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(more, { key: "ArrowLeft" });
+    expect(arrow().getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(more, { key: "ArrowRight" });
+    expect(arrow().getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(more);
+    expect(onMenu).toHaveBeenLastCalledWith({ kind: "RemoteRepo", name: "origin" }, expect.any(Number), expect.any(Number));
+    fireEvent.doubleClick(screen.getByText("origin", { exact: true }));
+    expect(onSwitch.mock.calls).toEqual([[{ kind: "RemoteRepo", name: "origin" }]]);
+    // A double-click on the arrow folds twice and switches nothing.
+    fireEvent.doubleClick(arrow());
+    expect(onSwitch).toHaveBeenCalledTimes(1);
+  });
+
+  test("a branch under its remote reads main; its tip, menu label and every action keep the full name", async () => {
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    const onMenu = vi.fn();
+    const onSwitch = vi.fn();
+    const onJump = vi.fn();
+    await show({ onMenu, onSwitch, onJump });
+    const main = within(remote()).getByRole("button", { name: "main" });
+    expect(within(remote()).queryByText("origin/main")).toBeNull();
+    expect(main.getAttribute("title")).toBe("origin/main");
+    const target = { kind: "Remote", name: "origin/main", oid: oid("a") };
+    fireEvent.click(within(remote()).getByRole("button", { name: "Actions for origin/main" }));
+    expect(onMenu).toHaveBeenLastCalledWith(target, expect.any(Number), expect.any(Number));
+    fireEvent.click(main);
+    expect(onJump).toHaveBeenLastCalledWith(oid("a"));
+    fireEvent.doubleClick(main);
+    expect(onSwitch).toHaveBeenLastCalledWith(target);
+    fireEvent.pointerDown(main, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(main, { clientX: 40, clientY: 10, pointerId: 1, buttons: 1 });
+    expect(currentDrag()?.source).toEqual({ kind: "Ref", target });
+    fireEvent.pointerUp(main, { clientX: 40, clientY: 10, pointerId: 1 });
+    // The drag's own click is swallowed until the next press.
+    fireEvent.blur(window);
+    fireEvent.pointerDown(document.body);
+    // A remote's branches follow the folder rules; a branch of no remote stays flat, full name, last.
+    expect(remote().textContent!.replaceAll("⋯", "")).toBe("Remote 4originactive3features2loginsearchmainupstreamno branches yetstale/old");
+    const login = within(remote()).getByRole("button", { name: "login" });
+    expect(login.getAttribute("title")).toBe("origin/features/login");
+    expect(within(remote()).getByRole("button", { name: "Actions for origin/features/login" })).toBeTruthy();
+    vi.restoreAllMocks();
+  });
+
+  test("with the filter a remote's branches are flat and still without the remote's name", async () => {
+    await show();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter references" }), { target: { value: "s" } });
+    expect(remote().textContent!.replaceAll("⋯", "")).toBe("Remote 3originactive2features/loginfeatures/searchupstreamno branches yetstale/old");
+  });
+});
+
+describe("folders", () => {
+  const TOP = 100;
+  const lineY = (index: number) => TOP + index * 26 + 5;
+  const nav = () => screen.getByRole("navigation", { name: "References" });
+  const local = (name: string, isHead = false): Refs_Serialize["locals"][number] => ({
+    name,
+    oid: oid(isHead ? "a" : "b"),
+    upstream: null,
+    upstream_configured: false,
+    upstream_remote: null,
+    upstream_branch: null,
+    ahead: 0,
+    behind: 0,
+    is_head: isHead,
+    worktree: null,
+  });
+  const grouped: Refs_Serialize = {
+    ...refs,
+    locals: [local("features/login"), local("features/search", true), local("hotfix-1"), local("main"), local("sdd/mem-probe")],
+    remotes: [],
+    remote_names: [],
+    active_remote: null,
+  };
+  const folder = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}, folder, `) });
+  /** The texts of the lines under LOCAL, top to bottom. */
+  const localTexts = () => [...screen.getByRole("group", { name: /^Local/ }).querySelectorAll("div.absolute")].slice(1).map((d) => d.textContent!.replaceAll("⋯", ""));
+  afterEach(() => {
+    forgetFolds(2, new Set());
+    forgetFolds(3, new Set());
+  });
+
+  async function show(r: Refs_Serialize = grouped, props: Partial<Parameters<typeof RefsPanel>[0]> = {}) {
+    commands.refsList.mockResolvedValue(r);
+    const view = render(<RefsPanel onAddRemote={() => {}} repoId={2} onJump={() => {}} onMenu={() => {}} {...props} />);
+    await screen.findByRole("group", { name: /^Local/ });
+    nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 400);
+    return view;
+  }
+
+  test("a branch inside a folder shows the part after the prefix; its tip starts with the full name", async () => {
+    await show({ ...grouped, locals: grouped.locals.map((b) => (b.name === "features/login" ? { ...b, upstream: "origin/features/login" } : b)) });
+    expect(localTexts()).toEqual(["features2", "login", "searchHEAD", "hotfix-1", "main", "sdd/mem-probe"]);
+    const login = screen.getByRole("button", { name: "login" });
+    expect(login.getAttribute("title")).toBe("features/login\norigin/features/login");
+    expect(screen.getByRole("button", { name: /^search/ }).getAttribute("title")).toBe("features/search");
+    // A flat line's tip is as before.
+    expect(screen.getByRole("button", { name: "hotfix-1" }).getAttribute("title")).toBeNull();
+    expect(screen.getByRole("button", { name: "Actions for features/login" })).toBeTruthy();
+    // Indented one step (12 px) under the folder, on top of the section's.
+    expect(login.style.paddingLeft).toBe("36px");
+    expect(screen.getByRole("button", { name: "hotfix-1" }).style.paddingLeft).toBe("");
+  });
+
+  test("a folder's line is a named button that folds by click, Enter, Space, Left and Right", async () => {
+    const user = userEvent.setup();
+    await show();
+    const f = folder("features");
+    expect(f.getAttribute("aria-label")).toBe("features, folder, 2 branches");
+    expect(f.getAttribute("aria-expanded")).toBe("true");
+    expect(f.textContent).toBe("features2");
+    fireEvent.click(f);
+    expect(folder("features").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "login" })).toBeNull();
+    fireEvent.click(folder("features"));
+    expect(screen.getByRole("button", { name: "login" })).toBeTruthy();
+    folder("features").focus();
+    await user.keyboard("{Enter}");
+    expect(folder("features").getAttribute("aria-expanded")).toBe("false");
+    await user.keyboard(" ");
+    expect(folder("features").getAttribute("aria-expanded")).toBe("true");
+    fireEvent.keyDown(folder("features"), { key: "ArrowLeft" });
+    expect(folder("features").getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(folder("features"), { key: "ArrowLeft" });
+    expect(folder("features").getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(folder("features"), { key: "ArrowRight" });
+    expect(folder("features").getAttribute("aria-expanded")).toBe("true");
+  });
+
+  test("a folder has no menu, is not dragged and takes no drop", async () => {
+    vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+    const onMenu = vi.fn();
+    const onSwitch = vi.fn();
+    await show(grouped, { onMenu, onSwitch });
+    const f = folder("features");
+    expect(f.closest("div.absolute")!.querySelectorAll("button")).toHaveLength(1);
+    fireEvent.contextMenu(f, { button: 2, clientX: 5, clientY: 5 });
+    fireEvent.keyDown(f, { key: "ContextMenu" });
+    fireEvent.doubleClick(f);
+    expect(onMenu).not.toHaveBeenCalled();
+    expect(onSwitch).not.toHaveBeenCalled();
+    fireEvent.pointerDown(f, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(f, { clientX: 40, clientY: 10, pointerId: 1, buttons: 1 });
+    expect(currentDrag()).toBeNull();
+    fireEvent.pointerUp(f, { clientX: 40, clientY: 10, pointerId: 1 });
+    fireEvent.pointerDown(document.body);
+    // 0 Local, 1 features, 2 login, 3 search, 4 hotfix-1.
+    expect(dropAt(2, 50, lineY(1))).toBeNull();
+    expect(dropAt(2, 50, lineY(2))).toEqual({ kind: "Branch", name: "features/login", current: false });
+    vi.restoreAllMocks();
+  });
+
+  test("a folded folder holding the current branch carries the tint and the bar and says so", async () => {
+    await show();
+    const box = () => folder("features").closest<HTMLElement>("div.absolute")!;
+    expect(lit(box())).toBe(false);
+    expect(lit(screen.getByRole("button", { name: /^search/ }).closest<HTMLElement>("div.absolute")!)).toBe(true);
+    fireEvent.click(folder("features"));
+    expect(lit(box())).toBe(true);
+    expect(folder("features").getAttribute("aria-label")).toBe("features, folder, 2 branches, holds the current branch");
+    // On the tint its count is fg.
+    expect(within(folder("features")).getByText("2").classList.contains("text-fg")).toBe(true);
+    // No other line is lit.
+    expect([...screen.getByRole("navigation").querySelectorAll<HTMLElement>("div.absolute")].filter(lit)).toHaveLength(1);
+    fireEvent.click(folder("features"));
+    expect(lit(box())).toBe(false);
+    expect(folder("features").getAttribute("aria-label")).toBe("features, folder, 2 branches");
+  });
+
+  test("an open folder above a folded one holding the current branch is not marked", async () => {
+    await show({ ...grouped, locals: [local("a/b/1", true), local("a/b/2"), local("a/c"), local("main")] });
+    fireEvent.click(folder("b"));
+    expect(folder("a").getAttribute("aria-label")).toBe("a, folder, 3 branches");
+    expect(folder("b").getAttribute("aria-label")).toBe("b, folder, 2 branches, holds the current branch");
+    expect(lit(folder("a").closest<HTMLElement>("div.absolute")!)).toBe(false);
+    expect(lit(folder("b").closest<HTMLElement>("div.absolute")!)).toBe(true);
+  });
+
+  test("priority branches stay first, flat and numbered, outside every folder", async () => {
+    await show(grouped, { priority: ["features/login", "main"] });
+    // `features/search` is then alone under its prefix: no folder.
+    expect(localTexts()).toEqual(["1features/login", "2main", "features/searchHEAD", "hotfix-1", "sdd/mem-probe"]);
+    expect(screen.queryByRole("button", { name: /folder/ })).toBeNull();
+    cleanup();
+    await show({ ...grouped, locals: [...grouped.locals, local("features/x")] }, { priority: ["main"] });
+    expect(localTexts()).toEqual(["1main", "features3", "login", "searchHEAD", "x", "hotfix-1", "sdd/mem-probe"]);
+    expect(folder("features").getAttribute("aria-label")).toBe("features, folder, 3 branches");
+  });
+
+  test("the filter flattens the lists; emptying it brings back the folds", async () => {
+    await show();
+    fireEvent.click(folder("features"));
+    const field = screen.getByRole("searchbox", { name: "Filter references" });
+    fireEvent.change(field, { target: { value: "e" } });
+    expect(localTexts()).toEqual(["features/login", "features/searchHEAD", "sdd/mem-probe"]);
+    expect(screen.queryByRole("button", { name: /folder/ })).toBeNull();
+    expect(dropAt(2, 50, lineY(2))).toEqual({ kind: "Branch", name: "features/search", current: true });
+    fireEvent.change(field, { target: { value: "" } });
+    expect(localTexts()).toEqual(["features2", "hotfix-1", "main", "sdd/mem-probe"]);
+    expect(folder("features").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  test("a fold outlives the panel: shown again, the folder is still folded", async () => {
+    const { unmount } = await show();
+    fireEvent.click(folder("features"));
+    unmount();
+    await show();
+    expect(folder("features").getAttribute("aria-expanded")).toBe("false");
+    // Another repository's folders are its own.
+    cleanup();
+    commands.refsList.mockResolvedValue(grouped);
+    render(<RefsPanel onAddRemote={() => {}} repoId={3} onJump={() => {}} />);
+    await screen.findByRole("group", { name: /^Local/ });
+    expect(folder("features").getAttribute("aria-expanded")).toBe("true");
+  });
+
+  test("a fold whose folder is gone is forgotten", async () => {
+    const handle = createRef<RefsHandle>();
+    await show(grouped, { ref: handle });
+    fireEvent.click(folder("features"));
+    expect(foldsOf(2).size).toBe(1);
+    // One `features/…` branch left: no folder, and its fold goes.
+    commands.refsList.mockResolvedValue({ ...grouped, locals: grouped.locals.filter((b) => b.name !== "features/login") });
+    handle.current!.refresh();
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: /^features\/search/ })).toBeTruthy());
+    await vi.waitFor(() => expect(foldsOf(2).size).toBe(0));
+    // Back again, it starts open.
+    commands.refsList.mockResolvedValue(grouped);
+    handle.current!.refresh();
+    await vi.waitFor(() => expect(folder("features").getAttribute("aria-expanded")).toBe("true"));
+  });
+
+  test("a fold whose folder still exists, though folded inside another, is kept", async () => {
+    const handle = createRef<RefsHandle>();
+    await show({ ...grouped, locals: [local("a/b/1"), local("a/b/2"), local("a/c"), local("main", true)] }, { ref: handle });
+    fireEvent.click(folder("b"));
+    fireEvent.click(folder("a"));
+    handle.current!.refresh();
+    await vi.waitFor(() => expect(commands.refsList).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(foldsOf(2).size).toBe(2);
+    fireEvent.click(folder("a"));
+    expect(folder("b").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  test("only the lines in view are in the document with 7,000 branches", async () => {
+    const locals: Refs_Serialize["locals"] = [];
+    for (let i = 0; i < 2000; i++) locals.push(local(`team-${String(i % 20).padStart(2, "0")}/topic-${String(i).padStart(4, "0")}`, i === 0));
+    const remotes = Array.from({ length: 5000 }, (_, i) => ({ name: `origin/deep/a${i % 5}/b${i % 25}/leaf-${String(i).padStart(4, "0")}`, oid: oid("c") }));
+    locals.sort((a, b) => (a.name < b.name ? -1 : 1));
+    remotes.sort((a, b) => (a.name < b.name ? -1 : 1));
+    await show({ ...grouped, locals, remotes, remote_names: ["origin"], active_remote: "origin" });
+    const all = nav().firstElementChild!;
+    const drawn = () => Array.from(all.children).reduce((n, g) => n + g.childElementCount, 0);
+    expect(drawn()).toBeLessThan(100);
+    expect(screen.getByRole("group", { name: "Local (2000)" })).toBeTruthy();
+    // Folding a folder shortens the list by its lines.
+    const height = () => parseInt((all as HTMLElement).style.height, 10) / 26;
+    const before = height();
+    fireEvent.click(folder("team-00"));
+    expect(height()).toBe(before - 100);
+    expect(drawn()).toBeLessThan(100);
+  });
+
+  describe("while dragging", () => {
+    let stop: () => void;
+    beforeEach(() => {
+      vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
+      vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});
+      vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
+      const bench = { repoId: 2, refs: () => grouped, watch: () => ({ signal: new AbortController().signal, stop() {} }), openDialog() {} };
+      stop = setDropTarget(2, { bench, row: () => null, drop: vi.fn() });
+    });
+    afterEach(() => {
+      fireEvent.blur(window);
+      fireEvent.pointerDown(document.body);
+      stop();
+      vi.restoreAllMocks();
+    });
+    const move = (y: number) => fireEvent.pointerMove(nav(), { clientX: 50, clientY: y, pointerId: 1, buttons: 1 });
+    const MARK = "outline-accent";
+
+    test("folded, then opened by the keyboard mid-drag: the drop lands on the line under the pointer", async () => {
+      await show();
+      fireEvent.click(folder("features"));
+      // 0 Local, 1 features (folded), 2 hotfix-1, 3 main, 4 sdd/mem-probe.
+      fireEvent.pointerDown(screen.getByRole("button", { name: "v1.0" }), { button: 0, clientX: 50, clientY: lineY(7), pointerId: 1 });
+      move(lineY(7) + 10);
+      move(lineY(2));
+      expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "hotfix-1", current: false });
+      expect(screen.getByRole("button", { name: "hotfix-1" }).closest("div.absolute")!.classList.contains(MARK)).toBe(true);
+      move(lineY(1));
+      expect(currentDrag()?.over).toBeNull();
+      expect(folder("features").closest("div.absolute")!.classList.contains(MARK)).toBe(false);
+      // Opened mid-drag: line 2 is now login, line 4 hotfix-1.
+      fireEvent.keyDown(folder("features"), { key: "ArrowRight" });
+      move(lineY(2));
+      expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "features/login", current: false });
+      expect(screen.getByRole("button", { name: "login" }).closest("div.absolute")!.classList.contains(MARK)).toBe(true);
+      move(lineY(4));
+      expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "hotfix-1", current: false });
+      move(lineY(3));
+      expect(currentDrag()?.over).toEqual({ kind: "Branch", name: "features/search", current: true });
+      fireEvent.pointerUp(nav(), { clientX: 50, clientY: lineY(3), pointerId: 1 });
     });
   });
 });
