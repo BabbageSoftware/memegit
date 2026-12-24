@@ -76,53 +76,70 @@ You need:
 8. [ ] With VoiceOver on, move to the button: it reads as "Git flow, menu pop-up button" with its
    expanded state; the open menu reads as "Git flow, menu". VoiceOver off.
 9. [ ] In the `detached` tab (HEAD detached, neither `main` nor `master`), choose `Set up git
-   flow…`. This is the first git flow dialog since memegit started: it appears at once, with no
-   blank moment or flicker. The production branch offered is `trunk`, and the list has only
-   `trunk` and `topic`. Press Cancel: the focus is back on the `Git flow` button.
-10. [ ] Back in `work`, choose `Set up git flow…`. A dialog `Set up git flow`: `Production
-    branch` (`main`), `Development branch` (`develop`) with the note `develop does not exist
-    yet: it is created from main.` under it (it wraps when long), a `Prefixes` group (`feature/`,
-    `release/`, `hotfix/`, an empty `Version tag`), then `Cancel` and `Set up git flow`. With
-    VoiceOver the note is read as the development field's description.
-11. [ ] Type `main` in `Development branch`: under it, in the danger colour, `The production and
+   flow…`. The production branch offered is `trunk`, and the list has only `trunk` and
+   `topic`. Press Cancel: the focus is back on the `Git flow` button.
+10. [ ] Back in `work`, open the `Git flow` menu with the keyboard (Tab to the button, then
+    Space) and press Return on `Set up git flow…`: the menu closes, the dialog opens and the
+    focus is in `Production branch`. Press Escape: the dialog closes and the focus is on the
+    `Git flow` button.
+11. [ ] Choose `Set up git flow…`. A dialog `Set up git flow`: `Production branch` (`main`),
+    `Development branch` (`develop`) with the note `develop does not exist yet: it is created
+    from main.` under it (it wraps when long), a `Prefixes` group (`feature/`, `release/`,
+    `hotfix/`, an empty `Version tag`), then `Cancel` and `Set up git flow`. With VoiceOver the
+    note is read as the development field's description.
+12. [ ] Type `main` in `Development branch`: under it, in the danger colour, `The production and
     development branches must be two different branches.`, and the button is greyed out. Put
-    `develop` back. Empty `Release`: `A prefix cannot be empty.` Put `release/` back. Type `-x/`
-    in `Feature` and press `Set up git flow`: the core's refusal shows under the form, in the
-    danger colour, and the dialog stays open. Put `feature/` back.
-12. [ ] Cancel while `Creating develop` runs. In a terminal make branch updates slow:
+    `develop` back. Empty `Release`: `A prefix cannot be empty.` Put `release/` back.
+13. [ ] A refused setting creates nothing. Type `-x/` in `Feature` and press `Set up git flow`:
+    under the form, in the danger colour, `“-x/” cannot be the prefix of feature branches.`, and
+    the dialog stays open. Under `LOCAL` in the left panel there is still no `develop`, and no
+    new receipt appeared in the status bar (`Show operation log`: the timeline has no new
+    line). Put `feature/` back and press Cancel.
+14. [ ] A branch named under a prefix is refused. In a terminal: `~/gf-smoke/g -C
+    ~/gf-smoke/work branch release/prod`. Choose `Set up git flow…`, pick `release/prod` as
+    `Production branch` and press `Set up git flow`: under the form `The production branch
+    cannot begin with the release prefix.`; no `develop` appeared under `LOCAL`. Pick `main`
+    again, type `feature/next` in `Development branch` and press `Set up git flow`: `The
+    development branch cannot begin with the feature prefix.`, and no `feature/next` appeared.
+    Put `develop` back and press Cancel. Then remove the branch: `~/gf-smoke/g -C
+    ~/gf-smoke/work branch -D release/prod`.
+15. [ ] Cancel while `Creating develop` runs. In a terminal make branch updates slow:
     `printf '#!/bin/sh\n[ "$1" = committed ] && sleep 5\nexit 0\n' >
     ~/gf-smoke/work/.git/hooks/reference-transaction && chmod +x
     ~/gf-smoke/work/.git/hooks/reference-transaction` (each branch update now takes five
-    seconds more). Press `Set up git flow`, and while the
-    band says `Creating develop…` press Cancel. The dialog closes. When the band is gone,
-    `develop` exists under `LOCAL`, but git flow is not set up: the `Git flow` menu still says
-    `Set up git flow…`. Press Cmd+Z and undo `Create branch develop` (slowly: the hook is still
-    there).
-13. [ ] A running write dims the button. With the hook still there, open the `Git flow` menu,
+    seconds more). Choose `Set up git flow…`, press `Set up git flow`, and while the band says
+    `Creating develop…` press Cancel. The dialog closes at once; the band stays until the
+    branch is made. When the band is gone, `develop` exists under `LOCAL`, but git flow is not
+    set up: the `Git flow` menu still says `Set up git flow…`.
+16. [ ] Press Cmd+Z and undo `Create branch develop`. The hook is still there, so the band
+    says it is undoing `Create branch develop` for about five seconds, and the toolbar's
+    buttons are dimmed meanwhile; then the band is gone and so is `develop` under `LOCAL`.
+17. [ ] A running write dims the button. With the hook still there, open the `Git flow` menu,
     press Cmd+K and run `Switch to…`, `topic`. While the band says `Switching to topic…`: if
     the `Git flow` menu is still open, its line is greyed out with the tip `Wait for “Switching
     to topic” to finish`; the button itself is dimmed with that tip and does not open. When the
     band is gone, switch back to `main` the same way.
-14. [ ] A late failure is a notice: `printf '#!/bin/sh\nif [ "$1" = prepared ]; then sleep 5;
+18. [ ] A late failure is a notice: `printf '#!/bin/sh\nif [ "$1" = prepared ]; then sleep 5;
     exit 1; fi\n' > ~/gf-smoke/work/.git/hooks/reference-transaction` (branch updates now wait
-    five seconds, then fail). Choose `Set up git flow…`, press `Set up git
-    flow`, then Cancel at once. When the five seconds are up the failure of creating `develop`
-    appears as a notice. Then remove the hook: `rm ~/gf-smoke/work/.git/hooks/reference-transaction`.
-15. [ ] Choose `Set up git flow…` and press `Set up git flow`. `develop` is created (you stay on
+    five seconds, then fail). Choose `Set up git flow…`, press `Set up git flow`, and while the
+    band says `Creating develop…` press Cancel. When the five seconds are up the failure of
+    creating `develop` appears as a notice, and there is no `develop` under `LOCAL`. Then
+    remove the hook: `rm ~/gf-smoke/work/.git/hooks/reference-transaction`.
+19. [ ] Choose `Set up git flow…` and press `Set up git flow`. `develop` is created (you stay on
     `main`), and `main` then `develop` appear first under `LOCAL` with `1` and `2`; in the graph
     they take the two leftmost lanes.
-16. [ ] In a terminal: `git -C ~/gf-smoke/work config --get-regexp ^gitflow`. It lists
-    `gitflow.branch.master main`, `gitflow.branch.develop develop`, the feature, release, hotfix
-    and versiontag prefixes, and `gitflow.prefix.bugfix bugfix/`, `gitflow.prefix.support
-    support/`.
-17. [ ] Press Cmd+Z: the undo dialog offers `Create branch develop`, not the set up; in the
+20. [ ] In a terminal: `~/gf-smoke/g -C ~/gf-smoke/work config --local --get-regexp ^gitflow`.
+    It lists `gitflow.branch.master main`, `gitflow.branch.develop develop`, the feature,
+    release, hotfix and versiontag prefixes, and `gitflow.prefix.bugfix bugfix/`,
+    `gitflow.prefix.support support/`.
+21. [ ] Press Cmd+Z: the undo dialog offers `Create branch develop`, not the set up; in the
     timeline (`Show operation log`), `Set up git flow` says it cannot be undone: change it in Git
     flow settings. Undo `Create branch develop`: `develop` is gone, and the `Git flow` menu reads
     `Git flow names a branch that does not exist: develop` (greyed out, read as dimmed by
     VoiceOver) and `Git flow settings…`.
-18. [ ] Choose `Git flow settings…`: the dialog is `Git flow settings` with the button `Save`,
-    the fields as you set them. Press `Save`: `develop` is created again (at `First`) and the
-    menu shows the starts.
+22. [ ] Choose `Git flow settings…`: the dialog is `Git flow settings` with the button `Save`,
+    the fields as you set them. Press `Save`: `develop` is created again (at `First`), `main`
+    and `develop` are still `1` and `2` under `LOCAL`, and the menu shows the starts.
 
 ## 2. Start
 
@@ -147,6 +164,10 @@ You need:
 6. [ ] Bring `develop` up to its upstream: `~/gf-smoke/g -C ~/gf-smoke/work branch -f develop
    origin/develop` (`develop` is not checked out, so this only moves it). `develop` is now at
    `ahead`; `feature/login` has no commit of its own, so `develop` already contains it.
+7. [ ] Press Cmd+K and type `git flow`. Each row shows on its right the command its dialog
+   runs: `Git flow: settings…` `git config --local --replace-all -- <key> <value>`, each of the
+   three starts `git switch --create <name> --end-of-options <start>`; `Git flow: finish a
+   branch…` shows none (a finish is several steps, each with its own command). Press Escape.
 
 ## 3. Finish a feature
 
@@ -155,8 +176,7 @@ to merge. Then a feature with a commit of its own is finished with its merge.
 
 1. [ ] Right-click `feature/login` (you are on `release/1.4.0`): before the priority entries,
    behind a separator, `Finish feature login…`. Note where the focus is (on `feature/login`'s
-   line). Choose it: the first finish dialog of this run appears at once, with no blank moment.
-   `Finish feature login` lists, numbered: `1. Switch to develop`, `2. Delete feature/login`;
+   line). Choose it: `Finish feature login` lists, numbered: `1. Switch to develop`, `2. Delete feature/login`;
    under them `Already done: merged into develop.`, then `Each is a step of its own and can be
    undone on its own. Every merge here makes a merge commit. Nothing is pushed.`; `Cancel` and
    `Finish feature`. The focus is on `Finish feature`.
@@ -170,8 +190,10 @@ to merge. Then a feature with a commit of its own is finished with its merge.
 5. [ ] Right-click `feature/search`, `Finish feature search…`: `1. Switch to develop`, `2. Merge
    feature/search into develop`, `3. Delete feature/search`, and no `Already done` line.
 6. [ ] Make a change to `notes.txt` in an editor and save it (do not commit it). The dialog says
-   `Commit or stash your changes first.` and `Finish feature` greys out; cancel, and the menu
-   entry is greyed out with that tip. Undo the change in the editor and save: both come back.
+   `Commit or stash your changes first.` and `Finish feature` greys out. Undo the change in the
+   editor and save, the dialog still open: the sentence goes and `Finish feature` is enabled
+   again. Make the change once more and press Cancel: the menu entry is greyed out with that
+   tip. Undo the change and save: the entry is enabled again; open `Finish feature search…`.
 7. [ ] Press `Finish feature`. The dialog closes; the band shows each step as it runs. Three
    receipts land, one per step, each in the timeline. The notice: `Finished feature search. Not
    pushed: develop.` The graph shows the merge commit as a bump on `develop`'s line, even though
@@ -195,7 +217,10 @@ to merge. Then a feature with a commit of its own is finished with its merge.
    the band's text changes with each step (`Switching to main…`, `Merging release/1.4.0…`,
    `Tagging main as 1.4.0…`, …) and never disappears until the last step has ended; the
    toolbar's writes and the palette's stay greyed out the whole time, also between two steps.
-   Six receipts land, one per step.
+   While it runs, click the `work` tab's close button: the confirmation says, for the step
+   running then, `“Merging release/1.4.0” has not finished; its result will not be shown. The
+   finish stops there.` Press Cancel in it: the tab stays and the finish goes on. Six receipts
+   land, one per step.
 5. [ ] The end notice: `Finished release 1.4.0. Not pushed: main, develop, tag 1.4.0.` Remove
    the hook: `rm ~/gf-smoke/work/.git/hooks/reference-transaction`.
 6. [ ] In the graph both merges are bumps on their lines (`main`'s and `develop`'s), and the
