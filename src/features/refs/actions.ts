@@ -65,7 +65,11 @@ export type DialogRequest =
    */
   | { kind: "CreatePull"; prepare: PrPrepare_Serialize; target: string | null }
   /** The existing sign-in to GitHub (`Connect to GitHub`), as the Settings section runs it. */
-  | { kind: "GithubConnect" };
+  | { kind: "GithubConnect" }
+  /** `Publish to GitHub…`: creating this repository on GitHub and adding it as a remote. */
+  | { kind: "PublishGithub" }
+  /** `Fork on GitHub…`: forking remote `remote`'s GitHub repository and adding the fork. */
+  | { kind: "ForkGithub"; remote: string };
 
 /** What actions need from the workspace they run in. */
 export type Workbench = {

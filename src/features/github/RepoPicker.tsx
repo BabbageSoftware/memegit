@@ -16,9 +16,15 @@
  * (`FileList`), so a thousand cost the same as twenty. The `SSH` / `HTTPS` switch is
  * remembered until the app quits. Names are shown as plain text, as every name from
  * outside is.
+ *
+ * Opened for a repository with a GitHub remote (`related`), the picker asks the core once,
+ * when it opens, for the repositories related to it (`githubRelated`: the one it was forked
+ * from, marked `parent`, then its forks) and shows them first, under `Related`, the
+ * filter narrowing them too. With none the group is absent; a failure is a notice, and the
+ * picker works on without the group.
  */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { commands, type ListedRepo, type ListState } from "../../ipc/bindings";
+import { commands, type ListedRepo, type ListState, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { FILE_ROW_HEIGHT, FileList } from "../changes/FileList";
 import { Modal } from "../layout/Modal";
@@ -53,9 +59,20 @@ type Props = {
   onClose: () => void;
   /** Where focus goes when the picker closes; by default, back to what had it. */
   returnFocus?: () => HTMLElement | null;
+  /** The repository whose related repositories are shown first; none when absent. */
+  related?: RepoId;
 };
 
-export function RepoPicker({ onPick, onClose, returnFocus }: Props) {
+/** A line of the list: a group's heading, the gap before the person's own, or a repository. */
+type Row =
+  | { kind: "heading"; key: string }
+  | { kind: "gap"; key: string }
+  | { kind: "repo"; key: string; repo: ListedRepo; parent: boolean; at: number };
+
+/** The repositories related to the one the picker was opened for: the parent first, marked. */
+type RelatedRepo = { repo: ListedRepo; parent: boolean };
+
+export function RepoPicker({ onPick, onClose, returnFocus, related }: Props) {
   const titleId = useId();
   const filterInput = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -66,6 +83,24 @@ export function RepoPicker({ onPick, onClose, returnFocus }: Props) {
   const [form, setForm] = useState<AddressForm>(sessionForm);
   // Bumped by Refresh and Retry: the effect below starts a new listing.
   const [asked, setAsked] = useState(0);
+  const [relatedRepos, setRelatedRepos] = useState<RelatedRepo[]>([]);
+
+  // Asked once, when the picker opens.
+  useEffect(() => {
+    if (related === undefined) return;
+    let alive = true;
+    commands.githubRelated(related).then(
+      (r) => {
+        if (!alive) return;
+        const parent = r?.parent ? [{ repo: r.parent, parent: true }] : [];
+        setRelatedRepos([...parent, ...(r?.forks ?? []).map((repo) => ({ repo, parent: false }))]);
+      },
+      notifyErrorOf,
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // One run of the effect follows one listing. A picker mounted twice (StrictMode) has
   // its first run's listing cancelled by that run's cleanup; the second run, finding
@@ -120,18 +155,30 @@ export function RepoPicker({ onPick, onClose, returnFocus }: Props) {
     };
   }, [asked]);
 
-  const shown = useMemo(() => {
+  // The repositories that can be chosen, in order (the related ones first), and the lines
+  // drawn: with related ones, their heading first and a gap before the person's own.
+  const { shown, rows } = useMemo(() => {
     const needle = filter.trim().toLowerCase();
-    if (needle === "") return repos;
-    return repos.filter((r) => `${r.owner}/${r.name}`.toLowerCase().includes(needle));
-  }, [repos, filter]);
+    const matches = (r: ListedRepo) => needle === "" || `${r.owner}/${r.name}`.toLowerCase().includes(needle);
+    const near = relatedRepos.filter((r) => matches(r.repo));
+    const own = repos.filter(matches);
+    const rows: Row[] = [];
+    if (near.length > 0) {
+      rows.push({ kind: "heading", key: "heading" });
+      near.forEach((r, i) => rows.push({ kind: "repo", key: `related:${r.repo.owner}/${r.repo.name}`, repo: r.repo, parent: r.parent, at: i }));
+      if (own.length > 0) rows.push({ kind: "gap", key: "gap" });
+    }
+    own.forEach((repo, i) => rows.push({ kind: "repo", key: `${repo.owner}/${repo.name}`, repo, parent: false, at: near.length + i }));
+    return { shown: [...near.map((r) => r.repo), ...own], rows };
+  }, [repos, relatedRepos, filter]);
   const at = Math.min(chosen, Math.max(0, shown.length - 1));
 
   // The chosen line stays in view.
   useEffect(() => {
     const box = scroller.current;
     if (!box) return;
-    const top = at * FILE_ROW_HEIGHT;
+    const line = rows.findIndex((r) => r.kind === "repo" && r.at === at);
+    const top = Math.max(0, line) * FILE_ROW_HEIGHT;
     if (top < box.scrollTop) box.scrollTop = top;
     else if (top + FILE_ROW_HEIGHT > box.scrollTop + box.clientHeight) box.scrollTop = top + FILE_ROW_HEIGHT - box.clientHeight;
   }, [at]);
@@ -162,11 +209,11 @@ export function RepoPicker({ onPick, onClose, returnFocus }: Props) {
   const button = "rounded border border-border px-3 py-1 hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent";
 
   let note: string | null = null;
-  if (failed === null) {
+  if (failed === null && relatedRepos.length === 0) {
     if (loading && repos.length === 0) note = "Loading repositories…";
     else if (!loading && repos.length === 0) note = "No repositories.";
     else if (shown.length === 0) note = "No repository matches.";
-  }
+  } else if (failed === null && shown.length === 0) note = "No repository matches.";
 
   return (
     <Modal rank="dialog" initialFocus={() => filterInput.current} onEscape={onClose} returnFocus={returnFocus}>
@@ -217,11 +264,18 @@ export function RepoPicker({ onPick, onClose, returnFocus }: Props) {
               <>
                 <FileList
                   label="Repositories"
-                  items={shown}
-                  itemKey={(r) => `${r.owner}/${r.name}`}
+                  items={rows}
+                  itemKey={(row) => row.key}
                   scroller={scroller}
-                  row={(r) => {
-                    const i = shown.indexOf(r);
+                  row={(row) => {
+                    if (row.kind === "heading")
+                      return (
+                        <div data-testid="github-group" className="flex h-full items-end px-2 text-xs font-semibold text-fg-muted">
+                          Related
+                        </div>
+                      );
+                    if (row.kind === "gap") return <div aria-hidden="true" className="h-full border-b border-line" />;
+                    const { repo: r, at: i } = row;
                     return (
                       <div
                         data-testid="github-repo"
@@ -231,6 +285,7 @@ export function RepoPicker({ onPick, onClose, returnFocus }: Props) {
                         className={`flex h-full cursor-default items-center gap-2 px-2 font-mono text-xs ${i === at ? "bg-surface" : ""}`}
                       >
                         <span className="min-w-0 flex-1 truncate">{oneLine(`${r.owner}/${r.name}`)}</span>
+                        {row.parent && <span className="text-fg-muted">parent</span>}
                         {r.private && <span className="text-fg-muted">private</span>}
                       </div>
                     );

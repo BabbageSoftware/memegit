@@ -33,6 +33,7 @@ import { pullEntry } from "../pulls/entry";
 import type { WorkspaceContext } from "./context";
 import { DETACHED, detached } from "../rebase/open";
 import { branchRemoteActions, remoteDisabled } from "./repoActions";
+import { localBranchOpen, remoteBranchOpen, remoteGithubEntries } from "../github/githubActions";
 import type { Action, Entry, RefPicker } from "./types";
 
 type Item = Omit<Action, "kind" | "disabled">;
@@ -59,6 +60,8 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       w({ id: "remote.rename", label: `Rename ${oneLine(name)}…`, preview: "RemoteRename", run: () => bench.openDialog({ kind: "RenameRemote", name }) }),
       w({ id: "remote.setAddress", label: "Change address…", preview: "RemoteSetAddress", run: () => bench.openDialog({ kind: "RemoteAddress", name }) }),
       w({ id: "remote.remove", label: `Remove ${oneLine(name)}…`, danger: true, preview: "RemoteRemove", run: () => bench.openDialog({ kind: "RemoveRemote", name }) }),
+      // Open on GitHub and Fork on GitHub…, on a remote whose address is on github.com.
+      ...withSeparator(remoteGithubEntries(bench, name, busy)),
     ];
   }
 
@@ -127,6 +130,10 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
   // active remote (or a local one with a counterpart there) as the target.
   const pr = pullEntry(bench, target, busy);
   const pullRequest: Action[] = pr ? [pr] : [];
+  // Open on GitHub, after it: a remote branch of a GitHub remote, a local branch whose
+  // upstream is on one.
+  const onGithub = target.kind === "Local" ? localBranchOpen(bench, name) : target.kind === "Remote" ? remoteBranchOpen(bench, name) : null;
+  if (onGithub) pullRequest.push(onGithub);
 
   if (target.kind === "Local") {
     // Pull NAME and Push NAME, on the current branch too.
@@ -231,6 +238,11 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       run: () => void pushTagRepo(bench.repoId, name),
     },
   ];
+}
+
+/** `entries` after a separator; nothing when there are none. */
+function withSeparator(entries: Action[]): Entry[] {
+  return entries.length > 0 ? ["separator", ...entries] : [];
 }
 
 /**
