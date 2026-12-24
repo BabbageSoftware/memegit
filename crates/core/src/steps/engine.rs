@@ -336,6 +336,9 @@ fn cannot_sentence(reason: &CannotUndo) -> String {
              it as it is."
                 .into()
         }
+        CannotUndo::UpstreamNotKept => {
+            "Cannot be undone: the earlier upstream was not one memegit can put back.".into()
+        }
         CannotUndo::OnGithub => "Cannot be undone: it was done on GitHub.".into(),
     }
 }

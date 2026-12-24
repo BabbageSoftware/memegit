@@ -154,6 +154,9 @@ pub enum CannotUndo {
     /// A setting of the remote, or of a branch tracking it, is not text, so it could not
     /// be kept as it is.
     SettingNotText,
+    /// A branch's earlier upstream (`branch.<b>.remote` / `.merge`) failed the shape rule
+    /// (a listed-name shape or `.`; `refs/heads/NAME`), so it was not kept.
+    UpstreamNotKept,
     /// A merge on GitHub: it was done there, not in this repository.
     OnGithub,
 }

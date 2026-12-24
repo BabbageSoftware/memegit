@@ -191,6 +191,7 @@ test("state words for every state", () => {
   expect(cannotText("AddressHeldPassword")).toBe("The old address held a password. It was not kept.");
   expect(cannotText("NameOutsideRule")).toBe("the remote's name is outside memegit's name rule, so memegit kept nothing to undo it by");
   expect(cannotText("SettingNotText")).toBe("a setting of the remote is not text, so memegit could not keep it as it is");
+  expect(cannotText("UpstreamNotKept")).toBe("the earlier upstream was not one memegit can put back");
   expect(cannotText({ PartOfFinished: "Rebase" })).toBe("part of the finished rebase");
   expect(cannotText({ Aborted: "Merge" })).toBe("aborted: nothing to undo");
   expect(cannotText({ EndedBy: { title: "another program" } })).toBe("ended by another program");

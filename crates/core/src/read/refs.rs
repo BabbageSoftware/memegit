@@ -366,7 +366,7 @@ fn tracking_name(gix: &gix::Repository, branch: &FullNameRef) -> Option<gix::ref
 /// The branch a `branch.<name>.merge` value names: the value without `refs/heads/`, when
 /// it has that prefix and the whole is a valid branch reference whose short name does not
 /// start with `-` (as the branch commands require); `None` otherwise.
-fn branch_of_merge(merge: &str) -> Option<String> {
+pub(crate) fn branch_of_merge(merge: &str) -> Option<String> {
     let short = merge.strip_prefix("refs/heads/")?;
     if short.is_empty() || short.starts_with('-') {
         return None;

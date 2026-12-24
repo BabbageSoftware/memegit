@@ -921,6 +921,11 @@ export type CannotUndo =
  *  be kept as it is.
  */
 "SettingNotText" | 
+/**
+ *  A branch's earlier upstream (`branch.<b>.remote` / `.merge`) failed the shape rule
+ *  (a listed-name shape or `.`; `refs/heads/NAME`), so it was not kept.
+ */
+"UpstreamNotKept" | 
 /**  A merge on GitHub: it was done there, not in this repository. */
 "OnGithub";
 

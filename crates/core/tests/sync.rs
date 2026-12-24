@@ -754,6 +754,93 @@ async fn set_change_and_unset_an_upstream_with_undo() {
     assert_eq!(config(&local, "branch.feat.merge"), None);
 }
 
+/// The undo of an upstream set by the config route (a branch the remote does not have
+/// yet): the earlier settings come back through `git config --local --add`, after `--`.
+#[tokio::test(flavor = "current_thread")]
+async fn undo_of_an_upstream_set_by_the_config_route() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["branch", "feat", "main"]);
+    let (writer, oplog) = local.writer();
+    writer.set_upstream("feat", "origin", "main").await.unwrap();
+    writer
+        .set_upstream("feat", "origin", "later")
+        .await
+        .unwrap();
+    assert!(ran(
+        &oplog,
+        "config --local --replace-all -- branch.feat.merge refs/heads/later"
+    ));
+    assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
+    let plan = writer.undo_plan().await.unwrap();
+    assert_eq!(plan.refusal, None, "{plan:?}");
+    let lines: Vec<String> = plan.lines.into_iter().map(|l| l.text).collect();
+    assert_eq!(lines, ["Makes origin/main the upstream of feat again."]);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(
+        config(&local, "branch.feat.remote").as_deref(),
+        Some("origin")
+    );
+    assert_eq!(
+        config(&local, "branch.feat.merge").as_deref(),
+        Some("refs/heads/main")
+    );
+    assert!(ran(
+        &oplog,
+        "config --local --add -- branch.feat.merge refs/heads/main"
+    ));
+}
+
+/// An earlier upstream whose values fail the shape rule (a remote outside the name rule,
+/// a merge value that is not `refs/heads/NAME`) is not kept: Set upstream and Remove
+/// upstream cannot be undone, and the value reaches no command, record or sentence.
+#[tokio::test(flavor = "current_thread")]
+async fn an_earlier_upstream_outside_the_rule_makes_the_upstream_steps_final() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["branch", "feat", "main"]);
+    let (writer, oplog) = local.writer();
+    for (remote, merge) in [
+        ("ghp_made_up\u{202e}", "refs/heads/main"),
+        ("origin", "main\u{202e}x"),
+        ("origin", "refs/heads/-x"),
+        ("origin", "refs/heads/a..b"),
+    ] {
+        local.git(&["config", "branch.feat.remote", remote]);
+        local.git(&["config", "branch.feat.merge", merge]);
+        writer.set_upstream("feat", "origin", "main").await.unwrap();
+        let step = newest(&writer);
+        assert_eq!(step.kind, StepKind::SetUpstream, "{remote} {merge}");
+        assert_eq!(
+            step.undo,
+            UndoState::Cannot(CannotUndo::UpstreamNotKept),
+            "{remote} {merge}"
+        );
+
+        local.git(&["config", "branch.feat.remote", remote]);
+        local.git(&["config", "branch.feat.merge", merge]);
+        writer.unset_upstream("feat").await.unwrap();
+        let step = newest(&writer);
+        assert_eq!(step.kind, StepKind::UnsetUpstream, "{remote} {merge}");
+        assert_eq!(
+            step.undo,
+            UndoState::Cannot(CannotUndo::UpstreamNotKept),
+            "{remote} {merge}"
+        );
+        for command in commands(&oplog) {
+            assert!(!command.contains('\u{202e}'), "{command}");
+            assert!(!command.contains("ghp_made_up"), "{command}");
+        }
+    }
+    // A local upstream (`.`) is kept, and its undo puts it back.
+    local.git(&["config", "branch.feat.remote", "."]);
+    local.git(&["config", "branch.feat.merge", "refs/heads/main"]);
+    writer.unset_upstream("feat").await.unwrap();
+    assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(config(&local, "branch.feat.remote").as_deref(), Some("."));
+}
+
 /// An upstream to a branch the remote does not have yet: the two settings are written,
 /// and the next push goes there.
 #[tokio::test(flavor = "current_thread")]
