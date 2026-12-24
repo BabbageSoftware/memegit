@@ -15,7 +15,7 @@
  * only when its entry is chosen. A title is shown in the list, its tip and the merge
  * dialog only: never in a notification, a log call or a spoken live region.
  */
-import type { ReactNode } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import { commands, type MergeMethod, type PrFilter, type PullItem_Serialize as PullItem, type PullState, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { copyText } from "../clipboard/copy";
@@ -29,7 +29,9 @@ import { write, type Workbench } from "../refs/actions";
 import { remoteOf } from "../refs/remoteOf";
 import { hostOf } from "../remotes/host";
 import { chooseFilter, refreshList, type ListShown } from "./listStore";
-import { MergePullDialog } from "./MergePullDialog";
+
+// Loaded when first opened, as the other dialogs the panel opens: not part of the first paint.
+const MergePullDialog = lazy(() => import("./MergePullDialog"));
 
 // Exact words (design, "Exact words" and Part 4).
 export const CONNECT_LINE = "Connect to GitHub to see pull requests";
@@ -194,6 +196,10 @@ export function PullsLayer({ host, overlay, onClose, onMerge }: { host: PullsHos
         />
       );
     case "Merge":
-      return <MergePullDialog host={host} item={overlay.item} methods={overlay.methods} onClose={close} />;
+      return (
+        <Suspense fallback={null}>
+          <MergePullDialog host={host} item={overlay.item} methods={overlay.methods} onClose={close} />
+        </Suspense>
+      );
   }
 }

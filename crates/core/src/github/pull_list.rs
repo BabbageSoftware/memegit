@@ -60,6 +60,15 @@ pub enum PullState {
     Blocked,
 }
 
+/// Why a pull request is blocked; when both hold, the checks.
+#[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockedBy {
+    /// A check failed (the rollup is a failure or an error): `Checks have failed`.
+    Checks,
+    /// Changes were requested: `Changes were requested`.
+    Review,
+}
+
 /// A way to merge a pull request on GitHub.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MergeMethod {
@@ -93,6 +102,8 @@ pub struct PullItem {
     pub author: Option<String>,
     pub draft: bool,
     pub state: PullState,
+    /// Why it is blocked; `None` whenever `state` is not [`PullState::Blocked`].
+    pub blocked_by: Option<BlockedBy>,
     /// The head branch's name, in the repository the head is in.
     pub head: String,
     /// The head is in another repository (a fork).
@@ -249,12 +260,14 @@ fn item(node: &Value, listed: &dyn Fn(&str) -> bool) -> Option<PullItem> {
         .as_str()
         .filter(|o| is_object_id(o))?;
     let head_in_fork = node.get("isCrossRepository")?.as_bool()?;
+    let (state, blocked_by) = state(node.get("reviewDecision"), rollup(node));
     Some(PullItem {
         number,
         title: title.trim().chars().take(MAX_TITLE_CHARS).collect(),
         author: author.map(str::to_string),
         draft: node.get("isDraft").and_then(Value::as_bool) == Some(true),
-        state: state(node.get("reviewDecision"), rollup(node)),
+        state,
+        blocked_by,
         head: head.to_string(),
         head_in_fork,
         head_oid: head_oid.to_string(),
@@ -277,8 +290,8 @@ fn rollup(node: &Value) -> Option<Option<&Value>> {
     }
 }
 
-/// The state from the review decision and the checks' rollup state.
-fn state(review: Option<&Value>, checks: Option<Option<&Value>>) -> PullState {
+/// The state from the review decision and the checks' rollup state, and why when blocked.
+fn state(review: Option<&Value>, checks: Option<Option<&Value>>) -> (PullState, Option<BlockedBy>) {
     #[derive(PartialEq)]
     enum Checks {
         Passed,
@@ -309,12 +322,14 @@ fn state(review: Option<&Value>, checks: Option<Option<&Value>>) -> PullState {
             _ => Review::Pending,
         },
     };
-    if checks == Checks::Failed || review == Review::ChangesRequested {
-        PullState::Blocked
+    if checks == Checks::Failed {
+        (PullState::Blocked, Some(BlockedBy::Checks))
+    } else if review == Review::ChangesRequested {
+        (PullState::Blocked, Some(BlockedBy::Review))
     } else if checks == Checks::Passed && matches!(review, Review::Approved | Review::NoneAsked) {
-        PullState::Ready
+        (PullState::Ready, None)
     } else {
-        PullState::Waiting
+        (PullState::Waiting, None)
     }
 }
 
@@ -511,6 +526,55 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_state_says_why_and_no_other_state_does() {
+        use BlockedBy::{Checks, Review};
+        let failed = json!({ "state": "FAILURE" });
+        let error = json!({ "state": "ERROR" });
+        let cases = [
+            (json!("APPROVED"), failed.clone(), Some(Checks)),
+            (Value::Null, error.clone(), Some(Checks)),
+            (json!("REVIEW_REQUIRED"), failed.clone(), Some(Checks)),
+            (
+                json!("CHANGES_REQUESTED"),
+                json!({ "state": "SUCCESS" }),
+                Some(Review),
+            ),
+            (
+                json!("CHANGES_REQUESTED"),
+                json!({ "state": "PENDING" }),
+                Some(Review),
+            ),
+            (json!("CHANGES_REQUESTED"), Value::Null, Some(Review)),
+            // Both hold: the checks.
+            (json!("CHANGES_REQUESTED"), failed.clone(), Some(Checks)),
+            (json!("CHANGES_REQUESTED"), error, Some(Checks)),
+            // Not blocked: no reason.
+            (Value::Null, Value::Null, None),
+            (json!("APPROVED"), json!({ "state": "SUCCESS" }), None),
+            (
+                json!("REVIEW_REQUIRED"),
+                json!({ "state": "PENDING" }),
+                None,
+            ),
+            (
+                json!("SOMETHING_NEW"),
+                json!({ "state": "NEW_STATE" }),
+                None,
+            ),
+        ];
+        for (review, rollup, expected) in cases {
+            let (got, _) = read_with(plain(vec![node(5, review.clone(), rollup.clone())]));
+            let item = &got.unwrap().items[0];
+            assert_eq!(item.blocked_by, expected, "{review} {rollup}");
+            assert_eq!(
+                item.state == PullState::Blocked,
+                expected.is_some(),
+                "{review} {rollup}"
+            );
+        }
+    }
+
+    #[test]
     fn an_item_keeps_only_its_listed_values() {
         let mut fork = node(12, json!("APPROVED"), Value::Null);
         fork["isDraft"] = json!(true);
@@ -529,6 +593,7 @@ mod tests {
                     author: Some("dino".into()),
                     draft: false,
                     state: PullState::Ready,
+                    blocked_by: None,
                     head: "feature/3".into(),
                     head_in_fork: false,
                     head_oid: OID.into(),
@@ -541,6 +606,7 @@ mod tests {
                     author: Some("dino".into()),
                     draft: true,
                     state: PullState::Ready,
+                    blocked_by: None,
                     head: "feature/12".into(),
                     head_in_fork: true,
                     head_oid: OID.into(),
@@ -814,6 +880,7 @@ mod tests {
             author: author.map(str::to_string),
             draft: false,
             state: PullState::Ready,
+            blocked_by: None,
             head: "h".into(),
             head_in_fork: false,
             head_oid: OID.into(),

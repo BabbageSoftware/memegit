@@ -19,7 +19,7 @@ import { RefsPanel } from "../refs/RefsPanel";
 import { heldList, resetListsForTests } from "./listStore";
 import { CHANGES_REQUESTED, CHECKS_FAILED, DRAFT_REASON } from "./MergePullDialog";
 import { CONNECT_LINE, MORE_LINE } from "./PullsSection";
-import { refreshAllPulls, resetPullsForTests } from "./store";
+import { dropPulls, refreshAllPulls, resetPullsForTests } from "./store";
 
 const ID = 2;
 const oid = (c: string) => c.repeat(40);
@@ -51,6 +51,7 @@ function item(number: number, over: Partial<PullItem_Serialize> = {}): PullItem_
     head_in_fork: false,
     head_oid: oid("b"),
     base: "main",
+    blocked_by: null,
     ...over,
   };
 }
@@ -62,7 +63,7 @@ function listed(items: PullItem_Serialize[], over: { more?: boolean; methods?: (
 const USUAL = listed([
   item(128, { title: "Fix the radius of chips" }),
   item(131, { title: "Nest remote branches", author: "ana", draft: true, state: "Waiting", head_oid: oid("c") }),
-  item(119, { title: "Faster first paint", state: "Blocked" }),
+  item(119, { title: "Faster first paint", state: "Blocked", blocked_by: "Checks" }),
 ]);
 
 const openDialog = vi.fn();
@@ -157,7 +158,7 @@ test.each(["SignIn", "ConnectAgain"] as const)("%s: the one line that opens the 
 
 test("a line: its state mark's spoken name, #N, the title on one line cut with an ellipsis, the author, draft; the tip HEAD into BASE", async () => {
   commands.prList.mockResolvedValue(
-    listed([item(128, { title: "Fix the radius of chips" }), item(131, { title: "Nest\u202Eremote\nbranches", author: "ana", draft: true, state: "Waiting", base: null }), item(119, { state: "Blocked", author: null })]),
+    listed([item(128, { title: "Fix the radius of chips" }), item(131, { title: "Nest\u202Eremote\nbranches", author: "ana", draft: true, state: "Waiting", base: null }), item(119, { state: "Blocked", blocked_by: "Review", author: null })]),
   );
   renderPanel();
   await settle();
@@ -359,18 +360,18 @@ test("the menu: Check out, Open on GitHub, Merge…, Copy number; building it ca
   expect(clipboard).toEqual(["#128"]);
 });
 
-/** Opens #N's merge dialog from its menu. */
-function openMerge(n: number) {
+/** Opens #N's merge dialog from its menu (the dialog is loaded when first opened). */
+async function openMerge(n: number) {
   fireEvent.click(within(section()).getByRole("button", { name: `Actions for #${n}` }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Merge…" }));
-  return screen.getByRole("dialog", { name: new RegExp(`^Merge #${n}`) });
+  return screen.findByRole("dialog", { name: new RegExp(`^Merge #${n}`) });
 }
 
 test("Merge…: the design's sentence, the title, only allowed methods with the first chosen, Merge #N; a notice with Fetch after", async () => {
   commands.prList.mockResolvedValue(listed([item(128, { title: "Fix the radius of chips" })], { methods: ["Squash", "Rebase"] }));
   renderPanel();
   await settle();
-  const dialog = openMerge(128);
+  const dialog = await openMerge(128);
   expect(within(dialog).getByRole("heading").textContent).toBe("Merge #128 into main on GitHub?");
   expect(within(dialog).getByText("Fix the radius of chips")).toBeTruthy();
   const radios = within(dialog).getAllByRole("radio") as HTMLInputElement[];
@@ -399,10 +400,10 @@ test("Merge…: the design's sentence, the title, only allowed methods with the 
 test("Enter presses Merge #N; Escape cancels", async () => {
   renderPanel();
   await settle();
-  let dialog = openMerge(128);
+  let dialog = await openMerge(128);
   fireEvent.keyDown(dialog, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
-  dialog = openMerge(128);
+  dialog = await openMerge(128);
   fireEvent.keyDown(document.activeElement!, { key: "Enter" });
   await settle();
   expect(commands.prMerge).toHaveBeenCalledTimes(1);
@@ -410,16 +411,18 @@ test("Enter presses Merge #N; Escape cancels", async () => {
 
 test.each([
   ["a draft", item(5, { draft: true }), DRAFT_REASON],
-  ["a blocked one", item(5, { state: "Blocked" }), CHECKS_FAILED],
-])("Merge…: %s has the button disabled with the reason, and Enter sends nothing", async (_what, it, reason) => {
+  ["one whose checks failed", item(5, { state: "Blocked", blocked_by: "Checks" }), CHECKS_FAILED],
+  ["one with changes requested", item(5, { state: "Blocked", blocked_by: "Review" }), CHANGES_REQUESTED],
+  ["a blocked draft (the draft wins)", item(5, { draft: true, state: "Blocked", blocked_by: "Checks" }), DRAFT_REASON],
+])("Merge…: %s has the button disabled with exactly its reason, and Enter sends nothing", async (_what, it, reason) => {
   commands.prList.mockResolvedValue(listed([it]));
   renderPanel();
   await settle();
-  const dialog = openMerge(5);
+  const dialog = await openMerge(5);
   const button = within(dialog).getByRole("button", { name: "Merge #5" }) as HTMLButtonElement;
   expect(button.disabled).toBe(true);
-  expect(dialog.textContent).toContain(reason);
-  if (reason === CHECKS_FAILED) expect(dialog.textContent?.toLowerCase()).toContain(CHANGES_REQUESTED.toLowerCase());
+  expect(within(dialog).getByText(reason)).toBeTruthy();
+  for (const other of [DRAFT_REASON, CHECKS_FAILED, CHANGES_REQUESTED].filter((r) => r !== reason)) expect(dialog.textContent).not.toContain(other);
   fireEvent.keyDown(document.activeElement!, { key: "Enter" });
   await settle();
   expect(commands.prMerge).not.toHaveBeenCalled();
@@ -431,7 +434,7 @@ test.each([
 ])("Merge refused: %s, as the core says it; no Fetch notice; the list asked again", async (sentence) => {
   renderPanel();
   await settle();
-  openMerge(128);
+  await openMerge(128);
   commands.prMerge.mockRejectedValue({ kind: sentence.startsWith("#") ? "PullChanged" : "Io", message: sentence, detail: null });
   commands.prList.mockClear();
   fireEvent.click(screen.getByRole("button", { name: "Merge #128" }));
@@ -471,9 +474,56 @@ test("a title never reaches a notification or a live region", async () => {
   commands.prList.mockResolvedValue(listed([item(128, { title: "Secret plan" })]));
   renderPanel();
   await settle();
-  openMerge(128);
+  await openMerge(128);
   fireEvent.click(screen.getByRole("button", { name: "Merge #128" }));
   await settle();
   for (const n of notifications()) expect(n.message).not.toContain("Secret plan");
   for (const live of document.querySelectorAll("[aria-live]")) expect(live.textContent).not.toContain("Secret plan");
+});
+
+// ---- Review Focus 5: answers that arrive too late ----
+
+test("an answer that arrives after the account changed is dropped; the one asked since is shown", async () => {
+  const asked = holdAnswers();
+  renderPanel();
+  await settle();
+  // Signed in as another account while the first request runs.
+  act(() => refreshAllPulls());
+  await settle();
+  expect(asked).toHaveLength(2);
+  await act(async () => asked[0].resolve(listed([item(1)])));
+  expect(heldList(ID).shown.kind).toBe("unknown");
+  await act(async () => asked[1].resolve("SignIn"));
+  expect(within(section()).getByRole("button", { name: CONNECT_LINE })).toBeTruthy();
+});
+
+test("an answer that arrives after the tab closed is dropped, and its failure is not reported", async () => {
+  const asked = holdAnswers();
+  renderPanel();
+  await settle();
+  fireEvent.contextMenu(heading());
+  fireEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));
+  await settle();
+  cleanup();
+  act(() => dropPulls(ID));
+  await act(async () => asked[0].resolve(listed([item(1)])));
+  await act(async () => asked[1].reject({ kind: "Io", message: "Could not reach GitHub. Try again.", detail: null }));
+  expect(heldList(ID).shown.kind).toBe("unknown");
+  expect(notifications()).toEqual([]);
+});
+
+test("an answer for another repository never shows in this one's section", async () => {
+  const asked = holdAnswers();
+  const view = renderPanel();
+  await settle();
+  // The panel now shows repository 3; repository 2's answer comes after.
+  view.rerender(<RefsPanel repoId={3} onJump={() => {}} onAddRemote={() => {}} pulls={{ ...host, bench: { ...bench, repoId: 3 } }} />);
+  await settle();
+  expect(asked).toHaveLength(2);
+  expect(commands.prList.mock.calls).toEqual([[ID, "Mine"], [3, "Mine"]]);
+  await act(async () => asked[1].resolve(listed([item(3)])));
+  await act(async () => asked[0].resolve(listed([item(2)])));
+  expect(line(3)).toBeTruthy();
+  expect(within(section()).queryByRole("button", { name: /^ready #2 / })).toBeNull();
+  expect(heldList(ID).shown.kind).toBe("listed");
 });

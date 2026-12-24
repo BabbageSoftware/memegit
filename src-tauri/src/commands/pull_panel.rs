@@ -725,6 +725,7 @@ mod tests {
                     author: None,
                     draft: false,
                     state: PullState::Ready,
+                    blocked_by: None,
                     head: "feature".into(),
                     head_in_fork: false,
                     head_oid: oid('a'),

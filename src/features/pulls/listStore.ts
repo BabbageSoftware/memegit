@@ -24,6 +24,9 @@
  * - when the remote pull requests belong to, or its address, changes (`followHome`):
  *   what was shown goes at once.
  *
+ * A repository whose tab closed is forgotten (`subscribeDropped`): an answer still on its
+ * way for it is dropped, and a failure of it is not reported.
+ *
  * Each request has a number, per repository: an answer is taken only when it answers the
  * latest request of the same repository, made with the filter in force now, so an older
  * answer never replaces a newer one, and one for another filter or remote is dropped.
@@ -34,7 +37,7 @@ import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
 import { subscribeFetched } from "../remotes/autoFetch";
 import { remoteOps, subscribeOps } from "../remotes/ops";
-import { subscribeAccountChanged } from "./store";
+import { subscribeAccountChanged, subscribeDropped } from "./store";
 
 export type ListShown = { kind: "unknown" } | { kind: "hidden" } | { kind: "connect" } | { kind: "listed"; list: PullList };
 
@@ -187,6 +190,9 @@ function listen() {
     }),
     subscribeAccountChanged(() => {
       for (const repoId of [...entries.keys()]) refreshList(repoId);
+    }),
+    subscribeDropped((repoId) => {
+      if (entries.delete(repoId)) tell(repoId);
     }),
   ];
 }

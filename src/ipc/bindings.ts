@@ -681,6 +681,13 @@ export type AutoFetchFailed_Serialize = {
 /**  What stops Cmd+Z. */
 export type Block = "Push" | { Operation: OpKind };
 
+/**  Why a pull request is blocked; when both hold, the checks. */
+export type BlockedBy = 
+/**  A check failed (the rollup is a failure or an error): `Checks have failed`. */
+"Checks" | 
+/**  Changes were requested: `Changes were requested`. */
+"Review";
+
 /**  A local branch and where it stands against its upstream. */
 export type BranchInfo = BranchInfo_Serialize | BranchInfo_Deserialize;
 
@@ -2453,6 +2460,8 @@ export type PullItem_Deserialize = {
 	author?: string | null,
 	draft: boolean,
 	state: PullState,
+	/**  Why it is blocked; `None` whenever `state` is not [`PullState::Blocked`]. */
+	blocked_by?: BlockedBy | null,
 	/**  The head branch's name, in the repository the head is in. */
 	head: string,
 	/**  The head is in another repository (a fork). */
@@ -2478,6 +2487,8 @@ export type PullItem_Serialize = {
 	author: string | null,
 	draft: boolean,
 	state: PullState,
+	/**  Why it is blocked; `None` whenever `state` is not [`PullState::Blocked`]. */
+	blocked_by: BlockedBy | null,
 	/**  The head branch's name, in the repository the head is in. */
 	head: string,
 	/**  The head is in another repository (a fork). */

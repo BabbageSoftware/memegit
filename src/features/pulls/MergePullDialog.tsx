@@ -35,11 +35,6 @@ export const METHOD_WORDS: Record<MergeMethod, string> = {
 export const DRAFT_REASON = "This is a draft";
 export const CHECKS_FAILED = "Checks have failed";
 export const CHANGES_REQUESTED = "Changes were requested";
-/**
- * The core says only that a pull request is blocked (a check failed, or changes were
- * requested), not which: both reasons are named until it says.
- */
-export const BLOCKED_REASON = `${CHECKS_FAILED}, or ${CHANGES_REQUESTED.toLowerCase()}`;
 export const FINAL = "This cannot be undone.";
 
 /** `Merge #N into BASE on GitHub?` (without a base kept: `Merge #N on GitHub?`). */
@@ -49,10 +44,14 @@ export const mergeButton = (n: number) => `Merge #${n}`;
 export const merged = (n: number, base: string | null) => (base === null ? `Merged #${n} on GitHub.` : `Merged #${n} into ${oneLine(base)} on GitHub.`);
 export const FETCH = "Fetch";
 
-/** Why `Merge #N` is disabled for `item`, or null. */
+/**
+ * Why `Merge #N` is disabled for `item`, or null: a draft first; then, when it is blocked,
+ * why the core says it is (the checks, when both hold).
+ */
 export function mergeReason(item: PullItem): string | null {
   if (item.draft) return DRAFT_REASON;
-  if (item.state === "Blocked") return BLOCKED_REASON;
+  if (item.blocked_by === "Checks") return CHECKS_FAILED;
+  if (item.blocked_by === "Review") return CHANGES_REQUESTED;
   return null;
 }
 
@@ -63,6 +62,8 @@ type Props = {
   methods: MergeMethod[];
   onClose: () => void;
 };
+
+export default MergePullDialog;
 
 export function MergePullDialog({ host, item, methods, onClose }: Props) {
   const { bench, name } = host;

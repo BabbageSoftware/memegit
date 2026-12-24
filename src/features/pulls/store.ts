@@ -200,6 +200,14 @@ export function refreshAllPulls(next: PrAccount | null = null): void {
 
 const accountListeners = new Set<() => void>();
 
+const droppedListeners = new Set<(repoId: RepoId) => void>();
+
+/** Tells `listener` each repository forgotten (its tab closed: `dropPulls`). */
+export function subscribeDropped(listener: (repoId: RepoId) => void): () => void {
+  droppedListeners.add(listener);
+  return () => void droppedListeners.delete(listener);
+}
+
 /** Tells `listener` each time the account changes (`refreshAllPulls`: a sign-in or a sign-out seen). */
 export function subscribeAccountChanged(listener: () => void): () => void {
   accountListeners.add(listener);
@@ -229,6 +237,7 @@ export function setPulls(repoId: RepoId, pulls: readonly OpenPull[]): void {
 /** Forgets the repository (its tab closed): an answer still on its way is dropped. */
 export function dropPulls(repoId: RepoId): void {
   forgetLists(repoId);
+  for (const l of [...droppedListeners]) l(repoId);
   if (!entries.delete(repoId)) return;
   tell(repoId);
 }
