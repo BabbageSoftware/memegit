@@ -4,7 +4,7 @@ This checks what only the real window and the real GitHub show of Part 2 of
 `docs/superpowers/specs/2026-12-24-remotes-and-github-design.md`. While memegit is
 connected to GitHub, a clone, fetch, pull or push to an `https://github.com/…` address
 asks you for nothing. The profile button sits at the right end of the toolbar. Four
-notices say when the sign-in is not used, or did not work. The check takes about thirty
+notices say when the sign-in is not used, or did not work. The check takes about forty
 minutes. Tick each box when you see what it describes. If something looks different, write
 down what you saw next to the step.
 
@@ -151,10 +151,56 @@ git commit --allow-empty -qm "memegit smoke check 2"
       right.)
 - [ ] Click `Connect…`, connect again, then click Fetch. It works with no dialog.
 
-## 8. Clean up
+## 8. Publish and pull requests over HTTPS
 
-- [ ] On github.com, delete the branch `mg17-smoke` from your repository.
-- [ ] Close the clone's tab in memegit, then run `rm -rf /tmp/mg17-signin`.
+memegit uses an HTTPS address for a repository it publishes only when it holds no SSH key
+of its own (Settings → GitHub shows no key). If it holds one, the address is SSH and the
+sign-in is not used: skip the publish steps, or remove the key there first.
+
+Make a small repository to publish. Copy into Terminal:
+
+```sh
+git init -q -b main /tmp/mg17-signin/publish && cd /tmp/mg17-signin/publish
+git config user.name "Smoke Test" && git config user.email "smoke@example.com"
+git commit --allow-empty -qm "memegit smoke check: publish"
+```
+
+- [ ] Open `/tmp/mg17-signin/publish` in memegit. Right-click the REMOTE heading in the
+      sidebar and choose `Publish to GitHub…`. Name it `mg17-publish`, keep `Private`
+      ticked, and click `Publish`. No password or user name dialog appears. The dialog
+      closes, and on github.com your account now has the private repository
+      `mg17-publish` with the branch `main`.
+- [ ] In the operation log, the push line reads
+      `git … push … -- origin refs/heads/main:refs/heads/main` with `-c credential.helper=`
+      among its settings. No line shows anything like a token.
+
+For the pull request: on github.com, open a pull request in `OWNER/REPO` from the branch
+`mg17-smoke` (section 3) into its default branch. Note its number, `N`. Then make the
+clone forget that branch, so checking the pull request out has to fetch. Copy into
+Terminal (replace `REPO` with the clone's folder name):
+
+```sh
+cd /tmp/mg17-signin/REPO
+git switch -q "$(git rev-parse --abbrev-ref origin/HEAD | cut -d/ -f2-)"
+git branch -q -D mg17-smoke && git branch -q -r -d origin/mg17-smoke
+```
+
+- [ ] In the clone's tab, open the `PULL REQUESTS` section in the sidebar. It lists the
+      pull request `#N` (click `Refresh` on the section's menu if it does not yet).
+- [ ] Right-click it and choose `Check out`. No password or user name dialog appears.
+      The branch `mg17-smoke` is checked out again.
+- [ ] In the operation log, the fetch line reads
+      `git … fetch --prune --progress --no-recurse-submodules -- origin`, with
+      `-c credential.helper=` among its settings. No line shows anything like a token.
+      (A pull request from a fork fetches `refs/pull/N/head` into `pr/N` the same way;
+      this check uses your own branch because a fork needs a second account.)
+
+## 9. Clean up
+
+- [ ] On github.com, close the pull request `#N`, delete the branch `mg17-smoke` from your
+      repository, and delete the repository `mg17-publish` (its Settings → Delete).
+- [ ] Close the clone's and the publish repository's tabs in memegit, then run
+      `rm -rf /tmp/mg17-signin`.
 
 ## Known limits (not faults)
 

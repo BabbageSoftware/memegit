@@ -1,10 +1,16 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 
 vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).bindingsModule);
 
 import { commands, resetBindings } from "../../test/bindings";
 import { CloneDialog } from "./CloneDialog";
+
+// The repository picker loads when first opened: loaded here once, so opening it takes no
+// longer than a render.
+beforeAll(async () => {
+  await import("../github/RepoPicker");
+});
 
 const flush = () => act(async () => {});
 const CONNECTED = { set_up: true, connected: true, login: "octocat", key_fingerprint: null, notice: null, can_list: true };

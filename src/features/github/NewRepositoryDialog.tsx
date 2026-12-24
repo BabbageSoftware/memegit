@@ -31,6 +31,7 @@ import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
 import { newOpId } from "../remotes/ops";
+import { tellAccount } from "./account";
 import { ConnectDialog } from "./ConnectDialog";
 import { NOT_SET_UP } from "./GithubSection";
 
@@ -112,9 +113,11 @@ export function useGithubAccount(withOwners: boolean): { account: Account | null
   const report = (e: unknown) => notifyError(toCoreError(e));
   const read = () => {
     commands.githubStatus().then(
-      (s) =>
-        alive.current &&
-        setAccount({ setUp: s?.set_up === true, connected: s?.connected === true, login: s?.login ?? null }),
+      (s) => {
+        // What the dialog learned, the profile button shows too.
+        if (s) tellAccount(s);
+        if (alive.current) setAccount({ setUp: s?.set_up === true, connected: s?.connected === true, login: s?.login ?? null });
+      },
       report,
     );
     if (withOwners) commands.githubOwners(null).then((o) => alive.current && setOwners(o ?? []), report);

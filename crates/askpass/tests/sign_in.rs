@@ -1153,3 +1153,102 @@ fn one_fetch_of_several_remotes_raises_each_notice_once_per_repository() {
         "{notices:?}"
     );
 }
+
+/// A bare repository holding `main` and a pull request's head at `refs/pull/7/head`, and
+/// the setup's repository with `main`.
+fn with_pull_head(s: &Setup) -> TestRepo {
+    s.repo.commit("base");
+    let bare = TestRepo::new_bare();
+    s.repo.git(&["push", "-q", &bare.url(), "main:main"]);
+    s.repo.git(&["switch", "-q", "-c", "theirs"]);
+    s.repo.commit("from a fork");
+    s.repo
+        .git(&["push", "-q", &bare.url(), "theirs:refs/pull/7/head"]);
+    s.repo.git(&["switch", "-q", "main"]);
+    s.repo.git(&["branch", "-q", "-D", "theirs"]);
+    bare
+}
+
+fn pr_fetch_head(s: &Setup) -> Result<(), CoreError> {
+    block_on(writer(s).pr_fetch(
+        Some("op-pr"),
+        "origin",
+        memegit_core::write::pull_ops::PrFetch::Head(7),
+        |_| {},
+        &CancelToken::new(),
+    ))
+}
+
+/// The logged command of the one `fetch` run.
+fn fetch_line(s: &Setup) -> String {
+    let fetches: Vec<String> = s
+        .oplog
+        .list()
+        .into_iter()
+        .map(|e| e.command)
+        .filter(|c| c.contains(" fetch "))
+        .collect();
+    assert_eq!(fetches.len(), 1, "{fetches:?}");
+    fetches[0].clone()
+}
+
+#[test]
+fn a_pull_requests_head_is_fetched_through_the_plan() {
+    let s = setup(&[]);
+    let bare = with_pull_head(&s);
+    s.repo.git(&["remote", "set-url", "origin", &bare.url()]);
+    // The seam: the local folder passes the address check, so every other condition
+    // decides, as for `https://github.com/O/R`.
+    s.runner.force_sign_in_for_tests();
+    pr_fetch_head(&s).unwrap();
+    let line = fetch_line(&s);
+    for setting in [
+        "credential.helper=",
+        "http.proactiveAuth=basic",
+        "core.hooksPath=/dev/null",
+        "maintenance.auto=false",
+    ] {
+        assert!(line.contains(setting), "{setting}: {line}");
+    }
+    // The plan's argument before `--`, the app's refspec after it.
+    assert!(
+        line.ends_with(
+            "fetch --progress --no-recurse-submodules -- origin refs/pull/7/head:refs/heads/pr/7"
+        ),
+        "{line}"
+    );
+    assert!(!s.repo.git(&["rev-parse", "refs/heads/pr/7"]).is_empty());
+    s.assert_no_dialog();
+
+    // Condition 3 applies to it too: a setting of the repository's own keeps it plain.
+    let t = setup(&[]);
+    let bare = with_pull_head(&t);
+    t.repo.git(&["remote", "set-url", "origin", &bare.url()]);
+    t.repo.git(&["config", "gc.recentObjectsHook", "/bin/echo"]);
+    t.runner.force_sign_in_for_tests();
+    pr_fetch_head(&t).unwrap();
+    assert!(!fetch_line(&t).contains("credential.helper="));
+}
+
+#[test]
+fn the_pull_panels_insteadof_fixture_is_a_plain_run_with_no_notice() {
+    // P's fixture: `origin` reads as GitHub, and the repository's own configuration
+    // rewrites that address to a local folder. Git uses the folder, so the sign-in is not
+    // for this run (the rewritten address is not GitHub's, and a rewrite of the
+    // repository's own blocks it anyway): plain, and no notice.
+    let s = setup(&[]);
+    let bare = with_pull_head(&s);
+    s.repo
+        .git(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
+    s.repo.git(&[
+        "config",
+        &format!("url.{}.insteadOf", bare.path().display()),
+        "https://github.com/o/r.git",
+    ]);
+    let plan = block_on(s.plan(NetRun::Fetch));
+    assert_eq!(plan, NetPlan::default());
+    pr_fetch_head(&s).unwrap();
+    assert!(!fetch_line(&s).contains("credential.helper="));
+    assert!(!s.repo.git(&["rev-parse", "refs/heads/pr/7"]).is_empty());
+    assert!(s.events().is_empty());
+}

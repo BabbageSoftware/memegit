@@ -50,6 +50,7 @@ import { keepList, keptList, listsAge, type KeptList, type ListKind } from "./li
 import { Picker, type PickState } from "./Picker";
 import * as t from "./pullText";
 import { refreshList, startList, useHeldList } from "./listStore";
+import { tellAccount } from "../github/account";
 import { pullsKey, refreshPulls } from "./store";
 
 export const INTO_REPOSITORY = "Into repository";
@@ -161,7 +162,11 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
   useEffect(() => {
     alive.current = true;
     commands.githubStatus().then(
-      (s) => alive.current && setLogin(s.login ?? null),
+      (s) => {
+        // What the dialog learned, the profile button shows too.
+        tellAccount(s);
+        if (alive.current) setLogin(s.login ?? null);
+      },
       // Not reported: with no login known nobody is left out of Reviewers, and the
       // dialog's own requests say what is wrong.
       () => {},
