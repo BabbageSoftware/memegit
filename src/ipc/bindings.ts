@@ -561,7 +561,9 @@ export const commands = {
 	 * Empty, with no request, when no account that can list is signed in, the active
 	 * remote is not a GitHub repository, HEAD is on no branch or the branch is not on the
 	 * remote; empty after a `401`, which drops the sign-in. `Err` for any other failure, so
-	 * what is shown stays.
+	 * what is shown stays. While a request is in flight for the same owner, repository and
+	 * branch, no second is made and what is held now is the answer; for others, the request
+	 * is made at once, and the late answer for the old ones is dropped.
 	 */
 	prRefresh: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<OpenPull_Serialize[]>("pr_refresh", { id }, options),
 	/**
