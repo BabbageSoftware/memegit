@@ -32,9 +32,13 @@ export function prefixOf(flow: Flow, kind: FlowKind): string {
   return kind === "Feature" ? flow.feature : kind === "Release" ? flow.release : flow.hotfix;
 }
 
-/** What kind `branch` is, and its name after the prefix; null unless git flow is ready. */
+/**
+ * What kind `branch` is, and its name after the prefix; null unless git flow is ready, and
+ * never for the production or the development branch, whatever the prefixes.
+ */
 export function kindOf(flow: Flow | null, branch: string): { kind: FlowKind; name: string } | null {
   if (!ready(flow)) return null;
+  if (branch === flow.production || branch === flow.development) return null;
   for (const kind of KINDS) {
     const prefix = prefixOf(flow, kind);
     if (branch.startsWith(prefix) && branch.length > prefix.length) return { kind, name: branch.slice(prefix.length) };

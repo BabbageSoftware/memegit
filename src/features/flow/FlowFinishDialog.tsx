@@ -4,13 +4,13 @@
  * already done in one line; what is said without refusing; why it cannot run now. Mounted
  * while open only.
  *
- * The plan is asked for when the dialog opens and again on every references read while it
- * is open, so the list is never older than the references; what was typed in the message
- * stays. A failed read is said, and only Cancel is left. `Finish …` closes the dialog and
+ * The plan is asked for when the dialog opens and again on every references read and every
+ * change of the status while it is open, so the list and its refusal are never older than
+ * either; what was typed in the message stays. A failed read is said, and only Cancel is left. `Finish …` closes the dialog and
  * runs the steps shown (`runFinish`): each is checked again by the core as it runs.
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { commands, type FinishPlan, type Refs_Serialize } from "../../ipc/bindings";
+import { commands, type FinishPlan, type Refs_Serialize, type Status } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { busyText } from "../actions/types";
 import { useStatus } from "../changes/statusStore";
@@ -43,6 +43,9 @@ export function FlowFinishDialog({ bench, branch, refs, onClose }: Props) {
   const finishButton = useRef<HTMLButtonElement>(null);
   const messageField = useRef<HTMLTextAreaElement>(null);
   const asked = useRef(0);
+  // Counts the changes of the status after the first one seen: each asks for the plan again.
+  const [seen, setSeen] = useState<{ status: Status | null; changes: number }>({ status: null, changes: 0 });
+  if (status !== null && status !== seen.status) setSeen({ status, changes: seen.status === null ? seen.changes : seen.changes + 1 });
 
   useEffect(() => {
     const ask = ++asked.current;
@@ -54,7 +57,7 @@ export function FlowFinishDialog({ bench, branch, refs, onClose }: Props) {
       // An answer for a dialog that is gone, or a newer question, is not shown.
       if (asked.current === ask) asked.current++;
     };
-  }, [bench.repoId, branch, refs]);
+  }, [bench.repoId, branch, refs, seen.changes]);
 
   // Once the first plan is in: focus goes to the message, else the button, if still on Cancel.
   const placed = useRef(false);

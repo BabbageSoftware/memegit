@@ -1,9 +1,12 @@
 /**
  * Git flow's actions, defined once: the toolbar's `Git flow` menu and the palette build
  * from the same entries, under their own labels (`Start a feature…` in the menu,
- * `Git flow: start a feature…` in the palette). Each opens a dialog, so none has a
- * preview; each waits while a write of the repository runs, as the toolbar's buttons do.
- * `Finish feature NAME…` is the same entry in a flow branch's menu and in the toolbar's.
+ * `Git flow: start a feature…` in the palette). Each opens a dialog and has the preview of
+ * the write that dialog runs, as `remote.add` has `RemoteAdd`: set up and its settings
+ * `FlowConfig`, a start `BranchCreateSwitch`. A finish is several writes, each shown as its
+ * own step, so it has none. Each waits while a write of the repository runs, as the
+ * toolbar's buttons do. `Finish feature NAME…` is the same entry in a flow branch's menu
+ * and in the toolbar's.
  */
 import type { FlowKind } from "../../ipc/bindings";
 import type { Action, Entry } from "../actions/types";
@@ -22,7 +25,7 @@ function setupAction(bench: Workbench, busy: string | null, label: string): Acti
     id: "flow.setup",
     label,
     disabled: busy ?? (unborn ? FIRST_COMMIT : null),
-    preview: null,
+    preview: "FlowConfig",
     run: () => bench.openDialog({ kind: "FlowSetup" }),
   };
 }
@@ -33,7 +36,8 @@ function startAction(bench: Workbench, busy: string | null, kind: FlowKind, labe
     id: `flow.start.${KIND_WORD[kind]}`,
     label,
     disabled: busy,
-    preview: null,
+    // The start dialog's write: `Create branch and switch`.
+    preview: "BranchCreateSwitch",
     run: () => bench.openDialog({ kind: "FlowStart", flow: kind }),
   };
 }

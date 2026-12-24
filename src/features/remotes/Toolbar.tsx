@@ -1,6 +1,6 @@
 /**
  * The repository toolbar: the repository and HEAD, then Undo, Fetch, Pull and Push, then
- * Branch (a new branch at HEAD), Git flow (a menu: set up, start, settings), Stash (save
+ * Branch (a new branch at HEAD), Git flow (a menu: set up, start, finish, settings), Stash (save
  * every change, untracked files included, with an optional message) and Pop (the newest
  * stash), then Terminal. Its dialogs are mounted
  * only while open. Every button but Terminal waits while another write of the

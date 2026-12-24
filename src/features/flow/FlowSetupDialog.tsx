@@ -5,9 +5,11 @@
  *
  * It starts from the repository's own settings, else from `main` (or `master`, or the current
  * branch), `develop` and the usual prefixes. A development branch that does not exist is said
- * beside its field and is created first, without switching to it, from the active remote's
- * branch of that name when there is one, else from the production branch: the usual `Create
- * branch` step. When that does not succeed nothing is set up and the dialog stays open. Then
+ * beside its field. Before it is created the core checks the settings as set up would,
+ * that branch aside (`flowSetupCheck`); a refusal is said under the form and nothing is
+ * created. Then it is created, without switching to it, from the active remote's branch of
+ * that name when there is one, else from the production branch: the usual `Create branch`
+ * step. When that does not succeed nothing is set up and the dialog stays open. Then
  * the settings are written: one step, `Set up git flow`. What the form shows already (the same
  * branch twice, an empty prefix) is said under its field before anything is sent; the core's
  * own refusals are said under the form while the fields stay as sent. Once the dialog is
@@ -16,9 +18,11 @@
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { commands, type CoreError, type FlowSettings } from "../../ipc/bindings";
+import { toCoreError } from "../../ipc/errors";
 import { busyText } from "../actions/types";
 import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
+import { notifyError } from "../oplog/Notice";
 import { oneLine, visibleText } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
 import { EMPTY_PREFIX, SAME_BRANCH, defaultProduction, developmentStart, flowOf, missingBranch, ready } from "./flow";
@@ -92,6 +96,21 @@ export function FlowSetupDialog({ bench, onClose }: Props) {
     setRefusal(null);
     const sent = settings;
     if (created !== null) {
+      // Nothing is created for settings the core would refuse.
+      const refused = await commands.flowSetupCheck(bench.repoId, sent).then(
+        () => false,
+        (e) => {
+          const err = toCoreError(e);
+          if (gone.current) return true;
+          if (isRefusal(err)) setRefusal({ sent: JSON.stringify(sent), text: err.message });
+          else notifyError(err);
+          return true;
+        },
+      );
+      if (refused || gone.current) {
+        if (!gone.current) setSending(false);
+        return;
+      }
       const made = await write(bench, `Creating ${sent.development}`, (opId) => commands.branchCreate(bench.repoId, sent.development, created.start, false, opId));
       if (!made?.ok) {
         setSending(false);

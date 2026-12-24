@@ -298,6 +298,24 @@ describe("the finish dialog", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("asks for the plan again when the status changes, keeping the message", async () => {
+    const dirty = { ...CLEAN, unstaged: [{ path: "a.txt", old_path: null, kind: "Modified" as const }] };
+    commands.status.mockResolvedValue(dirty);
+    await openDialog({ ...RELEASE, refusal: "Commit or stash your changes first." });
+    expect(commands.flowFinishPlan).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert").textContent).toBe("Commit or stash your changes first.");
+    fireEvent.change(messageField(), { target: { value: "Spring" } });
+    // The change is discarded: the status reads clean, the references do not change.
+    commands.status.mockResolvedValue({ ...CLEAN });
+    commands.flowFinishPlan.mockResolvedValue(RELEASE);
+    await emit("repoChanged", { id: 1, scopes: ["Worktree"] });
+    await settle();
+    expect(commands.flowFinishPlan).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(button("Finish release").disabled).toBe(false);
+    expect(messageField().value).toBe("Spring");
+  });
+
   it("asks for the plan again when the references change, keeping the message", async () => {
     const { view } = await openDialog();
     fireEvent.change(messageField(), { target: { value: "Spring" } });
@@ -623,6 +641,10 @@ describe("stepLabel and finishBlocked", () => {
     expect(finishBlocked(READY, { ...CLEAN, staged: [{ path: "a", old_path: null, kind: "Added" }] })).toBe("Commit or stash your changes first.");
     // Untracked files go along: they are not a reason.
     expect(finishBlocked(READY, { ...CLEAN, unstaged: [{ path: "n", old_path: null, kind: "Untracked" }] })).toBeNull();
+    // Conflicted files with no operation, as after a stash pop: the core's words.
+    expect(finishBlocked(READY, { ...CLEAN, conflicted: ["a.txt"] })).toBe("Some files have unresolved conflicts. Resolve them first.");
+    // An operation in progress is said first, as the core says it.
+    expect(finishBlocked(READY, { ...CLEAN, conflicted: ["a.txt"], in_progress: "Merge" })).toBe("A merge is in progress. Continue or abort it first.");
   });
 });
 

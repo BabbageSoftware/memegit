@@ -53,15 +53,17 @@ function send(repoId: RepoId, step: FinishStep, message: string, opId: string): 
 }
 
 /**
- * Why no finish can start now, as the interface knows it before asking the core: the
- * settings name a branch that does not exist; an operation is stopped; tracked files have
- * changes. Untracked files go along. Null when none of these, or not known yet.
+ * Why no finish can start now, as the interface knows it before asking the core, in the
+ * core's words: the settings name a branch that does not exist; an operation is stopped;
+ * files have unresolved conflicts with no operation (as after a stash pop); tracked files
+ * have changes. Untracked files go along. Null when none of these, or not known yet.
  */
 export function finishBlocked(refs: Refs_Serialize | null, status: Status | null): string | null {
   const missing = missingBranch(flowOf(refs));
   if (missing !== null) return `Git flow names a branch that does not exist: ${missing}`;
   if (status === null) return null;
   if (status.in_progress != null) return `A ${OP_NAME[status.in_progress]} is in progress. Continue or abort it first.`;
+  if (status.conflicted.length > 0) return "Some files have unresolved conflicts. Resolve them first.";
   if (status.staged.length > 0 || status.unstaged.some((c) => c.kind !== "Untracked")) return "Commit or stash your changes first.";
   return null;
 }
@@ -135,6 +137,11 @@ export async function runFinish(bench: Workbench, plan: FinishPlan, message: str
       "When that is sorted out, finish it again: it carries on from there.",
     again,
   );
+}
+
+/** Whether a finish's chain holds `repoId`'s write gate now. */
+export function finishRunning(repoId: RepoId): boolean {
+  return (chains.get(repoId)?.size ?? 0) > 0;
 }
 
 /** Per repository, the branch whose finish dialog was asked for and not yet opened. */

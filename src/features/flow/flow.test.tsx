@@ -19,6 +19,7 @@ import { Toolbar } from "../remotes/Toolbar";
 import { resetStepsForTests } from "../steps/store";
 import { flowBranches, flowOf, kindOf, ready } from "./flow";
 import { FlowSetupDialog } from "./FlowSetupDialog";
+import { flowMenuEntries } from "./flowActions";
 import { FlowStartDialog } from "./FlowStartDialog";
 
 const oid = (c: string) => c.repeat(40);
@@ -124,6 +125,11 @@ describe("flow.ts", () => {
     expect(kindOf(null, "feature/login")).toBeNull();
     expect(kindOf({ ...FLOW, state: { MissingBranch: "develop" } }, "feature/login")).toBeNull();
     expect(kindOf({ ...FLOW, state: "Incomplete" }, "feature/login")).toBeNull();
+    // The production and development branches are never a kind, whatever the prefixes.
+    const under: Flow = { ...FLOW, production: "release/prod", development: "feature/next" };
+    expect(kindOf(under, "release/prod")).toBeNull();
+    expect(kindOf(under, "feature/next")).toBeNull();
+    expect(kindOf(under, "release/1.4.0")).toEqual({ kind: "Release", name: "1.4.0" });
   });
 
   it("lists the feature, release and hotfix branches", () => {
@@ -197,6 +203,21 @@ describe("the Git flow menu", () => {
     fireEvent.keyDown(screen.getByRole("menu", { name: "Git flow" }), { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(button);
+  });
+
+  it("gives each entry the preview of the write its dialog runs", () => {
+    refsNow = PLAIN;
+    const keys = () => flowMenuEntries(bench, null).flatMap((e) => (e === "separator" ? [] : [[e.id, e.preview]]));
+    expect(keys()).toEqual([["flow.setup", "FlowConfig"]]);
+    refsNow = { ...READY, head: { Branch: "feature/login" } };
+    expect(keys()).toEqual([
+      ["flow.start.feature", "BranchCreateSwitch"],
+      ["flow.start.release", "BranchCreateSwitch"],
+      ["flow.start.hotfix", "BranchCreateSwitch"],
+      // A finish is several writes: each shows as its own step.
+      ["flow.finish", null],
+      ["flow.setup", "FlowConfig"],
+    ]);
   });
 
   it("waits while a write runs", async () => {
@@ -299,15 +320,52 @@ describe("Set up git flow", () => {
     expect(screen.queryByText(/does not exist yet/)).toBeNull();
   });
 
-  it("creates develop first, then sets up", async () => {
+  it("checks the settings, creates develop, then sets up", async () => {
     open(PLAIN);
     submit();
     await settle();
     await settle();
+    expect(commands.flowSetupCheck).toHaveBeenCalledWith(1, SETTINGS);
     expect(commands.branchCreate).toHaveBeenCalledWith(1, "develop", "refs/heads/main", false, expect.any(String));
     expect(commands.flowSetup).toHaveBeenCalledWith(1, SETTINGS, expect.any(String));
+    expect(commands.flowSetupCheck.mock.invocationCallOrder[0]).toBeLessThan(commands.branchCreate.mock.invocationCallOrder[0]);
     expect(commands.branchCreate.mock.invocationCallOrder[0]).toBeLessThan(commands.flowSetup.mock.invocationCallOrder[0]);
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("creates nothing when the check refuses the settings, and says why under the form", async () => {
+    const refusal = "“-x/” cannot be the prefix of feature branches.";
+    commands.flowSetupCheck.mockRejectedValue({ kind: "GitFailed", message: refusal, detail: null, log_entry: null });
+    const dialog = open(PLAIN);
+    fireEvent.change(text("Feature"), { target: { value: "-x/" } });
+    submit();
+    await settle();
+    await settle();
+    expect(commands.flowSetupCheck).toHaveBeenCalledWith(1, { ...SETTINGS, feature: "-x/" });
+    expect(commands.branchCreate).not.toHaveBeenCalled();
+    expect(commands.flowSetup).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toBe(refusal);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dialog.isConnected).toBe(true);
+    expect(notices.notifyError).not.toHaveBeenCalled();
+    // Changed, it can be sent again.
+    fireEvent.change(text("Feature"), { target: { value: "feat/" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect((screen.getByRole("button", { name: "Set up git flow" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("shows the refusal of a production branch named under a prefix", async () => {
+    const refusal = "The production branch cannot begin with the release prefix.";
+    commands.flowSetup.mockRejectedValue({ kind: "GitFailed", message: refusal, detail: null, log_entry: null });
+    open({ ...READY, locals: [...READY.locals, local("release/prod")] });
+    fireEvent.change(production(), { target: { value: "release/prod" } });
+    submit("Save");
+    await settle();
+    await settle();
+    expect(commands.flowSetupCheck).not.toHaveBeenCalled();
+    expect(commands.flowSetup).toHaveBeenCalledWith(1, { ...SETTINGS, production: "release/prod" }, expect.any(String));
+    expect(screen.getByRole("alert").textContent).toBe(refusal);
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("creates develop from the active remote's branch", async () => {
