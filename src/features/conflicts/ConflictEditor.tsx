@@ -330,6 +330,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
       .then((yes) => {
         if (!yes || !current()) return end();
         let written = false;
+        let marked = false;
         let abandoned = false;
         let changedMeanwhile = false;
         readRequest.current++;
@@ -347,7 +348,10 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           }
           written = true;
           // Cancelled while the file was written: it is saved, but not marked resolved.
-          if (markResolved && !runningWrite(repoId)?.cancelling) await commands.conflictMarkResolved(repoId, path, opId);
+          if (markResolved && !runningWrite(repoId)?.cancelling) {
+            await commands.conflictMarkResolved(repoId, path, opId);
+            marked = true;
+          }
         }).then((r) => {
           end();
           // Reads that may have started before the write ended are not used.
@@ -359,7 +363,8 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
             setSavedEdits(repoId, path, true);
             if (alive.current) editor.current?.saved(text);
           }
-          if (r?.ok && !abandoned && markResolved) {
+          // A mark skipped by a Cancel leaves the file saved and not resolved.
+          if (r?.ok && marked) {
             setSavedEdits(repoId, path, false);
             dropDraft(repoId, path);
           }

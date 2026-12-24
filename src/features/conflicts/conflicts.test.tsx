@@ -21,6 +21,7 @@ const commands = vi.hoisted(() => ({
   conflictMarkResolved: vi.fn(),
   conflictTake: vi.fn(),
   diffWorktreeFile: vi.fn(),
+  opCancel: vi.fn(() => Promise.resolve(null)),
 }));
 type Listener = (e: { payload: unknown }) => void;
 const { listeners, event } = vi.hoisted(() => {
@@ -83,7 +84,7 @@ import { clearNotices, Notices } from "../oplog/Notice";
 import { ConflictBanner } from "./ConflictBanner";
 import { ConflictEditor } from "./ConflictEditor";
 import { clearDrafts, setDraft } from "./drafts";
-import { runWrite } from "../layout/writeGate";
+import { cancelWrite, runWrite } from "../layout/writeGate";
 import { sideLabels } from "./labels";
 import { loadEditor } from "../diff/editorChunk";
 
@@ -550,6 +551,28 @@ test("with no reload, Save writes the editor's text once, then marks it resolved
   expect(commands.fileWrite).toHaveBeenCalledWith(1, "a.txt", "resolved\n", "plain\n", expect.any(String));
   expect(commands.conflictMarkResolved).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("Cancel after the write and before the mark keeps the save as not resolved: taking a side later asks first", async () => {
+  await showEditor("plain\n");
+  fireEvent.change(box(), { target: { value: "by hand\n" } });
+  const write = deferred<null>();
+  commands.fileWrite.mockReturnValueOnce(write.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Save and mark resolved" }));
+  await settle();
+  await settle();
+  expect(commands.fileWrite).toHaveBeenCalledTimes(1);
+  cancelWrite(1);
+  await act(async () => write.resolve(null));
+  await settle();
+  expect(commands.conflictMarkResolved).not.toHaveBeenCalled();
+  // The file on disk is the hand resolution, as written.
+  commands.fileRead.mockResolvedValue("by hand\n");
+  commands.conflictTake.mockResolvedValue(null);
+  fireEvent.click(screen.getByRole("button", { name: "Take Current branch" }));
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain("The edits you made to it are lost.");
+  expect(commands.conflictTake).not.toHaveBeenCalled();
 });
 
 test("a confirmed Abort that meets another write says which write is running", async () => {
