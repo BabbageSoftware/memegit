@@ -16,7 +16,9 @@
  *   `Commit` or `Amend` that succeeded).
  * - the graph dropping the selected commit, no longer in the history (`afterDrop`, which the
  *   workspace calls with HEAD as the references just read give it): HEAD's commit on a
- *   clean, idle tree, else none.
+ *   clean, idle tree, else none. That status may be older than the drop (a `reset --soft`
+ *   whose status has not arrived): the next status undoes the choice if it has files or an
+ *   operation, unless the person has selected something meanwhile (`dropPick`).
  * For the last two HEAD is read again from the core when the moment comes, so a commit made
  * just before is never missed for a references read still on its way. One read at a time;
  * its answer moves the selection only if the tree is still clean and idle with nothing
@@ -49,8 +51,15 @@ type Options = {
   menuOpen: boolean;
   /** The references as last read; null before the first read. */
   refs: Refs_Serialize | null;
-  /** Selects one commit, as a click on its row does. */
-  select: (oid: string) => void;
+  /** Selects one commit (or none), as a click on its row does. */
+  select: (oid: string | null) => void;
+  /**
+   * The commit the app chose after the graph dropped the selection (`afterDrop`), while it is
+   * still what is selected; null otherwise. The workspace sets it and forgets it on any other
+   * selection; the next status forgets it too, and if that status has files or an operation
+   * the selection goes to none, as if the drop had been decided on it.
+   */
+  dropPick: { current: string | null };
   onError: (e: unknown) => void;
 };
 
@@ -68,7 +77,7 @@ type WorkingRowState = {
 };
 
 /** Whether the working row is in the layout now, and what the selection becomes when the graph drops it. */
-export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, select, onError }: Options): WorkingRowState {
+export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, select, dropPick, onError }: Options): WorkingRowState {
   // The status, once the view is shown, kept as the row's three facts: a status that changes
   // none of them (3 files to 4) renders nothing here. The status itself is in a ref, for
   // the moments; a drag renders here only when it starts or stops offering the row, and a
@@ -136,6 +145,10 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
         setStatusFacts(next);
         // The moment is decided now, before the render: the facts it reads are the new ones.
         factsNow.current = { ...factsNow.current, statusRead: true, files: next & FILES ? 1 : 0, operation: (next & OPERATION) !== 0 };
+        // A commit chosen at a drop on a status older than it: this status decides again.
+        const pick = dropPick.current;
+        dropPick.current = null;
+        if (pick !== null && (next & (FILES | OPERATION)) !== 0) selectNow.current(null);
         if (before === null) {
           if (!opened.has(repoId)) {
             opened.add(repoId);

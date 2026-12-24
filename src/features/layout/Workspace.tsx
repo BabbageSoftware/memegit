@@ -155,9 +155,19 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   // selected, and decided again when the references are next read (any other selection
   // change forgets it).
   const keptDrop = useRef<string | null>(null);
+  // The commit the app chose when the graph dropped the selection, while still selected by
+  // nobody else (`useWorkingRow`'s `dropPick`): the next status may take it back.
+  const dropPick = useRef<string | null>(null);
+  /** The graph dropped the selection: HEAD's commit on a clean, idle tree, else none; marked as the app's choice. */
+  const dropTo = (head: string | null) => {
+    const pick = row.afterDrop(head);
+    setSelectedOid(pick);
+    dropPick.current = pick;
+  };
   /** Selects one commit (or none); a run that commit does not anchor goes. */
   const setSelectedOid = (oid: string | null) => {
     keptDrop.current = null;
+    dropPick.current = null;
     saveView(repoId, { selectedOid: oid });
     setSelected(oid);
     if (runNow.current !== null && runNow.current.anchor !== oid) {
@@ -295,6 +305,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   const context = useMemo<WorkspaceContext>(() => {
     const selectNone = () => {
       keptDrop.current = null;
+      dropPick.current = null;
       saveView(repoId, { selectedOid: null });
       setSelected(null);
       runNow.current = null;
@@ -377,7 +388,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     setRefsShown(r);
     // The graph dropped HEAD's commit before this read: if HEAD has moved, the drop stands.
     const kept = keptDrop.current;
-    if (kept !== null && kept === selectedNow.current && kept !== headOid(r)) setSelectedOid(row.afterDrop(headOid(r)));
+    if (kept !== null && kept === selectedNow.current && kept !== headOid(r)) dropTo(headOid(r));
     // A change of the priority list (here or in another tab) comes as a references change.
     void loadPriority(repoId);
     for (const w of watches.current) {
@@ -442,7 +453,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   useDropTarget(repoId, bench, workingRow, (source, at, x, y) => setMenu({ kind: "Drop", source, at, x, y }));
 
   // Whether the working row is in the layout: held while any menu here is open.
-  const row = useWorkingRow({ repoId, active: gone === false, selectedOid, menuOpen: menu !== null, refs: refsShown, select: setSelectedOid, onError });
+  const row = useWorkingRow({ repoId, active: gone === false, selectedOid, menuOpen: menu !== null, refs: refsShown, select: setSelectedOid, dropPick, onError });
   const rowShown = row.shown;
 
   // Measurement mode only: after the scripted scroll, time the 2,000-line diff.
@@ -575,7 +586,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
                   keptDrop.current = head;
                   return;
                 }
-                setSelectedOid(row.afterDrop(head));
+                dropTo(head);
               }}
               run={run}
               onRun={takeRun}

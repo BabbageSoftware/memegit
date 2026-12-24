@@ -2000,6 +2000,44 @@ describe("the working row steps aside (spec, Part 4)", () => {
       }
     });
 
+    /** Graph, then references, with the status read they start still out; it then answers `after`. */
+    async function graphRefsThenStatus(after: object, between?: () => Promise<void>) {
+      await open();
+      expect(selected()).toBe(HEAD);
+      await graphAnswers();
+      const status = held<object>();
+      commands.status.mockReturnValue(status.promise);
+      await refsAnswer();
+      await between?.();
+      await act(async () => status.resolve(after));
+      await act(async () => {});
+    }
+
+    test("a reset that leaves files: graph, references, then the status: no commit selected, the working changes shown", async () => {
+      await graphRefsThenStatus(DIRTY);
+      expect(selected()).toBeNull();
+      expect(rowButton()!.getAttribute("aria-label")).toBe("Working changes: 1 changed");
+      expect(screen.getByRole("complementary", { name: "Working changes" })).toBeTruthy();
+    });
+
+    test("a reset that leaves the tree clean: graph, references, then the status: the new HEAD commit stays selected, once", async () => {
+      await graphRefsThenStatus(CLEAN);
+      expect(selected()).toBe(NEW_HEAD);
+      expect(rowButton()).toBeNull();
+      expect(await screen.findByText("message of 1")).toBeTruthy();
+      expect(detailsOf(NEW_HEAD)).toBe(1);
+    });
+
+    test("a commit the person clicks between the references and the status stays selected whatever the status says", async () => {
+      await graphRefsThenStatus(DIRTY, async () => {
+        fireEvent.click(graph(), { clientX: 400, clientY: at(2) });
+        await frame();
+        expect(selected()).toBe(oidOf(3));
+      });
+      expect(selected()).toBe(oidOf(3));
+      expect(rowButton()).not.toBeNull();
+    });
+
     test("HEAD left with no commit (an empty branch): no commit is selected", async () => {
       await open();
       expect(selected()).toBe(HEAD);
