@@ -45,6 +45,10 @@ pub(crate) enum StepArgs {
     },
     /// What a merge merges or a rebase rebases onto, as given.
     Rev(String),
+    /// An interactive rebase of this many commits.
+    RebaseInteractive {
+        count: u32,
+    },
     Reset {
         oid: String,
     },
@@ -151,7 +155,15 @@ pub(crate) fn title(
             StepArgs::Branch(name) if !name.is_empty() => format!("Pull {name}"),
             _ => "Pull a branch".into(),
         },
-        K::Rebase => format!("Rebase {b} onto {}", rev(&text(&spec.args))),
+        K::Rebase => match spec.args {
+            StepArgs::RebaseInteractive { count: 1 } => {
+                format!("Rebase 1 commit of {b} interactively")
+            }
+            StepArgs::RebaseInteractive { count } => {
+                format!("Rebase {count} commits of {b} interactively")
+            }
+            _ => format!("Rebase {b} onto {}", rev(&text(&spec.args))),
+        },
         K::CherryPick => format!("Cherry-pick {}", rev(&text(&spec.args))),
         K::Revert => format!("Revert {}", rev(&text(&spec.args))),
         K::ResetSoft => reset("soft"),
@@ -273,6 +285,7 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("conflict_merge_tool", &[StepKind::MergeTool]),
     ("merge", &[StepKind::Merge]),
     ("rebase", &[StepKind::Rebase]),
+    ("rebase_interactive", &[StepKind::Rebase]),
     ("cherry_pick", &[StepKind::CherryPick]),
     ("revert", &[StepKind::Revert]),
     (
@@ -448,6 +461,14 @@ mod tests {
         assert_eq!(
             t(K::Rebase, StepArgs::Rev("feat".into())),
             "Rebase main onto feat"
+        );
+        assert_eq!(
+            t(K::Rebase, StepArgs::RebaseInteractive { count: 4 }),
+            "Rebase 4 commits of main interactively"
+        );
+        assert_eq!(
+            t(K::Rebase, StepArgs::RebaseInteractive { count: 1 }),
+            "Rebase 1 commit of main interactively"
         );
         assert_eq!(
             t(K::CherryPick, StepArgs::Commit(ID.into())),

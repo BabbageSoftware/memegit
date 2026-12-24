@@ -81,6 +81,14 @@ pub struct GitCmd {
     /// environment (`GIT_CONFIG_COUNT`), so the command as logged does not change. Set by
     /// the write queue while a step that can be undone depends on unreachable objects.
     pub hold_gc: bool,
+    /// Settings for this command only, given to Git through the environment
+    /// (`GIT_CONFIG_COUNT`, after the source's own and `hold_gc`'s) so the command as logged
+    /// does not change. They override every configuration file.
+    pub config: Vec<(String, String)>,
+    /// The summary lines Git prints for the commits it makes (`[branch 1a2b3c4] subject`)
+    /// are logged without their subject: for commands whose new messages must reach no log
+    /// line. What the command returns is not changed.
+    pub hide_subjects: bool,
     /// Who answers a credential prompt the command raises: the person, by default.
     pub prompts: Prompts,
     /// The runner records nothing in the operation log (not even a cancellation or a
@@ -127,6 +135,8 @@ impl GitCmd {
             on_stderr_line: None,
             extra_env: Vec::new(),
             hold_gc: false,
+            config: Vec::new(),
+            hide_subjects: false,
             prompts: Prompts::Ask,
             unlogged: false,
             remote_addresses: Vec::new(),
@@ -270,6 +280,8 @@ impl GitRunner {
             on_stderr_line,
             mut extra_env,
             hold_gc,
+            config,
+            hide_subjects,
             prompts,
             unlogged,
             remote_addresses,
@@ -336,7 +348,9 @@ impl GitRunner {
             .args(&args)
             .current_dir(cwd)
             .env_clear()
-            .envs(child_env(&env, askpass, prompt_env, extra_env, hold_gc))
+            .envs(child_env(
+                &env, askpass, prompt_env, extra_env, hold_gc, config,
+            ))
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -380,10 +394,13 @@ impl GitRunner {
 
         let entry = match &log_output_as {
             Some(words) => log(exit_code, words),
-            None => log(
-                exit_code,
-                &format!("{}{stderr}", String::from_utf8_lossy(&stdout)),
-            ),
+            None => {
+                let mut stdout_text = String::from_utf8_lossy(&stdout).into_owned();
+                if hide_subjects {
+                    stdout_text = without_subjects(&stdout_text);
+                }
+                log(exit_code, &format!("{stdout_text}{stderr}"))
+            }
         };
         if let Some(code) = exit_code.filter(|c| ok_codes.contains(c)) {
             return Ok(GitOutput {
@@ -474,7 +491,14 @@ impl GitRunner {
             .args(["config", "--get", "core.sshCommand"])
             .current_dir(cwd)
             .env_clear()
-            .envs(child_env(env, &self.askpass, Vec::new(), Vec::new(), false))
+            .envs(child_env(
+                env,
+                &self.askpass,
+                Vec::new(),
+                Vec::new(),
+                false,
+                Vec::new(),
+            ))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -586,13 +610,15 @@ impl GitRunner {
 /// The child's environment: the source minus redirecting variables and any
 /// inherited prompt variables, then the required variables, then (with `hold_gc`)
 /// `gc.auto=0` and `maintenance.auto=false` appended to the source's
-/// `GIT_CONFIG_COUNT` settings, then `prompt` (the socket and token), then `extra`.
+/// `GIT_CONFIG_COUNT` settings, then `config` after them, then `prompt` (the socket and
+/// token), then `extra`.
 fn child_env(
     base: &HashMap<String, String>,
     askpass: &Path,
     prompt: Vec<(String, String)>,
     extra: Vec<(String, String)>,
     hold_gc: bool,
+    config: Vec<(String, String)>,
 ) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = base
         .iter()
@@ -623,26 +649,46 @@ fn child_env(
     ] {
         env.push((k.into(), v.into()));
     }
+    let mut settings: Vec<(String, String)> = Vec::new();
     if hold_gc {
+        settings.push(("gc.auto".into(), "0".into()));
+        settings.push(("maintenance.auto".into(), "false".into()));
+    }
+    settings.extend(config);
+    if !settings.is_empty() {
         // Settings the source already passes this way keep their numbers.
         let n: u32 = base
             .get("GIT_CONFIG_COUNT")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         env.retain(|(k, _)| k != "GIT_CONFIG_COUNT");
-        for (i, (key, value)) in [("gc.auto", "0"), ("maintenance.auto", "false")]
-            .into_iter()
-            .enumerate()
-        {
+        for (i, (key, value)) in settings.iter().enumerate() {
             let at = n + i as u32;
-            env.push((format!("GIT_CONFIG_KEY_{at}"), key.into()));
-            env.push((format!("GIT_CONFIG_VALUE_{at}"), value.into()));
+            env.push((format!("GIT_CONFIG_KEY_{at}"), key.clone()));
+            env.push((format!("GIT_CONFIG_VALUE_{at}"), value.clone()));
         }
-        env.push(("GIT_CONFIG_COUNT".into(), (n + 2).to_string()));
+        env.push((
+            "GIT_CONFIG_COUNT".into(),
+            (n + settings.len() as u32).to_string(),
+        ));
     }
     env.extend(prompt);
     env.extend(extra);
     env
+}
+
+/// `text` with the subject taken out of every line that is a commit summary as Git prints
+/// it: `[`, the branch and the short id, `] `, the subject.
+fn without_subjects(text: &str) -> String {
+    text.split_inclusive('\n')
+        .map(|line| match (line.starts_with('['), line.find("] ")) {
+            (true, Some(end)) => {
+                let newline = if line.ends_with('\n') { "\n" } else { "" };
+                format!("{}]{newline}", &line[..end])
+            }
+            _ => line.to_string(),
+        })
+        .collect()
 }
 
 /// Whether the person set an SSH command of their own in the environment or the
@@ -1111,7 +1157,7 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-        let env: HashMap<_, _> = child_env(&base, Path::new("/ask"), vec![], vec![], false)
+        let env: HashMap<_, _> = child_env(&base, Path::new("/ask"), vec![], vec![], false, vec![])
             .into_iter()
             .collect();
         assert!(!env.contains_key("GIT_DIR"));
@@ -1126,6 +1172,31 @@ mod tests {
         assert_eq!(env["LC_MESSAGES"], "C");
         assert_eq!(env["HOME"], "/home/me");
         assert!(!env.contains_key(ASKPASS_SOCK) && !env.contains_key(ASKPASS_TOKEN));
+    }
+
+    #[test]
+    fn settings_for_one_command_follow_the_sources_and_held_gc_ones() {
+        let base: HashMap<String, String> = [("GIT_CONFIG_COUNT", "1")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let config = vec![("commit.cleanup".to_string(), "verbatim".to_string())];
+        let env: HashMap<_, _> = child_env(&base, Path::new("/ask"), vec![], vec![], true, config)
+            .into_iter()
+            .collect();
+        assert_eq!(env["GIT_CONFIG_KEY_3"], "commit.cleanup");
+        assert_eq!(env["GIT_CONFIG_VALUE_3"], "verbatim");
+        assert_eq!(env["GIT_CONFIG_COUNT"], "4");
+    }
+
+    #[test]
+    fn commit_summaries_lose_their_subjects_and_nothing_else() {
+        assert_eq!(
+            without_subjects(
+                "[detached HEAD 1ed56b0] typed words\n Date: x\nCONFLICT (content): in f\n[main abc] last"
+            ),
+            "[detached HEAD 1ed56b0]\n Date: x\nCONFLICT (content): in f\n[main abc]"
+        );
     }
 
     #[test]
@@ -1149,7 +1220,7 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-        let env: HashMap<_, _> = child_env(&base, Path::new("/ask"), vec![], vec![], true)
+        let env: HashMap<_, _> = child_env(&base, Path::new("/ask"), vec![], vec![], true, vec![])
             .into_iter()
             .collect();
         assert_eq!(env["GIT_CONFIG_KEY_0"], "user.name");

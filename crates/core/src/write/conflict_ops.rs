@@ -19,6 +19,7 @@ use serde::Deserialize;
 use crate::read::diff::{self, MAX_DIFF_BYTES, TreeEntry};
 use crate::read::status::{OpKind, Status};
 use crate::write::history_ops::{OpOutcome, op_name, read_status, refused, run_may_stop};
+use crate::write::rebase_interactive;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Repo, Result, platform};
 
@@ -59,7 +60,9 @@ impl RepoWriter {
                     op_name(kind)
                 )));
             }
-            run_may_stop(turn, GitCmd::new([command(kind), "--continue"])).await
+            let mut cmd = GitCmd::new([command(kind), "--continue"]);
+            let _message = rebase_interactive::finishing(turn.repo(), kind, &mut cmd);
+            run_may_stop(turn, cmd).await
         })
         .await
     }
@@ -82,7 +85,9 @@ impl RepoWriter {
                     "A merge has no commit to skip. Continue it or abort it.",
                 ));
             }
-            run_may_stop(turn, GitCmd::new([command(kind), "--skip"])).await
+            let mut cmd = GitCmd::new([command(kind), "--skip"]);
+            let _message = rebase_interactive::finishing(turn.repo(), kind, &mut cmd);
+            run_may_stop(turn, cmd).await
         })
         .await
     }
@@ -105,6 +110,7 @@ impl RepoWriter {
         self.step(spec, async |turn| {
             let status = read_status(turn).await?;
             let kind = in_progress(&status, "abort")?;
+            rebase_interactive::tidy(turn.repo().git_dir());
             turn.run(GitCmd::new([command(kind), "--abort"]))
                 .await
                 .map(|_| ())

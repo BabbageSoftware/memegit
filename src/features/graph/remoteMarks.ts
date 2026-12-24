@@ -4,7 +4,7 @@
  * references read (`remoteMarks`), never while drawing. Each mark is prepared once as a
  * `Path2D`; a frame only looks a branch up and fills prepared paths.
  */
-import type { GraphRow, Refs_Serialize } from "../../ipc/bindings";
+import type { GraphRow, RefLabel, Refs_Serialize } from "../../ipc/bindings";
 import { HOST_MARKS, SERVER_GLYPH } from "../icons/hostPaths";
 import { oneLine } from "../oplog/text";
 import { branchRemotes, type RemotePlace } from "../refs/branchRemotes";
@@ -16,6 +16,8 @@ export const MARK_SIZE = 11;
 export const MARK_GAP = 3;
 /** At most this many marks in a pill; then `+N`. */
 const MOST = 3;
+/** `+0`…`+4`, made once: the kinds of server a pill does not show (there are four kinds). */
+const MORE = ["+0", "+1", "+2", "+3", "+4"];
 
 /** What a local branch on a remote carries. */
 export type BranchMarks = {
@@ -23,6 +25,8 @@ export type BranchMarks = {
   kinds: readonly HostKind[];
   /** `+N` for the kinds left out; null when none is. */
   more: string | null;
+  /** How many kinds of server, shown or not. */
+  total: number;
   /** The card's lines, one per remote in order: `On origin (github.com)`, or `On NAME`. */
   where: readonly string[];
   /** For a screen reader: `on origin`, `on origin and upstream`. */
@@ -45,7 +49,8 @@ export function marksFor(places: readonly RemotePlace[]): BranchMarks {
   for (const p of places) if (!kinds.includes(p.server.kind)) kinds.push(p.server.kind);
   return {
     kinds: kinds.slice(0, MOST),
-    more: kinds.length > MOST ? `+${kinds.length - MOST}` : null,
+    more: kinds.length > MOST ? MORE[kinds.length - MOST] : null,
+    total: kinds.length,
     where: places.map(whereLine),
     spoken: spokenPlaces(places.map((p) => p.remote)),
   };
@@ -71,9 +76,19 @@ export function rowOnRemote(row: GraphRow, marks: RemoteMarks | null): boolean {
   return false;
 }
 
-/** The room a pill keeps after its name for `marks`: a gap and a mark each, then a gap and the count (measured by `text`, which remembers). */
-export function marksRoom(marks: BranchMarks, text: { width(s: string): number }): number {
-  return marks.kinds.length * (MARK_GAP + MARK_SIZE) + (marks.more === null ? 0 : MARK_GAP + text.width(marks.more));
+/** The marks a label's pill carries: a local branch's on a remote; undefined for any other label, and with no marks. */
+export function marksOf(label: RefLabel, marks: RemoteMarks | null): BranchMarks | undefined {
+  return marks === null || label.kind !== "Local" ? undefined : marks.get(label.name);
+}
+
+/**
+ * The room a pill keeps after its name for the first `shown` of `marks` (all it carries when
+ * not given): a gap and a mark each, then a gap and the count of kinds not shown (measured by
+ * `text`, which remembers). Allocates nothing.
+ */
+export function marksRoom(marks: BranchMarks, text: { width(s: string): number }, shown = marks.kinds.length): number {
+  const rest = marks.total - shown;
+  return shown * (MARK_GAP + MARK_SIZE) + (rest > 0 ? MARK_GAP + text.width(MORE[rest]) : 0);
 }
 
 /** The prepared paths, made on first use. */
@@ -114,18 +129,20 @@ export function drawHostMark(ctx: CanvasRenderingContext2D, kind: HostKind, x: n
 }
 
 /**
- * Draws `marks` in a pill whose name ends where they start (`x`, the first gap included),
- * in the pill's text colour `colour`; the count is drawn as text.
+ * Draws the first `shown` of `marks` in a pill whose name ends where they start (`x`, the
+ * first gap included), in the pill's text colour `colour`, then the count of kinds not shown
+ * as text.
  */
-export function drawMarks(ctx: CanvasRenderingContext2D, marks: BranchMarks, x: number, cy: number, colour: string) {
+export function drawMarks(ctx: CanvasRenderingContext2D, marks: BranchMarks, shown: number, x: number, cy: number, colour: string) {
   let at = x;
-  for (let i = 0; i < marks.kinds.length; i++) {
+  for (let i = 0; i < shown; i++) {
     at += MARK_GAP;
     drawHostMark(ctx, marks.kinds[i], at, cy, colour);
     at += MARK_SIZE;
   }
-  if (marks.more !== null) {
+  const rest = marks.total - shown;
+  if (rest > 0) {
     ctx.fillStyle = colour;
-    ctx.fillText(marks.more, at + MARK_GAP, cy);
+    ctx.fillText(MORE[rest], at + MARK_GAP, cy);
   }
 }

@@ -10,11 +10,11 @@
  * that changes neither (an arrow key, the pointer, the count announcement, a write
  * starting) does not run the matcher again.
  */
-import type { RefTarget_Serialize as CoreRef, RepoId, Refs_Serialize, Status } from "../../ipc/bindings";
+import type { RefTarget_Serialize as CoreRef, RebaseStart, RepoId, Refs_Serialize, Status } from "../../ipc/bindings";
 import type { AppContext, WorkspaceContext } from "../actions/context";
 import { paletteActions } from "../actions/paletteActions";
 import { refMenuEntries } from "../actions/refActions";
-import type { Action, PaletteEntry, RefPicker } from "../actions/types";
+import type { Action, CommitPicker, PaletteEntry, RefPicker } from "../actions/types";
 import { oneLine } from "../oplog/text";
 import type { RefTarget } from "../refs/RefMenu";
 import type { CommitSearch } from "./commitSearch";
@@ -222,6 +222,12 @@ export function pickerRows(query: string, ws: WorkspaceContext, picker: RefPicke
   // What a picker accepts depends on HEAD, which is in the same references read as `all`.
   const accepted = all.filter((i) => picker.accepts(i.value));
   return ranked(`pick:${picker.id}`, query, accepted, IN_ALL, all).map(({ key, text, ranges, value }) => ({ type: "run", key, text, ranges, action: picker.forTarget(value) }));
+}
+
+/** Step two of a commit picker: the commits it can start from (`starts`, as the core listed them), newest first. */
+export function commitPickerRows(query: string, picker: CommitPicker, starts: readonly RebaseStart[]): Row[] {
+  const items = starts.map((c) => ({ key: `start:${c.id}`, text: oneLine(`${c.short_id} ${c.subject}`), value: c }));
+  return ranked(`pick:${picker.id}`, query, items, IN_ALL, contentId(items)).map(({ key, text, ranges, value }) => ({ type: "run", key, text, ranges, action: picker.forCommit(value) }));
 }
 
 /** Step two of a reference: its menu's items, separators dropped. */

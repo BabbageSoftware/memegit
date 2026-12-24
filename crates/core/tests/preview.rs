@@ -12,10 +12,12 @@ use common::{TestRepo, undo_newest};
 use memegit_core::ErrorKind;
 use memegit_core::oplog::OpLog;
 use memegit_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
+use memegit_core::read::rebase_list::{RebaseFrom, rebase_list};
 use memegit_core::read::status::OpKind;
 use memegit_core::write::patch::LineSelection;
 use memegit_core::write::preview::{NO_PREVIEW, OPERATIONS, PreviewKey, matches};
 use memegit_core::write::progress::Progress;
+use memegit_core::write::rebase_interactive::{RebaseAction, RebaseLine, RebasePlan};
 use memegit_core::write::remote_ops;
 use memegit_core::write::runner::split_display;
 use memegit_core::write::{CancelToken, ConflictSide, FastForward, OpOutcome, ResetMode};
@@ -43,6 +45,8 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::Merge,
     PreviewKey::MergeFastForward,
     PreviewKey::Rebase,
+    PreviewKey::RebaseInteractive,
+    PreviewKey::RebaseInteractiveRoot,
     PreviewKey::CherryPick,
     PreviewKey::Revert,
     PreviewKey::ResetSoft,
@@ -413,6 +417,53 @@ async fn history_operations_run_their_templates() {
     repo.commit("topic");
     assert_eq!(writer.rebase("main").await.unwrap(), OpOutcome::Done);
     assert_logged(&oplog, PreviewKey::Rebase);
+
+    // From the tip (onto its parent), and from the root commit of a history of its own.
+    let linear = TestRepo::new();
+    linear.write("l.txt", b"l\n");
+    let root = linear.commit("root");
+    linear.write("l.txt", b"l2\n");
+    linear.commit("second");
+    let (linear_writer, linear_log) = linear.writer();
+    for (repo, writer, oplog, from) in [
+        (
+            &repo,
+            &writer,
+            &oplog,
+            RebaseFrom::Commit(repo.git(&["rev-parse", "HEAD"])),
+        ),
+        (
+            &linear,
+            &linear_writer,
+            &linear_log,
+            RebaseFrom::Commit(root),
+        ),
+    ] {
+        let list = rebase_list(&repo.repo(), &from).unwrap();
+        let plan = RebasePlan {
+            from: from.clone(),
+            tip: list.tip.clone(),
+            base: list.base.clone(),
+            lines: list
+                .commits
+                .iter()
+                .map(|c| RebaseLine {
+                    id: c.id.clone(),
+                    action: RebaseAction::Pick,
+                    message: None,
+                })
+                .collect(),
+        };
+        assert_eq!(
+            writer.rebase_interactive(&plan).await.unwrap(),
+            OpOutcome::Done
+        );
+        let key = match list.base {
+            Some(_) => PreviewKey::RebaseInteractive,
+            None => PreviewKey::RebaseInteractiveRoot,
+        };
+        assert_logged(oplog, key);
+    }
 
     repo.git(&["switch", "-q", "main"]);
     let topic = repo.git(&["rev-parse", "topic"]);

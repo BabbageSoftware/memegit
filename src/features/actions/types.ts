@@ -4,7 +4,7 @@
  * definitions, so their wording, availability, danger mark and what runs cannot
  * disagree. Each place keeps its own order, separators and look.
  */
-import type { ForecastKind, RepoId } from "../../ipc/bindings";
+import type { ForecastKind, RebaseStart, RepoId } from "../../ipc/bindings";
 import { writeInFlight } from "../layout/writeGate";
 import type { MenuItem } from "../menu/Menu";
 import { oneLine } from "../oplog/text";
@@ -61,8 +61,20 @@ export type RefPicker = {
   forTarget: (target: RefTarget) => Action;
 };
 
+/** An action that needs a commit of the current branch chosen first (the palette's second step). */
+export type CommitPicker = {
+  kind: "pickCommit";
+  id: string;
+  label: string;
+  stepTitle: string;
+  disabled: string | null;
+  preview: PreviewKey | null;
+  /** The action for the commit chosen. */
+  forCommit: (commit: RebaseStart) => Action;
+};
+
 export type Entry = Action | "separator";
-export type PaletteEntry = Action | RefPicker;
+export type PaletteEntry = Action | RefPicker | CommitPicker;
 
 export function toMenuItem(a: Action): MenuItem {
   return { label: a.label, onSelect: a.run, disabled: !!a.disabled, title: a.disabled ?? a.title, danger: a.danger };

@@ -870,6 +870,30 @@ pub fn create_private_dir(parent: &Path, prefix: &str) -> Result<PathBuf> {
     })
 }
 
+/// Creates the folder `path`, which only this user can enter (mode 0700). Fails when
+/// anything is there already.
+pub fn create_private_dir_at(path: &Path) -> std::io::Result<()> {
+    imp::create_private_dir(path)
+}
+
+/// Writes `bytes` to a new file at `path` that only this user can read or write (mode
+/// 0600), removing what was there first (a link itself, never what it points at). Never
+/// writes through a link: the file is created only if nothing is at `path`.
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    imp::write_private_file(path, bytes)
+}
+
+/// Programs a command Git runs through the shell may name, by their full paths: copying a
+/// file, printing one, and picking a line out of one.
+pub const COPY_PROGRAM: &str = "/bin/cp";
+pub const CAT_PROGRAM: &str = "/bin/cat";
+pub const SED_PROGRAM: &str = "/usr/bin/sed";
+
 /// Reads `major.minor.patch` from `git --version` output; extra parts are ignored
 /// (`2.35.1.windows.2`) and a missing patch counts as 0.
 pub fn parse_git_version(s: &str) -> Option<(u32, u32, u32)> {

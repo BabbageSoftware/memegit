@@ -301,6 +301,7 @@ test("every action names the preview key of what it runs", () => {
     ["ref.switch", "SwitchLocal"],
     ["ref.merge", "Merge"],
     ["ref.rebase", "Rebase"],
+    ["ref.rebaseInteractive", "RebaseInteractive"],
     ["ref.pull", "PullBranchFetch"],
     ["ref.push", "Push"],
     ["ref.branch", "BranchCreateSwitch"],
@@ -310,11 +311,13 @@ test("every action names the preview key of what it runs", () => {
     ["stash.apply", "StashApply"],
     ["stash.pop", "StashPop"],
     ["stash.drop", "StashDrop"],
+    ["rebase.interactive", "RebaseInteractive"],
     ["commit.cherryPick", "CherryPick"],
     ["commit.revert", "Revert"],
     ["commit.reset.soft", "ResetSoft"],
     ["commit.reset.mixed", "ResetMixed"],
     ["commit.reset.hard", "ResetHard"],
+    ["commit.rebaseInteractive", "RebaseInteractive"],
     ["commit.branch", "BranchCreateSwitch"],
     ["commit.checkout", "CheckoutDetached"],
     ["repo.open", null],
@@ -341,6 +344,8 @@ test("every action names the preview key of what it runs", () => {
   const unbornKeys = keysOf(paletteActions(app, workspace({ bench: unbornBench })));
   expect(unbornKeys).toContainEqual(["changes.unstageAll", "UnstageUnborn"]);
   expect(unbornKeys.map(([id]) => id)).not.toContain("ref.merge");
+  expect(unbornKeys.map(([id]) => id)).not.toContain("rebase.interactive");
+  expect(unbornKeys.map(([id]) => id)).not.toContain("ref.rebaseInteractive");
   expect(keysOf(refMenuEntries(unbornBench, { kind: "Remote", name: "origin/y", oid: oid("e") }, null))).toEqual([
     ["ref.switch", "SwitchTrack"],
     ["ref.branch", "BranchCreateSwitch"],
@@ -352,6 +357,7 @@ test("every action names the preview key of what it runs", () => {
     ["ref.switch", "SwitchLocal"],
     ["ref.merge", "Merge"],
     ["ref.rebase", "Rebase"],
+    ["ref.rebaseInteractive", "RebaseInteractive"],
     ["ref.pull", "PullBranchFetch"],
     ["ref.push", "PushSetUpstream"],
     ["ref.branch", "BranchCreateSwitch"],
@@ -377,12 +383,14 @@ test("every action names the preview key of what it runs", () => {
       ["ref.switch", key],
       ["ref.merge", "Merge"],
       ["ref.rebase", "Rebase"],
+      ["ref.rebaseInteractive", "RebaseInteractive"],
       ["ref.branch", "BranchCreateSwitch"],
     ]);
   }
   expect(menu(TARGETS[3])).toEqual([
     ["ref.merge", "Merge"],
     ["ref.rebase", "Rebase"],
+    ["ref.rebaseInteractive", "RebaseInteractive"],
     ["ref.branch", "BranchCreateSwitch"],
     ["ref.checkout", "CheckoutDetached"],
   ]);

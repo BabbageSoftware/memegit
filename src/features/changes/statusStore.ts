@@ -95,6 +95,8 @@ const sameFiles = (a: Status["staged"], b: Status["staged"]) =>
 function sameStatus(a: Status, b: Status): boolean {
   return (
     (a.in_progress ?? null) === (b.in_progress ?? null) &&
+    (a.rebase_step?.number ?? null) === (b.rebase_step?.number ?? null) &&
+    (a.rebase_step?.total ?? null) === (b.rebase_step?.total ?? null) &&
     a.conflicted.length === b.conflicted.length &&
     a.conflicted.every((p, i) => p === b.conflicted[i]) &&
     sameFiles(a.staged, b.staged) &&

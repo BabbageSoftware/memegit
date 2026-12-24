@@ -8,6 +8,7 @@
 //! cannot be cancelled.
 
 use memegit_core::watch::ChangeScope;
+use memegit_core::write::rebase_interactive::RebasePlan;
 use memegit_core::write::{ConflictSide, MergeToolOutcome, OpOutcome, ResetMode};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
@@ -152,6 +153,23 @@ pub async fn rebase(
     let writer = state.writer(id)?;
     let result = state
         .run_as_op(op_id.as_deref(), writer.rebase(&onto))
+        .await;
+    repo_changed(&app, id, ALL.to_vec());
+    result
+}
+
+/// Rebases the current branch's commits as the interactive rebase dialog's `plan` says.
+#[tauri::command]
+pub async fn rebase_interactive(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    plan: RebasePlan,
+    op_id: Option<String>,
+) -> Result<OpOutcome, CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.rebase_interactive(&plan))
         .await;
     repo_changed(&app, id, ALL.to_vec());
     result

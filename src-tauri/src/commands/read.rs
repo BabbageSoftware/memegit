@@ -8,6 +8,7 @@ use memegit_core::graph::{GraphRow, GraphScope};
 use memegit_core::read::commits::{self, CommitDetails};
 use memegit_core::read::diff::{self, FileDiff, WorktreeSide};
 use memegit_core::read::forecast::{Forecast, ForecastKind};
+use memegit_core::read::rebase_list::{self, RebaseFrom, RebaseList, RebaseStart};
 use memegit_core::read::refs::{self, Refs};
 use memegit_core::read::status::{self, Status};
 use memegit_core::{CoreError, ErrorKind, Repo};
@@ -112,6 +113,28 @@ async fn forecast_in(
         memegit_core::read::forecast::forecast(&repo, kind, &rev, fast_forward)
     })
     .await
+}
+
+/// The commits an interactive rebase from `from` would rewrite, for its dialog; read on
+/// demand, in-process, without the write turn.
+#[tauri::command]
+pub async fn rebase_list(
+    state: State<'_, AppState>,
+    id: RepoId,
+    from: RebaseFrom,
+) -> Result<RebaseList, CoreError> {
+    let repo = state.repo(id)?;
+    blocking(repo, move |repo| rebase_list::rebase_list(&repo, &from)).await
+}
+
+/// The commits of the current branch an interactive rebase can start from, newest first.
+#[tauri::command]
+pub async fn rebase_starts(
+    state: State<'_, AppState>,
+    id: RepoId,
+) -> Result<Vec<RebaseStart>, CoreError> {
+    let repo = state.repo(id)?;
+    blocking(repo, |repo| rebase_list::rebase_starts(&repo)).await
 }
 
 /// One commit's message, people, parents and changed files. `oid` is a full 40-character id.

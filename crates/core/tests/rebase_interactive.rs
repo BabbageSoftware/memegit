@@ -1,0 +1,623 @@
+//! Interactive rebase: the dialog's read (`rebase_list`) and the write
+//! (`RepoWriter::rebase_interactive`), its stops, its messages, its undo and the Git
+//! settings it goes through. Every test makes its own repository; no editor opens (the
+//! runner's environment says `GIT_EDITOR=true` unless the app sets its own).
+
+mod common;
+
+use common::{TestRepo, newest, undo_newest};
+use memegit_core::read::rebase_list::{
+    DETACHED, HOLDS_MERGE, MAX_COMMITS, NOT_ON_BRANCH, RebaseFrom, RebaseList, rebase_list,
+    rebase_starts,
+};
+use memegit_core::read::status::{OpKind, RebaseStep};
+use memegit_core::steps::{StepKind, UndoState};
+use memegit_core::write::rebase_interactive::{
+    CHANGED, EMPTY_MESSAGE, NOTHING_LEFT, RebaseAction, RebaseLine, RebasePlan, UNCOMMITTED,
+};
+use memegit_core::write::{OpOutcome, RepoWriter};
+
+use RebaseAction::{Drop, Fixup, Pick, Reword, Squash};
+
+/// `main` with `base`, then four commits each adding its own file: `one`..`four`.
+/// Returns the ids, oldest first, `base` first.
+fn four() -> (TestRepo, Vec<String>) {
+    let repo = TestRepo::new();
+    repo.write("base.txt", b"base\n");
+    let mut ids = vec![repo.commit("base")];
+    for name in ["one", "two", "three", "four"] {
+        repo.write(&format!("{name}.txt"), format!("{name}\n").as_bytes());
+        ids.push(repo.commit(name));
+    }
+    (repo, ids)
+}
+
+fn list(repo: &TestRepo, from: RebaseFrom) -> RebaseList {
+    rebase_list(&repo.repo(), &from).unwrap()
+}
+
+fn refusal(repo: &TestRepo, from: RebaseFrom) -> String {
+    rebase_list(&repo.repo(), &from).unwrap_err().message
+}
+
+/// The plan for `list` with `actions` (newest first, one per line) and no messages.
+fn plan(list: &RebaseList, from: RebaseFrom, actions: &[RebaseAction]) -> RebasePlan {
+    assert_eq!(actions.len(), list.commits.len());
+    RebasePlan {
+        from,
+        tip: list.tip.clone(),
+        base: list.base.clone(),
+        lines: list
+            .commits
+            .iter()
+            .zip(actions)
+            .map(|(c, a)| RebaseLine {
+                id: c.id.clone(),
+                action: *a,
+                message: None,
+            })
+            .collect(),
+    }
+}
+
+/// The subjects of the branch, newest first, down to (not including) `base`.
+fn subjects(repo: &TestRepo, base: &str) -> Vec<String> {
+    repo.git(&["log", "--format=%s", &format!("{base}..HEAD")])
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// HEAD's commit message, byte for byte.
+fn message(repo: &TestRepo, rev: &str) -> Vec<u8> {
+    let raw = repo.git_bytes(&["cat-file", "commit", rev]);
+    let at = raw.windows(2).position(|w| w == b"\n\n").unwrap();
+    raw[at + 2..].to_vec()
+}
+
+fn files_at(repo: &TestRepo, rev: &str) -> Vec<String> {
+    repo.git(&["ls-tree", "--name-only", rev])
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn leftovers(repo: &TestRepo) -> Vec<String> {
+    let git = repo.path().join(".git");
+    ["memegit-rebase", "rebase-merge/memegit"]
+        .iter()
+        .filter(|p| git.join(p).exists())
+        .map(|p| p.to_string())
+        .collect()
+}
+
+async fn run(writer: &RepoWriter, plan: &RebasePlan) -> memegit_core::Result<OpOutcome> {
+    writer.rebase_interactive(plan).await
+}
+
+// ----- the read -----
+
+#[test]
+fn from_a_commit_lists_it_and_every_later_commit_newest_first() {
+    let (repo, ids) = four();
+    let from = RebaseFrom::Commit(ids[2].clone());
+    let l = list(&repo, from);
+    assert_eq!(l.branch, "main");
+    assert_eq!(l.base.as_deref(), Some(ids[1].as_str()));
+    assert_eq!(l.tip, ids[4]);
+    let shown: Vec<_> = l.commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(shown, ["four", "three", "two"]);
+    assert_eq!(l.commits[0].id, ids[4]);
+    assert_eq!(l.commits[0].short_id, ids[4][..7]);
+    assert_eq!(l.commits[0].message, "four\n");
+    assert!(l.commits.iter().all(|c| c.remote.is_none()));
+    assert_eq!(l.published_on, None);
+}
+
+#[test]
+fn from_the_root_commit_there_is_no_base() {
+    let (repo, ids) = four();
+    let l = list(&repo, RebaseFrom::Commit(ids[0].clone()));
+    assert_eq!(l.base, None);
+    assert_eq!(l.commits.len(), 5);
+}
+
+#[test]
+fn onto_a_branch_lists_what_it_lacks_and_its_commit_is_the_base() {
+    let (repo, ids) = four();
+    repo.git(&["branch", "other", &ids[2]]);
+    repo.git(&["switch", "-q", "other"]);
+    repo.write("o.txt", b"o\n");
+    let other = repo.commit("on other");
+    repo.git(&["switch", "-q", "main"]);
+    let l = list(&repo, RebaseFrom::Onto("refs/heads/other".into()));
+    assert_eq!(l.base.as_deref(), Some(other.as_str()));
+    let shown: Vec<_> = l.commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(shown, ["four", "three"]);
+}
+
+#[test]
+fn the_read_refuses_what_the_design_refuses() {
+    let (repo, ids) = four();
+    // Not on the current branch.
+    repo.git(&["switch", "-q", "-c", "side", &ids[1]]);
+    repo.write("s.txt", b"s\n");
+    let side = repo.commit("side");
+    repo.git(&["switch", "-q", "main"]);
+    assert_eq!(
+        refusal(&repo, RebaseFrom::Commit(side.clone())),
+        NOT_ON_BRANCH
+    );
+    // A merge in the range.
+    repo.git(&["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    assert_eq!(
+        refusal(&repo, RebaseFrom::Commit(ids[2].clone())),
+        HOLDS_MERGE
+    );
+    assert_eq!(
+        HOLDS_MERGE,
+        "These commits include a merge. memegit does not rebase merges interactively."
+    );
+    // Detached.
+    repo.git(&["switch", "-q", "--detach", &ids[4]]);
+    assert_eq!(refusal(&repo, RebaseFrom::Commit(ids[2].clone())), DETACHED);
+}
+
+#[test]
+fn more_than_200_commits_are_refused_with_their_number() {
+    let repo = TestRepo::new();
+    let first = repo.commit_at("c0", 1_000_000_000);
+    for i in 1..=MAX_COMMITS {
+        repo.commit_at(&format!("c{i}"), 1_000_000_000 + i as i64);
+    }
+    assert_eq!(
+        refusal(&repo, RebaseFrom::Commit(first.clone())),
+        "That is 201 commits. memegit rebases up to 200 interactively."
+    );
+    let second = repo.git(&["rev-parse", "HEAD~199"]);
+    assert_eq!(list(&repo, RebaseFrom::Commit(second)).commits.len(), 200);
+}
+
+#[test]
+fn another_operation_in_progress_is_refused() {
+    let (repo, ids) = four();
+    repo.git(&["switch", "-q", "-c", "x", &ids[3]]);
+    repo.write("four.txt", b"other four\n");
+    repo.commit("x");
+    repo.git(&["switch", "-q", "main"]);
+    assert!(!repo.try_git(&["merge", "x"]));
+    assert_eq!(
+        refusal(&repo, RebaseFrom::Commit(ids[2].clone())),
+        "A merge is in progress. Continue or abort it first."
+    );
+}
+
+#[test]
+fn each_commit_names_the_first_remote_branch_that_reaches_it_upstream_first() {
+    let (repo, ids) = four();
+    // `origin/aaa` reaches `three`, the upstream `origin/main` reaches only `two`.
+    repo.git(&["update-ref", "refs/remotes/origin/aaa", &ids[3]]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &ids[2]]);
+    repo.git(&["config", "remote.origin.url", "/nowhere"]);
+    repo.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    repo.git(&["config", "branch.main.remote", "origin"]);
+    repo.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    let l = list(&repo, RebaseFrom::Commit(ids[1].clone()));
+    let remotes: Vec<_> = l.commits.iter().map(|c| c.remote.as_deref()).collect();
+    assert_eq!(
+        remotes,
+        [
+            None,
+            Some("origin/aaa"),
+            Some("origin/main"),
+            Some("origin/main")
+        ]
+    );
+    assert_eq!(l.published_on.as_deref(), Some("origin/main"));
+}
+
+#[test]
+fn the_starts_go_down_to_the_first_merge() {
+    let (repo, ids) = four();
+    let subjects = |repo: &TestRepo| -> Vec<String> {
+        rebase_starts(&repo.repo())
+            .unwrap()
+            .into_iter()
+            .map(|s| s.subject)
+            .collect()
+    };
+    assert_eq!(subjects(&repo), ["four", "three", "two", "one", "base"]);
+    repo.git(&["switch", "-q", "-c", "side", &ids[1]]);
+    repo.write("s.txt", b"s\n");
+    repo.commit("side");
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    repo.write("five.txt", b"5\n");
+    repo.commit("five");
+    assert_eq!(subjects(&repo), ["five"]);
+    let start = &rebase_starts(&repo.repo()).unwrap()[0];
+    assert_eq!(start.short_id, start.id[..7]);
+}
+
+// ----- the write -----
+
+#[tokio::test(flavor = "current_thread")]
+async fn reorder_reword_squash_fixup_and_drop_in_one_step() {
+    let (repo, ids) = four();
+    let from = RebaseFrom::Commit(ids[1].clone());
+    let l = list(&repo, from.clone());
+    // Newest first: four, three, two, one.
+    let mut p = plan(&l, from, &[Pick, Drop, Fixup, Reword]);
+    // Move `four` below `two`'s fixup... keep it simple: swap four and three.
+    p.lines.swap(0, 1);
+    // Now: three (Drop), four (Pick), two (Fixup into one), one (Reword).
+    p.lines[3].message = Some("first, reworded\n".into());
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Done);
+    assert_eq!(subjects(&repo, &ids[0]), ["four", "first, reworded"]);
+    assert_eq!(message(&repo, "HEAD~1"), b"first, reworded\n");
+    assert_eq!(
+        files_at(&repo, "HEAD~1"),
+        ["base.txt", "one.txt", "two.txt"]
+    );
+    assert_eq!(
+        files_at(&repo, "HEAD"),
+        ["base.txt", "four.txt", "one.txt", "two.txt"]
+    );
+    let step = newest(&writer);
+    assert_eq!(step.kind, StepKind::Rebase);
+    assert_eq!(step.title, "Rebase 4 commits of main interactively");
+    assert_eq!(step.undo, UndoState::CanBeUndone);
+    assert!(leftovers(&repo).is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_message_reaches_git_byte_for_byte_and_never_a_log_line() {
+    let (repo, ids) = four();
+    // Settings that would change a message if Git cleaned it up.
+    repo.git(&["config", "core.commentChar", ";"]);
+    repo.git(&["config", "commit.cleanup", "strip"]);
+    let typed = "Reworded  \n\n# a line that starts with the comment character\n; and this\n\n\ntrailing\t\n";
+    let joined = "Joined subject\n\n#keep\n";
+    let from = RebaseFrom::Commit(ids[1].clone());
+    let l = list(&repo, from.clone());
+    // four: Reword; three: Squash into two; two: Pick (gets the joined message); one: Pick.
+    let mut p = plan(&l, from, &[Reword, Squash, Pick, Pick]);
+    p.lines[0].message = Some(typed.into());
+    p.lines[2].message = Some(joined.into());
+    let (writer, oplog) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Done);
+    assert_eq!(message(&repo, "HEAD"), typed.as_bytes());
+    assert_eq!(message(&repo, "HEAD~1"), joined.as_bytes());
+    assert_eq!(
+        files_at(&repo, "HEAD~1"),
+        ["base.txt", "one.txt", "three.txt", "two.txt"]
+    );
+    assert_eq!(message(&repo, "HEAD~2"), b"one\n");
+    for entry in oplog.list() {
+        let text = format!("{}\n{}", entry.command, entry.output);
+        assert!(
+            !text.contains("Reworded") && !text.contains("Joined"),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        newest(&writer).title,
+        "Rebase 4 commits of main interactively"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn git_settings_do_not_make_the_result_differ_from_the_dialog() {
+    let (repo, ids) = four();
+    for (key, value) in [
+        ("rebase.autoSquash", "true"),
+        ("rebase.autoStash", "true"),
+        ("rebase.updateRefs", "true"),
+        ("rebase.missingCommitsCheck", "error"),
+        ("rebase.abbreviateCommands", "true"),
+        ("rebase.instructionFormat", "%s %an"),
+        ("sequence.editor", "false"),
+        ("core.editor", "false"),
+    ] {
+        repo.git(&["config", key, value]);
+    }
+    // A branch at a commit in the range: `rebase.updateRefs` would move it.
+    repo.git(&["branch", "keep", &ids[2]]);
+    // `fixup! two` would be moved by `rebase.autoSquash`.
+    repo.write("f.txt", b"f\n");
+    repo.commit("fixup! two");
+    let from = RebaseFrom::Commit(ids[1].clone());
+    let l = list(&repo, from.clone());
+    let mut p = plan(&l, from, &[Pick, Pick, Reword, Drop, Pick]);
+    p.lines[2].message = Some("three again\n".into());
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        subjects(&repo, &ids[0]),
+        ["fixup! two", "four", "three again", "one"]
+    );
+    assert_eq!(repo.git(&["rev-parse", "keep"]), ids[2]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn from_the_root_commit_rewrites_it_too() {
+    let (repo, ids) = four();
+    let from = RebaseFrom::Commit(ids[0].clone());
+    let l = list(&repo, from.clone());
+    let mut p = plan(&l, from, &[Pick, Pick, Pick, Fixup, Reword]);
+    p.lines[4].message = Some("the start\n".into());
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        repo.git(&["log", "--format=%s"])
+            .lines()
+            .collect::<Vec<_>>(),
+        ["four", "three", "two", "the start"]
+    );
+    assert_eq!(files_at(&repo, "HEAD~3"), ["base.txt", "one.txt"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn onto_a_branch_replays_on_it() {
+    let (repo, ids) = four();
+    repo.git(&["switch", "-q", "-c", "other", &ids[2]]);
+    repo.write("o.txt", b"o\n");
+    let other = repo.commit("on other");
+    repo.git(&["switch", "-q", "main"]);
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(&repo, from.clone());
+    let mut p = plan(&l, from, &[Pick, Pick]);
+    p.lines.swap(0, 1);
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Done);
+    assert_eq!(subjects(&repo, &other), ["three", "four"]);
+    assert_eq!(repo.git(&["rev-parse", "HEAD~2"]), other);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_write_refuses_with_nothing_run() {
+    let (repo, ids) = four();
+    let from = RebaseFrom::Commit(ids[1].clone());
+    let l = list(&repo, from.clone());
+    let (writer, oplog) = repo.writer();
+    let before = repo.state();
+    let refused = async |p: &RebasePlan| run(&writer, p).await.unwrap_err().message;
+
+    let mut p = plan(&l, from.clone(), &[Reword, Pick, Pick, Pick]);
+    assert_eq!(refused(&p).await, EMPTY_MESSAGE);
+    p.lines[0].message = Some(" \n\n".into());
+    assert_eq!(refused(&p).await, EMPTY_MESSAGE);
+    let p = plan(&l, from.clone(), &[Squash, Pick, Pick, Pick]);
+    assert_eq!(
+        refused(&p).await,
+        EMPTY_MESSAGE,
+        "a squash needs the joined message"
+    );
+    let p = plan(&l, from.clone(), &[Drop, Drop, Drop, Drop]);
+    assert_eq!(refused(&p).await, NOTHING_LEFT);
+    assert_eq!(NOTHING_LEFT, "Nothing would be left.");
+    let p = plan(&l, from.clone(), &[Pick, Pick, Pick, Fixup]);
+    assert!(refused(&p).await.contains("nothing below it to join into"));
+    let p = plan(&l, from.clone(), &[Pick, Pick, Fixup, Drop]);
+    assert!(refused(&p).await.contains("nothing below it to join into"));
+
+    // What the dialog showed is no longer so.
+    assert_eq!(
+        CHANGED,
+        "The branch changed since you opened this. Open it again."
+    );
+    let mut p = plan(&l, from.clone(), &[Pick, Pick, Pick, Pick]);
+    p.lines[1].id = p.lines[0].id.clone();
+    assert_eq!(refused(&p).await, CHANGED, "an id twice");
+    let mut p = plan(&l, from.clone(), &[Pick, Pick, Pick, Pick]);
+    p.lines.pop();
+    assert_eq!(refused(&p).await, CHANGED, "an id missing");
+    let mut p = plan(&l, from.clone(), &[Pick, Pick, Pick, Pick]);
+    p.lines[3].id = ids[0].clone();
+    assert_eq!(refused(&p).await, CHANGED, "an id outside the range");
+    let mut p = plan(&l, from.clone(), &[Pick, Pick, Pick, Pick]);
+    p.lines[3].id = "-oops".into();
+    assert_eq!(refused(&p).await, CHANGED, "not an id");
+    let mut p = plan(&l, from.clone(), &[Pick, Pick, Pick, Pick]);
+    p.base = Some(ids[2].clone());
+    assert_eq!(refused(&p).await, CHANGED, "another base");
+    assert_eq!(repo.state(), before);
+
+    // The tip moved.
+    repo.write("five.txt", b"five\n");
+    repo.commit("five");
+    let p = plan(&l, from.clone(), &[Pick, Pick, Pick, Pick]);
+    assert_eq!(refused(&p).await, CHANGED);
+
+    // Uncommitted changes.
+    let l = list(&repo, from.clone());
+    repo.write("one.txt", b"changed\n");
+    let p = plan(&l, from.clone(), &[Pick, Pick, Pick, Pick, Pick]);
+    assert_eq!(refused(&p).await, UNCOMMITTED);
+    assert_eq!(UNCOMMITTED, "Commit or stash your changes first.");
+    repo.git(&["checkout", "--", "one.txt"]);
+    // An untracked file is allowed, as Git allows it.
+    repo.write("untracked.txt", b"u\n");
+    let p = plan(&l, from.clone(), &[Pick, Pick, Pick, Pick, Drop]);
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Done);
+    assert!(
+        !oplog
+            .list()
+            .iter()
+            .any(|e| e.command.contains("rebase") && e.exit_code != Some(0)),
+        "no refused plan ran Git"
+    );
+}
+
+/// `four()` plus a branch `other` from `base` that changes `two.txt` and `four.txt`:
+/// replaying `two` and `four` onto it conflicts.
+fn conflicting() -> (TestRepo, Vec<String>, String) {
+    let (repo, ids) = four();
+    repo.git(&["switch", "-q", "-c", "other", &ids[0]]);
+    repo.write("two.txt", b"other two\n");
+    repo.write("four.txt", b"other four\n");
+    let other = repo.commit("other");
+    repo.git(&["switch", "-q", "main"]);
+    (repo, ids, other)
+}
+
+fn status_of(repo: &TestRepo) -> memegit_core::read::status::Status {
+    common::status(&repo.repo()).unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_conflict_stops_and_continue_carries_on_with_every_message() {
+    let (repo, _, other) = conflicting();
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(&repo, from.clone());
+    // four: Reword (conflicts too), three: Reword, two: Pick (conflicts), one: Reword.
+    let mut p = plan(&l, from, &[Reword, Reword, Pick, Reword]);
+    p.lines[0].message = Some("four, after a stop  \n\n# kept\n".into());
+    p.lines[1].message = Some("three, after a stop\n".into());
+    p.lines[3].message = Some("one, before the stop\n".into());
+    let (writer, oplog) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    let status = status_of(&repo);
+    assert_eq!(status.in_progress, Some(OpKind::Rebase));
+    assert_eq!(
+        status.rebase_step,
+        Some(RebaseStep {
+            number: 2,
+            total: 4
+        })
+    );
+    assert_eq!(newest(&writer).undo, UndoState::InProgress(OpKind::Rebase));
+    assert_eq!(leftovers(&repo), ["rebase-merge/memegit"]);
+
+    repo.write("two.txt", b"two resolved\n");
+    writer.conflict_mark_resolved("two.txt").await.unwrap();
+    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Conflicts);
+    assert_eq!(
+        status_of(&repo).rebase_step,
+        Some(RebaseStep {
+            number: 4,
+            total: 4
+        })
+    );
+    repo.write("four.txt", b"four resolved\n");
+    writer.conflict_mark_resolved("four.txt").await.unwrap();
+    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+
+    assert_eq!(
+        subjects(&repo, &other),
+        [
+            "four, after a stop",
+            "three, after a stop",
+            "two",
+            "one, before the stop"
+        ]
+    );
+    assert_eq!(message(&repo, "HEAD"), b"four, after a stop  \n\n# kept\n");
+    assert_eq!(
+        message(&repo, "HEAD~2"),
+        b"two\n",
+        "a continued pick keeps its message"
+    );
+    assert!(leftovers(&repo).is_empty());
+    assert_eq!(status_of(&repo).rebase_step, None);
+    for entry in oplog.list() {
+        let text = format!("{}\n{}", entry.command, entry.output);
+        assert!(
+            !text.contains("after a stop") && !text.contains("before the stop"),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_conflict_in_a_joined_commit_keeps_the_joined_message() {
+    let (repo, _, other) = conflicting();
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(&repo, from.clone());
+    // four: Pick (conflicts), three: Pick, two: Squash into one (conflicts), one: Pick.
+    let mut p = plan(&l, from, &[Pick, Pick, Squash, Pick]);
+    let joined = "one and two  \n\n# both\n";
+    p.lines[3].message = Some(joined.into());
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    repo.write("two.txt", b"two resolved\n");
+    writer.conflict_mark_resolved("two.txt").await.unwrap();
+    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Conflicts);
+    // Skip `four`: its changes are left out.
+    assert_eq!(writer.op_skip().await.unwrap(), OpOutcome::Done);
+    assert_eq!(subjects(&repo, &other), ["three", "one and two"]);
+    assert_eq!(message(&repo, "HEAD~1"), joined.as_bytes());
+    assert_eq!(repo.git(&["show", "HEAD:four.txt"]), "other four");
+    assert!(leftovers(&repo).is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn abort_puts_everything_back_and_leaves_nothing() {
+    let (repo, _, _) = conflicting();
+    let before = repo.state();
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(&repo, from.clone());
+    let mut p = plan(&l, from, &[Pick, Pick, Pick, Reword]);
+    p.lines[3].message = Some("typed\n".into());
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    writer.op_abort().await.unwrap();
+    assert_eq!(repo.state(), before);
+    assert!(leftovers(&repo).is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_puts_the_branch_back_where_it_was() {
+    let (repo, ids) = four();
+    let before = repo.state();
+    let from = RebaseFrom::Commit(ids[1].clone());
+    let l = list(&repo, from.clone());
+    let mut p = plan(&l, from, &[Reword, Drop, Pick, Pick]);
+    p.lines[0].message = Some("new four\n".into());
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Done);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.state(), before);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_left_by_a_killed_run_is_found_by_its_name() {
+    let (repo, ids) = four();
+    let staging = repo.path().join(".git/memegit-rebase");
+    std::fs::create_dir(&staging).unwrap();
+    std::fs::write(staging.join("todo"), b"pick nothing\n").unwrap();
+    let from = RebaseFrom::Commit(ids[1].clone());
+    let l = list(&repo, from.clone());
+    let p = plan(&l, from, &[Pick, Pick, Drop, Pick]);
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Done);
+    assert_eq!(subjects(&repo, &ids[0]), ["four", "three", "one"]);
+    assert!(leftovers(&repo).is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn what_the_app_writes_is_readable_by_the_person_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let (repo, _, _) = conflicting();
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(&repo, from.clone());
+    let mut p = plan(&l, from, &[Reword, Pick, Pick, Pick]);
+    p.lines[0].message = Some("later\n".into());
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    let kept = repo.path().join(".git/rebase-merge/memegit");
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&kept), 0o700);
+    let files: Vec<_> = std::fs::read_dir(&kept)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1, "the todo list is gone; one message is left");
+    assert_eq!(mode(&files[0]), 0o600);
+    writer.op_abort().await.unwrap();
+}

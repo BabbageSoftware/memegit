@@ -1,0 +1,181 @@
+/**
+ * The interactive rebase dialog's plan, as pure functions over its lines: the order, an
+ * action per line, the messages typed, what joins into what, the count of commits left,
+ * why `Rebase` is disabled, and the plan sent to the core.
+ *
+ * Lines are newest first, as the graph shows them. `Squash` and `Fixup` join a line into
+ * the nearest line below it that is kept (not dropped and not itself joined), as Git
+ * joins a `squash` or `fixup` into the commit before it in its own, oldest-first list.
+ */
+import type { RebaseAction, RebaseFrom, RebaseList_Serialize as RebaseList, RebasePlan_Deserialize as RebasePlan } from "../../ipc/bindings";
+
+/** A typed message, kept with what it was typed for. */
+type Typed = { text: string; key: string };
+
+export type Line = {
+  id: string;
+  shortId: string;
+  subject: string;
+  /** The commit's own message. */
+  message: string;
+  action: RebaseAction;
+  /** The message typed in this line's field: a reword's, or a joined one's (`key` says which joining). */
+  typed: Typed | null;
+};
+
+/** What a line is to the others. */
+export type Info = {
+  /** The line this one joins into (Squash, Fixup), or null (none below to join into, or not joined). */
+  joinsInto: number | null;
+  /** The lines joined into this one, oldest first. */
+  joined: number[];
+};
+
+export const ACTIONS: RebaseAction[] = ["Pick", "Reword", "Squash", "Fixup", "Drop"];
+
+export const NOTHING_LEFT = "Nothing would be left.";
+export const EMPTY_MESSAGE = "A reworded or squashed commit needs a message.";
+export const UNCHANGED = "Nothing would change: choose an action or move a line first.";
+
+export function initialLines(list: RebaseList): Line[] {
+  return list.commits.map((c) => ({ id: c.id, shortId: c.short_id, subject: c.subject, message: c.message, action: "Pick", typed: null }));
+}
+
+/** `lines` with line `i` moved one place up (`-1`) or down (`1`); the same array when it cannot move. */
+export function move(lines: Line[], i: number, by: -1 | 1): Line[] {
+  const to = i + by;
+  if (to < 0 || to >= lines.length) return lines;
+  return moveTo(lines, i, to);
+}
+
+/** `lines` with line `from` taken out and put back at `to`. */
+export function moveTo(lines: Line[], from: number, to: number): Line[] {
+  if (from === to || to < 0 || to >= lines.length) return lines;
+  const next = [...lines];
+  const [line] = next.splice(from, 1);
+  next.splice(to, 0, line);
+  return next;
+}
+
+export function setAction(lines: Line[], i: number, action: RebaseAction): Line[] {
+  return lines.map((l, j) => (j === i ? { ...l, action } : l));
+}
+
+/** `lines` with `text` typed in line `i`'s message field (its reword or its joined message, whichever it shows). */
+export function setMessage(lines: Line[], i: number, text: string): Line[] {
+  const key = fieldKey(lines, i);
+  return lines.map((l, j) => (j === i ? { ...l, typed: { text, key } } : l));
+}
+
+/** What each line is to the others; walked oldest first, as Git reads its list. */
+export function lineInfo(lines: Line[]): Info[] {
+  const info: Info[] = lines.map(() => ({ joinsInto: null, joined: [] }));
+  let target: number | null = null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const action = lines[i].action;
+    if (action === "Drop") continue;
+    if (action === "Pick" || action === "Reword") {
+      target = i;
+      continue;
+    }
+    if (target !== null) {
+      info[i].joinsInto = target;
+      info[target].joined.push(i);
+    }
+  }
+  return info;
+}
+
+/** Whether lines are squashed into line `i`: its field then holds the joined message. */
+function squashedInto(lines: Line[], info: Info[], i: number): boolean {
+  return info[i].joined.some((j) => lines[j].action === "Squash");
+}
+
+/** Which message line `i`'s field is for: a joined one (who joins), a reword, or none. */
+function fieldKey(lines: Line[], i: number, info = lineInfo(lines)): string {
+  if (lines[i].action === "Drop" || info[i].joinsInto !== null || lines[i].action === "Squash" || lines[i].action === "Fixup") return "";
+  if (squashedInto(lines, info, i)) return `join:${info[i].joined.filter((j) => lines[j].action === "Squash").map((j) => lines[j].id).join(",")}`;
+  return lines[i].action === "Reword" ? "reword" : "";
+}
+
+/** Git's own joining of the messages of line `i` and the lines squashed into it (fixups left out), oldest first. */
+export function joinedDefault(lines: Line[], i: number, info = lineInfo(lines)): string {
+  const parts = [i, ...info[i].joined.filter((j) => lines[j].action === "Squash")].map((j) => lines[j].message.replace(/\s+$/, ""));
+  return `${parts.join("\n\n")}\n`;
+}
+
+/**
+ * The message line `i` gets, as its field shows it: the joined message when lines are
+ * squashed into it, a reword's message, or null when it keeps its own.
+ */
+export function messageOf(lines: Line[], i: number, info = lineInfo(lines)): string | null {
+  const key = fieldKey(lines, i, info);
+  if (key === "") return null;
+  const typed = lines[i].typed;
+  if (typed && typed.key === key) return typed.text;
+  return key === "reword" ? lines[i].message : joinedDefault(lines, i, info);
+}
+
+/** Whether a message was typed and differs from what the field started with. */
+export function edited(lines: Line[]): boolean {
+  const info = lineInfo(lines);
+  return lines.some((l, i) => {
+    const key = fieldKey(lines, i, info);
+    if (key === "" || !l.typed || l.typed.key !== key) return false;
+    return l.typed.text !== (key === "reword" ? l.message : joinedDefault(lines, i, info));
+  });
+}
+
+/** How many commits there will be afterwards. */
+export function resultCount(lines: Line[]): number {
+  return lines.filter((l) => l.action === "Pick" || l.action === "Reword").length;
+}
+
+export function resultText(lines: Line[]): string {
+  const n = resultCount(lines);
+  if (n === 0) return NOTHING_LEFT;
+  return `Result: ${n} ${n === 1 ? "commit" : "commits"}.`;
+}
+
+/** Whether `lines` differ from the list as read; replaying onto a reference is a change by itself. */
+export function changed(list: RebaseList, lines: Line[], onto: boolean): boolean {
+  if (onto) return true;
+  return lines.some((l, i) => l.id !== list.commits[i].id || l.action !== "Pick");
+}
+
+/** Why `Rebase` is disabled, or null. */
+export function blocker(list: RebaseList, lines: Line[], onto: boolean): string | null {
+  if (resultCount(lines) === 0) return NOTHING_LEFT;
+  const info = lineInfo(lines);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i];
+    if ((l.action === "Squash" || l.action === "Fixup") && info[i].joinsInto === null) return `Commit ${l.shortId} has nothing below it to join into.`;
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const m = messageOf(lines, i, info);
+    if (m !== null && m.trim() === "") return EMPTY_MESSAGE;
+  }
+  if (!changed(list, lines, onto)) return UNCHANGED;
+  return null;
+}
+
+/** What `Rebase` sends: the lines newest first, each message as typed, byte for byte. */
+export function toPlan(list: RebaseList, from: RebaseFrom, lines: Line[]): RebasePlan {
+  const info = lineInfo(lines);
+  return {
+    from,
+    tip: list.tip,
+    base: list.base,
+    lines: lines.map((l, i) => ({ id: l.id, action: l.action, message: messageOf(lines, i, info) })),
+  };
+}
+
+/** The warning line: how many listed commits a remote-tracking branch already has, and the first such branch. */
+export function warningText(list: RebaseList): string | null {
+  const n = list.commits.filter((c) => (c.remote ?? null) !== null).length;
+  const name = list.published_on ?? null;
+  if (n === 0 || name === null) return null;
+  return n === 1
+    ? `1 of these commits is already on ${name}. Rewriting it means a force push.`
+    : `${n} of these commits are already on ${name}. Rewriting them means a force push.`;
+}
