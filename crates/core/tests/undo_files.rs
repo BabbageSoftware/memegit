@@ -745,6 +745,78 @@ async fn a_discard_that_outgrew_its_promise_is_refused_and_changes_nothing() {
     );
 }
 
+/// B1: a write queued while the confirmation was open runs first; the promise the
+/// confirmation was given still holds for the discard it was given for.
+#[tokio::test]
+async fn a_promise_outlives_a_write_that_ran_while_its_confirmation_was_open() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("two.bin", &[1u8; 2048]);
+    repo.write("a.txt", b"changed\n");
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::Discard {
+        paths: paths(&["two.bin"]),
+    };
+    assert!(writer.undo_cover(request).await.unwrap().undoable);
+    // The queued write, then the copy no longer fits.
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+    writer.set_copy_limit(1024);
+    let before = repo.state();
+    let err = writer.discard(&paths(&["two.bin"])).await.unwrap_err();
+    assert!(err.message.starts_with(NO_RECORD), "{err:?}");
+    assert_eq!(repo.state(), before);
+}
+
+/// B1: a promise is checked against the state the discard would be filed with: an
+/// operation that stopped after the confirmation (a queued merge) makes the discard not
+/// undoable, so it is refused.
+#[tokio::test]
+async fn a_promised_discard_is_refused_when_an_operation_started_after_the_confirmation() {
+    let repo = diverged();
+    repo.write("c.txt", b"untracked\n");
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::Discard {
+        paths: paths(&["c.txt"]),
+    };
+    assert!(writer.undo_cover(request).await.unwrap().undoable);
+    writer
+        .merge("other", memegit_core::write::FastForward::Never)
+        .await
+        .unwrap();
+    let before = repo.state();
+    let err = writer.discard(&paths(&["c.txt"])).await.unwrap_err();
+    assert_eq!(
+        err.message,
+        format!("{NO_RECORD} A merge is in progress."),
+        "{err:?}"
+    );
+    assert_eq!(repo.state(), before);
+}
+
+/// A promise is used once: the next discard of the same file, with no confirmation
+/// asked again, is not held to it.
+#[tokio::test]
+async fn a_promise_holds_for_one_write_only() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("base");
+    repo.write("one.bin", &[1u8; 16]);
+    let (writer, _) = repo.writer();
+    let request = CoverRequest::Discard {
+        paths: paths(&["one.bin"]),
+    };
+    assert!(writer.undo_cover(request).await.unwrap().undoable);
+    writer.discard(&paths(&["one.bin"])).await.unwrap();
+    repo.write("one.bin", &[1u8; 2048]);
+    writer.set_copy_limit(1024);
+    writer.discard(&paths(&["one.bin"])).await.unwrap();
+    assert_eq!(
+        newest(&writer).undo,
+        UndoState::Cannot(CannotUndo::TooLarge { megabytes: 1 })
+    );
+}
+
 /// A file that cannot be read: the confirmation is told beforehand that the discard cannot
 /// be undone, and the refusal names the file.
 #[tokio::test(flavor = "current_thread")]

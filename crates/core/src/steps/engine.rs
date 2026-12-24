@@ -618,7 +618,7 @@ impl RepoWriter {
     /// Whether the write a confirmation asks about will be undoable: no while an operation
     /// is in progress or in a sparse checkout or split index; a discard's or hard reset's
     /// copy set must fit the limit. A yes is remembered as the promise the confirmation
-    /// made, until the next step records.
+    /// made, until the write it covers runs.
     pub async fn undo_cover(&self, request: CoverRequest) -> Result<Cover> {
         let repo = self.repo().clone();
         let (limit, file_limit) = (self.steps.store.limit(), self.steps.store.file_limit());
@@ -641,7 +641,7 @@ impl RepoWriter {
             }
         })
         .await??;
-        self.steps.store.promise(cover.undoable.then_some(request));
+        self.steps.store.promise(request, cover.undoable);
         Ok(cover)
     }
 

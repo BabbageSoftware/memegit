@@ -11,6 +11,7 @@ use crate::steps::record::{self, Before, Record, records_run, refuses_without_re
 use crate::steps::scope::{self, MainRule, StepScope};
 use crate::steps::spec::{self, StepArgs, StepSpec, main_keys};
 use crate::steps::{ANOTHER_PROGRAM, CannotUndo, Step, StepKind, UndoState, files, refs};
+use crate::write::history_ops::op_name;
 use crate::write::runner::epoch_ms;
 use crate::write::{CancelToken, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Result};
@@ -166,28 +167,17 @@ impl RepoWriter {
         }
 
         let record_clock = Instant::now();
+        // What a confirmation was promised holds for the write it was given for only.
+        let promised = self.steps.store.redeem(&spec);
         let (store, kept, at) = (self.steps.store.clone(), spec.clone(), repo.clone());
-        let before = blocking(move || record::before(&kept, number, &at, &store)).await?;
+        let before =
+            blocking(move || record::before(&kept, number, &at, &store, promised)).await?;
         let mut record_cost = record_clock.elapsed();
-        // What a confirmation was promised held for this write only.
-        self.steps.store.promise(None);
-        if let Some(cause) = &before.failed
-            && refuses_without_record(spec.kind)
-        {
+        if let Some(refusal) = refusal(spec.kind, promised, &before) {
             if closed_outside {
                 self.steps.notify();
             }
-            let detail = match &cause.detail {
-                Some(detail) => format!("{}\n{detail}", cause.message),
-                None => cause.message.clone(),
-            };
-            // The cause, as a second sentence, names the file the copy could not read.
-            return Err(CoreError {
-                kind: ErrorKind::Io,
-                message: format!("{NO_RECORD} {}", cause.message),
-                detail: Some(detail),
-                log_entry: None,
-            });
+            return Err(refusal);
         }
 
         let title = spec::title(
@@ -334,7 +324,6 @@ impl RepoWriter {
         body: impl AsyncFnOnce(&WriteTurn<'_>) -> Result<T>,
         clock: Instant,
     ) -> Result<T> {
-        self.steps.store.promise(None);
         let scope = Arc::new(StepScope::joined(join.number));
         let result = scope::with(scope.clone(), body(&turn)).await;
         let ok = result.is_ok();
@@ -383,6 +372,43 @@ impl RepoWriter {
         self.steps.notify();
         result
     }
+}
+
+/// Why a write is refused before it runs, if it is: what undo needs could not be kept
+/// for a kind whose confirmation may have promised undo, or a promised write would not be
+/// undoable after all (an operation stopped, or undo became unsupported, after the
+/// confirmation).
+fn refusal(kind: StepKind, promised: bool, before: &Before) -> Option<CoreError> {
+    if let Some(cause) = &before.failed {
+        if !refuses_without_record(kind) {
+            return None;
+        }
+        let detail = match &cause.detail {
+            Some(detail) => format!("{}\n{detail}", cause.message),
+            None => cause.message.clone(),
+        };
+        // The cause, as a second sentence, names the file the copy could not read.
+        return Some(CoreError {
+            kind: ErrorKind::Io,
+            message: format!("{NO_RECORD} {}", cause.message),
+            detail: Some(detail),
+            log_entry: None,
+        });
+    }
+    if !promised {
+        return None;
+    }
+    let why = match (before.record.in_progress, before.unsupported) {
+        (Some(op), _) => format!("A {} is in progress.", op_name(op)),
+        (None, true) => "Undo is not supported in this repository.".to_string(),
+        (None, false) => return None,
+    };
+    Some(CoreError {
+        kind: ErrorKind::Io,
+        message: format!("{NO_RECORD} {why}"),
+        detail: None,
+        log_entry: None,
+    })
 }
 
 /// What the recorders said about a step.

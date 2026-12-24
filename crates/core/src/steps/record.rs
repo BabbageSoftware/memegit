@@ -120,11 +120,11 @@ pub(crate) struct UndoStore {
     dir: PathBuf,
     limit: AtomicU64,
     file_limit: AtomicU32,
-    /// The write a confirmation asked [`RepoWriter::undo_cover`] about and was told it
-    /// can undo; cleared once any step has recorded.
+    /// The writes confirmations asked [`RepoWriter::undo_cover`] about and were told they
+    /// can undo, oldest first; each is used by the one write it covers.
     ///
     /// [`RepoWriter::undo_cover`]: crate::write::RepoWriter::undo_cover
-    promised: Mutex<Option<CoverRequest>>,
+    promised: Mutex<Vec<CoverRequest>>,
 }
 
 /// A name for a writer's own folder: this process's id, then 12 random hex digits.
@@ -156,7 +156,7 @@ impl UndoStore {
             root,
             limit: AtomicU64::new(MAX_COPY_BYTES),
             file_limit: AtomicU32::new(MAX_COPY_FILES),
-            promised: Mutex::new(None),
+            promised: Mutex::new(Vec::new()),
         }
     }
 
@@ -248,19 +248,33 @@ impl UndoStore {
         }
     }
 
-    /// Remembers what a confirmation was promised (`None` forgets it).
-    pub(crate) fn promise(&self, request: Option<CoverRequest>) {
-        *self.promised.lock().unwrap_or_else(|e| e.into_inner()) = request;
+    /// Remembers a confirmation's answer for `request`: a yes is kept as a promise, in
+    /// place of any earlier answer to the same question; a no forgets that earlier one.
+    /// Writes that run while the confirmation is open leave the promise alone.
+    pub(crate) fn promise(&self, request: CoverRequest, undoable: bool) {
+        let mut promised = self.promised.lock().unwrap_or_else(|e| e.into_inner());
+        promised.retain(|kept| *kept != request);
+        if undoable {
+            promised.push(request);
+            if promised.len() > MAX_PROMISES {
+                promised.remove(0);
+            }
+        }
     }
 
-    /// The write a confirmation was told it can undo, if no step has recorded since.
-    pub(crate) fn promised(&self) -> Option<CoverRequest> {
-        self.promised
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    /// Whether a confirmation promised undo for this write; the promises it uses are
+    /// forgotten, so each holds for one write.
+    pub(crate) fn redeem(&self, spec: &StepSpec) -> bool {
+        let mut promised = self.promised.lock().unwrap_or_else(|e| e.into_inner());
+        let before = promised.len();
+        promised.retain(|kept| !files::promise_covers(kept, spec));
+        promised.len() != before
     }
 }
+
+/// The most promises kept at once: one per confirmation that can be open, and a few
+/// left by confirmations that were cancelled.
+const MAX_PROMISES: usize = 8;
 
 /// Whether a kind records references and files (not those with nothing to undo, nor a
 /// continue, skip or abort, which join the open step).
@@ -330,8 +344,15 @@ pub(crate) struct Before {
 }
 
 /// Records HEAD, the operation in progress and, for kinds that record, what the kind's
-/// recorders keep. Never fails: a failure is in [`Before::failed`].
-pub(crate) fn before(spec: &StepSpec, number: u32, repo: &Repo, store: &UndoStore) -> Before {
+/// recorders keep; `promised`: a confirmation promised undo for this write. Never fails:
+/// a failure is in [`Before::failed`].
+pub(crate) fn before(
+    spec: &StepSpec,
+    number: u32,
+    repo: &Repo,
+    store: &UndoStore,
+    promised: bool,
+) -> Before {
     let in_progress = in_progress(repo.git_dir());
     let read = repo
         .gix_for_read()
@@ -359,7 +380,7 @@ pub(crate) fn before(spec: &StepSpec, number: u32, repo: &Repo, store: &UndoStor
     }
     let kept = refs::record(spec, &head, repo).and_then(|refs| {
         store.ensure()?;
-        let files = files::record_before(spec, number, repo, store)?;
+        let files = files::record_before(spec, number, repo, store, promised)?;
         Ok((refs, files))
     });
     match kept {

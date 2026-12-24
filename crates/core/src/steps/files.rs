@@ -142,6 +142,7 @@ pub(crate) fn record_before(
     number: u32,
     repo: &Repo,
     store: &UndoStore,
+    promised: bool,
 ) -> Result<Recorded<FilesRecord>> {
     let mut record = FilesRecord::default();
     let mut cannot = None;
@@ -193,7 +194,7 @@ pub(crate) fn record_before(
                 record.content = saved;
             }
             outgrew @ (Content::TooLarge(_) | Content::TooManyFiles(_))
-                if promise_covers(store.promised(), spec) =>
+                if promised =>
             {
                 let message = match outgrew {
                     Content::TooManyFiles(files) => format!(
@@ -1808,18 +1809,18 @@ fn target_commit(gix: &gix::Repository, oid: &str) -> Option<ObjectId> {
 
 /// Whether the write a confirmation was promised undo for is this one: a discard of a
 /// subset of the paths asked about, or a hard reset to the commit asked about.
-fn promise_covers(promised: Option<CoverRequest>, spec: &StepSpec) -> bool {
+pub(crate) fn promise_covers(promised: &CoverRequest, spec: &StepSpec) -> bool {
     match (promised, spec.kind, &spec.args) {
         (
-            Some(CoverRequest::Discard { paths: asked }),
+            CoverRequest::Discard { paths: asked },
             StepKind::Discard,
             StepArgs::Paths(paths),
         ) => paths.iter().all(|path| asked.contains(path)),
         (
-            Some(CoverRequest::ResetHard { oid: asked }),
+            CoverRequest::ResetHard { oid: asked },
             StepKind::ResetHard,
             StepArgs::Reset { oid },
-        ) => asked == *oid,
+        ) => asked == oid,
         _ => false,
     }
 }
