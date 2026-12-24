@@ -7,7 +7,7 @@ mod common;
 use common::{TestRepo, newest};
 use memegit_core::steps::{CannotUndo, StepKind, UndoState};
 use memegit_core::write::CancelToken;
-use memegit_core::write::pull_ops::{PrFetch, pr_branch};
+use memegit_core::write::pull_ops::{PrFetch, not_fetched, pr_branch};
 use memegit_core::{CoreError, ErrorKind};
 
 /// A bare remote with `main` and a pull request's head at `refs/pull/7/head` (one commit
@@ -163,6 +163,43 @@ async fn the_remotes_branches_are_fetched_as_the_toolbars_fetch_does() {
     assert!(
         logged.ends_with("fetch --prune --progress -- origin"),
         "{logged}"
+    );
+}
+
+/// A listed remote whose name is outside the remote-name rule (Git allows `@`): fetched,
+/// but its name is kept in no record or title; a name not listed that could hold a secret
+/// is not quoted in the refusal.
+#[tokio::test(flavor = "current_thread")]
+async fn a_remote_name_outside_the_rule_is_not_kept_or_quoted() {
+    let (remote, local, _head) = with_pull_head();
+    local.git(&["remote", "add", "tok@en", &remote.url()]);
+    let (writer, _) = local.writer();
+    let never = CancelToken::new();
+    writer
+        .pr_fetch(None, "tok@en", PrFetch::Remote, |_| {}, &never)
+        .await
+        .unwrap();
+    assert!(local.try_git(&["rev-parse", "--verify", "-q", "refs/remotes/tok@en/main"]));
+    assert_eq!(newest(&writer).title, "Fetch a remote");
+    let err = writer
+        .pr_fetch(None, "ghp_made_up@x", PrFetch::Remote, |_| {}, &never)
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, "There is no remote with that name.");
+}
+
+/// A checkout's "not fetched" refusal quotes a remote's name only when it could not hold
+/// a secret.
+#[test]
+fn the_not_fetched_sentence_quotes_only_a_name_that_holds_no_secret() {
+    assert_eq!(
+        not_fetched("origin", "feature/x"),
+        "origin/feature/x is not fetched. Fetch origin, then try again."
+    );
+    assert_eq!(
+        not_fetched("tok@en", "feature/x"),
+        "The branch feature/x of this pull request is not fetched. Fetch its remote, then try \
+         again."
     );
 }
 

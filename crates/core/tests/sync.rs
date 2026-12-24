@@ -1020,6 +1020,29 @@ async fn head_and_names_not_listed_are_never_deleted() {
     assert!(has_ref(&origin, "refs/heads/main"));
 }
 
+/// A listed remote whose name could hold a secret (Git allows `@`): the delete's refusals
+/// name the branch only, never the remote, and the step keeps no remote name.
+#[tokio::test(flavor = "current_thread")]
+async fn a_delete_refusal_never_quotes_a_remote_name_that_could_hold_a_secret() {
+    let origin = remote_with_commit();
+    push_from_elsewhere(&origin, "x", "g.txt", b"g\n");
+    let local = TestRepo::clone_from(&origin);
+    local.git(&["remote", "add", "tok@en", &origin.url()]);
+    local.git(&["fetch", "-q", "tok@en"]);
+    let main = tip(&local, "refs/remotes/tok@en/main");
+    let (writer, _) = local.writer();
+    let never = CancelToken::new();
+    for name in ["HEAD", "gone", "x"] {
+        let err = writer
+            .delete_remote_branch(None, "tok@en", name, &main, ignore(), &never)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{name}");
+        assert!(!err.message.contains("tok@en"), "{name}: {}", err.message);
+        assert_eq!(newest(&writer).title, "Delete a remote branch", "{name}");
+    }
+}
+
 /// A name the interface sent that is not a branch name is never quoted back, nor kept in
 /// the step's title.
 #[tokio::test(flavor = "current_thread")]

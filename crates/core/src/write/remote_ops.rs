@@ -358,12 +358,7 @@ impl RepoWriter {
         let spec = StepSpec {
             kind: StepKind::Fetch,
             args: StepArgs::Remote {
-                // Only a name inside the rule, which holds no password or token.
-                name: if is_remote_name(remote) {
-                    remote.into()
-                } else {
-                    String::new()
-                },
+                name: kept_remote(remote),
             },
         };
         self.step_cancellable(spec, cancel, async |turn| {
@@ -748,12 +743,7 @@ impl RepoWriter {
         let spec = StepSpec {
             kind: StepKind::DeleteRemoteBranch,
             args: StepArgs::RemoteBranch {
-                // Only names inside the rules, which hold no password or token.
-                remote: if is_remote_name(remote) {
-                    remote.into()
-                } else {
-                    String::new()
-                },
+                remote: kept_remote(remote),
                 name: if crate::is_branch_name(name) {
                     name.into()
                 } else {
@@ -764,23 +754,45 @@ impl RepoWriter {
         self.step_cancellable(spec, cancel, async |turn| {
             let remotes = remote_names(turn, cancel).await?;
             listed_remote(&remotes, remote)?;
+            // A listed name that could hold a secret is not quoted, as `listed_remote` and
+            // the fetch's sentences do: `that remote` in its place.
+            let secret = may_hold_a_secret(remote);
+            let on = if secret { "that remote" } else { remote };
+            // `REMOTE/NAME` at the start of a sentence.
+            let full = if secret {
+                format!("The branch {name} on that remote")
+            } else {
+                format!("{remote}/{name}")
+            };
             if name == "HEAD" {
-                return Err(refused(format!(
-                    "{remote}/HEAD only points at the remote's default branch, so it is not \
-                     deleted."
-                )));
+                return Err(refused(if secret {
+                    "HEAD only points at the remote's default branch, so it is not deleted."
+                        .to_string()
+                } else {
+                    format!(
+                        "{remote}/HEAD only points at the remote's default branch, so it is \
+                         not deleted."
+                    )
+                }));
             }
             let gone = || {
-                refused(format!(
-                    "There is no branch {remote}/{name} now: it may have been deleted already. \
-                     Fetch to see the remote's branches."
-                ))
+                refused(if secret {
+                    format!(
+                        "There is no branch {name} on that remote now: it may have been deleted \
+                         already. Fetch to see the remote's branches."
+                    )
+                } else {
+                    format!(
+                        "There is no branch {remote}/{name} now: it may have been deleted \
+                         already. Fetch to see the remote's branches."
+                    )
+                })
             };
             // A name outside the branch-name rule is never quoted: it is not a value the
             // core has checked.
             if !crate::is_branch_name(name) {
                 return Err(refused(format!(
-                    "There is no such branch on {remote} now: it may have been deleted \
+                    "There is no such branch on {on} now: it may have been deleted \
                      already. Fetch to see the remote's branches."
                 )));
             }
@@ -802,7 +814,7 @@ impl RepoWriter {
             };
             if !is_object_id(seen_oid) || seen_oid != now {
                 return Err(refused(format!(
-                    "{remote}/{name} has moved since you looked at it (it is at {} now). Look \
+                    "{full} has moved since you looked at it (it is at {} now). Look \
                      at it again, then delete it if you still want to.",
                     &now[..now.len().min(7)]
                 )));
@@ -837,7 +849,7 @@ impl RepoWriter {
                 Some(PushStatus::StaleLease) => CoreError {
                     kind: ErrorKind::GitFailed,
                     message: format!(
-                        "{remote}/{name} was not deleted: it has moved on the server since the \
+                        "{full} was not deleted: it has moved on the server since the \
                          last fetch. Fetch, look at what changed, and decide again."
                     ),
                     detail: err.detail,
@@ -866,12 +878,7 @@ impl RepoWriter {
         let spec = StepSpec {
             kind: StepKind::RemoteAdd,
             args: StepArgs::RemoteAdd {
-                // Only a name inside the rule, which holds no password or token.
-                name: if is_remote_name(name) {
-                    name.into()
-                } else {
-                    String::new()
-                },
+                name: kept_remote(name),
                 // Only an accepted address, which holds no password or token.
                 url: remote.as_ref().map(|r| r.url.clone()).unwrap_or_default(),
             },
@@ -922,12 +929,7 @@ impl RepoWriter {
         let spec = StepSpec {
             kind: StepKind::RemoteSetActive,
             args: StepArgs::RemoteSetActive {
-                // Only a name inside the rule, which holds no password or token.
-                name: if is_remote_name(name) {
-                    name.into()
-                } else {
-                    String::new()
-                },
+                name: kept_remote(name),
             },
         };
         self.step(spec, async |turn| {
@@ -1029,6 +1031,17 @@ pub(crate) fn is_remote_name(name: &str) -> bool {
         && !name.ends_with(".lock")
         && !name.contains("..")
         && !name.eq_ignore_ascii_case("HEAD")
+}
+
+/// `name` as a step's record keeps it (and so its title): as given when inside the
+/// remote-name rule ([`is_remote_name`]), which holds no password or token; else empty.
+/// Every step that names a remote keeps it through this one rule.
+pub(crate) fn kept_remote(name: &str) -> String {
+    if is_remote_name(name) {
+        name.into()
+    } else {
+        String::new()
+    }
 }
 
 /// Whether a refused name is not quoted back: longer than [`SHOWN_NAME_CHARS`], or with

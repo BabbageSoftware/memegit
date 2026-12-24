@@ -32,7 +32,7 @@ use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::history_ops::refused;
 use crate::write::remote_ops::{
     ACTIVE_REMOTE_KEY, GithubRemote, active_remote, check_remote_name, choose_active_remote,
-    is_remote_name, may_hold_a_secret, remote_names,
+    is_remote_name, kept_remote, may_hold_a_secret, remote_names,
 };
 use crate::write::{CancelToken, GitCmd, RepoWriter, WriteTurn};
 use crate::{Repo, Result};
@@ -248,16 +248,6 @@ pub(crate) fn shown(name: &str) -> String {
     }
 }
 
-/// `name` as a step keeps it: as given when inside the remote-name rule (which holds no
-/// password or token), else empty.
-fn kept(name: &str) -> String {
-    if is_remote_name(name) {
-        name.into()
-    } else {
-        String::new()
-    }
-}
-
 /// Refuses, before Git writes anything, unless remote `name` is one `git remote` lists
 /// (byte for byte), does not start with `-`, and is set up in this repository's own
 /// configuration file and nowhere else; the configured remotes, from `git remote`.
@@ -329,8 +319,8 @@ impl RepoWriter {
         let spec = StepSpec {
             kind: StepKind::RemoteRename,
             args: StepArgs::RemoteRename {
-                old: kept(old),
-                new: kept(new),
+                old: kept_remote(old),
+                new: kept_remote(new),
             },
         };
         self.step(spec, async |turn| {
@@ -407,7 +397,9 @@ impl RepoWriter {
         let remote = GithubRemote::parse(address);
         let spec = StepSpec {
             kind: StepKind::RemoteSetAddress,
-            args: StepArgs::Remote { name: kept(name) },
+            args: StepArgs::Remote {
+                name: kept_remote(name),
+            },
         };
         self.step(spec, async |turn| {
             let remote = remote?;
@@ -450,7 +442,9 @@ impl RepoWriter {
     pub async fn remote_remove(&self, name: &str, confirmed: &RemoteLook) -> Result<()> {
         let spec = StepSpec {
             kind: StepKind::RemoteRemove,
-            args: StepArgs::Remote { name: kept(name) },
+            args: StepArgs::Remote {
+                name: kept_remote(name),
+            },
         };
         self.step(spec, async |turn| {
             configured(turn, name).await?;

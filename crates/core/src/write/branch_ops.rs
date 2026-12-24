@@ -12,7 +12,7 @@ use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::history_ops::{commit_id, refused, revision_arg};
 use crate::write::remote_ops::{
-    find_branch, is_remote_name, kept_branch, listed_remote, remote_names, tracking_ref,
+    find_branch, kept_branch, kept_remote, listed_remote, remote_names, tracking_ref,
 };
 use crate::write::worktree_ops::checked_out_elsewhere;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
@@ -175,11 +175,7 @@ impl RepoWriter {
             args: StepArgs::Upstream {
                 branch: kept_branch(self.repo(), branch),
                 // Only names inside the rules, which hold no password or token.
-                remote: if is_remote_name(remote) {
-                    remote.into()
-                } else {
-                    String::new()
-                },
+                remote: kept_remote(remote),
                 name: if is_branch_name(name) {
                     name.into()
                 } else {
