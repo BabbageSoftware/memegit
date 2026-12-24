@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "../layout/viewState";
 import type { FileDiff_Serialize, HeadState, Status_Serialize } from "../../ipc/bindings";
 
@@ -62,6 +62,7 @@ import { CommitBox, forgetCommitDraft } from "./CommitBox";
 import { useState } from "react";
 import { BottomPanel } from "../layout/BottomPanel";
 import { resetBottomPanel } from "../layout/panelState";
+import { loadEditor } from "../diff/editorChunk";
 
 const HEAD = "h".repeat(40);
 
@@ -135,6 +136,12 @@ async function show(head: HeadState | null = { Branch: "main" }) {
   );
   await settle();
 }
+
+// The diff's editor is shown only once the editors' chunk is in (`editorChunk.ts`), and
+// that chunk holds more than the stand-in above: the conflict editor's workbench and
+// CodeMirror. Loaded here, before any test, the stand-in is there as soon as a diff is
+// shown; otherwise the first test to show one races that load, and loses it under load.
+beforeAll(() => loadEditor());
 
 beforeEach(() => {
   vi.clearAllMocks();

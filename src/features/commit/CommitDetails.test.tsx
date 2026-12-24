@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { resetViews } from "../layout/viewState";
 import type { CommitDetails_Serialize, FileDiff_Serialize } from "../../ipc/bindings";
 
@@ -23,6 +23,7 @@ import { useState } from "react";
 import { BottomPanel } from "../layout/BottomPanel";
 import { resetBottomPanel } from "../layout/panelState";
 import { CommitDetails } from "./CommitDetails";
+import { loadEditor } from "../diff/editorChunk";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -60,6 +61,10 @@ function deferred<T>() {
 }
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+
+// The editors' chunk (the stand-in above, the conflict workbench and CodeMirror) is in
+// before any test, so no test races its first load (`changes.test.tsx` says more).
+beforeAll(() => loadEditor());
 
 beforeEach(() => {
   vi.clearAllMocks();
