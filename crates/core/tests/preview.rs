@@ -83,6 +83,10 @@ const TESTED: &[PreviewKey] = &[
     PreviewKey::TakeTheirs,
     PreviewKey::TakeDeletion,
     PreviewKey::MarkResolved,
+    // tests/merge_tool.rs (its own binary, so the core's in-process read of the settings
+    // never sees the person's own): a_tool_that_resolves_…, a_backup_is_kept_…
+    PreviewKey::MergeTool,
+    PreviewKey::MergeToolNoBackup,
     // undo_operations_run_their_templates
     PreviewKey::UndoMoveBranch,
     PreviewKey::UndoMoveDetached,

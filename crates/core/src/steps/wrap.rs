@@ -34,6 +34,7 @@ fn stage_family(kind: StepKind) -> bool {
             | StepKind::TakeOurs
             | StepKind::TakeTheirs
             | StepKind::MarkResolved
+            | StepKind::MergeTool
     )
 }
 
@@ -449,7 +450,8 @@ fn first_state(
     {
         return cannot(CannotUndo::MadeDuringOperation(op));
     }
-    if !ok && unchanged {
+    // A merge tool closed without changing anything: nothing for Cmd+Z to stop at.
+    if (!ok || kind == StepKind::MergeTool) && unchanged {
         return cannot(CannotUndo::NothingToUndo);
     }
     if opens_operation(kind)

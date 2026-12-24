@@ -41,6 +41,9 @@
  * not even its undo, is lost). The choice of view is kept for the session
  * (`conflictView.ts`); the view is not offered when the file cannot be shown as text
  * here or neither side can be.
+ *
+ * A merge tool: `Open in TOOL` when Git's settings name one (`MergeToolButton.tsx`), in
+ * the bar of both views.
  */
 import { Suspense, useEffect, useRef, useState } from "react";
 import { commands, type ConflictSide, type ConflictSides, type OpKind, type RepoId } from "../../ipc/bindings";
@@ -58,6 +61,7 @@ import { dropDraft, getDraft, hasSavedEdits, setDraft, setLiveEdits, setSavedEdi
 import type { Block } from "./blocks";
 import { conflictView, setConflictView } from "./conflictView";
 import { conflictLabels } from "./labels";
+import { MergeToolButton } from "./MergeToolButton";
 
 type Props = {
   repoId: RepoId;
@@ -102,6 +106,8 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   const [view, setView] = useState(conflictView);
   const [sides, setSides] = useState<Sides>({ k: "idle" });
   const [chosen, setChosen] = useState<Chosen | null>(null);
+  // What came of the last run of the merge tool.
+  const [toolNote, setToolNote] = useState<string | null>(null);
   const editor = useRef<TextHandle>(null);
   const dirtyNow = useRef(false);
   const diskChangedNow = useRef(false);
@@ -531,6 +537,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           {viewButton("side", "Side by side")}
         </span>
         <span className="flex shrink-0 items-center gap-1">
+          <MergeToolButton repoId={repoId} path={path} edited={() => dirtyNow.current} ask={ask} onNote={setToolNote} className={button} />
           {phase.k !== "reading" && takeButtons}
           {phase.k === "text" && (
             <>
@@ -571,6 +578,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
             deleted the file, there are no markers: take the side you want.
           </>
         )}
+        {toolNote && <span className="block">{toolNote}</span>}
         {phase.k === "text" && phase.note && <span className="block text-warn">{phase.note}</span>}
         {phase.k === "text" && diskChanged && !phase.note && (
           <span className="block text-danger">

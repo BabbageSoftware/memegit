@@ -1,0 +1,222 @@
+// The conflict editor's `Open in TOOL`: shown only when Git's settings name a merge tool,
+// the question over unsaved edits, `Waiting for TOOL…` with `Stop`, and the re-read after.
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+const commands = vi.hoisted(() => ({
+  stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
+  undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
+  fileRead: vi.fn(),
+  fileWrite: vi.fn(),
+  conflictMarkResolved: vi.fn(),
+  conflictTake: vi.fn(),
+  conflictSides: vi.fn(),
+  mergeToolName: vi.fn(),
+  conflictMergeTool: vi.fn(),
+  opCancel: vi.fn(() => Promise.resolve(null)),
+}));
+type Listener = (e: { payload: unknown }) => void;
+const { listeners, event } = vi.hoisted(() => {
+  const listeners = { map: new Map<string, Listener[]>() };
+  const event = (name: string) => ({
+    listen: (cb: Listener) => {
+      listeners.map.set(name, [...(listeners.map.get(name) ?? []), cb]);
+      return Promise.resolve(() => listeners.map.set(name, (listeners.map.get(name) ?? []).filter((l) => l !== cb)));
+    },
+  });
+  return { listeners, event };
+});
+vi.mock("../../ipc/bindings", () => ({
+  commands,
+  events: { stepsChanged: { listen: () => Promise.resolve(() => {}) }, repoChanged: event("changed"), repoGone: event("gone") },
+}));
+vi.mock("../../measure/measure", () => ({ stageIfMeasuring: vi.fn(), stagedListPainted: vi.fn() }));
+
+// The real editor is CodeMirror; the stand-in is a text box with the same contract.
+type StandInProps = {
+  initial: string;
+  base: string;
+  label: string;
+  onDirty: (dirty: boolean) => void;
+  onUnmount?: (text: string) => void;
+  handle: Ref<{ text(): string; saved(text: string): void; lines(): string[] }>;
+};
+vi.mock("../diff/DiffEditor", () => ({
+  default: () => null,
+  SidePanes: () => <div role="region" aria-label="Current branch" />,
+  TextEditor: function StandIn({ initial, base, label, onDirty, onUnmount, handle }: StandInProps) {
+    const baseNow = useRef(base);
+    const textNow = useRef(initial);
+    useImperativeHandle(handle, () => ({
+      text: () => textNow.current,
+      lines: () => textNow.current.split("\n"),
+      saved: (text: string) => {
+        baseNow.current = text;
+        onDirty(textNow.current !== text);
+      },
+    }));
+    useEffect(() => () => onUnmount?.(textNow.current), []);
+    return (
+      <textarea
+        aria-label={label}
+        defaultValue={initial}
+        onChange={(e) => {
+          textNow.current = e.target.value;
+          onDirty(e.target.value !== baseNow.current);
+        }}
+      />
+    );
+  },
+}));
+
+import { passArming } from "../../test/clock";
+import { ConfirmDialog } from "../confirm/ConfirmDialog";
+import { clearNotices, Notices } from "../oplog/Notice";
+import { ConflictEditor } from "./ConflictEditor";
+import { resetConflictView } from "./conflictView";
+import { clearDrafts } from "./drafts";
+
+const TEXT = "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> feat\n";
+const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  listeners.map.clear();
+  clearNotices();
+  clearDrafts();
+  resetConflictView();
+  commands.fileRead.mockResolvedValue(TEXT);
+  commands.mergeToolName.mockResolvedValue("opendiff");
+  commands.conflictSides.mockResolvedValue({ ours: { Text: "mine\n" }, theirs: { Text: "theirs\n" } });
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+async function open() {
+  render(
+    <>
+      <Notices />
+      <ConflictEditor repoId={1} path="a.txt" op="Merge" onClose={() => {}} />
+      <ConfirmDialog />
+    </>,
+  );
+  await settle();
+  await settle();
+}
+
+const bar = () => document.querySelector("header") as HTMLElement;
+
+/** A merge tool run the test ends: `finish` resolves it, `fail` rejects it. */
+function pendingRun() {
+  let finish: (v: "Resolved" | "Left") => void = () => {};
+  let fail: (e: unknown) => void = () => {};
+  commands.conflictMergeTool.mockReturnValue(
+    new Promise((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    }),
+  );
+  return { finish: (v: "Resolved" | "Left") => finish(v), fail: (e: unknown) => fail(e) };
+}
+
+/** Git and the tool changed the file: the core says so, and the editor reads it again. */
+function changedOnDisk(text: string) {
+  commands.fileRead.mockResolvedValue(text);
+  for (const l of listeners.map.get("changed") ?? []) l({ payload: { id: 1, scopes: ["Worktree", "Index"] } });
+}
+
+test("with no merge tool in Git's settings there is no Open in button", async () => {
+  commands.mergeToolName.mockResolvedValue(null);
+  await open();
+  expect(commands.mergeToolName).toHaveBeenCalledWith(1);
+  expect(within(bar()).queryByRole("button", { name: /^Open in/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Side by side" }));
+  await settle();
+  expect(within(bar()).queryByRole("button", { name: /^Open in/ })).toBeNull();
+});
+
+test("Open in TOOL runs the tool on the file, waits with Stop, and reads the file again after", async () => {
+  await open();
+  const run = pendingRun();
+  fireEvent.click(within(bar()).getByRole("button", { name: "Open in opendiff" }));
+  await settle();
+  expect(commands.conflictMergeTool).toHaveBeenCalledWith(1, "a.txt", expect.any(String));
+  expect(within(bar()).getByText("Waiting for opendiff…")).toBeTruthy();
+  expect(within(bar()).queryByRole("button", { name: "Open in opendiff" })).toBeNull();
+  // No other write while the tool is open.
+  expect((screen.getByRole("button", { name: "Save and mark resolved" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: /^Take current branch$/i }) as HTMLButtonElement).disabled).toBe(true);
+
+  changedOnDisk("resolved\n");
+  run.finish("Resolved");
+  await settle();
+  await settle();
+  expect(within(bar()).queryByText("Waiting for opendiff…")).toBeNull();
+  expect(screen.getByText("opendiff closed. Git marked a.txt resolved.")).toBeTruthy();
+  expect((screen.getByRole("textbox", { name: "Resolve a.txt" }) as HTMLTextAreaElement).value).toBe("resolved\n");
+});
+
+test("a tool closed without resolving leaves the file conflicted, and says so", async () => {
+  await open();
+  commands.conflictMergeTool.mockResolvedValue("Left");
+  fireEvent.click(within(bar()).getByRole("button", { name: "Open in opendiff" }));
+  await settle();
+  expect(screen.getByText("opendiff closed without resolving a.txt; it still has conflicts.")).toBeTruthy();
+});
+
+test("Stop ends the tool the app started and nothing more", async () => {
+  await open();
+  const run = pendingRun();
+  fireEvent.click(within(bar()).getByRole("button", { name: "Open in opendiff" }));
+  await settle();
+  const opId = commands.conflictMergeTool.mock.calls[0][2];
+  fireEvent.click(within(bar()).getByRole("button", { name: "Stop" }));
+  expect(commands.opCancel).toHaveBeenCalledWith(opId);
+  expect(commands.conflictMarkResolved).not.toHaveBeenCalled();
+  run.fail({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null });
+  await settle();
+  expect(screen.getByText("opendiff was stopped. a.txt is as opendiff left it, still conflicted.")).toBeTruthy();
+  // A cancellation the person asked for is not shown as a failure.
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(within(bar()).getByRole("button", { name: "Open in opendiff" })).toBeTruthy();
+});
+
+test("a tool that cannot be started is told in the app's words", async () => {
+  await open();
+  commands.conflictMergeTool.mockRejectedValue({ kind: "GitFailed", message: "opendiff could not be started.", detail: null });
+  fireEvent.click(within(bar()).getByRole("button", { name: "Open in opendiff" }));
+  await settle();
+  expect(screen.getByRole("alert").textContent).toContain("opendiff could not be started.");
+});
+
+test("with unsaved edits the app asks before opening the tool", async () => {
+  await open();
+  fireEvent.change(screen.getByRole("textbox", { name: "Resolve a.txt" }), { target: { value: "my edit\n" } });
+  commands.conflictMergeTool.mockResolvedValue("Left");
+  fireEvent.click(within(bar()).getByRole("button", { name: "Open in opendiff" }));
+  await settle();
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog.textContent).toContain("Open a.txt in opendiff without your unsaved edits?");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(commands.conflictMergeTool).not.toHaveBeenCalled();
+
+  fireEvent.click(within(bar()).getByRole("button", { name: "Open in opendiff" }));
+  await settle();
+  passArming();
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Open in opendiff" }));
+  await settle();
+  expect(commands.conflictMergeTool).toHaveBeenCalledTimes(1);
+});
+
+test("the button is in the bar in the side-by-side view too", async () => {
+  await open();
+  fireEvent.click(screen.getByRole("button", { name: "Side by side" }));
+  await settle();
+  await settle();
+  expect(screen.getByRole("region", { name: "Current branch" })).toBeTruthy();
+  expect(within(bar()).getByRole("button", { name: "Open in opendiff" })).toBeTruthy();
+});

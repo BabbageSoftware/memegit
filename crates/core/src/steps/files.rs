@@ -115,6 +115,7 @@ fn copies_index(kind: StepKind) -> bool {
             | K::StageLines
             | K::UnstageLines
             | K::MarkResolved
+            | K::MergeTool
             | K::TakeOurs
             | K::TakeTheirs
             | K::Discard
@@ -157,7 +158,7 @@ pub(crate) fn record_before(
     }
     record.index = Some(copy_index(&gix, store, number, "before")?);
     let set = match (spec.kind, &spec.args) {
-        (StepKind::TakeOurs | StepKind::TakeTheirs, StepArgs::Path(path)) => {
+        (StepKind::TakeOurs | StepKind::TakeTheirs | StepKind::MergeTool, StepArgs::Path(path)) => {
             Some(vec![path.clone()])
         }
         (StepKind::Discard, StepArgs::Paths(paths)) => Some(discard_copy_set(repo, &gix, paths)?),
@@ -369,7 +370,7 @@ pub(crate) fn plan(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
             notes: notes(ctx),
             commit_message: None,
         }),
-        K::TakeOurs | K::TakeTheirs => {
+        K::TakeOurs | K::TakeTheirs | K::MergeTool => {
             let StepArgs::Path(path) = &ctx.spec.args else {
                 return Err(Refusal::Cannot(CannotUndo::NotSupported));
             };

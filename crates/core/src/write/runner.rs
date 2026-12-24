@@ -92,6 +92,10 @@ pub struct GitCmd {
     /// push addresses), for choosing whether it gets the app's own SSH key (see
     /// [`GitRunner::use_ssh_key`]). Empty for a command that contacts none.
     pub remote_addresses: Vec<String>,
+    /// What the log records as the command's output, in place of what it printed: for a
+    /// command whose output is not Git's own (a merge tool's) and must not be logged raw.
+    /// [`GitOutput`] still holds what it printed.
+    pub log_output_as: Option<String>,
 }
 
 /// Who answers the credential prompts of one command.
@@ -126,6 +130,7 @@ impl GitCmd {
             prompts: Prompts::Ask,
             unlogged: false,
             remote_addresses: Vec::new(),
+            log_output_as: None,
         }
     }
 }
@@ -268,6 +273,7 @@ impl GitRunner {
             prompts,
             unlogged,
             remote_addresses,
+            log_output_as,
         } = cmd;
         let display = display_command(&args);
         let started_ms = epoch_ms();
@@ -372,8 +378,13 @@ impl GitRunner {
         };
         child.disarm();
 
-        let stdout_text = String::from_utf8_lossy(&stdout);
-        let entry = log(exit_code, &format!("{stdout_text}{stderr}"));
+        let entry = match &log_output_as {
+            Some(words) => log(exit_code, words),
+            None => log(
+                exit_code,
+                &format!("{}{stderr}", String::from_utf8_lossy(&stdout)),
+            ),
+        };
         if let Some(code) = exit_code.filter(|c| ok_codes.contains(c)) {
             return Ok(GitOutput {
                 code,

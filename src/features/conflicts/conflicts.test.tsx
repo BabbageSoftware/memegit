@@ -16,6 +16,7 @@ const commands = vi.hoisted(() => ({
   opSkip: vi.fn(),
   opAbort: vi.fn(),
   fileRead: vi.fn(),
+  mergeToolName: vi.fn(() => Promise.resolve(null)),
   fileWrite: vi.fn(),
   conflictMarkResolved: vi.fn(),
   conflictTake: vi.fn(),

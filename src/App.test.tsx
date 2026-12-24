@@ -30,6 +30,7 @@ const commands = vi.hoisted(() => ({
   measureConfig: vi.fn(),
   status: vi.fn(),
   fileRead: vi.fn(),
+  mergeToolName: vi.fn(() => Promise.resolve(null)),
 }));
 const changed = vi.hoisted(() => ({ listeners: [] as ((e: { payload: unknown }) => void)[] }));
 vi.mock("./ipc/bindings", () => ({

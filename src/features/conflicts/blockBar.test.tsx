@@ -8,6 +8,7 @@ const commands = vi.hoisted(() => ({
   stepsList: vi.fn(() => Promise.resolve({ steps: [], target: { Nothing: { older: false } } })),
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   fileRead: vi.fn(),
+  mergeToolName: vi.fn(() => Promise.resolve(null)),
   fileWrite: vi.fn(),
   conflictMarkResolved: vi.fn(),
   conflictTake: vi.fn(),
