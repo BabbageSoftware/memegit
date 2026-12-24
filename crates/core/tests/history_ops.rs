@@ -608,3 +608,123 @@ async fn history_methods_in_a_repository_without_commits_fail_clearly() {
     );
     assert!(repo.path().join("a.txt").exists());
 }
+
+/// `main` with `a.txt` = "base", then `topic` with `t1`, `t2` and `t3`, each adding its own
+/// file (`f1.txt`, `f2.txt`, `f3.txt`). When `main_f2` is given, `main` then adds `f2.txt`
+/// with it: `b"t2\n"` holds `t2`'s change already, anything else conflicts with it. `main`
+/// checked out; the ids are returned newest first, as the graph shows them.
+fn topic_of_three(main_f2: Option<&[u8]>) -> (TestRepo, [String; 3]) {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"base\n");
+    repo.commit("base");
+    repo.git(&["switch", "-q", "-c", "topic"]);
+    let mut ids = Vec::new();
+    for n in 1..=3 {
+        repo.write(&format!("f{n}.txt"), format!("t{n}\n").as_bytes());
+        ids.push(repo.commit(&format!("t{n}")));
+    }
+    repo.git(&["switch", "-q", "main"]);
+    if let Some(content) = main_f2 {
+        repo.write("f2.txt", content);
+        repo.commit("main f2");
+    }
+    let [t1, t2, t3] = ids.try_into().unwrap();
+    (repo, [t3, t2, t1])
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cherry_pick_run_applies_the_commits_oldest_first() {
+    let (repo, run) = topic_of_three(None);
+    let main = head_oid(&repo);
+    let (writer, _) = repo.writer();
+    assert_eq!(writer.cherry_pick_run(&run).await.unwrap(), OpOutcome::Done);
+    assert_eq!(repo.git(&["log", "--format=%s", "-3"]), "t3\nt2\nt1");
+    assert_eq!(repo.git(&["rev-parse", "HEAD~3"]), main);
+    assert_eq!(read(&repo, "f3.txt"), "t3\n");
+    let status = common::status(&repo.repo()).unwrap();
+    assert_eq!(status.in_progress, None);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cherry_pick_run_takes_two_to_200_full_ids_of_commits_once_each() {
+    let (repo, [_, t2, t1]) = topic_of_three(None);
+    repo.git(&["switch", "-q", "-c", "side", "topic~1"]);
+    repo.write("s.txt", b"s\n");
+    repo.commit("side");
+    repo.git(&["merge", "-q", "--no-edit", "topic"]);
+    let merge = head_oid(&repo);
+    repo.git(&["switch", "-q", "main"]);
+    let before = head_oid(&repo);
+    let (writer, _) = repo.writer();
+
+    let many: Vec<String> = (1..=201).map(|n| format!("{n:040x}")).collect();
+    let no_commit = format!("{:040x}", 7);
+    let cases: Vec<Vec<String>> = vec![
+        vec![t1.clone()],
+        many,
+        vec![t2.clone(), t2.clone()],
+        vec![t2[..12].to_string(), t1.clone()],
+        vec!["--abort".into(), t1.clone()],
+        vec![merge.clone(), t1.clone()],
+        vec![no_commit, t1.clone()],
+    ];
+    for ids in &cases {
+        let err = writer.cherry_pick_run(ids).await.unwrap_err();
+        assert_eq!(head_oid(&repo), before, "{ids:?}: {err:?}");
+        let status = common::status(&repo.repo()).unwrap();
+        assert_eq!(status.in_progress, None, "{ids:?}: {err:?}");
+    }
+    let over = writer.cherry_pick_run(&cases[1]).await.unwrap_err();
+    assert_eq!(over.message, "A selection holds at most 200 commits.");
+    let of_merge = writer.cherry_pick_run(&cases[5]).await.unwrap_err();
+    let of_one = writer.cherry_pick(&merge).await.unwrap_err();
+    assert_eq!(of_merge.kind, ErrorKind::GitFailed);
+    assert_eq!(of_merge.message, of_one.message);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cherry_pick_run_that_conflicts_stops_and_continue_finishes_the_rest() {
+    let (repo, run) = topic_of_three(Some(b"main\n"));
+    let main = head_oid(&repo);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer.cherry_pick_run(&run).await.unwrap(),
+        OpOutcome::Conflicts
+    );
+    let status = common::status(&repo.repo()).unwrap();
+    assert_eq!(status.in_progress, Some(OpKind::CherryPick));
+    assert_eq!(status.conflicted, vec!["f2.txt".to_string()]);
+
+    repo.write("f2.txt", b"resolved\n");
+    writer.conflict_mark_resolved("f2.txt").await.unwrap();
+    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(repo.git(&["log", "--format=%s", "-3"]), "t3\nt2\nt1");
+    assert_eq!(repo.git(&["rev-parse", "HEAD~3"]), main);
+    let status = common::status(&repo.repo()).unwrap();
+    assert_eq!(status.in_progress, None);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_commit_already_on_the_branch_stops_the_run_and_skip_goes_on() {
+    let (repo, run) = topic_of_three(Some(b"t2\n"));
+    let main = head_oid(&repo);
+    let (writer, _) = repo.writer();
+    let err = writer.cherry_pick_run(&run).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed);
+    assert!(
+        err.message
+            .ends_with("The cherry-pick is still in progress: continue or abort it."),
+        "{}",
+        err.message
+    );
+    let status = common::status(&repo.repo()).unwrap();
+    assert_eq!(status.in_progress, Some(OpKind::CherryPick));
+
+    assert_eq!(writer.op_skip().await.unwrap(), OpOutcome::Done);
+    assert_eq!(
+        repo.git(&["log", "--format=%s", &format!("{main}..main")]),
+        "t3\nt1"
+    );
+    let status = common::status(&repo.repo()).unwrap();
+    assert_eq!(status.in_progress, None);
+}

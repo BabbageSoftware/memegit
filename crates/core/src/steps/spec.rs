@@ -49,6 +49,10 @@ pub(crate) enum StepArgs {
     RebaseInteractive {
         count: u32,
     },
+    /// A cherry-pick of a run of this many commits.
+    CherryPickRun {
+        count: u32,
+    },
     Reset {
         oid: String,
     },
@@ -174,7 +178,10 @@ pub(crate) fn title(
             }
             _ => format!("Rebase {b} onto {}", rev(&text(&spec.args))),
         },
-        K::CherryPick => format!("Cherry-pick {}", rev(&text(&spec.args))),
+        K::CherryPick => match spec.args {
+            StepArgs::CherryPickRun { count } => format!("Cherry-pick {count} commits"),
+            _ => format!("Cherry-pick {}", rev(&text(&spec.args))),
+        },
         K::Revert => format!("Revert {}", rev(&text(&spec.args))),
         K::ResetSoft => reset("soft"),
         K::ResetMixed => reset("mixed"),
@@ -308,6 +315,7 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("rebase", &[StepKind::Rebase]),
     ("rebase_interactive", &[StepKind::Rebase]),
     ("cherry_pick", &[StepKind::CherryPick]),
+    ("cherry_pick_run", &[StepKind::CherryPick]),
     ("revert", &[StepKind::Revert]),
     (
         "reset",
@@ -499,6 +507,10 @@ mod tests {
         assert_eq!(
             t(K::CherryPick, StepArgs::Commit(ID.into())),
             "Cherry-pick a1b2c3d"
+        );
+        assert_eq!(
+            t(K::CherryPick, StepArgs::CherryPickRun { count: 4 }),
+            "Cherry-pick 4 commits"
         );
         assert_eq!(t(K::Revert, StepArgs::Commit(ID.into())), "Revert a1b2c3d");
         let reset = || StepArgs::Reset { oid: ID.into() };

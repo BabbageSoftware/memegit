@@ -80,6 +80,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::rebase,
             commands::history::rebase_interactive,
             commands::history::cherry_pick,
+            commands::history::cherry_pick_run,
             commands::history::revert,
             commands::history::reset,
             commands::history::stash_save,

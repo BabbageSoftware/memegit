@@ -218,6 +218,24 @@ pub async fn cherry_pick(
     result
 }
 
+/// Applies the run `oids` (full ids, newest first, none a merge) on top of HEAD, oldest
+/// first, as one step.
+#[tauri::command]
+pub async fn cherry_pick_run(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    oids: Vec<String>,
+    op_id: Option<String>,
+) -> Result<OpOutcome, CoreError> {
+    let writer = state.writer(id)?;
+    let result = state
+        .run_as_op(op_id.as_deref(), writer.cherry_pick_run(&oids))
+        .await;
+    repo_changed(&app, id, ALL.to_vec());
+    result
+}
+
 /// Commits the inverse of commit `oid` (full id, not a merge).
 #[tauri::command]
 pub async fn revert(
