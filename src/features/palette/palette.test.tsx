@@ -357,13 +357,16 @@ test("remotes are rows of Set the active remote… only: not of the references, 
   expect(labels()).not.toContain("origin");
 });
 
-test("Fetch all remotes runs fetch_all; with no remote it and Set the active remote… say to add one", async () => {
+// Changed on purpose (remotes design): Fetch fetches every remote, so it is the palette's
+// own entry for it; "Fetch all remotes" is gone.
+test("Fetch runs fetch_all; with no remote it and Set the active remote… say to add one", async () => {
   commands.fetchAll.mockResolvedValue(null);
   render(<Harness app={makeApp()} ws={workspace()} />);
   await settle();
   pressK();
-  type("fetch all");
-  fireEvent.click(optionNamed("Fetch all remotes")!);
+  type("fetch");
+  expect(optionNamed("Fetch all remotes")).toBeUndefined();
+  fireEvent.click(optionNamed("Fetch")!);
   await settle();
   expect(commands.fetchAll).toHaveBeenCalledExactlyOnceWith(1, expect.any(String));
   cleanup();
@@ -372,11 +375,12 @@ test("Fetch all remotes runs fetch_all; with no remote it and Set the active rem
   await settle();
   pressK();
   type("remote");
-  for (const label of ["Fetch all remotes", "Set the active remote…"]) {
-    const row = optionNamed(label)!;
-    expect(row.getAttribute("aria-disabled"), label).toBe("true");
-    expect(row.getAttribute("title"), label).toBe("Add a remote first: the plus beside REMOTE");
-  }
+  const row = optionNamed("Set the active remote…")!;
+  expect(row.getAttribute("aria-disabled")).toBe("true");
+  expect(row.getAttribute("title")).toBe("Add a remote first: the plus beside REMOTE");
+  type("fetch");
+  expect(optionNamed("Fetch")!.getAttribute("aria-disabled")).toBe("true");
+  expect(optionNamed("Fetch")!.getAttribute("title")).toBe("Add a remote first: the plus beside REMOTE");
 });
 
 test("typing filters and marks the matched characters", async () => {
@@ -585,7 +589,7 @@ test("Enter on a reference row: switch, reveal, or its actions", async () => {
 
   enterOn("main", "main");
   expect(live()).toBe("main: choose an action");
-  expect(labels()).toEqual(["Pull main", "Push main", "Create pull request…", "New branch from main…", "Rename main…", "Make main a priority branch", "Priority branches…"]);
+  expect(labels()).toEqual(["Pull main", "Push main", "Set upstream…", "Remove upstream", "Create pull request…", "New branch from main…", "Rename main…", "Make main a priority branch", "Priority branches…"]);
   key("Escape");
   key("Escape");
 

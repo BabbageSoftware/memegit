@@ -381,7 +381,8 @@ describe("a remote's line", () => {
     commands.remoteSetActive.mockReturnValue(new Promise((r) => (finish = () => r(null))));
     const onClose = showRefMenu(fork);
     expect(screen.getByRole("menu", { name: "fork" })).toBeTruthy();
-    expect(names()).toEqual(["Make fork the active remote", "Rename fork…", "Change address…", "Remove fork…"]);
+    // `Fetch fork` follows (remotes design).
+    expect(names()).toEqual(["Make fork the active remote", "Fetch fork", "Rename fork…", "Change address…", "Remove fork…"]);
     const item = screen.getByRole("menuitem", { name: "Make fork the active remote" }) as HTMLButtonElement;
     expect(item.disabled).toBe(false);
     fireEvent.click(item);

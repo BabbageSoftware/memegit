@@ -1,6 +1,7 @@
 /**
- * Push with the offer to force it: the toolbar's Push, each branch's `Push NAME` and the
- * palette's run this. A push
+ * Push with the offer to force it: the toolbar's Push, each branch's `Push NAME`, the
+ * palette's, the `Push NAME` dialog and the drop menu's push run this. A branch with an
+ * upstream on a remote is pushed there at once; any other is asked where (`PushDialog`). A push
  * the remote rejects because its branch has commits this one does not (`PushRejected`)
  * is told in a notice whose "Force push…" button asks, through a confirmation naming
  * `--force-with-lease`, to push again with a lease (see `Toolbar.tsx`).
@@ -13,11 +14,13 @@ import { hasNoticeWith, notifyError, withdrawNotice, type NoticeAction } from ".
 import { oneLine } from "../oplog/text";
 import { headName, headOid, short, type Workbench } from "../refs/actions";
 import { pushRepo } from "./ops";
+import { tracked } from "./upstream";
 
 /**
  * What the core decides where a push of `branch` (null: the head branch) goes from, as a
  * references read carries it: HEAD (for the head branch) or the branch's name, the active
- * remote, and the branch's configured upstream remote and branch. While it is the same, so
+ * remote (a push with no upstream is asked where, the active remote chosen), and the
+ * branch's configured upstream remote and branch. While it is the same, so
  * is the push's destination; nothing here decides that destination.
  */
 function destinationInputs(refs: Refs_Serialize | null | undefined, branch: string | null = null): string | null {
@@ -29,32 +32,45 @@ function destinationInputs(refs: Refs_Serialize | null | undefined, branch: stri
 }
 
 /**
- * Where a push of `branch` (null: the head branch) goes when it has no upstream on a remote:
- * the active remote under the branch's own name, setting the upstream when none is
- * configured; null (its upstream) when it has one, or when nothing is known.
+ * What Push of `branch` (null: the current branch) does, from the references held: with an
+ * upstream on a remote, it pushes there at once (`Upstream`); with none, or one that is a
+ * local branch, it asks where (`Ask`), every time; before the references are read, or with
+ * HEAD detached, the core decides and refuses in words (`Core`).
  */
-function pushTo(refs: Refs_Serialize | null | undefined, branch: string | null = null): PushTo | null {
-  if (!refs || refs.active_remote === null) return null;
-  const name = branch ?? headName(refs.head);
-  if (name === null) return null;
-  const info = refs.locals.find((b) => b.name === name);
-  if (info?.upstream_kind && "Remote" in info.upstream_kind) return null;
-  return { remote: refs.active_remote, name, set_upstream: !info?.upstream_configured };
+export type PushPlan = { kind: "Upstream"; local: string; remote: string; branch: string } | { kind: "Ask"; local: string; keeps: boolean } | { kind: "Core" };
+
+export function pushPlan(refs: Refs_Serialize | null | undefined, branch: string | null = null): PushPlan {
+  const t = tracked(refs, branch);
+  if (t === null) return { kind: "Core" };
+  if (t.upstream?.kind === "Remote") return { kind: "Upstream", local: t.name, remote: t.upstream.remote, branch: t.upstream.branch };
+  return { kind: "Ask", local: t.name, keeps: t.upstream?.kind === "Local" };
+}
+
+/**
+ * Push of `branch` (null: the current branch), run under `name`: at once to its upstream on
+ * a remote, else through the `Push NAME` dialog, which asks where.
+ */
+export function pushOrAsk(bench: Workbench, name: string, branch: string | null = null): Promise<void> {
+  const plan = pushPlan(bench.refs(), branch);
+  if (plan.kind === "Ask") {
+    bench.openDialog({ kind: "Push", branch, local: plan.local, label: name });
+    return Promise.resolve();
+  }
+  return pushWithForceOffer(bench, name, branch, null);
 }
 
 /**
  * Pushes `branch` (null: the current branch), running under `name` (the repository's name,
- * or for a named branch the branch's); when the remote rejects it as behind, says so in a
- * notice that offers force with a lease on the remote-tracking commit the person is then
- * shown. The notice is withdrawn once the push would go elsewhere than where it was refused
- * (the active remote, the branch or its upstream changed).
+ * or for a named branch the branch's), to `to` (null: its upstream); when the remote rejects
+ * it as behind, says so in a notice that offers force with a lease on the remote-tracking
+ * commit the person is then shown. The notice is withdrawn once the push would go elsewhere
+ * than where it was refused (the branch or its upstream changed).
  */
-export function pushWithForceOffer(bench: Workbench, name: string, branch: string | null = null): Promise<void> {
+export function pushWithForceOffer(bench: Workbench, name: string, branch: string | null, to: PushTo | null): Promise<void> {
   const repoId = bench.repoId;
   // Named now: the workspace may be gone by the time the remote answers.
   const pushed = branch ?? headName(bench.refs()?.head);
   const refused = destinationInputs(bench.refs(), branch);
-  const to = pushTo(bench.refs(), branch);
   return pushRepo(repoId, name, branch, to, null, (e) => {
     if (e.kind !== "PushRejected") return false;
     const offer: NoticeAction = { label: "Force push…", repoId, run: (dismiss) => offerForce(repoId, name, branch, to, e, refused, dismiss) };

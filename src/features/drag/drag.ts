@@ -1,5 +1,6 @@
 /**
- * Dragging a branch, a tag, a commit or a run of commits onto the working row or a local branch's name,
+ * Dragging a branch, a tag, a commit or a run of commits onto the working row or a local branch's name
+ * (a local branch also onto a remote branch's, to push it there),
  * with pointer events and pointer capture (not HTML drag and drop, so the window's own
  * file drop stays as it is).
  *
@@ -39,7 +40,7 @@
  */
 import { useCallback, useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import type { RepoId } from "../../ipc/bindings";
-import { pairEntries } from "../actions/pairActions";
+import { dropEntries, pairEntries } from "../actions/pairActions";
 import { busyTitle } from "../actions/types";
 import { showGhost } from "../ghost/ghostStore";
 import { oneLine } from "../oplog/text";
@@ -61,8 +62,11 @@ export const THRESHOLD = 4;
 /** How long the click after a drag is waited for. */
 const SWALLOW_MS = 300;
 
-/** Where a drop lands: the working row, or a local branch by name (`current`: HEAD is on it). */
-export type DropAt = { kind: "Working" } | { kind: "Branch"; name: string; current: boolean };
+/**
+ * Where a drop lands: the working row, a local branch by name (`current`: HEAD is on it), or
+ * a remote branch by its short name (`origin/main`).
+ */
+export type DropAt = { kind: "Working" } | { kind: "Branch"; name: string; current: boolean } | { kind: "RemoteBranch"; name: string };
 
 /** A repository's drop handling, with its working row: the workspace that shows it registers it. */
 export type DropTarget = {
@@ -137,8 +141,8 @@ const WORKING: DropAt = { kind: "Working" };
 /** Whether two answers name the same target: kind and name. */
 function same(a: DropAt | null, b: DropAt | null): boolean {
   if (a === null || b === null) return a === b;
-  if (a.kind === "Working" || b.kind === "Working") return a.kind === b.kind;
-  return a.name === b.name;
+  if (a.kind !== b.kind) return false;
+  return a.kind === "Working" || a.name === (b as { name: string }).name;
 }
 
 /** Whether `at` takes a drop of `source`: not the dragged branch itself, and the pair has actions. */
@@ -146,11 +150,11 @@ function offers(repoId: RepoId, source: DragSource, at: DropAt): boolean {
   const target = targets.get(repoId);
   if (target === undefined) return false;
   if (at.kind === "Branch" && source.kind === "Ref" && source.target.kind === "Local" && source.target.name === at.name) return false;
-  return pairEntries(target.bench, source, busyTitle(repoId), at.kind === "Branch" ? { name: at.name } : undefined).length > 0;
+  return dropEntries(target.bench, source, busyTitle(repoId), at).length > 0;
 }
 
 /** The working row and the current branch's name show the ghost of the pair's first action. */
-const ghostly = (at: DropAt | null) => at !== null && (at.kind === "Working" || at.current);
+const ghostly = (at: DropAt | null) => at !== null && (at.kind === "Working" || (at.kind === "Branch" && at.current));
 
 /** A drag as the working row, the names and the chip draw it. */
 export type Drag = {

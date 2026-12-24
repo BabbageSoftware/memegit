@@ -292,8 +292,10 @@ test("every action names the preview key of what it runs", () => {
     ["changes.unstageAll", "Unstage"],
     ["undo.newest", null],
     ["remote.add", "RemoteAdd"],
-    // One fetch per remote.
-    ["remote.fetchAll", "Fetch"],
+    // Changed on purpose (remotes design): Fetch is every remote, so the palette's own
+    // "Fetch all remotes" is gone; the current branch's upstream can be set and removed.
+    ["branch.setUpstream", "UpstreamSet"],
+    ["branch.unsetUpstream", "UpstreamUnset"],
     // Runs no Git command until its push, which has its own.
     ["github.createPullRequest", null],
     ["worktree.add", "WorktreeAdd"],
@@ -403,6 +405,7 @@ test("every action names the preview key of what it runs", () => {
     ["ref.rebaseInteractive", "RebaseInteractive"],
     ["ref.pull", "PullBranchFetch"],
     ["ref.push", "PushSetUpstream"],
+    ["branch.setUpstream", "UpstreamSet"],
     ["ref.branch", "BranchCreateSwitch"],
     ["ref.newWorktree", "WorktreeAdd"],
     ["ref.rename", "BranchRename"],
@@ -413,6 +416,8 @@ test("every action names the preview key of what it runs", () => {
   expect(menu(TARGETS[1])).toEqual([
     ["ref.pull", "Fetch"],
     ["ref.push", "Push"],
+    ["branch.setUpstream", "UpstreamSet"],
+    ["branch.unsetUpstream", "UpstreamUnset"],
     ["github.createPullRequest", null],
     ["ref.branch", "BranchCreateSwitch"],
     ["ref.rename", "BranchRename"],
@@ -431,6 +436,7 @@ test("every action names the preview key of what it runs", () => {
       ["ref.branch", "BranchCreateSwitch"],
       // A branch of the active remote: Create pull request from main into it.
       ["github.createPullRequest", null],
+      ["ref.deleteRemote", "DeleteRemoteBranch"],
     ]);
   }
   expect(menu(TARGETS[3])).toEqual([
@@ -490,12 +496,12 @@ test("titles and busy reasons that hold repository text show it with its marks",
 test("a pruned upstream: Push neither sets the upstream nor says it will, as the core decides", () => {
   const [, , push] = toolbarActions({ ...bench, refs: () => pruned }, pruned, "alpha", null);
   expect(push.preview).toBe("Push");
-  // With `origin` configured it is the active remote: the words are the active remote's
-  // (before: "Push main to its configured upstream", a state with no remote configured).
+  // The configured upstream is where it goes.
   expect(push.title).toBe("Push main to origin/main");
   const [, , none] = toolbarActions(bench, { ...REFS, locals: REFS.locals.map((b) => ({ ...b, upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null })) }, "alpha", null);
   expect(none.preview).toBe("PushSetUpstream");
-  expect(none.title).toBe("Push main to origin and make the remote branch its upstream");
+  // Changed on purpose (remotes design): with no upstream, Push asks where.
+  expect(none.title).toBe("Push main… (choose where)");
 });
 
 // The graph's scope.
@@ -562,14 +568,12 @@ describe("the active remote", () => {
     active_remote: active,
     ...over,
   });
-  const tips = (refs: Refs_Serialize | null) =>
-    toolbarActions({ ...bench, refs: () => refs }, refs, "alpha", null)
-      .slice(0, 3)
-      .map((a) => [a.title, a.preview]);
-  const PULL = (branch: string, remote: string) => `Pull ${branch} from ${remote} into the current branch, as your Git settings say (merge or rebase)`;
-  const FETCH = (remote: string) => `Fetch ${remote} and remove remote branches that are gone from it`;
+  // Changed on purpose (remotes design): push and pull follow the branch's upstream, never
+  // the active remote; Fetch fetches every remote; Pull says the saved pull.
+  const PULL = (from: string, into: string) => `Pull ${from} into ${into} (fast-forward if possible)`;
+  const FETCH = "Fetch every remote and remove remote branches that are gone from it";
 
-  test("the toolbar's tips and previews name what the core pushes and pulls, from the branch's configured upstream", () => {
+  test("the toolbar's tips and previews name what the core pushes and pulls, from the branch's upstream", () => {
     type Upstream = Pick<Refs_Serialize["locals"][number], "upstream" | "upstream_configured" | "upstream_remote" | "upstream_branch">;
     const up = (upstream: string | null, remote: string | null, branch: string | null, configured = true): Upstream => ({
       upstream,
@@ -580,73 +584,65 @@ describe("the active remote", () => {
     /** `main`'s upstream set to `u`, with `active` the active remote. */
     const with_ = (active: string, u: Upstream, remote_names = ["fork", "origin"]) =>
       withActive(active, { remote_names, locals: REFS.locals.map((b) => (b.is_head ? { ...b, ...u } : b)) });
-    // [case, refs, Push tip, Push preview, Pull tip, Pull preview]: what the core runs, as the review's table says.
+    const ASK = "Push main… (choose where)";
+    const NONE = "main has no upstream. Set one from its menu.";
+    // [case, refs, Push tip, Push preview, Pull tip (or its disabled reason), Pull preview]
     const cases: [string, Refs_Serialize, string, string, string, string][] = [
-      ["no upstream, origin", with_("origin", up(null, null, null, false)), "Push main to origin and make the remote branch its upstream", "PushSetUpstream", PULL("main", "origin"), "Fetch"],
-      ["no upstream, fork", with_("fork", up(null, null, null, false)), "Push main to fork and make the remote branch its upstream", "PushSetUpstream", PULL("main", "fork"), "Fetch"],
-      ["origin/main, origin", with_("origin", up("origin/main", "origin", "main")), "Push main to origin/main", "Push", PULL("main", "origin"), "Fetch"],
-      ["origin/main, fork", with_("fork", up("origin/main", "origin", "main")), "Push main to fork/main; its upstream stays origin/main", "Push", PULL("main", "fork"), "Fetch"],
-      // On the active remote under another name.
-      ["origin/trunk, origin", with_("origin", up("origin/trunk", "origin", "trunk")), "Push main to origin/trunk", "Push", PULL("trunk", "origin"), "Fetch"],
-      ["origin/trunk, fork", with_("fork", up("origin/trunk", "origin", "trunk")), "Push main to fork/main; its upstream stays origin/trunk", "Push", PULL("main", "fork"), "Fetch"],
-      // (a) Configured on the active remote as trunk, its tracking reference pruned: git pull pulls trunk.
-      ["(a) pruned trunk, origin", with_("origin", up(null, "origin", "trunk")), "Push main to origin/trunk", "Push", PULL("trunk", "origin"), "Fetch"],
-      // Pruned on another remote: pull -- fork refs/heads/main (Minor 1).
-      ["pruned on origin, fork", with_("fork", up(null, "origin", "main")), "Push main to fork/main", "Push", PULL("main", "fork"), "Fetch"],
-      // Half configured (a remote, no merge): the core finds no upstream; push and pull name the branch on the active remote (Minor 1).
-      ["remote only, origin", with_("origin", up(null, "origin", null)), "Push main to origin/main", "Push", PULL("main", "origin"), "Fetch"],
-      // A remote that was removed: not named.
-      ["removed remote, origin", with_("origin", up(null, null, "main")), "Push main to origin/main", "Push", PULL("main", "origin"), "Fetch"],
-      ["local upstream dev, fork", with_("fork", up("dev", ".", "dev")), "Push main to fork/main; its upstream stays dev", "Push", PULL("main", "fork"), "Fetch"],
-      // (b) A local upstream to a local branch named fork/trunk: the core pushes and pulls fork main.
-      ["(b) local fork/trunk, fork", with_("fork", up("fork/trunk", ".", "fork/trunk")), "Push main to fork/main; its upstream stays fork/trunk", "Push", PULL("main", "fork"), "Fetch"],
-      // (c) Remotes origin and origin/x; main tracks origin's x/main: the core pushes and pulls origin x/main.
-      ["(c) origin x/main, origin", with_("origin", up("origin/x/main", "origin", "x/main"), ["origin", "origin/x"]), "Push main to origin/x/main", "Push", PULL("x/main", "origin"), "Fetch"],
+      ["no upstream, origin", with_("origin", up(null, null, null, false)), ASK, "PushSetUpstream", NONE, "Fetch"],
+      ["no upstream, fork", with_("fork", up(null, null, null, false)), ASK, "PushSetUpstream", NONE, "Fetch"],
+      ["origin/main, origin", with_("origin", up("origin/main", "origin", "main")), "Push main to origin/main", "Push", PULL("origin/main", "main"), "Fetch"],
+      // The active remote decides nothing.
+      ["origin/main, fork", with_("fork", up("origin/main", "origin", "main")), "Push main to origin/main", "Push", PULL("origin/main", "main"), "Fetch"],
+      ["origin/trunk, fork", with_("fork", up("origin/trunk", "origin", "trunk")), "Push main to origin/trunk", "Push", PULL("origin/trunk", "main"), "Fetch"],
+      // Its tracking reference pruned: still that upstream.
+      ["pruned trunk, fork", with_("fork", up(null, "origin", "trunk")), "Push main to origin/trunk", "Push", PULL("origin/trunk", "main"), "Fetch"],
+      // Half configured, or on a remote that was removed: no upstream.
+      ["remote only", with_("origin", up(null, "origin", null)), ASK, "PushSetUpstream", NONE, "Fetch"],
+      ["removed remote", with_("origin", up(null, null, "main")), ASK, "PushSetUpstream", NONE, "Fetch"],
+      // A local branch: Push asks every time and keeps it; Pull merges it without a fetch.
+      ["local upstream dev", with_("fork", up("dev", ".", "dev")), ASK, "Push", PULL("dev", "main"), "MergeFastForward"],
+      ["(b) local fork/trunk", with_("fork", up("fork/trunk", ".", "fork/trunk")), ASK, "Push", PULL("fork/trunk", "main"), "MergeFastForward"],
+      // (c) Remotes origin and origin/x; main tracks origin's x/main.
+      ["(c) origin x/main", with_("origin", up("origin/x/main", "origin", "x/main"), ["origin", "origin/x"]), "Push main to origin/x/main", "Push", PULL("origin/x/main", "main"), "Fetch"],
     ];
     for (const [name, refs, push, pushKey, pull, pullKey] of cases) {
-      const [fetch, pullTip, pushTip] = tips(refs);
-      expect(fetch, name).toEqual([FETCH(refs.active_remote!), "Fetch"]);
-      expect(pushTip, name).toEqual([push, pushKey]);
-      expect(pullTip, name).toEqual([pull, pullKey]);
+      const [fetch, pullTip, pushTip] = toolbarActions({ ...bench, refs: () => refs }, refs, "alpha", null);
+      expect([fetch.title, fetch.preview], name).toEqual([FETCH, "Fetch"]);
+      expect([pushTip.title, pushTip.preview], name).toEqual([push, pushKey]);
+      expect([pullTip.disabled ?? pullTip.title, pullTip.preview], name).toEqual([pull, pullKey]);
     }
   });
 
-  test("on an unborn branch, Pull's tip and preview follow its upstream as the core decides; Push's are as before", () => {
+  test("on an unborn branch, Pull and Push follow its upstream", () => {
     const unborn = (active: string, up: Refs_Serialize["unborn_upstream"]) =>
       withActive(active, { head: { Unborn: "main" }, locals: [], unborn_upstream: up });
-    // No upstream: its own name from the active remote, as any other branch. Changed on
-    // purpose (final review, Minor 1, ruled): before, the core refused and the tip was
-    // "Pull the upstream branch into the current branch, …" with the preview "Pull".
-    const [fetch, pull, push] = tips(unborn("origin", null));
-    expect(fetch).toEqual([FETCH("origin"), "Fetch"]);
-    expect(pull).toEqual([PULL("main", "origin"), "Fetch"]);
-    expect(push[0]).toBe("Push the current branch");
-    // Its upstream on the active remote: `git pull`, of that branch.
-    expect(tips(unborn("origin", { remote: "origin", branch: "other" }))[1]).toEqual([PULL("other", "origin"), "Fetch"]);
-    // On another remote, or on a removed one: its own name from the active remote (fix round 3).
-    expect(tips(unborn("fork", { remote: "origin", branch: "other" }))[1]).toEqual([PULL("main", "fork"), "Fetch"]);
-    expect(tips(unborn("origin", { remote: null, branch: "other" }))[1]).toEqual([PULL("main", "origin"), "Fetch"]);
+    const [fetch, pull, push] = toolbarActions(bench, unborn("origin", null), "alpha", null);
+    expect(fetch.title).toBe(FETCH);
+    expect(pull.disabled).toBe("main has no upstream. Set one from its menu.");
+    expect(push.title).toBe("Push main… (choose where)");
+    const [, onOrigin, pushOrigin] = toolbarActions(bench, unborn("fork", { remote: "origin", branch: "other" }), "alpha", null);
+    expect([onOrigin.disabled, onOrigin.title]).toEqual([null, PULL("origin/other", "main")]);
+    expect(pushOrigin.title).toBe("Push main to origin/other");
+    // A remote that is not configured: no upstream.
+    expect(toolbarActions(bench, unborn("origin", { remote: null, branch: "other" }), "alpha", null)[1].disabled).toBe("main has no upstream. Set one from its menu.");
   });
 
-  test("before the references are read, or with no active remote, the tips are as before", () => {
-    const before = [
-      ["Fetch every remote and remove remote branches that are gone from it", "Fetch"],
-      ["Pull the upstream branch into the current branch, as your Git settings say (merge or rebase)", "Fetch"],
+  test("before the references are read, or with HEAD detached, the core decides; with no remote all three are disabled", () => {
+    const tips = (refs: Refs_Serialize | null) =>
+      toolbarActions({ ...bench, refs: () => refs }, refs, "alpha", null)
+        .slice(0, 3)
+        .map((a) => [a.title, a.disabled, a.preview]);
+    const unknown = [
+      [FETCH, null, "Fetch"],
+      ["Pull the upstream branch into the current branch (fast-forward if possible)", null, "Fetch"],
+      ["Push the current branch", null, "Push"],
     ];
-    expect(tips(null).slice(0, 2)).toEqual(before);
-    expect(tips(null)[2]).toEqual(["Push the current branch", "Push"]);
-    expect(tips(withActive(null, { remote_names: [] })).slice(0, 2)).toEqual(before);
-    // No remote: Push is disabled and its tip is why (the final review's Minor 8: the tip
-    // "Push main to its configured upstream" was shown nowhere and is gone).
-    const [, , push] = toolbarActions(bench, withActive(null, { remote_names: [] }), "alpha", null);
-    expect(push.disabled).toBe("Add a remote first: the plus beside REMOTE");
-    expect(toMenuItem(push)).toMatchObject({ disabled: true, title: "Add a remote first: the plus beside REMOTE" });
-    // Only remotes that cannot be used: the core refuses, and the tip says so.
-    expect(tips(withActive(null, { remote_names: ["-x"] }))[2]).toEqual(["There is no remote to push to. Add a remote first.", "Push"]);
-    // Detached: no branch to name in Pull's tip; Fetch still names the remote.
-    const detached = tips(withActive("origin", { head: { Detached: oid("a") } }));
-    expect(detached[0]).toEqual([FETCH("origin"), "Fetch"]);
-    expect(detached[1]).toEqual(before[1]);
+    expect(tips(null)).toEqual(unknown);
+    expect(tips(withActive("origin", { head: { Detached: oid("a") } }))).toEqual(unknown);
+    const NO = "Add a remote first: the plus beside REMOTE";
+    const [fetch, pull, push] = toolbarActions(bench, withActive(null, { remote_names: [] }), "alpha", null);
+    expect([fetch.disabled, pull.disabled, push.disabled]).toEqual([NO, NO, NO]);
+    expect(toMenuItem(push)).toMatchObject({ disabled: true, title: NO });
   });
 
   test("the palette's commands for Fetch, Pull and Push are the core's templates filled with what it runs", async () => {
@@ -662,22 +658,17 @@ describe("the active remote", () => {
       upstream_remote: remote,
       upstream_branch: branch,
     });
-    const with_ = (active: string, u: ReturnType<typeof up>) => withActive(active, { locals: REFS.locals.map((b) => (b.is_head ? { ...b, ...u } : b)) });
-    // What the core logs for the same state (`crates/core/tests/active_remote.rs`).
+    const with_ = (active: string, u: ReturnType<typeof up>, over: Partial<Refs_Serialize> = {}) =>
+      withActive(active, { ...over, locals: REFS.locals.map((b) => (b.is_head ? { ...b, ...u } : b)) });
     const GIT = "git -c protocol.ext.allow=never -c protocol.fd.allow=never";
     const fetch = (r: string) => `${GIT} fetch --prune --progress -- ${r}`;
-    // Pull's first run: the fetch of the remote it pulls from.
-    const pullFrom = (r: string, _b: string) => fetch(r);
     const push = (r: string, to: string) => `${GIT} push --progress --porcelain --no-follow-tags -- ${r} refs/heads/main:refs/heads/${to}`;
     const cases: [string, Refs_Serialize | null, (string | null)[]][] = [
-      ["no upstream, fork", with_("fork", up(null, null, null, false)), [fetch("fork"), pullFrom("fork", "main"), `${GIT} push --progress --porcelain --no-follow-tags --set-upstream -- fork refs/heads/main:refs/heads/main`]],
-      ["origin/main, origin", with_("origin", up("origin/main", "origin", "main")), [fetch("origin"), fetch("origin"), push("origin", "main")]],
-      ["origin/main, fork", with_("fork", up("origin/main", "origin", "main")), [fetch("fork"), pullFrom("fork", "main"), push("fork", "main")]],
-      ["origin/trunk, origin", with_("origin", up("origin/trunk", "origin", "trunk")), [fetch("origin"), fetch("origin"), push("origin", "trunk")]],
-      // A branch with no commits: Pull takes its own name; the core refuses Push.
-      ["unborn, origin", withActive("origin", { head: { Unborn: "main" }, locals: [] }), [fetch("origin"), pullFrom("origin", "main"), null]],
-      // Detached: Fetch still knows where it goes; Pull and Push have no branch.
-      ["detached, origin", withActive("origin", { head: { Detached: oid("a") } }), [fetch("origin"), null, null]],
+      // Fetch is every remote: one command only with one remote. Push asks where: no command yet.
+      ["no upstream, two remotes", with_("fork", up(null, null, null, false)), [null, null, null]],
+      ["origin/main, one remote", with_("origin", up("origin/main", "origin", "main"), { remote_names: ["origin"] }), [fetch("origin"), fetch("origin"), push("origin", "main")]],
+      ["origin/trunk, two remotes", with_("fork", up("origin/trunk", "origin", "trunk")), [null, fetch("origin"), push("origin", "trunk")]],
+      ["detached", withActive("origin", { head: { Detached: oid("a") } }), [null, null, null]],
       ["no remote", withActive(null, { remote_names: [] }), [null, null, null]],
       ["before the read", null, [null, null, null]],
     ];
@@ -687,19 +678,19 @@ describe("the active remote", () => {
 
   test("names in the tips are shown with their marks", () => {
     const evil = "fo\u202Erk";
-    const refs = withActive(evil, { remote_names: [evil, "origin"] });
-    const titles = tips(refs).map(([t]) => t);
+    const refs = withActive("origin", { remote_names: [evil, "origin"], locals: REFS.locals.map((b) => (b.is_head ? { ...b, upstream: `${evil}/main`, upstream_remote: evil } : b)) });
+    const titles = toolbarActions({ ...bench, refs: () => refs }, refs, "alpha", null).slice(0, 3).map((a) => a.title!);
     for (const t of titles) expect(t).not.toContain("\u202E");
-    expect(titles[0]).toBe("Fetch fo[U+202E]rk and remove remote branches that are gone from it");
+    expect(titles[1]).toBe("Pull fo[U+202E]rk/main into main (fast-forward if possible)");
+    expect(titles[2]).toBe("Push main to fo[U+202E]rk/main");
   });
 
-  test("Fetch all remotes runs fetch_all; Set the active remote… picks a remote and runs the menu's entry", async () => {
+  test("Set the active remote… picks a remote and runs the menu's entry", async () => {
     const two = withActive("origin");
     const ws = workspace({ bench: { ...bench, refs: () => two } });
     const entries = paletteActions(app, ws);
-    const all = byLabel(entries, "Fetch all remotes") as Action;
-    expect(all.id).toBe("remote.fetchAll");
-    expect(all.disabled).toBeNull();
+    // Changed on purpose (remotes design): Fetch fetches every remote; no palette entry of its own.
+    expect(byLabel(entries, "Fetch all remotes")).toBeUndefined();
     const pick = byLabel(entries, "Set the active remote…")!;
     expect(pick.kind).toBe("pick");
     if (pick.kind !== "pick") return;
@@ -728,11 +719,11 @@ describe("the active remote", () => {
     const bare = withActive(null, { remote_names: [], remotes: [] });
     const ws = workspace({ bench: { ...bench, refs: () => bare } });
     const NO_REMOTE = "Add a remote first: the plus beside REMOTE";
-    expect(byLabel(paletteActions(app, ws), "Fetch all remotes")!.disabled).toBe(NO_REMOTE);
+    expect(byLabel(paletteActions(app, ws), "Fetch")!.disabled).toBe(NO_REMOTE);
     expect(byLabel(paletteActions(app, ws), "Set the active remote…")!.disabled).toBe(NO_REMOTE);
     for (const label of ["Rename a remote…", "Change a remote's address…", "Remove a remote…"]) expect(byLabel(paletteActions(app, ws), label)!.disabled, label).toBe(NO_REMOTE);
     runWrite(1, "Pushing alpha", () => new Promise<void>((r) => (release = r)));
-    expect(byLabel(paletteActions(app, ws), "Fetch all remotes")!.disabled).toBe("Wait for “Pushing alpha” to finish");
+    expect(byLabel(paletteActions(app, ws), "Fetch")!.disabled).toBe("Wait for “Pushing alpha” to finish");
     expect(byLabel(paletteActions(app, ws), "Set the active remote…")!.disabled).toBe("Wait for “Pushing alpha” to finish");
   });
 });

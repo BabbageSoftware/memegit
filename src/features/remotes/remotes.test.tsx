@@ -65,7 +65,7 @@ import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
 import { clearNotices, Notices } from "../oplog/Notice";
 import type { Workbench } from "../refs/actions";
-import { fetchAllRepo, resetOpsForTests } from "./ops";
+import { fetchRepo, resetOpsForTests } from "./ops";
 import { ProgressToast } from "./ProgressToast";
 import { KEYBOARD_CLOSE_QUIET_MS, PromptLayer, resetPromptsForTests } from "./PromptDialog";
 import { Toolbar } from "./Toolbar";
@@ -983,12 +983,13 @@ describe("Fetch, Pull and Push with no remote", () => {
     expect(commands.fetchAll).not.toHaveBeenCalled();
   });
 
-  test("with a remote, even one with no branches yet, they are enabled and name it", () => {
+  test("with a remote, even one with no branches yet, Fetch and Push are enabled; Pull waits for an upstream", () => {
     render(<Toolbar bench={bench} refs={{ ...bare, remote_names: ["origin"], active_remote: "origin" }} name="app" head={bare.head} />);
+    // Changed on purpose (remotes design): Fetch is every remote; Push asks where; Pull needs an upstream.
     expect(three().map((b) => [b.disabled, b.title])).toEqual([
-      [false, "Fetch origin and remove remote branches that are gone from it"],
-      [false, "Pull main from origin into the current branch, as your Git settings say (merge or rebase)"],
-      [false, "Push main to origin and make the remote branch its upstream"],
+      [false, "Fetch every remote and remove remote branches that are gone from it"],
+      [true, "main has no upstream. Set one from its menu."],
+      [false, "Push main… (choose where)"],
     ]);
   });
 
@@ -1010,29 +1011,30 @@ describe("Fetch, Pull and Push with no remote", () => {
 describe("the active remote", () => {
   const bench: Workbench = { repoId: 1, refs: () => null, watch: () => ({ signal: new AbortController().signal, stop: () => {} }), openDialog: () => {} };
 
-  test("a branch tracking origin/main with fork active: the tips name fork, and Push still runs the core's push", async () => {
+  test("a branch tracking origin/main with fork active: the tips name origin/main, and Push runs the core's push to it", async () => {
     const refs: Refs_Serialize = { ...REFS, remote_names: ["fork", "origin"], active_remote: "fork" };
     commands.pushBranch.mockResolvedValue(null);
     render(<Toolbar bench={{ ...bench, refs: () => refs }} refs={refs} name="app" head={refs.head} />);
+    // Changed on purpose (remotes design): the upstream decides, not the active remote.
     expect(["Fetch", "Pull", "Push"].map((n) => button(n).title)).toEqual([
-      "Fetch fork and remove remote branches that are gone from it",
-      "Pull main from fork into the current branch, as your Git settings say (merge or rebase)",
-      "Push main to fork/main; its upstream stays origin/main",
+      "Fetch every remote and remove remote branches that are gone from it",
+      "Pull origin/main into main (fast-forward if possible)",
+      "Push main to origin/main",
     ]);
     fireEvent.click(button("Push"));
     await settle();
     expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, null, null, null, expect.stringMatching(UUID));
   });
 
-  test("Fetch all remotes runs fetch_all as the repository's write, with its progress shown", async () => {
+  test("Fetch runs fetch_all as the repository's write, with its progress shown", async () => {
     render(<ProgressToast />);
     const run = deferred<null>();
     commands.fetchAll.mockReturnValueOnce(run.promise);
     let done!: Promise<unknown>;
-    act(() => void (done = fetchAllRepo(1, "app")));
+    act(() => void (done = fetchRepo(1, "app")));
     await settle();
     expect(commands.fetchAll).toHaveBeenCalledExactlyOnceWith(1, expect.stringMatching(UUID));
-    expect(runningWrite(1)?.label).toBe("Fetching all remotes of app");
+    expect(runningWrite(1)?.label).toBe("Fetching app");
     expect(runningWrite(1)?.opId).toBe(commands.fetchAll.mock.calls[0][1]);
     expect(toast()).toBeTruthy();
     await act(async () => run.resolve(null));
