@@ -13,8 +13,10 @@ import { startAutoFetch } from "./features/remotes/autoFetch";
 // and the terminal re-theme when `data-theme` changes.
 startTheme((e) => notifyError(toCoreError(e)));
 
-// Whether a merge fast-forwards, for the merge's preview; the core reads its own copy.
+// Whether a merge fast-forwards, for the merge's preview, and the saved pull, for the Pull
+// button's tip and the mark in its menu, from one settings read; the core reads its own copy.
 startFastForward((e) => notifyError(toCoreError(e)));
+
 
 // The core's command templates, for the palette's action rows: asked for once, here.
 loadPreviews(notifyError);

@@ -11,10 +11,9 @@ const commands = vi.hoisted(() => ({
   undoCover: vi.fn(() => Promise.resolve({ undoable: true, reason: null })),
   // Not connected to GitHub: the Clone dialog offers no `Choose from GitHub…`.
   githubStatus: vi.fn(() => Promise.resolve(null)),
-  fetch: vi.fn(),
   fetchAll: vi.fn(),
   pull: vi.fn(),
-  push: vi.fn(),
+  pushBranch: vi.fn(),
   pushTarget: vi.fn(),
   refsList: vi.fn(),
   opCancel: vi.fn(),
@@ -69,7 +68,7 @@ import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
 import { clearNotices, Notices } from "../oplog/Notice";
 import type { Workbench } from "../refs/actions";
-import { fetchAllRepo, resetOpsForTests } from "./ops";
+import { fetchRepo, resetOpsForTests } from "./ops";
 import { ProgressToast } from "./ProgressToast";
 import { KEYBOARD_CLOSE_QUIET_MS, PromptLayer, resetPromptsForTests } from "./PromptDialog";
 import { Toolbar } from "./Toolbar";
@@ -102,7 +101,7 @@ const status = (over: object = {}) => ({ staged: [], unstaged: [], conflicted: [
 
 const REFS: Refs_Serialize = {
   head: { Branch: "main" },
-  locals: [{ name: "main", oid: LOCAL, upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", ahead: 1, behind: 1, is_head: true, worktree: null }],
+  locals: [{ name: "main", oid: LOCAL, upstream: "origin/main", upstream_configured: true, upstream_remote: "origin", upstream_branch: "main", upstream_kind: { Remote: { remote: "origin", branch: "main" } }, ahead: 1, behind: 1, is_head: true, worktree: null }],
   remotes: [{ name: "origin/main", oid: TRACKING }],
   tags: [],
   stashes: [],
@@ -179,9 +178,9 @@ test("Fetch, Pull and Push each create an op_id, show progress, and clear on com
   render(<Repo />);
   await settle();
   const cases = [
-    { label: "Fetch", command: commands.fetch, result: null, opIdAt: 1 },
-    { label: "Pull", command: commands.pull, result: "Done", opIdAt: 1 },
-    { label: "Push", command: commands.push, result: null, opIdAt: 3 },
+    { label: "Fetch", command: commands.fetchAll, result: null, opIdAt: 1 },
+    { label: "Pull", command: commands.pull, result: "Done", opIdAt: 2 },
+    { label: "Push", command: commands.pushBranch, result: null, opIdAt: 4 },
   ];
   const seen: string[] = [];
   for (const c of cases) {
@@ -216,10 +215,10 @@ test("Cancel calls op_cancel with that op_id", async () => {
   render(<Repo />);
   await settle();
   const run = deferred<null>();
-  commands.fetch.mockReturnValueOnce(run.promise);
+  commands.fetchAll.mockReturnValueOnce(run.promise);
   fireEvent.click(button("Fetch"));
   await settle();
-  const opId = commands.fetch.mock.calls[0][1];
+  const opId = commands.fetchAll.mock.calls[0][1];
 
   fireEvent.click(within(toast()!).getByRole("button", { name: "Cancel" }));
   expect(commands.opCancel).toHaveBeenCalledWith(opId);
@@ -237,13 +236,13 @@ test("the repository going away cancels its running fetch", async () => {
   render(<Repo />);
   await settle();
   const run = deferred<null>();
-  commands.fetch.mockReturnValueOnce(run.promise);
+  commands.fetchAll.mockReturnValueOnce(run.promise);
   fireEvent.click(button("Fetch"));
   await settle();
   await emit("gone", { id: 2 });
   expect(commands.opCancel).not.toHaveBeenCalled();
   await emit("gone", { id: 1 });
-  expect(commands.opCancel).toHaveBeenCalledWith(commands.fetch.mock.calls[0][1]);
+  expect(commands.opCancel).toHaveBeenCalledWith(commands.fetchAll.mock.calls[0][1]);
   await act(async () => run.reject({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
   await settle();
   expect(screen.queryByRole("alert")).toBeNull();
@@ -517,7 +516,7 @@ test("Push offers force only after a rejection, as a button on its notice, and a
   render(<Repo />);
   await settle();
   // An accepted push offers nothing.
-  commands.push.mockResolvedValueOnce(null);
+  commands.pushBranch.mockResolvedValueOnce(null);
   fireEvent.click(button("Push"));
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
@@ -525,7 +524,7 @@ test("Push offers force only after a rejection, as a button on its notice, and a
   expect(commands.pushTarget).not.toHaveBeenCalled();
 
   // Any other failure is a notice, without force.
-  commands.push.mockRejectedValueOnce({ kind: "GitFailed", message: "pre-receive hook declined", detail: "! [remote rejected]" });
+  commands.pushBranch.mockRejectedValueOnce({ kind: "GitFailed", message: "pre-receive hook declined", detail: "! [remote rejected]" });
   fireEvent.click(button("Push"));
   await settle();
   expect(screen.getByRole("alert").textContent).toContain("pre-receive hook declined");
@@ -534,7 +533,7 @@ test("Push offers force only after a rejection, as a button on its notice, and a
   clearNotices();
 
   // A rejection as behind: a notice naming the repository and the branch; nothing opens by itself.
-  commands.push.mockRejectedValueOnce({ kind: "PushRejected", message: "The push was refused: origin/main has commits that this branch does not have.", detail: "! [rejected] main -> main (fetch first)" });
+  commands.pushBranch.mockRejectedValueOnce({ kind: "PushRejected", message: "The push was refused: origin/main has commits that this branch does not have.", detail: "! [rejected] main -> main (fetch first)" });
   commands.pushTarget.mockResolvedValueOnce({ source: "main", source_oid: LOCAL, remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: TRACKING, sets_upstream: false });
   fireEvent.click(button("Push"));
   await settle();
@@ -553,17 +552,19 @@ test("Push offers force only after a rejection, as a button on its notice, and a
   expect(dialog.textContent).toContain(`still at ${TRACKING.slice(0, 7)}`);
   expect(dialog.textContent).toContain("including commits other people pushed there");
 
-  commands.push.mockRejectedValueOnce({ kind: "GitFailed", message: "The forced push was refused: origin/main is no longer at bbbbbbbbbb, the commit you confirmed.", detail: "(stale info)" });
+  commands.pushBranch.mockRejectedValueOnce({ kind: "GitFailed", message: "The forced push was refused: origin/main is no longer at bbbbbbbbbb, the commit you confirmed.", detail: "(stale info)" });
   passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Force push" }));
   await settle();
-  const forced = commands.push.mock.calls[3];
+  const forced = commands.pushBranch.mock.calls[3];
   expect(forced[0]).toBe(1);
   // The toolbar's push: the current branch.
   expect(forced[1]).toBeNull();
+  // Its upstream: no destination named.
+  expect(forced[2]).toBeNull();
   // The lease, with the remote, branch and source confirmed (the core refuses any other).
-  expect(forced[2]).toEqual({ lease: TRACKING, remote: "origin", branch: "main", source: "main", source_oid: LOCAL });
-  expect(forced[3]).toMatch(UUID);
+  expect(forced[3]).toEqual({ lease: TRACKING, remote: "origin", branch: "main", source: "main", source_oid: LOCAL });
+  expect(forced[4]).toMatch(UUID);
   // A refused forced push is shown, and force is not offered again.
   expect(screen.getByRole("alert").textContent).toContain("no longer at");
   expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
@@ -573,7 +574,7 @@ test("Push offers force only after a rejection, as a button on its notice, and a
 
 /** Pushes and is rejected as behind; returns the rejection notice. */
 async function rejectPush() {
-  commands.push.mockRejectedValueOnce({ kind: "PushRejected", message: "The push was refused.", detail: null });
+  commands.pushBranch.mockRejectedValueOnce({ kind: "PushRejected", message: "The push was refused.", detail: null });
   fireEvent.click(button("Push"));
   await settle();
   return rejection();
@@ -595,7 +596,7 @@ test("cancelling the force confirmation sends nothing, and the notice still offe
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
-  expect(commands.push).toHaveBeenCalledTimes(1);
+  expect(commands.pushBranch).toHaveBeenCalledTimes(1);
   expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
 });
 
@@ -627,8 +628,8 @@ test("the force confirmation is withdrawn when HEAD, the branch or the remote-tr
     clearNotices();
   }
   // Only the four rejected pushes were sent; nothing was forced.
-  expect(commands.push).toHaveBeenCalledTimes(4);
-  expect(commands.push.mock.calls.every((c) => c[2] === null)).toBe(true);
+  expect(commands.pushBranch).toHaveBeenCalledTimes(4);
+  expect(commands.pushBranch.mock.calls.every((c) => c[3] === null)).toBe(true);
 });
 
 test("the force confirmation names and sends the source the push target gives, and is withdrawn when the current branch is no longer it", async () => {
@@ -656,7 +657,7 @@ test("the force confirmation names and sends the source the push target gives, a
   fireEvent.click(within(rejection()).getByRole("button", { name: "Force push…" }));
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
-  expect(commands.push.mock.calls.every((c) => c[2] === null)).toBe(true);
+  expect(commands.pushBranch.mock.calls.every((c) => c[3] === null)).toBe(true);
 });
 
 /** `REFS` with `fork` configured too, and `over` applied. */
@@ -679,7 +680,7 @@ test("the force confirmation is withdrawn when the active remote or the head bra
     clearNotices();
   }
   // Nothing was forced.
-  expect(commands.push.mock.calls.every((c) => c[2] === null)).toBe(true);
+  expect(commands.pushBranch.mock.calls.every((c) => c[3] === null)).toBe(true);
 });
 
 test("the Force push… notice is withdrawn once the push would go elsewhere than where it was refused", async () => {
@@ -704,12 +705,12 @@ test("the Force push… notice is withdrawn once the push would go elsewhere tha
   await settle();
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
-  expect(commands.push.mock.calls.every((c) => c[2] === null)).toBe(true);
+  expect(commands.pushBranch.mock.calls.every((c) => c[3] === null)).toBe(true);
 });
 
 test("a push rejected while its toolbar is gone (another tab shown) is still told, and force can still be asked for", async () => {
   const run = deferred<null>();
-  commands.push.mockReturnValueOnce(run.promise);
+  commands.pushBranch.mockReturnValueOnce(run.promise);
   const { rerender } = render(<Repo />);
   await settle();
   fireEvent.click(button("Push"));
@@ -752,7 +753,7 @@ test("toolbar buttons are disabled while an operation runs on that repository", 
   render(<Repo />);
   await settle();
   const run = deferred<null>();
-  commands.fetch.mockReturnValueOnce(run.promise);
+  commands.fetchAll.mockReturnValueOnce(run.promise);
   fireEvent.click(button("Fetch"));
   await settle();
   for (const name of ["Fetch", "Pull", "Push", "Branch", "Stash"]) expect(button(name).disabled).toBe(true);
@@ -762,7 +763,7 @@ test("toolbar buttons are disabled while an operation runs on that repository", 
   await act(async () => run.resolve(null));
   await settle();
   for (const name of ["Fetch", "Pull", "Push", "Stash"]) expect(button(name).disabled).toBe(false);
-  expect(commands.fetch).toHaveBeenCalledTimes(1);
+  expect(commands.fetchAll).toHaveBeenCalledTimes(1);
 });
 
 test("a pull that returns Conflicts shows the conflict banner", async () => {
@@ -871,10 +872,10 @@ test("the toast's spoken progress changes at most once a second; the visible tex
   render(<Repo />);
   await act(async () => {});
   const run = deferred<null>();
-  commands.fetch.mockReturnValueOnce(run.promise);
+  commands.fetchAll.mockReturnValueOnce(run.promise);
   fireEvent.click(button("Fetch"));
   await act(async () => {});
-  const opId = commands.fetch.mock.calls[0][1];
+  const opId = commands.fetchAll.mock.calls[0][1];
   const spoken = () => within(toast()!).getByRole("status").textContent;
   const first = spoken();
   await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 10 });
@@ -919,10 +920,10 @@ test("an entry that ends cancelled while its spoken text waits leaves no timer o
   render(<Repo />);
   await act(async () => {});
   const run = deferred<null>();
-  commands.fetch.mockReturnValueOnce(run.promise);
+  commands.fetchAll.mockReturnValueOnce(run.promise);
   fireEvent.click(button("Fetch"));
   await act(async () => {});
-  const opId = commands.fetch.mock.calls[0][1];
+  const opId = commands.fetchAll.mock.calls[0][1];
   const idle = vi.getTimerCount();
   await emit("progress", { op_id: opId, phase: "Receiving objects", percent: 10 });
   // The spoken text waits for its second.
@@ -960,10 +961,10 @@ test("a fetch's operation id is the write's own, so Cancel in the toast and in t
   render(<Repo />);
   await settle();
   const run = deferred<null>();
-  commands.fetch.mockReturnValueOnce(run.promise);
+  commands.fetchAll.mockReturnValueOnce(run.promise);
   fireEvent.click(button("Fetch"));
   await settle();
-  expect(runningWrite(1)?.opId).toBe(commands.fetch.mock.calls[0][1]);
+  expect(runningWrite(1)?.opId).toBe(commands.fetchAll.mock.calls[0][1]);
   await act(async () => run.resolve(null));
   await settle();
   expect(runningWrite(1)).toBeNull();
@@ -972,7 +973,7 @@ test("a fetch's operation id is the write's own, so Cancel in the toast and in t
 describe("Fetch, Pull and Push with no remote", () => {
   const NO_REMOTE = "Add a remote first: the plus beside REMOTE";
   const bench: Workbench = { repoId: 1, refs: () => null, watch: () => ({ signal: new AbortController().signal, stop: () => {} }), openDialog: () => {} };
-  const bare: Refs_Serialize = { ...REFS, locals: [{ ...REFS.locals[0], upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null }], remotes: [], remote_names: [], active_remote: null };
+  const bare: Refs_Serialize = { ...REFS, locals: [{ ...REFS.locals[0], upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, upstream_kind: null }], remotes: [], remote_names: [], active_remote: null };
   const three = () => ["Fetch", "Pull", "Push"].map(button);
 
   test("with the references read and no remote, they are disabled and say to add one", () => {
@@ -982,15 +983,16 @@ describe("Fetch, Pull and Push with no remote", () => {
       expect(b.title).toBe(NO_REMOTE);
     }
     fireEvent.click(button("Fetch"));
-    expect(commands.fetch).not.toHaveBeenCalled();
+    expect(commands.fetchAll).not.toHaveBeenCalled();
   });
 
-  test("with a remote, even one with no branches yet, they are enabled and name it", () => {
+  test("with a remote, even one with no branches yet, Fetch and Push are enabled; Pull waits for an upstream", () => {
     render(<Toolbar bench={bench} refs={{ ...bare, remote_names: ["origin"], active_remote: "origin" }} name="app" head={bare.head} />);
+    // Changed on purpose (remotes design): Fetch is every remote; Push asks where; Pull needs an upstream.
     expect(three().map((b) => [b.disabled, b.title])).toEqual([
-      [false, "Fetch origin and remove remote branches that are gone from it"],
-      [false, "Pull main from origin into the current branch, as your Git settings say (merge or rebase)"],
-      [false, "Push main to origin and make the remote branch its upstream"],
+      [false, "Fetch every remote and remove remote branches that are gone from it"],
+      [true, "main has no upstream. Set one from its menu."],
+      [false, "Push main… (choose where)"],
     ]);
   });
 
@@ -1012,30 +1014,30 @@ describe("Fetch, Pull and Push with no remote", () => {
 describe("the active remote", () => {
   const bench: Workbench = { repoId: 1, refs: () => null, watch: () => ({ signal: new AbortController().signal, stop: () => {} }), openDialog: () => {} };
 
-  test("a branch tracking origin/main with fork active: the tips name fork, and Push still runs the core's push", async () => {
+  test("a branch tracking origin/main with fork active: the tips name origin/main, and Push runs the core's push to it", async () => {
     const refs: Refs_Serialize = { ...REFS, remote_names: ["fork", "origin"], active_remote: "fork" };
-    commands.push.mockResolvedValue(null);
+    commands.pushBranch.mockResolvedValue(null);
     render(<Toolbar bench={{ ...bench, refs: () => refs }} refs={refs} name="app" head={refs.head} />);
+    // Changed on purpose (remotes design): the upstream decides, not the active remote.
     expect(["Fetch", "Pull", "Push"].map((n) => button(n).title)).toEqual([
-      "Fetch fork and remove remote branches that are gone from it",
-      "Pull main from fork into the current branch, as your Git settings say (merge or rebase)",
-      "Push main to fork/main; its upstream stays origin/main",
+      "Fetch every remote and remove remote branches that are gone from it",
+      "Pull origin/main into main (fast-forward if possible)",
+      "Push main to origin/main",
     ]);
     fireEvent.click(button("Push"));
     await settle();
-    expect(commands.push).toHaveBeenCalledExactlyOnceWith(1, null, null, expect.stringMatching(UUID));
+    expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, null, null, null, expect.stringMatching(UUID));
   });
 
-  test("Fetch all remotes runs fetch_all as the repository's write, with its progress shown", async () => {
+  test("Fetch runs fetch_all as the repository's write, with its progress shown", async () => {
     render(<ProgressToast />);
     const run = deferred<null>();
     commands.fetchAll.mockReturnValueOnce(run.promise);
     let done!: Promise<unknown>;
-    act(() => void (done = fetchAllRepo(1, "app")));
+    act(() => void (done = fetchRepo(1, "app")));
     await settle();
     expect(commands.fetchAll).toHaveBeenCalledExactlyOnceWith(1, expect.stringMatching(UUID));
-    expect(commands.fetch).not.toHaveBeenCalled();
-    expect(runningWrite(1)?.label).toBe("Fetching all remotes of app");
+    expect(runningWrite(1)?.label).toBe("Fetching app");
     expect(runningWrite(1)?.opId).toBe(commands.fetchAll.mock.calls[0][1]);
     expect(toast()).toBeTruthy();
     await act(async () => run.resolve(null));

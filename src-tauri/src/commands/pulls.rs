@@ -18,7 +18,9 @@ use memegit_core::github::{GithubAccount, is_login};
 use memegit_core::read::pull_request::{
     NoPull, PrContext, PrHead, PrPrepare, pr_context, pr_head, with_targets,
 };
+use memegit_core::read::upstream::upstream_configured;
 use memegit_core::write::progress::Progress;
+use memegit_core::write::remote_ops::PushTo;
 use memegit_core::{CoreError, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -582,12 +584,20 @@ pub(crate) async fn create(
     };
 
     // 2. The push: the existing push, of the branch the fresh look saw (named, so a
-    // switch since cannot send another), with its own log entry and step.
+    // switch since cannot send another), to the remote branch it saw, with its own log
+    // entry and step. A branch with no upstream configured gets that one as its upstream;
+    // one configured (on a remote, local, or not valid) stays as it is.
     if input.push {
+        let to = PushTo {
+            remote: ctx.prepare.remote.clone(),
+            name: ctx.prepare.remote_branch.clone(),
+            set_upstream: !upstream_configured(&state.repo(id)?, &input.branch)?,
+        };
         let pushed = writer
             .push(
                 Some(op.id()),
                 Some(&input.branch),
+                Some(&to),
                 None,
                 on_progress,
                 op.cancel_token(),
@@ -1227,6 +1237,40 @@ mod tests {
         assert_eq!(a.state.running_ops(), 0);
         // No request was begun, so none was told.
         assert_eq!(*a.told.lock().unwrap(), 0);
+    }
+
+    /// The push sets the upstream only for a branch with none configured: a local upstream
+    /// (`.`), or one configured that does not validate, stays as it is.
+    #[test]
+    fn the_push_sets_the_upstream_only_when_none_is_configured() {
+        for (remote, merge) in [
+            (Some("."), Some("refs/heads/develop")),
+            (Some("gone"), Some("refs/heads/feature")),
+            (None, None),
+        ] {
+            let server = TestServer::start(vec![json_reply(201, json!({ "number": 1 }))]);
+            let repos = Repos::new();
+            repos.commit("One more");
+            if let (Some(remote), Some(merge)) = (remote, merge) {
+                repos.at(&["config", "branch.feature.remote", remote]);
+                repos.at(&["config", "branch.feature.merge", merge]);
+            }
+            let local = repos.at(&["rev-parse", "feature"]);
+            let a = app(&repos, Account::Signed, &server.base);
+            let (result, _, pushed) = create_in(&a, input(true));
+            assert!(result.is_ok(), "{remote:?}: {result:?}");
+            assert_eq!(pushed, Some(true), "{remote:?}");
+            assert_eq!(repos.pushed("feature"), local, "{remote:?}");
+            let settings = (
+                repos.at(&["config", "branch.feature.remote"]),
+                repos.at(&["config", "branch.feature.merge"]),
+            );
+            let expected = match (remote, merge) {
+                (Some(r), Some(m)) => (r.to_string(), m.to_string()),
+                _ => ("origin".to_string(), "refs/heads/feature".to_string()),
+            };
+            assert_eq!(settings, expected, "{remote:?}");
+        }
     }
 
     #[test]

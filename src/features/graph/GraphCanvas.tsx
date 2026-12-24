@@ -675,7 +675,7 @@ class GraphView {
   /** The current local branch and its pill's text; null when HEAD is not on a branch. */
   private current: CurrentBranch | null = null;
   /** The local branch a drag is over, on its commit; null when there is none. */
-  private target: { oid: string; name: string } | null = null;
+  private target: { oid: string; name: string; kind: "Local" | "Remote" } | null = null;
   /** The references the marks were worked out from; undefined before the first. */
   private refsSeen: Refs_Serialize | null | undefined = undefined;
   /**
@@ -815,10 +815,13 @@ class GraphView {
   /** Follows the drag's target: a change of branch schedules a frame. */
   private setTarget() {
     const d = currentDrag();
-    const over = d?.repoId === this.id && d.over?.kind === "Branch" ? d.over.name : null;
-    if (over === (this.target?.name ?? null)) return;
-    const oid = over === null ? undefined : this.hooks.current.refs?.()?.locals.find((b) => b.name === over)?.oid;
-    this.target = over === null || oid === undefined ? null : { oid, name: over };
+    const at = d?.repoId === this.id ? d.over : null;
+    const kind = at?.kind === "Branch" ? "Local" : at?.kind === "RemoteBranch" ? "Remote" : null;
+    const over = kind !== null && at !== null && at.kind !== "Working" ? at.name : null;
+    if (over === (this.target?.name ?? null) && kind === (this.target?.kind ?? null)) return;
+    const refs = this.hooks.current.refs?.();
+    const oid = over === null ? undefined : kind === "Remote" ? (refs?.remotes.find((r) => r.name === over)?.oid ?? undefined) : refs?.locals.find((b) => b.name === over)?.oid;
+    this.target = over === null || kind === null || oid === undefined ? null : { oid, name: over, kind };
     this.schedule();
   }
 
@@ -1763,9 +1766,9 @@ class GraphView {
   }
 
   /**
-   * The drop surface: the local branch whose pill is at a window point; nothing outside the
-   * branch column's visible box (a row scrolled out of view is not there) or while the graph
-   * is inert.
+   * The drop surface: the local or remote branch whose pill is at a window point; nothing
+   * outside the branch column's visible box (a row scrolled out of view is not there) or
+   * while the graph is inert.
    */
   private dropAt(clientX: number, clientY: number): DropAt | null {
     const s = this.scroller;
@@ -1773,6 +1776,7 @@ class GraphView {
     const box = s.getBoundingClientRect();
     if (clientX < box.left || clientX >= box.left + this.refsWidth || clientY < box.top || clientY >= box.top + s.clientHeight) return null;
     const label = this.pointAt(clientX, clientY, box)?.label;
+    if (label?.kind === "Remote") return { kind: "RemoteBranch", name: label.name };
     if (!label || label.kind !== "Local") return null;
     return { kind: "Branch", name: label.name, current: label.name === this.headBranch() };
   }

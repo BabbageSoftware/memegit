@@ -311,9 +311,9 @@ test("Pull NAME of a branch checked out in another worktree is disabled with the
   const by = (id: string) => entries.find((a) => a.id === id)!;
   expect(by("ref.pull").disabled).toBe("Checked out in the worktree at /r/app-feat");
   expect(by("ref.push").disabled).toBeNull();
-  // A branch checked out nowhere pulls as before.
+  // A branch checked out nowhere: not that reason. With no upstream it is disabled for that (remotes design).
   const free = actions(refMenuEntries(bench, { kind: "Local", name: "free", oid: oid("a"), isHead: false }, null));
-  expect(free.find((a) => a.id === "ref.pull")!.disabled).toBeNull();
+  expect(free.find((a) => a.id === "ref.pull")!.disabled).toBe("free has no upstream. Set one from its menu.");
 });
 
 test("a branch checked out in the main worktree (seen from a linked tab) cannot be deleted, in words", () => {

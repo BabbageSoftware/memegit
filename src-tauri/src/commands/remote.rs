@@ -12,7 +12,9 @@ use memegit_core::watch::ChangeScope;
 use memegit_core::write::OpOutcome;
 use memegit_core::write::progress::Progress;
 use memegit_core::write::remote_manage::{self, RemoteLook};
-use memegit_core::write::remote_ops::{self, CloneUrl, ForcedPush, GithubRemote, PushTarget};
+use memegit_core::write::remote_ops::{
+    self, CloneUrl, ForcedPush, GithubRemote, PullMode, PushTarget, PushTo,
+};
 use memegit_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
@@ -107,25 +109,9 @@ async fn clone_into(
     state.open(repo.workdir())
 }
 
-/// `git fetch --prune` of the active remote in repository `id`.
-#[tauri::command]
-pub async fn fetch(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: RepoId,
-    op_id: String,
-) -> Result<(), CoreError> {
-    let op = state.op_begin(&op_id)?;
-    let writer = state.writer(id)?;
-    let result = writer
-        .fetch(Some(op.id()), op_progress(&app, &op_id), op.cancel_token())
-        .await;
-    repo_changed(&app, id, vec![ChangeScope::Refs]);
-    crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()));
-    result
-}
-
-/// `git fetch --all --prune` in repository `id`: every remote.
+/// Fetches every remote of repository `id`: one `git fetch --prune -- NAME` each, in the
+/// order `git remote` lists them. One failing does not stop the others; the error names
+/// the ones that failed.
 #[tauri::command]
 pub async fn fetch_all(
     app: AppHandle,
@@ -143,48 +129,49 @@ pub async fn fetch_all(
     result
 }
 
-/// `git pull` in repository `id`, from the active remote; the person's Git configuration
-/// chooses merge or rebase.
+/// `git fetch --prune -- REMOTE` in repository `id`: one remote. The name is untrusted: it
+/// must be, byte for byte, one `git remote` lists, or it is refused before Git runs.
+#[tauri::command]
+pub async fn fetch_remote(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    remote: String,
+    op_id: String,
+) -> Result<(), CoreError> {
+    let op = state.op_begin(&op_id)?;
+    let writer = state.writer(id)?;
+    let result = writer
+        .fetch_remote(
+            Some(op.id()),
+            &remote,
+            op_progress(&app, &op_id),
+            op.cancel_token(),
+        )
+        .await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()));
+    result
+}
+
+/// Pulls the current branch of repository `id` from its upstream: the upstream's remote
+/// fetched, then a merge or rebase onto its branch, as `mode` says (`None`: the saved
+/// `pull_mode` setting). Refused before Git runs when the branch has no upstream.
 #[tauri::command]
 pub async fn pull(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
+    mode: Option<PullMode>,
     op_id: String,
 ) -> Result<OpOutcome, CoreError> {
     let op = state.op_begin(&op_id)?;
     let writer = state.writer(id)?;
+    let mode = mode.unwrap_or(state.pull_mode());
     let result = writer
-        .pull(Some(op.id()), op_progress(&app, &op_id), op.cancel_token())
-        .await;
-    repo_changed(
-        &app,
-        id,
-        vec![ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs],
-    );
-    crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()));
-    result
-}
-
-/// Pulls local branch `branch` of repository `id` from the active remote: the current
-/// branch as `pull` does; any other by a fast-forward only, as a step that can be undone,
-/// with no checkout. The name is untrusted: the core finds `refs/heads/<branch>` before any
-/// Git command sees it, and refuses in words otherwise (no such branch, checked out in
-/// another worktree, diverged, already ahead).
-#[tauri::command]
-pub async fn pull_branch(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: RepoId,
-    branch: String,
-    op_id: String,
-) -> Result<OpOutcome, CoreError> {
-    let op = state.op_begin(&op_id)?;
-    let writer = state.writer(id)?;
-    let result = writer
-        .pull_branch(
+        .pull(
             Some(op.id()),
-            &branch,
+            mode,
             op_progress(&app, &op_id),
             op.cancel_token(),
         )
@@ -198,21 +185,59 @@ pub async fn pull_branch(
     result
 }
 
-/// Pushes `branch` of repository `id` (`None`: the current branch), setting its upstream
-/// when it has none. A named branch need not be checked out; the name is untrusted: the
-/// core finds `refs/heads/<branch>` before any Git command sees it.
-/// `forced`: force the push with `--force-with-lease`, replacing the remote branch only if
-/// it is still at the lease, the `tracking_oid` of `push_target` the person saw, and only
-/// to the remote and branch of that `push_target`, from its `source` at its `source_oid`
-/// (refused when the push would now go elsewhere or send something else); the interface
-/// confirms first. `PushRejected` when a push that is not forced is refused because the
-/// remote branch has commits this one does not.
+/// Pulls local branch `branch` of repository `id` from its upstream: the current branch as
+/// `pull` does, in `mode` (`None`: the saved `pull_mode` setting); any other by a
+/// fast-forward only, as a step that can be undone, with no checkout. The name is
+/// untrusted: the core finds `refs/heads/<branch>` before any Git command sees it, and
+/// refuses in words otherwise (no such branch, no upstream, checked out in another
+/// worktree, diverged, already ahead).
 #[tauri::command]
-pub async fn push(
+pub async fn pull_branch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    branch: String,
+    mode: Option<PullMode>,
+    op_id: String,
+) -> Result<OpOutcome, CoreError> {
+    let op = state.op_begin(&op_id)?;
+    let writer = state.writer(id)?;
+    let mode = mode.unwrap_or(state.pull_mode());
+    let result = writer
+        .pull_branch(
+            Some(op.id()),
+            &branch,
+            mode,
+            op_progress(&app, &op_id),
+            op.cancel_token(),
+        )
+        .await;
+    repo_changed(
+        &app,
+        id,
+        vec![ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs],
+    );
+    crate::auto_fetch::by_hand(&app, id, ByHand::fetch(result.is_ok()));
+    result
+}
+
+/// Pushes `branch` of repository `id` (`None`: the current branch). The name is untrusted:
+/// the core finds `refs/heads/<branch>` before any Git command sees it.
+/// `to`: where it goes, as the push dialog answered (a listed remote and a branch name
+/// there, and whether to set it as the upstream); `None`: the branch's upstream, refused
+/// before Git runs when it has none. `forced`: force the push with `--force-with-lease`,
+/// replacing the remote branch only if it is still at the lease, the `tracking_oid` of
+/// `push_target` the person saw, and only to the remote and branch of that `push_target`,
+/// from its `source` at its `source_oid` (refused when the push would now go elsewhere or
+/// send something else); the interface confirms first. `PushRejected` when a push that is
+/// not forced is refused because the remote branch has commits this one does not.
+#[tauri::command]
+pub async fn push_branch(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
     branch: Option<String>,
+    to: Option<PushTo>,
     forced: Option<ForcedPush>,
     op_id: String,
 ) -> Result<(), CoreError> {
@@ -222,6 +247,7 @@ pub async fn push(
         .push(
             Some(op.id()),
             branch.as_deref(),
+            to.as_ref(),
             forced.as_ref(),
             op_progress(&app, &op_id),
             op.cancel_token(),
@@ -232,8 +258,9 @@ pub async fn push(
 }
 
 /// What follows a push of repository `id`, whether it succeeded (`ok`) or not, for
-/// [`push`] and for the push of one tag (`commands::flow::push_tag`): the interface is
-/// told its references may have changed, and auto fetch's interval restarts.
+/// [`push_branch`], [`delete_remote_branch`] and the push of one tag
+/// (`commands::flow::push_tag`): the interface is told its references may have changed,
+/// and auto fetch's interval restarts.
 pub(crate) fn after_push(app: &AppHandle, id: RepoId, ok: bool) {
     repo_changed(app, id, vec![ChangeScope::Refs]);
     // A push fetches nothing, but restarts the interval as the design asks; one that
@@ -241,19 +268,77 @@ pub(crate) fn after_push(app: &AppHandle, id: RepoId, ok: bool) {
     crate::auto_fetch::by_hand(app, id, ByHand::push(ok));
 }
 
-/// Where a push of `branch` of repository `id` (`None`: the current branch) would go, and
-/// where its remote branch was at the last fetch: what a force push confirmation shows and
-/// leases on.
+/// Where a push of `branch` of repository `id` (`None`: the current branch) would go, to
+/// `to` as [`push_branch`] takes it, and where its remote branch was at the last fetch:
+/// what a force push confirmation shows and leases on.
 #[tauri::command]
 pub async fn push_target(
     state: State<'_, AppState>,
     id: RepoId,
     branch: Option<String>,
+    to: Option<PushTo>,
 ) -> Result<PushTarget, CoreError> {
     let writer = state.writer(id)?;
     writer
-        .push_target(branch.as_deref(), &memegit_core::write::CancelToken::new())
+        .push_target(
+            branch.as_deref(),
+            to.as_ref(),
+            &memegit_core::write::CancelToken::new(),
+        )
         .await
+}
+
+/// Makes branch `name` on remote `remote` the upstream of local branch `branch` of
+/// repository `id`, as a step that can be undone. Every name is untrusted: refused before
+/// anything is written unless `branch` is a local branch, `remote` is, byte for byte, one
+/// `git remote` lists, and `name` is a branch name.
+#[tauri::command]
+pub async fn set_upstream(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    branch: String,
+    remote: String,
+    name: String,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = writer.set_upstream(&branch, &remote, &name).await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    result
+}
+
+/// Removes the upstream of local branch `branch` of repository `id`, as a step that can be
+/// undone. Refused when it has none.
+#[tauri::command]
+pub async fn unset_upstream(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    branch: String,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = writer.unset_upstream(&branch).await;
+    repo_changed(&app, id, vec![ChangeScope::Refs]);
+    result
+}
+
+/// Deletes branch `name` on remote `remote` of repository `id`, with a lease on
+/// `seen_oid`, the commit the interface showed for `REMOTE/NAME`: refused as stale when this
+/// repository's copy is no longer there, and by Git when the remote's branch moved. Refused
+/// for `HEAD` and for a remote or name that is not, byte for byte, listed. Cannot be undone.
+#[tauri::command]
+pub async fn delete_remote_branch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: RepoId,
+    remote: String,
+    name: String,
+    seen_oid: String,
+) -> Result<(), CoreError> {
+    let writer = state.writer(id)?;
+    let result = writer.delete_remote_branch(&remote, &name, &seen_oid).await;
+    after_push(&app, id, result.is_ok());
+    result
 }
 
 /// Adds remote `name` to repository `id` with the GitHub address `url`, as a step that
@@ -275,8 +360,8 @@ pub async fn remote_add(
     result
 }
 
-/// Makes remote `name` the active remote of repository `id` (the one Fetch, Pull and Push
-/// work with), as a step that can be undone. A name that is not a configured remote is
+/// Makes remote `name` the active remote of repository `id` (the one a first push and pull
+/// requests default to), as a step that can be undone. A name that is not a configured remote is
 /// refused before anything is written.
 #[tauri::command]
 pub async fn remote_set_active(

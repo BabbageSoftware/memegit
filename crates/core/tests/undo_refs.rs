@@ -10,6 +10,7 @@ use common::{TestRepo, newest, undo_newest, write_executable};
 use memegit_core::read::status::OpKind;
 use memegit_core::steps::{CannotUndo, RenamedBranch, StepKind, UndoLine, UndoState, UndoTarget};
 use memegit_core::write::progress::Progress;
+use memegit_core::write::remote_ops::PullMode;
 use memegit_core::write::{
     CancelToken, ConflictSide, FastForward, OpOutcome, RepoWriter, ResetMode,
 };
@@ -474,7 +475,10 @@ async fn undo_of_a_fast_forward_pull_is_not_refused_as_published() {
     let main = repo.git(&["rev-parse", "main"]);
     let (writer, _) = repo.writer();
     assert_eq!(
-        writer.pull(None, ignore(), &never).await.unwrap(),
+        writer
+            .pull(None, PullMode::FfIfPossible, ignore(), &never)
+            .await
+            .unwrap(),
         OpOutcome::Done
     );
     assert_ne!(repo.git(&["rev-parse", "main"]), main);
@@ -824,7 +828,10 @@ async fn undo_of_pull_moves_the_branch_back_and_keeps_what_it_fetched() {
     let main = repo.git(&["rev-parse", "main"]);
     let (writer, _) = repo.writer();
     assert_eq!(
-        writer.pull(None, ignore(), &never).await.unwrap(),
+        writer
+            .pull(None, PullMode::FfIfPossible, ignore(), &never)
+            .await
+            .unwrap(),
         OpOutcome::Done
     );
 

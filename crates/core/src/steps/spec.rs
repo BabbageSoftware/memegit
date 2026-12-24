@@ -69,7 +69,7 @@ pub(crate) enum StepArgs {
         name: String,
         url: String,
     },
-    /// A fetch of every remote (`fetch_all`), not only the active one.
+    /// A fetch of every remote (`fetch_all`), one run per remote.
     FetchAll,
     /// The remote made active, as given; empty when outside the remote-name rule.
     RemoteSetActive {
@@ -81,8 +81,9 @@ pub(crate) enum StepArgs {
         old: String,
         new: String,
     },
-    /// The remote whose address is changed or that is removed, as given; empty when
-    /// outside the remote-name rule. Never an address: an address is not kept in a step.
+    /// The remote whose address is changed, that is removed, or that is fetched alone
+    /// (`fetch_remote`), as given; empty when outside the remote-name rule. Never an
+    /// address: an address is not kept in a step.
     Remote {
         name: String,
     },
@@ -114,6 +115,20 @@ pub(crate) enum StepArgs {
     },
     /// A push of one tag: its name, as given; empty when it is not a tag name.
     PushTag {
+        name: String,
+    },
+    /// A branch deleted on a remote: the remote, empty when outside the remote-name rule,
+    /// and the branch's name there, empty when not a branch name.
+    RemoteBranch {
+        remote: String,
+        name: String,
+    },
+    /// An upstream set: the local branch, empty when there was no such branch when the
+    /// step started; the remote, empty when outside the remote-name rule; and the branch on
+    /// it, empty when not a branch name.
+    Upstream {
+        branch: String,
+        remote: String,
         name: String,
     },
 }
@@ -163,6 +178,20 @@ pub(crate) fn title(
             _ => "Rename".into(),
         },
         K::BranchDelete => format!("Delete branch {}", text(&spec.args)),
+        K::SetUpstream => match &spec.args {
+            StepArgs::Upstream {
+                branch,
+                remote,
+                name,
+            } if !branch.is_empty() && !remote.is_empty() && !name.is_empty() => {
+                format!("Set upstream of {branch} to {remote}/{name}")
+            }
+            _ => "Set an upstream".into(),
+        },
+        K::UnsetUpstream => match &spec.args {
+            StepArgs::Branch(name) if !name.is_empty() => format!("Remove upstream of {name}"),
+            _ => "Remove an upstream".into(),
+        },
         K::Merge => format!("Merge {} into {b}", rev(&text(&spec.args))),
         K::Pull => format!("Pull {b}"),
         K::PullBranch => match &spec.args {
@@ -197,8 +226,10 @@ pub(crate) fn title(
         K::Continue => format!("Continue the {op}"),
         K::Skip => format!("Skip this commit of the {op}"),
         K::Abort => format!("Abort the {op}"),
-        K::Fetch => match spec.args {
+        K::Fetch => match &spec.args {
             StepArgs::FetchAll => "Fetch all remotes".into(),
+            StepArgs::Remote { name } if !name.is_empty() => format!("Fetch {name}"),
+            StepArgs::Remote { .. } => "Fetch a remote".into(),
             _ => "Fetch".into(),
         },
         K::Push => match &spec.args {
@@ -209,6 +240,12 @@ pub(crate) fn title(
             StepArgs::PushTag { name } if !name.is_empty() => format!("Push tag {name}"),
             StepArgs::PushTag { .. } => "Push a tag".into(),
             _ => format!("Push {b}"),
+        },
+        K::DeleteRemoteBranch => match &spec.args {
+            StepArgs::RemoteBranch { remote, name } if !remote.is_empty() && !name.is_empty() => {
+                format!("Delete {remote}/{name}")
+            }
+            _ => "Delete a remote branch".into(),
         },
         K::RemoteAdd => match &spec.args {
             // A name outside the rule is kept empty: see `RepoWriter::remote_add`.
@@ -304,6 +341,8 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("checkout_detached", &[StepKind::CheckoutDetached]),
     ("branch_rename", &[StepKind::BranchRename]),
     ("branch_delete", &[StepKind::BranchDelete]),
+    ("set_upstream", &[StepKind::SetUpstream]),
+    ("unset_upstream", &[StepKind::UnsetUpstream]),
     ("commit", &[StepKind::Commit, StepKind::Amend]),
     ("op_continue", &[StepKind::Continue]),
     ("op_skip", &[StepKind::Skip]),
@@ -330,11 +369,12 @@ pub(crate) const STEPS: &[(&str, &[StepKind])] = &[
     ("stage_lines", &[StepKind::StageLines]),
     ("unstage_lines", &[StepKind::UnstageLines]),
     ("discard", &[StepKind::Discard]),
-    ("fetch", &[StepKind::Fetch]),
     ("fetch_all", &[StepKind::Fetch]),
+    ("fetch_remote", &[StepKind::Fetch]),
     ("pull", &[StepKind::Pull]),
     ("pull_branch", &[StepKind::PullBranch]),
     ("push", &[StepKind::Push]),
+    ("delete_remote_branch", &[StepKind::DeleteRemoteBranch]),
     ("remote_add", &[StepKind::RemoteAdd]),
     ("remote_set_active", &[StepKind::RemoteSetActive]),
     ("remote_rename", &[StepKind::RemoteRename]),
@@ -376,8 +416,8 @@ pub fn step_lists() -> (Vec<&'static str>, Vec<&'static str>, Vec<&'static str>)
     )
 }
 
-/// The preview keys of the methods that file `kind` (`fetch` and `fetch_all` both file a
-/// fetch): its main command is the first command that matches one of their templates.
+/// The preview keys of the methods that file `kind` (`fetch_all` and `fetch_remote` both
+/// file a fetch): its main command is the first command that matches one of their templates.
 pub(crate) fn main_keys(kind: StepKind) -> Vec<PreviewKey> {
     STEPS
         .iter()
@@ -541,6 +581,40 @@ mod tests {
         assert_eq!(t(K::Continue, StepArgs::None), "Continue the operation");
         assert_eq!(t(K::Fetch, StepArgs::None), "Fetch");
         assert_eq!(t(K::Fetch, StepArgs::FetchAll), "Fetch all remotes");
+        assert_eq!(
+            t(
+                K::Fetch,
+                StepArgs::Remote {
+                    name: "fork".into()
+                }
+            ),
+            "Fetch fork"
+        );
+        assert_eq!(
+            t(
+                K::DeleteRemoteBranch,
+                StepArgs::RemoteBranch {
+                    remote: "origin".into(),
+                    name: "x".into()
+                }
+            ),
+            "Delete origin/x"
+        );
+        assert_eq!(
+            t(
+                K::SetUpstream,
+                StepArgs::Upstream {
+                    branch: "feat".into(),
+                    remote: "origin".into(),
+                    name: "feat".into()
+                }
+            ),
+            "Set upstream of feat to origin/feat"
+        );
+        assert_eq!(
+            t(K::UnsetUpstream, StepArgs::Branch("feat".into())),
+            "Remove upstream of feat"
+        );
         assert_eq!(t(K::Push, StepArgs::None), "Push main");
         assert_eq!(t(K::Push, StepArgs::Branch("feat".into())), "Push feat");
         assert_eq!(t(K::Push, StepArgs::Branch(String::new())), "Push a branch");
@@ -648,7 +722,7 @@ mod tests {
         assert!(main_keys(StepKind::Undo).contains(&PreviewKey::UndoMoveBranch));
         assert_eq!(
             main_keys(StepKind::Fetch),
-            &[PreviewKey::Fetch, PreviewKey::FetchAll]
+            &[PreviewKey::Fetch, PreviewKey::Fetch]
         );
     }
 }

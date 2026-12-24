@@ -534,6 +534,44 @@ test("a remote's menu is withdrawn when a references read no longer lists the re
   expect(screen.queryByRole("menu")).toBeNull();
 });
 
+test("Push NAME, Set upstream… and Delete REMOTE/NAME… open their dialogs; each goes when its subject goes or moves", async () => {
+  const mine = (name: string, is_head = false) => ({ name, oid: oidOf(1), upstream: null, upstream_configured: false, upstream_remote: null, upstream_branch: null, upstream_kind: null, ahead: 0, behind: 0, is_head, worktree: null });
+  const refs = (locals: string[], x = oidOf(2)) => ({
+    head: { Branch: "main" },
+    locals: locals.map((n) => mine(n, n === "main")),
+    remotes: [{ name: "origin/x", oid: x }],
+    tags: [],
+    stashes: [],
+    remote_names: ["origin"],
+    active_remote: "origin",
+    worktrees: [],
+  });
+  const read = async (r: unknown) => {
+    commands.refsList.mockResolvedValue(r);
+    await emit("changed", { id: 5, scopes: ["Refs"] });
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+  };
+  commands.refsList.mockResolvedValue(refs(["feat", "main"]));
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByRole("button", { name: "Actions for feat" });
+  // The toolbar's Push of a branch with no upstream asks where.
+  fireEvent.click([...screen.getByRole("toolbar").querySelectorAll("button")].find((b) => b.textContent === "Push")!);
+  expect(await screen.findByRole("dialog", { name: "Push main" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  // Set upstream…, gone with its branch.
+  fireEvent.click(screen.getByRole("button", { name: "Actions for feat" }));
+  fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Set upstream…" }));
+  expect(await screen.findByRole("dialog", { name: "Set the upstream of feat" })).toBeTruthy();
+  await read(refs(["main"]));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // Delete origin/x…, gone once the branch moved.
+  fireEvent.click(screen.getByRole("button", { name: "Actions for origin/x" }));
+  fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Delete origin/x…" }));
+  expect(await screen.findByRole("alertdialog", { name: "Delete x on origin?" })).toBeTruthy();
+  await read(refs(["main"], oidOf(3)));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
 test("a remote's three dialogs open from its menu, and go when a references read no longer lists the remote", async () => {
   const listed = (names: string[]) => ({ head: { Branch: "main" }, locals: [], remotes: [], tags: [], stashes: [], remote_names: names, active_remote: "origin", worktrees: [] });
   commands.refsList.mockResolvedValue(listed(["fork", "origin"]));

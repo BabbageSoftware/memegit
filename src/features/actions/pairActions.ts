@@ -13,6 +13,8 @@
  * A branch or tag dropped on B also offers merging the current branch C into B, by C's full
  * name as it was when the entries were built.
  *
+ * A local branch dropped on a remote branch: pushed there (`dropEntries`).
+ *
  * When the switch succeeded and the second write did not (it failed, was cancelled or was
  * refused), one information notice says that the switch ran: the second write's own failure
  * notice, if any, says only what failed. A conflict is a result (`ok`, `Conflicts`), and the
@@ -25,7 +27,10 @@ import { holdsMerge } from "../graph/run";
 import type { Action, Entry } from "./types";
 import { cherryPick, cherryPickRun, headName, mergeInto, rebaseOnto, revert, short, switchTo, writeLabels, type Workbench } from "../refs/actions";
 import { fullName } from "../refs/RefMenu";
-import type { DragSource } from "../drag/drag";
+import type { DragSource, DropAt } from "../drag/drag";
+import { remoteOf } from "../refs/remoteOf";
+import { pushWithForceOffer } from "../remotes/push";
+import { oneLine } from "../oplog/text";
 import { notifyInfo } from "../oplog/Notice";
 
 /** The drop menu's actions, in its order. */
@@ -55,6 +60,33 @@ export function pairEntries(bench: Workbench, source: DragSource, busy: string |
     if (action) actions.push(action);
   }
   return actions;
+}
+
+/**
+ * The drop menu's actions for `source` dropped on `at`, in its order: the pair's
+ * (`pairEntries`) on the working row or a local branch; on a remote branch, a local branch
+ * pushed there (`Push LOCAL to REMOTE/NAME`), its upstream left as it is. None for anything
+ * else on a remote branch, nor on a remote's `HEAD`.
+ */
+export function dropEntries(bench: Workbench, source: DragSource, busy: string | null, at: DropAt): Action[] {
+  if (at.kind === "Working") return pairEntries(bench, source, busy);
+  if (at.kind === "Branch") return pairEntries(bench, source, busy, { name: at.name });
+  if (source.kind !== "Ref" || source.target.kind !== "Local") return [];
+  const remote = remoteOf(at.name, bench.refs()?.remote_names ?? []);
+  const name = remote === null ? "" : at.name.slice(remote.length + 1);
+  if (remote === null || name === "HEAD") return [];
+  const local = source.target.name;
+  return [
+    {
+      kind: "run",
+      id: "pair.pushTo",
+      label: `Push ${oneLine(local)} to ${oneLine(at.name)}`,
+      title: "Its upstream stays as it is",
+      disabled: busy,
+      preview: "Push",
+      run: () => void pushWithForceOffer(bench, local, local, { remote, name, set_upstream: false }),
+    },
+  ];
 }
 
 /** The entries for `source` onto local branch `b`, which is not the current one. */

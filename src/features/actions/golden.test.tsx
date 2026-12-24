@@ -162,6 +162,12 @@ test("reference menus, idle", () => {
         {
           "danger": false,
           "disabled": false,
+          "text": "Fetch origin",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
           "text": "Rename origin…",
           "title": null,
         },
@@ -183,13 +189,25 @@ test("reference menus, idle", () => {
           "danger": false,
           "disabled": false,
           "text": "Pull main",
-          "title": "Pull main from origin into the current branch, as your Git settings say (merge or rebase)",
+          "title": "Pull origin/main into main (fast-forward if possible)",
         },
         {
           "danger": false,
           "disabled": false,
           "text": "Push main",
           "title": "Push main to origin/main",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Set upstream…",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Remove upstream",
+          "title": null,
         },
         {
           "danger": false,
@@ -271,15 +289,21 @@ test("reference menus, idle", () => {
         },
         {
           "danger": false,
-          "disabled": false,
+          "disabled": true,
           "text": "Pull feat",
-          "title": "Pull feat from origin into feat (fast-forward only)",
+          "title": "feat has no upstream. Set one from its menu.",
         },
         {
           "danger": false,
           "disabled": false,
           "text": "Push feat",
-          "title": "Push feat to origin and make the remote branch its upstream",
+          "title": "Push feat… (choose where)",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Set upstream…",
+          "title": null,
         },
         {
           "danger": false,
@@ -331,6 +355,12 @@ test("reference menus, idle", () => {
           "danger": false,
           "disabled": false,
           "text": "Make fork the active remote",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Fetch fork",
           "title": null,
         },
         {
@@ -388,6 +418,12 @@ test("reference menus, idle", () => {
           "disabled": true,
           "text": "Create pull request from main into topic…",
           "title": "The active remote is not a GitHub repository.",
+        },
+        {
+          "danger": true,
+          "disabled": false,
+          "text": "Delete origin/topic…",
+          "title": null,
         },
       ],
       "stash": [
@@ -466,6 +502,12 @@ test("reference menus, while a write runs", async () => {
         {
           "danger": false,
           "disabled": true,
+          "text": "Fetch origin",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
           "text": "Rename origin…",
           "title": "Wait for “Merging feat” to finish",
         },
@@ -493,6 +535,18 @@ test("reference menus, while a write runs", async () => {
           "danger": false,
           "disabled": true,
           "text": "Push main",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Set upstream…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Remove upstream",
           "title": "Wait for “Merging feat” to finish",
         },
         {
@@ -588,6 +642,12 @@ test("reference menus, while a write runs", async () => {
         {
           "danger": false,
           "disabled": true,
+          "text": "Set upstream…",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
           "text": "New branch from feat…",
           "title": "Wait for “Merging feat” to finish",
         },
@@ -635,6 +695,12 @@ test("reference menus, while a write runs", async () => {
           "danger": false,
           "disabled": true,
           "text": "Make fork the active remote",
+          "title": "Wait for “Merging feat” to finish",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Fetch fork",
           "title": "Wait for “Merging feat” to finish",
         },
         {
@@ -692,6 +758,12 @@ test("reference menus, while a write runs", async () => {
           "disabled": true,
           "text": "Create pull request from main into topic…",
           "title": "The active remote is not a GitHub repository.",
+        },
+        {
+          "danger": true,
+          "disabled": true,
+          "text": "Delete origin/topic…",
+          "title": "Wait for “Merging feat” to finish",
         },
       ],
       "stash": [
@@ -770,6 +842,12 @@ test("reference menus, on an unborn branch", () => {
         {
           "danger": false,
           "disabled": false,
+          "text": "Fetch origin",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
           "text": "Rename origin…",
           "title": null,
         },
@@ -789,15 +867,21 @@ test("reference menus, on an unborn branch", () => {
       "head": [
         {
           "danger": false,
-          "disabled": false,
+          "disabled": true,
           "text": "Pull main",
-          "title": "Pull main from origin into the current branch, as your Git settings say (merge or rebase)",
+          "title": "main has no upstream. Set one from its menu.",
         },
         {
           "danger": false,
           "disabled": false,
           "text": "Push main",
-          "title": "Push main to origin and make the remote branch its upstream",
+          "title": "Push main… (choose where)",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Set upstream…",
+          "title": null,
         },
         {
           "danger": false,
@@ -863,13 +947,19 @@ test("reference menus, on an unborn branch", () => {
           "danger": false,
           "disabled": false,
           "text": "Pull feat",
-          "title": "Pull feat from origin into feat (fast-forward only)",
+          "title": "Pull into feat (fast-forward only)",
         },
         {
           "danger": false,
           "disabled": false,
           "text": "Push feat",
-          "title": "Push feat to origin and make the remote branch its upstream",
+          "title": "Push feat",
+        },
+        {
+          "danger": false,
+          "disabled": false,
+          "text": "Set upstream…",
+          "title": null,
         },
         {
           "danger": false,
@@ -926,6 +1016,12 @@ test("reference menus, on an unborn branch", () => {
         {
           "danger": false,
           "disabled": false,
+          "text": "Fetch fork",
+          "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": false,
           "text": "Rename fork…",
           "title": null,
         },
@@ -960,6 +1056,12 @@ test("reference menus, on an unborn branch", () => {
           "disabled": true,
           "text": "Create pull request from main into topic…",
           "title": "Check out a branch first.",
+        },
+        {
+          "danger": true,
+          "disabled": false,
+          "text": "Delete origin/topic…",
+          "title": null,
         },
       ],
       "stash": [
@@ -1411,13 +1513,19 @@ test("toolbar, the head branch has an upstream", () => {
         "danger": false,
         "disabled": false,
         "text": "Fetch",
-        "title": "Fetch origin and remove remote branches that are gone from it",
+        "title": "Fetch every remote and remove remote branches that are gone from it",
       },
       {
         "danger": false,
         "disabled": false,
         "text": "Pull",
-        "title": "Pull main from origin into the current branch, as your Git settings say (merge or rebase)",
+        "title": "Pull origin/main into main (fast-forward if possible)",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "",
+        "title": "Pull options",
       },
       {
         "danger": false,
@@ -1478,19 +1586,25 @@ test("toolbar, the head branch has no upstream", () => {
         "danger": false,
         "disabled": false,
         "text": "Fetch",
-        "title": "Fetch origin and remove remote branches that are gone from it",
+        "title": "Fetch every remote and remove remote branches that are gone from it",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "Pull",
+        "title": "main has no upstream. Set one from its menu.",
       },
       {
         "danger": false,
         "disabled": false,
-        "text": "Pull",
-        "title": "Pull main from origin into the current branch, as your Git settings say (merge or rebase)",
+        "text": "",
+        "title": "Pull options",
       },
       {
         "danger": false,
         "disabled": false,
         "text": "Push",
-        "title": "Push main to origin and make the remote branch its upstream",
+        "title": "Push main… (choose where)",
       },
       {
         "danger": false,
@@ -1552,6 +1666,12 @@ test("toolbar, no commit yet", () => {
         "disabled": true,
         "text": "Pull",
         "title": "Add a remote first: the plus beside REMOTE",
+      },
+      {
+        "danger": false,
+        "disabled": false,
+        "text": "",
+        "title": "Pull options",
       },
       {
         "danger": false,
@@ -1619,6 +1739,12 @@ test("toolbar, while a write runs", async () => {
         "danger": false,
         "disabled": true,
         "text": "Pull",
+        "title": "Wait for “Pushing alpha” to finish",
+      },
+      {
+        "danger": false,
+        "disabled": true,
+        "text": "",
         "title": "Wait for “Pushing alpha” to finish",
       },
       {

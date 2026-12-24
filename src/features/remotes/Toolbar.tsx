@@ -1,5 +1,6 @@
 /**
- * The repository toolbar: the repository and HEAD, then Undo, Fetch, Pull and Push, then
+ * The repository toolbar: the repository and HEAD, then Undo, Fetch, Pull (with its menu's
+ * arrow) and Push, then
  * Branch (a new branch at HEAD), Git flow (a menu: set up, start, finish, settings), Stash (save
  * every change, untracked files included, with an optional message) and Pop (the newest
  * stash), then Terminal; at the far right end the GitHub profile button
@@ -21,11 +22,12 @@
  */
 import { useState, useSyncExternalStore, type ComponentType, type MouseEvent, type ReactNode } from "react";
 import { commands, type HeadState, type Refs_Serialize } from "../../ipc/bindings";
-import { toolbarActions } from "../actions/repoActions";
+import { pullMenuEntries, toolbarActions } from "../actions/repoActions";
 import { toMenuItem, type Action } from "../actions/types";
 import { undoAction } from "../actions/undoAction";
 import {
   BranchIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
   FetchIcon,
   FlowIcon,
@@ -45,6 +47,7 @@ import { NameDialog } from "../refs/BranchDialog";
 import { PullChips } from "../pulls/PullChips";
 import { useBusyTitle } from "../refs/RefMenu";
 import { describeHead } from "../status/head";
+import { usePullMode } from "../settings/pullMode";
 import { stepsOf, subscribeSteps } from "../steps/store";
 import { useFetchState, withLastFetched } from "./autoFetch";
 
@@ -76,6 +79,8 @@ const button =
  * run, by hand or automatically (`autoFetch.ts`).
  * Git flow opens its menu under the button, held here; it closes on a choice, Escape, a
  * press elsewhere or a second press of the button, and the button has the focus again.
+ * Pull runs the saved pull; the arrow beside it (`Pull options`) opens, the same way, its
+ * menu: `Fetch all` and the three pulls, the saved one marked `(default)`.
  */
 export function Toolbar({ bench, refs, name, head }: Props) {
   const repoId = bench.repoId;
@@ -85,6 +90,8 @@ export function Toolbar({ bench, refs, name, head }: Props) {
   const [fetchAction, pull, push, branch, stash, pop] = toolbarActions(bench, refs, name, busy);
   const lastFetched = useFetchState(repoId).lastFetchedMs;
   const [flowMenu, setFlowMenu] = useState<{ x: number; y: number } | null>(null);
+  const [pullMenu, setPullMenu] = useState<{ x: number; y: number } | null>(null);
+  const saved = usePullMode();
   const fetch = fetchAction.title ? { ...fetchAction, title: withLastFetched(fetchAction.title, lastFetched) } : fetchAction;
   const terminal: Action = {
     kind: "run",
@@ -101,16 +108,19 @@ export function Toolbar({ bench, refs, name, head }: Props) {
       <span className="text-[11px] leading-none">{text}</span>
     </button>
   );
-  const openFlowMenu = (e: MouseEvent<HTMLButtonElement>) => {
-    if (flowMenu !== null) {
-      setFlowMenu(null);
+  /** Opens a menu under the button pressed, or closes it on a second press. */
+  const toggleMenu = (open: { x: number; y: number } | null, set: (at: { x: number; y: number } | null) => void) => (e: MouseEvent<HTMLButtonElement>) => {
+    if (open !== null) {
+      set(null);
       return;
     }
     // Focused first, so the menu gives the focus back to it (a click alone does not focus a button in WebKit).
     e.currentTarget.focus();
     const box = e.currentTarget.getBoundingClientRect();
-    setFlowMenu({ x: box.left, y: box.bottom });
+    set({ x: box.left, y: box.bottom });
   };
+  const openFlowMenu = toggleMenu(flowMenu, setFlowMenu);
+  const openPullMenu = toggleMenu(pullMenu, setPullMenu);
   const divider = <span aria-hidden="true" className="mx-1 h-6 w-px shrink-0 bg-line" />;
   return (
     <div role="toolbar" aria-label="Repository" className={bar}>
@@ -119,6 +129,18 @@ export function Toolbar({ bench, refs, name, head }: Props) {
         {draw(undo, UndoIcon, "Undo")}
         {draw(fetch, FetchIcon)}
         {draw(pull, PullIcon)}
+        <button
+          className="flex h-9 w-4 items-center justify-center rounded text-fg-muted hover:bg-surface hover:text-fg disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-fg-muted"
+          aria-label="Pull options"
+          aria-haspopup="menu"
+          {...{ [MENU_TOGGLE]: "" }}
+          aria-expanded={pullMenu !== null}
+          disabled={busy !== null}
+          title={busy ?? "Pull options"}
+          onClick={openPullMenu}
+        >
+          <ChevronDownIcon className="size-3 shrink-0" />
+        </button>
         {draw(push, PushIcon)}
         {divider}
         {draw(branch, BranchIcon)}
@@ -141,6 +163,9 @@ export function Toolbar({ bench, refs, name, head }: Props) {
       </div>
       <div className="flex-1 basis-0" />
       <ProfileButton />
+      {pullMenu && (
+        <Menu label="Pull options" x={pullMenu.x} y={pullMenu.y} items={pullMenuEntries(bench, refs, name, busy, saved).map(toMenuItem)} onClose={() => setPullMenu(null)} />
+      )}
       {flowMenu && (
         <Menu label="Git flow" x={flowMenu.x} y={flowMenu.y} items={flowMenuEntries(bench, busy).map((e) => (e === "separator" ? e : toMenuItem(e)))} onClose={() => setFlowMenu(null)} />
       )}

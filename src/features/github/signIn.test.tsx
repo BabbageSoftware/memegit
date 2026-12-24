@@ -116,10 +116,10 @@ test("each event that arrives is shown: the core decides once per repository, th
 });
 
 test("a push that fails as SignInFailed: one failure notice, the core's sentence, with Connect…", async () => {
-  commands.push.mockRejectedValue({ kind: "SignInFailed", message: SIGN_IN_FAILED, detail: null, log_entry: 4 });
+  commands.pushBranch.mockRejectedValue({ kind: "SignInFailed", message: SIGN_IN_FAILED, detail: null, log_entry: 4 });
   fireEvent.click(screen.getByRole("button", { name: "Push" }));
   await settle();
-  expect(commands.push).toHaveBeenCalledTimes(1);
+  expect(commands.pushBranch).toHaveBeenCalledTimes(1);
   expect(runningWrite(alpha.id)).toBeNull();
   const shown = notifications();
   expect(shown).toHaveLength(1);

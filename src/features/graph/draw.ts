@@ -111,8 +111,8 @@ export type DrawInput = {
   refsWidth: number;
   /** The current local branch; null when HEAD is detached or unborn. */
   current: CurrentBranch | null;
-  /** The local branch a drag is over, ringed on its commit's row; null when there is none. */
-  target: { oid: string; name: string } | null;
+  /** The branch a drag is over (local unless `kind` says), ringed on its commit's row; null when there is none. */
+  target: { oid: string; name: string; kind?: "Local" | "Remote" } | null;
   /** The icons pills carry and which remote labels fold (`pillMarks`); none when absent or null. */
   marks?: PillMarks | null;
 };
@@ -530,7 +530,7 @@ export function drawGraph(input: DrawInput): DrawResult {
     } else {
       const kind = ticked ? "Head" : labels[k].kind;
       drawLabel(ctx, theme, shown, kind, laneColour, x, w, cy, marksOf(labels[k], marks), marksShown, text, remoteKind(labels[k], marks));
-      if (ringed && labels[k].kind === "Local" && labels[k].name === target!.name) ring.at = { kind, x, w };
+      if (ringed && labels[k].kind === (target!.kind ?? "Local") && labels[k].name === target!.name) ring.at = { kind, x, w };
     }
   };
   for (let i = first; i < last; i++) {

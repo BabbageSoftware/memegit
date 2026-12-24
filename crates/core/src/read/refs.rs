@@ -9,9 +9,10 @@ use gix::revwalk::graph::Commit;
 use serde::Serialize;
 
 use super::flow::{self, Flow};
+use super::upstream::{Upstream, validated};
 use super::worktrees::{self, WorktreeInfo};
 use super::{lossy, read_error};
-use crate::write::remote_ops::{ACTIVE_REMOTE_KEY, choose_active_remote};
+use crate::write::remote_ops::{ACTIVE_REMOTE_KEY, choose_active_remote, is_usable_remote};
 use crate::{HeadState, Repo, Result};
 
 /// What a reference label stands for.
@@ -65,6 +66,14 @@ pub struct BranchInfo {
     /// and the pull decide from too. `None` when `branch.<name>.merge` is unset, set more
     /// than once, or not `refs/heads/` and a valid branch name.
     pub upstream_branch: Option<String>,
+    /// The upstream as push and pull use it, validated ([`upstream_of`]): a branch on a
+    /// listed remote, or a branch of this repository; `None` when unset or invalid. Always
+    /// sent; optional only to the interface's type, so a references read built by hand may
+    /// leave it out.
+    ///
+    /// [`upstream_of`]: super::upstream::upstream_of
+    #[specta(optional)]
+    pub upstream_kind: Option<Upstream>,
     /// Commits on this branch that are not on its upstream.
     pub ahead: u32,
     /// Commits on the upstream that are not on this branch.
@@ -94,14 +103,15 @@ pub struct Refs {
     /// The names of the configured remotes, sorted, whether or not any of their branches
     /// has been fetched (a remote added a moment ago has none).
     pub remote_names: Vec<String>,
-    /// The active remote, the one Fetch, Pull and Push work with: see
+    /// The active remote: only a default now (the first push's and the set-upstream
+    /// dialog's choice, `Push tag`, and the pull requests of a branch with no upstream): see
     /// [`choose_active_remote`](crate::write::remote_ops::choose_active_remote). `None`
     /// when there is no remote.
     pub active_remote: Option<String>,
     /// With HEAD on a branch that has no commits yet (it is then not in `locals`), its
     /// upstream when `branch.<name>.merge` names a branch ([`upstream_branch`]); `None` on
-    /// any other HEAD, and when it names none. The pull decides from the same settings
-    /// ([`upstream_on`]): a plain `git pull` only when the remote is the active one.
+    /// any other HEAD, and when it names none. The pull decides from the same settings,
+    /// validated ([`upstream_of`](super::upstream::upstream_of)).
     pub unborn_upstream: Option<UnbornUpstream>,
     /// Every worktree of the repository, the main one first: see [`worktrees::list`].
     pub worktrees: Vec<WorktreeInfo>,
@@ -182,6 +192,9 @@ pub fn list(repo: &Repo) -> Result<Refs> {
         let upstream_configured = settings.configured();
         let upstream_remote = carried_remote(&settings, &remote_names);
         let upstream_branch = upstream_branch(&gix, reference.name().shorten());
+        let upstream_kind = std::str::from_utf8(reference.name().shorten())
+            .ok()
+            .and_then(|name| validated(&gix, name));
         let (upstream, ahead, behind) =
             upstream_counts(&gix, &mut graph, reference.name(), &settings, id);
         locals.push(BranchInfo {
@@ -193,6 +206,7 @@ pub fn list(repo: &Repo) -> Result<Refs> {
             upstream_configured,
             upstream_remote,
             upstream_branch,
+            upstream_kind,
             ahead,
             behind,
         });
@@ -309,8 +323,8 @@ pub(crate) fn chosen_remote(gix: &gix::Repository) -> Option<String> {
 }
 
 /// `settings.remote` as [`BranchInfo::upstream_remote`] carries it: when it is, byte for
-/// byte, `.` or one of `remote_names`; `None` for anything else, a value that is not UTF-8
-/// included.
+/// byte, `.` or one of `remote_names` that may reach Git ([`is_usable_remote`]); `None`
+/// for anything else, a value that is not UTF-8 included.
 fn carried_remote(settings: &UpstreamSettings, remote_names: &[String]) -> Option<String> {
     let remote = settings.remote.as_ref()?;
     if remote.as_slice() == b"." {
@@ -318,7 +332,7 @@ fn carried_remote(settings: &UpstreamSettings, remote_names: &[String]) -> Optio
     }
     remote_names
         .iter()
-        .find(|n| n.as_bytes() == remote.as_slice())
+        .find(|n| n.as_bytes() == remote.as_slice() && is_usable_remote(n))
         .cloned()
 }
 
@@ -378,20 +392,6 @@ pub(crate) fn upstream_branch(gix: &gix::Repository, name: &BStr) -> Option<Stri
     };
     let value = gix::config::value::normalize(AsRef::<BStr>::as_ref(one));
     branch_of_merge(std::str::from_utf8(value.as_ref()).ok()?)
-}
-
-/// The branch on `active` (the active remote's name) that local branch `name`'s upstream
-/// names: `Some(NAME)` exactly when `branch.<name>.remote` is `active`, byte for byte, and
-/// [`upstream_branch`] gives NAME. Anything else is "otherwise" for the push and the pull.
-pub(crate) fn upstream_on(gix: &gix::Repository, name: &BStr, active: &str) -> Option<String> {
-    let remote = gix
-        .config_snapshot()
-        .plumbing()
-        .string_by("branch", Some(name), "remote")?;
-    if remote.as_slice() != active.as_bytes() {
-        return None;
-    }
-    upstream_branch(gix, name)
 }
 
 /// A local branch's upstream as its configuration states it, whether or not Git can

@@ -30,11 +30,11 @@ macro_rules! remote {
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PreviewKey {
     Fetch,
-    Pull,
     Push,
     PushSetUpstream,
     PushForce,
     PushForceSetUpstream,
+    DeleteRemoteBranch,
     Clone,
     BranchCreate,
     BranchCreateSwitch,
@@ -44,9 +44,13 @@ pub enum PreviewKey {
     BranchRename,
     BranchDelete,
     BranchDeleteForce,
+    UpstreamSet,
+    UpstreamConfig,
+    UpstreamUnset,
     // `FastForward::Never` and `FastForward::WhenPossible`.
     Merge,
     MergeFastForward,
+    MergeFastForwardOnly,
     Rebase,
     RebaseInteractive,
     RebaseInteractiveRoot,
@@ -96,12 +100,11 @@ pub enum PreviewKey {
     UndoSwitch,
     UndoSwitchDetach,
     UndoConfigAdd,
+    UndoConfigUnset,
     UndoStashPop,
     UndoStashStore,
     RemoteAdd,
     UndoRemoteRemove,
-    FetchAll,
-    PullFrom,
     RemoteSetActive,
     UndoActiveRemoteUnset,
     WorktreeAdd,
@@ -141,11 +144,11 @@ impl PreviewKey {
     /// out fails the test `all_is_every_key_once_in_declaration_order`.
     const LISTED: &[PreviewKey] = &[
         PreviewKey::Fetch,
-        PreviewKey::Pull,
         PreviewKey::Push,
         PreviewKey::PushSetUpstream,
         PreviewKey::PushForce,
         PreviewKey::PushForceSetUpstream,
+        PreviewKey::DeleteRemoteBranch,
         PreviewKey::Clone,
         PreviewKey::BranchCreate,
         PreviewKey::BranchCreateSwitch,
@@ -155,8 +158,12 @@ impl PreviewKey {
         PreviewKey::BranchRename,
         PreviewKey::BranchDelete,
         PreviewKey::BranchDeleteForce,
+        PreviewKey::UpstreamSet,
+        PreviewKey::UpstreamConfig,
+        PreviewKey::UpstreamUnset,
         PreviewKey::Merge,
         PreviewKey::MergeFastForward,
+        PreviewKey::MergeFastForwardOnly,
         PreviewKey::Rebase,
         PreviewKey::RebaseInteractive,
         PreviewKey::RebaseInteractiveRoot,
@@ -205,12 +212,11 @@ impl PreviewKey {
         PreviewKey::UndoSwitch,
         PreviewKey::UndoSwitchDetach,
         PreviewKey::UndoConfigAdd,
+        PreviewKey::UndoConfigUnset,
         PreviewKey::UndoStashPop,
         PreviewKey::UndoStashStore,
         PreviewKey::RemoteAdd,
         PreviewKey::UndoRemoteRemove,
-        PreviewKey::FetchAll,
-        PreviewKey::PullFrom,
         PreviewKey::RemoteSetActive,
         PreviewKey::UndoActiveRemoteUnset,
         PreviewKey::WorktreeAdd,
@@ -238,9 +244,6 @@ impl PreviewKey {
         match self {
             // remote_ops
             PreviewKey::Fetch => remote!("fetch --prune --progress -- <remote>"),
-            PreviewKey::FetchAll => remote!("fetch --all --prune --progress"),
-            PreviewKey::Pull => remote!("pull --progress"),
-            PreviewKey::PullFrom => remote!("pull --progress -- <remote> <refspec>"),
             PreviewKey::PullBranchFetch => {
                 remote!("fetch --progress --write-fetch-head -- <remote> <refspec>")
             }
@@ -259,6 +262,10 @@ impl PreviewKey {
             PreviewKey::PushForceSetUpstream => remote!(
                 "push --progress --porcelain --no-follow-tags --set-upstream --force-with-lease=<lease> -- <remote> <refspec>"
             ),
+            PreviewKey::DeleteRemoteBranch => remote!(
+                "push --porcelain --force-with-lease=refs/heads/<name>:<commit> -- <remote> \
+                 :refs/heads/<name>"
+            ),
             PreviewKey::Clone => remote!("clone --progress -- <url> <folder>"),
             // branch_ops
             PreviewKey::BranchCreate => "git branch --end-of-options <name> <start>",
@@ -271,9 +278,15 @@ impl PreviewKey {
             PreviewKey::BranchRename => "git branch --move --end-of-options <branch> <new-name>",
             PreviewKey::BranchDelete => "git branch -d --end-of-options <branch>",
             PreviewKey::BranchDeleteForce => "git branch -D --end-of-options <branch>",
+            PreviewKey::UpstreamSet => "git branch --set-upstream-to=<remote-branch> -- <branch>",
+            PreviewKey::UpstreamConfig => "git config --local --replace-all -- <key> <value>",
+            PreviewKey::UpstreamUnset => "git branch --unset-upstream -- <branch>",
             // history_ops
             PreviewKey::Merge => "git merge --no-ff --no-edit --end-of-options <branch>",
             PreviewKey::MergeFastForward => "git merge --ff --no-edit --end-of-options <branch>",
+            PreviewKey::MergeFastForwardOnly => {
+                "git merge --ff-only --no-edit --end-of-options <branch>"
+            }
             PreviewKey::Rebase => "git rebase --end-of-options <branch>",
             PreviewKey::RebaseInteractive => {
                 "git rebase --interactive --no-autosquash --no-autostash --no-rebase-merges --empty=keep --end-of-options <commit>"
@@ -354,6 +367,7 @@ impl PreviewKey {
                 "git switch --no-overwrite-ignore --detach --end-of-options <commit>"
             }
             PreviewKey::UndoConfigAdd => "git config --add <key> <value>",
+            PreviewKey::UndoConfigUnset => "git config --local --unset-all -- <key>",
             PreviewKey::UndoStashPop => "git stash pop --index <stash>",
             PreviewKey::UndoStashStore => "git stash store --message=<message> <commit>",
             // remote_ops (configuration)
@@ -509,6 +523,11 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
         "branch_delete",
         &[PreviewKey::BranchDelete, PreviewKey::BranchDeleteForce],
     ),
+    (
+        "set_upstream",
+        &[PreviewKey::UpstreamSet, PreviewKey::UpstreamConfig],
+    ),
+    ("unset_upstream", &[PreviewKey::UpstreamUnset]),
     ("commit", &[PreviewKey::Commit, PreviewKey::CommitAmend]),
     (
         "op_continue",
@@ -585,14 +604,31 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
     ("clone_with_start", &[PreviewKey::Clone]),
     // After a clone the sign-in answered, which ran with `--no-checkout`.
     ("check_out_cloned", &[PreviewKey::CloneCheckout]),
-    ("fetch", &[PreviewKey::Fetch]),
-    ("fetch_all", &[PreviewKey::FetchAll]),
-    // The toolbar's Fetch, run in the background: no step, no prompt.
+    // One run per remote.
+    ("fetch_all", &[PreviewKey::Fetch]),
+    ("fetch_remote", &[PreviewKey::Fetch]),
+    // Fetch all, run in the background: no step, no prompt.
     ("background_fetch", &[PreviewKey::Fetch]),
-    ("pull", &[PreviewKey::Pull, PreviewKey::PullFrom]),
+    // The upstream's remote fetched, then the merge or rebase onto its branch.
+    (
+        "pull",
+        &[
+            PreviewKey::Fetch,
+            PreviewKey::MergeFastForward,
+            PreviewKey::MergeFastForwardOnly,
+            PreviewKey::Rebase,
+        ],
+    ),
     (
         "pull_branch",
-        &[PreviewKey::PullBranchFetch, PreviewKey::PullBranchMove],
+        &[
+            PreviewKey::PullBranchFetch,
+            PreviewKey::PullBranchMove,
+            PreviewKey::Fetch,
+            PreviewKey::MergeFastForward,
+            PreviewKey::MergeFastForwardOnly,
+            PreviewKey::Rebase,
+        ],
     ),
     (
         "push",
@@ -603,6 +639,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
             PreviewKey::PushForceSetUpstream,
         ],
     ),
+    ("delete_remote_branch", &[PreviewKey::DeleteRemoteBranch]),
     (
         "stash_save",
         &[PreviewKey::StashSave, PreviewKey::StashSaveMessage],
@@ -649,6 +686,7 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
             PreviewKey::UndoSwitch,
             PreviewKey::UndoSwitchDetach,
             PreviewKey::UndoConfigAdd,
+            PreviewKey::UndoConfigUnset,
             PreviewKey::UndoStashPop,
             PreviewKey::UndoStashStore,
             PreviewKey::UndoRemoteRemove,
@@ -735,13 +773,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 91);
+        assert_eq!(t.len(), 94);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            91
+            94
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }

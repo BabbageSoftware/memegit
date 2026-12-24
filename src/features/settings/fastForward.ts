@@ -11,6 +11,7 @@ import { useSyncExternalStore } from "react";
 import { commands, type PreviewKey } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { askGhostsAgain } from "../ghost/ghostStore";
+import { pullModeChoices, readPullMode } from "./pullMode";
 
 let on = false;
 /** Increases with each choice, so a read answered late never undoes one. */
@@ -23,11 +24,18 @@ function set(next: boolean) {
   for (const l of [...listeners]) l();
 }
 
-/** Reads the saved setting at launch; a failure is reported and leaves it as it is. */
+/**
+ * Reads the saved setting at launch, and in the same read the saved pull (`pullMode.ts`), so
+ * the launch makes no read of its own for it; a failure is reported and leaves both as they are.
+ */
 export function startFastForward(report: (e: unknown) => void): void {
   const since = fastForwardChoices();
+  const pullSince = pullModeChoices();
   commands.settingsGet().then(
-    (s) => readFastForward(s.merge_fast_forward, since),
+    (s) => {
+      readFastForward(s.merge_fast_forward, since);
+      readPullMode(s.pull_mode, pullSince);
+    },
     (e) => report(toCoreError(e)),
   );
 }

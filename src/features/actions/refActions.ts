@@ -28,11 +28,12 @@ import { MAX_PRIORITY, priorityOf, setPriority } from "../priority/priority";
 import { mergePreview } from "../settings/fastForward";
 import { finishAction } from "../flow/flowActions";
 import { flowOf, kindOf, ready } from "../flow/flow";
-import { pushTagRepo } from "../remotes/ops";
+import { fetchRemoteRepo, pushTagRepo } from "../remotes/ops";
+import { remoteOf } from "../refs/remoteOf";
 import { pullEntry } from "../pulls/entry";
 import type { WorkspaceContext } from "./context";
 import { DETACHED, detached } from "../rebase/open";
-import { branchRemoteActions, remoteDisabled } from "./repoActions";
+import { branchRemoteActions, remoteDisabled, upstreamActions } from "./repoActions";
 import type { Action, Entry, RefPicker } from "./types";
 
 type Item = Omit<Action, "kind" | "disabled">;
@@ -56,6 +57,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
         preview: "RemoteSetActive",
         run: () => setActiveRemote(bench, name),
       },
+      w({ id: "remote.fetchOne", label: `Fetch ${oneLine(name)}`, preview: "Fetch", run: () => void fetchRemoteRepo(bench.repoId, name) }),
       w({ id: "remote.rename", label: `Rename ${oneLine(name)}…`, preview: "RemoteRename", run: () => bench.openDialog({ kind: "RenameRemote", name }) }),
       w({ id: "remote.setAddress", label: "Change address…", preview: "RemoteSetAddress", run: () => bench.openDialog({ kind: "RemoteAddress", name }) }),
       w({ id: "remote.remove", label: `Remove ${oneLine(name)}…`, danger: true, preview: "RemoteRemove", run: () => bench.openDialog({ kind: "RemoveRemote", name }) }),
@@ -129,12 +131,13 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
   const pullRequest: Action[] = pr ? [pr] : [];
 
   if (target.kind === "Local") {
-    // Pull NAME and Push NAME, on the current branch too.
+    // Pull NAME and Push NAME, on the current branch too; then Set upstream… (and Remove upstream).
     const remote = branchRemoteActions(bench, name, busy);
+    const upstream = upstreamActions(bench, name, busy);
     // Finish feature NAME… on a flow branch, before the priority entries, in each shape.
     const finish = finishAction(bench, name, busy);
     const priority: Entry[] = [...(finish ? ["separator" as const, finish] : []), ...priorityEntries(bench, name)];
-    if (target.isHead) return [...remote, ...pullRequest, "separator", newBranch, rename(), ...priority];
+    if (target.isHead) return [...remote, ...upstream, ...pullRequest, "separator", newBranch, rename(), ...priority];
     // Checked out in another worktree, as the references read says: known before Git runs.
     const elsewhere = refs?.locals.find((b) => b.name === name)?.worktree ?? null;
     const there = elsewhere === null ? null : worktreeAt(refs, elsewhere);
@@ -164,6 +167,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
         "separator",
         { ...pull, disabled: checkedOutAt(elsewhere) },
         push,
+        ...upstream,
         ...pullRequest,
         "separator",
         newBranch,
@@ -177,6 +181,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       ...bringIn,
       "separator",
       ...remote,
+      ...upstream,
       ...pullRequest,
       "separator",
       newBranch,
@@ -208,6 +213,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       "separator",
       newBranch,
       ...pullRequest,
+      ...deleteRemoteEntry(bench, name, oid, busy),
     ];
   }
   return [
@@ -229,6 +235,29 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       disabled: remoteDisabled(refs, busy),
       preview: "PushTag",
       run: () => void pushTagRepo(bench.repoId, name),
+    },
+  ];
+}
+
+/**
+ * `Delete REMOTE/NAME…` for remote branch `full` (`origin/x`) at `oid`, after a separator:
+ * none for a remote's `HEAD`, nor for a branch of no configured remote.
+ */
+function deleteRemoteEntry(bench: Workbench, full: string, oid: string, busy: string | null): Entry[] {
+  const remote = remoteOf(full, bench.refs()?.remote_names ?? []);
+  if (remote === null) return [];
+  const name = full.slice(remote.length + 1);
+  if (name === "HEAD") return [];
+  return [
+    "separator",
+    {
+      kind: "run",
+      id: "ref.deleteRemote",
+      label: `Delete ${oneLine(full)}…`,
+      danger: true,
+      disabled: busy,
+      preview: "DeleteRemoteBranch",
+      run: () => bench.openDialog({ kind: "DeleteRemoteBranch", remote, name, oid }),
     },
   ];
 }

@@ -4,10 +4,10 @@
  * row), it holds the actions of the pair. On the working row and the current branch's name
  * they are the reference, commit and run menus' own (labels,
  * disabled reasons, confirmations, undo); on another branch, each switches to it first
- * (`pairActions.ts`). The item with the focus shows its ghost, when it has one; closing
+ * (`pairActions.ts`); on a remote branch, a local branch is pushed there. The item with the focus shows its ghost, when it has one; closing
  * the menu clears it. What was dropped, and where, is held as it was when dropped.
  */
-import { pairEntries } from "../actions/pairActions";
+import { dropEntries } from "../actions/pairActions";
 import { toMenuItem } from "../actions/types";
 import { Menu } from "../menu/Menu";
 import { oneLine } from "../oplog/text";
@@ -26,8 +26,8 @@ type Props = {
 
 export function DropMenu({ bench, source, at, x, y, onClose }: Props) {
   const busy = useBusyTitle(bench.repoId);
-  const target = at.kind === "Branch" ? { name: at.name } : undefined;
-  const entries = pairEntries(bench, source, busy, target);
+  const target = at.kind === "Working" ? undefined : { name: at.name };
+  const entries = dropEntries(bench, source, busy, at);
   const onItemFocus = useGhostOfFocus(bench.repoId, entries);
   const label = `${oneLine(dragName(source))} and ${oneLine(target?.name ?? headName(bench.refs()?.head))}`;
   return <Menu label={label} x={x} y={y} items={entries.map(toMenuItem)} onClose={onClose} onItemFocus={onItemFocus} />;
