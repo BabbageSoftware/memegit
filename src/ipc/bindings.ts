@@ -343,6 +343,14 @@ export const commands = {
 	 */
 	fetchRemote: (id: RepoId, remote: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("fetch_remote", { id, remote, opId }, options),
 	/**
+	 * Fetches remote `remote` of repository `id` straight after it was added, as
+	 * [`fetch_remote`] does; when that fetch ended well and `remote` is still the repository's
+	 * only remote, its branches are matched by name (`RepoWriter::match_upstreams`, decided by
+	 * the core inside its own write turn). The number of branches matched. The name is
+	 * untrusted, as [`fetch_remote`] says; nothing else comes from the interface.
+	 */
+	fetchAddedRemote: (id: RepoId, remote: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("fetch_added_remote", { id, remote, opId }, options),
+	/**
 	 * Pulls the current branch of repository `id` from its upstream: the upstream's remote
 	 * fetched, then a merge or rebase onto its branch, as `mode` says (`None`: the saved
 	 * `pull_mode` setting). Refused before Git runs when the branch has no upstream.
@@ -3828,7 +3836,12 @@ export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Co
 /**  A branch's upstream set (`set_upstream`). */
 "SetUpstream" | 
 /**  A branch's upstream removed (`unset_upstream`). */
-"UnsetUpstream" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "MergeTool" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | 
+"UnsetUpstream" | 
+/**
+ *  The first remote's branches made the upstreams of the same-named local branches
+ *  that had none (`match_upstreams`).
+ */
+"MatchUpstreams" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "MergeTool" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | 
 /**  A branch deleted on a remote (`delete_remote_branch`). */
 "DeleteRemoteBranch" | "RemoteAdd" | "RemoteSetActive" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "WorktreeAdd" | "WorktreeRemove" | "FlowSetup" | 
 /**  An annotated tag (`tag_create`). */

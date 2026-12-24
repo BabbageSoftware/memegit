@@ -22,6 +22,7 @@ import type { Refs_Serialize } from "../../ipc/bindings";
 import { commands, resetBindings } from "../../test/bindings";
 import { accountSignedOut, resetAccountForTests, tellAccount } from "../github/account";
 import { runWrite } from "../layout/writeGate";
+import { clearAll, notifications } from "../notify/store";
 import type { Workbench } from "../refs/actions";
 import { AddRemoteDialog } from "./AddRemoteDialog";
 
@@ -170,7 +171,7 @@ test("once the add succeeded, the dialog closes and the remote is fetched, as Fe
     return null;
   });
   let fetchLabel: string | null = null;
-  commands.fetchRemote.mockImplementation(async () => {
+  commands.fetchAddedRemote.mockImplementation(async () => {
     order.push("fetched");
     fetchLabel = (await import("../layout/writeGate")).writeInFlight(REPO);
     return null;
@@ -182,9 +183,9 @@ test("once the add succeeded, the dialog closes and the remote is fetched, as Fe
   await flush();
   await flush();
   expect(order).toEqual(["added", "closed", "fetched"]);
-  expect(commands.fetchRemote).toHaveBeenCalledWith(REPO, "origin", expect.any(String));
+  expect(commands.fetchAddedRemote).toHaveBeenCalledWith(REPO, "origin", expect.any(String));
   // Its own operation id, not the add's.
-  expect(commands.fetchRemote.mock.calls[0][2]).not.toBe(commands.remoteAdd.mock.calls[0][3]);
+  expect(commands.fetchAddedRemote.mock.calls[0][2]).not.toBe(commands.remoteAdd.mock.calls[0][3]);
   expect(fetchLabel).toBe("Fetching origin");
   expect(notices.notifyError).not.toHaveBeenCalled();
 });
@@ -192,7 +193,7 @@ test("once the add succeeded, the dialog closes and the remote is fetched, as Fe
 test("a failed fetch after the add says what a failed Fetch NAME says; the remote stays added", async () => {
   commands.remoteAdd.mockResolvedValue(null);
   const failed = { kind: "GitFailed", message: "git fetch failed: could not reach the server.", detail: null };
-  commands.fetchRemote.mockRejectedValue(failed);
+  commands.fetchAddedRemote.mockRejectedValue(failed);
   const onClose = vi.fn();
   render(<AddRemoteDialog bench={bench} taken={[]} onClose={onClose} onFork={() => {}} />);
   await typeAddress("https://github.com/o/r.git");
@@ -203,13 +204,40 @@ test("a failed fetch after the add says what a failed Fetch NAME says; the remot
   expect(commands.remoteRemove).not.toHaveBeenCalled();
 });
 
+test.each([
+  [2, ["Matched 2 branches with origin by name."]],
+  [1, ["Matched 1 branch with origin by name."]],
+  [0, []],
+])("the fetch after the add matched %i branches: one notice when at least one was", async (n, said) => {
+  clearAll();
+  commands.remoteAdd.mockResolvedValue(null);
+  commands.fetchAddedRemote.mockResolvedValue(n);
+  render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
+  await typeAddress("https://github.com/o/r.git");
+  fireEvent.click(addButton());
+  for (let i = 0; i < 4; i++) await flush();
+  expect(notifications().map((x) => x.message)).toEqual(said);
+});
+
+test("the notice shows the remote's name on one line", async () => {
+  clearAll();
+  commands.remoteAdd.mockResolvedValue(null);
+  commands.fetchAddedRemote.mockResolvedValue(3);
+  render(<AddRemoteDialog bench={bench} taken={["origin"]} onClose={() => {}} onFork={() => {}} />);
+  fireEvent.change(nameField(), { target: { value: "up\u202Estream" } });
+  await typeAddress("https://github.com/o/r.git");
+  fireEvent.click(addButton());
+  for (let i = 0; i < 4; i++) await flush();
+  expect(notifications().map((x) => x.message)).toEqual(["Matched 3 branches with up[U+202E]stream by name."]);
+});
+
 test("a refused add fetches nothing", async () => {
   commands.remoteAdd.mockRejectedValue(refusal("A remote named \"origin\" already exists."));
   render(<AddRemoteDialog bench={bench} taken={[]} onClose={() => {}} onFork={() => {}} />);
   await typeAddress("https://github.com/o/r.git");
   fireEvent.click(addButton());
   for (let i = 0; i < 4; i++) await flush();
-  expect(commands.fetchRemote).not.toHaveBeenCalled();
+  expect(commands.fetchAddedRemote).not.toHaveBeenCalled();
 });
 
 test("the write's label names the remote only when the name is letters, digits, \".\", \"_\" and \"-\"", async () => {
@@ -634,7 +662,7 @@ describe("the GitHub tab", () => {
     expect(label).toBe("Adding remote origin");
     expect(onClose).toHaveBeenCalledTimes(1);
     await flush();
-    expect(commands.fetchRemote).toHaveBeenCalledWith(REPO, "origin", expect.any(String));
+    expect(commands.fetchAddedRemote).toHaveBeenCalledWith(REPO, "origin", expect.any(String));
   });
 
   test("the arrow keys in the filter choose; the address form switch changes the address of the one chosen", async () => {

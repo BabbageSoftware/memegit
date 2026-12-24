@@ -534,6 +534,8 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
         &[PreviewKey::UpstreamSet, PreviewKey::UpstreamConfig],
     ),
     ("unset_upstream", &[PreviewKey::UpstreamUnset]),
+    // One `git branch --set-upstream-to` per branch matched.
+    ("match_upstreams", &[PreviewKey::UpstreamSet]),
     ("commit", &[PreviewKey::Commit, PreviewKey::CommitAmend]),
     (
         "op_continue",

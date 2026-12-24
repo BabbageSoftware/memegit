@@ -186,39 +186,55 @@ impl RepoWriter {
         self.step(spec, async |turn| {
             find_branch(&turn.repo().gix_for_read()?, branch)?;
             let remotes = remote_names(turn, turn.cancel()).await?;
+            check_upstream(turn, &remotes, branch, remote, name).await?;
+            write_upstream(turn, branch, remote, name).await
+        })
+        .await
+    }
+
+    /// Matches the branches of `remote`, the repository's first remote, by name: each local
+    /// branch with no upstream setting at all (neither `branch.<b>.remote` nor
+    /// `branch.<b>.merge`) whose name is, byte for byte, that of one of `remote`'s branches
+    /// fetched here gets it as its upstream, through the same validation and write as
+    /// [`RepoWriter::set_upstream`]. A local or remote branch name those would refuse is
+    /// skipped. The number of branches matched.
+    ///
+    /// Decided inside the write turn from what the core reads there, never from the
+    /// interface: when `remote` is not, byte for byte, the repository's only remote, or no
+    /// branch matches, nothing is written and no step is filed. Otherwise one step, which
+    /// undo takes back (only the upstreams it set that are still as it set them). When one
+    /// branch's write fails, those already set stay, are recorded, and the error is the
+    /// write's own. Refused like every remote name that reaches Git ([`listed_remote`]).
+    pub async fn match_upstreams(&self, remote: &str) -> Result<u32> {
+        let spec = StepSpec {
+            kind: StepKind::MatchUpstreams,
+            args: StepArgs::Remote {
+                name: kept_remote(remote),
+            },
+        };
+        let turn = self.turn().await?;
+        // In-process: no Git command runs, and no step is filed, unless there is a match.
+        if matches_by_name(&turn.repo().gix_for_read()?, remote).is_empty() {
+            return Ok(0);
+        }
+        self.run_step(spec, turn, async |turn| {
+            let remotes = remote_names(turn, turn.cancel()).await?;
+            if remotes.as_slice() != [remote] {
+                return Ok(0);
+            }
             listed_remote(&remotes, remote)?;
-            check_new_branch_name(turn, name).await?;
-            let short = format!("{remote}/{name}");
-            let tracking = format!("refs/remotes/{short}");
-            let fetched = {
-                let gix = turn.repo().gix_for_read()?;
-                let exists = |full: &str| matches!(gix.try_find_reference(full), Ok(Some(_)));
-                exists(&tracking)
-                    && tracking_ref(&gix, remote, &format!("refs/heads/{name}")) == tracking
-                    && !exists(&format!("refs/heads/{short}"))
-                    && !exists(&format!("refs/tags/{short}"))
-            };
-            if fetched {
-                let to = format!("--set-upstream-to={short}");
-                return turn
-                    .run(GitCmd::new(["branch", to.as_str(), "--", branch]))
+            let mut matched = 0;
+            for branch in matches_by_name(&turn.repo().gix_for_read()?, remote) {
+                if check_upstream(turn, &remotes, &branch, remote, &branch)
                     .await
-                    .map(|_| ());
+                    .is_err()
+                {
+                    continue;
+                }
+                write_upstream(turn, &branch, remote, &branch).await?;
+                matched += 1;
             }
-            let merge = format!("refs/heads/{name}");
-            for (var, value) in [("remote", remote), ("merge", merge.as_str())] {
-                let key = format!("branch.{branch}.{var}");
-                turn.run(GitCmd::new([
-                    "config",
-                    "--local",
-                    "--replace-all",
-                    "--",
-                    key.as_str(),
-                    value,
-                ]))
-                .await?;
-            }
-            Ok(())
+            Ok(matched)
         })
         .await
     }
@@ -248,6 +264,101 @@ impl RepoWriter {
         })
         .await
     }
+}
+
+/// Refuses making `remote/name` the upstream of local branch `branch` unless `branch` is a
+/// local branch ([`find_branch`]), `remote` is, byte for byte, one of `remotes` (as `git
+/// remote` listed them in this turn) and may reach Git ([`listed_remote`]), and `name`
+/// passes `git check-ref-format --branch` and the app's shape check.
+async fn check_upstream(
+    turn: &WriteTurn<'_>,
+    remotes: &[String],
+    branch: &str,
+    remote: &str,
+    name: &str,
+) -> Result<()> {
+    find_branch(&turn.repo().gix_for_read()?, branch)?;
+    listed_remote(remotes, remote)?;
+    check_new_branch_name(turn, name).await
+}
+
+/// Makes `remote/name` the upstream of `branch`, checked by [`check_upstream`]: `git branch
+/// --set-upstream-to=REMOTE/NAME -- BRANCH` when this repository has that remote branch,
+/// else the two settings written with `git config`. See [`RepoWriter::set_upstream`].
+async fn write_upstream(
+    turn: &WriteTurn<'_>,
+    branch: &str,
+    remote: &str,
+    name: &str,
+) -> Result<()> {
+    let short = format!("{remote}/{name}");
+    let tracking = format!("refs/remotes/{short}");
+    let fetched = {
+        let gix = turn.repo().gix_for_read()?;
+        let exists = |full: &str| matches!(gix.try_find_reference(full), Ok(Some(_)));
+        exists(&tracking)
+            && tracking_ref(&gix, remote, &format!("refs/heads/{name}")) == tracking
+            && !exists(&format!("refs/heads/{short}"))
+            && !exists(&format!("refs/tags/{short}"))
+    };
+    if fetched {
+        let to = format!("--set-upstream-to={short}");
+        return turn
+            .run(GitCmd::new(["branch", to.as_str(), "--", branch]))
+            .await
+            .map(|_| ());
+    }
+    let merge = format!("refs/heads/{name}");
+    for (var, value) in [("remote", remote), ("merge", merge.as_str())] {
+        let key = format!("branch.{branch}.{var}");
+        turn.run(GitCmd::new([
+            "config",
+            "--local",
+            "--replace-all",
+            "--",
+            key.as_str(),
+            value,
+        ]))
+        .await?;
+    }
+    Ok(())
+}
+
+/// The local branches [`RepoWriter::match_upstreams`] would give `remote`'s same-named
+/// branch as their upstream, by name, read in-process: none unless `remote` is, byte for
+/// byte, the repository's only remote; else each local branch whose name passes the
+/// branch-name rule, that is not a symbolic reference, has no upstream setting at all, and
+/// whose name is that of a branch of `remote` fetched here (its tracking reference, as the
+/// fetch refspec maps it, exists and is not symbolic).
+fn matches_by_name(gix: &gix::Repository, remote: &str) -> Vec<String> {
+    let remotes = gix.remote_names();
+    if remotes.len() != 1 || !remotes.iter().all(|r| r.as_bytes() == remote.as_bytes()) {
+        return Vec::new();
+    }
+    let Ok(platform) = gix.references() else {
+        return Vec::new();
+    };
+    let Ok(locals) = platform.local_branches() else {
+        return Vec::new();
+    };
+    let direct = |full: &str| matches!(gix.try_find_reference(full), Ok(Some(r)) if r.target().try_id().is_some());
+    let mut names: Vec<String> = locals
+        .flatten()
+        .filter_map(|r| {
+            let name = std::str::from_utf8(r.name().shorten()).ok()?.to_string();
+            let wanted = is_branch_name(&name)
+                && r.target().try_id().is_some()
+                && !upstream_settings(gix, name.as_bytes().as_bstr()).configured();
+            wanted.then_some(name)
+        })
+        .filter(|name| {
+            let tracking = format!("refs/remotes/{remote}/{name}");
+            direct(&tracking)
+                && tracking_ref(gix, remote, &format!("refs/heads/{name}")) == tracking
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 /// Deletes local branch `name` inside `turn`, as [`RepoWriter::branch_delete`] says:

@@ -496,8 +496,8 @@ describe("Fork on GitHub", () => {
     expect(commands.githubFork.mock.calls[0].slice(0, 3)).toEqual([7, "origin", "fork"]);
     expect(onClose).toHaveBeenCalled();
     // The fork added is fetched straight away, by the name the core added it under.
-    expect(commands.fetchRemote).toHaveBeenCalledTimes(1);
-    expect(commands.fetchRemote.mock.calls[0].slice(0, 2)).toEqual([7, "fork"]);
+    expect(commands.fetchAddedRemote).toHaveBeenCalledTimes(1);
+    expect(commands.fetchAddedRemote.mock.calls[0].slice(0, 2)).toEqual([7, "fork"]);
   });
 
   test("while GitHub makes the fork: the wait with Cancel, which stops it by the operation id; then the still-being-made sentence", async () => {
@@ -516,6 +516,6 @@ describe("Fork on GitHub", () => {
     expect(screen.getByRole("alert").textContent).toBe(still);
     expect(box("Remote name").value).toBe("octo");
     expect(notices.errors).toEqual([]);
-    expect(commands.fetchRemote).not.toHaveBeenCalled();
+    expect(commands.fetchAddedRemote).not.toHaveBeenCalled();
   });
 });

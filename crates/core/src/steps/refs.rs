@@ -46,6 +46,8 @@ pub(crate) struct RefsRecord {
     /// `BranchDelete`: the `branch.<name>.<var>` entries of the repository's config file,
     /// in file order; `None` for a setting written without a value. `SetUpstream` and
     /// `UnsetUpstream`: only its `remote` and `merge` entries ([`upstream_config`]).
+    /// `MatchUpstreams`: every branch's `remote` and `merge` entries
+    /// ([`upstream_entries`](super::upstreams::upstream_entries)).
     /// `BranchDelete` and `WorktreeRemove`: an upstream whose values fail the shape rule
     /// ([`upstream_value_passes`]) is left out, both its entries ([`kept_branch_config`]).
     pub branch_config: Vec<(String, Option<String>)>,
@@ -230,6 +232,11 @@ pub(crate) fn record(
                 Ok(settings) => record.branch_config = settings,
                 Err(reason) => cannot = Some(reason),
             }
+            opened = Some(gix);
+        }
+        (K::MatchUpstreams, _) => {
+            let gix = repo.gix_for_read()?;
+            record.branch_config = super::upstreams::upstream_entries(&gix)?;
             opened = Some(gix);
         }
         (K::RemoteRename | K::RemoteSetAddress | K::RemoteRemove, _) => {
@@ -1379,6 +1386,7 @@ pub(crate) fn plan(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         K::RemoteAdd => undo_remote_add(ctx),
         K::RemoteSetActive => undo_remote_set_active(ctx),
         K::SetUpstream | K::UnsetUpstream => undo_upstream(ctx),
+        K::MatchUpstreams => super::upstreams::undo_match(ctx),
         K::RemoteRename => super::remotes::undo_rename(ctx),
         K::RemoteSetAddress => super::remotes::undo_set_address(ctx),
         K::RemoteRemove => super::remotes::undo_remove(ctx),
@@ -1753,6 +1761,8 @@ pub(super) fn brings_back(name: &str, id: &ObjectId, record: &RefsRecord) -> Str
 /// own settings are no longer the ones the add wrote. When the add also kept the active
 /// remote where it was (it wrote `memegit.activeRemote`), that key is removed first, once
 /// it still holds what the add wrote; the remote active before the add is active again.
+/// When the add made the first remote the active one (the key was unset before and names
+/// it after), that key is removed first the same way, so no key is left behind.
 fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
     let StepArgs::RemoteAdd { name, .. } = &ctx.spec.args else {
         return not_supported();
@@ -1787,8 +1797,21 @@ fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         );
         actions.push(action(unset, active_remote_at(after.clone())));
         lines.push(line(format!("{kept} stays the active remote.")));
-    } else if let Some(next) = removes_the_chosen_remote(ctx.repo, name) {
-        lines.push(line(next));
+    } else {
+        // The first remote, recorded as the active one by the add.
+        // The remote's own checks first: a remote gone since says so, not the key.
+        if before.is_empty() && after.as_slice() == [Some(name.clone())] {
+            let unset = git(
+                PreviewKey::UndoActiveRemoteUnset,
+                &["config", "--local", "--unset-all", "--", ACTIVE_REMOTE_KEY],
+            );
+            let mut checks = remove_checks.clone();
+            checks.push(active_remote_at(after.clone()));
+            actions.push(action(unset, all(checks)));
+        }
+        if let Some(next) = removes_the_chosen_remote(ctx.repo, name) {
+            lines.push(line(next));
+        }
     }
     actions.push(action(remove, all(remove_checks)));
     Ok(planned(lines, actions))
@@ -1939,7 +1962,7 @@ fn undo_upstream(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
 /// Branch `name`'s `remote` and `merge` settings in the repository's own config file are
 /// still `expected`, what the step left: the undo replaces them, so a change made since
 /// would be lost.
-fn upstream_at(name: String, expected: Vec<Setting>) -> Shared {
+pub(super) fn upstream_at(name: String, expected: Vec<Setting>) -> Shared {
     Arc::new(move |repo: &Repo| {
         let gix = repo.gix_for_read().map_err(failed)?;
         if upstream_config(&gix, &name).map_err(failed)?.as_ref() == Ok(&expected) {

@@ -104,6 +104,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::remote::clone,
             commands::remote::fetch_all,
             commands::remote::fetch_remote,
+            commands::remote::fetch_added_remote,
             commands::remote::pull,
             commands::remote::pull_branch,
             commands::remote::push_branch,
