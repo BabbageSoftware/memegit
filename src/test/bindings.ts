@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act } from "@testing-library/react";
 import { vi, type Mock } from "vitest";
+import type { PrRefresh_Serialize } from "../ipc/bindings";
 
 const source = readFileSync(resolve(__dirname, "../ipc/bindings.ts"), "utf8");
 
@@ -86,4 +87,8 @@ export function resetBindings(): void {
   commands.priorityBranchesSet.mockImplementation(async (_id: unknown, names: string[]) => names);
   // Asked for by a menu for the item with the focus.
   commands.forecast.mockResolvedValue("Unknown");
+  // Asked for by the pull request chips once a branch and an active remote are known. The
+  // core's answer for the repository above (no branch, no active remote): nothing read. A
+  // test with a branch and an active remote answers with them itself.
+  commands.prRefresh.mockResolvedValue({ account: null, branch: null, remote: null, open: [] } satisfies PrRefresh_Serialize);
 }

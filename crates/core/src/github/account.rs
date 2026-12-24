@@ -16,6 +16,7 @@ use serde::Serialize;
 use super::api::{self, ApiError};
 use super::device_flow;
 use super::http::Endpoints;
+use super::pulls::PullProblem;
 use super::repos::{self, ListError, ListProblem, ListState, ListedRepo, RepoPage};
 use super::{Secret, SecretStore, is_login, key};
 use crate::{CoreError, ErrorKind, Result};
@@ -49,6 +50,15 @@ pub struct GithubStatus {
     /// Connected, and GitHub granted the `repo` permission, so the person's repositories
     /// can be listed. False for a sign-in kept before memegit asked for it, and once
     /// GitHub refuses a listing for want of it. Known without a request.
+    pub can_list: bool,
+}
+
+/// The sign-in as the pull request commands need it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedIn {
+    /// The account's login name; `None` when it does not have a GitHub login's shape.
+    pub login: Option<String>,
+    /// As [`GithubStatus::can_list`]: GitHub granted the `repo` permission.
     pub can_list: bool,
 }
 
@@ -164,6 +174,26 @@ impl GithubAccount {
         )
     }
 
+    /// [`GithubAccount::new`] with `endpoints` in place of GitHub's hosts: a local test
+    /// server. Only in tests (and the app crate's tests, through `test-support`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new_at(
+        endpoints: Endpoints,
+        client_id: &str,
+        store: Box<dyn SecretStore>,
+        key_dir: Option<PathBuf>,
+        redact: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Arc<GithubAccount> {
+        Self::with(
+            endpoints,
+            client_id,
+            store,
+            key_dir,
+            Box::new(redact),
+            Box::new(sleep_unless),
+        )
+    }
+
     fn with(
         endpoints: Endpoints,
         client_id: &str,
@@ -270,6 +300,81 @@ impl GithubAccount {
             notice: state.notice.clone(),
             can_list: state.session.as_ref().is_some_and(|s| s.can_list),
         }
+    }
+
+    /// The sign-in now, without the key's fingerprint (no `ssh-keygen` runs); `None` when
+    /// sign-in is not set up in this build or no account is signed in. Reads the store the
+    /// first time.
+    pub fn signed_in(&self) -> Option<SignedIn> {
+        if !self.set_up() {
+            return None;
+        }
+        let state = self.loaded();
+        state.session.as_ref().map(|s| SignedIn {
+            login: s.login.clone(),
+            can_list: s.can_list,
+        })
+    }
+
+    /// Runs `f` with GitHub's endpoints and a copy of the token, for the pull request
+    /// requests: [`PullProblem::SignedOut`] with no sign-in (or none set up in this build),
+    /// and `f` is not run. A `SignedOut` from `f` (a `401`) drops the sign-in exactly as a
+    /// `401` on the repository list does, while it is still the one `f` was given. Blocks
+    /// for as long as `f` does; no lock is held meanwhile.
+    pub fn with_token<T>(
+        &self,
+        f: impl FnOnce(&Endpoints, &Secret) -> std::result::Result<T, PullProblem>,
+    ) -> std::result::Result<T, PullProblem> {
+        self.with_token_noting(|e, t, _| f(e, t))
+    }
+
+    /// [`with_token`](Self::with_token), for several requests whose outcome is not a
+    /// `SignedOut` though one of them met a `401` (a follow-up that failed, a recheck
+    /// whose failure has its own sentence): `f` sets `refused` then, and the sign-in is
+    /// dropped as for a `SignedOut`. The outcome is `f`'s, unchanged.
+    pub fn with_token_noting<T>(
+        &self,
+        f: impl FnOnce(&Endpoints, &Secret, &mut bool) -> std::result::Result<T, PullProblem>,
+    ) -> std::result::Result<T, PullProblem> {
+        if !self.set_up() {
+            return Err(PullProblem::SignedOut);
+        }
+        let token = {
+            let state = self.loaded();
+            state
+                .session
+                .as_ref()
+                .map(|s| Secret::new(s.token.expose().to_string()))
+        };
+        let Some(token) = token else {
+            return Err(PullProblem::SignedOut);
+        };
+        let mut refused = false;
+        let result = f(&self.endpoints, &token, &mut refused);
+        if refused || matches!(result, Err(PullProblem::SignedOut)) {
+            self.signed_out(&token);
+        }
+        result
+    }
+
+    /// GitHub no longer accepts `token`: the sign-in is dropped, with the notice that says
+    /// so, when it is still the one holding `token`.
+    fn signed_out(&self, token: &Secret) {
+        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let mut state = self.lock();
+            if !state
+                .session
+                .as_ref()
+                .is_some_and(|s| s.token.expose() == token.expose())
+            {
+                return;
+            }
+            state.session = None;
+            state.notice = Some(api::UNAUTHORIZED.to_string());
+            state.drop_listing();
+        }
+        let _ = self.store.delete();
     }
 
     /// The running connect, or how the last one ended.
@@ -1262,6 +1367,81 @@ mod tests {
         assert_eq!(f.store.value(), None);
         assert!(!key::exists(&f.config.join("ssh")));
         assert_nothing_leaked(&f, &[format!("{err:?}")]);
+    }
+
+    #[test]
+    fn with_token_asks_nothing_signed_out_and_a_401_drops_the_sign_in() {
+        use crate::github::pulls::{self, GithubRepo};
+        let repo = GithubRepo {
+            owner: "o".into(),
+            name: "r".into(),
+        };
+        // Not set up, or no sign-in: `f` never runs.
+        let f = fixture(None, vec![], "");
+        let ran = AtomicBool::new(false);
+        let got = f.account.with_token(|_, _| {
+            ran.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        assert_eq!(got, Err(PullProblem::SignedOut));
+        let f = fixture(None, vec![], "client123");
+        assert_eq!(f.account.signed_in(), None);
+        let got = f.account.with_token(|_, _| {
+            ran.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        assert_eq!(got, Err(PullProblem::SignedOut));
+        assert!(!ran.load(Ordering::SeqCst));
+        assert!(f.server.as_ref().unwrap().seen().is_empty());
+
+        // Any other failure keeps the sign-in.
+        let f = connected(vec![
+            Reply::json(500, "{}"),
+            Reply::json(401, r#"{"message":"Bad credentials"}"#),
+        ]);
+        assert_eq!(
+            f.account.signed_in(),
+            Some(SignedIn {
+                login: Some("octocat".into()),
+                can_list: true
+            })
+        );
+        let list = |e: &Endpoints, t: &Secret| pulls::list_open(e, t, &repo, "b", None, &|_| true);
+        assert_eq!(f.account.with_token(list), Err(PullProblem::Unreachable));
+        assert!(f.account.status().connected);
+        // A 401 drops it as a 401 on the repository list does.
+        assert_eq!(f.account.with_token(list), Err(PullProblem::SignedOut));
+        let status = f.account.status();
+        assert!(!status.connected && !status.can_list);
+        assert_eq!(status.notice.as_deref(), Some(api::UNAUTHORIZED));
+        assert_eq!(f.store.value(), None);
+        assert_eq!(f.account.signed_in(), None);
+        let seen = f.server.as_ref().unwrap().seen();
+        assert_eq!(
+            seen.last().unwrap().header("authorization"),
+            Some(format!("Bearer {TOKEN}").as_str())
+        );
+        assert_nothing_leaked(&f, &[]);
+    }
+
+    #[test]
+    fn with_token_noting_drops_the_sign_in_on_a_401_noted_under_another_outcome() {
+        // Nothing noted: the outcome alone decides, as for `with_token`.
+        let f = connected(vec![]);
+        assert_eq!(f.account.with_token_noting(|_, _, _| Ok(1)), Ok(1));
+        assert!(f.account.status().connected);
+        // A 401 noted while the outcome is another: dropped all the same, outcome kept.
+        let got = f.account.with_token_noting(|_, _, refused| {
+            *refused = true;
+            Ok::<_, PullProblem>(2)
+        });
+        assert_eq!(got, Ok(2));
+        let status = f.account.status();
+        assert!(!status.connected && !status.can_list);
+        assert_eq!(status.notice.as_deref(), Some(api::UNAUTHORIZED));
+        assert_eq!(f.store.value(), None);
+        assert_eq!(f.account.signed_in(), None);
+        assert_nothing_leaked(&f, &[]);
     }
 
     #[test]

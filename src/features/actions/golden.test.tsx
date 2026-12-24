@@ -193,6 +193,12 @@ test("reference menus, idle", () => {
         },
         {
           "danger": false,
+          "disabled": true,
+          "text": "Create pull request…",
+          "title": "The active remote is not a GitHub repository.",
+        },
+        {
+          "danger": false,
           "disabled": false,
           "text": "New branch from main…",
           "title": null,
@@ -376,6 +382,12 @@ test("reference menus, idle", () => {
           "disabled": false,
           "text": "New branch from origin/topic…",
           "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Create pull request from main into topic…",
+          "title": "The active remote is not a GitHub repository.",
         },
       ],
       "stash": [
@@ -486,6 +498,12 @@ test("reference menus, while a write runs", async () => {
         {
           "danger": false,
           "disabled": true,
+          "text": "Create pull request…",
+          "title": "The active remote is not a GitHub repository.",
+        },
+        {
+          "danger": false,
+          "disabled": true,
           "text": "New branch from main…",
           "title": "Wait for “Merging feat” to finish",
         },
@@ -669,6 +687,12 @@ test("reference menus, while a write runs", async () => {
           "text": "New branch from origin/topic…",
           "title": "Wait for “Merging feat” to finish",
         },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Create pull request from main into topic…",
+          "title": "The active remote is not a GitHub repository.",
+        },
       ],
       "stash": [
         {
@@ -774,6 +798,12 @@ test("reference menus, on an unborn branch", () => {
           "disabled": false,
           "text": "Push main",
           "title": "Push main to origin and make the remote branch its upstream",
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Create pull request…",
+          "title": "Check out a branch first.",
         },
         {
           "danger": false,
@@ -924,6 +954,12 @@ test("reference menus, on an unborn branch", () => {
           "disabled": false,
           "text": "New branch from origin/topic…",
           "title": null,
+        },
+        {
+          "danger": false,
+          "disabled": true,
+          "text": "Create pull request from main into topic…",
+          "title": "Check out a branch first.",
         },
       ],
       "stash": [

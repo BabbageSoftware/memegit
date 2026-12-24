@@ -292,6 +292,8 @@ test("every action names the preview key of what it runs", () => {
     ["undo.newest", null],
     ["remote.add", "RemoteAdd"],
     ["remote.fetchAll", "FetchAll"],
+    // Runs no Git command until its push, which has its own.
+    ["github.createPullRequest", null],
     ["worktree.add", "WorktreeAdd"],
     ["branch.priority", null],
     ["flow.setup", "FlowConfig"],
@@ -409,6 +411,7 @@ test("every action names the preview key of what it runs", () => {
   expect(menu(TARGETS[1])).toEqual([
     ["ref.pull", "Pull"],
     ["ref.push", "Push"],
+    ["github.createPullRequest", null],
     ["ref.branch", "BranchCreateSwitch"],
     ["ref.rename", "BranchRename"],
     ["branch.priority.add", null],
@@ -424,6 +427,8 @@ test("every action names the preview key of what it runs", () => {
       ["ref.rebase", "Rebase"],
       ["ref.rebaseInteractive", "RebaseInteractive"],
       ["ref.branch", "BranchCreateSwitch"],
+      // A branch of the active remote: Create pull request from main into it.
+      ["github.createPullRequest", null],
     ]);
   }
   expect(menu(TARGETS[3])).toEqual([

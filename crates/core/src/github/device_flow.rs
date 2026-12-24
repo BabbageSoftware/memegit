@@ -83,7 +83,9 @@ fn failed(kind: ErrorKind, message: &str) -> CoreError {
 fn http_failure(f: Failure) -> CoreError {
     match f {
         Failure::Network | Failure::Timeout => failed(ErrorKind::Io, NETWORK),
-        Failure::Redirect | Failure::TooLarge => failed(ErrorKind::Internal, UNEXPECTED),
+        Failure::Redirect | Failure::Moved | Failure::TooLarge => {
+            failed(ErrorKind::Internal, UNEXPECTED)
+        }
     }
 }
 

@@ -541,6 +541,41 @@ export const commands = {
 	 * is dropped. A finished list stays for the session.
 	 */
 	githubReposCancel: (listing: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("github_repos_cancel", { listing }, options),
+	/** What the entry offers for repository `id` now. No request. */
+	prEntry: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PrEntry_Serialize>("pr_entry", { id }, options),
+	/**
+	 * The people who can be assigned in repository `id`'s GitHub repository, for Reviewers
+	 * and Assignees.
+	 */
+	prPeople: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PickList<string>>("pr_people", { id }, options),
+	/** The labels of repository `id`'s GitHub repository. */
+	prLabels: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PickList<Label_Serialize>>("pr_labels", { id }, options),
+	/**
+	 * Creates the pull request `input` describes from repository `id`'s current branch,
+	 * pushing it first when `input.push` (operation `op_id`, which `op_cancel` stops while
+	 * it pushes). [`PrCreateSending`] tells when the push has ended (or there is none) and
+	 * the first request to GitHub is about to be made. The error's message is the sentence
+	 * to show.
+	 */
+	prCreate: (id: RepoId, input: PrInput, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<PrOutcome>("pr_create", { id, input, opId }, options),
+	/**
+	 * The open pull requests from repository `id`'s current branch, held for opening, the
+	 * branch and the active remote they are for, and how the account stands (no request for
+	 * that; the account is read only where the active remote is a GitHub repository and HEAD
+	 * is on a branch). Empty, with no request, when no account that can list is signed in,
+	 * the active remote is not a GitHub repository, HEAD is on no branch or the branch is not
+	 * on the remote; empty after a `401`, which drops the sign-in. `Err` for any other
+	 * failure, so what is shown stays. While a request is in flight for the same owner,
+	 * repository and branch, no second is made and what is held now is the answer; for
+	 * others, the request is made at once, and the late answer for the old ones is dropped.
+	 * Reads the repository with the small read ([`pr_head`]).
+	 */
+	prRefresh: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PrRefresh_Serialize>("pr_refresh", { id }, options),
+	/**
+	 * Opens pull request `number` of repository `id` in the browser: only one held for the
+	 * current branch, owner and repository as they are now.
+	 */
+	prOpen: (id: RepoId, number: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("pr_open", { id, number }, options),
 };
 
 /** Events */
@@ -551,6 +586,7 @@ export const events = {
 	graphProgress: makeEvent<GraphProgress_Serialize, GraphProgress_Deserialize>("graph-progress"),
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
 	opProgress: makeEvent<OpProgress_Serialize, OpProgress_Deserialize>("op-progress"),
+	prCreateSending: makeEvent<PrCreateSending, PrCreateSending>("pr-create-sending"),
 	promptRequested: makeEvent<PromptRequested_Serialize, PromptRequested_Deserialize>("prompt-requested"),
 	promptWithdrawn: makeEvent<PromptWithdrawn, PromptWithdrawn>("prompt-withdrawn"),
 	repoChanged: makeEvent<RepoChanged, RepoChanged>("repo-changed"),
@@ -1012,7 +1048,17 @@ export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "
  *  commit it stopped at, sent without the person's agreement: nothing was run. Asked,
  *  the interface sends it again with the agreement.
  */
-"ConfirmDrop";
+"ConfirmDrop" | 
+/**
+ *  GitHub refused a pull request as already open from the branch into the target: the
+ *  interface asks for the branch's open pull requests again.
+ */
+"PullAlreadyOpen" | 
+/**
+ *  GitHub refused a pull request for a reason memegit does not tell apart (Part 4's
+ *  "any other 422"): the interface asks for the branch's open pull requests again.
+ */
+"PullRefused";
 
 /**  What the interface shows of a repository's fetches. */
 export type FetchStatus = FetchStatus_Serialize | FetchStatus_Deserialize;
@@ -1312,6 +1358,9 @@ export type FlowState =
 { MissingBranch: string } | 
 /**  Anything else, with at least one branch key set. */
 "Incomplete";
+
+/**  Which of the follow-up requests failed after the pull request was created. */
+export type FollowUp = "Done" | "AssigneesLabels" | "Reviewers" | "Both";
 
 /**  A forced push, as the person confirmed it: see [`RepoWriter::push`]. */
 export type ForcedPush = {
@@ -1658,6 +1707,23 @@ export type Hunk_Serialize = {
 	lines: DiffLine_Serialize[],
 };
 
+/**  One of the repository's labels. */
+export type Label = Label_Serialize | Label_Deserialize;
+
+/**  One of the repository's labels. */
+export type Label_Deserialize = {
+	name: string,
+	/**  Six hexadecimal digits, as GitHub gave them. */
+	colour?: string | null,
+};
+
+/**  One of the repository's labels. */
+export type Label_Serialize = {
+	name: string,
+	/**  Six hexadecimal digits, as GitHub gave them. */
+	colour: string | null,
+};
+
 /**  What a line in a hunk is. */
 export type LineKind = "Context" | "Add" | "Del";
 
@@ -1750,6 +1816,19 @@ export type MergeToolOutcome =
 "Resolved" | 
 /**  The file is still conflicted: the tool failed, or closed without resolving it. */
 "Left";
+
+/**  Why there is no pull request to create from here. */
+export type NoPull = 
+/**
+ *  HEAD is detached, or its branch has no commits (or cannot be pushed as it is):
+ *  `Check out a branch first.`
+ */
+"NoBranch" | 
+/**
+ *  No active remote, or its address is not a GitHub repository's: `The active remote
+ *  is not a GitHub repository.`
+ */
+"NotGithub";
 
 /**  An operation that stopped part way and waits for the person to continue or abort it. */
 export type OpKind = "Merge" | "Rebase" | "CherryPick" | "Revert";
@@ -1882,10 +1961,225 @@ export type OpProgress_Serialize = {
 	percent: number | null,
 };
 
+/**  An open pull request from the branch asked about. */
+export type OpenPull = OpenPull_Serialize | OpenPull_Deserialize;
+
+/**  An open pull request from the branch asked about. */
+export type OpenPull_Deserialize = {
+	number: number,
+	draft: boolean,
+	/**  The branch it goes into, only when it is one of the branches the caller listed. */
+	base?: string | null,
+};
+
+/**  An open pull request from the branch asked about. */
+export type OpenPull_Serialize = {
+	number: number,
+	draft: boolean,
+	/**  The branch it goes into, only when it is one of the branches the caller listed. */
+	base: string | null,
+};
+
 /**  The author or committer of a commit. */
 export type Person = {
 	name: string,
 	email: string,
+};
+
+/**  A picker's list: at most 1,000 entries; `capped` when there were more. */
+export type PickList<T> = {
+	entries: T[],
+	capped: boolean,
+};
+
+/**
+ *  How the account stands for pull requests, for the entry's words: three plain values,
+ *  nothing of the account's own.
+ */
+export type PrAccount = 
+/**  An account that can list is signed in. */
+"Ready" | 
+/**  No account is signed in (or sign-in is not set up in this build). */
+"SignIn" | 
+/**  The account lacks the `repo` permission. */
+"ConnectAgain";
+
+/**
+ *  Create `op_id` of repository `id` has ended its push (or had none) and is about to
+ *  make its first request to GitHub: the dialog reads `Creating…` from now on. Nothing
+ *  else of the create is told.
+ */
+export type PrCreateSending = {
+	id: RepoId,
+	op_id: string,
+};
+
+/**  What the entry to create a pull request offers now. */
+export type PrEntry = PrEntry_Serialize | PrEntry_Deserialize;
+
+/**  What the entry to create a pull request offers now. */
+export type PrEntry_Deserialize = 
+/**  The dialog, opening with this. */
+({ Ready: PrPrepare_Deserialize }) & { Disabled?: never } | 
+/**  Disabled, for this reason. */
+({ Disabled: NoPull }) & { Ready?: never } | 
+/**  No account is signed in (or sign-in is not set up in this build). */
+"SignIn" | 
+/**  The account lacks the `repo` permission. */
+"ConnectAgain";
+
+/**  What the entry to create a pull request offers now. */
+export type PrEntry_Serialize = 
+/**  The dialog, opening with this. */
+({ Ready: PrPrepare_Serialize }) & { Disabled?: never } | 
+/**  Disabled, for this reason. */
+({ Disabled: NoPull }) & { Ready?: never } | 
+/**  No account is signed in (or sign-in is not set up in this build). */
+"SignIn" | 
+/**  The account lacks the `repo` permission. */
+"ConnectAgain";
+
+/**  What the dialog sends. Untrusted: see the module's comment. */
+export type PrInput = {
+	/**  The current branch, as the dialog named it. */
+	branch: string,
+	/**  The active remote, as the dialog named it. */
+	remote: string,
+	/**
+	 *  The branch a push goes to on the remote, as the dialog named it (`as NAME on
+	 *  REMOTE`).
+	 */
+	remote_branch: string,
+	/**  The branch chosen in Into: one of the dialog's targets. */
+	target: string,
+	title: string,
+	body: string,
+	draft: boolean,
+	reviewers: string[],
+	assignees: string[],
+	labels: string[],
+	/**  Push the branch first. */
+	push: boolean,
+};
+
+/**  How a create ended when the pull request exists. */
+export type PrOutcome = ({ Created: {
+	number: number,
+	follow_up: FollowUp,
+} }) & { OpenUnread?: never } | 
+/**
+ *  The create's answer could not be read, and exactly one open pull request from the
+ *  branch into the target was found: `number`. The follow-ups were not made.
+ */
+({ OpenUnread: {
+	number: number,
+} }) & { Created?: never };
+
+/**  What the pull request dialog opens with. */
+export type PrPrepare = PrPrepare_Serialize | PrPrepare_Deserialize;
+
+/**  What the pull request dialog opens with. */
+export type PrPrepare_Deserialize = {
+	/**  The current branch. */
+	branch: string,
+	/**  The active remote. */
+	remote: string,
+	/**
+	 *  The branch a push of `branch` goes to on `remote`: its upstream there, else the
+	 *  same name.
+	 */
+	remote_branch: string,
+	standing: Standing,
+	/**
+	 *  The active remote's branches as the repository has them, short names (without
+	 *  `REMOTE/`), without `remote_branch` and the remote's `HEAD` pointer, sorted by name.
+	 */
+	targets: string[],
+	/**
+	 *  The target chosen when the dialog opens: the branch `refs/remotes/REMOTE/HEAD`
+	 *  names, else the first of `main`, `master`, `develop`, when it is in `targets`.
+	 */
+	preset?: string | null,
+	/**
+	 *  The subject of the branch's newest commit, on one line without control characters,
+	 *  at most 256 characters.
+	 */
+	title: string,
+};
+
+/**  What the pull request dialog opens with. */
+export type PrPrepare_Serialize = {
+	/**  The current branch. */
+	branch: string,
+	/**  The active remote. */
+	remote: string,
+	/**
+	 *  The branch a push of `branch` goes to on `remote`: its upstream there, else the
+	 *  same name.
+	 */
+	remote_branch: string,
+	standing: Standing,
+	/**
+	 *  The active remote's branches as the repository has them, short names (without
+	 *  `REMOTE/`), without `remote_branch` and the remote's `HEAD` pointer, sorted by name.
+	 */
+	targets: string[],
+	/**
+	 *  The target chosen when the dialog opens: the branch `refs/remotes/REMOTE/HEAD`
+	 *  names, else the first of `main`, `master`, `develop`, when it is in `targets`.
+	 */
+	preset: string | null,
+	/**
+	 *  The subject of the branch's newest commit, on one line without control characters,
+	 *  at most 256 characters.
+	 */
+	title: string,
+};
+
+/**
+ *  What [`pr_refresh`] answers: the open pull requests, the branch and the active remote
+ *  they were asked for, and how the account stands.
+ */
+export type PrRefresh = PrRefresh_Serialize | PrRefresh_Deserialize;
+
+/**
+ *  What [`pr_refresh`] answers: the open pull requests, the branch and the active remote
+ *  they were asked for, and how the account stands.
+ */
+export type PrRefresh_Deserialize = {
+	/**
+	 *  How the account stands; `None` (not known) where it was not read: the active
+	 *  remote is not a GitHub repository, or HEAD is on no branch.
+	 */
+	account?: PrAccount | null,
+	/**
+	 *  The current branch the answer is for, as the core read it; `None` where there is
+	 *  nothing to look for (as for `account`).
+	 */
+	branch?: string | null,
+	/**  The active remote the answer is for; `None` as `branch`. */
+	remote?: string | null,
+	open: OpenPull_Deserialize[],
+};
+
+/**
+ *  What [`pr_refresh`] answers: the open pull requests, the branch and the active remote
+ *  they were asked for, and how the account stands.
+ */
+export type PrRefresh_Serialize = {
+	/**
+	 *  How the account stands; `None` (not known) where it was not read: the active
+	 *  remote is not a GitHub repository, or HEAD is on no branch.
+	 */
+	account: PrAccount | null,
+	/**
+	 *  The current branch the answer is for, as the core read it; `None` where there is
+	 *  nothing to look for (as for `account`).
+	 */
+	branch: string | null,
+	/**  The active remote the answer is for; `None` as `branch`. */
+	remote: string | null,
+	open: OpenPull_Serialize[],
 };
 
 /**
@@ -2757,6 +3051,23 @@ export type SideText =
  *  large, not UTF-8, a symbolic link or a submodule).
  */
 ({ CannotShow: string }) & { Text?: never };
+
+/**
+ *  How the current branch stands against the branch a push goes to, as the repository has
+ *  that branch now (not the upstream's counts).
+ */
+export type Standing = 
+/**
+ *  The repository has no copy of the branch a push goes to: never pushed, or its
+ *  configured upstream is gone from the remote.
+ */
+"NotOnRemote" | 
+/**  Both are the same commit. */
+"Same" | 
+/**  The remote branch lacks this many of the branch's commits and has none of its own. */
+{ Ahead: number } | 
+/**  The remote branch has commits the branch lacks. */
+"BehindOrDiverged";
 
 /**  One entry of the stash, `stash@{index}`. */
 export type StashInfo = {

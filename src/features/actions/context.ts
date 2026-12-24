@@ -43,6 +43,12 @@ export type WorkspaceContext = {
   focusCommitSearch: () => void;
   backToWorkingChanges: () => void;
   cancelRunning: () => void;
+  /**
+   * Asks the core what creating a pull request offers now and opens it (the dialog, with
+   * `target` preset in Into, or the sign-in). Optional in the type only so stand-in
+   * contexts in tests need not have it; the workspace's always does.
+   */
+  openCreatePull?: (target?: string) => void;
 };
 
 export type AppContext = {

@@ -16,6 +16,7 @@ import { writeInFlight } from "./features/layout/writeGate";
 import { CloneDialog, type CloneRequest } from "./features/remotes/CloneDialog";
 import { cancelRepoOps, remoteOps } from "./features/remotes/ops";
 import { forgetFetchState } from "./features/remotes/autoFetch";
+import { dropPulls } from "./features/pulls/store";
 import { ProgressToast } from "./features/remotes/ProgressToast";
 import { PromptLayer } from "./features/remotes/PromptDialog";
 import { closeTerminal, terminalRunning } from "./features/terminal/sessions";
@@ -328,4 +329,5 @@ function forgetTab(id: RepoId) {
   forgetPriority(id);
   forgetFinish(id);
   forgetFetchState(id);
+  dropPulls(id);
 }

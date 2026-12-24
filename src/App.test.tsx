@@ -33,6 +33,8 @@ const commands = vi.hoisted(() => ({
   mergeToolName: vi.fn(() => Promise.resolve(null)),
   // A finish's first step.
   branchSwitch: vi.fn(),
+  // The chips after the branch's name: one open pull request.
+  prRefresh: vi.fn(() => Promise.resolve({ account: "Ready", branch: "main", remote: "origin", open: [{ number: 12, draft: false, base: null }] })),
 }));
 const changed = vi.hoisted(() => ({ listeners: [] as ((e: { payload: unknown }) => void)[] }));
 vi.mock("./ipc/bindings", () => ({
@@ -72,6 +74,7 @@ import { runFinish } from "./features/flow/finish";
 import { runWrite } from "./features/layout/writeGate";
 import type { Workbench } from "./features/refs/actions";
 import { priorityOf } from "./features/priority/priority";
+import { heldPulls } from "./features/pulls/store";
 import { passArming } from "./test/clock";
 
 afterEach(() => {
@@ -292,6 +295,28 @@ test("closing a tab forgets its priority branches", async () => {
   await tick();
   expect(priorityOf(4)).toEqual([]);
   commands.priorityBranches.mockResolvedValue([]);
+});
+
+test("closing a tab drops its pull requests", async () => {
+  commands.refsList.mockResolvedValue({
+    head: { Branch: "main" },
+    locals: [],
+    remotes: [],
+    tags: [],
+    stashes: [],
+    remote_names: ["origin"],
+    active_remote: "origin",
+    worktrees: [],
+    remote_addresses: [{ name: "origin", address: "git@github.com:o/r.git", separate_push: false, holds_secret: false }],
+  });
+  await openProj();
+  await tick();
+  expect(heldPulls(4).pulls.map((p) => p.number)).toEqual([12]);
+  commands.sessionRestore.mockResolvedValue({ tabs: [], active: 0, recent: [], dropped: [] });
+  fireEvent.click(screen.getByTitle("Close proj"));
+  await tick();
+  await tick();
+  expect(heldPulls(4)).toEqual({ key: null, pulls: [] });
 });
 
 test("a tab whose core close fails keeps its terminal", async () => {

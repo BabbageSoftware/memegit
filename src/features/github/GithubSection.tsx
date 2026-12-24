@@ -15,11 +15,16 @@
  * Everything shown comes from the core's `githubStatus`, re-read after each action: the
  * login name (only when it has a GitHub login's shape), whether there is a key and its
  * fingerprint. The token never reaches the interface.
+ *
+ * A status that says connected no more, after one that did (`Disconnect`, or a sign-in
+ * GitHub refused, seen in the re-read after a failure), asks for the pull requests again,
+ * so their chips go at once: the core answers none with no account.
  */
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { commands, type GithubStatus } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { notifyError } from "../oplog/Notice";
+import { refreshAllPulls } from "../pulls/store";
 import { ConnectDialog } from "./ConnectDialog";
 
 export const NOT_SET_UP = "GitHub sign-in is not set up in this build.";
@@ -49,12 +54,18 @@ export function GithubSection({ top }: { top: boolean }) {
   const [connecting, setConnecting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [removed, setRemoved] = useState(false);
+  const wasConnected = useRef(false);
+
+  /** Shows `s`; a sign-in gone since the last status shown clears the chips. */
+  const take = (s: GithubStatus) => {
+    const now = pick(s);
+    if (wasConnected.current && !now.connected) refreshAllPulls();
+    wasConnected.current = now.connected;
+    setStatus(now);
+  };
 
   const read = () =>
-    commands.githubStatus().then(
-      (s) => setStatus(pick(s)),
-      (e) => notifyError(toCoreError(e)),
-    );
+    commands.githubStatus().then(take, (e) => notifyError(toCoreError(e)));
 
   useEffect(() => {
     read();
@@ -67,7 +78,7 @@ export function GithubSection({ top }: { top: boolean }) {
     run().then(
       (s) => {
         setBusy(false);
-        setStatus(pick(s));
+        take(s);
         after?.();
       },
       (e) => {

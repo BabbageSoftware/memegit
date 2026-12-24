@@ -10,6 +10,11 @@ publish.workspace = true
 # only the three bench programs.
 bench = false
 
+[features]
+# The local test server and `Endpoints::local`, for the app crate's tests only (a
+# dev-dependency there); never enabled in a build of the app.
+test-support = []
+
 [dependencies]
 gix = { workspace = true, features = ["blob-diff", "status"] }
 serde.workspace = true

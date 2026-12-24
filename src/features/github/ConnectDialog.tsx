@@ -17,6 +17,7 @@ import { commands, type ConnectStatus } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { Modal } from "../layout/Modal";
 import { notifyError } from "../oplog/Notice";
+import { refreshAllPulls } from "../pulls/store";
 
 /** How often the dialog asks the core how the connect is going. */
 export const POLL_MS = 1000;
@@ -75,6 +76,8 @@ export function ConnectDialog({ onConnected, onClose }: Props) {
       if (next === "connected") {
         ended = true;
         stop();
+        // An account signed in: the chips of every open repository are asked for again.
+        refreshAllPulls();
         latest.current.onConnected();
         return;
       }

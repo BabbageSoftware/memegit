@@ -261,10 +261,7 @@ fn remote_addresses(gix: &gix::Repository, names: &[String]) -> Vec<RemoteAddres
         .iter()
         .map(|name| {
             let sub = name.as_bytes().as_bstr();
-            let stored = config
-                .strings_by("remote", Some(sub), "url")
-                .and_then(|urls| urls.into_iter().next())
-                .and_then(|url| String::from_utf8(url.into()).ok());
+            let stored = stored_address(config, name);
             RemoteAddress {
                 name: name.clone(),
                 address: stored.as_deref().map(crate::write::remote_address::cut),
@@ -275,6 +272,16 @@ fn remote_addresses(gix: &gix::Repository, names: &[String]) -> Vec<RemoteAddres
             }
         })
         .collect()
+}
+
+/// Remote `name`'s first `remote.<name>.url`, as stored, when it is UTF-8; `None` when it
+/// has none. Untrusted, and may hold a password or a token: never shown or logged as it
+/// is. The references read and the pull request read take a remote's address from here.
+pub(crate) fn stored_address(config: &gix::config::File, name: &str) -> Option<String> {
+    config
+        .strings_by("remote", Some(name.as_bytes().as_bstr()), "url")
+        .and_then(|urls| urls.into_iter().next())
+        .and_then(|url| String::from_utf8(url.into()).ok())
 }
 
 /// The active remote among `names`, the choice read in-process from the repository's own

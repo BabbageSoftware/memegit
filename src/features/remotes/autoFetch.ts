@@ -38,6 +38,8 @@ const known = new Set<RepoId>();
 /** Each repository's notification of its current failure streak. */
 const streakNotice = new Map<RepoId, number>();
 const listeners = new Set<() => void>();
+/** Told the repository of each `FetchStatusChanged`: a fetch of it ended (or a push ended a failure streak). */
+const fetchedListeners = new Set<(id: RepoId) => void>();
 let started = false;
 let report: (e: unknown) => void = () => {};
 let onVisibility: (() => void) | null = null;
@@ -68,7 +70,12 @@ export function startAutoFetch(onError: (e: unknown) => void): void {
   if (started) return;
   started = true;
   report = onError;
-  events.fetchStatusChanged.listen(({ payload }) => set(payload.id, payload.status)).catch(onError);
+  events.fetchStatusChanged
+    .listen(({ payload }) => {
+      set(payload.id, payload.status);
+      for (const l of [...fetchedListeners]) l(payload.id);
+    })
+    .catch(onError);
   events.autoFetchFailed.listen(({ payload }) => notifyAutoFetchFailed(payload.id, payload.error)).catch(onError);
   onVisibility = () => {
     if (!framed) return;
@@ -101,6 +108,15 @@ export function notifyAutoFetchFailed(id: RepoId, error: unknown): void {
     inStatusBar: false,
   });
   streakNotice.set(id, notice);
+}
+
+/**
+ * Calls `listener` with the repository of each `FetchStatusChanged` the core sends: a
+ * fetch of it ended, the automatic one included. Returns the function that stops it.
+ */
+export function subscribeFetched(listener: (id: RepoId) => void): () => void {
+  fetchedListeners.add(listener);
+  return () => fetchedListeners.delete(listener);
 }
 
 /** Repository `id`'s fetch status; asked of the core the first time it is shown. */

@@ -18,7 +18,7 @@
  * references read of its own, not the workspace's). A forced push that fails is never
  * offered again as is.
  */
-import { useState, useSyncExternalStore, type ComponentType, type MouseEvent } from "react";
+import { useState, useSyncExternalStore, type ComponentType, type MouseEvent, type ReactNode } from "react";
 import { commands, type HeadState, type Refs_Serialize } from "../../ipc/bindings";
 import { toolbarActions } from "../actions/repoActions";
 import { toMenuItem, type Action } from "../actions/types";
@@ -40,6 +40,7 @@ import { chooseMember } from "../layout/panelState";
 import { MENU_TOGGLE, Menu } from "../menu/Menu";
 import { write, type Workbench } from "../refs/actions";
 import { NameDialog } from "../refs/BranchDialog";
+import { PullChips } from "../pulls/PullChips";
 import { useBusyTitle } from "../refs/RefMenu";
 import { describeHead } from "../status/head";
 import { stepsOf, subscribeSteps } from "../steps/store";
@@ -111,7 +112,7 @@ export function Toolbar({ bench, refs, name, head }: Props) {
   const divider = <span aria-hidden="true" className="mx-1 h-6 w-px shrink-0 bg-line" />;
   return (
     <div role="toolbar" aria-label="Repository" className={bar}>
-      <RepoHeader name={name} head={refs ? refs.head : head} />
+      <RepoHeader name={name} head={refs ? refs.head : head} chips={<PullChips repoId={repoId} refs={refs} />} />
       <div className="flex shrink-0 items-center gap-0.5">
         {draw(undo, UndoIcon, "Undo")}
         {draw(fetch, FetchIcon)}
@@ -144,8 +145,11 @@ export function Toolbar({ bench, refs, name, head }: Props) {
   );
 }
 
-/** The repository's name (the page's `h1`) and HEAD in words (its `p`), under their captions. */
-export function RepoHeader({ name, head }: { name: string; head: HeadState | null | undefined }) {
+/**
+ * The repository's name (the page's `h1`) and HEAD in words (its `p`), under their
+ * captions; `chips` (the current branch's pull requests) straight after HEAD.
+ */
+export function RepoHeader({ name, head, chips }: { name: string; head: HeadState | null | undefined; chips?: ReactNode }) {
   return (
     <header className="flex min-w-0 flex-1 basis-0 items-end gap-2">
       <div className="flex min-w-0 shrink flex-col gap-0.5">
@@ -160,7 +164,10 @@ export function RepoHeader({ name, head }: { name: string; head: HeadState | nul
       </span>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className={caption}>branch</span>
-        <p className="min-w-0 truncate text-sm">{describeHead(head)}</p>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <p className="min-w-0 truncate text-sm">{describeHead(head)}</p>
+          {chips}
+        </div>
       </div>
     </header>
   );

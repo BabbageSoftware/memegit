@@ -17,6 +17,7 @@
 
 use crate::Result;
 use crate::github::is_repo_name;
+use crate::github::pulls::GithubRepo;
 use crate::write::clone_url::CloneUrl;
 use crate::write::history_ops::refused;
 
@@ -153,6 +154,18 @@ impl GithubRemote {
     }
 }
 
+/// The owner and repository of `address` (a remote's stored address) when it passes
+/// [`GithubRemote::parse`], the check a remote is added with; `None` otherwise. Nothing
+/// else of the address is kept: an address the check refuses (one holding a password or a
+/// token included) gives nothing.
+pub(crate) fn github_repo_of(address: &str) -> Option<GithubRepo> {
+    let remote = GithubRemote::parse(address).ok()?;
+    Some(GithubRepo {
+        owner: remote.owner,
+        name: remote.repo,
+    })
+}
+
 /// The reason for a refusal of the clone gate, as this gate gives it: the gate's own
 /// reason when it fits adding a GitHub remote, else a sentence of this gate. None speaks
 /// of cloning, and none suggests writing an escape or a port, which are refused here.
@@ -254,6 +267,17 @@ mod tests {
         let remote = GithubRemote::parse("https://github.com/my.org/my_repo-2").unwrap();
         assert_eq!(remote.owner, "my.org");
         assert_eq!(remote.repo, "my_repo-2");
+    }
+
+    #[test]
+    fn github_repo_of_reads_what_the_check_accepts_and_nothing_else() {
+        for input in ACCEPTED {
+            let repo = github_repo_of(input).unwrap_or_else(|| panic!("{input}"));
+            assert_eq!((repo.owner.as_str(), repo.name.as_str()), ("o", "r"));
+        }
+        for input in REFUSED {
+            assert_eq!(github_repo_of(input), None, "{input}");
+        }
     }
 
     #[test]

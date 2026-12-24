@@ -35,15 +35,23 @@ impl Endpoints {
         }
     }
 
-    /// Both hosts at `base`, a local test server.
-    #[cfg(test)]
-    pub(crate) fn local(base: &str) -> Endpoints {
+    /// Both hosts at `base`, a local test server. Only in tests (and the app crate's
+    /// tests, through the `test-support` feature).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn local(base: &str) -> Endpoints {
         Endpoints {
             login: base.into(),
             api: base.into(),
             https_only: false,
         }
     }
+}
+
+/// The methods a request with a JSON body is sent with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Method {
+    Post,
+    Patch,
 }
 
 /// Why a request got no answer to read.
@@ -55,6 +63,9 @@ pub(crate) enum Failure {
     Timeout,
     /// The answer was a redirect, which is never followed.
     Redirect,
+    /// The answer was a redirect of the kinds a renamed or transferred repository answers
+    /// (`301`, `302`, `307`, `308`); never followed, its address never read.
+    Moved,
     /// The answer was longer than [`MAX_BODY`].
     TooLarge,
 }
@@ -144,14 +155,30 @@ impl Endpoints {
         token: &Secret,
         body: &serde_json::Value,
     ) -> Result<Answer, Failure> {
-        let sent = self
-            .agent()
-            .post(url)
+        self.send_json(Method::Post, url, token, body, MAX_BODY)
+    }
+
+    /// `method` `url` with the token and `body` as JSON, reading at most `limit` bytes of
+    /// the answer.
+    pub(crate) fn send_json(
+        &self,
+        method: Method,
+        url: &str,
+        token: &Secret,
+        body: &serde_json::Value,
+        limit: u64,
+    ) -> Result<Answer, Failure> {
+        let agent = self.agent();
+        let request = match method {
+            Method::Post => agent.post(url),
+            Method::Patch => agent.patch(url),
+        };
+        let sent = request
             .header("Accept", "application/vnd.github+json")
             .header("Authorization", &format!("Bearer {}", token.expose()))
             .header("Content-Type", "application/json")
             .send(body.to_string());
-        read(sent, MAX_BODY)
+        read(sent, limit)
     }
 }
 
@@ -166,6 +193,9 @@ fn read(
         Err(_) => return Err(Failure::Network),
     };
     let status = response.status().as_u16();
+    if matches!(status, 301 | 302 | 307 | 308) {
+        return Err(Failure::Moved);
+    }
     if (300..400).contains(&status) {
         return Err(Failure::Redirect);
     }

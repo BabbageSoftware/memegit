@@ -91,6 +91,15 @@ pub struct OpProgress {
     pub percent: Option<u8>,
 }
 
+/// Create `op_id` of repository `id` has ended its push (or had none) and is about to
+/// make its first request to GitHub: the dialog reads `Creating…` from now on. Nothing
+/// else of the create is told.
+#[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
+pub struct PrCreateSending {
+    pub id: RepoId,
+    pub op_id: String,
+}
+
 /// Git or SSH asks for a username, password or passphrase: show this prompt and
 /// answer it with `prompt_answer`. Only one is shown at a time.
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
@@ -114,6 +123,7 @@ pub fn all() -> tauri_specta::Events {
         GraphProgress,
         OpLogAdded,
         OpProgress,
+        PrCreateSending,
         PromptRequested,
         PromptWithdrawn,
         RepoChanged,

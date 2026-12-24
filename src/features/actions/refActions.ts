@@ -29,6 +29,7 @@ import { mergePreview } from "../settings/fastForward";
 import { finishAction } from "../flow/flowActions";
 import { flowOf, kindOf, ready } from "../flow/flow";
 import { pushTagRepo } from "../remotes/ops";
+import { pullEntry } from "../pulls/entry";
 import type { WorkspaceContext } from "./context";
 import { DETACHED, detached } from "../rebase/open";
 import { branchRemoteActions, remoteDisabled } from "./repoActions";
@@ -122,13 +123,18 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
   const rename = () =>
     w({ id: "ref.rename", label: `Rename ${name}…`, preview: "BranchRename", run: () => bench.openDialog({ kind: "RenameBranch", name, oid }) });
 
+  // Create pull request…, after the pushes: on the current branch, and on a branch of the
+  // active remote (or a local one with a counterpart there) as the target.
+  const pr = pullEntry(bench, target, busy);
+  const pullRequest: Action[] = pr ? [pr] : [];
+
   if (target.kind === "Local") {
     // Pull NAME and Push NAME, on the current branch too.
     const remote = branchRemoteActions(bench, name, busy);
     // Finish feature NAME… on a flow branch, before the priority entries, in each shape.
     const finish = finishAction(bench, name, busy);
     const priority: Entry[] = [...(finish ? ["separator" as const, finish] : []), ...priorityEntries(bench, name)];
-    if (target.isHead) return [...remote, "separator", newBranch, rename(), ...priority];
+    if (target.isHead) return [...remote, ...pullRequest, "separator", newBranch, rename(), ...priority];
     // Checked out in another worktree, as the references read says: known before Git runs.
     const elsewhere = refs?.locals.find((b) => b.name === name)?.worktree ?? null;
     const there = elsewhere === null ? null : worktreeAt(refs, elsewhere);
@@ -158,6 +164,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
         "separator",
         { ...pull, disabled: checkedOutAt(elsewhere) },
         push,
+        ...pullRequest,
         "separator",
         newBranch,
         rename(),
@@ -170,6 +177,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       ...bringIn,
       "separator",
       ...remote,
+      ...pullRequest,
       "separator",
       newBranch,
       w({
@@ -199,6 +207,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
       ...bringIn,
       "separator",
       newBranch,
+      ...pullRequest,
     ];
   }
   return [

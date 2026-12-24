@@ -15,6 +15,7 @@ mod file;
 pub mod flow;
 pub mod forecast;
 pub(crate) mod merge_tool;
+pub mod pull_request;
 pub mod rebase_list;
 pub mod refs;
 pub mod renames;

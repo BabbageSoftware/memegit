@@ -42,6 +42,12 @@ pub enum ErrorKind {
     /// commit it stopped at, sent without the person's agreement: nothing was run. Asked,
     /// the interface sends it again with the agreement.
     ConfirmDrop,
+    /// GitHub refused a pull request as already open from the branch into the target: the
+    /// interface asks for the branch's open pull requests again.
+    PullAlreadyOpen,
+    /// GitHub refused a pull request for a reason memegit does not tell apart (Part 4's
+    /// "any other 422"): the interface asks for the branch's open pull requests again.
+    PullRefused,
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;

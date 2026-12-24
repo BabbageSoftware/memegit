@@ -322,3 +322,15 @@ export function WorktreeIcon({ className }: IconProps) {
     </Svg>
   );
 }
+
+/** A branch rising from its tip and turning, an arrowhead pointing at a line: a branch asking to go into another. */
+export function PullRequestIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <circle cx="4.5" cy="12" r="1.5" />
+      <path d="M4.5 10.5V8.5a3 3 0 0 1 3-3H10" />
+      <path d="M8 3.5 10 5.5 8 7.5" />
+      <path d="M12.75 2.5v11" />
+    </Svg>
+  );
+}

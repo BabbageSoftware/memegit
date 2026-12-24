@@ -120,7 +120,7 @@ fn http_failure(f: Failure) -> ListError {
     match f {
         Failure::Network => ListError::new(ListProblem::Network, super::device_flow::NETWORK),
         Failure::Timeout => ListError::new(ListProblem::Timeout, TIMEOUT),
-        Failure::Redirect | Failure::TooLarge => {
+        Failure::Redirect | Failure::Moved | Failure::TooLarge => {
             ListError::new(ListProblem::Other, super::api::FAILED)
         }
     }
@@ -201,7 +201,7 @@ const LATER: &str = "Try again later.";
 
 /// The sentence for a rate limit, when the answer is one: `Retry-After` (seconds), or
 /// `X-RateLimit-Remaining: 0` with `X-RateLimit-Reset` (seconds since 1970, UTC).
-fn rate_limit(answer: &super::http::Answer, now: SystemTime) -> Option<String> {
+pub(crate) fn rate_limit(answer: &super::http::Answer, now: SystemTime) -> Option<String> {
     let number = |name: &str| {
         answer
             .header(name)
