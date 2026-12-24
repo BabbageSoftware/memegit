@@ -3671,6 +3671,84 @@ describe("a run of commits", () => {
     expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
   });
 
+  test("an old Shift+Down answer does not replay the steps pressed after it over a newer Shift+click: the click's run stands", async () => {
+    const answers = holdAnswers();
+    await show(row(5).oid);
+    const key = () => fireEvent.keyDown(scroller(), { key: "ArrowDown", shiftKey: true });
+    key();
+    key();
+    fireEvent.click(scroller(), { clientX: 400, clientY: at(9), shiftKey: true });
+    await act(async () => answers.shift()!());
+    await act(async () => answers.shift()?.());
+    await frame();
+    expect(commands.graphRun.mock.calls.map(([, , to]) => to)).toEqual([{ Older: row(5).oid }, { Row: row(9).oid }]);
+    expect(idsOf(held.run!)).toEqual(oids(5, 6, 7, 8, 9));
+  });
+
+  test("an older ask answered with no run by a complete walk while a newer one waits leaves the held run held and tells the owner nothing", async () => {
+    await show();
+    await shiftClick(4);
+    const answers = holdAnswers();
+    onRun.mockClear();
+    fireEvent.click(scroller(), { clientX: 400, clientY: at(6), shiftKey: true });
+    fireEvent.click(scroller(), { clientX: 400, clientY: at(8), shiftKey: true });
+    core.runFor = () => ({ commits: [], capped: false });
+    await act(async () => answers.shift()!());
+    core.runFor = undefined;
+    await frame();
+    expect(onRun).not.toHaveBeenCalled();
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+    expect(liveText()).toBe("3 commits selected");
+    await act(async () => answers.shift()!());
+    await frame();
+    expect(onRun).toHaveBeenCalledTimes(1);
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4, 5, 6, 7, 8));
+  });
+
+  test("after a new generation keeps the run, the live region says `3 commits selected`", async () => {
+    await show();
+    await shiftClick(4);
+    core.generation = 1;
+    core.rowAt = (i) => row(i - 1);
+    core.indexOf = (oid) => (plainIndex(oid) === null ? null : plainIndex(oid)! + 1);
+    await replaceGraph(1);
+    await settle();
+    await frame();
+    expect(idsOf(held.run!)).toEqual(oids(2, 3, 4));
+    expect(liveText()).toBe("3 commits selected");
+  });
+
+  test("an ask on its way for A, then the owner selects B and A again: its answer is not taken", async () => {
+    const answers = holdAnswers();
+    recordCalls();
+    const { rerender } = render(<GraphCanvas repoId={3} selectedOid={row(2).oid} onSelect={onSelect} onRun={onRun} />);
+    await frame();
+    await frame();
+    await frame();
+    fireEvent.click(scroller(), { clientX: 400, clientY: at(4), shiftKey: true });
+    expect(commands.graphRun).toHaveBeenCalledTimes(1);
+    rerender(<GraphCanvas repoId={3} selectedOid={row(7).oid} onSelect={onSelect} onRun={onRun} />);
+    rerender(<GraphCanvas repoId={3} selectedOid={row(2).oid} onSelect={onSelect} onRun={onRun} />);
+    await act(async () => answers.shift()!());
+    await frame();
+    expect(onRun).not.toHaveBeenCalled();
+    expect(filled()).toEqual([2]);
+  });
+
+  test("a shorten step while the run's rows are of an older graph scrolls nothing", async () => {
+    await show();
+    await shiftClick(40);
+    expect(idsOf(held.run!)).toHaveLength(39);
+    expect(scroller().scrollTop).toBe(0);
+    // The graph read again, its walk not yet at the far end: the run is held by its ids, its rows of the graph before.
+    await replaceWalking({ rows: 5 }, 5, false);
+    expect(idsOf(held.run!)).toHaveLength(39);
+    fireEvent.keyDown(scroller(), { key: "ArrowUp", shiftKey: true });
+    await settle();
+    expect(idsOf(held.run!)).toHaveLength(38);
+    expect(scroller().scrollTop).toBe(0);
+  });
+
   test("a right click on a row of the run asks for the run's menu; on a row outside it selects that row and asks for its menu; with no run it selects nothing", async () => {
     await show();
     fireEvent.contextMenu(scroller(), { clientX: 400, clientY: at(8) });

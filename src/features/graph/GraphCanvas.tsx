@@ -575,6 +575,9 @@ class GraphView {
    * 4. Nothing ends with an ask undecided or a renew pending and nothing on its way, nothing
    *    waiting and no progress event to come: every exit (an answer, a discarded answer, a
    *    failure, a shorter run by key, `forgetAsks`) leaves something that will ask, or nothing.
+   *    A waiting ask goes out when the one on its way answers, or, held for a newer graph, once
+   *    the view has that graph; if reading that graph's length fails, it goes out only with the
+   *    next ask or graph event, and nothing promises one.
    */
   /** A `graph_run` is on its way. */
   private asking = false;
@@ -801,7 +804,9 @@ class GraphView {
     commands.graphLen(this.id).then(
       (len) => this.apply(len),
       (e) => {
-        // Asks held for the newer graph are held no longer: the next one goes out.
+        // Asks held for the newer graph are held no longer: one waiting goes out with the next
+        // ask or graph event, not here (sent now, it would loop while `graph_len` fails and
+        // `graph_run` answers from the newer graph).
         this.askAfter = -1;
         this.report(e);
       },
@@ -919,8 +924,10 @@ class GraphView {
   /** The selection as the owner holds it. */
   select(oid: string | null) {
     if (oid === this.selectedOid) return;
-    // The owner drops a run that another selection does not anchor; so does the view, at once.
-    if (this.run && oid !== this.run.anchor) this.setRun(null);
+    // The owner drops a run with another selection; so does the view, at once, with every ask
+    // made from the selection before (held or not, a run).
+    this.forgetAsks();
+    this.holdRun(null, -1);
     if (this.revealOid !== oid) this.revealOid = null;
     this.scopeMoved = false;
     this.selectedOid = oid;
@@ -1071,7 +1078,9 @@ class GraphView {
     this.landAfterScopeChange(index);
     this.selectedIndex = index;
     this.selectedRow = row;
-    this.hooks.current.onLive(this.spoken(row));
+    // With a run still held (a graph read again keeps it), the run is what is selected.
+    if (this.run) this.speakRun();
+    else this.hooks.current.onLive(this.spoken(row));
     this.schedule();
   }
 
@@ -1354,24 +1363,23 @@ class GraphView {
         // asked again once: with the walk complete no progress comes to ask it, and the run
         // would keep rows of another graph. A second failure leaves it to the next graph or
         // progress event.
-        if (this.complete && !this.renewRetried && !this.disposed) {
-          this.renewRetried = true;
-          this.renewIfIdle();
-        }
+        if (this.complete && !this.renewRetried && !this.disposed && this.renewIfIdle()) this.renewRetried = true;
         this.sendNext();
       },
     );
   }
 
-  /** Asks for the run held in the graph in place, while one is still to be renewed and nothing else is asked. */
-  private renewIfIdle() {
-    if (this.renewing && this.run && this.nextAsk === null && this.undecided === null && !this.asking) {
-      this.ask({ Row: far(this.run).oid }, "renew");
-    }
+  /** Asks for the run held in the graph in place, while one is still to be renewed and nothing else is asked; true when it asked. */
+  private renewIfIdle(): boolean {
+    if (!this.renewing || !this.run || this.nextAsk !== null || this.undecided !== null || this.asking) return false;
+    return this.ask({ Row: far(this.run).oid }, "renew") !== null;
   }
 
   private answered(q: Ask, answer: GraphRun) {
     if (answer.generation !== this.generation) {
+      const newer = answer.generation > this.generation;
+      // The view follows the newer graph first: nothing is asked until it has it.
+      if (newer) this.askAfter = answer.generation;
       // Rows of another graph: asked again in the view's, if nothing newer was asked.
       if (q.epoch === this.askEpoch && q === this.newest) this.nextAsk = q;
       else {
@@ -1379,11 +1387,7 @@ class GraphView {
         // Overtaken by a shorter run: a renew pending is asked from the run now held.
         this.renewIfIdle();
       }
-      if (answer.generation > this.generation) {
-        // The view follows the newer graph first.
-        this.askAfter = answer.generation;
-        this.refresh();
-      }
+      if (newer) this.refresh();
       return;
     }
     if (q.epoch !== this.askEpoch || q.anchor !== this.selectedOid) {
@@ -1396,11 +1400,12 @@ class GraphView {
     // A renew overtaken by the person's ask: that ask decides the run.
     if (q.why === "renew" && !newest) return;
     const run = runOf(q.anchor, answer);
+    // An older ask's answer shows progress only when it is a run: no run, final or not, drops
+    // nothing while the newer one waits.
+    if (!newest && run === null) return this.endKeyAsk(q);
     if (run === null && !answer.complete) {
       // Fewer than two commits from a walk not yet complete decides nothing: what is held stays.
-      // The newest ask goes again as the walk goes on (now, if the view already has it ended);
-      // an older one is dropped, the newer one waiting replaces it.
-      if (!newest) return this.endKeyAsk(q);
+      // The newest ask goes again as the walk goes on (now, if the view already has it ended).
       if (this.complete) this.nextAsk = q;
       else this.undecided = { q, generation: this.generation, known: this.known };
       return;
@@ -1419,9 +1424,11 @@ class GraphView {
     const end = run ? far(run).row : this.selectedIndex;
     if (q.why === "key" && end >= 0) this.scrollIntoView(end);
     if (q === this.keyAsk) {
-      // The steps pressed meanwhile act on the run this answer brought, one after another.
+      // The steps pressed meanwhile act on the run this answer brought, one after another;
+      // with a newer ask made since, they go: replayed, they would replace it.
       this.keyAsk = null;
-      while (this.keyAsk === null && this.keySteps.length > 0) this.extendByKey(this.keySteps.shift()!);
+      if (newest) while (this.keyAsk === null && this.keySteps.length > 0) this.extendByKey(this.keySteps.shift()!);
+      else this.keySteps.length = 0;
     }
   }
 
