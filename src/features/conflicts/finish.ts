@@ -103,7 +103,20 @@ function run<T>(repoId: RepoId, label: string, call: (opId: string) => Promise<T
 
 export function cont(repoId: RepoId, op: OpKind): void {
   setAfterAbort(repoId, null);
-  run(repoId, `Continuing the ${OP_NAME[op]}`, (opId) => commands.opContinue(repoId, opId));
+  const go = (): void => {
+    run(repoId, `Continuing the ${OP_NAME[op]}`, (opId) => commands.opContinue(repoId, opId));
+  };
+  // Nothing staged at a commit others are squashed into: Git makes no commit, and the core
+  // drops them with it, as a Skip would.
+  const status = currentStatus(repoId);
+  if (!(status?.rebase_step?.drops_joined && status.staged.length === 0 && status.conflicted.length === 0)) return go();
+  ask(repoId, op, {
+    title: `Continue the ${OP_NAME[op]}?`,
+    body: "Nothing is left of this commit. Continuing drops it and the commits squashed into it.",
+    action: "Continue",
+  }).then((yes) => {
+    if (yes) go();
+  });
 }
 
 export function skip(repoId: RepoId, op: OpKind): void {

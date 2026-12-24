@@ -707,36 +707,19 @@ async fn leading_blank_lines_reach_git_on_a_reword_and_are_refused_where_git_dro
 #[tokio::test(flavor = "current_thread")]
 async fn an_unchanged_joined_message_is_the_messages_own_bytes_joined() {
     let (repo, ids) = four();
-    // A message that is not UTF-8, with a CRLF line and trailing spaces.
-    // Written as an object, as `git commit` would clean the message up.
+    // A message with a CRLF line, trailing spaces and a blank line at the end, written as
+    // an object, as `git commit` would clean the message up.
     repo.write("five.txt", b"five\n");
-    repo.git(&["add", "-A"]);
-    let tree = repo.git(&["write-tree"]);
-    let mut object = format!(
-        "tree {tree}\nparent {}\nauthor T <t@t> 1000000000 +0000\ncommitter T <t@t> 1000000000 +0000\n\n",
-        ids[4]
-    )
-    .into_bytes();
-    object.extend_from_slice(b"five \xe9t\xe9\r\nbody  \n\n");
-    std::fs::write(repo.path().join(".git/raw-commit"), object).unwrap();
-    let five = repo.git(&["hash-object", "-t", "commit", "-w", ".git/raw-commit"]);
-    repo.git(&["update-ref", "refs/heads/main", &five]);
-    repo.git(&["reset", "-q", "--hard"]);
+    raw_commit(&repo, "", b"five \xc3\xa9\r\nbody  \n\n");
     let from = RebaseFrom::Commit(ids[3].clone());
     let l = list(&repo, from.clone());
-    assert!(!l.commits[0].utf8);
-    assert!(l.commits[1].utf8);
+    assert!(l.commits.iter().all(|c| c.utf8));
     // five: Squash into four, three: Pick; no message sent: the dialog's field was not edited.
     let p = plan(&l, from, &[Squash, Pick, Pick]);
     let (writer, _) = repo.writer();
     assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Done);
     assert_eq!(message(&repo, "HEAD~1"), b"three\n");
-    // The messages' own bytes reach Git; Git itself saves a message that is not UTF-8 as
-    // UTF-8, reading it as Latin-1, as it does for any commit it rewrites.
-    assert_eq!(
-        message(&repo, "HEAD"),
-        "four\n\nfive \u{e9}t\u{e9}\r\nbody\n".as_bytes()
-    );
+    assert_eq!(message(&repo, "HEAD"), b"four\n\nfive \xc3\xa9\r\nbody\n");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -931,4 +914,227 @@ async fn in_a_linked_worktree_and_a_path_with_quotes_spaces_and_a_dollar() {
         assert!(!git_dir.join("memegit-rebase").exists());
         assert!(!git_dir.join("rebase-merge").exists());
     }
+}
+
+// ----- fix round 2 -----
+
+/// Commits on HEAD a commit whose message is `message` (bytes as given) with `headers`
+/// before it (such as `encoding ISO-8859-2\n`), holding the index as it is; returns its id.
+fn raw_commit(repo: &TestRepo, headers: &str, message: &[u8]) -> String {
+    repo.git(&["add", "-A"]);
+    let tree = repo.git(&["write-tree"]);
+    let parent = repo.git(&["rev-parse", "HEAD"]);
+    let mut object = format!(
+        "tree {tree}\nparent {parent}\nauthor T <t@t> 1000000000 +0000\ncommitter T <t@t> 1000000000 +0000\n{headers}\n"
+    )
+    .into_bytes();
+    object.extend_from_slice(message);
+    std::fs::write(repo.path().join(".git/raw-commit"), object).unwrap();
+    let id = repo.git(&["hash-object", "-t", "commit", "-w", ".git/raw-commit"]);
+    repo.git(&["update-ref", "HEAD", &id]);
+    repo.git(&["reset", "-q", "--hard"]);
+    id
+}
+
+const NOT_UTF8: &str = "This commit's message is not stored as UTF-8. It can be picked, moved or dropped, not reworded or joined.";
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_message_not_stored_as_utf8_is_picked_moved_dropped_or_fixed_up_only() {
+    let (repo, ids) = four();
+    repo.write("five.txt", b"five\n");
+    raw_commit(&repo, "", b"five \xe9t\xe9\n");
+    repo.write("six.txt", b"six\n");
+    raw_commit(&repo, "encoding ISO-8859-2\n", b"six \xb1\n");
+    let from = RebaseFrom::Commit(ids[3].clone());
+    let l = list(&repo, from.clone());
+    // six, five, four, three: newest first.
+    assert_eq!(
+        l.commits.iter().map(|c| c.utf8).collect::<Vec<_>>(),
+        [false, false, true, true]
+    );
+    let (writer, _) = repo.writer();
+    let refused = async |p: &RebasePlan| run(&writer, p).await.unwrap_err().message;
+    for (actions, at) in [
+        ([Reword, Pick, Pick, Pick], 0),
+        ([Pick, Reword, Pick, Pick], 1),
+        ([Squash, Pick, Pick, Pick], 0),
+        ([Pick, Squash, Pick, Pick], 1),
+        ([Squash, Pick, Pick, Pick], 5),
+    ] {
+        let mut p = plan(&l, from.clone(), &actions);
+        if at < 4 && actions[at] == Reword {
+            p.lines[at].message = Some("typed\n".into());
+        }
+        if at == 5 {
+            // six squashed into five: nothing can be squashed into it.
+            p.lines[1].message = Some("joined\n".into());
+        }
+        assert_eq!(refused(&p).await, NOT_UTF8, "{actions:?}");
+    }
+    // Squashed into four, with an edited joined message: six's bytes are not part of it.
+    let mut p = plan(&l, from.clone(), &[Pick, Squash, Pick, Pick]);
+    p.lines[1] = RebaseLine {
+        id: l.commits[1].id.clone(),
+        action: Pick,
+        message: None,
+    };
+    p.lines[0] = RebaseLine {
+        id: l.commits[0].id.clone(),
+        action: Squash,
+        message: None,
+    };
+    p.lines[2].message = None;
+    assert_eq!(refused(&p).await, NOT_UTF8);
+    // Moved, fixed up and dropped: allowed.
+    let p = plan(&l, from.clone(), &[Fixup, Pick, Drop, Pick]);
+    let mut p = p;
+    p.lines.swap(1, 3);
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Done);
+    // five (moved below three) and three; six's changes are in five, its message is gone.
+    assert_eq!(subjects(&repo, &ids[2]).len(), 2);
+    assert!(files_at(&repo, "HEAD").contains(&"six.txt".to_string()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_continued_pick_of_a_message_not_stored_as_utf8_is_saved_as_git_saves_it() {
+    for (headers, raw, saved) in [
+        ("", &b"two \xe9t\xe9\n"[..], "two \u{e9}t\u{e9}\n"),
+        ("encoding ISO-8859-2\n", &b"two \xb1\n"[..], "two \u{105}\n"),
+    ] {
+        let (repo, ids) = four();
+        // A fifth commit that changes two.txt, with that message.
+        repo.write("two.txt", b"two again\n");
+        raw_commit(&repo, headers, raw);
+        repo.git(&["switch", "-q", "-c", "other", &ids[0]]);
+        repo.write("two.txt", b"other two\n");
+        let other = repo.commit("other");
+        repo.git(&["switch", "-q", "main"]);
+        let from = RebaseFrom::Onto("refs/heads/other".into());
+        let l = list(&repo, from.clone());
+        let mut p = plan(&l, from, &[Pick, Pick, Pick, Pick, Reword]);
+        p.lines[4].message = Some("one, typed\n".into());
+        let (writer, oplog) = repo.writer();
+        assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+        repo.write("two.txt", b"two resolved\n");
+        writer.conflict_mark_resolved("two.txt").await.unwrap();
+        assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Conflicts);
+        repo.write("two.txt", b"two resolved again\n");
+        writer.conflict_mark_resolved("two.txt").await.unwrap();
+        assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+        assert_eq!(message(&repo, "HEAD"), saved.as_bytes(), "{headers:?}");
+        assert_eq!(subjects(&repo, &other).len(), 5);
+        for entry in oplog.list() {
+            assert!(!entry.output.contains("one, typed"), "{}", entry.output);
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_names_no_subject_on_stderr() {
+    let (repo, ids) = four();
+    repo.write("two.txt", b"two again\n");
+    repo.commit("Distinct subject words");
+    repo.git(&["switch", "-q", "-c", "other", &ids[0]]);
+    repo.write("two.txt", b"other two\n");
+    repo.commit("other");
+    repo.git(&["switch", "-q", "main"]);
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(&repo, from.clone());
+    let p = plan(&l, from, &[Pick, Pick, Pick, Pick, Pick]);
+    let (writer, oplog) = repo.writer();
+    // `two` stops (both add two.txt); resolved, `Distinct subject words` stops too.
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    repo.write("two.txt", b"two resolved\n");
+    writer.conflict_mark_resolved("two.txt").await.unwrap();
+    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Conflicts);
+    let mut stops = 0;
+    for entry in oplog.list() {
+        for line in entry.output.lines() {
+            if let Some(at) = line.find("could not apply ") {
+                stops += 1;
+                assert!(line[at..].ends_with("..."), "{line}");
+            }
+        }
+        assert!(
+            !entry.output.contains("Distinct subject"),
+            "{}",
+            entry.output
+        );
+    }
+    assert!(stops >= 2, "both stops are logged");
+    writer.op_abort().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_resolved_to_no_change_drops_the_commits_squashed_into_it_on_continue() {
+    let (repo, _, other) = conflicting();
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(&repo, from.clone());
+    // Oldest first: one Pick, two Pick (conflicts) with three squashed into it, four Pick.
+    let mut p = plan(&l, from, &[Pick, Squash, Pick, Pick]);
+    p.lines[2].message = Some("two and three\n".into());
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    // Resolved to what HEAD has: nothing is left of two.
+    repo.write("two.txt", b"other two\n");
+    writer.conflict_mark_resolved("two.txt").await.unwrap();
+    let status = status_of(&repo);
+    assert!(status.staged.is_empty() && status.conflicted.is_empty());
+    assert!(status.rebase_step.unwrap().drops_joined);
+    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Conflicts);
+    repo.write("four.txt", b"four resolved\n");
+    writer.conflict_mark_resolved("four.txt").await.unwrap();
+    assert_eq!(writer.op_continue().await.unwrap(), OpOutcome::Done);
+    assert_eq!(subjects(&repo, &other), ["four", "one"]);
+    assert_eq!(
+        message(&repo, "HEAD~1"),
+        b"one\n",
+        "nothing joined into one"
+    );
+    assert!(!files_at(&repo, "HEAD").contains(&"three.txt".to_string()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_step_git_cannot_apply_is_told_in_the_apps_words_with_no_subject() {
+    let (repo, ids) = four();
+    repo.write("five.txt", b"five\n");
+    repo.commit("Distinct subject words");
+    repo.git(&["switch", "-q", "-c", "other", &ids[0]]);
+    repo.write("two.txt", b"other two\n");
+    repo.commit("other");
+    repo.git(&["switch", "-q", "main"]);
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(&repo, from.clone());
+    let p = plan(&l, from, &[Pick, Pick, Pick, Pick, Pick]);
+    let (writer, oplog) = repo.writer();
+    // `two` stops on a conflict. While it is stopped an untracked `five.txt` appears, so
+    // the commit that adds it cannot be applied on Continue: a stop with no conflict.
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    repo.write("two.txt", b"two resolved\n");
+    writer.conflict_mark_resolved("two.txt").await.unwrap();
+    repo.write("five.txt", b"in the way\n");
+    let error = writer.op_continue().await.unwrap_err();
+    assert_eq!(
+        error.message,
+        "Git could not apply a commit. The rebase is still in progress: continue or abort it."
+    );
+    // Git's words stay in the detail, with no subject: the todo line Git repeats is the
+    // app's, which carries none.
+    let detail = error.detail.unwrap_or_default();
+    assert!(detail.contains("untracked working tree files"), "{detail}");
+    assert!(!detail.contains("Distinct subject"), "{detail}");
+    // `two`'s conflict stop is logged with `could not apply` cut after the id.
+    let mut seen = false;
+    for entry in oplog.list() {
+        seen |= entry.output.contains("could not apply");
+        assert!(
+            !entry.output.contains("Distinct subject"),
+            "{}",
+            entry.output
+        );
+        assert!(!entry.output.contains("... two"), "{}", entry.output);
+    }
+    assert!(seen, "the stop is logged");
+    std::fs::remove_file(repo.path().join("five.txt")).unwrap();
+    writer.op_abort().await.unwrap();
 }

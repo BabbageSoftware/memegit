@@ -686,15 +686,23 @@ fn child_env(
 }
 
 /// `text` with the subject taken out of every line that is a commit summary as Git prints
-/// it: `[`, the branch and the short id, `] `, the subject.
+/// it (`[`, the branch and the short id, `] `, the subject) or that names a commit it
+/// could not apply (`could not apply `, the short id, `... `, the subject). Progress
+/// lines ended by `\r` count as lines.
 fn without_subjects(text: &str) -> String {
-    text.split_inclusive('\n')
-        .map(|line| match (line.starts_with('['), line.find("] ")) {
-            (true, Some(end)) => {
-                let newline = if line.ends_with('\n') { "\n" } else { "" };
-                format!("{}]{newline}", &line[..end])
+    text.split_inclusive(['\n', '\r'])
+        .map(|line| {
+            let body = line.trim_end_matches(['\n', '\r']);
+            let end = &line[body.len()..];
+            if let (true, Some(at)) = (body.starts_with('['), body.find("] ")) {
+                return format!("{}]{end}", &body[..at]);
             }
-            _ => line.to_string(),
+            if let Some(at) = body.find("ould not apply ")
+                && let Some(dots) = body[at..].find("... ")
+            {
+                return format!("{}...{end}", &body[..at + dots]);
+            }
+            line.to_string()
         })
         .collect()
 }
@@ -1204,6 +1212,13 @@ mod tests {
                 "[detached HEAD 1ed56b0] typed words\n Date: x\nCONFLICT (content): in f\n[main abc] last"
             ),
             "[detached HEAD 1ed56b0]\n Date: x\nCONFLICT (content): in f\n[main abc]"
+        );
+        // A stop names the commit it could not apply, with its subject.
+        assert_eq!(
+            without_subjects(
+                "Auto-merging f\nerror: could not apply 1ed56b0... Secret subject\nhint: Resolve\nCould not apply 2ab34cd... Other words"
+            ),
+            "Auto-merging f\nerror: could not apply 1ed56b0...\nhint: Resolve\nCould not apply 2ab34cd..."
         );
     }
 

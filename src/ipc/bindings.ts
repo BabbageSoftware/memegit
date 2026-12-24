@@ -2076,8 +2076,9 @@ export type RebaseCommit_Deserialize = {
 	/**  The whole message, as stored (bytes that are not UTF-8 replaced). */
 	message: string,
 	/**
-	 *  Whether the message as stored is UTF-8: when it is not, `message` is not its bytes,
-	 *  and a message typed from it is saved as UTF-8.
+	 *  Whether the message is stored as UTF-8: valid UTF-8 with no `encoding` header, or
+	 *  one that names UTF-8. When it is not, `message` is not its bytes; the commit can be
+	 *  picked, moved, dropped or fixed up, not reworded or joined.
 	 */
 	utf8: boolean,
 	/**
@@ -2098,8 +2099,9 @@ export type RebaseCommit_Serialize = {
 	/**  The whole message, as stored (bytes that are not UTF-8 replaced). */
 	message: string,
 	/**
-	 *  Whether the message as stored is UTF-8: when it is not, `message` is not its bytes,
-	 *  and a message typed from it is saved as UTF-8.
+	 *  Whether the message is stored as UTF-8: valid UTF-8 with no `encoding` header, or
+	 *  one that names UTF-8. When it is not, `message` is not its bytes; the commit can be
+	 *  picked, moved, dropped or fixed up, not reworded or joined.
 	 */
 	utf8: boolean,
 	/**
