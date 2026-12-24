@@ -11,7 +11,7 @@ vi.mock("../../ipc/bindings", async () => (await import("../../test/bindings")).
 import type { GithubStatus } from "../../ipc/bindings";
 import { useProvideApp, type AppContext } from "../actions/context";
 import { commands, resetBindings } from "../../test/bindings";
-import { githubSectionAsked, knownAccount, resetAccountForTests, tellAccount } from "./account";
+import { knownAccount, settingsSectionAsked, resetAccountForTests, tellAccount } from "./account";
 import { closeConnect } from "./connect";
 import { ProfileButton } from "./ProfileButton";
 import { SignInLayer } from "./SignInLayer";
@@ -102,7 +102,7 @@ test("connected: the login, through oneLine, opens Settings at the GitHub sectio
   fireEvent.click(profile());
   await settle();
   expect(openSettings).toHaveBeenCalledTimes(1);
-  expect(githubSectionAsked()).toBe(true);
+  expect(settingsSectionAsked()).toBe("GitHub");
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(called()).toEqual([]);
   cleanup();
@@ -153,7 +153,7 @@ test("not set up in this build: Sign in opens Settings at the GitHub section, wh
   fireEvent.click(profile());
   await settle();
   expect(openSettings).toHaveBeenCalledTimes(1);
-  expect(githubSectionAsked()).toBe(true);
+  expect(settingsSectionAsked()).toBe("GitHub");
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 

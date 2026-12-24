@@ -32,6 +32,9 @@ vi.mock("../../ipc/bindings", () => {
 
 import { confirm } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
+import { useProvideWorkspace, type WorkspaceContext } from "../actions/context";
+import { askSettingsAt, resetAccountForTests, settingsSectionAsked } from "../github/account";
+import type { Workbench } from "../refs/actions";
 import { PromptLayer, resetPromptsForTests } from "../remotes/PromptDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { resetFastForwardForTests, startFastForward, useFastForward } from "./fastForward";
@@ -47,6 +50,8 @@ function setOsDark(dark: boolean) {
 }
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+/** An entry of the settings' navigation. */
+const entry = (name: string) => screen.getByRole("button", { name });
 const theme = () => document.documentElement.dataset.theme;
 
 beforeEach(() => {
@@ -69,6 +74,7 @@ beforeEach(() => {
   resetFastForwardForTests();
   resetPullModeForTests();
   commands.settingsSetPullMode.mockResolvedValue(null);
+  resetAccountForTests();
   delete document.documentElement.dataset.theme;
 });
 afterEach(() => {
@@ -88,10 +94,12 @@ test("choosing Dark sets data-theme and persists it", async () => {
   opener.focus();
   const onClose = vi.fn();
   render(<SettingsDialog onClose={onClose} onError={report} />);
+  // Focus starts on the section shown; the theme is under Appearance.
+  expect(document.activeElement).toBe(entry("General"));
+  fireEvent.click(entry("Appearance"));
   const system = screen.getByRole("radio", { name: "System" }) as HTMLInputElement;
   const dark = screen.getByRole("radio", { name: "Dark" }) as HTMLInputElement;
   expect(system.checked).toBe(true);
-  expect(document.activeElement).toBe(system);
 
   fireEvent.click(dark);
   await settle();
@@ -152,30 +160,25 @@ test("the settings dialog traps Tab, closes on Escape, restores focus and is ine
       <SettingsDialog onClose={onClose} />
     </>,
   );
-  const system = screen.getByRole("radio", { name: "System" });
   const close = screen.getByRole("button", { name: "Close" });
+  const general = entry("General");
   const limit = screen.getByRole("textbox", { name: "Commits loaded per repository" });
   const apply = screen.getByRole("button", { name: "Apply" });
-  const autoFetch = screen.getByRole("textbox", { name: "Fetch automatically every seconds" });
+  const autoFetch = screen.getByRole("textbox", { name: "Auto fetch every seconds" });
   const fastForward = screen.getByRole("checkbox", { name: "Fast-forward merges when possible" });
   const pull = screen.getByRole("radio", { name: "Pull (fast-forward if possible)" });
-  expect(document.activeElement).toBe(system);
-  fireEvent.keyDown(system, { key: "Tab" });
-  expect(document.activeElement).toBe(limit);
-  fireEvent.keyDown(limit, { key: "Tab" });
-  expect(document.activeElement).toBe(apply);
-  fireEvent.keyDown(apply, { key: "Tab" });
-  expect(document.activeElement).toBe(autoFetch);
-  fireEvent.keyDown(autoFetch, { key: "Tab" });
-  expect(document.activeElement).toBe(fastForward);
-  fireEvent.keyDown(fastForward, { key: "Tab" });
+  expect(document.activeElement).toBe(general);
+  const order = [close, general, entry("Appearance"), entry("GitHub"), autoFetch, limit, apply, fastForward, pull];
+  for (let i = 1; i <= order.length; i++) {
+    fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+    expect(document.activeElement).toBe(order[(order.indexOf(general) + i) % order.length]);
+  }
+  expect(document.activeElement).toBe(general);
+  fireEvent.keyDown(general, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(close);
+  fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
   expect(document.activeElement).toBe(pull);
-  fireEvent.keyDown(pull, { key: "Tab" });
-  expect(document.activeElement).toBe(close);
-  fireEvent.keyDown(close, { key: "Tab" });
-  expect(document.activeElement).toBe(system);
-  fireEvent.keyDown(system, { key: "Tab", shiftKey: true });
-  expect(document.activeElement).toBe(close);
+  general.focus();
 
   // A confirmation above: the settings dialog takes no key and no press.
   let answered: boolean | null = null;
@@ -191,7 +194,8 @@ test("the settings dialog traps Tab, closes on Escape, restores focus and is ine
   expect(onClose).not.toHaveBeenCalled();
   expect(screen.getByRole("dialog").closest("[inert]")).toBeNull();
 
-  fireEvent.keyDown(screen.getByRole("radio", { name: "System" }), { key: "Escape" });
+  expect(document.activeElement).toBe(general);
+  fireEvent.keyDown(general, { key: "Escape" });
   expect(onClose).toHaveBeenCalledTimes(1);
   rerender(<ConfirmDialog />);
   expect(document.activeElement).toBe(opener);
@@ -231,6 +235,8 @@ test("the settings dialog is inert under a credential prompt and under its withd
     </>,
   );
   await settle();
+  fireEvent.click(entry("Appearance"));
+  screen.getByRole("radio", { name: "System" }).focus();
   const settings = () => screen.getByRole("dialog", { name: "Settings", hidden: true });
   const emit = async (name: string, payload: unknown) => {
     await act(async () => (prompts.map.get(name) ?? []).forEach((l) => l({ payload })));
@@ -255,7 +261,7 @@ test("the settings dialog is inert under a credential prompt and under its withd
   fireEvent.keyDown(settings(), { key: "Escape" });
   expect(onClose).not.toHaveBeenCalled();
 
-  // Closed: the settings dialog takes keys again, focus on the chosen theme.
+  // Closed: the settings dialog takes keys again, focus back on the control that had it.
   const notice = screen.getByText(/no longer needs this/).closest("form")!;
   fireEvent.click(within(notice).getByRole("button", { name: "Close" }), { detail: 1 });
   await settle();
@@ -426,14 +432,14 @@ test("the saved pull is read at launch in the fast-forward's one read; a choice 
 
 const AUTO_FETCH_HELP = "0 turns it off. A background fetch never asks for a password and never interrupts what you are doing.";
 
-test("the auto fetch field reads Fetch automatically every N seconds, with its help, and saves what the core keeps", async () => {
+test("the auto fetch row reads Auto fetch, every N seconds, with its help, and saves what the core keeps", async () => {
   commands.settingsGet.mockResolvedValue({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: false, auto_fetch_seconds: 60 });
   const report = vi.fn();
   render(<SettingsDialog onClose={() => {}} onError={report} />);
   await settle();
-  const field = screen.getByRole("textbox", { name: "Fetch automatically every seconds" }) as HTMLInputElement;
+  const field = screen.getByRole("textbox", { name: "Auto fetch every seconds" }) as HTMLInputElement;
   expect(field.value).toBe("60");
-  expect(field.closest("form")!.textContent).toContain("Fetch automatically every");
+  expect(field.closest("form")!.textContent).toContain("every");
   expect(field.closest("form")!.textContent).toContain("seconds");
   expect(document.getElementById(field.getAttribute("aria-describedby")!.split(" ")[0])!.textContent).toBe(AUTO_FETCH_HELP);
 
@@ -469,4 +475,221 @@ test("the auto fetch field reads Fetch automatically every N seconds, with its h
   fireEvent.submit(field.form!);
   await settle();
   expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: "Could not save settings." }));
+});
+
+/** A stand-in workspace for repository `repoId`: what the settings learn of the active tab. */
+function workspace(repoId: number, name: string): WorkspaceContext {
+  const bench: Workbench = {
+    repoId,
+    refs: () => null,
+    watch: () => ({ signal: new AbortController().signal, stop: () => {} }),
+    openDialog: () => {},
+  };
+  return {
+    bench,
+    name,
+    status: () => null,
+    selected: () => null,
+    graph: () => null,
+    showFileDiff: () => {},
+    focusCommitBox: () => {},
+    toggleAmend: () => {},
+    focusCommitSearch: () => {},
+    backToWorkingChanges: () => {},
+    cancelRunning: () => {},
+  };
+}
+
+/** Provides `ctx` as the active workspace, as the workspace of the active tab does. */
+function Active({ ctx }: { ctx: WorkspaceContext | null }) {
+  useProvideWorkspace(ctx);
+  return null;
+}
+
+const navigation = () => screen.getByRole("navigation", { name: "Settings" });
+
+test("the screen fills the window: Close, then Preferences, and no repository group with no repository; it opens on General", async () => {
+  render(<SettingsDialog onClose={() => {}} />);
+  await settle();
+  const dialog = screen.getByRole("dialog", { name: "Settings" });
+  expect(dialog.className).toContain("inset-0");
+  const nav = navigation();
+  const buttons = within(nav).getAllByRole("button");
+  expect(buttons.map((b) => b.textContent)).toEqual(["Close", "General", "Appearance", "GitHub"]);
+  expect(within(within(nav).getByRole("list", { name: "Preferences" })).getAllByRole("button").map((b) => b.textContent)).toEqual([
+    "General",
+    "Appearance",
+    "GitHub",
+  ]);
+  expect(within(nav).queryByRole("list", { name: "This repository" })).toBeNull();
+  expect(within(nav).queryByText("This repository")).toBeNull();
+  // Each entry has its icon, hidden from assistive technology.
+  for (const b of buttons) expect(b.querySelector("svg[aria-hidden='true']")).not.toBeNull();
+
+  expect(entry("General").getAttribute("aria-current")).toBe("page");
+  expect(entry("Appearance").getAttribute("aria-current")).toBeNull();
+  expect(screen.getByRole("heading", { level: 2, name: "General" })).toBeTruthy();
+  expect(document.activeElement).toBe(entry("General"));
+  // Only the chosen section is shown.
+  expect(screen.queryByRole("heading", { name: "Appearance" })).toBeNull();
+  expect(screen.queryByRole("radio", { name: "Dark" })).toBeNull();
+});
+
+test("General shows Auto fetch, Commits loaded per repository, Merging and Default pull, in that order", async () => {
+  render(<SettingsDialog onClose={() => {}} />);
+  await settle();
+  const section = screen.getByRole("region", { name: "General" });
+  const labels = [...section.querySelectorAll("[data-row-label]")].map((l) => l.textContent);
+  expect(labels).toEqual(["Auto fetch", "Commits loaded per repository", "Merging", "Default pull"]);
+});
+
+test("Appearance shows Theme with the note that System follows the system's appearance", async () => {
+  render(<SettingsDialog onClose={() => {}} />);
+  await settle();
+  fireEvent.click(entry("Appearance"));
+  const group = screen.getByRole("group", { name: "Theme" });
+  expect(within(group).getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["Light", "Dark", "System"]);
+  expect(document.getElementById(group.getAttribute("aria-describedby")!)!.textContent).toBe("System follows the system’s appearance.");
+});
+
+test("choosing an entry shows its section and marks it; Up and Down move between entries", async () => {
+  render(
+    <>
+      <Active ctx={workspace(1, "app")} />
+      <SettingsDialog onClose={() => {}} />
+    </>,
+  );
+  await settle();
+  fireEvent.click(entry("GitHub"));
+  expect(entry("GitHub").getAttribute("aria-current")).toBe("page");
+  expect(entry("General").getAttribute("aria-current")).toBeNull();
+  expect(screen.getByRole("heading", { level: 2, name: "GitHub" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { level: 2, name: "General" })).toBeNull();
+
+  entry("General").focus();
+  fireEvent.click(entry("General"));
+  fireEvent.keyDown(entry("General"), { key: "ArrowDown" });
+  expect(document.activeElement).toBe(entry("Appearance"));
+  expect(entry("Appearance").getAttribute("aria-current")).toBe("page");
+  expect(screen.getByRole("heading", { level: 2, name: "Appearance" })).toBeTruthy();
+  fireEvent.keyDown(entry("Appearance"), { key: "ArrowDown" });
+  fireEvent.keyDown(entry("GitHub"), { key: "ArrowDown" });
+  expect(document.activeElement).toBe(entry("Git flow"));
+  expect(screen.getByRole("heading", { level: 2, name: "Git flow" })).toBeTruthy();
+  // The last entry stays the last.
+  fireEvent.keyDown(entry("Git flow"), { key: "ArrowDown" });
+  expect(document.activeElement).toBe(entry("Git flow"));
+  fireEvent.keyDown(entry("Git flow"), { key: "ArrowUp" });
+  expect(document.activeElement).toBe(entry("GitHub"));
+  expect(entry("GitHub").getAttribute("aria-current")).toBe("page");
+});
+
+test("asked for the GitHub section, the settings open on GitHub with its entry focused, once", async () => {
+  askSettingsAt("GitHub");
+  const { unmount } = render(<SettingsDialog onClose={() => {}} />);
+  await settle();
+  expect(entry("GitHub").getAttribute("aria-current")).toBe("page");
+  expect(document.activeElement).toBe(entry("GitHub"));
+  expect(screen.getByRole("heading", { level: 2, name: "GitHub" })).toBeTruthy();
+  expect(settingsSectionAsked()).toBeNull();
+  unmount();
+
+  // Opened the ordinary way next: General.
+  render(<SettingsDialog onClose={() => {}} />);
+  await settle();
+  expect(entry("General").getAttribute("aria-current")).toBe("page");
+});
+
+test("what was typed and not applied stays in its field when its section is shown again, and is not saved", async () => {
+  render(<SettingsDialog onClose={() => {}} />);
+  await settle();
+  const field = () => screen.getByRole("textbox", { name: "Commits loaded per repository" }) as HTMLInputElement;
+  fireEvent.change(field(), { target: { value: "5000" } });
+  fireEvent.click(entry("Appearance"));
+  expect(screen.queryByRole("textbox", { name: "Commits loaded per repository" })).toBeNull();
+  fireEvent.click(entry("General"));
+  expect(field().value).toBe("5000");
+  expect(commands.settingsSetGraphCommitLimit).not.toHaveBeenCalled();
+  // A refusal shown stays with it.
+  fireEvent.change(field(), { target: { value: "5" } });
+  fireEvent.submit(field().form!);
+  fireEvent.click(entry("GitHub"));
+  fireEvent.click(entry("General"));
+  expect(field().value).toBe("5");
+  expect(screen.getByRole("alert").textContent).toBe(`Enter a whole number from ${(100).toLocaleString()} to ${(100_000).toLocaleString()}.`);
+});
+
+test("the repository group follows the active tab: its name, through oneLine, and Git flow; gone with the tab", async () => {
+  const { rerender } = render(
+    <>
+      <Active ctx={workspace(1, "app")} />
+      <SettingsDialog onClose={() => {}} />
+    </>,
+  );
+  await settle();
+  const group = () => within(navigation()).getByRole("list", { name: "This repository" });
+  expect(within(group()).getAllByRole("button").map((b) => b.textContent)).toEqual(["Git flow"]);
+  expect(within(navigation()).getByText("app")).toBeTruthy();
+  fireEvent.click(entry("Git flow"));
+  expect(screen.getByRole("heading", { level: 2, name: "Git flow" })).toBeTruthy();
+
+  // Another tab: its name, Git flow still chosen.
+  const other = workspace(2, "web\nsite");
+  rerender(
+    <>
+      <Active ctx={other} />
+      <SettingsDialog onClose={() => {}} />
+    </>,
+  );
+  await settle();
+  expect(within(navigation()).queryByText("app")).toBeNull();
+  expect(within(navigation()).getByText("web[U+000A]site")).toBeTruthy();
+  expect(entry("Git flow").getAttribute("aria-current")).toBe("page");
+
+  // No repository tab: no group, and General is shown instead of Git flow.
+  rerender(
+    <>
+      <Active ctx={null} />
+      <SettingsDialog onClose={() => {}} />
+    </>,
+  );
+  await settle();
+  expect(within(navigation()).queryByRole("list", { name: "This repository" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Git flow" })).toBeNull();
+  expect(entry("General").getAttribute("aria-current")).toBe("page");
+  expect(screen.getByRole("heading", { level: 2, name: "General" })).toBeTruthy();
+});
+
+test("the repository group gone while its entry or its form has the focus: General is shown and its entry has the focus", async () => {
+  const shownWith = (ctx: WorkspaceContext | null) => (
+    <>
+      <Active ctx={ctx} />
+      <SettingsDialog onClose={() => {}} />
+    </>
+  );
+  const { rerender } = render(shownWith(workspace(1, "app")));
+  await settle();
+  fireEvent.click(entry("Git flow"));
+  entry("Git flow").focus();
+  rerender(shownWith(null));
+  await settle();
+  expect(document.activeElement).toBe(entry("General"));
+  expect(entry("General").getAttribute("aria-current")).toBe("page");
+  expect(screen.getByRole("heading", { level: 2, name: "General" })).toBeTruthy();
+
+  // The focus in the form.
+  rerender(shownWith(workspace(2, "web")));
+  await settle();
+  fireEvent.click(entry("Git flow"));
+  within(screen.getByRole("region", { name: "Git flow" })).getByRole("textbox", { name: "Development" }).focus();
+  rerender(shownWith(null));
+  await settle();
+  expect(document.activeElement).toBe(entry("General"));
+  expect(entry("General").getAttribute("aria-current")).toBe("page");
+
+  // A workspace coming back later does not take the screen to Git flow again.
+  rerender(shownWith(workspace(3, "lib")));
+  await settle();
+  expect(entry("General").getAttribute("aria-current")).toBe("page");
+  expect(document.activeElement).toBe(entry("General"));
 });

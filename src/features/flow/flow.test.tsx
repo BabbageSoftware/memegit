@@ -12,6 +12,8 @@ const notices = vi.hoisted(() => ({ notifyError: vi.fn() }));
 vi.mock("../oplog/Notice", async (actual) => ({ ...(await actual<typeof import("../oplog/Notice")>()), notifyError: notices.notifyError }));
 
 import { commands, resetBindings } from "../../test/bindings";
+import { useProvideWorkspace, type WorkspaceContext } from "../actions/context";
+import { SettingsDialog } from "../settings/SettingsDialog";
 import { runWrite } from "../layout/writeGate";
 import { Menu } from "../menu/Menu";
 import type { Workbench } from "../refs/actions";
@@ -466,6 +468,31 @@ describe("Set up git flow", () => {
     expect(commands.branchCreate).not.toHaveBeenCalled();
   });
 
+  it("offers no branch, and fills no field with a name, that would not show as it is", () => {
+    const odd = "evil\u202Eniam";
+    // Not offered, and not the production branch even when it is the current one.
+    open({ ...PLAIN, head: { Branch: odd }, locals: [local(odd, { is_head: true }), local("trunk")] });
+    expect([...production().options].map((o) => o.value).filter((v) => v !== "")).toEqual(["trunk"]);
+    expect(production().value).toBe("");
+    expect(document.body.innerHTML).not.toContain("\u202E");
+    cleanup();
+
+    // Saved settings holding such names: those fields start empty, nothing said about them.
+    open({
+      ...PLAIN,
+      locals: [local(odd), local("main", { is_head: true })],
+      flow: { ...FLOW, production: odd, development: `dev\u202E`, feature: "f\u202E/", state: "Ready" },
+    });
+    expect(values()).toEqual(["", "", "", "release/", "hotfix/", ""]);
+    expect([...production().options].map((o) => o.value)).toEqual(["", "main"]);
+    expect(screen.queryByText(/does not exist yet/)).toBeNull();
+    expect(document.body.innerHTML).not.toContain("\u202E");
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    // A name the person types is theirs.
+    fireEvent.change(text("Development branch"), { target: { value: "develop\u202E" } });
+    expect(text("Development branch").value).toBe("develop\u202E");
+  });
+
   it("is Git flow settings with Save once set up", async () => {
     const dialog = open(READY);
     expect(within(dialog).getByRole("heading").textContent).toBe("Git flow settings");
@@ -624,5 +651,215 @@ describe("Start", () => {
     // A hotfix starts from main: develop's lag is not its concern.
     open("Hotfix", behind(2));
     expect(screen.queryByText(/behind/)).toBeNull();
+  });
+});
+
+describe("the Git flow section of the settings", () => {
+  /** Workbench `repoId` whose references reads the test makes with `read`. */
+  function workbench(repoId: number, refs: Refs_Serialize) {
+    let now = refs;
+    const watchers = new Set<(r: Refs_Serialize) => boolean>();
+    const bench: Workbench = {
+      repoId,
+      refs: () => now,
+      watch: (still) => {
+        watchers.add(still);
+        return { signal: new AbortController().signal, stop: () => watchers.delete(still) };
+      },
+      openDialog: vi.fn(),
+    };
+    const read = async (r: Refs_Serialize) => {
+      now = r;
+      await act(async () => {
+        for (const w of [...watchers]) w(r);
+      });
+    };
+    return { bench, read, watchers };
+  }
+  const workspace = (bench: Workbench, name: string): WorkspaceContext => ({
+    bench,
+    name,
+    status: () => null,
+    selected: () => null,
+    graph: () => null,
+    showFileDiff: () => {},
+    focusCommitBox: () => {},
+    toggleAmend: () => {},
+    focusCommitSearch: () => {},
+    backToWorkingChanges: () => {},
+    cancelRunning: () => {},
+  });
+  function Active({ ctx }: { ctx: WorkspaceContext | null }) {
+    useProvideWorkspace(ctx);
+    return null;
+  }
+  const onClose = vi.fn();
+  function open(ctx: WorkspaceContext | null) {
+    return render(
+      <>
+        <Active ctx={ctx} />
+        <SettingsDialog onClose={onClose} />
+      </>,
+    );
+  }
+  const section = () => screen.getByRole("region", { name: "Git flow" });
+  const text = (name: string) => within(section()).getByRole("textbox", { name }) as HTMLInputElement;
+  const production = () => within(section()).getByRole("combobox", { name: "Production" }) as HTMLSelectElement;
+  const values = () => [production().value, ...["Development", "Feature", "Release", "Hotfix", "Version tag"].map((n) => text(n).value)];
+  const SETTINGS = { production: "main", development: "develop", feature: "feature/", release: "release/", hotfix: "hotfix/", version_tag: "" };
+
+  beforeEach(() => {
+    commands.settingsGet.mockResolvedValue({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: false, auto_fetch_seconds: 60 });
+    commands.githubStatus.mockResolvedValue({ set_up: false, connected: false, login: null, key_fingerprint: null, notice: null, can_list: false });
+  });
+
+  it("shows the form under Branches and Prefixes, and sets up: check, Create branch, then Set up git flow", async () => {
+    const repo = workbench(1, PLAIN);
+    open(workspace(repo.bench, "memegit"));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
+    expect(within(section()).getByRole("heading", { level: 2 }).textContent).toBe("Git flow");
+    const branches = within(section()).getByRole("group", { name: "Branches" });
+    expect(within(branches).getByRole("combobox", { name: "Production" })).toBeTruthy();
+    expect(within(branches).getByRole("textbox", { name: "Development" })).toBeTruthy();
+    const prefixes = within(section()).getByRole("group", { name: "Prefixes" });
+    expect(within(prefixes).getAllByRole("textbox").map((t) => t.getAttribute("id") && document.querySelector(`label[for="${t.id}"]`)?.textContent)).toEqual([
+      "Feature",
+      "Release",
+      "Hotfix",
+      "Version tag",
+    ]);
+    expect(values()).toEqual(["main", "develop", "feature/", "release/", "hotfix/", ""]);
+    expect(within(section()).getByText("develop does not exist yet: it is created from main.")).toBeTruthy();
+    expect(within(section()).queryByRole("button", { name: "Save" })).toBeNull();
+
+    fireEvent.click(within(section()).getByRole("button", { name: "Set up git flow" }));
+    await settle();
+    await settle();
+    expect(commands.flowSetupCheck).toHaveBeenCalledWith(1, SETTINGS);
+    expect(commands.branchCreate).toHaveBeenCalledWith(1, "develop", "refs/heads/main", false, expect.any(String));
+    expect(commands.flowSetup).toHaveBeenCalledWith(1, SETTINGS, expect.any(String));
+    expect(commands.branchCreate.mock.invocationCallOrder[0]).toBeLessThan(commands.flowSetup.mock.invocationCallOrder[0]);
+    // The settings stay open.
+    expect(onClose).not.toHaveBeenCalled();
+
+    // The references read after it: the section shows what the repository now has.
+    await repo.read({ ...READY, flow: { ...FLOW, feature: "feat/" } });
+    await settle();
+    expect(values()).toEqual(["main", "develop", "feat/", "release/", "hotfix/", ""]);
+    expect(within(section()).getByRole("button", { name: "Save" })).toBeTruthy();
+    expect(within(section()).queryByText(/does not exist yet/)).toBeNull();
+  });
+
+  it("starts from what the repository has when shown, and follows its settings until a field is changed", async () => {
+    // Opened before the repository's first references read.
+    const repo = workbench(1, null as unknown as Refs_Serialize);
+    open(workspace(repo.bench, "memegit"));
+    await settle();
+    await repo.read(READY);
+    fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
+    expect(values()).toEqual(["main", "develop", "feature/", "release/", "hotfix/", ""]);
+    expect([...production().options].map((o) => o.value)).toEqual(["develop", "feature/login", "main"]);
+    expect(within(section()).getByRole("button", { name: "Save" })).toBeTruthy();
+
+    // Changed elsewhere while shown: the form follows, except where the person typed.
+    fireEvent.change(text("Hotfix"), { target: { value: "x/" } });
+    await repo.read({ ...READY, flow: { ...FLOW, feature: "f/", hotfix: "h/" } });
+    expect(values()).toEqual(["main", "develop", "f/", "release/", "x/", ""]);
+  });
+
+  it("saves the settings of a repository set up", async () => {
+    const repo = workbench(1, READY);
+    open(workspace(repo.bench, "memegit"));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
+    fireEvent.change(text("Hotfix"), { target: { value: "fix/" } });
+    fireEvent.click(within(section()).getByRole("button", { name: "Save" }));
+    await settle();
+    await settle();
+    expect(commands.flowSetupCheck).not.toHaveBeenCalled();
+    expect(commands.branchCreate).not.toHaveBeenCalled();
+    expect(commands.flowSetup).toHaveBeenCalledWith(1, { ...SETTINGS, hotfix: "fix/" }, expect.any(String));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("shows the core's refusal under the form, the fields as sent", async () => {
+    const refusal = "“-x/” cannot be the prefix of feature branches.";
+    commands.flowSetup.mockRejectedValue({ kind: "GitFailed", message: refusal, detail: null, log_entry: null });
+    const repo = workbench(1, READY);
+    open(workspace(repo.bench, "memegit"));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
+    fireEvent.change(text("Feature"), { target: { value: "-x/" } });
+    fireEvent.click(within(section()).getByRole("button", { name: "Save" }));
+    await settle();
+    await settle();
+    const alert = within(section()).getByRole("alert");
+    expect(alert.textContent).toBe(refusal);
+    // Under the form: after the last field, before the button.
+    expect(text("Version tag").compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(alert.compareDocumentPosition(within(section()).getByRole("button", { name: "Save" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(text("Feature").value).toBe("-x/");
+    expect(notices.notifyError).not.toHaveBeenCalled();
+    // The same checks before anything is sent.
+    fireEvent.change(text("Development"), { target: { value: "main" } });
+    expect(within(section()).getByText("The production and development branches must be two different branches.")).toBeTruthy();
+    expect((within(section()).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("starts no further write for a repository that is gone, nor for the tab left", async () => {
+    const create = deferred<null>();
+    commands.branchCreate.mockReturnValue(create.promise);
+    const repo = workbench(1, PLAIN);
+    const { rerender } = open(workspace(repo.bench, "memegit"));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
+    fireEvent.click(within(section()).getByRole("button", { name: "Set up git flow" }));
+    await settle();
+    expect(commands.branchCreate).toHaveBeenCalledOnce();
+    // The tab closes (or its folder goes) while develop is being created.
+    rerender(
+      <>
+        <Active ctx={null} />
+        <SettingsDialog onClose={onClose} />
+      </>,
+    );
+    await settle();
+    expect(screen.queryByRole("region", { name: "Git flow" })).toBeNull();
+    create.resolve(null);
+    await settle();
+    await settle();
+    expect(commands.flowSetup).not.toHaveBeenCalled();
+    expect(repo.watchers.size).toBe(0);
+
+    // Another tab made active while the check runs: nothing is created for the first.
+    const check = deferred<null>();
+    commands.flowSetupCheck.mockReturnValue(check.promise);
+    const first = workbench(1, PLAIN);
+    rerender(
+      <>
+        <Active ctx={workspace(first.bench, "memegit")} />
+        <SettingsDialog onClose={onClose} />
+      </>,
+    );
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
+    fireEvent.click(within(section()).getByRole("button", { name: "Set up git flow" }));
+    await settle();
+    expect(commands.flowSetupCheck).toHaveBeenCalledTimes(2);
+    const second = workbench(2, READY);
+    rerender(
+      <>
+        <Active ctx={workspace(second.bench, "web")} />
+        <SettingsDialog onClose={onClose} />
+      </>,
+    );
+    await settle();
+    check.resolve(null);
+    await settle();
+    await settle();
+    expect(commands.branchCreate).toHaveBeenCalledOnce();
+    // The section is the second repository's.
+    expect(within(section()).getByRole("button", { name: "Save" })).toBeTruthy();
   });
 });

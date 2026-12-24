@@ -96,7 +96,6 @@ import { NewWorktreeDialog } from "../worktrees/NewWorktreeDialog";
 import { flowOf, ready } from "../flow/flow";
 import { onFinishRequest } from "../flow/finish";
 import { FlowFinishDialog } from "../flow/FlowFinishDialog";
-import { FlowSetupDialog } from "../flow/FlowSetupDialog";
 import { FlowStartDialog } from "../flow/FlowStartDialog";
 import { RemoveWorktreeDialog } from "../worktrees/RemoveWorktreeDialog";
 import { StashDialog, Toolbar, ToolbarShell } from "../remotes/Toolbar";
@@ -113,6 +112,7 @@ const DeleteRemoteBranchDialog = lazy(() => import("../remotes/DeleteRemoteBranc
 const ConnectDialog = lazy(() => import("../github/ConnectDialog").then((m) => ({ default: m.ConnectDialog })));
 const PublishDialog = lazy(() => import("../github/NewRepositoryDialog").then((m) => ({ default: m.PublishDialog })));
 const ForkDialog = lazy(() => import("../github/ForkDialog"));
+const FlowSetupDialog = lazy(() => import("../flow/FlowSetupDialog").then((m) => ({ default: m.FlowSetupDialog })));
 
 type OpenMenu =
   | { kind: "Ref"; target: RefTarget; x: number; y: number }
@@ -724,7 +724,11 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
         </Suspense>
       )}
       {dialog?.kind === "PriorityBranches" && <PriorityDialog repoId={repoId} locals={refsShown?.locals ?? []} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "FlowSetup" && <FlowSetupDialog bench={bench} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "FlowSetup" && (
+        <Suspense fallback={null}>
+          <FlowSetupDialog bench={bench} onClose={() => setDialog(null)} />
+        </Suspense>
+      )}
       {dialog?.kind === "FlowStart" && <FlowStartDialog key={dialog.flow} bench={bench} flow={dialog.flow} onClose={() => setDialog(null)} />}
       {dialog?.kind === "FlowFinish" && <FlowFinishDialog key={dialog.branch} bench={bench} branch={dialog.branch} refs={refsShown} onClose={() => setDialog(null)} />}
       {dialog?.kind === "RebaseInteractive" && <RebaseDialog bench={bench} from={dialog.from} ontoName={dialog.ontoName} preset={dialog.preset} onClose={() => setDialog(null)} />}

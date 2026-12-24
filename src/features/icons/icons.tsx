@@ -385,3 +385,50 @@ export function PullBlockedIcon({ className }: IconProps) {
     </Svg>
   );
 }
+
+/** An arrow leaving an open frame to the left: leave this screen. */
+export function ExitIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M9 2.75h3.25a1 1 0 0 1 1 1v8.5a1 1 0 0 1-1 1H9" />
+      <path d="M10.5 8H3" />
+      <path d="M5.75 5.25 3 8l2.75 2.75" />
+    </Svg>
+  );
+}
+
+/** Three tracks, each with its knob at another place: the general settings. */
+export function SlidersIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M2.5 4h11" />
+      <path d="M2.5 8h11" />
+      <path d="M2.5 12h11" />
+      <circle cx="5.5" cy="4" r="1.25" />
+      <circle cx="10.5" cy="8" r="1.25" />
+      <circle cx="7" cy="12" r="1.25" />
+    </Svg>
+  );
+}
+
+/** A ring split down the middle, one half hatched: light and dark, the appearance. */
+export function AppearanceIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <circle cx="8" cy="8" r="5.75" />
+      <path d="M8 2.25v11.5" />
+      <path d="M8 5h4.75" />
+      <path d="M8 8h5.75" />
+      <path d="M8 11h4.75" />
+    </Svg>
+  );
+}
+
+/** A cloud: the hosting service the app signs in to. */
+export function CloudIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M4.5 12.5a2.75 2.75 0 0 1-.4-5.47 4 4 0 0 1 7.7-.78A3.13 3.13 0 0 1 11.5 12.5z" />
+    </Svg>
+  );
+}

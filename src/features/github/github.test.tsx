@@ -17,7 +17,7 @@ vi.mock("../../ipc/bindings", () => ({ commands }));
 vi.mock("../oplog/Notice", () => ({ notifyError: (e: unknown) => notices.errors.push(e) }));
 
 import { NOT_SET_UP, KEY_REMOVED, CANNOT_LIST, HTTPS_LINE, GithubSection } from "./GithubSection";
-import { askToShowGithubSection, githubSectionAsked, knownAccount, resetAccountForTests, tellAccount } from "./account";
+import { knownAccount, resetAccountForTests, tellAccount } from "./account";
 import { ConnectDialog, POLL_MS, STOPPED } from "./ConnectDialog";
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
@@ -62,6 +62,13 @@ test("not connected: Connect to GitHub, and the notice of a dropped sign-in", as
   expect(screen.getByRole("button", { name: "Connect to GitHub" })).toBeTruthy();
   expect(screen.getByRole("alert").textContent).toBe("GitHub no longer accepts this sign-in. Connect again.");
   expect(screen.queryByText(/Generate an SSH key/)).toBeNull();
+});
+
+test("the login is shown through oneLine, whatever it holds", async () => {
+  commands.githubStatus.mockResolvedValue(status({ connected: true, login: "octo\u202Ecat\nx" }));
+  render(<GithubSection top />);
+  await settle();
+  expect(screen.getByText("Connected as octo[U+202E]cat[U+000A]x")).toBeTruthy();
 });
 
 test("connected without a key: generate one, then its fingerprint shows", async () => {
@@ -294,26 +301,6 @@ test("what the section reads is what the profile button shows", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
   await settle();
   expect(knownAccount()).toEqual({ setUp: true, connected: false, login: null });
-});
-
-test("asked to show the GitHub section, it is scrolled to and its first button has the focus, once", async () => {
-  const scrolled = vi.fn();
-  Element.prototype.scrollIntoView = scrolled;
-  commands.githubStatus.mockResolvedValue(status({ connected: true, login: "octocat" }));
-  askToShowGithubSection();
-  const { unmount } = render(<GithubSection top />);
-  await settle();
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Disconnect" }));
-  expect(scrolled).toHaveBeenCalledTimes(1);
-  expect(githubSectionAsked()).toBe(false);
-  unmount();
-
-  // Opened the ordinary way next: nothing moves.
-  render(<GithubSection top />);
-  await settle();
-  expect(document.activeElement).toBe(document.body);
-  expect(scrolled).toHaveBeenCalledTimes(1);
-  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
 });
 
 test("a connect approved in a dialog opened anywhere (the pull request entry's) tells the account store, with no read", async () => {

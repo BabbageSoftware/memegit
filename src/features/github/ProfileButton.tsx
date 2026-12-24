@@ -16,7 +16,7 @@ import { appContext } from "../actions/context";
 import { AccountIcon } from "../icons/icons";
 import { notifyError } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
-import { askToShowGithubSection, knownAccount, tellAccount, useKnownAccount, type KnownAccount } from "./account";
+import { askSettingsAt, knownAccount, tellAccount, useKnownAccount, type KnownAccount } from "./account";
 import { openConnect } from "./connect";
 
 export const SIGN_IN = "Sign in";
@@ -27,7 +27,7 @@ const button =
 /** Where a press goes for account `a`. */
 function go(a: KnownAccount): void {
   if (a.connected || !a.setUp) {
-    askToShowGithubSection();
+    askSettingsAt("GitHub");
     appContext()?.openSettings();
   } else {
     openConnect();
