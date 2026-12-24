@@ -320,7 +320,10 @@ Turn VoiceOver on for this section.
 6. [ ] Click `Fifth`, then Shift+click `Fourth` (commits of `main`, not of `topic`), and choose
    `Squash 2 commits…`. The dialog `Rebase interactively` opens with `That commit is not on the
    current branch.` in place of the list. Press Cancel.
-7. [ ] Double-click `main`'s name in the graph: you are on `main`.
+7. [ ] Click `Fourth`, then Shift+click `Third` (`Third` is on `topic`, `Fourth` is not), and
+   choose `Drop 2 commits…`. The dialog `Rebase interactively` opens with `These commits are
+   not all on the current branch.` in place of the list. Press Cancel.
+8. [ ] Double-click `main`'s name in the graph: you are on `main`.
 
 ## 9. Drag
 

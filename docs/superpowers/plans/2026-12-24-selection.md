@@ -31,7 +31,7 @@
 
 - **The full id.** The details panel shows 10 characters today. It now shows the full id, which is what can be copied.
 - **The operation log's command** sits inside a button, where a selection may not start. An open entry's output block starts with the full command as its first line (`$ ` + command); the block is selectable.
-- **Refusals.** Every `role="alert"` text is selectable, by one style rule.
+- **Refusals.** A refusal's text carries `select-text`, the one mark for copyable text. Being an alert (`role="alert"`) selects nothing by itself: a live error notice is one, and its title and buttons select nothing; its message and detail carry the mark. A scan of the sources fails if an alert other than the notice card comes without it.
 - **Which child continues a line upward** (the spec's "the line the anchor's dot is drawn on"): among the rows above, the nearest row whose commit's first parent is the run's newest commit and whose colour equals that commit's colour; when none has that colour, the nearest such row.
 - **With no run selected, a right click does not change the selection** (today's behaviour). With a run selected, a right click outside it selects that row first.
 - **The palette** shows the run's entries in place of the anchor commit's while a run is selected.

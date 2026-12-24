@@ -226,13 +226,10 @@ that collides with dragging out a run.
 - The operation log's command sits inside a button, where a selection cannot start. An open
   entry's output block starts with the command as its first line (`$ ` and the command), and
   the block can be selected.
-- Every text with `role="alert"` can be selected, by one style rule. Not settled: the same rule
-  makes the whole of a live error notice selectable, its title and buttons too, where Part 1
-  says a notice's title and buttons select nothing. The rule is to be narrowed to the notice's
-  message and detail.
-- Not settled: the interactive rebase dialog's refusal (`That commit is not on the current
-  branch.` and the others it shows in place of the list or under it) is plain text that cannot
-  be selected, where Part 1 says a refusal can be. It is to be made selectable.
+- A refusal's text carries the one mark for copyable text, wherever it is shown: under a
+  dialog's field, in place of the interactive rebase dialog's list or under it, in the conflict
+  editor. Being an alert selects nothing by itself: a notice's title and buttons select
+  nothing, and its message and detail carry the mark.
 
 **The run**
 
@@ -265,9 +262,12 @@ that collides with dragging out a run.
   selected, a right click outside it selects that row first.
 - The palette shows the run's entries in place of the anchor commit's while a run is selected.
 - The menu disables only what the interface knows: a merge in the run, no commit yet, HEAD not
-  on a branch, and for Drop the branch's newest commits. Anything else is refused where it is
-  refused today: a squash or a drop of a run that is not on the current branch is refused by
-  the dialog's list, `That commit is not on the current branch.`
+  on a branch, and for Drop the branch's newest commits. Anything else is refused by the
+  dialog when it opens. A squash or a drop of a run any of whose commits is not in the dialog's
+  list (its newer commits are off the current branch, or it reaches above the branch's tip)
+  shows `These commits are not all on the current branch.` in place of the list, and nothing
+  is set; a run whose oldest commit is not on the branch gets the core's own refusal, `That
+  commit is not on the current branch.`
 - `Copy N commit ids` stays enabled while another operation runs: it writes nothing.
 
 **Cherry-picking a run**
@@ -276,7 +276,7 @@ that collides with dragging out a run.
   first.
 - Before Git runs it refuses more than 200 ids with `A selection holds at most 200 commits.`,
   and fewer than two ids, or the same id twice, as an internal error (the interface sends
-  neither). Its limit is its own constant, equal to the selection's.
+  neither). Its limit is the selection's own constant.
 - A commit of the run already on the branch (an empty pick) stops the cherry-pick as one
   commit does today; `Skip` goes on with the rest.
 
@@ -284,6 +284,11 @@ that collides with dragging out a run.
 
 - Shift+click on the hover card selects that one commit instead of extending the run; Cmd+A in
   a read-only side-by-side diff (the conflict editor's two sides) selects nothing.
+- The graph's queue of questions about the run is to move out of the graph's view into a module
+  of its own, and with it the workspace's echo of the run back to the view goes. Until then a
+  fast drag may show, for a moment, the run's rows from the graph before.
+- `Squash N commits…` on a commit whose message is not stored as UTF-8 opens the dialog with
+  `Rebase` disabled, and the reason only in the button's title.
 
 ## Left to the builder
 
