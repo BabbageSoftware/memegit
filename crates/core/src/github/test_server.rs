@@ -22,7 +22,19 @@ impl Reply {
             headers: vec![("Content-Type".into(), "application/json".into())],
         }
     }
+
+    /// No answer at all: the connection is closed once the request has been read.
+    pub fn cut() -> Reply {
+        Reply {
+            status: CUT,
+            body: Vec::new(),
+            headers: Vec::new(),
+        }
+    }
 }
+
+/// The status of [`Reply::cut`]: no real answer has it.
+const CUT: u16 = 0;
 
 /// One request the server received.
 #[derive(Clone, Debug)]
@@ -66,6 +78,9 @@ impl TestServer {
                 let reply = replies
                     .next()
                     .unwrap_or_else(|| Reply::json(500, "{\"message\":\"no more replies\"}"));
+                if reply.status == CUT {
+                    continue;
+                }
                 let mut head = format!(
                     "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n",
                     reply.status,

@@ -201,7 +201,7 @@ const LATER: &str = "Try again later.";
 
 /// The sentence for a rate limit, when the answer is one: `Retry-After` (seconds), or
 /// `X-RateLimit-Remaining: 0` with `X-RateLimit-Reset` (seconds since 1970, UTC).
-fn rate_limit(answer: &super::http::Answer, now: SystemTime) -> Option<String> {
+pub(crate) fn rate_limit(answer: &super::http::Answer, now: SystemTime) -> Option<String> {
     let number = |name: &str| {
         answer
             .header(name)

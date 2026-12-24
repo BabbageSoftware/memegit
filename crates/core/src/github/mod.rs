@@ -5,6 +5,8 @@
 //! - [`api`]: the two calls the token is used for, `GET /user` and `POST /user/keys`.
 //! - [`key`]: the key pair in the app's folder, made by `/usr/bin/ssh-keygen`.
 //! - [`repos`]: one page of the person's repositories, `GET /user/repos`.
+//! - [`pulls`]: a repository's pull requests: the open ones from a branch, creating one,
+//!   its assignees, labels and reviewers, and the people and labels to pick from.
 //! - [`account`]: the sign-in's state, what the interface is told, and the order of
 //!   the steps; the token lives in a [`SecretStore`] (the Keychain) and nowhere else.
 //!
@@ -21,6 +23,7 @@ pub mod api;
 pub mod device_flow;
 mod http;
 pub mod key;
+pub mod pulls;
 pub mod repos;
 #[cfg(test)]
 mod test_server;
@@ -35,8 +38,11 @@ pub use repos::{ListProblem, ListState, ListedRepo, RepoPage};
 pub const GITHUB_CLIENT_ID: &str = "Ov23li8MhcuWBqNvqCry";
 
 /// The permissions asked for, in one request (GitHub takes them space-separated): adding
-/// a public key to the account, and `repo`, used only to list the person's repositories
-/// (see `docs/superpowers/specs/2026-12-23-remote-management-design.md`).
+/// a public key to the account, and `repo`, used to list the person's repositories and
+/// for pull requests: listing a branch's open ones, creating one, and setting its
+/// assignees, labels and reviewers (see
+/// `docs/superpowers/specs/2026-12-23-remote-management-design.md` and
+/// `docs/superpowers/specs/2026-12-24-pull-requests-design.md`).
 pub const SCOPE: &str = "write:public_key repo";
 
 /// The scope that lets a sign-in list the person's repositories, private ones included.

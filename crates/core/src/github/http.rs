@@ -144,14 +144,31 @@ impl Endpoints {
         token: &Secret,
         body: &serde_json::Value,
     ) -> Result<Answer, Failure> {
-        let sent = self
-            .agent()
-            .post(url)
+        self.send_json("POST", url, token, body, MAX_BODY)
+    }
+
+    /// `method` (`POST` or `PATCH`) `url` with the token and `body` as JSON, reading at
+    /// most `limit` bytes of the answer.
+    pub(crate) fn send_json(
+        &self,
+        method: &str,
+        url: &str,
+        token: &Secret,
+        body: &serde_json::Value,
+        limit: u64,
+    ) -> Result<Answer, Failure> {
+        let agent = self.agent();
+        let request = match method {
+            "POST" => agent.post(url),
+            "PATCH" => agent.patch(url),
+            _ => unreachable!("send_json sends POST or PATCH, not {method}"),
+        };
+        let sent = request
             .header("Accept", "application/vnd.github+json")
             .header("Authorization", &format!("Bearer {}", token.expose()))
             .header("Content-Type", "application/json")
             .send(body.to_string());
-        read(sent, MAX_BODY)
+        read(sent, limit)
     }
 }
 
