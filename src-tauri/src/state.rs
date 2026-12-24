@@ -1949,7 +1949,8 @@ pub(crate) mod tests {
                 Some(ErrorKind::Internal),
                 "no writes before start_writes"
             );
-            let env: std::collections::HashMap<String, String> = std::env::vars().collect();
+            let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+            env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
             let added = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let counter = added.clone();
             state.start_writes(EnvSource::fixed(env), move |_| {
@@ -1981,7 +1982,8 @@ pub(crate) mod tests {
         let f = Fixture::new();
         let a = f.repo("a");
         let state = AppState::without_settings(memegit_core::platform::locate_git());
-        let env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
         state.start_writes(EnvSource::fixed(env), |_| {});
         let writers = |state: &AppState| state.writers.lock().unwrap().len();
 
@@ -3464,6 +3466,7 @@ pub(crate) mod tests {
         let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
         env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
         env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
         env.insert("GIT_AUTHOR_NAME".into(), "Test".into());
         env.insert("GIT_AUTHOR_EMAIL".into(), "test@example.com".into());
         env.insert("GIT_COMMITTER_NAME".into(), "Test".into());
@@ -3789,7 +3792,8 @@ pub(crate) mod tests {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let into = heard.clone();
         state.on_steps_changed(move |id| into.lock().unwrap().push(id));
-        let env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
         state.start_writes(EnvSource::fixed(env), |_| {});
         let id = state.open(&a).unwrap().id;
 
@@ -3812,7 +3816,11 @@ pub(crate) mod tests {
         let f = Fixture::new();
         let state = f.state();
         state.start_writes(
-            memegit_core::write::EnvSource::fixed(std::env::vars().collect()),
+            memegit_core::write::EnvSource::fixed(
+                std::env::vars()
+                    .chain([("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string())])
+                    .collect(),
+            ),
             |_| {},
         );
         assert!(

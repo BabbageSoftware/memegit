@@ -51,6 +51,8 @@ impl World {
         env.remove("GIT_SSH_COMMAND");
         env.remove("GIT_SSH");
         env.extend(repo.isolation_env());
+        // Its `ssh` is the stand-in below, which connects nowhere.
+        env.extend([common::pair(common::ALLOW_STAND_IN_SSH)]);
         let path = format!(
             "{}:{}",
             bin.display(),

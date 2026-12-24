@@ -107,8 +107,11 @@ pub struct GitCmd {
     /// command whose output is not Git's own (a merge tool's) and must not be logged raw.
     /// [`GitOutput`] still holds what it printed.
     pub log_output_as: Option<String>,
-    /// Variables the command's environment does not have, whatever set them (see
-    /// [`NetPlan`](crate::write::net::NetPlan)). Empty by default.
+    /// Inherited variables the command's environment does not get (see
+    /// [`NetPlan`](crate::write::net::NetPlan)): removed from the source environment only,
+    /// so a variable the runner or the command sets itself (`GIT_ASKPASS`,
+    /// `GIT_TERMINAL_PROMPT`, the SSH command, [`GitCmd::extra_env`]) is always kept.
+    /// Empty by default.
     pub env_remove: Vec<String>,
 }
 
@@ -357,16 +360,20 @@ impl GitRunner {
         {
             extra_env.insert(0, ssh);
         }
+        // What the child inherits: the source, less what the command removes.
+        let inherited: HashMap<String, String> = env
+            .iter()
+            .filter(|(k, _)| !env_remove.contains(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         let mut command = tokio::process::Command::new(&self.git.path);
         command
             .args(&args)
             .current_dir(cwd)
             .env_clear()
-            .envs(
-                child_env(&env, askpass, prompt_env, extra_env, hold_gc, config)
-                    .into_iter()
-                    .filter(|(k, _)| !env_remove.contains(k)),
-            )
+            .envs(child_env(
+                &inherited, askpass, prompt_env, extra_env, hold_gc, config,
+            ))
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -1814,6 +1821,7 @@ mod tests {
         let mut vars: HashMap<String, String> = std::env::vars().collect();
         vars.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
         vars.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        vars.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
         vars.remove("GIT_CONFIG_COUNT");
         let oplog = Arc::new(OpLog::new(|_| {}));
         let runner = GitRunner::new(

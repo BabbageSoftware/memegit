@@ -19,6 +19,24 @@ pub struct TestRepo {
     global_config: PathBuf,
 }
 
+/// Git may reach local folders only: no `http`, `https`, `ssh` or `git` address, so no
+/// test can reach a network host through Git. In every test Git helper and in
+/// [`TestRepo::isolation_env`].
+pub const ONLY_FILES: (&str, &str) = ("GIT_ALLOW_PROTOCOL", "file");
+
+/// The opt-out of [`ONLY_FILES`] for a test that talks to a local HTTP listener on
+/// 127.0.0.1 ([`http_401_server`], [`silent_http_server`]): `http` too, never `https`.
+pub const ALLOW_LOCAL_HTTP: (&str, &str) = ("GIT_ALLOW_PROTOCOL", "file:http");
+
+/// The opt-out of [`ONLY_FILES`] for a test whose `ssh` is a stand-in program on `PATH`
+/// that connects nowhere: `ssh` too.
+pub const ALLOW_STAND_IN_SSH: (&str, &str) = ("GIT_ALLOW_PROTOCOL", "file:ssh");
+
+/// `(key, value)` as owned strings, for an environment list.
+pub fn pair((key, value): (&str, &str)) -> (String, String) {
+    (key.to_string(), value.to_string())
+}
+
 impl TestRepo {
     /// An empty repository on branch `main`, with a test identity.
     pub fn new() -> Self {
@@ -80,9 +98,12 @@ impl TestRepo {
     }
 
     /// The variables that keep a `git` child away from the user's system and global
-    /// config, for commands run through the core rather than [`TestRepo::git`].
+    /// config, for commands run through the core rather than [`TestRepo::git`], and that
+    /// let it reach local folders only ([`ONLY_FILES`]; a test that needs a local listener
+    /// or the stand-in `ssh` adds [`ALLOW_LOCAL_HTTP`] or [`ALLOW_STAND_IN_SSH`] after).
     pub fn isolation_env(&self) -> Vec<(String, String)> {
         vec![
+            pair(ONLY_FILES),
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
             (
                 "GIT_CONFIG_GLOBAL".into(),
@@ -174,8 +195,15 @@ impl TestRepo {
     /// A write queue on this repository whose `git` children see this process's
     /// environment plus [`TestRepo::isolation_env`], with the operation log it records to.
     pub fn writer(&self) -> (RepoWriter, Arc<OpLog>) {
+        self.writer_with_env(&[])
+    }
+
+    /// [`TestRepo::writer`] whose children also see `extra` (after the isolation, so an
+    /// opt-out such as [`ALLOW_LOCAL_HTTP`] wins).
+    pub fn writer_with_env(&self, extra: &[(&str, &str)]) -> (RepoWriter, Arc<OpLog>) {
         let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
         env.extend(self.isolation_env());
+        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let oplog = Arc::new(OpLog::new(|_| {}));
         let git = memegit_core::platform::locate_git().expect("locate git");
         let runner = GitRunner::new(git, EnvSource::fixed(env), oplog.clone(), None, None);

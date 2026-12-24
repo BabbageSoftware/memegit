@@ -446,7 +446,7 @@ fn shutdown_answers_every_pending_prompt_with_a_refusal() {
 fn secret_answers_are_registered_for_redaction_before_delivery() {
     let h = hub();
     let oplog = Arc::new(OpLog::new(|_| {}));
-    let env = EnvSource::fixed(Default::default());
+    let env = EnvSource::fixed([("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string())].into());
     let _runner = GitRunner::new(
         locate_git().unwrap(),
         env,

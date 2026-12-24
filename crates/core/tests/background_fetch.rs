@@ -6,7 +6,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{TestRepo, http_401_server, silent_http_server};
+use common::{ALLOW_LOCAL_HTTP, TestRepo, http_401_server, silent_http_server};
 use memegit_core::ErrorKind;
 use memegit_core::write::background_fetch::BackgroundFetch;
 use memegit_core::write::{CancelToken, GitCmd};
@@ -137,7 +137,7 @@ async fn a_failure_is_redacted_like_any_command() {
     local.commit("base");
     let url = format!("http://alice:{SECRET}@127.0.0.1:{port}/team/repo.git");
     local.git(&["remote", "add", "origin", &url]);
-    let (writer, oplog) = local.writer();
+    let (writer, oplog) = local.writer_with_env(&[ALLOW_LOCAL_HTTP]);
     let BackgroundFetch::Failed(err) = writer.background_fetch(None, &CancelToken::new()).await
     else {
         panic!("expected a failure");
@@ -174,7 +174,7 @@ async fn a_write_that_asks_for_the_turn_stops_it_and_goes_ahead() {
         "origin",
         &format!("http://127.0.0.1:{port}/x.git"),
     ]);
-    let (writer, _) = local.writer();
+    let (writer, _) = local.writer_with_env(&[ALLOW_LOCAL_HTTP]);
     let started = std::time::Instant::now();
     let never = CancelToken::new();
     // Polled first, the background fetch takes the turn before the write asks for it.
@@ -198,7 +198,7 @@ async fn cancelled_from_outside_it_ends_and_logs_nothing() {
         "origin",
         &format!("http://127.0.0.1:{port}/x.git"),
     ]);
-    let (writer, oplog) = local.writer();
+    let (writer, oplog) = local.writer_with_env(&[ALLOW_LOCAL_HTTP]);
     let cancel = CancelToken::new();
     let (outcome, ()) = tokio::join!(writer.background_fetch(None, &cancel), async {
         tokio::task::yield_now().await;
@@ -287,7 +287,7 @@ fn hanging_fetch_and_real_push(remote: &TestRepo) -> TestRepo {
 async fn a_push_of_a_named_branch_stops_it_and_goes_ahead() {
     let remote = remote_with_commit();
     let local = hanging_fetch_and_real_push(&remote);
-    let (writer, _) = local.writer();
+    let (writer, _) = local.writer_with_env(&[ALLOW_LOCAL_HTTP]);
     let never = CancelToken::new();
     let push_cancel = CancelToken::new();
     let (outcome, push) = tokio::join!(
@@ -303,7 +303,7 @@ async fn a_push_of_a_named_branch_stops_it_and_goes_ahead() {
 async fn a_pull_of_a_named_branch_stops_it_and_takes_the_turn() {
     let remote = remote_with_commit();
     let local = hanging_fetch_and_real_push(&remote);
-    let (writer, _) = local.writer();
+    let (writer, _) = local.writer_with_env(&[ALLOW_LOCAL_HTTP]);
     let never = CancelToken::new();
     let pull_cancel = CancelToken::new();
     let done = std::sync::atomic::AtomicBool::new(false);
@@ -338,7 +338,7 @@ async fn a_pull_of_a_named_branch_stops_it_and_takes_the_turn() {
 async fn adding_and_removing_a_worktree_stop_it_and_go_ahead() {
     let remote = remote_with_commit();
     let local = hanging_fetch_and_real_push(&remote);
-    let (writer, _) = local.writer();
+    let (writer, _) = local.writer_with_env(&[ALLOW_LOCAL_HTTP]);
     let never = CancelToken::new();
     let folder = local.path().parent().unwrap().join("repo-feature");
     let folder = folder.to_str().unwrap().to_string();
@@ -455,7 +455,7 @@ async fn a_remote_that_never_answers_is_a_failure_after_30_seconds() {
         "origin",
         &format!("http://127.0.0.1:{port}/x.git"),
     ]);
-    let (writer, oplog) = local.writer();
+    let (writer, oplog) = local.writer_with_env(&[ALLOW_LOCAL_HTTP]);
     let started = tokio::time::Instant::now();
     let BackgroundFetch::Failed(err) = writer.background_fetch(Some(77), &CancelToken::new()).await
     else {

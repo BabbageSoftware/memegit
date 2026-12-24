@@ -571,7 +571,9 @@ mod tests {
         let repo = Repo::open(&dir).unwrap();
         let before = index_entry(&repo, "f.txt").unwrap();
         let oplog = Arc::new(OpLog::new(|_| {}));
-        let env = std::env::vars().collect();
+        let env = std::env::vars()
+            .chain([("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string())])
+            .collect();
         let git_at = platform::locate_git().unwrap();
         let runner = GitRunner::new(git_at, EnvSource::fixed(env), oplog.clone(), None, None);
         let writer = RepoWriter::new(repo.clone(), Arc::new(runner), 1);
@@ -619,7 +621,9 @@ mod tests {
         git(&dir, &["add", "f.txt"]);
         let repo = Repo::open(&dir).unwrap();
         let oplog = Arc::new(OpLog::new(|_| {}));
-        let env = std::env::vars().collect();
+        let env = std::env::vars()
+            .chain([("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string())])
+            .collect();
         let git_at = platform::locate_git().unwrap();
         let runner = GitRunner::new(git_at, EnvSource::fixed(env), oplog, None, None);
         let writer = RepoWriter::new(repo.clone(), Arc::new(runner), 1);

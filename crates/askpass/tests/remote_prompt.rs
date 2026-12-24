@@ -50,6 +50,8 @@ fn setup() -> Setup {
     .unwrap();
     let mut env: HashMap<String, String> = std::env::vars().collect();
     env.extend(config.isolation_env());
+    // Every run here talks to the local HTTP listener below.
+    env.extend([common::pair(common::ALLOW_LOCAL_HTTP)]);
     let oplog = Arc::new(OpLog::new(|_| {}));
     let runner = Arc::new(GitRunner::new(
         locate_git().unwrap(),

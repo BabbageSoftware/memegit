@@ -474,7 +474,9 @@ mod tests {
         let other = base.join("other");
         std::fs::create_dir(&other).unwrap();
         let state = AppState::without_settings(memegit_core::platform::locate_git());
-        let env = std::env::vars().collect();
+        let env = std::env::vars()
+            .chain([("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string())])
+            .collect();
         state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -511,7 +513,9 @@ mod tests {
         std::fs::create_dir(base.join("app")).unwrap();
         std::fs::write(base.join("app/keep.txt"), "mine\n").unwrap();
         let state = AppState::without_settings(memegit_core::platform::locate_git());
-        let env = std::env::vars().collect();
+        let env = std::env::vars()
+            .chain([("GIT_ALLOW_PROTOCOL".to_string(), "file".to_string())])
+            .collect();
         state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
         state.clone_dest_picked(base.clone());
 
@@ -550,6 +554,8 @@ mod tests {
             "GIT_CONFIG_GLOBAL".into(),
             global.to_string_lossy().into_owned(),
         );
+        // The clone below talks to a local HTTP listener: `http` too, never `https`.
+        env.insert("GIT_ALLOW_PROTOCOL".into(), "file:http".into());
         let state = AppState::without_settings(memegit_core::platform::locate_git());
         state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
         state.clone_dest_picked(base.clone());

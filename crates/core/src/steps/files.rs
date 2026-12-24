@@ -2141,6 +2141,7 @@ mod tests {
         let mut env: HashMap<String, String> = std::env::vars().collect();
         env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
         env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+        env.insert("GIT_ALLOW_PROTOCOL".into(), "file".into());
         let runner = GitRunner::new(
             platform::locate_git().unwrap(),
             EnvSource::fixed(env),

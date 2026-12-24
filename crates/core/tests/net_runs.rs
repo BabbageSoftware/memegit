@@ -186,3 +186,32 @@ async fn every_plan_is_plain_for_now() {
         );
     }
 }
+
+/// The guard every test runs under ([`common::ONLY_FILES`]): through the app's runner with
+/// the default test environment, a fetch from an `https` address is refused by Git before
+/// any connection is tried. The address is on the reserved `.invalid` name, so even a
+/// guard that failed could reach no host.
+#[tokio::test(flavor = "current_thread")]
+async fn the_test_environment_refuses_https_before_connecting() {
+    let local = TestRepo::new();
+    local.commit("base");
+    let dir = tempfile::tempdir().unwrap();
+    let trace = dir.path().canonicalize().unwrap().join("trace.log");
+    let trace_text = trace.to_string_lossy().into_owned();
+    let (writer, _) = local.writer_with_env(&[("GIT_TRACE", trace_text.as_str())]);
+    let err = writer
+        .run(memegit_core::write::GitCmd::new([
+            "fetch",
+            "--",
+            "https://memegit.invalid/x",
+        ]))
+        .await
+        .unwrap_err();
+    let said = err.detail.unwrap_or_default();
+    assert!(said.contains("transport 'https' not allowed"), "{said}");
+    // Git never started its HTTPS helper, the only program that would connect.
+    let traced = std::fs::read_to_string(&trace).unwrap();
+    assert!(traced.contains("fetch"), "{traced}");
+    assert!(!traced.contains("remote-https"), "{traced}");
+    assert!(!traced.contains("remote-curl"), "{traced}");
+}
