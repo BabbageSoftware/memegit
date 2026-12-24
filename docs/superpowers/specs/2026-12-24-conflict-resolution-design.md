@@ -27,6 +27,9 @@ Each conflict block in the editor gets a line of actions above it, and the edito
 - A block written in the three-part style (with a `|||||||` section for the common ancestor) is understood; the ancestor's part is never taken.
 - `N of M conflicts left` counts blocks still in the text. `↑` / `↓` (and F7 / Shift+F7) move to the previous and next block. With none left the count reads `No conflicts left` and `Save and mark resolved` is the default button.
 - Markers that do not form a whole block are left as text and not counted; nothing is guessed.
+- A marker is a run of seven or more of its character (Git's `conflict-marker-size`), alone on its line or followed by a space or tab; the opening line's run sets the block's size, and inside a block a marker line of another size is text. Nested blocks of the same size are both left as text.
+- `M` is the most blocks the text has had since the file was shown (it reads `1 of 1 conflict left` when it is one). The arrows and F7 wrap round from the last block to the first.
+- While blocks are left, `Save and mark resolved` is a plain button; with none left it has the default button's accent, as it has today.
 
 ## Part 2: side by side
 
@@ -47,6 +50,8 @@ The switch `Text | Side by side` in the editor's bar changes the view; the choic
 - Each conflict block is marked in all three panes. `Take` beside a block in an upper pane does what `Take current branch` / `Take incoming change` does. Choosing a block in any pane scrolls the other two to it.
 - A side that has no such file (deleted there) shows `Deleted on this side.`
 - The view is offered only when the file can be shown as text within the size limit the diff already uses; otherwise the switch is disabled and says why. It loads the two sides when first opened for a file, and nothing before.
+- When neither side can be shown as text (binary, too large, not UTF-8), the switch is disabled too, says why, and the editor shows the `Text` view; one side that cannot be shown says why in its pane.
+- The sides are shown as stored in the index (no filter or line-ending conversion runs). A block is found in a side by its lines for that side, in order (a `\r` at a line's end ignored); an empty part sits after the line before its block. A block resolved in the result is no longer a block: its mark and `Take` leave the upper panes, whose text stays. A part edited by hand in the result is not found, so it has no mark there.
 
 ## Part 3: a merge tool
 

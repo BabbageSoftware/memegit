@@ -210,6 +210,13 @@ export const commands = {
 	 */
 	fileWrite: (id: RepoId, path: string, contents: string, expected: string | null, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("file_write", { id, path, contents, expected, opId }, options),
 	/**
+	 * The conflicted file `path` (repo-relative) as each side has it, read from the index
+	 * for the conflict editor's side-by-side view. Read only when `path` is byte for byte a
+	 * path the index lists as conflicted now. Reads only, so it tells the interface nothing
+	 * changed.
+	 */
+	conflictSides: (id: RepoId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<ConflictSides>("conflict_sides", { id, path }, options),
+	/**
 	 * Answers the credential prompt shown; `null` cancels it, which fails its Git
 	 * command as `PromptRefused`. Ignored when that prompt is no longer pending.
 	 */
@@ -736,6 +743,15 @@ export type CommitDetails_Serialize = {
  *  being replayed). The interface relabels them for a rebase.
  */
 export type ConflictSide = "Ours" | "Theirs";
+
+/**
+ *  A conflicted file as each side has it: `ours` is index stage 2, `theirs` stage 3
+ *  (Git's meaning, as in [`ConflictSide`](crate::write::ConflictSide)).
+ */
+export type ConflictSides = {
+	ours: SideText,
+	theirs: SideText,
+};
 
 /**  A connect, as the dialog shows it. */
 export type ConnectStatus = 
@@ -2189,6 +2205,21 @@ export type Settings = {
 	 */
 	auto_fetch_seconds: number,
 };
+
+/**  One side of a conflicted file, as the side-by-side view shows it. */
+export type SideText = 
+/**
+ *  The side's content, exactly as stored (line endings and a missing final newline
+ *  kept).
+ */
+({ Text: string }) & { CannotShow?: never } | 
+/**  The side has no such file: it deleted it, or never had it. */
+"Absent" | 
+/**
+ *  The side's content cannot be shown as text; the sentence says why (binary, too
+ *  large, not UTF-8, a symbolic link or a submodule).
+ */
+({ CannotShow: string }) & { Text?: never };
 
 /**  One entry of the stash, `stash@{index}`. */
 export type StashInfo = {
