@@ -3,6 +3,7 @@
 pub mod auto_fetch;
 pub mod flow;
 pub mod github;
+pub mod github_repos;
 pub mod history;
 pub mod index;
 pub mod misc;

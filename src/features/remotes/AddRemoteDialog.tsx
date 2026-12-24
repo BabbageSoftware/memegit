@@ -21,6 +21,7 @@ import { commands, type CoreError, type GithubRepo } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { busyText } from "../actions/types";
 import { ChooseFromGithub } from "../github/ChooseFromGithub";
+import { hasGithubRemote } from "../github/githubActions";
 import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { write, type Workbench } from "../refs/actions";
@@ -216,6 +217,7 @@ export function AddRemoteDialog({ bench, taken, onClose }: Props) {
             </label>
             <ChooseFromGithub
               field={() => addressInput.current}
+              related={hasGithubRemote(bench.refs()) ? bench.repoId : undefined}
               onPick={(picked) => {
                 setAddress(picked);
                 setAddressError(null);

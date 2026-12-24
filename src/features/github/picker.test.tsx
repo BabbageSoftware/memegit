@@ -1,12 +1,13 @@
 import { StrictMode, useRef } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 const commands = vi.hoisted(() => ({
   githubStatus: vi.fn(),
   githubReposStart: vi.fn(),
   githubReposRead: vi.fn(),
   githubReposCancel: vi.fn(),
+  githubRelated: vi.fn(),
 }));
 const notices = vi.hoisted(() => ({ errors: [] as unknown[] }));
 vi.mock("../../ipc/bindings", () => ({ commands }));
@@ -282,4 +283,61 @@ test("after a pick, focus goes to the address field beneath; after Cancel, back 
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await settle();
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Choose from GitHub…" }));
+});
+
+describe("the Related group", () => {
+  const groups = () => screen.queryAllByTestId("github-group").map((e) => e.textContent);
+
+  test("opened for a repository: asked once; first, under Related, the parent marked then the forks; the filter narrows them; Enter picks a related one", async () => {
+    commands.githubRelated.mockResolvedValue({ parent: repo("upstream", "app"), forks: [repo("ann", "app"), repo("bob", "app\u202e")] });
+    const onPick = vi.fn();
+    render(<RepoPicker related={7} onPick={onPick} onClose={() => {}} />);
+    await settle();
+    await settle();
+    expect(commands.githubRelated).toHaveBeenCalledTimes(1);
+    expect(commands.githubRelated).toHaveBeenCalledWith(7);
+    expect(groups()).toEqual(["Related"]);
+    const shown = lines();
+    expect(shown.slice(0, 3)).toEqual(["upstream/appparent", "ann/app", expect.stringMatching(/^bob\/app/)]);
+    // Names are shown on one line, the direction override marked.
+    expect(shown[2]).not.toContain("\u202e");
+    expect(shown.slice(3)).toEqual(["octocat/appprivate", "octocat/dotfiles", "some-org/serviceprivate"]);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await settle();
+    expect(commands.githubRelated).toHaveBeenCalledTimes(1);
+    fireEvent.change(filter(), { target: { value: "ann" } });
+    expect(lines()).toEqual(["ann/app"]);
+    fireEvent.keyDown(filter(), { key: "Enter" });
+    expect(onPick).toHaveBeenCalledWith("git@github.com:ann/app.git");
+    fireEvent.change(filter(), { target: { value: "dotfiles" } });
+    expect(groups()).toEqual([]);
+    expect(lines()).toEqual(["octocat/dotfiles"]);
+  });
+
+  test("absent when there is none, and when not opened for a repository", async () => {
+    commands.githubRelated.mockResolvedValue({ parent: null, forks: [] });
+    render(<RepoPicker related={7} onPick={() => {}} onClose={() => {}} />);
+    await settle();
+    await settle();
+    expect(groups()).toEqual([]);
+    expect(lines()).toEqual(["octocat/appprivate", "octocat/dotfiles", "some-org/serviceprivate"]);
+    cleanup();
+    commands.githubRelated.mockClear();
+    await open();
+    expect(commands.githubRelated).not.toHaveBeenCalled();
+    expect(groups()).toEqual([]);
+  });
+
+  test("a failure is a notice and the picker works on without the group", async () => {
+    commands.githubRelated.mockRejectedValue({ kind: "Io", message: "Could not reach GitHub. Try again.", detail: null });
+    const onPick = vi.fn();
+    render(<RepoPicker related={7} onPick={onPick} onClose={() => {}} />);
+    await settle();
+    await settle();
+    expect(groups()).toEqual([]);
+    expect(lines()).toHaveLength(3);
+    expect(notices.errors).toHaveLength(1);
+    fireEvent.keyDown(filter(), { key: "Enter" });
+    expect(onPick).toHaveBeenCalledWith("git@github.com:octocat/app.git");
+  });
 });

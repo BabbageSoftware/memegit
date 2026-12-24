@@ -575,6 +575,41 @@ export const commands = {
 	 * is dropped. A finished list stays for the session.
 	 */
 	githubReposCancel: (listing: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("github_repos_cancel", { listing }, options),
+	/**
+	 * The owners a repository can be created for: the account's login first, then the
+	 * organisations seen in repository listing `id` (`None`: the current one). Empty when no
+	 * account is signed in. No request.
+	 */
+	githubOwners: (id: number | null, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("github_owners", { id }, options),
+	/**
+	 * Asks for the folder of a repository created `On GitHub` with the native dialog. `None`
+	 * when cancelled. The folder returned is the only one [`github_create`] accepts until the
+	 * next pick.
+	 */
+	githubPickFolder: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("github_pick_folder", undefined, options),
+	/**
+	 * Creates the repository `input` describes on GitHub (operation `op_id`, which
+	 * `op_cancel` stops before the request or during the push). The error's message is the
+	 * sentence to show; once something was made, the outcome carries it instead.
+	 */
+	githubCreate: (input: NewRepo_Deserialize, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<GithubCreated_Serialize>("github_create", { input, opId }, options),
+	/**
+	 * Forks remote `remote`'s GitHub repository into the account, waits for it (up to 30 s;
+	 * operation `op_id`, which `op_cancel` stops) and adds it as remote `name`. The active
+	 * remote does not change.
+	 */
+	githubFork: (id: RepoId, remote: string, name: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<GithubForked>("github_fork", { id, remote, name, opId }, options),
+	/**
+	 * The repository repository `id`'s GitHub repository was forked from, and its first 100
+	 * forks, for the picker's `Related` group. Empty, with no request, when it has no GitHub
+	 * remote or no account that can list is signed in.
+	 */
+	githubRelated: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<Related_Serialize>("github_related", { id }, options),
+	/**
+	 * Opens `what` of repository `id` on GitHub in the browser, the address built by the
+	 * core from checked parts.
+	 */
+	githubOpen: (id: RepoId, what: Open, options?: InvokeOptions) => __TAURI_INVOKE<null>("github_open", { id, what }, options),
 	/** What the entry offers for repository `id` now. No request. */
 	prEntry: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PrEntry_Serialize>("pr_entry", { id }, options),
 	/**
@@ -1144,7 +1179,18 @@ export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "
  *  A pull request is no longer as the held list says (GitHub's `409` on a merge, or a
  *  number or head the list does not hold): the interface asks for the list again.
  */
-"PullChanged";
+"PullChanged" | 
+/**
+ *  GitHub refused creating a repository: the owner already has one of that name. The
+ *  form stays open for another name.
+ */
+"GithubNameTaken" | 
+/**  GitHub refused creating a repository in an organisation that does not allow it. */
+"GithubOrgRefused" | 
+/**  GitHub refused for want of a permission of the sign-in: connect again in Settings. */
+"GithubNoPermission" | 
+/**  GitHub's rate limit refused a request about a repository. */
+"GithubRateLimited";
 
 /**  What the interface shows of a repository's fetches. */
 export type FetchStatus = FetchStatus_Serialize | FetchStatus_Deserialize;
@@ -1492,6 +1538,56 @@ export type Forecast =
 
 /**  The action a forecast is asked about. */
 export type ForecastKind = "Merge" | "Rebase" | "CherryPick" | "Revert" | "Reset";
+
+/**
+ *  What a create did. Anything that failed after something was made is in `notice`, the
+ *  sentence saying what exists.
+ */
+export type GithubCreated = GithubCreated_Serialize | GithubCreated_Deserialize;
+
+/**
+ *  What a create did. Anything that failed after something was made is in `notice`, the
+ *  sentence saying what exists.
+ */
+export type GithubCreated_Deserialize = {
+	/**  The repository `git init` made and opened in a tab (a folder was given). */
+	repo?: RepoInfo_Deserialize | null,
+	owner: string,
+	name: string,
+	/**  Whether `owner/name` was created on GitHub. */
+	on_github: boolean,
+	/**  The remote added for it. */
+	remote?: string | null,
+	/**  Whether the current branch was pushed to it, its upstream set. */
+	pushed: boolean,
+	notice?: string | null,
+};
+
+/**
+ *  What a create did. Anything that failed after something was made is in `notice`, the
+ *  sentence saying what exists.
+ */
+export type GithubCreated_Serialize = {
+	/**  The repository `git init` made and opened in a tab (a folder was given). */
+	repo: RepoInfo_Serialize | null,
+	owner: string,
+	name: string,
+	/**  Whether `owner/name` was created on GitHub. */
+	on_github: boolean,
+	/**  The remote added for it. */
+	remote: string | null,
+	/**  Whether the current branch was pushed to it, its upstream set. */
+	pushed: boolean,
+	notice: string | null,
+};
+
+/**  The fork made and added. */
+export type GithubForked = {
+	owner: string,
+	name: string,
+	/**  The remote added for it. */
+	remote: string,
+};
 
 /**  A GitHub repository an address names. */
 export type GithubRepo = {
@@ -1912,6 +2008,46 @@ export type MergeToolOutcome =
 /**  The file is still conflicted: the tool failed, or closed without resolving it. */
 "Left";
 
+/**
+ *  What `Create` sends: `On GitHub` with `folder` (`git init` there first), or `Publish to
+ *  GitHub…` with `publish` (the open repository); exactly one of the two.
+ */
+export type NewRepo = NewRepo_Serialize | NewRepo_Deserialize;
+
+/**
+ *  What `Create` sends: `On GitHub` with `folder` (`git init` there first), or `Publish to
+ *  GitHub…` with `publish` (the open repository); exactly one of the two.
+ */
+export type NewRepo_Deserialize = {
+	/**  The existing folder to run `git init` in: a full path. */
+	folder?: string | null,
+	/**  The open repository to publish, and the name of the remote to add. */
+	publish?: Publish | null,
+	/**  One of the owners [`github_owners`] gave. */
+	owner: string,
+	name: string,
+	description?: string,
+	/**  Private unless said otherwise. */
+	private?: boolean,
+};
+
+/**
+ *  What `Create` sends: `On GitHub` with `folder` (`git init` there first), or `Publish to
+ *  GitHub…` with `publish` (the open repository); exactly one of the two.
+ */
+export type NewRepo_Serialize = {
+	/**  The existing folder to run `git init` in: a full path. */
+	folder: string | null,
+	/**  The open repository to publish, and the name of the remote to add. */
+	publish: Publish | null,
+	/**  One of the owners [`github_owners`] gave. */
+	owner: string,
+	name: string,
+	description: string,
+	/**  Private unless said otherwise. */
+	private: boolean,
+};
+
 /**  Why there is no pull request to create from here. */
 export type NoPull = 
 /**
@@ -2055,6 +2191,22 @@ export type OpProgress_Serialize = {
 	phase: string,
 	percent: number | null,
 };
+
+/**  What to open on GitHub. */
+export type Open = 
+/**  Remote `remote`'s repository. */
+({ Repo: {
+	remote: string,
+} }) & { Branch?: never; Commit?: never } | 
+/**  Branch `name` of remote `remote`'s repository. */
+({ Branch: {
+	remote: string,
+	name: string,
+} }) & { Commit?: never; Repo?: never } | 
+/**  Commit `oid` in the active remote's repository. */
+({ Commit: {
+	oid: string,
+} }) & { Branch?: never; Repo?: never };
 
 /**  An open pull request from the branch asked about. */
 export type OpenPull = OpenPull_Serialize | OpenPull_Deserialize;
@@ -2495,6 +2647,15 @@ export type PromptRequested_Serialize = PromptRequest_Serialize;
 export type PromptWithdrawn = {
 	/**  A plain TypeScript `number`: never near 2^32. */
 	prompt_id: number,
+};
+
+/**
+ *  The open repository a publish is for, and the remote it adds (`origin` when free, else
+ *  the name the form asked for).
+ */
+export type Publish = {
+	id: RepoId,
+	remote: string,
 };
 
 /**  One open pull request, as kept. */
@@ -3042,6 +3203,25 @@ export type Refs_Serialize = {
 	 *  is set. Left out when `None`, so a references read built by hand may leave it out.
 	 */
 	flow?: Flow,
+};
+
+/**  The repositories related to one, for the picker's `Related` group. */
+export type Related = Related_Serialize | Related_Deserialize;
+
+/**  The repositories related to one, for the picker's `Related` group. */
+export type Related_Deserialize = {
+	/**  The repository it was forked from, if any. */
+	parent?: ListedRepo | null,
+	/**  Its forks: the first [`FORKS_PER_PAGE`], those with names of the shapes kept. */
+	forks: ListedRepo[],
+};
+
+/**  The repositories related to one, for the picker's `Related` group. */
+export type Related_Serialize = {
+	/**  The repository it was forked from, if any. */
+	parent: ListedRepo | null,
+	/**  Its forks: the first [`FORKS_PER_PAGE`], those with names of the shapes kept. */
+	forks: ListedRepo[],
 };
 
 /**  Where a configured remote points, for its line's tip and the `Change address…` dialog. */

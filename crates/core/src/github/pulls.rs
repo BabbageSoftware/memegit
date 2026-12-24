@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use super::http::{Answer, Endpoints, Failure, MAX_BODY, Method};
 use super::repos::{MAX_PAGE_BODY, rate_limit};
+use super::web::{GithubPage, encode};
 use super::{Secret, is_login};
 
 /// The most entries kept of a list (people, labels).
@@ -138,38 +139,16 @@ pub fn sentence(problem: PullProblem, branch: &str, target: &str) -> String {
     }
 }
 
-/// The pull request's page on GitHub: `https://github.com/OWNER/REPO/pull/N`.
+/// The pull request's page on GitHub: `https://github.com/OWNER/REPO/pull/N`, built by
+/// the one builder of pages ([`GithubPage`]).
 pub fn page_address(repo: &GithubRepo, number: u32) -> String {
-    format!(
-        "https://github.com/{}/{}/pull/{number}",
-        encode(&repo.owner),
-        encode(&repo.name)
-    )
+    GithubPage::Pull(repo.clone(), number).address()
 }
 
-/// The repository's pull request page on GitHub: `https://github.com/OWNER/REPO/pulls`.
-/// The platform opener must accept this shape (`/OWNER/REPO/pulls`): stream R's rewrite
-/// of its check adds it.
+/// The repository's pull request page on GitHub: `https://github.com/OWNER/REPO/pulls`,
+/// built by the one builder of pages ([`GithubPage`]).
 pub fn list_address(repo: &GithubRepo) -> String {
-    format!(
-        "https://github.com/{}/{}/pulls",
-        encode(&repo.owner),
-        encode(&repo.name)
-    )
-}
-
-/// `text` for an address: every byte but the unreserved characters (`A`–`Z`, `a`–`z`,
-/// `0`–`9`, `-`, `.`, `_`, `~`) as `%XX`.
-fn encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    GithubPage::Pulls(repo.clone()).address()
 }
 
 /// `{api}/repos/OWNER/REPO`.
