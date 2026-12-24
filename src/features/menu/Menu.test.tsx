@@ -29,3 +29,9 @@ for (const key of ["Escape", "Tab"]) {
     expect(document.activeElement).toBe(before);
   });
 }
+
+test("an item's label is shown on one line: a direction override becomes its code point", () => {
+  render(<Opened items={[{ label: "Pull feat\u202Eevil", onSelect: () => {} }]} />);
+  const item = screen.getByRole("menuitem");
+  expect(item.textContent).toBe("Pull feat[U+202E]evil");
+});

@@ -807,6 +807,22 @@ test("the running band offers Cancel for a local write; a cancelled commit frees
   expect(screen.queryByRole("button", { name: "Cancel Committing" })).toBeNull();
 });
 
+test("the running band shows a write's label on one line, its Cancel named the same way", async () => {
+  render(<Workspace repoId={5} onError={() => {}} />);
+  await screen.findByText("feat/x");
+  let resolve!: (v: null) => void;
+  commands.commit.mockReturnValue(new Promise((r) => (resolve = r)));
+  let result!: Promise<unknown>;
+  act(() => {
+    result = gatedWrite(5, "Switching to a\u202Eb", (opId) => commands.commit(5, "message", false, opId));
+  });
+  const band = screen.getByText("Switching to a[U+202E]b…").closest("[role=status]") as HTMLElement;
+  expect(band.textContent).not.toContain("\u202E");
+  expect(within(band.parentElement!).getByRole("button", { name: "Cancel Switching to a[U+202E]b" })).toBeTruthy();
+  await act(async () => resolve(null));
+  await result;
+});
+
 test("a branch dragged from the list onto the working row opens the drop menu, runs nothing, and goes with the branch", async () => {
   vi.spyOn(Element.prototype, "setPointerCapture").mockImplementation(() => {});
   vi.spyOn(Element.prototype, "releasePointerCapture").mockImplementation(() => {});

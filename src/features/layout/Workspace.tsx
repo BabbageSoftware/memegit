@@ -85,6 +85,7 @@ import { headOid, type CommitTarget, type DialogRequest, type Watch, type Workbe
 import { BranchDialog } from "../refs/BranchDialog";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { Menu } from "../menu/Menu";
+import { oneLine } from "../oplog/text";
 import { busyText, toMenuItem } from "../actions/types";
 import { publishAction } from "../github/githubActions";
 import type { SectionHeading, SectionName } from "../refs/RefsPanel";
@@ -537,7 +538,9 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
     );
   }
 
-  const cancel = running ? cancelAction(running, cancelling, cancelRunning) : null;
+  // A write's label may hold a name from the repository: shown, named and spoken on one line.
+  const runningShown = running === null ? null : oneLine(running);
+  const cancel = runningShown ? cancelAction(runningShown, cancelling, cancelRunning) : null;
   const back = backAction(() => setSelectedOid(null));
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -546,7 +549,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       {cancel && (
         <div className="relative flex shrink-0 items-center gap-2 overflow-hidden border-b border-line bg-surface px-3 py-0.5 text-xs text-fg-muted">
           <div role="status" className="min-w-0 flex-1 truncate">
-            {running}…
+            {runningShown}…
           </div>
           <button
             type="button"
