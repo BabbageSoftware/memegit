@@ -1,0 +1,118 @@
+/**
+ * The graph's frame with every local branch carrying marks against the same graph without.
+ * The timing runs only when asked (`MEMEGIT_PERF=1`), as a measurement, never a gate:
+ *
+ *   MEMEGIT_PERF=1 NODE_OPTIONS=--expose-gc npx vitest run src/features/graph/remoteMarks.perf.test.ts
+ *
+ * What always runs: a frame makes no `Path2D` after the first and works out no marks.
+ */
+import { afterEach, expect, test, vi } from "vitest";
+import type { GraphRow, RefLabel } from "../../ipc/bindings";
+import { drawGraph, ROW_HEIGHT, TextFitter, type DrawInput } from "./draw";
+import { marksFor, type RemoteMarks } from "./remoteMarks";
+
+const ROWS = 40;
+const github = { remote: "origin", server: { kind: "github" as const, host: "github.com" } };
+const other = { remote: "mirror", server: { kind: "other" as const, host: "git.example.com" } };
+
+function rows(): GraphRow[] {
+  return Array.from({ length: ROWS }, (_, i) => {
+    const refs: RefLabel[] = [
+      { name: `feature/branch-${i}`, kind: "Local" },
+      { name: `fix-${i}`, kind: "Local" },
+      { name: `origin/feature/branch-${i}`, kind: "Remote" },
+    ];
+    return { oid: String(i).padStart(40, "0"), lane: i % 3, color: i % 3, edges: [{ from: i % 3, to: i % 3, color: i % 3 }], is_merge: false, summary: `summary ${i}`, author: "ana", time: 0, refs };
+  });
+}
+
+function everyBranchMarked(): RemoteMarks {
+  const m = new Map();
+  for (let i = 0; i < ROWS; i++) {
+    m.set(`feature/branch-${i}`, marksFor([github]));
+    m.set(`fix-${i}`, marksFor([github, other]));
+  }
+  return m;
+}
+
+/** A canvas whose every call does nothing, as cheap as a stand-in can be. */
+function quietCtx(): CanvasRenderingContext2D {
+  const noop = () => {};
+  const ctx: Record<string, unknown> = { measureText: (s: string) => ({ width: s.length * 7 }) };
+  for (const name of ["setTransform", "clearRect", "fillRect", "save", "restore", "beginPath", "rect", "clip", "fill", "stroke", "moveTo", "lineTo", "bezierCurveTo", "arc", "roundRect", "fillText", "setLineDash", "translate", "scale"]) ctx[name] = noop;
+  return ctx as unknown as CanvasRenderingContext2D;
+}
+
+function input(marks: RemoteMarks | null, data: GraphRow[]): DrawInput {
+  return {
+    ctx: quietCtx(),
+    width: 1200,
+    height: ROWS * ROW_HEIGHT,
+    dpr: 2,
+    scrollTop: 0,
+    rowCount: ROWS,
+    row: (i) => data[i],
+    selectedOid: null,
+    theme: { bg: "#000", fg: "#fff", muted: "#888", accent: "#08f", selection: "#222", lanes: ["#f00", "#0f0", "#00f"], font: "13px x" },
+    lanes: 3,
+    now: 0,
+    text: new TextFitter(),
+    ghost: null,
+    refsWidth: 360,
+    current: null,
+    target: null,
+    marks,
+  };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+test("after the first frame, a frame with every branch marked makes no Path2D", () => {
+  let made = 0;
+  vi.stubGlobal(
+    "Path2D",
+    class {
+      constructor() {
+        made++;
+      }
+    },
+  );
+  const frame = input(everyBranchMarked(), rows());
+  drawGraph(frame);
+  const first = made;
+  expect(first).toBeLessThanOrEqual(4);
+  for (let i = 0; i < 100; i++) drawGraph(frame);
+  expect(made).toBe(first);
+});
+
+test.skipIf(!process.env.MEMEGIT_PERF)("measure: a frame with every local branch marked against the same frame without", () => {
+  vi.stubGlobal("Path2D", class {});
+  const data = rows();
+  const plain = input(null, data);
+  const marked = input(everyBranchMarked(), data);
+  const gc = (globalThis as { gc?: () => void }).gc;
+  const run = (frame: DrawInput, n: number) => {
+    for (let i = 0; i < 200; i++) drawGraph(frame);
+    gc?.();
+    const heap = process.memoryUsage().heapUsed;
+    const start = performance.now();
+    for (let i = 0; i < n; i++) drawGraph(frame);
+    const ms = (performance.now() - start) / n;
+    const grown = process.memoryUsage().heapUsed - heap;
+    return { ms, bytesPerFrame: grown / n };
+  };
+  const N = 5000;
+  const results: Record<string, { ms: number; bytesPerFrame: number }[]> = { plain: [], marked: [] };
+  for (let round = 0; round < 3; round++) {
+    results.plain.push(run(plain, N));
+    results.marked.push(run(marked, N));
+  }
+  const best = (r: { ms: number }[]) => Math.min(...r.map((x) => x.ms));
+  console.log(
+    `graph frame, ${ROWS} rows, ${ROWS * 2} local branches marked (${ROWS * 3} marks): ` +
+      `plain ${best(results.plain).toFixed(4)} ms, marked ${best(results.marked).toFixed(4)} ms ` +
+      `(rounds plain ${results.plain.map((r) => r.ms.toFixed(4)).join("/")}, marked ${results.marked.map((r) => r.ms.toFixed(4)).join("/")}); ` +
+      `heap growth per frame plain ${results.plain.map((r) => r.bytesPerFrame.toFixed(0)).join("/")} B, marked ${results.marked.map((r) => r.bytesPerFrame.toFixed(0)).join("/")} B${gc ? "" : " (no gc: run with NODE_OPTIONS=--expose-gc)"}`,
+  );
+  expect(best(results.marked)).toBeGreaterThan(0);
+});
