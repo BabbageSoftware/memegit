@@ -15,7 +15,7 @@ import { toCoreError } from "../../ipc/errors";
 import { confirm } from "../confirm/confirm";
 import { currentStatus } from "../changes/statusStore";
 import { gatedWrite } from "../layout/gatedWrite";
-import { notifyError } from "../oplog/Notice";
+import { notifyError, notifyInfo } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
 import { discardAll, draftPaths } from "./drafts";
 import { OP_NAME } from "./labels";
@@ -101,6 +101,9 @@ function run<T>(repoId: RepoId, label: string, call: (opId: string) => Promise<T
   });
 }
 
+/** Why Continue of a rebase runs nothing: tracked files have changes that are not staged. */
+export const UNSTAGED = "Stage your changes or discard them, then continue.";
+
 export function cont(repoId: RepoId, op: OpKind): void {
   setAfterAbort(repoId, null);
   const go = (): void => {
@@ -109,6 +112,11 @@ export function cont(repoId: RepoId, op: OpKind): void {
   // Nothing staged at a commit others are squashed into: Git makes no commit, and the core
   // drops them with it, as a Skip would.
   const status = currentStatus(repoId);
+  // Git refuses to continue a rebase over changes to tracked files it was not given.
+  if (op === "Rebase" && status?.unstaged.some((f) => f.kind !== "Untracked")) {
+    notifyInfo(UNSTAGED);
+    return;
+  }
   if (!(status?.rebase_step?.drops_joined && status.staged.length === 0 && status.conflicted.length === 0)) return go();
   ask(repoId, op, {
     title: `Continue the ${OP_NAME[op]}?`,

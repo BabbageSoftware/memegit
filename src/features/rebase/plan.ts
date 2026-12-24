@@ -153,6 +153,37 @@ export function edited(lines: Line[]): boolean {
   return lines.some((_, i) => editedAt(lines, i, info));
 }
 
+/**
+ * Whether the person typed a message that differs from what its field started with: what
+ * Escape asks about. (A field can show other text than it started with untyped: a stored
+ * message's leading blank lines leave it once a line is joined into it.)
+ */
+export function typed(lines: Line[]): boolean {
+  const info = lineInfo(lines);
+  return lines.some((l, i) => {
+    const key = fieldKey(lines, i, info);
+    return key !== "" && l.typed !== null && l.typed.key === key && l.typed.text !== startingText(lines, i, key, info);
+  });
+}
+
+/** The dialog's lines, and whether they are locked while the core works on them. */
+export type PlanState = { lines: Line[]; locked: boolean };
+
+/** A change of the dialog's state: lines read, an edit of the lines, the lock taken or released. */
+export type PlanChange = { kind: "load"; lines: Line[] } | { kind: "edit"; edit: (lines: Line[]) => Line[] } | { kind: "lock" } | { kind: "unlock" };
+
+/**
+ * The dialog's state after `change`. A locked plan ignores every change but `unlock`,
+ * whatever event asked for it: what the core was sent is what the dialog shows.
+ */
+export function reducePlan(state: PlanState, change: PlanChange): PlanState {
+  if (change.kind === "unlock") return state.locked ? { ...state, locked: false } : state;
+  if (state.locked) return state;
+  if (change.kind === "lock") return { ...state, locked: true };
+  const lines = change.kind === "load" ? change.lines : change.edit(state.lines);
+  return lines === state.lines ? state : { ...state, lines };
+}
+
 /** Why a commit whose message is not stored as UTF-8 cannot be reworded or joined. */
 export const NOT_UTF8 = "This commit's message is not stored as UTF-8. It can be picked, moved or dropped, not reworded or joined.";
 

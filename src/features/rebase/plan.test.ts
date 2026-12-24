@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { RebaseList_Serialize as RebaseList } from "../../ipc/bindings";
-import { actionBlock, blocker, changed, edited, initialLines, joinedDefault, lineInfo, messageOf, move, moveTo, NOT_UTF8, resultText, setAction, setMessage, toPlan, utf8Note, warningText, type Line } from "./plan";
+import { actionBlock, blocker, changed, edited, initialLines, reducePlan, typed, joinedDefault, lineInfo, messageOf, move, moveTo, NOT_UTF8, resultText, setAction, setMessage, toPlan, utf8Note, warningText, type Line } from "./plan";
 
 const id = (c: string) => c.repeat(40);
 
@@ -199,5 +199,26 @@ describe("fix round 1", () => {
     expect(utf8Note(odd, lines, 2, true)).toBe(true);
     expect(utf8Note(odd, setAction(lines, 2, "Fixup"), 2, true)).toBe(false);
     expect(utf8Note(odd, lines, 1, true)).toBe(false);
+  });
+
+  test("a locked plan ignores every change but unlock", () => {
+    const lines = initialLines(list);
+    const locked = reducePlan({ lines, locked: false }, { kind: "lock" });
+    expect(locked.locked).toBe(true);
+    expect(reducePlan(locked, { kind: "edit", edit: (ls) => moveTo(ls, 3, 0) })).toBe(locked);
+    expect(reducePlan(locked, { kind: "edit", edit: (ls) => setAction(ls, 0, "Drop") })).toBe(locked);
+    expect(reducePlan(locked, { kind: "load", lines: [] })).toBe(locked);
+    expect(reducePlan(locked, { kind: "lock" })).toBe(locked);
+    const open = reducePlan(locked, { kind: "unlock" });
+    expect(open).toEqual({ lines, locked: false });
+    expect(reducePlan(open, { kind: "edit", edit: (ls) => setAction(ls, 0, "Drop") }).lines[0].action).toBe("Drop");
+  });
+
+  test("typed is only what the person typed; edited also counts a field that lost leading blank lines", () => {
+    const blank: RebaseList = { ...list, commits: list.commits.map((c, i) => (i === 2 ? { ...c, message: "\n\nAdd login form\n" } : c)) };
+    const lines = setAction(setAction(initialLines(blank), 2, "Reword"), 1, "Fixup");
+    expect(typed(lines)).toBe(false);
+    expect(edited(lines)).toBe(true);
+    expect(typed(setMessage(lines, 2, "New\n"))).toBe(true);
   });
 });

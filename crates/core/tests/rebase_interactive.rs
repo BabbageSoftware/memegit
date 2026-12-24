@@ -1116,7 +1116,7 @@ async fn a_step_git_cannot_apply_is_told_in_the_apps_words_with_no_subject() {
     let error = writer.op_continue().await.unwrap_err();
     assert_eq!(
         error.message,
-        "Git could not apply a commit. The rebase is still in progress: continue or abort it."
+        "Git stopped the rebase. It is still in progress: continue or abort it."
     );
     // Git's words stay in the detail, with no subject: the todo line Git repeats is the
     // app's, which carries none.
@@ -1136,5 +1136,77 @@ async fn a_step_git_cannot_apply_is_told_in_the_apps_words_with_no_subject() {
     }
     assert!(seen, "the stop is logged");
     std::fs::remove_file(repo.path().join("five.txt")).unwrap();
+    writer.op_abort().await.unwrap();
+}
+
+// ----- fix round 3 -----
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_utf8_commit_squashed_into_a_message_not_stored_as_utf8_is_refused_by_the_core() {
+    let (repo, ids) = four();
+    repo.write("five.txt", b"five\n");
+    raw_commit(&repo, "", b"five \xe9t\xe9\n");
+    repo.write("six.txt", b"six\n");
+    repo.commit("six");
+    let from = RebaseFrom::Commit(ids[3].clone());
+    let l = list(&repo, from.clone());
+    // six (UTF-8) squashed into five; five itself is a plain Pick.
+    let mut p = plan(&l, from, &[Squash, Pick, Pick, Pick]);
+    p.lines[1].message = None;
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap_err().message, NOT_UTF8);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_fixup_stop_on_a_target_git_kept_is_continued_with_the_message_git_saves() {
+    let repo = TestRepo::new();
+    repo.write("base.txt", b"base\n");
+    repo.commit("base");
+    repo.write("t.txt", b"t\n");
+    let t = raw_commit(&repo, "encoding ISO-8859-2\n", b"t \xb1\n");
+    repo.write("t.txt", b"t\nx\n");
+    repo.commit("x");
+    repo.write("t.txt", b"t\nx\nf\n");
+    repo.commit("f");
+    let from = RebaseFrom::Commit(t);
+    let l = list(&repo, from.clone());
+    // Newest first: f, x, t. f becomes a Fixup moved onto t: x, f, t.
+    let mut p = plan(&l, from, &[Fixup, Pick, Pick]);
+    p.lines.swap(0, 1);
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    repo.write("t.txt", b"t\nf\n");
+    writer.conflict_mark_resolved("t.txt").await.unwrap();
+    let mut outcome = writer.op_continue().await.unwrap();
+    if outcome == OpOutcome::Conflicts {
+        repo.write("t.txt", b"t\nf\nx\n");
+        writer.conflict_mark_resolved("t.txt").await.unwrap();
+        outcome = writer.op_continue().await.unwrap();
+    }
+    assert_eq!(outcome, OpOutcome::Done);
+    // As a plain pick of t gives: its message converted to UTF-8, no `encoding` header.
+    assert_eq!(message(&repo, "HEAD~1"), "t \u{105}\n".as_bytes());
+    let object = repo.git(&["cat-file", "commit", "HEAD~1"]);
+    assert!(!object.contains("encoding"), "{object}");
+    assert_eq!(subjects(&repo, "HEAD~2"), ["x", "t ą"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn continue_with_unstaged_changes_says_git_stopped_the_rebase() {
+    let (repo, _, _) = conflicting();
+    let from = RebaseFrom::Onto("refs/heads/other".into());
+    let l = list(&repo, from.clone());
+    let p = plan(&l, from, &[Pick, Pick, Pick, Pick]);
+    let (writer, _) = repo.writer();
+    assert_eq!(run(&writer, &p).await.unwrap(), OpOutcome::Conflicts);
+    repo.write("two.txt", b"two resolved\n");
+    writer.conflict_mark_resolved("two.txt").await.unwrap();
+    repo.write("base.txt", b"changed, not staged\n");
+    let error = writer.op_continue().await.unwrap_err();
+    assert_eq!(
+        error.message,
+        "Git stopped the rebase. It is still in progress: continue or abort it."
+    );
+    repo.git(&["checkout", "--", "base.txt"]);
     writer.op_abort().await.unwrap();
 }

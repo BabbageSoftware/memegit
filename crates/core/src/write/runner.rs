@@ -685,26 +685,123 @@ fn child_env(
     env
 }
 
-/// `text` with the subject taken out of every line that is a commit summary as Git prints
-/// it (`[`, the branch and the short id, `] `, the subject) or that names a commit it
-/// could not apply (`could not apply `, the short id, `... `, the subject). Progress
-/// lines ended by `\r` count as lines.
+/// `text` with nothing of a commit's subject or message left in it: only the line forms
+/// Git prints during a rebase that carry no message text (progress, paths, its fixed
+/// advice) pass; a commit summary (`[branch id] subject`) and a commit Git could not apply
+/// (`could not apply id... subject`) keep what comes before the subject; any other line is
+/// [`HIDDEN_LINE`]. Lines end at `\n`; a `\r` inside one ends a piece of it, and after a
+/// piece that is cut or hidden the rest of the line goes too, so a subject holding a `\r`
+/// (or text that looks like one of Git's lines) cannot start a piece that passes.
 fn without_subjects(text: &str) -> String {
-    text.split_inclusive(['\n', '\r'])
-        .map(|line| {
-            let body = line.trim_end_matches(['\n', '\r']);
-            let end = &line[body.len()..];
-            if let (true, Some(at)) = (body.starts_with('['), body.find("] ")) {
-                return format!("{}]{end}", &body[..at]);
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let (body, end) = match line.strip_suffix('\n') {
+            Some(body) => (body, "\n"),
+            None => (line, ""),
+        };
+        for piece in body.split_inclusive('\r') {
+            let words = piece.trim_end_matches('\r');
+            match message_free(words) {
+                Some(kept) if kept.len() == words.len() => out.push_str(piece),
+                Some(kept) => {
+                    out.push_str(kept);
+                    break;
+                }
+                None => {
+                    out.push_str(HIDDEN_LINE);
+                    break;
+                }
             }
-            if let Some(at) = body.find("ould not apply ")
-                && let Some(dots) = body[at..].find("... ")
-            {
-                return format!("{}...{end}", &body[..at + dots]);
-            }
-            line.to_string()
-        })
-        .collect()
+        }
+        out.push_str(end);
+    }
+    out
+}
+
+/// What stands for a line of Git's output that may hold a message.
+const HIDDEN_LINE: &str = "(a line of Git's output that may hold a message: not shown)";
+
+/// The part of `line`, one line of Git's output during a rebase, that holds no commit
+/// message: all of it for a form known to hold none, what comes before the subject for a
+/// form that ends in one, `None` for any other line.
+fn message_free(line: &str) -> Option<&str> {
+    const WHOLE: [&str; 19] = [
+        "Auto-merging ",
+        "CONFLICT (",
+        "Removing ",
+        "\t",
+        "Successfully rebased and updated ",
+        "Aborting",
+        "error: The following untracked working tree files would be overwritten by ",
+        "error: Your local changes to the following files would be overwritten by ",
+        "Please move or remove them before you ",
+        "Please commit your changes or stash them before you ",
+        "error: cannot rebase: You have unstaged changes.",
+        "error: additionally, your index contains uncommitted changes.",
+        "error: Please commit or stash them.",
+        "error: could not commit staged changes.",
+        "error: gpg failed to sign the data",
+        "error: Committing is not possible because you have unmerged files.",
+        "fatal: Unable to create ",
+        "fatal: failed to write commit object",
+        " Date: ",
+    ];
+    const ADVICE: [&str; 10] = [
+        "Resolve all conflicts manually, mark them as resolved with",
+        "\"git add/rm <conflicted_files>\", then run \"git rebase --continue\".",
+        "You can instead skip this commit: run \"git rebase --skip\".",
+        "To abort and get back to the state before \"git rebase\", run \"git rebase --abort\".",
+        "Disable this message with \"git config set advice.mergeConflict false\"",
+        "Could not execute the todo command",
+        "It has been rescheduled; To edit the command before continuing, please",
+        "edit the todo list first:",
+        "    git rebase --edit-todo",
+        "    git rebase --continue",
+    ];
+    if line.is_empty() || WHOLE.iter().any(|w| line.starts_with(w)) {
+        return Some(line);
+    }
+    // Progress: `Rebasing (3/7)`.
+    if let Some(count) = line
+        .strip_prefix("Rebasing (")
+        .and_then(|l| l.strip_suffix(')'))
+        && count.chars().all(|c| c.is_ascii_digit() || c == '/')
+    {
+        return Some(line);
+    }
+    // A summary: `[detached HEAD 1ed56b0] subject`.
+    if line.starts_with('[')
+        && let Some(at) = line.find(']')
+    {
+        return Some(&line[..=at]);
+    }
+    // `error: could not apply 1ed56b0... subject`, `Stopped at 1ed56b0...  subject`.
+    for form in ["error: could not apply ", "Could not apply ", "Stopped at "] {
+        if line.starts_with(form)
+            && let Some(at) = line.find("...")
+        {
+            return Some(&line[..at + 3]);
+        }
+    }
+    if let Some(advice) = line.strip_prefix("hint:") {
+        let todo = advice
+            .trim_start()
+            .split_once(' ')
+            .is_some_and(|(command, id)| {
+                ["pick", "fixup", "reword", "drop"].contains(&command)
+                    && !id.is_empty()
+                    && id.chars().all(|c| c.is_ascii_hexdigit())
+            });
+        if advice.is_empty()
+            || todo
+            || advice
+                .strip_prefix(' ')
+                .is_some_and(|a| ADVICE.contains(&a))
+        {
+            return Some(line);
+        }
+    }
+    None
 }
 
 /// Whether the person set an SSH command of their own in the environment or the
@@ -1216,10 +1313,87 @@ mod tests {
         // A stop names the commit it could not apply, with its subject.
         assert_eq!(
             without_subjects(
-                "Auto-merging f\nerror: could not apply 1ed56b0... Secret subject\nhint: Resolve\nCould not apply 2ab34cd... Other words"
+                "Auto-merging f\nerror: could not apply 1ed56b0... Secret subject\nhint: Could not execute the todo command\nCould not apply 2ab34cd... Other words"
             ),
-            "Auto-merging f\nerror: could not apply 1ed56b0...\nhint: Resolve\nCould not apply 2ab34cd..."
+            "Auto-merging f\nerror: could not apply 1ed56b0...\nhint: Could not execute the todo command\nCould not apply 2ab34cd..."
         );
+        // A CR inside a subject does not start a line that passes.
+        assert_eq!(
+            without_subjects(
+                "Rebasing (2/5)\rerror: could not apply 1a2b3c4... Fix\rsecret words\n[detached HEAD 1a2b3c4] Typed\rAuto-merging rest\n"
+            ),
+            "Rebasing (2/5)\rerror: could not apply 1a2b3c4...\n[detached HEAD 1a2b3c4]\n"
+        );
+        // Anything not known to hold no message is replaced.
+        assert_eq!(
+            without_subjects("hint:     pick 1ed56b0\nhint: typed words\nsome hook said this\n"),
+            format!("hint:     pick 1ed56b0\n{HIDDEN_LINE}\n{HIDDEN_LINE}\n")
+        );
+    }
+
+    /// For random subjects and messages built from bytes that could fool a filter (CR,
+    /// other control characters, the words it keys on), run through the output Git prints
+    /// in a rebase, no secret run of 4 or more characters is left.
+    #[test]
+    fn no_run_of_a_subject_or_message_passes_whatever_it_holds() {
+        let mut seed: u64 = 11;
+        let mut next = |n: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        // Secret runs use letters none of Git's forms contain together.
+        const TRAPS: [&str; 14] = [
+            "\r",
+            "\t",
+            "\x01",
+            "\x1b[2K",
+            " ",
+            "] ",
+            "... ",
+            "...",
+            "error: could not apply ",
+            "Auto-merging ",
+            "hint: ",
+            "Rebasing (1/2)",
+            "[detached HEAD 1a2b3c4] ",
+            "\r\t",
+        ];
+        for _ in 0..2000 {
+            let mut secrets = Vec::new();
+            let mut subject = String::new();
+            for _ in 0..1 + next(6) {
+                if next(2) == 0 {
+                    let run: String = (0..4 + next(5))
+                        .map(|_| ['q', 'z', 'j', 'w', 'k', 'v'][next(6)])
+                        .collect();
+                    subject.push_str(&run);
+                    secrets.push(run);
+                } else {
+                    subject.push_str(TRAPS[next(TRAPS.len())]);
+                }
+            }
+            let shapes = [
+                format!(
+                    "[detached HEAD 1ed56b0] {subject}\n Date: Mon\n 1 file changed, 1 insertion(+)\n"
+                ),
+                format!(
+                    "Rebasing (2/5)\rRebasing (3/5)\rerror: could not apply 1ed56b0... {subject}\nhint: Resolve all conflicts manually, mark them as resolved with\n"
+                ),
+                format!(
+                    "Auto-merging a b\nCONFLICT (content): Merge conflict in a b\nCould not apply 1ed56b0... {subject}\n"
+                ),
+                format!("Stopped at 1ed56b0...  {subject}\n"),
+                format!("[main 1ed56b0] {subject}\n"),
+            ];
+            for shape in shapes {
+                let shown = without_subjects(&shape);
+                for secret in &secrets {
+                    assert!(!shown.contains(secret.as_str()), "{shape:?} gave {shown:?}");
+                }
+            }
+        }
     }
 
     #[test]
