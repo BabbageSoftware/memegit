@@ -7,7 +7,8 @@
  * failed, its own sentence and `Try again`.
  *
  * Keys in the field: Down and Up move through the entries listed, Enter chooses or
- * unchooses the one marked, Backspace in an empty field removes the last chip. A click
+ * unchooses the one marked, Backspace in an empty field removes the last chip, Escape
+ * closes the list (the dialog lets it through to the field while a list is open). A click
  * on an entry does the same as Enter. Past the limit nothing more can be chosen: the
  * entries not chosen are marked disabled. In a single picker, choosing replaces.
  *
@@ -79,6 +80,7 @@ export function Picker<T>({ label, placeholder, state, failed, onRetry, nameOf, 
       const entry = shown[marked];
       if (entry !== undefined) toggle(nameOf(entry));
     } else if (e.key === "Backspace" && filter === "" && chosen.length > 0) onChange(chosen.slice(0, -1));
+    else if (e.key === "Escape" && listed) setOpen(false);
     else return;
     e.preventDefault();
   }

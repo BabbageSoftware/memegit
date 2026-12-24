@@ -20,10 +20,11 @@ use memegit_core::write::progress::Progress;
 use memegit_core::{CoreError, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
+use tauri_specta::Event;
 
 use super::remote::after_push;
 use super::repo::off_main;
-use crate::events::op_progress;
+use crate::events::{PrCreateSending, op_progress};
 use crate::state::{AppState, Pulls, RepoId};
 
 /// The most characters of a title.
@@ -49,6 +50,25 @@ pub enum PrEntry {
     SignIn,
     /// The account lacks the `repo` permission.
     ConnectAgain,
+}
+
+/// How the account stands for pull requests, for the entry's words: three plain values,
+/// nothing of the account's own.
+#[derive(Serialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrAccount {
+    /// An account that can list is signed in.
+    Ready,
+    /// No account is signed in (or sign-in is not set up in this build).
+    SignIn,
+    /// The account lacks the `repo` permission.
+    ConnectAgain,
+}
+
+/// What [`pr_refresh`] answers: the open pull requests, and how the account stands.
+#[derive(Serialize, specta::Type)]
+pub struct PrRefresh {
+    pub account: PrAccount,
+    pub open: Vec<OpenPull>,
 }
 
 /// A picker's list: at most 1,000 entries; `capped` when there were more.
@@ -137,7 +157,9 @@ pub async fn pr_labels(app: AppHandle, id: RepoId) -> Result<PickList<Label>> {
 
 /// Creates the pull request `input` describes from repository `id`'s current branch,
 /// pushing it first when `input.push` (operation `op_id`, which `op_cancel` stops while
-/// it pushes). The error's message is the sentence to show.
+/// it pushes). [`PrCreateSending`] tells when the push has ended (or there is none) and
+/// the first request to GitHub is about to be made. The error's message is the sentence
+/// to show.
 #[tauri::command]
 pub async fn pr_create(
     app: AppHandle,
@@ -146,22 +168,35 @@ pub async fn pr_create(
     input: PrInput,
     op_id: String,
 ) -> Result<PrOutcome> {
-    create(&state, id, input, &op_id, op_progress(&app, &op_id), |ok| {
-        after_push(&app, id, ok)
-    })
+    let sending = PrCreateSending {
+        id,
+        op_id: op_id.clone(),
+    };
+    create(
+        &state,
+        id,
+        input,
+        &op_id,
+        op_progress(&app, &op_id),
+        |ok| after_push(&app, id, ok),
+        || {
+            // Only fails once the window is gone.
+            let _ = sending.emit(&app);
+        },
+    )
     .await
 }
 
-/// The open pull requests from repository `id`'s current branch, held for opening.
-/// Empty, with no request, when no account that can list is signed in, the active
-/// remote is not a GitHub repository, HEAD is on no branch or the branch is not on the
-/// remote; empty after a `401`, which drops the sign-in. `Err` for any other failure, so
+/// The open pull requests from repository `id`'s current branch, held for opening, and
+/// how the account stands (no request for that). Empty, with no request, when no
+/// account that can list is signed in, the active remote is not a GitHub repository,
+/// HEAD is on no branch or the branch is not on the remote; empty after a `401`, which drops the sign-in. `Err` for any other failure, so
 /// what is shown stays. While a request is in flight for the same owner, repository and
 /// branch, no second is made and what is held now is the answer; for others, the request
 /// is made at once, and the late answer for the old ones is dropped.
 #[tauri::command]
-pub async fn pr_refresh(app: AppHandle, id: RepoId) -> Result<Vec<OpenPull>> {
-    off_main(app, move |state| refresh(state, id)).await
+pub async fn pr_refresh(app: AppHandle, id: RepoId) -> Result<PrRefresh> {
+    off_main(app, move |state| refreshed(state, id)).await
 }
 
 /// Opens pull request `number` of repository `id` in the browser: only one held for the
@@ -171,12 +206,20 @@ pub async fn pr_open(app: AppHandle, id: RepoId, number: u32) -> Result<()> {
     off_main(app, move |state| open(state, id, number)).await
 }
 
+/// How the account stands now; reads what the account holds, no request.
+fn standing(state: &AppState) -> PrAccount {
+    match state.github().signed_in() {
+        None => PrAccount::SignIn,
+        Some(s) if !s.can_list => PrAccount::ConnectAgain,
+        Some(_) => PrAccount::Ready,
+    }
+}
+
 fn entry(state: &AppState, id: RepoId) -> Result<PrEntry> {
-    let Some(signed) = state.github().signed_in() else {
-        return Ok(PrEntry::SignIn);
-    };
-    if !signed.can_list {
-        return Ok(PrEntry::ConnectAgain);
+    match standing(state) {
+        PrAccount::SignIn => return Ok(PrEntry::SignIn),
+        PrAccount::ConnectAgain => return Ok(PrEntry::ConnectAgain),
+        PrAccount::Ready => {}
     }
     Ok(match context(state, id)? {
         Ok(ctx) => PrEntry::Ready(ctx.prepare),
@@ -210,6 +253,15 @@ fn problem_error(problem: PullProblem, branch: &str, target: &str) -> CoreError 
 
 fn refusal(message: &str) -> CoreError {
     CoreError::new(ErrorKind::Internal, message)
+}
+
+/// [`refresh`], with how the account stands once it is done (a `401` met has dropped it).
+fn refreshed(state: &AppState, id: RepoId) -> Result<PrRefresh> {
+    let open = refresh(state, id)?;
+    Ok(PrRefresh {
+        account: standing(state),
+        open,
+    })
 }
 
 fn refresh(state: &AppState, id: RepoId) -> Result<Vec<OpenPull>> {
@@ -356,7 +408,8 @@ fn checked(input: &PrInput, own: Option<&str>) -> Result<Chosen> {
 
 /// The body of [`pr_create`], in the design's order (Part 3): the checks, the fresh look
 /// in the write turn, the push, then the requests outside the turn on a blocking thread.
-/// `after_push` hears whether a push it made succeeded. The log gets one entry once the
+/// `after_push` hears whether a push it made succeeded; `sending`, once the push has
+/// ended well (or with none) and the look after it passed, just before the first request. The log gets one entry once the
 /// fresh look has passed, however it ends.
 pub(crate) async fn create(
     state: &AppState,
@@ -365,6 +418,7 @@ pub(crate) async fn create(
     op_id: &str,
     on_progress: impl Fn(Progress) + Send + 'static,
     after_push: impl FnOnce(bool),
+    sending: impl FnOnce(),
 ) -> Result<PrOutcome> {
     let github = state.github();
     let signed = {
@@ -448,6 +502,7 @@ pub(crate) async fn create(
     }
 
     // 3 to 5, outside the turn and off the async threads.
+    sending();
     let repo = ctx.repo.clone();
     let head = ctx.prepare.remote_branch.clone();
     let target = input.target.clone();
@@ -700,6 +755,8 @@ mod tests {
         id: RepoId,
         heard: Arc<Mutex<Vec<OpLogEntry>>>,
         store: Arc<MemoryStore>,
+        /// How many times a create said its requests begin.
+        told: Arc<Mutex<u32>>,
     }
 
     /// A store the test can look into after the account owns its copy.
@@ -748,6 +805,7 @@ mod tests {
             id,
             heard,
             store,
+            told: Arc::new(Mutex::new(0)),
         }
     }
 
@@ -785,6 +843,7 @@ mod tests {
             OP,
             move |x| p.lock().unwrap().push(x),
             |ok| pushed = Some(ok),
+            || *a.told.lock().unwrap() += 1,
         ));
         let progress = progress.lock().unwrap().clone();
         (result, progress, pushed)
@@ -999,6 +1058,8 @@ mod tests {
         assert_eq!(entries[0].output, CHANGED);
         assert_eq!(entries[0].exit_code, None);
         assert_eq!(a.state.running_ops(), 0);
+        // No request was begun, so none was told.
+        assert_eq!(*a.told.lock().unwrap(), 0);
     }
 
     #[test]
@@ -1019,6 +1080,66 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].output, err.message);
         assert_eq!(entries[0].exit_code, None);
+        assert_eq!(*a.told.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn the_requests_are_told_once_the_push_has_ended_and_before_the_first() {
+        let server = TestServer::start(vec![
+            json_reply(201, json!({ "number": 1 })),
+            json_reply(201, json!({ "number": 2 })),
+        ]);
+        let repos = Repos::new();
+        repos.commit("One more");
+        let local = repos.at(&["rev-parse", "feature"]);
+        let a = app(&repos, Account::Signed, &server.base);
+        // Where the remote's branch is, and how many requests were made, when told.
+        let told = Mutex::new(Vec::new());
+        let mut pushed = None;
+        let result = rt().block_on(create(
+            &a.state,
+            a.id,
+            input(true),
+            OP,
+            |_| {},
+            |ok| pushed = Some(ok),
+            || {
+                told.lock()
+                    .unwrap()
+                    .push((repos.pushed("feature"), server.seen().len()))
+            },
+        ));
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(pushed, Some(true));
+        assert_eq!(*told.lock().unwrap(), [(local.clone(), 0)]);
+        assert_eq!(server.seen().len(), 1);
+
+        // Without a push, told before the first request all the same.
+        let told = Mutex::new(Vec::new());
+        let result = rt().block_on(create(
+            &a.state,
+            a.id,
+            input(false),
+            OP,
+            |_| {},
+            |_| panic!("no push"),
+            || told.lock().unwrap().push(server.seen().len()),
+        ));
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(*told.lock().unwrap(), [1]);
+        assert_eq!(server.seen().len(), 2);
+    }
+
+    #[test]
+    fn the_event_that_the_requests_begin_carries_the_repository_and_the_operation_only() {
+        let event = PrCreateSending {
+            id: RepoId(7),
+            op_id: OP.into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            json!({ "id": 7, "op_id": OP })
+        );
     }
 
     #[test]
@@ -1308,6 +1429,47 @@ mod tests {
     }
 
     #[test]
+    fn the_refresh_says_how_the_account_stands() {
+        let server = TestServer::start(vec![json_reply(200, json!([pull(4, "main")]))]);
+        let repos = Repos::new();
+        for account in [Account::None, Account::NotSetUp] {
+            let a = app(&repos, account, &server.base);
+            let got = refreshed(&a.state, a.id).unwrap();
+            assert_eq!((got.account, got.open.len()), (PrAccount::SignIn, 0));
+        }
+        let a = app(&repos, Account::CannotList, &server.base);
+        let got = refreshed(&a.state, a.id).unwrap();
+        assert_eq!((got.account, got.open.len()), (PrAccount::ConnectAgain, 0));
+        // Neither asked GitHub.
+        assert!(server.seen().is_empty());
+        // Said as well where there is no pull request to look for (HEAD detached).
+        repos.at(&["checkout", "-q", "--detach"]);
+        assert_eq!(
+            refreshed(&a.state, a.id).unwrap().account,
+            PrAccount::ConnectAgain
+        );
+        repos.at(&["checkout", "-q", "feature"]);
+        let a = app(&repos, Account::Signed, &server.base);
+        let got = refreshed(&a.state, a.id).unwrap();
+        assert_eq!((got.account, got.open.len()), (PrAccount::Ready, 1));
+        // Three plain values, nothing of the account's.
+        assert_eq!(
+            serde_json::to_value(&got).unwrap()["account"],
+            json!("Ready")
+        );
+    }
+
+    #[test]
+    fn a_refresh_met_by_a_401_says_sign_in() {
+        let bad = json_reply(401, json!({ "message": "Bad credentials" }));
+        let server = TestServer::start(vec![bad]);
+        let repos = Repos::new();
+        let a = app(&repos, Account::Signed, &server.base);
+        let got = refreshed(&a.state, a.id).unwrap();
+        assert_eq!((got.account, got.open.len()), (PrAccount::SignIn, 0));
+    }
+
+    #[test]
     fn a_401_drops_the_sign_in() {
         let bad = || json_reply(401, json!({ "message": "Bad credentials" }));
         let repos = Repos::new();
@@ -1571,7 +1733,7 @@ mod tests {
         let (base, asked, release) = gated(json_reply(201, json!({ "number": 5 })));
         let a = app(&repos, Account::Signed, &base);
         let result = rt().block_on(async {
-            let create = create(&a.state, a.id, input(false), OP, |_| {}, |_| {});
+            let create = create(&a.state, a.id, input(false), OP, |_| {}, |_| {}, || {});
             let close = async {
                 tokio::task::spawn_blocking(move || asked.recv().unwrap())
                     .await

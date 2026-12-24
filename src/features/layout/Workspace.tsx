@@ -69,7 +69,7 @@ import { useDropTarget, type DragSource, type DropAt } from "../drag/drag";
 import { DropMenu } from "../drag/DropMenu";
 import { loadPriority, usePriority } from "../priority/priority";
 import { PriorityDialog } from "../priority/PriorityDialog";
-import { learnAccount, openCreatePull } from "../pulls/entry";
+import { openCreatePull } from "../pulls/entry";
 import { RebaseDialog } from "../rebase/RebaseDialog";
 import { WorkingRow } from "../working/WorkingRow";
 import type { CommitTarget, DialogRequest, Watch, Workbench } from "../refs/actions";
@@ -638,11 +638,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       {dialog?.kind === "GithubConnect" && (
         <Suspense fallback={null}>
           <ConnectDialog
-            onConnected={() => {
-              // What the account can do is asked again when the entry is next chosen.
-              learnAccount(null);
-              setDialog(null);
-            }}
+            onConnected={() => setDialog(null)}
             onClose={() => setDialog(null)}
           />
         </Suspense>

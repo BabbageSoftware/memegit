@@ -7,10 +7,11 @@
  * Building an entry costs nothing: no command, no request. Its disabled reasons come from
  * what the interface already holds: the references (`Check out a branch first.` when HEAD
  * is on no branch with commits; `The active remote is not a GitHub repository.` when there
- * is no active remote or its address is not on `github.com`) and the write gate. Whether
- * an account is signed in is not held anywhere in the interface, and reading it would read
- * the Keychain: so the entry reads as the last `prEntry` answer said (`Sign in to GitHub
- * to create pull requests…`, `Connect GitHub again to create pull requests…`), and
+ * is no active remote or its address is not on `github.com`) and the write gate. How the
+ * account stands is what the pull requests store last heard from the core (`accountStanding`,
+ * told with each chip refresh): `Sign in to GitHub to create pull requests…` with no
+ * account, `Connect GitHub again to create pull requests…` with one that lacks the
+ * permission, `Create pull request…` with an able one or before the first answer.
  * `prEntry`, asked when the entry is chosen, has the last word.
  *
  * Another branch's entry is offered on a local branch only when a branch of the active
@@ -28,22 +29,9 @@ import type { RefTarget } from "../refs/RefMenu";
 import { remoteOf } from "../refs/remoteOf";
 import { hostOf } from "../remotes/host";
 import { CHECK_OUT_FIRST, CONNECT_AGAIN_ENTRY, CREATE_ENTRY, createFromInto, NOT_GITHUB, SIGN_IN_ENTRY } from "./pullText";
+import { accountStanding, learnStanding } from "./store";
 
 export const ENTRY_ID = "github.createPullRequest";
-
-/** What the last `prEntry` answer said of the account; null before one, or since a sign-in. */
-type Account = "SignIn" | "ConnectAgain" | "Ready" | null;
-let account: Account = null;
-
-/** The account as the core last said; the sign-in dialog clears it once an account connects. */
-export function learnAccount(next: Account): void {
-  account = next;
-}
-
-/** Tests only. */
-export function resetAccountForTests(): void {
-  account = null;
-}
 
 /** The current branch's name; null when HEAD is detached or unborn. */
 function currentBranch(refs: Refs_Serialize | null): string | null {
@@ -103,6 +91,7 @@ export function pullEntry(bench: Workbench, target: RefTarget | null, busy: stri
   const own = target === null || (target.kind === "Local" && (target.isHead || target.name === currentBranch(refs)));
   const into = own ? null : target && intoOf(refs, target);
   if (!own && into === null) return null;
+  const account = accountStanding();
   const signIn = account === "SignIn" || account === "ConnectAgain";
   return {
     kind: "run",
@@ -125,11 +114,12 @@ export function openCreatePull(bench: Workbench, target?: string): void {
   commands.prEntry(bench.repoId).then(
     (entry) => {
       if (entry === "SignIn" || entry === "ConnectAgain") {
-        learnAccount(entry);
+        learnStanding(entry);
         bench.openDialog({ kind: "GithubConnect" });
         return;
       }
-      learnAccount("Ready");
+      // The core looks at the account first: anything else means an able one.
+      learnStanding("Ready");
       if ("Disabled" in entry && entry.Disabled !== undefined) {
         notifyError({ kind: "Internal", message: REASON[entry.Disabled], detail: null });
         return;

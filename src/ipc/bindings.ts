@@ -553,19 +553,21 @@ export const commands = {
 	/**
 	 * Creates the pull request `input` describes from repository `id`'s current branch,
 	 * pushing it first when `input.push` (operation `op_id`, which `op_cancel` stops while
-	 * it pushes). The error's message is the sentence to show.
+	 * it pushes). [`PrCreateSending`] tells when the push has ended (or there is none) and
+	 * the first request to GitHub is about to be made. The error's message is the sentence
+	 * to show.
 	 */
 	prCreate: (id: RepoId, input: PrInput, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<PrOutcome>("pr_create", { id, input, opId }, options),
 	/**
-	 * The open pull requests from repository `id`'s current branch, held for opening.
-	 * Empty, with no request, when no account that can list is signed in, the active
-	 * remote is not a GitHub repository, HEAD is on no branch or the branch is not on the
-	 * remote; empty after a `401`, which drops the sign-in. `Err` for any other failure, so
+	 * The open pull requests from repository `id`'s current branch, held for opening, and
+	 * how the account stands (no request for that). Empty, with no request, when no
+	 * account that can list is signed in, the active remote is not a GitHub repository,
+	 * HEAD is on no branch or the branch is not on the remote; empty after a `401`, which drops the sign-in. `Err` for any other failure, so
 	 * what is shown stays. While a request is in flight for the same owner, repository and
 	 * branch, no second is made and what is held now is the answer; for others, the request
 	 * is made at once, and the late answer for the old ones is dropped.
 	 */
-	prRefresh: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<OpenPull_Serialize[]>("pr_refresh", { id }, options),
+	prRefresh: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PrRefresh_Serialize>("pr_refresh", { id }, options),
 	/**
 	 * Opens pull request `number` of repository `id` in the browser: only one held for the
 	 * current branch, owner and repository as they are now.
@@ -581,6 +583,7 @@ export const events = {
 	graphProgress: makeEvent<GraphProgress_Serialize, GraphProgress_Deserialize>("graph-progress"),
 	opLogAdded: makeEvent<OpLogAdded_Serialize, OpLogAdded_Deserialize>("op-log-added"),
 	opProgress: makeEvent<OpProgress_Serialize, OpProgress_Deserialize>("op-progress"),
+	prCreateSending: makeEvent<PrCreateSending, PrCreateSending>("pr-create-sending"),
 	promptRequested: makeEvent<PromptRequested_Serialize, PromptRequested_Deserialize>("prompt-requested"),
 	promptWithdrawn: makeEvent<PromptWithdrawn, PromptWithdrawn>("prompt-withdrawn"),
 	repoChanged: makeEvent<RepoChanged, RepoChanged>("repo-changed"),
@@ -1976,6 +1979,28 @@ export type PickList<T> = {
 	capped: boolean,
 };
 
+/**
+ *  How the account stands for pull requests, for the entry's words: three plain values,
+ *  nothing of the account's own.
+ */
+export type PrAccount = 
+/**  An account that can list is signed in. */
+"Ready" | 
+/**  No account is signed in (or sign-in is not set up in this build). */
+"SignIn" | 
+/**  The account lacks the `repo` permission. */
+"ConnectAgain";
+
+/**
+ *  Create `op_id` of repository `id` has ended its push (or had none) and is about to
+ *  make its first request to GitHub: the dialog reads `Creating…` from now on. Nothing
+ *  else of the create is told.
+ */
+export type PrCreateSending = {
+	id: RepoId,
+	op_id: string,
+};
+
 /**  What the entry to create a pull request offers now. */
 export type PrEntry = PrEntry_Serialize | PrEntry_Deserialize;
 
@@ -2091,6 +2116,21 @@ export type PrPrepare_Serialize = {
 	 *  at most 256 characters.
 	 */
 	title: string,
+};
+
+/**  What [`pr_refresh`] answers: the open pull requests, and how the account stands. */
+export type PrRefresh = PrRefresh_Serialize | PrRefresh_Deserialize;
+
+/**  What [`pr_refresh`] answers: the open pull requests, and how the account stands. */
+export type PrRefresh_Deserialize = {
+	account: PrAccount,
+	open: OpenPull_Deserialize[],
+};
+
+/**  What [`pr_refresh`] answers: the open pull requests, and how the account stands. */
+export type PrRefresh_Serialize = {
+	account: PrAccount,
+	open: OpenPull_Serialize[],
 };
 
 /**

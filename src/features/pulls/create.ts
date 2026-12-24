@@ -6,11 +6,11 @@
  * With a push first, the push is the repository's one write (`runWrite`, labelled
  * `Pushing BRANCH`): its operation id is the one `prCreate` is given, so Cancel (the
  * dialog's, and the running band's) sends `op_cancel` for the push as any push's Cancel
- * does. The core does not say when the push inside `prCreate` ends and the requests to
- * GitHub begin; it does tell the references changed right after a push ends, done or not
- * (`after_push`). So the push phase, and the gate, end at the first references change of
- * the repository after the create was sent, or when the create settles, whichever is
- * first: no other write waits on GitHub. Without a push nothing holds the gate (the core's
+ * does. The core says when the push inside `prCreate` has ended and the requests to
+ * GitHub begin (`PrCreateSending`, with the create's operation id). So the push phase,
+ * and the gate, end on that event for this create, or when the create settles, whichever
+ * is first: no other write waits on GitHub, and no other change of the repository (an
+ * automatic fetch ending) ends them early. Without a push nothing holds the gate (the core's
  * fresh look takes the repository's turn by itself) and the phase is the requests' at once.
  *
  * After a pull request exists (`Created`, `OpenUnread`): a notification with `Open on
@@ -22,13 +22,12 @@
  */
 import { commands, type PrInput, type PrOutcome, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
-import { onRepoChanged } from "../../ipc/events";
+import { onPrCreateSending } from "../../ipc/events";
 import { notifyBusy } from "../layout/gatedWrite";
 import { runWrite } from "../layout/writeGate";
 import { notifyError, notifyInfo, type NoticeAction } from "../oplog/Notice";
 import { addNotification } from "../notify/store";
 import { newOpId } from "../remotes/ops";
-import { learnAccount } from "./entry";
 import {
   alreadyOpen,
   created,
@@ -40,7 +39,7 @@ import {
   REFUSED,
   SIGN_IN_AGAIN,
 } from "./pullText";
-import { heldPulls, refreshPulls, setPulls } from "./store";
+import { heldPulls, learnStanding, refreshPulls, setPulls } from "./store";
 
 export type Phase = "pushing" | "creating";
 
@@ -99,7 +98,7 @@ export function createPull(repoId: RepoId, input: PrInput, key: string | null, o
         const err = toCoreError(e);
         if (err.kind === "Cancelled") return { kind: "cancelled" } as const;
         if (err.message === alreadyOpen(input.branch, input.target) || err.message === REFUSED) refreshPulls(repoId);
-        if (err.message === SIGN_IN_AGAIN) learnAccount("SignIn");
+        if (err.message === SIGN_IN_AGAIN) learnStanding("SignIn");
         return { kind: "refused", message: err.message } as const;
       },
     );
@@ -122,9 +121,7 @@ export function createPull(repoId: RepoId, input: PrInput, key: string | null, o
       endPush();
       onPhase("creating");
     };
-    const stop = onRepoChanged(repoId, (scopes) => {
-      if (scopes.includes("Refs")) end();
-    });
+    const stop = onPrCreateSending(repoId, opId, end);
     call = commands.prCreate(repoId, input, opId);
     call.then(end, end);
     return pushEnded;

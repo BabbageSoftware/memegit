@@ -5,14 +5,14 @@
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
-import type { OpenPull_Serialize, Refs_Serialize } from "../../ipc/bindings";
+import type { OpenPull_Serialize, PrRefresh_Serialize, Refs_Serialize } from "../../ipc/bindings";
 
-type Answer = { resolve: (p: OpenPull_Serialize[]) => void; reject: (e: unknown) => void };
+type Answer = { resolve: (p: PrRefresh_Serialize) => void; reject: (e: unknown) => void };
 const answers = vi.hoisted(() => ({ list: [] as Answer[] }));
 const commands = vi.hoisted(() => ({
   prRefresh: vi.fn(
     (_id: number) =>
-      new Promise<OpenPull_Serialize[]>((resolve, reject) => {
+      new Promise<PrRefresh_Serialize>((resolve, reject) => {
         answers.list.push({ resolve, reject });
       }),
   ),
@@ -113,7 +113,7 @@ const flush = () => act(async () => {});
 async function answer(pulls: OpenPull_Serialize[], at = 0) {
   const [a] = answers.list.splice(at, 1);
   if (!a) throw new Error("no request is waiting");
-  await act(async () => a.resolve(pulls));
+  await act(async () => a.resolve({ account: "Ready", open: pulls }));
 }
 
 async function fail() {
@@ -332,7 +332,7 @@ test("a fetch by hand that tells its new status asks once, not twice", async () 
   await answer([]);
   // Answered at once, so a second request would not be held back by the first.
   const waiting = commands.prRefresh.getMockImplementation()!;
-  commands.prRefresh.mockImplementation(() => Promise.resolve([]));
+  commands.prRefresh.mockImplementation(() => Promise.resolve({ account: "Ready", open: [] }));
   onTestFinished(() => void commands.prRefresh.mockImplementation(waiting));
   commands.fetch.mockImplementationOnce(async () => {
     // The core tells the fetch's status before the command answers.

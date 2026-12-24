@@ -87,5 +87,5 @@ export function resetBindings(): void {
   // Asked for by a menu for the item with the focus.
   commands.forecast.mockResolvedValue("Unknown");
   // Asked for by the pull request chips once a branch and an active remote are known: none open.
-  commands.prRefresh.mockResolvedValue([]);
+  commands.prRefresh.mockResolvedValue({ account: "Ready", open: [] });
 }

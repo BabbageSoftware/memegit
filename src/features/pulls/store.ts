@@ -28,6 +28,14 @@
  * lost. One for a new key is made at once, not held back by the old key's. A late answer
  * for another key, or for a repository dropped, is dropped.
  *
+ * Each answer also says how the account stands (`PrAccount`: able, no account, or one
+ * that lacks the permission), held once for the app, since the account is one: the
+ * entry reads it when a menu or the palette is built, with no call. Null before the
+ * first answer, and again from the moment the account changes (`refreshAllPulls`, which
+ * a sign-in and a sign-out call) until an answer asked for since says how it stands; an
+ * answer asked for before is not taken for it. `prEntry`, asked when the entry is
+ * chosen, and a create refused as signed out tell it too (`learnStanding`).
+ *
  * A failed refresh keeps what is held for the same key and is not reported: the design's
  * stated exception to the interface's error pattern (the chip is a convenience; a notice
  * at every failure would be worse than a chip briefly stale). The core takes a 401 through
@@ -37,7 +45,7 @@
  * first key on, which comes from a references read after the first paint.
  */
 import { useCallback, useSyncExternalStore } from "react";
-import { commands, type OpenPull, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
+import { commands, type OpenPull, type PrAccount, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { subscribeFetched } from "../remotes/autoFetch";
 import { remoteOps, subscribeOps } from "../remotes/ops";
 
@@ -62,6 +70,22 @@ type Entry = {
 const entries = new Map<RepoId, Entry>();
 const listeners = new Map<RepoId, Set<() => void>>();
 
+/** How the account stands, as the core last said; null before an answer, or since it changed. */
+let standing: PrAccount | null = null;
+/** Counts what was learned or cleared: an answer asked for before then is not taken for `standing`. */
+let standingAge = 0;
+
+/** How the account stands for pull requests, as last heard; null when not known. No call. */
+export function accountStanding(): PrAccount | null {
+  return standing;
+}
+
+/** The account stands as `next` (null: not known); answers asked for before this are not taken. */
+export function learnStanding(next: PrAccount | null): void {
+  standing = next;
+  standingAge++;
+}
+
 /** The key of `refs`: `${activeRemote}\n${address}\n${branch}`; null with no branch or no active remote. */
 export function pullsKey(refs: Refs_Serialize): string | null {
   const head = refs.head;
@@ -84,6 +108,7 @@ function hold(repoId: RepoId, e: Entry, pulls: readonly OpenPull[]) {
 
 function ask(repoId: RepoId, e: Entry, key: string) {
   const flight: Flight = { key };
+  const age = standingAge;
   e.flight = flight;
   e.again = false;
   // A microtask later: never inside a render or an event's handler, and a command missing
@@ -91,8 +116,9 @@ function ask(repoId: RepoId, e: Entry, key: string) {
   Promise.resolve()
     .then(() => commands.prRefresh(repoId))
     .then(
-      (pulls) => {
-        if (entries.get(repoId) === e && e.key === key) hold(repoId, e, pulls);
+      (answer) => {
+        if (age === standingAge) standing = answer.account;
+        if (entries.get(repoId) === e && e.key === key) hold(repoId, e, answer.open);
       },
       // Not reported: see the header.
       () => {},
@@ -120,8 +146,12 @@ export function refreshPulls(repoId: RepoId): void {
   ask(repoId, e, e.key);
 }
 
-/** Asks again for every repository with a key: an account signed in. */
+/**
+ * The account changed (signed in, or seen signed out): how it stands is not known until
+ * an answer says, and every repository with a key is asked again.
+ */
 export function refreshAllPulls(): void {
+  learnStanding(null);
   for (const repoId of [...entries.keys()]) refreshPulls(repoId);
 }
 
@@ -216,4 +246,5 @@ export function resetPullsForTests(): void {
   running.clear();
   entries.clear();
   listeners.clear();
+  learnStanding(null);
 }

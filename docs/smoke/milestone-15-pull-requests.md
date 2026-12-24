@@ -37,15 +37,17 @@ At the end, delete the throwaway repository on GitHub and `~/memegit-smoke-15`.
 ## Part 1. Starting it
 
 1. [ ] In Settings, GitHub, press `Disconnect` if connected. Close Settings. Open the
-   palette (Cmd+K) and type `pull request`. **See** `Create pull request…`. Choose it.
-   **See** the `Connect to GitHub` dialog, and nothing else. Press `Cancel`.
-2. [ ] Open the palette again and type `pull request`. **See** `Sign in to GitHub to
-   create pull requests…` in place of `Create pull request…`. Choose it, and connect. **See**
-   the dialog close by itself and no other dialog open.
-3. [ ] Signed in with an account without the `repo` permission (see "You need"), choose
-   `Create pull request…`. **See** the `Connect to GitHub` dialog (the same `Connect again`
-   the Settings section offers). Cancel it. **See** the palette's entry now read `Connect
-   GitHub again to create pull requests…`. Connect again with the permission.
+   palette (Cmd+K) and type `pull request`. **See** `Sign in to GitHub to create pull
+   requests…` (not `Create pull request…`), without having chosen it. Choose it. **See** the
+   `Connect to GitHub` dialog, and nothing else. Press `Cancel`.
+2. [ ] Open Settings, GitHub, and connect from there. Close Settings. Open the palette
+   and type `pull request`. **See** `Create pull request…`, without having chosen the
+   entry since connecting.
+3. [ ] Signed in with an account without the `repo` permission (see "You need"), open the
+   palette and type `pull request`. **See** `Connect GitHub again to create pull
+   requests…`, without having chosen it. Choose it. **See** the `Connect to GitHub` dialog
+   (the same `Connect again` the Settings section offers). Connect again with the
+   permission. **See** the palette's entry read `Create pull request…`.
 4. [ ] Right-click `main` (the current branch) in the left panel. **See** `Create pull
    request…` after `Push main`. Right-click its label in the graph. **See** the same entry.
 5. [ ] Right-click `develop` under the remote `origin`. **See** `Create pull request from

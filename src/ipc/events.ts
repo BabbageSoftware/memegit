@@ -37,6 +37,13 @@ export function onRepoChanged(id: RepoId, cb: (scopes: ChangeScope[]) => void): 
   }));
 }
 
+/** Calls `cb` when create `opId` of repository `id` has ended its push and begins its requests. */
+export function onPrCreateSending(id: RepoId, opId: string, cb: () => void): Unlisten {
+  return listen(events.prCreateSending.listen(({ payload }) => {
+    if (payload.id === id && payload.op_id === opId) cb();
+  }));
+}
+
 /** Calls `cb` when repository `id`'s folder disappears. */
 export function onRepoGone(id: RepoId, cb: () => void): Unlisten {
   return listen(events.repoGone.listen(({ payload }) => {

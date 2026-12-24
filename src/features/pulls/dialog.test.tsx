@@ -19,7 +19,7 @@ const commands = vi.hoisted(() => ({
   prLabels: vi.fn((_id: number) => new Promise<PickList<Label_Serialize>>((resolve, reject) => pending.labels.push({ resolve, reject }))),
   prCreate: vi.fn((_id: number, _input: unknown, _op: string) => new Promise<PrOutcome>((resolve, reject) => pending.creates.push({ resolve, reject }))),
   prOpen: vi.fn((_id: number, _n: number) => Promise.resolve(null)),
-  prRefresh: vi.fn((_id: number): Promise<unknown> => Promise.resolve([])),
+  prRefresh: vi.fn((_id: number): Promise<unknown> => Promise.resolve({ account: "Ready", open: [] })),
   githubStatus: vi.fn(() =>
     Promise.resolve({ set_up: true, connected: true, login: "me", key_fingerprint: null, notice: null, can_list: true }),
   ),
@@ -32,6 +32,7 @@ const commands = vi.hoisted(() => ({
 }));
 type Listener = (e: { payload: unknown }) => void;
 const changed = vi.hoisted(() => ({ list: [] as Listener[] }));
+const sendings = vi.hoisted(() => ({ list: [] as Listener[] }));
 vi.mock("../../ipc/bindings", () => {
   const quiet = { listen: () => Promise.resolve(() => {}) };
   const repoChanged = {
@@ -42,9 +43,17 @@ vi.mock("../../ipc/bindings", () => {
       });
     },
   };
+  const prCreateSending = {
+    listen: (cb: Listener) => {
+      sendings.list.push(cb);
+      return Promise.resolve(() => {
+        sendings.list = sendings.list.filter((l) => l !== cb);
+      });
+    },
+  };
   return {
     commands,
-    events: { stepsChanged: quiet, repoChanged, repoGone: quiet, opProgress: quiet, clonePasswordIgnored: quiet, fetchStatusChanged: quiet },
+    events: { stepsChanged: quiet, repoChanged, repoGone: quiet, opProgress: quiet, clonePasswordIgnored: quiet, fetchStatusChanged: quiet, prCreateSending },
   };
 });
 
@@ -57,9 +66,8 @@ import { notifications } from "../notify/store";
 import type { Workbench } from "../refs/actions";
 import type { RefTarget } from "../refs/RefMenu";
 import { CreatePullDialog } from "./CreatePullDialog";
-import { resetAccountForTests } from "./entry";
 import * as text from "./pullText";
-import { followPulls, heldPulls, pullsKey, resetPullsForTests } from "./store";
+import { followPulls, heldPulls, pullsKey, refreshAllPulls, resetPullsForTests } from "./store";
 
 const oid = (c: string) => c.repeat(40);
 
@@ -140,15 +148,21 @@ function emitRefsChanged() {
   for (const l of [...changed.list]) l({ payload: { id: 1, scopes: ["Refs"] } });
 }
 
+/** The core says create `opId` of repository `id` has ended its push and begins its requests. */
+function emitSending(opId: string, id = 1) {
+  for (const l of [...sendings.list]) l({ payload: { id, op_id: opId } });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   pending.people = [];
   pending.labels = [];
   pending.creates = [];
   changed.list = [];
+  sendings.list = [];
   refsNow = refsOf();
-  resetAccountForTests();
-  commands.prRefresh.mockImplementation(() => Promise.resolve([]));
+  resetPullsForTests();
+  commands.prRefresh.mockImplementation(() => Promise.resolve({ account: "Ready", open: [] }));
 });
 afterEach(async () => {
   // A create still running ends, so its push frees the repository's write gate.
@@ -261,6 +275,65 @@ test("without the permission: the entry runs Connect again, and reads Connect Gi
   expect(prOf(paletteActions(null, workspace()))[0].label).toBe(text.CONNECT_AGAIN_ENTRY);
 });
 
+test("the entry reads how the last refresh said the account stands, and building it asks nothing", async () => {
+  const labels = () => [
+    prOf(refMenuEntries(bench, local("main", true), null))[0].label,
+    prOf(paletteActions(null, workspace()))[0].label,
+    prOf(refMenuEntries(bench, local("develop"), null))[0].label,
+  ];
+  // Before the first answer.
+  expect(labels()).toEqual([text.CREATE_ENTRY, text.CREATE_ENTRY, text.createFromInto("main", "develop")]);
+  for (const [account, words] of [
+    ["SignIn", text.SIGN_IN_ENTRY],
+    ["ConnectAgain", text.CONNECT_AGAIN_ENTRY],
+    ["Ready", null],
+  ] as const) {
+    resetPullsForTests();
+    commands.prRefresh.mockImplementation(() => Promise.resolve({ account, open: [] }));
+    followPulls(1, pullsKey(refsNow));
+    await settle();
+    const calls = commands.prRefresh.mock.calls.length;
+    expect(labels()).toEqual(words === null ? [text.CREATE_ENTRY, text.CREATE_ENTRY, text.createFromInto("main", "develop")] : [words, words, words]);
+    // Building the menus and the palette made no call.
+    expect(commands.prRefresh).toHaveBeenCalledTimes(calls);
+  }
+  expect(commands.prEntry).not.toHaveBeenCalled();
+  expect(commands.githubStatus).not.toHaveBeenCalled();
+});
+
+test("signing in, then the refresh that follows, changes the words without the entry being chosen", async () => {
+  commands.prRefresh.mockImplementation(() => Promise.resolve({ account: "SignIn", open: [] }));
+  followPulls(1, pullsKey(refsNow));
+  await settle();
+  expect(prOf(paletteActions(null, workspace()))[0].label).toBe(text.SIGN_IN_ENTRY);
+  // An account signs in (from Settings or the workspace's dialog): every repository is asked again.
+  let answer: (v: unknown) => void = () => {};
+  commands.prRefresh.mockImplementation(() => new Promise((r) => (answer = r)));
+  refreshAllPulls();
+  // The stale words go at once.
+  expect(prOf(paletteActions(null, workspace()))[0].label).toBe(text.CREATE_ENTRY);
+  await settle();
+  await act(async () => answer({ account: "ConnectAgain", open: [] }));
+  expect(prOf(paletteActions(null, workspace()))[0].label).toBe(text.CONNECT_AGAIN_ENTRY);
+  expect(commands.prEntry).not.toHaveBeenCalled();
+});
+
+test("an answer asked for before the account changed does not bring the old words back", async () => {
+  let answer: (v: unknown) => void = () => {};
+  commands.prRefresh.mockImplementation(() => new Promise((r) => (answer = r)));
+  followPulls(1, pullsKey(refsNow));
+  await settle();
+  const old = answer;
+  refreshAllPulls();
+  await act(async () => old({ account: "SignIn", open: [] }));
+  expect(prOf(paletteActions(null, workspace()))[0].label).toBe(text.CREATE_ENTRY);
+  // The one asked for once that ended says how it stands now.
+  await settle();
+  await act(async () => answer({ account: "Ready", open: [] }));
+  expect(prOf(paletteActions(null, workspace()))[0].label).toBe(text.CREATE_ENTRY);
+  expect(commands.prRefresh).toHaveBeenCalledTimes(2);
+});
+
 test("the core's own refusal when the entry is chosen is said, and no dialog opens", async () => {
   commands.prEntry.mockResolvedValueOnce({ Disabled: "NotGithub" });
   prOf(paletteActions(null, workspace()))[0].run();
@@ -326,14 +399,55 @@ test("the four states of the line and the button", () => {
   expect((mainButton() as HTMLButtonElement).disabled).toBe(false);
 });
 
-test("a blank title disables the button; title and description are capped", async () => {
+test("a blank title disables the button", async () => {
   renderDialog();
   const title = screen.getByLabelText(text.TITLE) as HTMLInputElement;
   fireEvent.change(title, { target: { value: "   " } });
   expect((mainButton() as HTMLButtonElement).disabled).toBe(true);
-  expect(title.maxLength).toBe(256);
-  expect((screen.getByLabelText(text.DESCRIPTION) as HTMLTextAreaElement).maxLength).toBe(65536);
   await settle();
+});
+
+/** How many characters (code points, as the core counts) `s` has. */
+const chars = (s: string) => [...s].length;
+/** Whether `s` holds half of a surrogate pair. */
+const broken = (s: string) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+
+test("the title counts characters: 256 outside the basic plane are kept and sent whole, a 257th cannot be typed or pasted", async () => {
+  const user = userEvent.setup();
+  renderDialog();
+  await settle();
+  const title = screen.getByLabelText(text.TITLE) as HTMLInputElement;
+  const emoji = "😀".repeat(256);
+  // Pasted, one more than allowed: cut at a character, never inside a pair.
+  fireEvent.change(title, { target: { value: "a" + emoji } });
+  expect(chars(title.value)).toBe(256);
+  expect(broken(title.value)).toBe(false);
+  expect(title.value).toBe("a" + "😀".repeat(255));
+  fireEvent.change(title, { target: { value: emoji } });
+  expect(title.value).toBe(emoji);
+  // Typed at the end: nothing more goes in.
+  await user.type(title, "🎉b");
+  expect(title.value).toBe(emoji);
+  fireEvent.click(mainButton());
+  await settle();
+  expect((commands.prCreate.mock.calls[0][1] as { title: string }).title).toBe(emoji);
+});
+
+test("the description counts characters: 65,536 outside the basic plane are kept and sent whole, more are cut at a character", async () => {
+  renderDialog();
+  await settle();
+  const body = screen.getByLabelText(text.DESCRIPTION) as HTMLTextAreaElement;
+  const most = "𝄞".repeat(65_536);
+  fireEvent.change(body, { target: { value: "x" + most } });
+  expect(chars(body.value)).toBe(65_536);
+  expect(broken(body.value)).toBe(false);
+  fireEvent.change(body, { target: { value: most } });
+  expect(body.value).toBe(most);
+  fireEvent.change(body, { target: { value: most + "𝄞" } });
+  expect(body.value).toBe(most);
+  fireEvent.click(mainButton());
+  await settle();
+  expect((commands.prCreate.mock.calls[0][1] as { body: string }).body).toBe(most);
 });
 
 test("Reviewers: filter, choose, chips removed by their button or Backspace; the account's own login is not offered", async () => {
@@ -476,10 +590,40 @@ test("while it runs: fields disabled, Pushing… with Cancel that cancels the pu
   expect(cancel.disabled).toBe(false);
   fireEvent.click(cancel);
   expect(commands.opCancel).toHaveBeenCalledWith(commands.prCreate.mock.calls[0][2]);
-  // The push ended: the core says the references changed.
-  await act(async () => emitRefsChanged());
+  // The push ended: the core says this create begins its requests.
+  await act(async () => emitSending(commands.prCreate.mock.calls[0][2]));
   expect(mainButton().textContent).toBe(text.CREATING);
   expect((button(text.CANCEL) as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => pending.creates[0].resolve({ Created: { number: 12, follow_up: "Done" } }));
+});
+
+test("Pushing… lasts until the core says this create's requests begin: not a references change, not another create's", async () => {
+  renderDialog({ standing: "NotOnRemote" });
+  await settle();
+  fireEvent.click(mainButton());
+  await settle();
+  const opId = commands.prCreate.mock.calls[0][2];
+  const gate = () => prOf(paletteActions(null, workspace()))[0].disabled;
+  const pushing = () => {
+    expect(mainButton().textContent).toBe(text.PUSHING);
+    expect((button(text.CANCEL) as HTMLButtonElement).disabled).toBe(false);
+    // The push holds the repository's write gate.
+    expect(gate()).toBe("Wait for “Pushing main” to finish");
+  };
+  pushing();
+  // An automatic fetch ends while the push runs.
+  await act(async () => emitRefsChanged());
+  pushing();
+  // Another create's, and this create's id for another repository.
+  await act(async () => emitSending("another-op"));
+  await act(async () => emitSending(opId, 2));
+  pushing();
+  await act(async () => emitSending(opId));
+  expect(mainButton().textContent).toBe(text.CREATING);
+  expect((button(text.CANCEL) as HTMLButtonElement).disabled).toBe(true);
+  await settle();
+  // No write waits on GitHub.
+  expect(gate()).toBeNull();
   await act(async () => pending.creates[0].resolve({ Created: { number: 12, follow_up: "Done" } }));
 });
 
@@ -617,6 +761,8 @@ test("Escape closes while idle, not while creating; Cmd+Enter presses the button
   const user = userEvent.setup();
   const { onClose } = renderDialog();
   await settle();
+  // Away from Into, whose list opens with the focus (an open list takes the first Escape).
+  await user.click(screen.getByLabelText(text.TITLE));
   await user.keyboard("{Meta>}{Enter}{/Meta}");
   await settle();
   expect(commands.prCreate).toHaveBeenCalledTimes(1);
@@ -625,6 +771,29 @@ test("Escape closes while idle, not while creating; Cmd+Enter presses the button
   await act(async () => pending.creates[0].reject({ kind: "Io", message: text.UNREACHABLE, detail: null }));
   await user.keyboard("{Escape}");
   expect(onClose).toHaveBeenCalled();
+});
+
+test("Escape with a picker's list open closes the list only; a second Escape closes the dialog", async () => {
+  const user = userEvent.setup();
+  const { onClose } = renderDialog();
+  await settle();
+  await answerLists();
+  await user.type(screen.getByLabelText(text.DESCRIPTION), "Body");
+  for (const label of [text.INTO, text.REVIEWERS, text.ASSIGNEES, text.LABELS]) {
+    const field = within(picker(label)).getByRole("combobox");
+    await user.click(field);
+    await user.type(field, "o");
+    expect(within(picker(label)).queryByRole("listbox")).not.toBeNull();
+    await user.keyboard("{Escape}");
+    expect(within(picker(label)).queryByRole("listbox")).toBeNull();
+    expect(field.getAttribute("aria-expanded")).toBe("false");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dialog()).toBeTruthy();
+    expect((field as HTMLInputElement).value).toBe("o");
+  }
+  expect((screen.getByLabelText(text.DESCRIPTION) as HTMLTextAreaElement).value).toBe("Body");
+  await user.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledTimes(1);
 });
 
 test("focus stays inside: Tab from the last control comes back to the first", async () => {

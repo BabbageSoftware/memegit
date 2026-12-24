@@ -34,7 +34,7 @@ const commands = vi.hoisted(() => ({
   // A finish's first step.
   branchSwitch: vi.fn(),
   // The chips after the branch's name: one open pull request.
-  prRefresh: vi.fn(() => Promise.resolve([{ number: 12, draft: false, base: null }])),
+  prRefresh: vi.fn(() => Promise.resolve({ account: "Ready", open: [{ number: 12, draft: false, base: null }] })),
 }));
 const changed = vi.hoisted(() => ({ listeners: [] as ((e: { payload: unknown }) => void)[] }));
 vi.mock("./ipc/bindings", () => ({

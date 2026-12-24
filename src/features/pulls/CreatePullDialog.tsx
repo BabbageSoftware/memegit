@@ -18,7 +18,10 @@
  * during the requests to GitHub. A pull request created closes the dialog (the
  * notification follows from `createPull`); a refusal leaves it open with the sentence and
  * every field as it was; a cancelled push leaves it as it was, with nothing said. Escape
- * cancels while idle only.
+ * with a picker's list open closes that list only; otherwise it cancels while idle only.
+ *
+ * Title and description are capped in characters (code points), as the core counts them:
+ * what is typed or pasted past the limit is cut at a character, never inside a pair.
  *
  * Title and description are only ever sent with `prCreate`: they are kept in this
  * dialog's state and nowhere else.
@@ -40,6 +43,15 @@ import { pullsKey } from "./store";
 /** The most characters of a title and of a description. */
 export const MAX_TITLE = 256;
 export const MAX_BODY = 65_536;
+
+/** `s` cut to at most `most` characters (code points, as the core counts), never inside a pair. */
+export function cutTo(s: string, most: number): string {
+  // No more UTF-16 units than allowed: no more characters either.
+  if (s.length <= most) return s;
+  let at = 0;
+  for (let n = 0; n < most && at < s.length; n++) at += s.codePointAt(at)! > 0xffff ? 2 : 1;
+  return s.slice(0, at);
+}
 /** The most reviewers, assignees and labels chosen. */
 export const MOST_REVIEWERS = 15;
 export const MOST_ASSIGNEES = 10;
@@ -166,6 +178,8 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
       initialFocus={() => box.current?.querySelector<HTMLElement>("[role=combobox]") ?? null}
       onEscape={() => phase === null && onClose()}
       onKey={(e) => {
+        // Escape with a picker's list open is the picker's: it goes on to its field, which closes the list.
+        if (e.key === "Escape" && box.current?.querySelector('[role=combobox][aria-expanded="true"]')) return true;
         if (e.key !== "Enter" || !e.metaKey) return false;
         e.preventDefault();
         e.stopPropagation();
@@ -203,11 +217,10 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
             <span className="text-xs text-fg-muted">{t.TITLE}</span>
             <input
               value={title}
-              maxLength={MAX_TITLE}
               disabled={locked}
               spellCheck={false}
               autoComplete="off"
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => setTitle(cutTo(e.target.value, MAX_TITLE))}
               className={field}
             />
           </label>
@@ -215,10 +228,9 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
             <span className="text-xs text-fg-muted">{t.DESCRIPTION}</span>
             <textarea
               value={body}
-              maxLength={MAX_BODY}
               rows={5}
               disabled={locked}
-              onChange={(e) => setBody(e.target.value)}
+              onChange={(e) => setBody(cutTo(e.target.value, MAX_BODY))}
               className={`${field} resize-y`}
             />
           </label>
