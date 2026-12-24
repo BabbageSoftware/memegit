@@ -46,6 +46,13 @@ impl Endpoints {
     }
 }
 
+/// The methods a request with a JSON body is sent with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Method {
+    Post,
+    Patch,
+}
+
 /// Why a request got no answer to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Failure {
@@ -144,14 +151,14 @@ impl Endpoints {
         token: &Secret,
         body: &serde_json::Value,
     ) -> Result<Answer, Failure> {
-        self.send_json("POST", url, token, body, MAX_BODY)
+        self.send_json(Method::Post, url, token, body, MAX_BODY)
     }
 
-    /// `method` (`POST` or `PATCH`) `url` with the token and `body` as JSON, reading at
-    /// most `limit` bytes of the answer.
+    /// `method` `url` with the token and `body` as JSON, reading at most `limit` bytes of
+    /// the answer.
     pub(crate) fn send_json(
         &self,
-        method: &str,
+        method: Method,
         url: &str,
         token: &Secret,
         body: &serde_json::Value,
@@ -159,9 +166,8 @@ impl Endpoints {
     ) -> Result<Answer, Failure> {
         let agent = self.agent();
         let request = match method {
-            "POST" => agent.post(url),
-            "PATCH" => agent.patch(url),
-            _ => unreachable!("send_json sends POST or PATCH, not {method}"),
+            Method::Post => agent.post(url),
+            Method::Patch => agent.patch(url),
         };
         let sent = request
             .header("Accept", "application/vnd.github+json")

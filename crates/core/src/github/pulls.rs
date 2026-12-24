@@ -21,7 +21,7 @@ use std::time::SystemTime;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::http::{Answer, Endpoints, Failure};
+use super::http::{Answer, Endpoints, Failure, MAX_BODY, Method};
 use super::repos::{MAX_PAGE_BODY, rate_limit};
 use super::{Secret, is_login};
 
@@ -260,7 +260,7 @@ pub fn create(
         "draft": new.draft,
     });
     let url = format!("{}/pulls", repo_url(e, repo));
-    let answer = match e.send_json("POST", &url, t, &body, MAX_PAGE_BODY) {
+    let answer = match e.send_json(Method::Post, &url, t, &body, MAX_PAGE_BODY) {
         Ok(answer) => answer,
         // The HTTP layer cannot tell a failure before sending from one after.
         Err(Failure::Network | Failure::Timeout | Failure::TooLarge) => {
@@ -321,8 +321,8 @@ fn known_refusal(answer: &Value) -> PullProblem {
 }
 
 /// Sets the assignees and labels of pull request `number` (an issue to GitHub). A list
-/// left empty is not sent, so nothing already there is cleared. Success is any `2xx`;
-/// the answer's body is not read.
+/// left empty is not sent, so nothing already there is cleared. Success is any `2xx`,
+/// whatever the answer's body.
 pub fn set_assignees_labels(
     e: &Endpoints,
     t: &Secret,
@@ -339,11 +339,11 @@ pub fn set_assignees_labels(
         body.insert("labels".into(), json!(labels));
     }
     let url = format!("{}/issues/{number}", repo_url(e, repo));
-    follow_up("PATCH", e, t, &url, &Value::Object(body))
+    follow_up(Method::Patch, e, t, &url, &Value::Object(body))
 }
 
-/// Asks `reviewers` to review pull request `number`. Success is any `2xx`; the answer's
-/// body is not read.
+/// Asks `reviewers` to review pull request `number`. Success is any `2xx`, whatever the
+/// answer's body.
 pub fn request_reviewers(
     e: &Endpoints,
     t: &Secret,
@@ -352,18 +352,20 @@ pub fn request_reviewers(
     reviewers: &[String],
 ) -> Result<(), PullProblem> {
     let url = format!("{}/pulls/{number}/requested_reviewers", repo_url(e, repo));
-    follow_up("POST", e, t, &url, &json!({ "reviewers": reviewers }))
+    follow_up(Method::Post, e, t, &url, &json!({ "reviewers": reviewers }))
 }
 
+/// A follow-up request: the status alone decides, so the answer is read with the small
+/// limit, and one longer than that is still a success when its status is.
 fn follow_up(
-    method: &str,
+    method: Method,
     e: &Endpoints,
     t: &Secret,
     url: &str,
     body: &Value,
 ) -> Result<(), PullProblem> {
     let answer = e
-        .send_json(method, url, t, body, MAX_PAGE_BODY)
+        .send_json(method, url, t, body, MAX_BODY)
         .map_err(failure)?;
     match answer.status {
         200..=299 => Ok(()),
@@ -396,10 +398,7 @@ pub fn labels(
     let mut seen = HashSet::new();
     read_list(e, t, &format!("{}/labels", repo_url(e, repo)), |entry| {
         let name = entry.get("name").and_then(Value::as_str)?;
-        let shown = !name.is_empty()
-            && name.chars().count() <= MAX_LABEL_CHARS
-            && !name.chars().any(is_line_break_or_control);
-        if !shown || !seen.insert(name.to_string()) {
+        if !is_label_name(name) || !seen.insert(name.to_string()) {
             return None;
         }
         let colour = entry
@@ -414,9 +413,24 @@ pub fn labels(
     })
 }
 
-/// A control character, or a line or paragraph separator.
-fn is_line_break_or_control(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+/// Whether `name` is a label name memegit keeps and sends: 1 to 50 characters, none a
+/// control character, a line or paragraph separator, or a bidirectional override or
+/// isolate (which could make the name read as another). Other format characters stay:
+/// emoji sequences join with U+200D.
+pub fn is_label_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= MAX_LABEL_CHARS
+        && !name.chars().any(is_refused_in_label)
+}
+
+/// A control character, a line or paragraph separator, or a bidirectional override or
+/// isolate (U+202A to U+202E, U+2066 to U+2069).
+fn is_refused_in_label(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
 }
 
 /// Pages 1 to [`PAGES`] of the list at `url`, each entry made by `keep` (or dropped),
@@ -932,19 +946,28 @@ mod tests {
             },
             Reply::cut(),
         ];
+        let mut problems = 0;
         for reply in replies {
-            for (_, debug, seen) in each_call(&reply) {
+            for (result, debug, seen) in each_call(&reply) {
                 assert!(!debug.contains(TOKEN), "{debug}");
                 assert!(!debug.contains(GITHUBS), "{debug}");
                 // The token travels in the header only.
                 for s in seen {
                     assert!(!s.path.contains(TOKEN) && !s.body.contains(TOKEN));
                 }
+                // What a failure becomes for the interface: the value as it crosses, and
+                // its sentence.
+                if let Err(problem) = result {
+                    problems += 1;
+                    let crossed = serde_json::to_string(&problem).unwrap();
+                    let shown = sentence(problem, "feature", "main");
+                    for text in [&crossed, &shown] {
+                        assert!(!text.contains(TOKEN) && !text.contains(GITHUBS), "{text}");
+                    }
+                }
             }
         }
-        for problem in ALL {
-            assert!(!format!("{problem:?}").contains(TOKEN));
-        }
+        assert!(problems > 0);
     }
 
     #[test]
@@ -1071,6 +1094,11 @@ mod tests {
                 label(json!("bug"), "D73A4A"),
                 label(json!("BUG"), "000000"),
                 json!({ "name": "no colour" }),
+                label(json!("txt.exe\u{202E}fdp"), "ffffff"),
+                label(json!("a\u{202A}b"), "ffffff"),
+                label(json!("\u{2066}isolated\u{2069}"), "ffffff"),
+                label(json!("a\u{2068}b"), "ffffff"),
+                label(json!("dev \u{1F469}\u{200D}\u{1F4BB}"), "ffffff"),
             ]),
         );
         let server = TestServer::start(vec![reply]);
@@ -1104,12 +1132,36 @@ mod tests {
                     name: "no colour".into(),
                     colour: None
                 },
+                // An emoji sequence's joiner is a format character that stays.
+                Label {
+                    name: "dev \u{1F469}\u{200D}\u{1F4BB}".into(),
+                    colour: colour("ffffff")
+                },
             ]
         );
         assert_eq!(
             server.seen()[0].path,
             "/repos/o/r/labels?per_page=100&page=1"
         );
+    }
+
+    #[test]
+    fn a_label_name_with_a_bidirectional_override_or_isolate_is_refused() {
+        for c in ('\u{202A}'..='\u{202E}').chain('\u{2066}'..='\u{2069}') {
+            assert!(!is_label_name(&format!("a{c}b")), "U+{:04X}", c as u32);
+        }
+        for kept in [
+            "bug",
+            "good first issue",
+            "a\u{200D}b",
+            "\u{1F41B} bug",
+            "ünï",
+        ] {
+            assert!(is_label_name(kept), "{kept}");
+        }
+        for refused in ["", "a\tb", "a\u{7f}b", "a\u{2029}b", &"x".repeat(51)] {
+            assert!(!is_label_name(refused), "{refused:?}");
+        }
     }
 
     #[test]
