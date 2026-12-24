@@ -139,6 +139,7 @@ Rules, the same under LOCAL and under each remote:
 - the first status of an opened repository arrives;
 - the status goes from having files to having none (a discard, a stash, a commit made outside the app);
 - a commit or an amend made in the commit box succeeds.
+- (added on 2026-12-24 while building, my call) the graph drops the selection because its commit is no longer there (a reset, an undo, a rebase, an amend made outside the app). Without this a clean, idle repository would show the row saying `No changes` after every reset.
 
 The commit is selected by its id, as a click on its row selects it; nothing scrolls. The details show it whether or not the graph being shown has its row. A repository with no commits has no such commit: the working changes stay shown and so does the row (`No changes`). (call)
 
@@ -178,6 +179,7 @@ local ahead of its remote                  two pills, on two rows
 
 - `Amend last commit…`: the existing palette action (`changes.amend`), now also on the menu of the commit HEAD points at.
 - Screen reader endings: `, main worktree`; `, shown in this window`; `, holds the current branch`; a folder's name `NAME, folder, N branches` (`1 branch` cannot occur: a folder holds at least two).
+- A remote's fold arrow is a button named `Branches of NAME` (the builder's wording, kept).
 - Unchanged and still used: `active`, `no branches yet`, `locked`, `missing`, `The main worktree cannot be removed.`, `On NAME (HOST)`, `Working changes`.
 - Removed from the interface: the chips `main worktree` and `here`.
 
@@ -190,6 +192,10 @@ local ahead of its remote                  two pills, on two rows
 - The smoke list (`docs/smoke/`), one section per part.
 
 ## Known limits, accepted
+
+- The palette and the toolbar's menus do not hold the row's state as a reference's menu, a commit's and the drop menu do: a row can arrive or leave under an open palette. (call)
+- Section folds (LOCAL, REMOTE, …) are lost on a tab switch, as before this work; folder and remote folds last for the app's run, per repository, and not across restarts.
+- With the tree clean, the selection may move to HEAD's commit once while a menu is open; the layout is held.
 
 - A remote branch outside the scope being shown is not in the graph, so "where is origin" has no pill there; the left panel's line still jumps to it.
 - Folding a folder does not fold the same prefix under another remote or under LOCAL.
