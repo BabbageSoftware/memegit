@@ -85,8 +85,9 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   // The file on disk is no longer the text the editor was loaded from.
   const [diskChanged, setDiskChanged] = useState(false);
   const running = useWriteInFlight(repoId);
-  // What came of the last run of the merge tool.
-  const [toolNote, setToolNote] = useState<string | null>(null);
+  // What came of the last run of the merge tool, and the file's text it is about (null:
+  // not known): it goes when the file is shown afresh with other text, or edited.
+  const [toolNote, setToolNote] = useState<{ note: string; about: string | null } | null>(null);
   // The conflict blocks left in the text, as the editor reports them (null: not known).
   const [left, setLeft] = useState<number | null>(null);
   // Where the editor's code puts its part of the bar.
@@ -128,6 +129,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
     attempts.current.clear();
     baseNow.current = text;
     markDiskChanged(false);
+    setToolNote((was) => (was && was.about === text ? was : null));
     setPhase((was) => ({ k: "text", base: text, initial, note, version: was.k === "text" ? was.version + 1 : 0 }));
   }
 
@@ -216,12 +218,21 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
   function onDirty(d: boolean) {
     dirtyNow.current = d;
     setDirty(d);
+    if (d) setToolNote(null);
     if (stopNumber(repoId) === stop.current) setLiveEdits(repoId, path, d);
   }
 
   function ask(options: { title: string; body: string; action: string }) {
     const life = lifetime.current;
     return confirm({ ...options, danger: true, signal: life.signal }).then((yes) => yes && !life.signal.aborted && alive.current);
+  }
+
+  /** The merge tool closed: `note` says what came of it, about the file as it is now. */
+  function toolClosed(note: string) {
+    commands.fileRead(repoId, path).then(
+      (text) => alive.current && setToolNote({ note, about: text }),
+      () => alive.current && setToolNote({ note, about: null }),
+    );
   }
 
   function close() {
@@ -442,7 +453,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
           </Suspense>
         )}
         <span className="flex shrink-0 items-center gap-1">
-          <MergeToolButton repoId={repoId} path={path} edited={() => dirtyNow.current} ask={ask} onNote={setToolNote} className={button} />
+          <MergeToolButton repoId={repoId} path={path} edited={() => dirtyNow.current} ask={ask} onNote={toolClosed} className={button} />
           {phase.k !== "reading" && takeButtons}
           {phase.k === "text" && (
             <>
@@ -482,7 +493,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
             deleted the file, there are no markers: take the side you want.
           </>
         )}
-        {toolNote && <span className="block">{toolNote}</span>}
+        {toolNote && <span className="block">{toolNote.note}</span>}
         {phase.k === "text" && phase.note && <span className="block text-warn">{phase.note}</span>}
         {phase.k === "text" && diskChanged && !phase.note && (
           <span className="block text-danger">

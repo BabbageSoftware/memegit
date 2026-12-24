@@ -147,11 +147,13 @@ test("Open in TOOL runs the tool on the file, waits with Stop, and reads the fil
   const run = pendingRun();
   fireEvent.click(within(bar()).getByRole("button", { name: "Open in opendiff" }));
   await settle();
-  expect(commands.conflictMergeTool).toHaveBeenCalledWith(1, "a.txt", expect.any(String));
+  expect(commands.conflictMergeTool).toHaveBeenCalledWith(1, "a.txt", "opendiff", expect.any(String));
   expect(within(bar()).getByText("Waiting for opendiff…")).toBeTruthy();
   expect(within(bar()).queryByRole("button", { name: "Open in opendiff" })).toBeNull();
-  // No other write while the tool is open.
-  expect((screen.getByRole("button", { name: "Save and mark resolved" }) as HTMLButtonElement).disabled).toBe(true);
+  // No other write while the tool is open, and the reason reads as a sentence.
+  const save = screen.getByRole("button", { name: "Save and mark resolved" }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  expect(save.title).toBe("Wait for “Editing a.txt in opendiff” to finish");
   expect((screen.getByRole("button", { name: /^Take current branch$/i }) as HTMLButtonElement).disabled).toBe(true);
 
   changedOnDisk("resolved\n");
@@ -176,9 +178,13 @@ test("Stop ends the tool the app started and nothing more", async () => {
   const run = pendingRun();
   fireEvent.click(within(bar()).getByRole("button", { name: "Open in opendiff" }));
   await settle();
-  const opId = commands.conflictMergeTool.mock.calls[0][2];
+  const opId = commands.conflictMergeTool.mock.calls[0][3];
   fireEvent.click(within(bar()).getByRole("button", { name: "Stop" }));
   expect(commands.opCancel).toHaveBeenCalledWith(opId);
+  await settle();
+  // While it stops, the design's words: Stop, not to be pressed again.
+  expect((within(bar()).getByRole("button", { name: "Stop" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByText(/Stopping/)).toBeNull();
   expect(commands.conflictMarkResolved).not.toHaveBeenCalled();
   run.fail({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null });
   await settle();
@@ -223,4 +229,34 @@ test("the button is in the bar in the side-by-side view too", async () => {
   await settle();
   expect(screen.getByRole("region", { name: "Current branch" })).toBeTruthy();
   expect(within(bar()).getByRole("button", { name: "Open in opendiff" })).toBeTruthy();
+});
+
+test("the note about a tool run goes when the file is read again with other text", async () => {
+  await open();
+  commands.conflictMergeTool.mockResolvedValue("Left");
+  fireEvent.click(within(bar()).getByRole("button", { name: "Open in opendiff" }));
+  await settle();
+  await settle();
+  const note = "opendiff closed without resolving a.txt; it still has conflicts.";
+  expect(screen.getByText(note)).toBeTruthy();
+  changedOnDisk("someone else's text\n");
+  await settle();
+  expect(screen.queryByText(note)).toBeNull();
+});
+
+test("the button names the tool the settings name now: after a run the name is read again", async () => {
+  await open();
+  commands.mergeToolName.mockResolvedValue("meld");
+  commands.conflictMergeTool.mockRejectedValue({
+    kind: "GitFailed",
+    message: "Your Git settings now name meld as the merge tool. Open the file in meld to use it.",
+    detail: null,
+  });
+  fireEvent.click(within(bar()).getByRole("button", { name: "Open in opendiff" }));
+  await settle();
+  await settle();
+  // The core compares the name the button showed; it ran nothing.
+  expect(commands.conflictMergeTool).toHaveBeenCalledWith(1, "a.txt", "opendiff", expect.any(String));
+  expect(screen.getByRole("alert").textContent).toContain("now name meld");
+  expect(within(bar()).getByRole("button", { name: "Open in meld" })).toBeTruthy();
 });

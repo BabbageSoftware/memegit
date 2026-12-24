@@ -244,6 +244,12 @@ impl GitRunner {
         }
     }
 
+    /// The value of `key` in the environment `git` children start from (before the
+    /// variables each command sets).
+    pub(crate) async fn source_var(&self, key: &str) -> Option<String> {
+        self.env.get().await.get(key).cloned()
+    }
+
     /// Lets commands that talk to a `github.com` SSH address use the private key at
     /// `private_key` while it exists (see [`ssh_command`](Self::ssh_command)). Later calls change nothing.
     pub fn use_ssh_key(&self, private_key: PathBuf) {

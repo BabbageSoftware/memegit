@@ -284,9 +284,10 @@ export const commands = {
 	/**
 	 * Opens the conflicted file `path` (repo-relative) in the merge tool the Git settings
 	 * name, and waits until it closes; the repository takes no other write meanwhile.
-	 * `op_cancel` (`Stop`) ends the tool.
+	 * `tool`: the name the button shows, only compared with the settings' (refused when
+	 * they name another). `op_cancel` (`Stop`) ends the tool.
 	 */
-	conflictMergeTool: (id: RepoId, path: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<MergeToolOutcome>("conflict_merge_tool", { id, path, opId }, options),
+	conflictMergeTool: (id: RepoId, path: string, tool: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<MergeToolOutcome>("conflict_merge_tool", { id, path, tool, opId }, options),
 	/**
 	 * Answers the credential prompt shown; `null` cancels it, which fails its Git
 	 * command as `PromptRefused`. Ignored when that prompt is no longer pending.

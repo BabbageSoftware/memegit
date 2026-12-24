@@ -1,12 +1,14 @@
 /**
  * The conflict editor's `Open in TOOL`: opens the file in the merge tool the person's Git
- * settings name (`merge.tool`, read by the core when the editor opens; no button when
- * none is set). The core runs `git mergetool` on that one file and holds the repository's
- * write gate until the tool closes, so the bar shows `Waiting for TOOL…` with `Stop`
- * (which ends the tool, `op_cancel`) and every other write waits. With unsaved edits it
- * asks first, since the tool writes the file. When the tool closes the status and the file
- * are read again (the write gate's refresh, and the editor's re-read on the change); the
- * note says what came of it. The interface never sends a tool name or a command.
+ * settings name (`merge.tool`, read by the core when the editor opens and again after
+ * every run; no button when none is set). The core runs `git mergetool` on that one file
+ * and holds the repository's write gate until the tool closes, so the bar shows `Waiting
+ * for TOOL…` with `Stop` (which ends the tool, `op_cancel`) and every other write waits.
+ * With unsaved edits it asks first, since the tool writes the file. When the tool closes
+ * the status and the file are read again (the write gate's refresh, and the editor's
+ * re-read on the change); the note says what came of it. The interface never sends a
+ * command; it sends the name the button shows, and the core runs nothing when the
+ * settings name another tool now.
  */
 import { useEffect, useState } from "react";
 import { commands, type RepoId } from "../../ipc/bindings";
@@ -29,12 +31,18 @@ type Props = {
   className: string;
 };
 
-/** The write gate's label while the tool is open: what the bar and the workspace show. */
+/** What the bar shows while the tool is open. */
 export const waitingFor = (tool: string) => `Waiting for ${oneLine(tool)}…`;
+
+/** The write gate's label while the tool is open on `path`: what other writes wait for. */
+export const editingIn = (path: string, tool: string) => `Editing ${oneLine(path)} in ${oneLine(tool)}`;
 
 export function MergeToolButton({ repoId, path, edited, ask, onNote, className }: Props) {
   const [tool, setTool] = useState<string | null>(null);
   const running = useRunningWrite(repoId);
+
+  // Bumped after every run: the settings may name another tool now.
+  const [reads, setReads] = useState(0);
 
   useEffect(() => {
     let current = true;
@@ -45,21 +53,24 @@ export function MergeToolButton({ repoId, path, edited, ask, onNote, className }
     return () => {
       current = false;
     };
-  }, [repoId]);
+  }, [repoId, reads]);
 
   if (tool === null) return null;
+  // The name the button shows, which the core compares with the settings' before it runs.
+  const named = tool;
   const name = oneLine(tool);
   const file = oneLine(path);
-  const label = waitingFor(tool);
+  const label = editingIn(path, tool);
 
   if (running?.label === label) {
+    // While it stops, Stop stays, not to be pressed again.
     return (
       <>
         <span className="shrink-0 text-fg-muted" aria-live="polite">
-          {label}
+          {waitingFor(tool)}
         </span>
         <button className={className} disabled={running.cancelling} onClick={() => cancelWrite(repoId, (e) => notifyError(toCoreError(e)))}>
-          {running.cancelling ? "Stopping…" : "Stop"}
+          Stop
         </button>
       </>
     );
@@ -77,8 +88,9 @@ export function MergeToolButton({ repoId, path, edited, ask, onNote, className }
       : Promise.resolve(true);
     go.then((yes) => {
       if (!yes) return;
-      gatedWrite(repoId, label, (opId) => commands.conflictMergeTool(repoId, path, opId)).then((r) => {
+      gatedWrite(repoId, label, (opId) => commands.conflictMergeTool(repoId, path, named, opId)).then((r) => {
         if (r === null) return;
+        setReads((n) => n + 1);
         if (r.ok) {
           onNote(r.value === "Resolved" ? `${name} closed. Git marked ${file} resolved.` : `${name} closed without resolving ${file}; it still has conflicts.`);
         } else if (r.error.kind === "Cancelled") {

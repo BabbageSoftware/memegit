@@ -4,9 +4,13 @@
 //!
 //! - `PATH` is acted on only when it is byte for byte a path the index lists as
 //!   conflicted now, and reaches Git after `--`, read literally (`GIT_LITERAL_PATHSPECS`:
-//!   `git mergetool` passes it on as a pathspec). `NAME` is read from the settings by the
-//!   core at that moment, in its strict shape ([`merge_tool`]); the interface sends
-//!   neither a name nor a command. A path or name that starts with `-` never reaches Git.
+//!   `git mergetool` passes it on as a pathspec). A path Git would print quoted (a double
+//!   quote, a backslash, a control character) is refused: `git mergetool` finds its files
+//!   in that printout, and would match none. `NAME` is read from the settings by the
+//!   core at that moment, in its strict shape ([`merge_tool`]); the interface sends no
+//!   command, and the name its button shows only to be compared: when the settings name
+//!   another tool now, nothing runs and the run is refused in words. A path or name that
+//!   starts with `-` never reaches Git.
 //! - The run is a step, so it holds the repository's write turn while the tool is open: no
 //!   other write of the app runs, a background fetch does not start, and the app stays
 //!   usable (the turn is awaited, not blocked on). `Stop` cancels it (run it inside
@@ -21,16 +25,29 @@
 //!   `mergetool.NAME.cmd`, `.path` and `mergetool.keepTemporaries` stay the person's.
 //!   `mergetool.keepBackup` defaults to true in Git; here a backup (`PATH.orig`) is left
 //!   only when the settings set it to true, else the run gets `-c
-//!   mergetool.keepBackup=false`. With `mergetool.writeToTemp` the run's temporary files
-//!   go into a folder of the app's own (`<git dir>/memegit/mergetool-<random>`, given as
-//!   `TMPDIR`), removed after the run.
+//!   mergetool.keepBackup=false`. `mergetool.writeToTemp` stays the person's: Git then
+//!   makes its copies in a folder of its own in the user's temporary folder (macOS's
+//!   `mktemp -t` picks it, whatever `TMPDIR` says), which Git removes when the tool
+//!   closes and a stop leaves (the system clears it).
+//! - "Could not be started" is said only when it is certain, never from what a tool
+//!   prints: before the run the core looks for the program itself, as Git would (Git
+//!   knows no tool of that name and the settings define none; the program the tool's
+//!   command starts, when that command begins with a plain word, or the one `.path`
+//!   names, is not found), or Git ends with its copy of the file still made (Git ends
+//!   there only when it does not find the tool's program; with `mergetool.writeToTemp`
+//!   the copy is out of sight, and that end is "closed without resolving"). Git ending with a code of 128
+//!   or more refused to run at all (a fatal error: for example a repository it does not
+//!   trust), told as a refusal. Every other end is "closed without resolving".
 //! - Git's questions cannot be answered (standard input is empty): a tool whose exit code
 //!   is not trusted and that leaves the file unchanged counts as not resolved.
 //! - When the tool closes, the index is read again: the file is resolved only when Git
 //!   resolved it (`git mergetool` stages the file when the tool succeeds); the app marks
 //!   nothing resolved itself. A stop changes nothing more: the file stays as the tool left
-//!   it, still conflicted, and the temporary files and backup copy `git mergetool` made for
-//!   the run are removed.
+//!   it, and the copies `git mergetool` made beside it for the run are removed; the
+//!   backup copy only when the file is there, else it is put back as the file (a stop
+//!   between Git's move of the file to its backup and its copy back; with
+//!   `mergetool.writeToTemp`, the file's text from before the run is written back). A
+//!   stop that comes after Git staged the file says it is resolved, as it is.
 //! - Nothing the tool or `git mergetool` prints is shown or logged: the log records the
 //!   command with a note in place of its output, and a failure is told in the app's words.
 
@@ -40,7 +57,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::read::merge_tool::{merge_tool, tool_settings};
+use crate::read::merge_tool::{ToolSettings, merge_tool, tool_settings};
 use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::conflict_ops::conflict_stages;
@@ -74,38 +91,40 @@ const TERMINAL_TOOLS: [&str; 9] = [
 /// What the log records in place of the run's output.
 const NOT_LOGGED: &str = "[memegit: what the merge tool printed is not recorded]";
 
-/// Words in what `git mergetool` prints when the tool cannot be started: not set up in
-/// the settings, or its program not found or not runnable.
-const CANNOT_START: [&str; 10] = [
-    "cmd not set for tool",
-    "unknown tool variant",
-    "can not be used to resolve merges",
-    "can only be used to resolve merges",
-    "is not available as",
-    "Unknown merge tool",
-    "command not found",
-    ": not found",
-    "No such file or directory",
-    "Permission denied",
+/// Words the shell `git mergetool` runs a tool's command in knows itself (reserved words
+/// and builtins of `sh` and `bash`): a command that starts with one is not looked for on
+/// the PATH.
+const SHELL_WORDS: [&str; 70] = [
+    "!", "{", "}", "case", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if",
+    "in", "select", "then", "time", "until", "while", ".", ":", "alias", "bg", "bind", "break",
+    "builtin", "caller", "cd", "command", "compgen", "complete", "continue", "declare", "dirs",
+    "disown", "echo", "enable", "eval", "exec", "exit", "export", "false", "fc", "fg", "getopts",
+    "hash", "help", "history", "jobs", "kill", "let", "local", "logout", "popd", "printf", "pushd",
+    "pwd", "read", "readonly", "return", "set", "shift", "shopt", "source", "test", "times",
+    "trap", "true", "type", "wait",
 ];
 
 impl RepoWriter {
     /// Opens the conflicted `path` in the merge tool `merge.tool` names, through `git
-    /// mergetool`, and waits until the tool closes; see the module. Refused, with nothing
-    /// run, when `path` is not conflicted now, starts with `-` or holds a line break, when
-    /// a side deleted it or it is a symbolic link or submodule on a side, when no tool is
-    /// set (or its name is not in the strict shape), or when the tool runs in a terminal.
-    pub async fn conflict_merge_tool(&self, path: &str) -> Result<MergeToolOutcome> {
+    /// mergetool`, and waits until the tool closes; see the module. `named`: the tool the
+    /// interface's button names; refused, with nothing run, when the settings name
+    /// another one now. Refused too when `path` is not conflicted now, starts with `-`,
+    /// holds a line break or a character Git would quote, when a side deleted it or it is
+    /// a symbolic link or submodule on a side, when no tool is set (or its name is not in
+    /// the strict shape), when the tool runs in a terminal, or when its program is
+    /// certainly not there.
+    pub async fn conflict_merge_tool(&self, path: &str, named: &str) -> Result<MergeToolOutcome> {
         let spec = StepSpec {
             kind: StepKind::MergeTool,
             args: StepArgs::Path(path.into()),
         };
-        self.step(spec, async |turn| run(turn, path).await).await
+        self.step(spec, async |turn| run(turn, path, named).await)
+            .await
     }
 }
 
 /// The body of [`RepoWriter::conflict_merge_tool`], within its turn.
-async fn run(turn: &WriteTurn<'_>, path: &str) -> Result<MergeToolOutcome> {
+async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolOutcome> {
     let repo = turn.repo();
     if path.starts_with('-') {
         return Err(refused(format!(
@@ -116,6 +135,16 @@ async fn run(turn: &WriteTurn<'_>, path: &str) -> Result<MergeToolOutcome> {
     if path.contains('\n') {
         return Err(refused(format!(
             "{path:?} cannot be opened in a merge tool: it has a line break."
+        )));
+    }
+    // It finds its files in `git diff --name-only`, which prints such a path quoted.
+    if path
+        .chars()
+        .any(|c| c == '"' || c == '\\' || c.is_ascii_control())
+    {
+        return Err(refused(format!(
+            "{path:?} cannot be opened in a merge tool: it has a double quote, a backslash \
+             or a control character, which git mergetool cannot pass on."
         )));
     }
     let stages = conflict_stages(repo, path)?;
@@ -146,13 +175,22 @@ async fn run(turn: &WriteTurn<'_>, path: &str) -> Result<MergeToolOutcome> {
              memegit accepts.",
         ));
     };
+    if tool != named {
+        return Err(refused(format!(
+            "Your Git settings now name {tool} as the merge tool. Open the file in {tool} to \
+             use it."
+        )));
+    }
     if TERMINAL_TOOLS.contains(&tool.as_str()) {
         return Err(refused(format!(
             "{tool} runs in a terminal, which memegit cannot give it. Run git mergetool in \
              the terminal panel instead."
         )));
     }
-    let settings = tool_settings(repo);
+    let settings = tool_settings(repo, &tool);
+    if let Some(why) = not_startable(turn, &tool, &settings).await? {
+        return Err(refused(why));
+    }
 
     let mut args: Vec<String> = Vec::new();
     if !settings.keep_backup {
@@ -176,17 +214,17 @@ async fn run(turn: &WriteTurn<'_>, path: &str) -> Result<MergeToolOutcome> {
     // refresh would make a run that left the file look like a change.
     cmd.extra_env
         .push(("GIT_OPTIONAL_LOCKS".into(), "0".into()));
-    let temporaries = Temporaries::before(repo, path, settings.write_to_temp)?;
-    if let Temporaries::Folder(folder) = &temporaries {
-        cmd.extra_env
-            .push(("TMPDIR".into(), folder.to_string_lossy().into_owned()));
-    }
+    let temporaries = Temporaries::before(repo, path);
 
     let out = match turn.run(cmd).await {
         Ok(out) => out,
         Err(e) => {
             // Stopped, or ended without an exit code: `git mergetool` did not clean up.
             temporaries.remove_all();
+            // A stop that came after Git staged the file: it is resolved.
+            if e.kind == ErrorKind::Cancelled && matches!(is_conflicted(repo, path), Ok(false)) {
+                return Ok(MergeToolOutcome::Resolved);
+            }
             return Err(match e.kind {
                 ErrorKind::Cancelled | ErrorKind::Io => e,
                 _ => CoreError {
@@ -198,69 +236,142 @@ async fn run(turn: &WriteTurn<'_>, path: &str) -> Result<MergeToolOutcome> {
             });
         }
     };
-    temporaries.finish();
-    if out.code != 0 && CANNOT_START.iter().any(|w| out.stderr.contains(w)) {
-        return Err(CoreError {
-            kind: ErrorKind::GitFailed,
-            message: format!(
-                "{tool} could not be started. Check merge.tool and mergetool.{tool}.cmd in \
-                 your Git settings, and that the program is on the PATH a terminal has."
-            ),
-            detail: None,
-            log_entry: Some(out.log_entry),
-        });
+    let failure = |message: String| CoreError {
+        kind: ErrorKind::GitFailed,
+        message,
+        detail: None,
+        log_entry: Some(out.log_entry),
+    };
+    // A fatal error (128) or wrong use (129): Git refused before any file was touched.
+    if out.code >= 128 {
+        return Err(failure(
+            "Git refused to run git mergetool in this repository. Run git mergetool in the \
+             terminal panel to see why."
+                .into(),
+        ));
     }
+    // Git ends with its backup copy still made only when it did not find the program
+    // (`get_merge_tool_path` exits between the copy and the tool).
+    if out.code != 0 && temporaries.backup_left() {
+        temporaries.remove_all();
+        return Err(failure(format!(
+            "{tool} could not be started: Git did not find its program. Check that it is \
+             installed and on the PATH a terminal has."
+        )));
+    }
+    Ok(if is_conflicted(repo, path)? {
+        MergeToolOutcome::Left
+    } else {
+        MergeToolOutcome::Resolved
+    })
+}
+
+/// Whether the index lists `path` as conflicted now.
+fn is_conflicted(repo: &Repo, path: &str) -> Result<bool> {
     match conflict_stages(repo, path) {
-        Ok(_) => Ok(MergeToolOutcome::Left),
-        // Not conflicted any more.
-        Err(e) if e.kind == ErrorKind::GitFailed => Ok(MergeToolOutcome::Resolved),
+        Ok(_) => Ok(true),
+        // `refused` is the one GitFailed it returns: no conflict.
+        Err(e) if e.kind == ErrorKind::GitFailed => Ok(false),
         Err(e) => Err(e),
     }
 }
 
-/// What a run of `git mergetool` makes for itself, so a run ended before it cleaned up
-/// leaves none of it.
-enum Temporaries {
-    /// `mergetool.writeToTemp`: a new folder of the app's own, the run's `TMPDIR`.
-    Folder(PathBuf),
-    /// Beside the file: the names in its folder before the run, and the file name's
-    /// stem and extension as `git mergetool` splits it.
-    Beside {
-        folder: PathBuf,
-        before: HashSet<OsString>,
-        stem: String,
-        ext: String,
-    },
+/// Why `tool` certainly cannot be started, found as Git would before it runs anything:
+/// Git knows no tool of that name and the settings define none, or the program the
+/// tool's command starts (when it begins with a plain word) or `.path` names is not
+/// there. `None` when it may start.
+async fn not_startable(
+    turn: &WriteTurn<'_>,
+    tool: &str,
+    settings: &ToolSettings,
+) -> Result<Option<String>> {
+    let search = turn.runner().source_var("PATH").await;
+    let found = |program: &str| found(program, turn.repo().workdir(), search.as_deref());
+    if let Some(cmd) = &settings.cmd {
+        return Ok(first_word(cmd).filter(|w| !found(w)).map(|_| {
+            format!(
+                "{tool} could not be started: the program its command in your Git settings \
+                 (mergetool.{tool}.cmd) starts was not found."
+            )
+        }));
+    }
+    // Git's own tools are the scripts in its `mergetools` folder.
+    let out = turn.run(GitCmd::new(["--exec-path"])).await?;
+    let exec_path = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+    if !Path::new(&exec_path)
+        .join("mergetools")
+        .join(tool)
+        .is_file()
+    {
+        return Ok(Some(format!(
+            "{tool} could not be started: Git has no merge tool of that name, and \
+             mergetool.{tool}.cmd is not set in your Git settings."
+        )));
+    }
+    Ok(settings.path.as_deref().filter(|p| !found(p)).map(|_| {
+        format!(
+            "{tool} could not be started: the program mergetool.{tool}.path names in your \
+             Git settings was not found."
+        )
+    }))
+}
+
+/// Whether the shell finds `program` (`type`, as `git mergetool` checks): a path (one
+/// with `/`, from the working tree's top, where Git runs the tool) to an executable file,
+/// a word the shell knows, or an executable file of that name in a folder of `search`.
+fn found(program: &str, top: &Path, search: Option<&str>) -> bool {
+    if program.contains('/') {
+        return platform::is_executable(&top.join(program));
+    }
+    SHELL_WORDS.contains(&program)
+        || search.unwrap_or_default().split(':').any(|dir| {
+            let dir = if dir.is_empty() { top } else { Path::new(dir) };
+            platform::is_executable(&dir.join(program))
+        })
+}
+
+/// The first word of a tool's command, when the shell reads it as written: one in single
+/// quotes, or plain (letters, digits and `/._+-@%,:`). `None` for anything else (a
+/// variable, an assignment, other quoting), which the core does not guess at.
+fn first_word(cmd: &str) -> Option<&str> {
+    let s = cmd.trim_start_matches([' ', '\t', '\n']);
+    let (word, after) = match s.strip_prefix('\'') {
+        Some(rest) => {
+            let end = rest.find('\'')?;
+            (&rest[..end], &rest[end + 1..])
+        }
+        None => {
+            let end = s.find([' ', '\t', '\n']).unwrap_or(s.len());
+            let word = &s[..end];
+            if !word
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/._+-@%,:".contains(&b))
+            {
+                return None;
+            }
+            (word, &s[end..])
+        }
+    };
+    (!word.is_empty() && (after.is_empty() || after.starts_with([' ', '\t', '\n']))).then_some(word)
+}
+
+/// What a run of `git mergetool` makes beside the file, so a run ended before it cleaned
+/// up leaves none of it, and never takes the file with it.
+struct Temporaries {
+    /// The file, in the working tree, and its text and permissions before the run.
+    file: PathBuf,
+    kept: Option<(Vec<u8>, std::fs::Permissions)>,
+    /// Its folder, and the names in it before the run.
+    folder: PathBuf,
+    before: HashSet<OsString>,
+    /// The file name's stem and extension, as `git mergetool` splits it.
+    stem: String,
+    ext: String,
 }
 
 impl Temporaries {
-    fn before(repo: &Repo, path: &str, write_to_temp: bool) -> Result<Temporaries> {
-        let failed = |e: std::io::Error| CoreError {
-            kind: ErrorKind::Io,
-            message: "Could not prepare a folder for the merge tool's temporary files.".into(),
-            detail: Some(e.to_string()),
-            log_entry: None,
-        };
-        if write_to_temp {
-            let parent = repo.git_dir().join("memegit");
-            std::fs::create_dir_all(&parent).map_err(failed)?;
-            let mut last = None;
-            for _ in 0..8 {
-                let mut random = [0u8; 6];
-                platform::random_bytes(&mut random)?;
-                let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
-                let folder = parent.join(format!("mergetool-{name}"));
-                match std::fs::create_dir(&folder) {
-                    Ok(()) => return Ok(Temporaries::Folder(folder)),
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
-                    Err(e) => return Err(failed(e)),
-                }
-            }
-            return Err(failed(
-                last.unwrap_or_else(|| std::io::Error::other("no free name")),
-            ));
-        }
-        let (dir, name) = match path.rsplit_once('/') {
+    fn before(repo: &Repo, path: &str) -> Temporaries {
+        let (folder, name) = match path.rsplit_once('/') {
             Some((dir, name)) => (repo.workdir().join(dir), name),
             None => (repo.workdir().to_path_buf(), path),
         };
@@ -268,46 +379,73 @@ impl Temporaries {
             Some(at) => (name[..at].to_string(), name[at..].to_string()),
             None => (name.to_string(), String::new()),
         };
-        Ok(Temporaries::Beside {
-            before: names_in(&dir),
-            folder: dir,
+        let file = repo.workdir().join(path);
+        let kept = std::fs::symlink_metadata(&file)
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|m| Some((std::fs::read(&file).ok()?, m.permissions())));
+        Temporaries {
+            file,
+            kept,
+            before: names_in(&folder),
+            folder,
             stem,
             ext,
-        })
-    }
-
-    /// After a run that ended by itself: only the app's own folder, when empty; what
-    /// `git mergetool` kept there or beside the file (`mergetool.keepTemporaries`) stays.
-    fn finish(self) {
-        if let Temporaries::Folder(folder) = self {
-            let _ = std::fs::remove_dir(folder);
         }
     }
 
-    /// After a run that was ended: the app's own folder with all in it, or the files
-    /// beside the file that appeared during the run and are named as `git mergetool` names
-    /// its copies (`<stem>_BACKUP_<pid><ext>`, `_BASE_`, `_LOCAL_`, `_REMOTE_`, …).
-    fn remove_all(self) {
-        match self {
-            Temporaries::Folder(folder) => {
-                let _ = std::fs::remove_dir_all(folder);
+    /// The copies `git mergetool` made beside the file during the run
+    /// (`<stem>_BACKUP_<pid><ext>`, `_BASE_`, `_LOCAL_`, `_REMOTE_`, …), regular files
+    /// only, each with its kind.
+    fn copies(&self) -> Vec<(PathBuf, String)> {
+        let mut copies = Vec::new();
+        for name in names_in(&self.folder).difference(&self.before) {
+            let Some(text) = name.to_str() else { continue };
+            let Some(kind) = mergetool_copy_kind(text, &self.stem, &self.ext) else {
+                continue;
+            };
+            let full = self.folder.join(name);
+            if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file()) {
+                copies.push((full, kind.to_string()));
             }
-            Temporaries::Beside {
-                folder,
-                before,
-                stem,
-                ext,
-            } => {
-                for name in names_in(&folder).difference(&before) {
-                    let Some(text) = name.to_str() else { continue };
-                    if !is_mergetool_copy(text, &stem, &ext) {
-                        continue;
-                    }
-                    let full = folder.join(name);
-                    if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file()) {
-                        let _ = std::fs::remove_file(full);
-                    }
-                }
+        }
+        copies
+    }
+
+    /// Whether Git's backup copy of the file is still beside it.
+    fn backup_left(&self) -> bool {
+        self.copies().iter().any(|(_, kind)| kind == "BACKUP")
+    }
+
+    fn file_missing(&self) -> bool {
+        std::fs::symlink_metadata(&self.file)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    }
+
+    /// After a run that was ended, or that Git ended before the tool: the copies `git
+    /// mergetool` made beside the file are removed, and the file is never lost. When it is
+    /// not there (Git had moved it to its backup and not yet copied it back), the backup
+    /// copy is put back as the file; with `mergetool.writeToTemp` that copy is in a
+    /// folder of Git's own, and the file's text from before the run is written back.
+    fn remove_all(self) {
+        for (copy, kind) in self.copies() {
+            if kind == "BACKUP" && self.file_missing() {
+                // On failure the only copy of the file stays where it is.
+                let _ = std::fs::rename(&copy, &self.file);
+            } else {
+                let _ = std::fs::remove_file(copy);
+            }
+        }
+        if self.file_missing()
+            && let Some((text, permissions)) = &self.kept
+        {
+            let written = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&self.file)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, text));
+            if written.is_ok() {
+                let _ = std::fs::set_permissions(&self.file, permissions.clone());
             }
         }
     }
@@ -320,23 +458,19 @@ fn names_in(dir: &Path) -> HashSet<OsString> {
         .unwrap_or_default()
 }
 
-/// Whether `name` is `<stem>_<KIND>_<digits><ext>`, a copy `git mergetool` makes.
-fn is_mergetool_copy(name: &str, stem: &str, ext: &str) -> bool {
-    let Some(middle) = name
-        .strip_prefix(stem)
-        .and_then(|rest| rest.strip_prefix('_'))
-        .and_then(|rest| rest.strip_suffix(ext))
-    else {
-        return false;
-    };
-    let Some((kind, digits)) = middle.rsplit_once('_') else {
-        return false;
-    };
-    matches!(
+/// The kind when `name` is `<stem>_<KIND>_<digits><ext>`, a copy `git mergetool` makes.
+fn mergetool_copy_kind<'a>(name: &'a str, stem: &str, ext: &str) -> Option<&'a str> {
+    let middle = name
+        .strip_prefix(stem)?
+        .strip_prefix('_')?
+        .strip_suffix(ext)?;
+    let (kind, digits) = middle.rsplit_once('_')?;
+    (matches!(
         kind,
         "BACKUP" | "BASE" | "LOCAL" | "REMOTE" | "LOCAL_LCONFL" | "REMOTE_RCONFL"
     ) && !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.bytes().all(|b| b.is_ascii_digit()))
+    .then_some(kind)
 }
 
 #[cfg(test)]
@@ -345,18 +479,24 @@ mod tests {
 
     #[test]
     fn only_the_copies_git_mergetool_makes_are_matched() {
-        for name in [
-            "a_BACKUP_123.txt",
-            "a_BASE_1.txt",
-            "a_LOCAL_99.txt",
-            "a_REMOTE_7.txt",
-            "a_LOCAL_LCONFL_7.txt",
-            "a_REMOTE_RCONFL_7.txt",
+        for (name, kind) in [
+            ("a_BACKUP_123.txt", "BACKUP"),
+            ("a_BASE_1.txt", "BASE"),
+            ("a_LOCAL_99.txt", "LOCAL"),
+            ("a_REMOTE_7.txt", "REMOTE"),
+            ("a_LOCAL_LCONFL_7.txt", "LOCAL_LCONFL"),
+            ("a_REMOTE_RCONFL_7.txt", "REMOTE_RCONFL"),
         ] {
-            assert!(is_mergetool_copy(name, "a", ".txt"), "{name}");
+            assert_eq!(mergetool_copy_kind(name, "a", ".txt"), Some(kind), "{name}");
         }
-        assert!(is_mergetool_copy("Makefile_BASE_12", "Makefile", ""));
-        assert!(is_mergetool_copy("_BACKUP_12.bashrc", "", ".bashrc"));
+        assert_eq!(
+            mergetool_copy_kind("Makefile_BASE_12", "Makefile", ""),
+            Some("BASE")
+        );
+        assert_eq!(
+            mergetool_copy_kind("_BACKUP_12.bashrc", "", ".bashrc"),
+            Some("BACKUP")
+        );
         for name in [
             "a.txt",
             "a_BACKUP_.txt",
@@ -366,7 +506,45 @@ mod tests {
             "a_BASE_12.md",
             "a.txt.orig",
         ] {
-            assert!(!is_mergetool_copy(name, "a", ".txt"), "{name}");
+            assert_eq!(mergetool_copy_kind(name, "a", ".txt"), None, "{name}");
         }
+    }
+
+    #[test]
+    fn the_first_word_is_taken_only_when_the_shell_reads_it_as_written() {
+        for (cmd, word) in [
+            ("opendiff \"$LOCAL\"", "opendiff"),
+            ("  /usr/bin/x --a", "/usr/bin/x"),
+            ("'/Apps/My Tool/bin' \"$MERGED\"", "/Apps/My Tool/bin"),
+            ("code", "code"),
+            ("./bin/tool", "./bin/tool"),
+        ] {
+            assert_eq!(first_word(cmd), Some(word), "{cmd}");
+        }
+        for cmd in [
+            "$TOOL \"$MERGED\"",
+            "\"/a b\" x",
+            "A=1 tool",
+            "'a'b",
+            "~/bin/tool",
+            "tool;x",
+            "",
+            "''",
+            "'open",
+        ] {
+            assert_eq!(first_word(cmd), None, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_program_is_found_as_the_shell_finds_it() {
+        let top = Path::new("/");
+        assert!(found("sh", top, Some("/nonexistent:/bin")));
+        assert!(!found("sh", top, Some("/nonexistent")));
+        assert!(found("exec", top, Some("/nonexistent")));
+        assert!(found("/bin/sh", top, None));
+        assert!(found("bin/sh", top, None));
+        assert!(!found("/bin", top, None));
+        assert!(!found("/nonexistent/x", top, Some("/bin")));
     }
 }

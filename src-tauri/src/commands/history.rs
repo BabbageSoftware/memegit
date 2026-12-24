@@ -484,18 +484,20 @@ pub async fn merge_tool_name(
 
 /// Opens the conflicted file `path` (repo-relative) in the merge tool the Git settings
 /// name, and waits until it closes; the repository takes no other write meanwhile.
-/// `op_cancel` (`Stop`) ends the tool.
+/// `tool`: the name the button shows, only compared with the settings' (refused when
+/// they name another). `op_cancel` (`Stop`) ends the tool.
 #[tauri::command]
 pub async fn conflict_merge_tool(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
     path: String,
+    tool: String,
     op_id: Option<String>,
 ) -> Result<MergeToolOutcome, CoreError> {
     let writer = state.writer(id)?;
     let result = state
-        .run_as_op(op_id.as_deref(), writer.conflict_merge_tool(&path))
+        .run_as_op(op_id.as_deref(), writer.conflict_merge_tool(&path, &tool))
         .await;
     repo_changed(&app, id, FILES.to_vec());
     result

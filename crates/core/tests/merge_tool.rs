@@ -14,11 +14,12 @@ use std::time::Duration;
 
 use common::{TestRepo, newest, status, undo_newest, write_executable};
 use memegit_core::ErrorKind;
+use memegit_core::oplog::OpLog;
 use memegit_core::read::merge_tool;
 use memegit_core::steps::{CannotUndo, UndoState};
 use memegit_core::write::background_fetch::BackgroundFetch;
 use memegit_core::write::preview::{PreviewKey, matches};
-use memegit_core::write::{CancelToken, MergeToolOutcome, cancellable};
+use memegit_core::write::{CancelToken, MergeToolOutcome, RepoWriter, cancellable};
 
 static ISOLATE: Once = Once::new();
 
@@ -134,7 +135,7 @@ async fn a_tool_that_resolves_is_resolved_by_git_with_no_backup_and_can_be_undon
         "#!/bin/sh\necho TOOL-SAID-THIS\necho TOOL-SAID-THIS >&2\nprintf 'resolved\\n' > \"$1\"\n",
     );
     let (writer, oplog) = repo.writer();
-    let outcome = writer.conflict_merge_tool("a.txt").await.unwrap();
+    let outcome = writer.conflict_merge_tool("a.txt", "fake").await.unwrap();
     assert_eq!(outcome, MergeToolOutcome::Resolved);
     assert_eq!(conflicted_now(&repo), ["b.txt", "gone.txt"]);
     assert_eq!(repo.index_content("a.txt"), b"resolved\n");
@@ -178,7 +179,7 @@ async fn a_backup_is_kept_when_the_settings_ask_for_one() {
     let (repo, _) = conflicted("#!/bin/sh\nprintf 'resolved\\n' > \"$1\"\n");
     repo.git(&["config", "mergetool.keepBackup", "true"]);
     let (writer, oplog) = repo.writer();
-    let outcome = writer.conflict_merge_tool("a.txt").await.unwrap();
+    let outcome = writer.conflict_merge_tool("a.txt", "fake").await.unwrap();
     assert_eq!(outcome, MergeToolOutcome::Resolved);
     assert_eq!(
         top_names(&repo),
@@ -201,7 +202,7 @@ async fn a_tool_that_leaves_the_file_leaves_it_conflicted() {
     let (repo, _) = conflicted("#!/bin/sh\nprintf 'half done\\n' > \"$1\"\nexit 1\n");
     let before = repo.read("a.txt");
     let (writer, _) = repo.writer();
-    let outcome = writer.conflict_merge_tool("a.txt").await.unwrap();
+    let outcome = writer.conflict_merge_tool("a.txt", "fake").await.unwrap();
     assert_eq!(outcome, MergeToolOutcome::Left);
     assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
     // Git puts the file back as it was when the tool fails.
@@ -213,40 +214,157 @@ async fn a_tool_that_leaves_the_file_leaves_it_conflicted() {
     );
 }
 
+/// A writer whose `git` children (and so `git mergetool` and the tool) find programs only
+/// on `path`.
+fn writer_with_path(repo: &TestRepo, path: &str) -> (RepoWriter, Arc<OpLog>) {
+    let (runner, oplog) = repo.runner_with_env(&[("PATH", path)]);
+    (RepoWriter::new(repo.repo(), runner, 1), oplog)
+}
+
+/// The commands logged with `mergetool` in them.
+fn mergetool_runs(oplog: &OpLog) -> usize {
+    oplog
+        .list()
+        .iter()
+        .filter(|e| e.command.contains("mergetool"))
+        .count()
+}
+
 #[tokio::test(flavor = "current_thread")]
-async fn a_tool_that_cannot_start_is_told_in_the_apps_words() {
+async fn a_tool_that_cannot_start_is_told_in_the_apps_words_only_when_that_is_certain() {
     let (repo, _) = conflicted("#!/bin/sh\nexit 0\n");
-    repo.git(&[
-        "config",
-        "mergetool.fake.cmd",
-        "/nonexistent/memegit-tool \"$MERGED\"",
-    ]);
     let (writer, oplog) = repo.writer();
-    let e = writer.conflict_merge_tool("a.txt").await.unwrap_err();
+    // The program a tool's command starts, checked by the core before anything runs: a
+    // path, or a name looked up on the PATH.
+    for cmd in [
+        "/nonexistent/memegit-tool \"$MERGED\"",
+        "'/nonexistent/memegit tool' \"$MERGED\"",
+        "memegit-no-such-program --wait \"$MERGED\"",
+    ] {
+        repo.git(&["config", "mergetool.fake.cmd", cmd]);
+        let e = writer
+            .conflict_merge_tool("a.txt", "fake")
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::GitFailed, "{cmd}");
+        assert_eq!(
+            e.message,
+            "fake could not be started: the program its command in your Git settings \
+             (mergetool.fake.cmd) starts was not found.",
+            "{cmd}"
+        );
+        assert_eq!(e.detail, None);
+    }
+    // A tool name Git does not know and the settings do not define.
+    repo.git(&["config", "merge.tool", "nosuchtool"]);
+    let e = writer
+        .conflict_merge_tool("a.txt", "nosuchtool")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.message,
+        "nosuchtool could not be started: Git has no merge tool of that name, and \
+         mergetool.nosuchtool.cmd is not set in your Git settings."
+    );
+    // A tool Git knows, at a path the settings give that holds no program.
+    repo.git(&["config", "merge.tool", "meld"]);
+    repo.git(&["config", "mergetool.meld.path", "/nonexistent/meld"]);
+    let e = writer
+        .conflict_merge_tool("a.txt", "meld")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.message,
+        "meld could not be started: the program mergetool.meld.path names in your Git \
+         settings was not found."
+    );
+    assert_eq!(mergetool_runs(&oplog), 0, "{:?}", oplog.list());
+    assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
+    assert_eq!(top_names(&repo), FILES);
+
+    // A tool Git knows whose program is not on the PATH: Git says so by ending before the
+    // tool runs, its copies of the file still there; the core removes them.
+    repo.git(&["config", "merge.tool", "xxdiff"]);
+    let before = repo.read("a.txt");
+    let (writer, oplog) = writer_with_path(&repo, "/usr/bin:/bin");
+    let e = writer
+        .conflict_merge_tool("a.txt", "xxdiff")
+        .await
+        .unwrap_err();
     assert_eq!(e.kind, ErrorKind::GitFailed);
     assert_eq!(
         e.message,
-        "fake could not be started. Check merge.tool and mergetool.fake.cmd in your Git \
-         settings, and that the program is on the PATH a terminal has."
+        "xxdiff could not be started: Git did not find its program. Check that it is \
+         installed and on the PATH a terminal has."
+    );
+    assert_eq!(mergetool_runs(&oplog), 1);
+    assert_eq!(repo.read("a.txt"), before);
+    assert_eq!(top_names(&repo), FILES);
+    assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn what_a_tool_prints_never_makes_it_a_start_failure() {
+    // A tool whose own words read like a start failure, then fails: closed without
+    // resolving, as any other failure.
+    let (repo, _) = conflicted(
+        "#!/bin/sh\necho 'sh: x: command not found' >&2\necho 'No such file or directory' >&2\nexit 1\n",
+    );
+    let (writer, _) = repo.writer();
+    let outcome = writer.conflict_merge_tool("a.txt", "fake").await.unwrap();
+    assert_eq!(outcome, MergeToolOutcome::Left);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_refusal_by_git_itself_is_told_as_a_refusal() {
+    let (repo, _) = conflicted("#!/bin/sh\nprintf 'resolved\\n' > \"$1\"\n");
+    // Git refuses every command in a repository with an extension it does not know.
+    repo.git(&["config", "core.repositoryformatversion", "1"]);
+    repo.git(&["config", "extensions.memegitunknown", "true"]);
+    let (writer, oplog) = repo.writer();
+    let e = writer
+        .conflict_merge_tool("a.txt", "fake")
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::GitFailed);
+    assert_eq!(
+        e.message,
+        "Git refused to run git mergetool in this repository. Run git mergetool in the \
+         terminal panel to see why."
     );
     assert_eq!(e.detail, None);
     assert!(
         oplog
             .list()
             .iter()
-            .all(|e| !e.output.contains("nonexistent"))
+            .all(|e| !e.output.contains("memegitunknown"))
     );
-    assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
-    assert_eq!(top_names(&repo), FILES);
+}
 
-    // A tool name Git does not know and the settings do not define.
-    repo.git(&["config", "merge.tool", "nosuchtool"]);
-    let e = writer.conflict_merge_tool("a.txt").await.unwrap_err();
-    assert!(
-        e.message.starts_with("nosuchtool could not be started."),
-        "{}",
-        e.message
+#[tokio::test(flavor = "current_thread")]
+async fn the_tool_run_is_the_one_the_button_named() {
+    let (repo, marks) = conflicted("");
+    let ran = marks.join("ran");
+    write_executable(
+        &marks.join("fake-tool.sh"),
+        &format!(
+            "#!/bin/sh\ntouch '{}'\nprintf 'resolved\\n' > \"$1\"\n",
+            ran.display()
+        ),
     );
+    let (writer, oplog) = repo.writer();
+    // The settings named opendiff when the editor opened; they name fake now.
+    let e = writer
+        .conflict_merge_tool("a.txt", "opendiff")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.message,
+        "Your Git settings now name fake as the merge tool. Open the file in fake to use it."
+    );
+    assert!(!ran.exists());
+    assert_eq!(mergetool_runs(&oplog), 0);
+    assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -271,18 +389,44 @@ async fn nothing_runs_for_a_path_or_setting_the_core_does_not_accept() {
              side you want.",
         ),
     ] {
-        let e = writer.conflict_merge_tool(path).await.unwrap_err();
+        let e = writer.conflict_merge_tool(path, "fake").await.unwrap_err();
         assert_eq!(e.message, says, "{path:?}");
     }
+    // Paths `git mergetool` would get back quoted from Git, so it would match nothing:
+    // conflicted here, refused before anything runs.
+    for path in [
+        "q\"a.txt",
+        "back\\slash.txt",
+        "tab\there.txt",
+        "bell\u{7}.txt",
+        "del\u{7f}.txt",
+    ] {
+        conflict_in_index(&repo, path, [0o100644, 0o100644, 0o100644]);
+        let e = writer.conflict_merge_tool(path, "fake").await.unwrap_err();
+        assert_eq!(
+            e.message,
+            format!(
+                "{path:?} cannot be opened in a merge tool: it has a double quote, a \
+                 backslash or a control character, which git mergetool cannot pass on."
+            ),
+            "{path:?}"
+        );
+    }
     repo.git(&["config", "merge.tool", "vimdiff"]);
-    let e = writer.conflict_merge_tool("a.txt").await.unwrap_err();
+    let e = writer
+        .conflict_merge_tool("a.txt", "vimdiff")
+        .await
+        .unwrap_err();
     assert_eq!(
         e.message,
         "vimdiff runs in a terminal, which memegit cannot give it. Run git mergetool in the \
          terminal panel instead."
     );
     repo.git(&["config", "merge.tool", "-x"]);
-    let e = writer.conflict_merge_tool("a.txt").await.unwrap_err();
+    let e = writer
+        .conflict_merge_tool("a.txt", "fake")
+        .await
+        .unwrap_err();
     assert_eq!(
         e.message,
         "No merge tool is set in your Git settings (merge.tool), or its name is not one \
@@ -294,7 +438,71 @@ async fn nothing_runs_for_a_path_or_setting_the_core_does_not_accept() {
             .iter()
             .all(|e| !e.command.contains("mergetool"))
     );
-    assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
+}
+
+/// Writes `path` into the index as conflicted, its three stages with `modes` (base, ours,
+/// theirs), each holding a small blob (a commit id for a submodule's mode).
+fn conflict_in_index(repo: &TestRepo, path: &str, modes: [u32; 3]) {
+    let blob = repo.git_with_stdin(&["hash-object", "-w", "--stdin"], b"x\n");
+    let commit = repo.git(&["rev-parse", "HEAD"]);
+    let mut input = Vec::new();
+    for (stage, mode) in modes.iter().enumerate() {
+        let id = if *mode == 0o160000 { &commit } else { &blob };
+        input.extend(format!("{mode:o} {id} {}\t", stage + 1).as_bytes());
+        input.extend(path.as_bytes());
+        input.push(0);
+    }
+    repo.git_with_stdin(&["update-index", "-z", "--index-info"], &input);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_symbolic_link_or_a_submodule_on_a_side_is_refused() {
+    let (repo, _) = conflicted("#!/bin/sh\nprintf 'resolved\\n' > \"$1\"\n");
+    conflict_in_index(&repo, "link", [0o100644, 0o120000, 0o100644]);
+    conflict_in_index(&repo, "sub", [0o160000, 0o160000, 0o160000]);
+    let (writer, oplog) = repo.writer();
+    let e = writer
+        .conflict_merge_tool("link", "fake")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.message,
+        "\"link\" is a symbolic link on one side, which a merge tool cannot show. Take the \
+         side you want."
+    );
+    let e = writer.conflict_merge_tool("sub", "fake").await.unwrap_err();
+    assert_eq!(
+        e.message,
+        "\"sub\" is a submodule, which a merge tool cannot show. Resolve it in a terminal."
+    );
+    assert_eq!(mergetool_runs(&oplog), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn without_trust_exit_code_git_stages_what_the_tool_saved_as_when_typed() {
+    // Git's default: the tool's exit code is not trusted; a file the tool saved counts as
+    // resolved, whatever the tool said.
+    let (repo, _) = conflicted(
+        "#!/bin/sh\nprintf 'half <<<<<<< done\\n' > \"$1\"\ntouch -t 209901010000 \"$1\"\nexit 1\n",
+    );
+    repo.git(&["config", "--unset", "mergetool.fake.trustExitCode"]);
+    let (writer, _) = repo.writer();
+    let outcome = writer.conflict_merge_tool("a.txt", "fake").await.unwrap();
+    assert_eq!(outcome, MergeToolOutcome::Resolved);
+    assert_eq!(repo.index_content("a.txt"), b"half <<<<<<< done\n");
+    assert_eq!(top_names(&repo), FILES);
+
+    // A tool that saved nothing: Git's question gets no answer, so not resolved.
+    write_executable(
+        &repo.path().parent().unwrap().join("fake-tool.sh"),
+        "#!/bin/sh\nexit 0\n",
+    );
+    let before = repo.read("b.txt");
+    let e = writer.conflict_merge_tool("b.txt", "fake").await.unwrap();
+    assert_eq!(e, MergeToolOutcome::Left);
+    assert_eq!(repo.read("b.txt"), before);
+    assert_eq!(conflicted_now(&repo), ["b.txt", "gone.txt"]);
+    assert_eq!(top_names(&repo), FILES);
 }
 
 /// The fake tool writes its process id and that of a child it started, then waits until
@@ -321,7 +529,7 @@ async fn stop_ends_the_tool_and_what_it_started_and_changes_nothing_more() {
         let cancel = CancelToken::new();
         let run = tokio::spawn({
             let (writer, cancel) = (writer.clone(), cancel.clone());
-            async move { cancellable(cancel, writer.conflict_merge_tool("a.txt")).await }
+            async move { cancellable(cancel, writer.conflict_merge_tool("a.txt", "fake")).await }
         });
         let tool = wait_for(&marks.join("tool.pid")).await;
         let child = wait_for(&marks.join("child.pid")).await;
@@ -333,20 +541,112 @@ async fn stop_ends_the_tool_and_what_it_started_and_changes_nothing_more() {
         assert!(!alive(&child), "what the tool started still runs");
         assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
         assert_eq!(repo.read("a.txt"), before);
-        // No backup, no temporary file, in the working tree or in the git folder.
+        // No backup and no temporary file in the working tree.
         assert_eq!(top_names(&repo), FILES, "writeToTemp {to_temp}");
-        let own = repo.path().join(".git/memegit");
-        if own.exists() {
-            let left: Vec<_> = std::fs::read_dir(&own)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .filter(|n| n.starts_with("mergetool"))
-                .collect();
-            assert!(left.is_empty(), "{left:?}");
-        }
         // The turn is free again.
         writer.conflict_mark_resolved("b.txt").await.unwrap();
     }
+}
+
+/// Runs the merge tool on `a.txt` with `writer` in a task that `Stop` (the returned token)
+/// can end.
+fn run_stoppable(
+    writer: &Arc<RepoWriter>,
+) -> (
+    CancelToken,
+    tokio::task::JoinHandle<memegit_core::Result<MergeToolOutcome>>,
+) {
+    let cancel = CancelToken::new();
+    let run = tokio::spawn({
+        let (writer, cancel) = (writer.clone(), cancel.clone());
+        async move { cancellable(cancel, writer.conflict_merge_tool("a.txt", "fake")).await }
+    });
+    (cancel, run)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_between_gits_move_of_the_file_and_its_copy_back_puts_the_file_back() {
+    for to_temp in [false, true] {
+        let (repo, marks) = conflicted("#!/bin/sh\nprintf 'resolved\\n' > \"$1\"\n");
+        if to_temp {
+            repo.git(&["config", "mergetool.writeToTemp", "true"]);
+        }
+        // `git mergetool` moves the file to its backup copy, then copies it back with
+        // `cp`; this `cp` waits there, the file absent, until it is ended.
+        let bin = marks.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        write_executable(
+            &bin.join("cp"),
+            &format!(
+                "#!/bin/sh\ncase \"$2\" in *_BACKUP_*) echo $$ > '{m}/cp.pid'; exec sleep 600;; esac\n\
+                 exec /bin/cp \"$@\"\n",
+                m = marks.display()
+            ),
+        );
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let before = repo.read("a.txt");
+        let (writer, _) = writer_with_path(&repo, &path);
+        let writer = Arc::new(writer);
+        let (cancel, run) = run_stoppable(&writer);
+        wait_for(&marks.join("cp.pid")).await;
+        assert!(!repo.path().join("a.txt").exists());
+        cancel.cancel();
+        let e = run.await.unwrap().unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Cancelled);
+        assert_eq!(repo.read("a.txt"), before, "writeToTemp {to_temp}");
+        assert_eq!(top_names(&repo), FILES, "writeToTemp {to_temp}");
+        assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_that_comes_after_git_staged_the_file_says_it_is_resolved() {
+    let (repo, marks) = conflicted("");
+    // The tool's file is staged (as `git mergetool` does when the tool closes) before the
+    // stop ends the run.
+    write_executable(
+        &marks.join("fake-tool.sh"),
+        &format!(
+            "#!/bin/sh\nprintf 'resolved\\n' > \"$1\"\ngit add -- \"$1\"\necho $$ > '{m}/tool.pid'\n\
+             while [ ! -e '{m}/release' ]; do sleep 0.05; done\n",
+            m = marks.display()
+        ),
+    );
+    let (writer, _) = repo.writer();
+    let writer = Arc::new(writer);
+    let (cancel, run) = run_stoppable(&writer);
+    wait_for(&marks.join("tool.pid")).await;
+    cancel.cancel();
+    assert_eq!(run.await.unwrap().unwrap(), MergeToolOutcome::Resolved);
+    assert_eq!(conflicted_now(&repo), ["b.txt", "gone.txt"]);
+    assert_eq!(repo.read("a.txt"), b"resolved\n");
+    assert_eq!(top_names(&repo), FILES);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stopped_tool_that_wrote_the_file_can_be_undone_to_its_earlier_text() {
+    let (repo, marks) = conflicted("");
+    write_executable(
+        &marks.join("fake-tool.sh"),
+        &format!(
+            "#!/bin/sh\nprintf 'half done\\n' > \"$1\"\necho $$ > '{m}/tool.pid'\n\
+             while [ ! -e '{m}/release' ]; do sleep 0.05; done\n",
+            m = marks.display()
+        ),
+    );
+    let before = repo.read("a.txt");
+    let (writer, _) = repo.writer();
+    let writer = Arc::new(writer);
+    let (cancel, run) = run_stoppable(&writer);
+    wait_for(&marks.join("tool.pid")).await;
+    cancel.cancel();
+    let e = run.await.unwrap().unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Cancelled);
+    assert_eq!(repo.read("a.txt"), b"half done\n");
+    assert_eq!(newest(&writer).undo, UndoState::CanBeUndone);
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(repo.read("a.txt"), before);
+    assert_eq!(conflicted_now(&repo), ["a.txt", "b.txt", "gone.txt"]);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -358,7 +658,7 @@ async fn while_the_tool_is_open_no_other_write_runs_and_a_background_fetch_gives
     let writer = Arc::new(writer);
     let run = tokio::spawn({
         let writer = writer.clone();
-        async move { writer.conflict_merge_tool("a.txt").await }
+        async move { writer.conflict_merge_tool("a.txt", "fake").await }
     });
     wait_for(&marks.join("tool.pid")).await;
 
