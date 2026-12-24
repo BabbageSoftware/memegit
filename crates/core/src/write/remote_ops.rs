@@ -761,8 +761,13 @@ impl RepoWriter {
                      Fetch to see the remote's branches."
                 ))
             };
+            // A name outside the branch-name rule is never quoted: it is not a value the
+            // core has checked.
             if !crate::is_branch_name(name) {
-                return Err(gone());
+                return Err(refused(format!(
+                    "There is no such branch on {remote} now: it may have been deleted \
+                     already. Fetch to see the remote's branches."
+                )));
             }
             let target = format!("refs/heads/{name}");
             let now = {

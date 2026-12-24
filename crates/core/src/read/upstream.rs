@@ -31,6 +31,14 @@ pub fn upstream_of(repo: &Repo, local: &str) -> Result<Option<Upstream>> {
     Ok(validated(&gix, local))
 }
 
+/// Whether local branch `local` has either upstream setting (`branch.<b>.remote` or
+/// `.merge`) in its configuration, valid or not: a push that sets the upstream would
+/// rewrite it, so one is set only when this is false.
+pub fn upstream_configured(repo: &Repo, local: &str) -> Result<bool> {
+    let gix = repo.gix_for_read()?;
+    Ok(upstream_settings(&gix, local.as_bytes().as_bstr()).configured())
+}
+
 /// The remote a branch's pull requests and first push default to: its upstream's remote when that is a remote, else the active remote.
 ///
 /// `local`: the branch, or `None` for none (a detached HEAD); the active remote is then

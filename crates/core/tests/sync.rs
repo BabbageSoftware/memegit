@@ -443,6 +443,49 @@ async fn a_pull_is_one_step_and_undo_takes_the_branch_back() {
     assert_eq!(tip(&local, "origin/main"), tip(&origin, "main"));
 }
 
+/// When the pull's fetch fails nothing else runs: no merge or rebase, the branch and the
+/// working tree where they were, though the copy of the upstream from an earlier fetch is
+/// ahead; the step is recorded as failed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_pull_whose_fetch_fails_runs_nothing_else() {
+    for mode in [PullMode::FfIfPossible, PullMode::FfOnly, PullMode::Rebase] {
+        let (origin, local) = shaped(Shape::Behind);
+        // An earlier fetch left `origin/main` ahead: a merge would move `main`.
+        local.git(&["fetch", "-q", "origin"]);
+        assert_ne!(tip(&local, "origin/main"), tip(&local, "main"));
+        // The remote is now a local folder that is gone.
+        let gone = local.path().parent().unwrap().join("gone.git");
+        let url = format!("file://{}", gone.display());
+        local.git(&["remote", "set-url", "origin", &url]);
+        local.write("a.txt", b"edited\n");
+        local.write("new.txt", b"untracked\n");
+        let before = (tip(&local, "main"), local.git(&["status", "--porcelain"]));
+
+        let (result, oplog, writer) = pull(&local, mode).await;
+        let err = result.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{mode:?}: {err:?}");
+        assert!(
+            ran(&oplog, " fetch --prune --progress -- origin"),
+            "{mode:?}"
+        );
+        assert!(
+            !ran(&oplog, " merge ") && !ran(&oplog, " rebase "),
+            "{mode:?}: {:?}",
+            commands(&oplog)
+        );
+        assert_eq!(
+            (tip(&local, "main"), local.git(&["status", "--porcelain"])),
+            before,
+            "{mode:?}"
+        );
+        let step = newest(&writer);
+        assert_eq!(step.kind, StepKind::Pull, "{mode:?}");
+        assert!(!step.ok, "{mode:?}");
+        assert_eq!(writer.steps().steps.len(), 1, "{mode:?}");
+        drop(origin);
+    }
+}
+
 /// A local upstream (`branch.<b>.remote` is `.`): nothing is fetched.
 #[tokio::test(flavor = "current_thread")]
 async fn a_pull_from_a_local_upstream_fetches_nothing() {
@@ -842,6 +885,32 @@ async fn head_and_names_not_listed_are_never_deleted() {
     }
     assert!(!ran(&oplog, " push "));
     assert!(has_ref(&origin, "refs/heads/main"));
+}
+
+/// A name the interface sent that is not a branch name is never quoted back, nor kept in
+/// the step's title.
+#[tokio::test(flavor = "current_thread")]
+async fn a_delete_refusal_never_quotes_a_name_that_is_not_a_branch_name() {
+    let origin = remote_with_commit();
+    let local = TestRepo::clone_from(&origin);
+    let main = tip(&local, "origin/main");
+    let (writer, oplog) = local.writer();
+    for name in ["-main", "a..b", "ghp_SECRET:x", "x\ny", ""] {
+        let err = writer
+            .delete_remote_branch("origin", name, &main)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::GitFailed, "{name:?}");
+        assert_eq!(
+            err.message,
+            "There is no such branch on origin now: it may have been deleted already. Fetch \
+             to see the remote's branches.",
+            "{name:?}"
+        );
+        assert!(!format!("{err:?}").contains("ghp_"), "{err:?}");
+        assert_eq!(newest(&writer).title, "Delete a remote branch", "{name:?}");
+    }
+    assert!(!ran(&oplog, " push "));
 }
 
 // ---- the pull request context ----
