@@ -345,3 +345,13 @@ export function PullRequestIcon({ className }: IconProps) {
     </Svg>
   );
 }
+
+/** A head over the curve of shoulders: the person's GitHub account. */
+export function AccountIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <circle cx="8" cy="5.5" r="2.5" />
+      <path d="M3 13.5a5 5 0 0 1 10 0" />
+    </Svg>
+  );
+}

@@ -37,6 +37,7 @@ import { finishRunning, forgetFinish } from "./features/flow/finish";
 import { Inbox } from "./features/notify/Inbox";
 import { setRepoNames } from "./features/notify/store";
 import { Toasts } from "./features/notify/Toasts";
+import { SignInLayer } from "./features/github/SignInLayer";
 
 const SettingsDialog = lazy(() => import("./features/settings/SettingsDialog"));
 
@@ -237,6 +238,7 @@ export default function App() {
       <Inbox />
       <ConfirmDialog />
       <PromptLayer />
+      <SignInLayer />
       <ProgressToast />
       <Palette />
       <UndoDialog activeId={activeId} />
