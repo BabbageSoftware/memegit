@@ -1929,7 +1929,8 @@ test("the workspace's running band, running and cancelling", async () => {
   commands.refsList.mockResolvedValue(withUpstream);
   commands.graphLen.mockResolvedValue({ generation: 0, known: 0, complete: true });
   commands.graphRows.mockResolvedValue({ generation: 0, rows: [] });
-  commands.status.mockResolvedValue(status({}));
+  // A file changed: the working changes stay shown (a clean tree would select HEAD's commit).
+  commands.status.mockResolvedValue(status({ unstaged: [{ path: "a", old_path: null, kind: "Modified" }] }));
   render(<Workspace repoId={1} name="alpha" onError={() => {}} />);
   await settle();
   await hold("Rebasing onto main");

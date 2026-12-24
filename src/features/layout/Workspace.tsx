@@ -39,6 +39,12 @@
  *
  * A branch, tag or commit dragged from the list or the graph onto the working row opens
  * the drop menu there (`drag/`); the drag itself renders only the row and its chip.
+ *
+ * The working row is in the layout only while it has something to say (`useWorkingRow`):
+ * files, an operation in progress, a drag that offers it, or no commit selected; held as it
+ * was while a menu is open. While it is not, Up from the graph's first row stays in the
+ * graph, and the sentence of an action about to be chosen is shown in the graph's heading
+ * line. The menu of the commit HEAD points at offers `Amend last commit…`.
  */
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
@@ -71,8 +77,9 @@ import { loadPriority, usePriority } from "../priority/priority";
 import { PriorityDialog } from "../priority/PriorityDialog";
 import { openCreatePull } from "../pulls/entry";
 import { RebaseDialog } from "../rebase/RebaseDialog";
-import { WorkingRow } from "../working/WorkingRow";
-import type { CommitTarget, DialogRequest, Watch, Workbench } from "../refs/actions";
+import { PreviewLine, WorkingRow } from "../working/WorkingRow";
+import { useWorkingRow } from "../working/useWorkingRow";
+import { headOid, type CommitTarget, type DialogRequest, type Watch, type Workbench } from "../refs/actions";
 import { BranchDialog } from "../refs/BranchDialog";
 import { RefMenu, type RefTarget } from "../refs/RefMenu";
 import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
@@ -423,6 +430,9 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
 
   useDropTarget(repoId, bench, workingRow, (source, at, x, y) => setMenu({ kind: "Drop", source, at, x, y }));
 
+  // Whether the working row is in the layout: held while any menu here is open.
+  const rowShown = useWorkingRow({ repoId, active: gone === false, selectedOid, menuOpen: menu !== null, refs: refsShown, select: setSelectedOid, onError });
+
   // Measurement mode only: after the scripted scroll, time the 2,000-line diff.
   useEffect(
     () =>
@@ -529,10 +539,11 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               inputRef={searchInput}
               before={<ScopeChips info={graphInfo} onChoose={(scope) => graph.current?.setScope(scope)} />}
             />
-            <GraphHeader refsWidth={refsCol} onRefsWidth={setRefsCol} />
+            <GraphHeader refsWidth={refsCol} onRefsWidth={setRefsCol} preview={rowShown ? null : <PreviewLine repoId={repoId} />} />
             <WorkingRow
               ref={workingRow}
               repoId={repoId}
+              shown={rowShown}
               selected={selectedOid === null}
               onChoose={() => setSelectedOid(null)}
               onDown={() => graph.current?.focus()}
@@ -541,7 +552,12 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               ref={graph}
               repoId={repoId}
               selectedOid={selectedOid}
-              onSelect={setSelectedOid}
+              onSelect={(oid) => {
+                // The graph drops a selection it has no row for; HEAD's commit stays selected
+                // all the same, its details shown (spec, Part 4).
+                if (oid === null && selectedNow.current !== null && selectedNow.current === headOid(refsNow.current)) return;
+                setSelectedOid(oid);
+              }}
               run={run}
               onRun={takeRun}
               onRunMenu={(r, x, y) => setMenu({ kind: "Run", run: r, x, y })}
@@ -556,10 +572,14 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               head={head}
               refsWidth={refsCol}
               onGraphWidth={showGraphWidth}
-              onLeaveTop={() => {
-                setSelectedOid(null);
-                workingRow.current?.focus();
-              }}
+              onLeaveTop={
+                rowShown
+                  ? () => {
+                      setSelectedOid(null);
+                      workingRow.current?.focus();
+                    }
+                  : undefined
+              }
             />
           </div>
           {/* Filled by the commit details or the working changes. */}
@@ -607,7 +627,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       <BottomPanel repoId={repoId} />
       {menu?.kind === "Ref" && <RefMenu bench={bench} target={menu.target} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />}
       {menu?.kind === "Commit" && (
-        <CommitMenu bench={bench} commit={menu.commit} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />
+        <CommitMenu bench={bench} commit={menu.commit} x={menu.x} y={menu.y} onClose={() => setMenu(null)} onAmend={context.toggleAmend} />
       )}
       {menu?.kind === "Run" && <RunMenu bench={bench} run={menu.run} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />}
       {menu?.kind === "Drop" && (
