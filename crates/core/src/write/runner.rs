@@ -787,9 +787,12 @@ const CONFLICT_KINDS: [&str; 23] = [
 ];
 
 /// Git's fixed sentences of a rebase that hold nothing variable, each a whole line.
-const FIXED_LINES: [&str; 24] = [
+const FIXED_LINES: [&str; 26] = [
     // A step Git stops on, or the end of a refused checkout.
     "Aborting",
+    // `git rebase --continue` refusing over unstaged changes, on standard output.
+    "You must edit all merge conflicts and then",
+    "mark them as resolved using git add",
     // `git rebase` refusing to start.
     "error: cannot rebase: You have unstaged changes.",
     "error: additionally, your index contains uncommitted changes.",
@@ -1416,6 +1419,13 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn git_refusing_continue_over_unstaged_changes_passes_whole() {
+        let out =
+            "You must edit all merge conflicts and then\nmark them as resolved using git add\n";
+        assert_eq!(without_subjects(out), out);
     }
 
     #[test]

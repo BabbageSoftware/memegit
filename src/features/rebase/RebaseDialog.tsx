@@ -41,6 +41,8 @@ import { ACTIONS, actionBlock, blocker, initialLines, lineInfo, messageOf, move,
 
 export const UNCOMMITTED = "Commit or stash your changes first.";
 /** Shown when the rebase was cancelled while it ran. */
+/** Escape's question with a typed message, when an error left the rebase Git began in progress. */
+const LEFT_IN_PROGRESS = "The rebase Git began stays in progress: continue or abort it in the conflict banner. The messages you typed here are lost.";
 export const CANCELLED = "The rebase was cancelled. If Git had begun it, the conflict banner shows it in progress: continue or abort it there.";
 export const SAVED_AS_UTF8 = "Git saves this message as UTF-8 when it rewrites the commit.";
 
@@ -132,7 +134,8 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
     if (!typed(lines)) return onClose();
     void confirm({
       title: "Discard the messages you typed?",
-      body: "The rebase is cancelled and the messages you typed are lost.",
+      // An error can leave the rebase Git began in progress: it is not cancelled then.
+      body: status?.in_progress === "Rebase" ? LEFT_IN_PROGRESS : "The rebase is cancelled and the messages you typed are lost.",
       action: "Discard",
       danger: true,
     }).then((yes) => yes && onClose());

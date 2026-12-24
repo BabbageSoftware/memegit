@@ -36,7 +36,7 @@ pub enum ConflictSide {
 }
 
 /// Why Continue of a rebase did not go on: Git refused over changes to tracked files it was
-/// not given (`error: cannot rebase: You have unstaged changes.`).
+/// not given (the two lines of [`GIT_UNSTAGED`] on standard output).
 pub const UNSTAGED: &str = "Stage your changes or discard them, then continue.";
 
 /// What Git prints on standard output when it refuses to continue a rebase over changes to
@@ -59,6 +59,23 @@ fn confirm_drop(question: &str) -> CoreError {
     CoreError::new(ErrorKind::ConfirmDrop, question)
 }
 
+/// Runs `amend` ([`rebase_interactive::amend_refused_message`]) in `turn`. Refused by a hook
+/// (exit code 1) the error says [`rebase_interactive::MESSAGE_REFUSED`]; any other failure
+/// (an `index.lock` in the way, a refused prompt, a signing failure Git exits 128 for) is
+/// told as what it is.
+async fn amend_again(turn: &WriteTurn<'_>, amend: GitCmd) -> Result<()> {
+    let args = amend.args.clone();
+    let out = turn.run(amend).await?;
+    if out.code == 0 {
+        return Ok(());
+    }
+    let mut err = turn.failure(&out, &args);
+    if err.kind == ErrorKind::GitFailed {
+        err.message = rebase_interactive::MESSAGE_REFUSED.into();
+    }
+    Err(err)
+}
+
 /// `git rebase --continue` (`cmd`) in `turn`, as [`run_may_stop`] runs it, except that
 /// Git's refusal over unstaged changes is told as [`UNSTAGED`].
 async fn continue_rebase(turn: &WriteTurn<'_>, mut cmd: GitCmd) -> Result<OpOutcome> {
@@ -73,6 +90,9 @@ async fn continue_rebase(turn: &WriteTurn<'_>, mut cmd: GitCmd) -> Result<OpOutc
         return Ok(OpOutcome::Done);
     }
     let mut err = turn.failure(&out, &args);
+    if err.kind != ErrorKind::GitFailed {
+        return Err(err);
+    }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
     if lines.windows(2).any(|w| w == GIT_UNSTAGED) {
@@ -119,26 +139,22 @@ impl RepoWriter {
                     op_name(kind)
                 )));
             }
-            let git_dir = turn.repo().git_dir();
+            // A run killed earlier left the app's folder where it put it: tidied first.
+            rebase_interactive::tidy(turn.repo().git_dir());
             // Git has not made the stopped commit and nothing is staged: Git makes none,
             // and the commits squashed into it go with it, once the person agreed.
             let drops = kind == OpKind::Rebase
                 && status.staged.is_empty()
-                && rebase_interactive::joined_after_stop(git_dir);
+                && rebase_interactive::joined_after_stop(turn.repo());
             if drops && !drop_squashed {
                 return Err(confirm_drop(CONTINUE_DROPS));
             }
             // A hook or signing refused the typed message of a commit Git made: it is
             // committed again before Git goes on, which would go on without it.
             if kind == OpKind::Rebase
-                && let Some(amend) = rebase_interactive::amend_refused_message(git_dir)
+                && let Some(amend) = rebase_interactive::amend_refused_message(turn.repo())
             {
-                turn.run(amend).await.map_err(|mut e| {
-                    if e.kind == ErrorKind::GitFailed {
-                        e.message = rebase_interactive::MESSAGE_REFUSED.into();
-                    }
-                    e
-                })?;
+                amend_again(turn, amend).await?;
             }
             let mut cmd = GitCmd::new([command(kind), "--continue"]);
             let finish = rebase_interactive::finishing(turn.repo(), kind, drops, &mut cmd);
@@ -172,10 +188,12 @@ impl RepoWriter {
                     "A merge has no commit to skip. Continue it or abort it.",
                 ));
             }
+            // A run killed earlier left the app's folder where it put it: tidied first.
+            rebase_interactive::tidy(turn.repo().git_dir());
             // Git has not made the stopped commit: the commits squashed into it go with
             // it, once the person agreed. A commit made already stays, and they fold in.
-            let drops = kind == OpKind::Rebase
-                && rebase_interactive::joined_after_stop(turn.repo().git_dir());
+            let drops =
+                kind == OpKind::Rebase && rebase_interactive::joined_after_stop(turn.repo());
             if drops && !drop_squashed {
                 return Err(confirm_drop(SKIP_DROPS));
             }

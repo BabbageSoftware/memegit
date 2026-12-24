@@ -201,7 +201,7 @@ fn run_git_status(
     }
     let mut status = parse_porcelain_v2(&output)?;
     status.in_progress = in_progress(repo.git_dir());
-    status.rebase_step = rebase_step(repo.git_dir());
+    status.rebase_step = rebase_step(repo);
     if status.in_progress.is_none() {
         crate::write::rebase_interactive::forget_leftover(repo.git_dir());
     }
@@ -347,7 +347,7 @@ pub fn status_with_gix(repo: &Repo) -> Result<Status> {
     let mut status = tracked?;
     status.unstaged.extend(untracked?.into_iter().flatten());
     status.in_progress = in_progress(repo.git_dir());
-    status.rebase_step = rebase_step(repo.git_dir());
+    status.rebase_step = rebase_step(repo);
     if status.in_progress.is_none() {
         crate::write::rebase_interactive::forget_leftover(repo.git_dir());
     }
@@ -643,7 +643,8 @@ pub(crate) fn in_progress(git_dir: &Path) -> Option<OpKind> {
 /// How far the rebase in progress has come, from Git's own counters: `msgnum` and `end`
 /// in `rebase-merge` (an interactive or merge-based rebase), `next` and `last` in
 /// `rebase-apply`. `None` when there is no rebase or the counters cannot be read.
-pub(crate) fn rebase_step(git_dir: &Path) -> Option<RebaseStep> {
+pub(crate) fn rebase_step(repo: &Repo) -> Option<RebaseStep> {
+    let git_dir = repo.git_dir();
     let read = |dir: &str, name: &str| -> Option<u32> {
         std::fs::read_to_string(git_dir.join(dir).join(name))
             .ok()?
@@ -666,8 +667,8 @@ pub(crate) fn rebase_step(git_dir: &Path) -> Option<RebaseStep> {
     (number >= 1 && number <= total).then(|| RebaseStep {
         number,
         total,
-        drops_joined: crate::write::rebase_interactive::joined_after_stop(git_dir),
-        message_refused: crate::write::rebase_interactive::stop(git_dir)
+        drops_joined: crate::write::rebase_interactive::joined_after_stop(repo),
+        message_refused: crate::write::rebase_interactive::stop(repo)
             == crate::write::rebase_interactive::Stop::MessageRefused,
     })
 }

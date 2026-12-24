@@ -251,11 +251,16 @@ git config rebase.rebaseMerges true
   .git/hooks/commit-msg && chmod +x .git/hooks/commit-msg`) runs for a reworded commit,
   as Git runs it: the message gains its line. Remove the hook afterwards.
 - [ ] A `commit-msg` hook that refuses: `printf '#!/bin/sh\ntest -e .git/accept || exit 1\n' >
-  .git/hooks/commit-msg && chmod +x .git/hooks/commit-msg`. Reword `wip` to
-  `More of the form` and squash `Fix the typo…` into `Add login form` with the message
-  `Form and typo`, then `Rebase`. The dialog closes; the app says
-  `Git could not commit the message you typed: a hook or signing refused it. The rebase is
-  still in progress: continue to try again, or abort it.` and the banner says
+  .git/hooks/commit-msg && chmod +x .git/hooks/commit-msg`. Open `Rebase interactively
+  from here…` on `debug printing`. Drag `Fix the typo…` by its handle down one place, so it
+  sits between `wip` and `Add login form`, and set it `Squash`; in the joined field under
+  `Add login form` type `Form and typo`. Set `wip` `Reword` with the message
+  `More of the form`. Press `Rebase`. The dialog stays open, its lines as you sent them,
+  and shows under the list `Git could not commit the message you typed: a hook or signing
+  refused it. The rebase is still in progress: continue to try again, or abort it.` Press
+  Escape: it asks `Discard the messages you typed?` with `The rebase Git began stays in
+  progress: continue or abort it in the conflict banner. The messages you typed here are
+  lost.`; it does not say the rebase is cancelled. Press `Discard`. The banner says
   `A hook or signing refused the message you typed for this commit, which Git made with
   its old message: Continue to try the message again, Skip to keep the commit with its old
   message, or Abort to end the rebase.` Press `Continue`: the same sentence again, and
@@ -263,6 +268,18 @@ git config rebase.rebaseMerges true
   `Continue` until the rebase finishes. `git log --format=%s main..` shows
   `More of the form` and `Form and typo`, and `git show --stat` of `Form and typo` lists
   `typo.txt`. Cmd+Z, then `rm .git/hooks/commit-msg .git/accept`.
+- [ ] The same refusal when Git did not fast-forward the commit (an earlier line changed):
+  `printf '#!/bin/sh\ngrep -q OK "$1" || test -e .git/accept || exit 1\n' >
+  .git/hooks/commit-msg && chmod +x .git/hooks/commit-msg` (it lets through a message with
+  `OK` in it). Open `Rebase interactively from here…` on `debug printing`, set
+  `debug printing` `Reword` with the message `Debug printing OK` and `wip` `Reword` with
+  the message `More of the form`, and press `Rebase`. The dialog shows the same sentence as
+  above; close it with Escape and `Discard`. The banner says the same refusal sentence.
+  Press `Continue`: the same sentence again, and nothing is asked. Run
+  `touch ~/Desktop/memegit-smoke-14/tidy/.git/accept` and press `Continue`. The rebase
+  finishes, and `git log --format=%s main..` shows `Fix the typo in the login error`,
+  `More of the form`, `Add login form`, `Debug printing OK`. Cmd+Z, then
+  `rm .git/hooks/commit-msg .git/accept`.
 - [ ] **Needs a real signing key** (skip it if you have none; do not make one for this):
   in `tidy`, `git config commit.gpgSign true` (with your usual `user.signingKey`, and
   `gpg.format` if you sign with SSH). Reword one commit and squash two others, `Rebase`.
