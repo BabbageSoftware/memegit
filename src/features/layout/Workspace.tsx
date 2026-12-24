@@ -88,9 +88,6 @@ import { RefsPanel, type RefsHandle } from "../refs/RefsPanel";
 import { AddRemoteDialog } from "../remotes/AddRemoteDialog";
 import { RemoteFieldDialog } from "../remotes/RemoteFieldDialog";
 import { RemoveRemoteDialog } from "../remotes/RemoveRemoteDialog";
-import { DeleteRemoteBranchDialog } from "../remotes/DeleteRemoteBranchDialog";
-import { PushDialog } from "../remotes/PushDialog";
-import { UpstreamDialog } from "../remotes/UpstreamDialog";
 import { NewWorktreeDialog } from "../worktrees/NewWorktreeDialog";
 import { flowOf, ready } from "../flow/flow";
 import { onFinishRequest } from "../flow/finish";
@@ -106,6 +103,9 @@ import { cancelWrite, useRunningWrite } from "./writeGate";
 
 // Loaded when first opened: neither is part of the first paint.
 const CreatePullDialog = lazy(() => import("../pulls/CreatePullDialog"));
+const PushDialog = lazy(() => import("../remotes/PushDialog").then((m) => ({ default: m.PushDialog })));
+const UpstreamDialog = lazy(() => import("../remotes/UpstreamDialog").then((m) => ({ default: m.UpstreamDialog })));
+const DeleteRemoteBranchDialog = lazy(() => import("../remotes/DeleteRemoteBranchDialog").then((m) => ({ default: m.DeleteRemoteBranchDialog })));
 const ConnectDialog = lazy(() => import("../github/ConnectDialog").then((m) => ({ default: m.ConnectDialog })));
 
 type OpenMenu =
@@ -690,10 +690,20 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
         <RemoteFieldDialog key={`${dialog.kind}:${dialog.name}`} bench={bench} name={dialog.name} what={dialog.kind === "RenameRemote" ? "Rename" : "Address"} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === "RemoveRemote" && <RemoveRemoteDialog key={dialog.name} bench={bench} name={dialog.name} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "Push" && <PushDialog key={dialog.local} bench={bench} branch={dialog.branch} local={dialog.local} label={dialog.label} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "SetUpstream" && <UpstreamDialog key={dialog.branch} bench={bench} branch={dialog.branch} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "Push" && (
+        <Suspense fallback={null}>
+          <PushDialog key={dialog.local} bench={bench} branch={dialog.branch} local={dialog.local} label={dialog.label} onClose={() => setDialog(null)} />
+        </Suspense>
+      )}
+      {dialog?.kind === "SetUpstream" && (
+        <Suspense fallback={null}>
+          <UpstreamDialog key={dialog.branch} bench={bench} branch={dialog.branch} onClose={() => setDialog(null)} />
+        </Suspense>
+      )}
       {dialog?.kind === "DeleteRemoteBranch" && (
-        <DeleteRemoteBranchDialog key={`${dialog.remote}/${dialog.name}`} bench={bench} remote={dialog.remote} name={dialog.name} oid={dialog.oid} onClose={() => setDialog(null)} />
+        <Suspense fallback={null}>
+          <DeleteRemoteBranchDialog key={`${dialog.remote}/${dialog.name}`} bench={bench} remote={dialog.remote} name={dialog.name} oid={dialog.oid} onClose={() => setDialog(null)} />
+        </Suspense>
       )}
       {dialog?.kind === "PriorityBranches" && <PriorityDialog repoId={repoId} locals={refsShown?.locals ?? []} onClose={() => setDialog(null)} />}
       {dialog?.kind === "FlowSetup" && <FlowSetupDialog bench={bench} onClose={() => setDialog(null)} />}

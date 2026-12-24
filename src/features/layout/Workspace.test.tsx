@@ -556,18 +556,18 @@ test("Push NAME, Set upstream… and Delete REMOTE/NAME… open their dialogs; e
   await screen.findByRole("button", { name: "Actions for feat" });
   // The toolbar's Push of a branch with no upstream asks where.
   fireEvent.click([...screen.getByRole("toolbar").querySelectorAll("button")].find((b) => b.textContent === "Push")!);
-  expect(screen.getByRole("dialog", { name: "Push main" })).toBeTruthy();
+  expect(await screen.findByRole("dialog", { name: "Push main" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   // Set upstream…, gone with its branch.
   fireEvent.click(screen.getByRole("button", { name: "Actions for feat" }));
   fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Set upstream…" }));
-  expect(screen.getByRole("dialog", { name: "Set the upstream of feat" })).toBeTruthy();
+  expect(await screen.findByRole("dialog", { name: "Set the upstream of feat" })).toBeTruthy();
   await read(refs(["main"]));
   expect(screen.queryByRole("dialog")).toBeNull();
   // Delete origin/x…, gone once the branch moved.
   fireEvent.click(screen.getByRole("button", { name: "Actions for origin/x" }));
   fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Delete origin/x…" }));
-  expect(screen.getByRole("alertdialog", { name: "Delete x on origin?" })).toBeTruthy();
+  expect(await screen.findByRole("alertdialog", { name: "Delete x on origin?" })).toBeTruthy();
   await read(refs(["main"], oidOf(3)));
   expect(screen.queryByRole("alertdialog")).toBeNull();
 });

@@ -6,7 +6,6 @@ import { toCoreError } from "./ipc/errors";
 import { notifyError } from "./features/oplog/Notice";
 import { startTheme } from "./features/settings/theme";
 import { startFastForward } from "./features/settings/fastForward";
-import { startPullMode } from "./features/settings/pullMode";
 import { loadPreviews } from "./features/palette/previews";
 import { startAutoFetch } from "./features/remotes/autoFetch";
 
@@ -14,11 +13,10 @@ import { startAutoFetch } from "./features/remotes/autoFetch";
 // and the terminal re-theme when `data-theme` changes.
 startTheme((e) => notifyError(toCoreError(e)));
 
-// Whether a merge fast-forwards, for the merge's preview; the core reads its own copy.
+// Whether a merge fast-forwards, for the merge's preview, and the saved pull, for the Pull
+// button's tip and the mark in its menu, from one settings read; the core reads its own copy.
 startFastForward((e) => notifyError(toCoreError(e)));
 
-// The saved pull, for the Pull button's tip and the mark in its menu; the core reads its own copy.
-startPullMode((e) => notifyError(toCoreError(e)));
 
 // The core's command templates, for the palette's action rows: asked for once, here.
 loadPreviews(notifyError);

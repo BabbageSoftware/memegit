@@ -345,6 +345,34 @@ describe("the Set upstream dialog", () => {
     expect(options()).toEqual(["trunk"]);
   });
 
+  test("a branch whose name would not show as it is is not offered, and can still be typed", async () => {
+    refsNow = { ...REFS, remotes: [...REFS.remotes, { name: "origin/evil\u202Eexe", oid: oid("c") }, { name: "origin/two\nlines", oid: oid("c") }] };
+    render(<UpstreamDialog bench={bench} branch="feat" onClose={() => {}} />);
+    expect(options()).toEqual(["feat-old", "main", "x"]);
+    for (const o of document.querySelectorAll("option")) expect(o.value + o.textContent).not.toMatch(/[\u202E\n]/);
+    fireEvent.change(screen.getByLabelText("Branch"), { target: { value: "evil\u202Eexe" } });
+    fireEvent.click(screen.getByRole("button", { name: "Set upstream" }));
+    await settle();
+    expect(commands.setUpstream).toHaveBeenCalledExactlyOnceWith(1, "feat", "origin", "evil\u202Eexe");
+  });
+
+  test("a branch name that would not show as it is is not filled into either dialog's field", () => {
+    refsNow = { ...REFS, locals: [...REFS.locals, branch("ev\u202Eil")] };
+    const first = render(<PushDialog bench={bench} branch={"ev\u202Eil"} local={"ev\u202Eil"} label="alpha" onClose={() => {}} />);
+    expect((screen.getByLabelText("Branch name") as HTMLInputElement).value).toBe("");
+    expect(screen.getByRole("dialog", { name: "Push ev[U+202E]il" })).toBeTruthy();
+    first.unmount();
+    render(<UpstreamDialog bench={bench} branch={"ev\u202Eil"} onClose={() => {}} />);
+    expect((screen.getByLabelText("Branch") as HTMLInputElement).value).toBe("");
+  });
+
+  test("the Push dialog's remotes are shown with their marks", () => {
+    refsNow = { ...on("feat"), remote_names: ["fo\u202Erk", "origin"] };
+    render(<PushDialog bench={bench} branch={null} local="feat" label="alpha" onClose={() => {}} />);
+    const remote = screen.getByLabelText("Remote") as HTMLSelectElement;
+    expect([...remote.options].map((o) => o.textContent)).toEqual(["fo[U+202E]rk", "origin"]);
+  });
+
   test("the current upstream's remote and branch are chosen when one is set", () => {
     render(<UpstreamDialog bench={bench} branch="side" onClose={() => {}} />);
     expect((screen.getByLabelText("Remote") as HTMLSelectElement).value).toBe("fork");

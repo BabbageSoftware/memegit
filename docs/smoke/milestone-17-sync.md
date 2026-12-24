@@ -125,8 +125,8 @@ You need:
    origin/old`. Press Enter: the dialog closes and nothing is deleted.
 3. [ ] Open it again and press `Delete origin/old`. `old` leaves `origin`'s list. In Terminal:
    `git -C ~/memegit-smoke-17/origin.git branch` no longer lists `old`.
-4. [ ] Open the menu of `origin/feat`: the dialog also says `Your local branch feat tracks it.
-   It is kept.` Press Cancel.
+4. [ ] Open the menu of `origin/feat` and choose `Delete origin/feat…`: the dialog also says
+   `Your local branch feat tracks it. It is kept.` Press Cancel.
 
 ## 9. Drag a branch onto a remote branch
 

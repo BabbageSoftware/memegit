@@ -42,7 +42,8 @@ export function PushDialog({ bench, branch, local, label, onClose }: Props) {
     return { remotes, chosen, keeps: tracked(refs, branch ?? local)?.upstream?.kind === "Local" };
   });
   const [remote, setRemote] = useState(seen.chosen);
-  const [name, setName] = useState(local);
+  // A text field shows its value as it is: a name that would not show as it is is not filled in.
+  const [name, setName] = useState(oneLine(local) === local ? local : "");
   const busy = busyText(useWriteInFlight(bench.repoId));
   const input = useRef<HTMLInputElement>(null);
   const titleId = useId();

@@ -5,7 +5,8 @@
  * The core reads its own setting for a pull it is not told the mode of; the interface holds
  * it only to name it in the Pull button's tip and preview and to mark it in the menu. It is
  * changed only once the core has saved a choice (`Default pull` in Settings), and a launch
- * read answered after a choice never undoes it.
+ * read answered after a choice never undoes it. It is read at launch in the one settings
+ * read that `startFastForward` makes, and again when Settings opens.
  */
 import { useSyncExternalStore } from "react";
 import { commands, type PullMode } from "../../ipc/bindings";
@@ -30,15 +31,6 @@ function set(next: PullMode) {
   if (held === next) return;
   held = next;
   for (const l of [...listeners]) l();
-}
-
-/** Reads the saved setting at launch; a failure is reported and leaves it as it is. */
-export function startPullMode(report: (e: unknown) => void): void {
-  const since = chosen;
-  commands.settingsGet().then(
-    (s) => readPullMode(s.pull_mode, since),
-    (e) => report(toCoreError(e)),
-  );
 }
 
 /** How many choices have been made: a read of the settings notes it when it starts. */

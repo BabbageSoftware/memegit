@@ -35,7 +35,7 @@ import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { PromptLayer, resetPromptsForTests } from "../remotes/PromptDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { resetFastForwardForTests, startFastForward, useFastForward } from "./fastForward";
-import { pullMode, resetPullModeForTests, startPullMode } from "./pullMode";
+import { pullMode, resetPullModeForTests } from "./pullMode";
 import { chooseTheme, resetTheme, startTheme } from "./theme";
 
 /** A stand-in for the OS theme as the web view sees it. */
@@ -407,14 +407,15 @@ test("Default pull offers the three pulls, shows the saved one, and saves a choi
   expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: "Could not save settings." }));
 });
 
-test("the saved pull read at launch is held; a choice made before the read answers wins", async () => {
+test("the saved pull is read at launch in the fast-forward's one read; a choice made before the read answers wins", async () => {
   commands.settingsGet.mockResolvedValue({ theme: "System", graph_commit_limit: 1000, merge_fast_forward: false, pull_mode: "Rebase" });
-  startPullMode(vi.fn());
+  startFastForward(vi.fn());
+  expect(commands.settingsGet).toHaveBeenCalledTimes(1);
   await settle();
   expect(pullMode()).toBe("Rebase");
   let answer!: (s: unknown) => void;
   commands.settingsGet.mockReturnValueOnce(new Promise((r) => (answer = r)));
-  startPullMode(vi.fn());
+  startFastForward(vi.fn());
   const { choosePullMode } = await import("./pullMode");
   choosePullMode("FfOnly", vi.fn());
   await settle();

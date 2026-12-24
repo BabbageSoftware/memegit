@@ -2,7 +2,7 @@
  * `Set upstream…`: the branch a local branch pushes to and pulls from. Two fields: `Remote`
  * (the configured remotes; its current upstream's chosen, else the active one) and `Branch`
  * (offering the chosen remote's branches as the references read has them, the local
- * branch's own name first; its current upstream's branch filled in, else its own name).
+ * branch's own name first, only those whose name shows as it is; its current upstream's branch filled in, else its own name).
  * A name not offered may be typed: a plain line under the field then says the next push
  * makes it. Mounted while open only; Enter sets it.
  *
@@ -47,7 +47,9 @@ export function UpstreamDialog({ bench, branch, onClose }: Props) {
     const remotes = refs?.remote_names ?? [];
     const up = tracked(refs, branch)?.upstream ?? null;
     const remote = up?.kind === "Remote" ? up.remote : (refs?.active_remote ?? remotes[0] ?? "");
-    return { refs, remotes, remote, name: up?.kind === "Remote" ? up.branch : branch };
+    const name = up?.kind === "Remote" ? up.branch : branch;
+    // A text field shows its value as it is: a name that would not show as it is is not filled in.
+    return { refs, remotes, remote, name: oneLine(name) === name ? name : "" };
   });
   const [remote, setRemote] = useState(seen.remote);
   const [name, setName] = useState(seen.name);
@@ -70,12 +72,15 @@ export function UpstreamDialog({ bench, branch, onClose }: Props) {
     };
   }, []);
 
-  // The chosen remote's branches, the local branch's own name first.
+  // The chosen remote's branches, the local branch's own name first. The suggestion list shows
+  // a value as it is, so a name that would not show as it is (a direction mark, a control
+  // character) is not offered; it can still be typed.
   const names = (seen.refs?.remotes ?? [])
     .filter((r) => remoteOf(r.name, seen.remotes) === remote)
     .map((r) => r.name.slice(remote.length + 1))
     .filter((n) => n !== "HEAD");
-  const offered = [...names.filter((n) => n === branch), ...names.filter((n) => n !== branch)];
+  const shown = names.filter((n) => oneLine(n) === n);
+  const offered = [...shown.filter((n) => n === branch), ...shown.filter((n) => n !== branch)];
   const trimmed = name.trim();
   const made = trimmed !== "" && remote !== "" && !names.includes(trimmed);
   const blocked = busy !== null || sending || remote === "" || trimmed === "";
