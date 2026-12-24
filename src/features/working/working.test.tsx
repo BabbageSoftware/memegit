@@ -198,6 +198,20 @@ describe("WorkingRow with a ghost", () => {
     expect(live()?.textContent).toBe("");
   });
 
+  test("the live region keeps its place, the same element, as the row shows and hides", async () => {
+    const props = { repoId: 4, selected: false, onChoose: vi.fn(), onDown: vi.fn() };
+    const { rerender } = render(<WorkingRow {...props} shown={true} />);
+    await act(async () => answer(busy));
+    const region = live();
+    expect(region).not.toBeNull();
+    rerender(<WorkingRow {...props} shown={false} />);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(live()).toBe(region);
+    rerender(<WorkingRow {...props} shown={true} />);
+    expect(screen.getByRole("button")).toBeTruthy();
+    expect(live()).toBe(region);
+  });
+
   test("not shown, only its live region is in the document, saying the sentence; the heading line's PreviewLine shows it", async () => {
     render(
       <>

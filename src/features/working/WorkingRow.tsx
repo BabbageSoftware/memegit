@@ -88,42 +88,45 @@ export function WorkingRow({ repoId, selected, shown = true, onChoose, onDown, r
       {sentence ?? ""}
     </span>
   );
-  if (!shown) return live;
+  // One fragment either way: the live region keeps its place, and is not mounted again, as
+  // the row comes and goes.
   return (
     <>
-      <button
-        ref={ref}
-        type="button"
-        aria-label={nameOf(parts)}
-        aria-pressed={selected}
-        data-ghost={kind}
-        data-drop={drop}
-        style={{ height: `${ROW_HEIGHT}px`, paddingLeft: TEXT_LEFT }}
-        className={`${ROW} ${selected ? "bg-(--mg-selection)" : "hover:bg-surface"} ${drop === "over" ? DROP_OVER : ""}`}
-        onClick={(e: MouseEvent<HTMLButtonElement>) => {
-          e.currentTarget.focus();
-          onChoose();
-        }}
-        onKeyDown={(e: KeyboardEvent) => {
-          if (e.key !== "ArrowDown") return;
-          e.preventDefault();
-          onDown();
-        }}
-      >
-        <span
-          aria-hidden="true"
-          style={{ left: RING_LEFT, width: `${RING}px`, height: `${RING}px` }}
-          className={`absolute top-1/2 -translate-y-1/2 rounded-full border ${kind === "adds" ? "border-dashed border-accent" : "border-fg-muted"}`}
-        />
-        <span className="shrink-0 text-fg">Working changes</span>
-        {drop === "ready" ? (
-          <span className="min-w-0 truncate text-fg-muted">{`Drop ${drag!.name} here to choose what to do with ${drag!.branch}`}</span>
-        ) : sentence === null ? (
-          <span className="min-w-0 truncate text-fg-muted">{summaryOf(parts)}</span>
-        ) : (
-          <span className="min-w-0 truncate text-accent">{sentence}</span>
-        )}
-      </button>
+      {shown && (
+        <button
+          ref={ref}
+          type="button"
+          aria-label={nameOf(parts)}
+          aria-pressed={selected}
+          data-ghost={kind}
+          data-drop={drop}
+          style={{ height: `${ROW_HEIGHT}px`, paddingLeft: TEXT_LEFT }}
+          className={`${ROW} ${selected ? "bg-(--mg-selection)" : "hover:bg-surface"} ${drop === "over" ? DROP_OVER : ""}`}
+          onClick={(e: MouseEvent<HTMLButtonElement>) => {
+            e.currentTarget.focus();
+            onChoose();
+          }}
+          onKeyDown={(e: KeyboardEvent) => {
+            if (e.key !== "ArrowDown") return;
+            e.preventDefault();
+            onDown();
+          }}
+        >
+          <span
+            aria-hidden="true"
+            style={{ left: RING_LEFT, width: `${RING}px`, height: `${RING}px` }}
+            className={`absolute top-1/2 -translate-y-1/2 rounded-full border ${kind === "adds" ? "border-dashed border-accent" : "border-fg-muted"}`}
+          />
+          <span className="shrink-0 text-fg">Working changes</span>
+          {drop === "ready" ? (
+            <span className="min-w-0 truncate text-fg-muted">{`Drop ${drag!.name} here to choose what to do with ${drag!.branch}`}</span>
+          ) : sentence === null ? (
+            <span className="min-w-0 truncate text-fg-muted">{summaryOf(parts)}</span>
+          ) : (
+            <span className="min-w-0 truncate text-accent">{sentence}</span>
+          )}
+        </button>
+      )}
       {live}
     </>
   );
