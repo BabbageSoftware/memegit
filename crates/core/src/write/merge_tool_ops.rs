@@ -60,7 +60,7 @@ use serde::Serialize;
 use crate::read::merge_tool::{ToolSettings, merge_tool, tool_settings};
 use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};
-use crate::write::conflict_ops::conflict_stages;
+use crate::write::conflict_ops::{conflict_stages, stages_now};
 use crate::write::history_ops::refused;
 use crate::write::runner::Prompts;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
@@ -94,14 +94,88 @@ const NOT_LOGGED: &str = "[memegit: what the merge tool printed is not recorded]
 /// Words the shell `git mergetool` runs a tool's command in knows itself (reserved words
 /// and builtins of `sh` and `bash`): a command that starts with one is not looked for on
 /// the PATH.
-const SHELL_WORDS: [&str; 70] = [
-    "!", "{", "}", "case", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if",
-    "in", "select", "then", "time", "until", "while", ".", ":", "alias", "bg", "bind", "break",
-    "builtin", "caller", "cd", "command", "compgen", "complete", "continue", "declare", "dirs",
-    "disown", "echo", "enable", "eval", "exec", "exit", "export", "false", "fc", "fg", "getopts",
-    "hash", "help", "history", "jobs", "kill", "let", "local", "logout", "popd", "printf", "pushd",
-    "pwd", "read", "readonly", "return", "set", "shift", "shopt", "source", "test", "times",
-    "trap", "true", "type", "wait",
+const SHELL_WORDS: [&str; 81] = [
+    "!",
+    "{",
+    "}",
+    "case",
+    "do",
+    "done",
+    "elif",
+    "else",
+    "esac",
+    "fi",
+    "for",
+    "function",
+    "if",
+    "in",
+    "select",
+    "then",
+    "time",
+    "until",
+    "while",
+    ".",
+    ":",
+    "alias",
+    "bg",
+    "bind",
+    "break",
+    "builtin",
+    "caller",
+    "cd",
+    "command",
+    "compgen",
+    "complete",
+    "continue",
+    "declare",
+    "dirs",
+    "disown",
+    "echo",
+    "enable",
+    "eval",
+    "exec",
+    "exit",
+    "export",
+    "false",
+    "fc",
+    "fg",
+    "getopts",
+    "hash",
+    "help",
+    "history",
+    "jobs",
+    "kill",
+    "let",
+    "local",
+    "logout",
+    "popd",
+    "printf",
+    "pushd",
+    "pwd",
+    "read",
+    "readonly",
+    "return",
+    "set",
+    "shift",
+    "shopt",
+    "source",
+    "test",
+    "times",
+    "trap",
+    "true",
+    "type",
+    "wait",
+    "unset",
+    "umask",
+    "ulimit",
+    "typeset",
+    "unalias",
+    "newgrp",
+    "mapfile",
+    "readarray",
+    "suspend",
+    "coproc",
+    "compopt",
 ];
 
 impl RepoWriter {
@@ -214,7 +288,7 @@ async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolO
     // refresh would make a run that left the file look like a change.
     cmd.extra_env
         .push(("GIT_OPTIONAL_LOCKS".into(), "0".into()));
-    let temporaries = Temporaries::before(repo, path);
+    let temporaries = Temporaries::before(repo, path, settings.write_to_temp);
 
     let out = match turn.run(cmd).await {
         Ok(out) => out,
@@ -242,13 +316,19 @@ async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolO
         detail: None,
         log_entry: Some(out.log_entry),
     };
-    // A fatal error (128) or wrong use (129): Git refused before any file was touched.
+    // 128 is a fatal error of Git's (a repository it does not trust, say) and 129 a
+    // wrong use: Git refused. Above that the `git mergetool` script ended by a signal
+    // (128 + its number), wherever it was, even between its move of the file to the
+    // backup and the copy back: the same clean-up as a stop.
     if out.code >= 128 {
-        return Err(failure(
+        temporaries.remove_all();
+        return Err(failure(if out.code <= 129 {
             "Git refused to run git mergetool in this repository. Run git mergetool in the \
              terminal panel to see why."
-                .into(),
-        ));
+                .into()
+        } else {
+            format!("git mergetool ended before {tool} closed.")
+        }));
     }
     // Git ends with its backup copy still made only when it did not find the program
     // (`get_merge_tool_path` exits between the copy and the tool).
@@ -267,13 +347,9 @@ async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolO
 }
 
 /// Whether the index lists `path` as conflicted now.
+/// Any failure of the read is a failure, never a resolved file.
 fn is_conflicted(repo: &Repo, path: &str) -> Result<bool> {
-    match conflict_stages(repo, path) {
-        Ok(_) => Ok(true),
-        // `refused` is the one GitFailed it returns: no conflict.
-        Err(e) if e.kind == ErrorKind::GitFailed => Ok(false),
-        Err(e) => Err(e),
-    }
+    Ok(stages_now(repo, path)?.iter().any(Option::is_some))
 }
 
 /// Why `tool` certainly cannot be started, found as Git would before it runs anything:
@@ -298,11 +374,7 @@ async fn not_startable(
     // Git's own tools are the scripts in its `mergetools` folder.
     let out = turn.run(GitCmd::new(["--exec-path"])).await?;
     let exec_path = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
-    if !Path::new(&exec_path)
-        .join("mergetools")
-        .join(tool)
-        .is_file()
-    {
+    if !known_tool(Path::new(&exec_path), tool) {
         return Ok(Some(format!(
             "{tool} could not be started: Git has no merge tool of that name, and \
              mergetool.{tool}.cmd is not set in your Git settings."
@@ -314,6 +386,20 @@ async fn not_startable(
              Git settings was not found."
         )
     }))
+}
+
+/// Whether Git has a script of its own for `tool` in `exec_path`'s `mergetools` folder:
+/// one of that name, or of that name less one trailing digit, as Git's `setup_tool` looks
+/// (`bc3` and `bc4` run with `bc`, `gvimdiff2` with `gvimdiff`). A name Git then still
+/// refuses is caught after the run.
+fn known_tool(exec_path: &Path, tool: &str) -> bool {
+    let scripts = exec_path.join("mergetools");
+    let less_digit = tool
+        .strip_suffix(|c: char| c.is_ascii_digit())
+        .filter(|rest| !rest.is_empty());
+    std::iter::once(tool)
+        .chain(less_digit)
+        .any(|name| scripts.join(name).is_file())
 }
 
 /// Whether the shell finds `program` (`type`, as `git mergetool` checks): a path (one
@@ -370,7 +456,9 @@ struct Temporaries {
 }
 
 impl Temporaries {
-    fn before(repo: &Repo, path: &str) -> Temporaries {
+    /// `write_to_temp`: Git's backup copy is not beside the file, so its text and
+    /// permissions are kept, to be written back.
+    fn before(repo: &Repo, path: &str, write_to_temp: bool) -> Temporaries {
         let (folder, name) = match path.rsplit_once('/') {
             Some((dir, name)) => (repo.workdir().join(dir), name),
             None => (repo.workdir().to_path_buf(), path),
@@ -380,8 +468,9 @@ impl Temporaries {
             None => (name.to_string(), String::new()),
         };
         let file = repo.workdir().join(path);
-        let kept = std::fs::symlink_metadata(&file)
-            .ok()
+        let kept = write_to_temp
+            .then(|| std::fs::symlink_metadata(&file).ok())
+            .flatten()
             .filter(|m| m.is_file())
             .and_then(|m| Some((std::fs::read(&file).ok()?, m.permissions())));
         Temporaries {
@@ -533,6 +622,88 @@ mod tests {
             "'open",
         ] {
             assert_eq!(first_word(cmd), None, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_tool_is_known_by_its_script_or_by_its_name_less_one_trailing_digit() {
+        let exec = tempfile::tempdir().unwrap();
+        std::fs::create_dir(exec.path().join("mergetools")).unwrap();
+        for script in ["bc", "gvimdiff", "opendiff"] {
+            std::fs::write(exec.path().join("mergetools").join(script), "").unwrap();
+        }
+        for tool in ["bc", "bc3", "bc4", "gvimdiff1", "gvimdiff3", "opendiff"] {
+            assert!(known_tool(exec.path(), tool), "{tool}");
+        }
+        for tool in ["nosuchtool", "bc33", "opendiff2x", "b", "3"] {
+            assert!(!known_tool(exec.path(), tool), "{tool}");
+        }
+    }
+
+    /// A repository with `f.txt` committed, and `c.txt` conflicted in the index.
+    fn repo_with_a_conflict() -> (tempfile::TempDir, Repo) {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        let git = |args: &[&str], input: &[u8]| {
+            use std::io::Write;
+            let mut child = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+        };
+        git(&["init", "-q"], b"");
+        std::fs::write(dir.join("f.txt"), "f\n").unwrap();
+        git(&["add", "f.txt"], b"");
+        let blob = git(&["hash-object", "-w", "--stdin"], b"x\n");
+        let entries: String = (1..=3)
+            .map(|n| format!("100644 {blob} {n}\tc.txt\n"))
+            .collect();
+        git(&["update-index", "--index-info"], entries.as_bytes());
+        (root, Repo::open(&dir).unwrap())
+    }
+
+    #[test]
+    fn only_no_conflict_reads_as_not_conflicted() {
+        let (_root, repo) = repo_with_a_conflict();
+        assert_eq!(is_conflicted(&repo, "c.txt").ok(), Some(true));
+        assert_eq!(is_conflicted(&repo, "f.txt").ok(), Some(false));
+        assert_eq!(is_conflicted(&repo, "none.txt").ok(), Some(false));
+        // A read that fails is a failure, not a resolved file.
+        std::fs::write(repo.git_dir().join("index"), b"not an index").unwrap();
+        assert!(is_conflicted(&repo, "c.txt").is_err());
+        assert!(is_conflicted(&repo, "../c.txt").is_err());
+    }
+
+    #[test]
+    fn the_files_text_is_kept_only_for_write_to_temp() {
+        let (_root, repo) = repo_with_a_conflict();
+        assert!(Temporaries::before(&repo, "f.txt", false).kept.is_none());
+        let kept = Temporaries::before(&repo, "f.txt", true).kept;
+        assert_eq!(kept.map(|(text, _)| text), Some(b"f\n".to_vec()));
+    }
+
+    #[test]
+    fn every_posix_builtin_is_a_shell_word() {
+        for word in [
+            // Special built-ins.
+            "break", ":", ".", "continue", "eval", "exec", "exit", "export", "readonly", "return",
+            "set", "shift", "times", "trap", "unset",
+            // Intrinsic (regular) utilities.
+            "alias", "bg", "cd", "command", "false", "fc", "fg", "getopts", "hash", "jobs", "kill",
+            "newgrp", "pwd", "read", "true", "type", "ulimit", "umask", "unalias", "wait",
+            // bash's own.
+            "typeset",
+        ] {
+            assert!(SHELL_WORDS.contains(&word), "{word}");
         }
     }
 

@@ -297,11 +297,20 @@ pub(crate) struct StageEntry {
 /// The base, ours and theirs entries of `path`, read fresh from the index. An error,
 /// before anything runs, when `path` is not a valid path or is not conflicted.
 pub(crate) fn conflict_stages(repo: &Repo, path: &str) -> Result<[Option<StageEntry>; 3]> {
+    let stages = stages_now(repo, path)?;
+    if stages.iter().all(Option::is_none) {
+        return Err(refused(format!("{path:?} has no conflict to resolve.")));
+    }
+    Ok(stages)
+}
+
+/// The index's conflict stages (base, ours, theirs) of `path` now: none when it is not
+/// conflicted, or when there is no index.
+pub(crate) fn stages_now(repo: &Repo, path: &str) -> Result<[Option<StageEntry>; 3]> {
     repo.check_relative(path)?;
     let gix = repo.gix_for_read()?;
-    let not_conflicted = || refused(format!("{path:?} has no conflict to resolve."));
     if !gix.index_path().exists() {
-        return Err(not_conflicted());
+        return Ok([None, None, None]);
     }
     let index = gix.open_index().map_err(|e| CoreError {
         kind: ErrorKind::Io,
@@ -318,11 +327,7 @@ pub(crate) fn conflict_stages(repo: &Repo, path: &str) -> Result<[Option<StageEn
                 id: e.id,
             })
     };
-    let stages = [entry(Stage::Base), entry(Stage::Ours), entry(Stage::Theirs)];
-    if stages.iter().all(Option::is_none) {
-        return Err(not_conflicted());
-    }
-    Ok(stages)
+    Ok([entry(Stage::Base), entry(Stage::Ours), entry(Stage::Theirs)])
 }
 
 /// What the working tree holds at `path`, found without following a symbolic link.
