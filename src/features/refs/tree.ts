@@ -36,6 +36,23 @@ export function hasEmptyPart(name: string): boolean {
 type Entry = { text: string; plain: number } | { text: string; members: number[] };
 
 /**
+ * The core's order of two names: by UTF-8 bytes, which is by code point. UTF-16 units
+ * agree except where a surrogate meets a unit at or above U+E000, so those are shifted.
+ */
+export function byteOrder(a: string, b: string): number {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    let x = a.charCodeAt(i);
+    let y = b.charCodeAt(i);
+    if (x === y) continue;
+    if (x >= 0xd800) x = x >= 0xe000 ? x - 0x800 : x + 0x2000;
+    if (y >= 0xd800) y = y >= 0xe000 ? y - 0x800 : y + 0x2000;
+    return x - y;
+  }
+  return a.length - b.length;
+}
+
+/**
  * A level's entries in order: the plain lines (a branch alone under its prefix included)
  * keep the order they came in, by the name they show; each folder is merged in where its
  * name sorts among them. With no folder nothing moves.
@@ -49,10 +66,11 @@ function ordered(entries: readonly Entry[], names: readonly string[], offset: nu
     else folders.push(e);
   }
   if (folders.length === 0) return plain;
+  folders.sort((a, b) => byteOrder(a.text, b.text));
   const out: Entry[] = [];
   let i = 0;
   for (const f of folders) {
-    while (i < plain.length && plain[i].text <= f.text) out.push(plain[i++]);
+    while (i < plain.length && byteOrder(plain[i].text, f.text) <= 0) out.push(plain[i++]);
     out.push(f);
   }
   while (i < plain.length) out.push(plain[i++]);

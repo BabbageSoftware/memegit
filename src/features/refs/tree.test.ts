@@ -66,6 +66,33 @@ describe("foldersOf", () => {
     expect(shape(foldersOf(odd, "Local", null, NONE, null))).toEqual(odd);
   });
 
+  test("folders_sort_by_their_names_among_themselves", () => {
+    // In the core's order `x-1/…` comes before `x/…`; by name the folder `x` comes first.
+    expect(shape(foldersOf(["x-1/a", "x-1/b", "x/a", "x/b"], "Local", null, NONE, null))).toEqual(["▾ x (2)", "  a", "  b", "▾ x-1 (2)", "  a", "  b"]);
+    expect(shape(foldersOf(["x-0", "x-1/a", "x-1/b", "x/a", "x/b"], "Local", null, NONE, null))).toEqual(["▾ x (2)", "  a", "  b", "x-0", "▾ x-1 (2)", "  a", "  b"]);
+    // The same one level down.
+    expect(shape(foldersOf(["r/x-0", "r/x-1/a", "r/x-1/b", "r/x/a", "r/x/b"], "Local", null, NONE, null))).toEqual([
+      "▾ r (5)",
+      "  ▾ x (2)",
+      "    a",
+      "    b",
+      "  x-0",
+      "  ▾ x-1 (2)",
+      "    a",
+      "    b",
+    ]);
+  });
+
+  test("byte_order_not_code_unit_order", () => {
+    // U+FF21 is before U+1F600 by code point (the core's UTF-8 byte order), after it by UTF-16 unit.
+    const wide = "\uFF21";
+    const astral = "\u{1F600}";
+    expect(shape(foldersOf([`${astral}/a`, `${astral}/b`, `${wide}/a`, `${wide}/b`], "Local", null, NONE, null)).filter((l) => !l.startsWith(" "))).toEqual([
+      `▾ ${wide} (2)`,
+      `▾ ${astral} (2)`,
+    ]);
+  });
+
   test("a_folded_folder_hides_its_lines_and_keeps_its_count", () => {
     const names = ["a/b/1", "a/b/2", "a/c", "z"];
     const folded = new Set([key("a")]);
