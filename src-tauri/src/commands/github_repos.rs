@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use super::remote::after_push;
-use super::repo::{init_folder, off_main};
+use super::repo::{init_folder, off_main, pick_folder};
 use crate::events::{op_progress, repo_changed};
 use crate::state::{AppState, RepoId, RepoInfo};
 
@@ -105,6 +105,27 @@ pub enum Open {
 #[tauri::command]
 pub async fn github_owners(app: AppHandle, id: Option<u32>) -> Result<Vec<String>> {
     off_main(app, move |state| Ok(state.github().owners(id))).await
+}
+
+/// Asks for the folder of a repository created `On GitHub` with the native dialog. `None`
+/// when cancelled. The folder returned is the only one [`github_create`] accepts until the
+/// next pick.
+#[tauri::command]
+pub async fn github_pick_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>> {
+    let Some(path) = pick_folder(app, "Create Repository on GitHub in Folder").await? else {
+        return Ok(None);
+    };
+    let text = path.to_str().map(str::to_owned).ok_or_else(|| {
+        CoreError::new(
+            ErrorKind::Io,
+            "The chosen folder's path cannot be used: it is not valid UTF-8.",
+        )
+    })?;
+    state.create_folder_picked(path);
+    Ok(Some(text))
 }
 
 /// Creates the repository `input` describes on GitHub (operation `op_id`, which
@@ -199,7 +220,7 @@ pub(crate) async fn create(
         name: input.name.clone(),
     };
     let place = match (&input.folder, &input.publish) {
-        (Some(folder), None) => Place::Folder(checked_folder(folder)?),
+        (Some(folder), None) => Place::Folder(checked_folder(state, folder)?),
         (None, Some(publish)) => {
             repos_write::check_new_remote(&state.repo(publish.id)?, &publish.remote)?;
             Place::Open(publish.id, publish.remote.clone())
@@ -280,18 +301,26 @@ pub(crate) async fn create(
     log.end(Some(0), "");
     outcome.on_github = true;
 
-    // 4. The local writes: the remote, as the existing step.
-    let address = web::remote_address(&gh, holds_key(&github))
-        .ok_or_else(|| refused(repos_write::REFUSED))?;
-    let writer = state.writer(id)?;
-    if writer.remote_add(&remote, &address).await.is_err() {
+    // 4. The local writes: the remote, as the existing step. From here on every failure
+    // is a notice saying what exists; none is returned as a plain error.
+    let added = match (
+        web::remote_address(&gh, holds_key(&github)),
+        state.writer(id),
+    ) {
+        (Some(address), Ok(writer)) => match writer.remote_add(&remote, &address).await {
+            Ok(()) => Some(writer),
+            Err(_) => None,
+        },
+        _ => None,
+    };
+    let Some(writer) = added else {
         outcome.notice = Some(format!(
             "{}/{} was created on GitHub, but it could not be added as the remote {remote}. \
              Add it from \"Add a remote\".",
             gh.owner, gh.name
         ));
         return Ok(outcome);
-    }
+    };
     outcome.remote = Some(remote.clone());
 
     // 5. A publish pushes the current branch, when it has a commit, through the existing
@@ -299,14 +328,19 @@ pub(crate) async fn create(
     if outcome.repo.is_some() {
         return Ok(outcome);
     }
-    let repo = state.repo(id)?;
-    let Some(branch) = repos_write::publish_branch(&repo)? else {
-        return Ok(outcome);
+    let read = state.repo(id).and_then(|repo| {
+        let branch = repos_write::publish_branch(&repo)?;
+        let active = repos_write::is_active_remote(&repo, &remote)?;
+        Ok((repo, branch, active))
+    });
+    let (repo, branch) = match read {
+        Ok((_, None, _)) => return Ok(outcome),
+        Ok((repo, Some(branch), true)) => (repo, branch),
+        Ok((_, Some(_), false)) | Err(_) => {
+            outcome.notice = Some(repos_write::push_failed(&gh));
+            return Ok(outcome);
+        }
     };
-    if !repos_write::is_active_remote(&repo, &remote)? {
-        outcome.notice = Some(repos_write::push_failed(&gh));
-        return Ok(outcome);
-    }
     before_push(&repo, &remote);
     let pushed = writer
         .push(
@@ -333,10 +367,12 @@ enum Place {
     Open(RepoId, String),
 }
 
-/// The folder `folder` names when `On GitHub` can run `git init` in it: a full path to an
-/// existing folder that is not a Git repository already.
-fn checked_folder(folder: &str) -> Result<PathBuf> {
+/// The folder `folder` names when `On GitHub` can run `git init` in it: the folder the
+/// core's own picker returned last ([`github_pick_folder`]), still an existing folder, and
+/// not a Git repository already.
+fn checked_folder(state: &AppState, folder: &str) -> Result<PathBuf> {
     let path = PathBuf::from(folder);
+    state.check_create_folder(&path)?;
     if !path.is_absolute() || !std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
         return Err(refused(format!(
             "The folder {} does not exist.",
@@ -697,6 +733,8 @@ mod tests {
             Box::new(Shared(store.clone())),
         );
         let id = state.open(&repos.work).unwrap().id;
+        // The folder the `On GitHub` picker returned.
+        state.create_folder_picked(repos.new_folder());
         App { state, id, store }
     }
 
@@ -898,6 +936,40 @@ mod tests {
         }
         assert!(server.seen().is_empty());
         assert!(!folder.join(".git").exists());
+    }
+
+    #[test]
+    fn only_the_folder_the_picker_returned_is_accepted() {
+        let server = TestServer::start(vec![created()]);
+        let repos = Repos::new();
+        let a = app(&repos, Account::Signed, &server.base);
+        // Another existing, empty folder, never picked: refused before `git init`.
+        let other = repos.base.join("other");
+        std::fs::create_dir(&other).unwrap();
+        let (result, _) = create_in(&a, on_github(&other, "octo-me"), None);
+        assert_eq!(result.unwrap_err().kind, ErrorKind::PathOutsideRepo);
+        assert!(!other.join(".git").exists());
+        // Picked, but a repository already; picked, then gone.
+        a.state.create_folder_picked(repos.work.clone());
+        let (result, _) = create_in(&a, on_github(&repos.work, "octo-me"), None);
+        assert!(
+            result
+                .unwrap_err()
+                .message
+                .contains("is a Git repository already")
+        );
+        let gone = repos.base.join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        a.state.create_folder_picked(gone.clone());
+        std::fs::remove_dir(&gone).unwrap();
+        let (result, _) = create_in(&a, on_github(&gone, "octo-me"), None);
+        assert!(result.unwrap_err().message.contains("does not exist"));
+        assert!(server.seen().is_empty());
+        // The folder the picker returned last: accepted.
+        a.state.create_folder_picked(other.clone());
+        let (result, _) = create_in(&a, on_github(&other, "octo-me"), None);
+        assert!(result.unwrap().repo.is_some());
+        assert!(other.join(".git").is_dir());
     }
 
     #[test]

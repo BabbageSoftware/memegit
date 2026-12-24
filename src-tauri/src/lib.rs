@@ -146,6 +146,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::github::github_repos_read,
             commands::github::github_repos_cancel,
             commands::github_repos::github_owners,
+            commands::github_repos::github_pick_folder,
             commands::github_repos::github_create,
             commands::github_repos::github_fork,
             commands::github_repos::github_related,

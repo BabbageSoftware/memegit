@@ -243,6 +243,9 @@ pub struct AppState {
     /// The folder the clone picker returned last in this run; a clone goes only there.
     /// Lock order: taken alone, and no other lock is taken while it is held.
     clone_dest: Mutex<Option<PathBuf>>,
+    /// The folder the `On GitHub` picker returned last in this run; a repository is created
+    /// on GitHub from that folder only. Lock order: taken alone.
+    create_folder: Mutex<Option<PathBuf>>,
     /// The GitHub sign-in, made the first time the interface asks about it (never at
     /// launch, so the Keychain is not read before the first window).
     github: OnceLock<Arc<GithubAccount>>,
@@ -480,6 +483,7 @@ impl AppState {
             ops: Mutex::new(HashMap::new()),
             terminals: Mutex::new(Terminals::default()),
             clone_dest: Mutex::new(None),
+            create_folder: Mutex::new(None),
             github: OnceLock::new(),
             pulls: Mutex::new(HashMap::new()),
             pr_kept: Mutex::new(HashMap::new()),
@@ -736,6 +740,23 @@ impl AppState {
         Err(CoreError::new(
             ErrorKind::PathOutsideRepo,
             "Choose the folder to clone into with the folder picker, then clone again.",
+        ))
+    }
+
+    /// Remembers `folder`, the folder the `On GitHub` picker just returned.
+    pub fn create_folder_picked(&self, folder: PathBuf) {
+        *lock(&self.create_folder) = Some(folder);
+    }
+
+    /// Refused (`PathOutsideRepo`) unless `folder` is the folder the `On GitHub` picker
+    /// returned last in this run.
+    pub fn check_create_folder(&self, folder: &Path) -> Result<()> {
+        if lock(&self.create_folder).as_deref() == Some(folder) {
+            return Ok(());
+        }
+        Err(CoreError::new(
+            ErrorKind::PathOutsideRepo,
+            "Choose the folder with the folder picker, then create the repository again.",
         ))
     }
 

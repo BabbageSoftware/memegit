@@ -441,7 +441,7 @@ pub fn check_new_remote(repo: &Repo, name: &str) -> Result<()> {
         .into_iter()
         .find(|r| r.eq_ignore_ascii_case(name))
     {
-        return Err(refused(format!("A remote named {taken:?} already exists.")));
+        return Err(refused(format!("A remote named {taken} already exists.")));
     }
     Ok(())
 }

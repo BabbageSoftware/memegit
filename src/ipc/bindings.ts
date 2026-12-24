@@ -548,6 +548,12 @@ export const commands = {
 	 */
 	githubOwners: (id: number | null, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("github_owners", { id }, options),
 	/**
+	 * Asks for the folder of a repository created `On GitHub` with the native dialog. `None`
+	 * when cancelled. The folder returned is the only one [`github_create`] accepts until the
+	 * next pick.
+	 */
+	githubPickFolder: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("github_pick_folder", undefined, options),
+	/**
 	 * Creates the repository `input` describes on GitHub (operation `op_id`, which
 	 * `op_cancel` stops before the request or during the push). The error's message is the
 	 * sentence to show; once something was made, the outcome carries it instead.
