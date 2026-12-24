@@ -58,6 +58,19 @@ export function presetLines(lines: Line[], preset: RebasePreset | undefined): Li
   return lines.map((l, i) => (ids.has(l.id) && !(preset.action === "Squash" && i === last) ? { ...l, action: preset.action } : l));
 }
 
+/** Shown in place of the list when a preset names a commit the list does not hold. */
+export const NOT_ALL_ON_BRANCH = "These commits are not all on the current branch.";
+
+/**
+ * Whether the list holds every commit `preset` names: a run whose newer commits are off
+ * the current branch, or that reaches above its tip, does not fit. True with no preset.
+ */
+export function presetFits(lines: Line[], preset: RebasePreset | undefined): boolean {
+  if (preset === undefined) return true;
+  const ids = new Set(lines.map((l) => l.id));
+  return preset.ids.every((id) => ids.has(id));
+}
+
 /** `lines` with line `i` moved one place up (`-1`) or down (`1`); the same array when it cannot move. */
 export function move(lines: Line[], i: number, by: -1 | 1): Line[] {
   const to = i + by;

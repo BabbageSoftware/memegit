@@ -23,7 +23,8 @@
  *
  * Opened with a preset (the run menu's `Squash N commits…` or `Drop N commits…`), the
  * listed lines start with its action, set once when the list is read. A preset action is
- * not an edit: Escape closes an untouched dialog without asking.
+ * not an edit: Escape closes an untouched dialog without asking. A preset naming a commit
+ * the list does not hold shows `NOT_ALL_ON_BRANCH` in place of the list.
  *
  * Keys in the list: Up / Down move the focus, `p` `r` `s` `f` `d` set the focused line's
  * action (never while a text field or a menu has the focus), Alt+Up / Alt+Down move it,
@@ -41,7 +42,7 @@ import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { oneLine } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
-import { ACTIONS, actionBlock, blocker, initialLines, lineInfo, messageOf, move, moveTo, presetLines, reducePlan, resultText, setAction, setMessage, toPlan, typed, utf8Note, warningText, type Line, type RebasePreset } from "./plan";
+import { ACTIONS, actionBlock, blocker, initialLines, lineInfo, messageOf, move, moveTo, NOT_ALL_ON_BRANCH, presetFits, presetLines, reducePlan, resultText, setAction, setMessage, toPlan, typed, utf8Note, warningText, type Line, type RebasePreset } from "./plan";
 
 export const UNCOMMITTED = "Commit or stash your changes first.";
 /** Shown when the rebase was cancelled while it ran. */
@@ -102,8 +103,11 @@ export function RebaseDialog({ bench, from, ontoName, preset, onClose }: Props) 
     commands.rebaseList(repoId, from).then(
       (l) => {
         if (!alive) return;
+        const lines = initialLines(l);
+        // A preset acts on the commits it names or on none: never on the part the list holds.
+        if (!presetFits(lines, preset)) return setFailed(NOT_ALL_ON_BRANCH);
         setList(l);
-        change({ kind: "load", lines: presetLines(initialLines(l), preset) });
+        change({ kind: "load", lines: presetLines(lines, preset) });
         focusAfter.current = 0;
       },
       (e) => alive && setFailed(toCoreError(e).message),
@@ -260,8 +264,8 @@ export function RebaseDialog({ bench, from, ontoName, preset, onClose }: Props) 
             </h2>
             <span className="shrink-0 font-mono text-xs text-fg-muted">{where}</span>
           </div>
-          {failed !== null && <p className="text-danger">{failed}</p>}
-          {refusal !== null && <p className="text-danger">{refusal}</p>}
+          {failed !== null && <p className="select-text text-danger">{failed}</p>}
+          {refusal !== null && <p className="select-text text-danger">{refusal}</p>}
           {failed === null && !list && <p className="text-fg-muted">Reading the commits…</p>}
           {list && (
             <ol

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { RebaseList_Serialize as RebaseList } from "../../ipc/bindings";
-import { actionBlock, blocker, changed, edited, initialLines, reducePlan, typed, joinedDefault, lineInfo, messageOf, move, moveTo, NOT_UTF8, NOTHING_LEFT, presetLines, resultText, setAction, setMessage, toPlan, utf8Note, warningText, type Line } from "./plan";
+import { actionBlock, blocker, changed, edited, initialLines, reducePlan, typed, joinedDefault, lineInfo, messageOf, move, moveTo, NOT_UTF8, NOTHING_LEFT, presetFits, presetLines, resultText, setAction, setMessage, toPlan, utf8Note, warningText, type Line } from "./plan";
 
 const id = (c: string) => c.repeat(40);
 
@@ -246,5 +246,16 @@ describe("a preset from the run's menu", () => {
   test("no preset gives the lines as they are", () => {
     const lines = initialLines(list);
     expect(presetLines(lines, undefined)).toBe(lines);
+  });
+  test("a preset fits only when the list holds every commit it names", () => {
+    const lines = initialLines(list);
+    expect(presetFits(lines, undefined)).toBe(true);
+    expect(presetFits(lines, { action: "Drop", ids: [id("c"), id("b")] })).toBe(true);
+    expect(presetFits(lines, { action: "Squash", ids: [id("d"), id("c"), id("b")] })).toBe(true);
+    // Newer commits off the branch, the oldest on it.
+    expect(presetFits(lines, { action: "Drop", ids: [id("e"), id("a")] })).toBe(false);
+    expect(presetFits(lines, { action: "Squash", ids: [id("e")] })).toBe(false);
+    // A run reaching above the branch's tip.
+    expect(presetFits(lines, { action: "Drop", ids: [id("f"), id("d"), id("c")] })).toBe(false);
   });
 });

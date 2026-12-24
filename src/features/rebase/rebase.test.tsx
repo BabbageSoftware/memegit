@@ -490,6 +490,36 @@ describe("a preset from the run's menu", () => {
   });
 });
 
+describe("a preset naming commits the list lacks", () => {
+  // Newer commits off the branch (the oldest on it), and a run reaching above the tip.
+  test.each([
+    ["Drop", "a newer commit off the branch", [id("e"), id("a")]],
+    ["Squash", "a newer commit off the branch", [id("e")]],
+    ["Drop", "a run reaching above the tip", [id("f"), id("d"), id("c")]],
+  ] as const)("%s, %s: shows `These commits are not all on the current branch.` and no list", async (action, _shape, ids) => {
+    commands.rebaseList.mockResolvedValue(LIST);
+    render(<RebaseDialog bench={bench} from={{ Commit: ids[ids.length - 1] }} ontoName={null} preset={{ action, ids: [...ids] }} onClose={onClose} />);
+    await settle();
+    expect(screen.getByText("These commits are not all on the current branch.")).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Commits, newest first" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Rebase" })).toBeNull();
+    expect(screen.getByRole("heading").textContent).toBe("Rebase interactively");
+  });
+});
+
+test("the refusal in place of the list and the one under it are marked `select-text`", async () => {
+  commands.rebaseList.mockRejectedValueOnce({ kind: "GitFailed", message: "That commit is not on the current branch." });
+  render(<RebaseDialog bench={bench} from={{ Commit: id("a") }} ontoName={null} onClose={onClose} />);
+  await settle();
+  expect(screen.getByText("That commit is not on the current branch.").classList.contains("select-text")).toBe(true);
+  cleanup();
+  commands.rebaseInteractive.mockRejectedValue({ kind: "GitFailed", message: "The branch changed since you opened this. Open it again.", detail: null });
+  await open(LIST, "main");
+  fireEvent.click(rebaseButton());
+  await settle();
+  expect(screen.getByText("The branch changed since you opened this. Open it again.").classList.contains("select-text")).toBe(true);
+});
+
 test("a drag in progress when Rebase is pressed moves nothing on release, and a refusal gives the focus back to Rebase", async () => {
   let answer: (v: unknown) => void = () => {};
   commands.rebaseInteractive.mockImplementation(() => new Promise((_, reject) => (answer = reject)));
