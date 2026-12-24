@@ -210,3 +210,29 @@ A failure of step 3 leaves the dialog open with the sentence in it and every fie
 - More than 1,000 people or labels: the rest cannot be picked here.
 - An organisation that restricts third-party applications must approve memegit before any of this works for its repositories; the app can only say so.
 - A pull request whose follow-up requests failed is left as created; the person finishes it on GitHub.
+
+## Settled while building
+
+Decided by the builder's controller under the owner's standing delegation, after the task reviews and the review of the whole feature. Where a line here differs from a part above, this line is what was built.
+
+- **A login's shape** also takes `_`: accounts of enterprises with managed users are named `name_shortcode`, and without it both people pickers would be empty there.
+- **A moved repository.** GitHub answers a renamed or transferred repository with a redirect, which is never followed. A create or a list read then says `This repository has moved on GitHub. Change the remote's address, then try again.` (a list keeps its `Could not load …` line); the chip stays silent.
+- **The fresh look (Part 3, step 1) compares more:** also the branch's name on the remote, and the owner and repository behind the remote as they were when the dialog opened. After a push it looks again before the first request.
+- **Cancel** is honoured until the first request to GitHub is about to be sent; the core then tells the dialog, which switches from `Pushing…` to `Creating…`.
+- **What the core opens:** a number it holds for the repository, owner/repository and head as they are now, or one it created (or found by the recheck) in this session for the same repository and owner/repository, so `Open on GitHub` on a notice still works after a branch switch.
+- **The entry's words follow the account** without a request when a menu opens: the chip's refresh also says how the account stands (able, none, lacks the permission). Before its first answer the entry reads `Create pull request…`; choosing it signed out opens the sign-in either way.
+- **The Keychain** is read by the first refresh for a repository on GitHub, right after its tab is first shown, off the main thread and after the first window; before this work it was read only when Settings was opened.
+- **A list of pull requests is filtered again by the app:** an entry is kept only when its head (and base, when one was asked for) is byte for byte the one asked for.
+- **People and labels** are kept per repository in memory: a second open of the dialog shows the last lists at once and asks again in the background.
+- **A picker's list** opens on a click, on typing or on Down, not on focus; Escape closes an open list first, then the dialog.
+- **Limits count characters**, not UTF-16 units, in the interface as in the core.
+- **Empty follow-ups are not sent:** an empty list of assignees or labels is left out of the request, so labels automation added meanwhile are not cleared.
+- **`+1`** is spoken `1 more pull request`.
+- **Sentences the design did not list** and the app can show: `This pull request is not one memegit knows for this branch.`, `Could not open the browser.` Guards the interface cannot normally reach have their own: `The title is empty.`, the two length sentences, `Choose at most 15 reviewers, 10 assignees and 20 labels.`, `A chosen reviewer, assignee or label cannot be sent to GitHub.`
+
+Known limits added:
+
+- A remote's address that holds a user name or a token (`https://user:token@github.com/o/r`) counts as not a GitHub repository here, as the app's address check refuses it everywhere.
+- The dialog can sit in `Creating…` for up to about 80 seconds (four requests of 20 seconds each at worst) with Cancel and Escape off; the repository is not blocked meanwhile.
+- A branch moved from a terminal can show the previous chips until the references are read again.
+- Each request opens its own connection to GitHub; a list of 1,000 entries is ten requests.
