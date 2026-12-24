@@ -15,8 +15,11 @@
  * columns end where it starts). While the graph draws no author and date (a narrow History
  * section, which then carries `data-meta="off"`), their captions are hidden too, and
  * `COMMIT MESSAGE` runs to `PAD` from the right edge.
+ *
+ * `preview`, when given, is drawn over the captions and under the divider: the sentence of
+ * an action about to be chosen while the working row is not shown. Nothing moves for it.
  */
-import { useRef, type CSSProperties, type PointerEvent } from "react";
+import { useRef, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { SECOND_BAR } from "../layout/bars";
 import { AUTHOR_WIDTH, DATE_WIDTH, GRAPH_MIN, PAD, REFS_MAX, REFS_MIN } from "./draw";
 
@@ -24,6 +27,8 @@ type Props = {
   /** The branch column's width. */
   refsWidth: number;
   onRefsWidth: (width: number) => void;
+  /** Over the captions, under the divider. */
+  preview?: ReactNode;
 };
 
 const CAPTION = "absolute top-0 bottom-0 truncate";
@@ -45,7 +50,7 @@ const MESSAGE = `${CAPTION} right-(--mg-message-right) in-data-[meta=off]:right-
  */
 const GRAB = 5;
 
-export function GraphHeader({ refsWidth, onRefsWidth }: Props) {
+export function GraphHeader({ refsWidth, onRefsWidth, preview }: Props) {
   const drag = useRef<{ x: number; width: number } | null>(null);
   const set = (width: number) => onRefsWidth(Math.min(REFS_MAX, Math.max(REFS_MIN, Math.round(width))));
   return (
@@ -83,6 +88,7 @@ export function GraphHeader({ refsWidth, onRefsWidth }: Props) {
           DATE
         </span>
       </div>
+      {preview}
       <div
         role="separator"
         aria-orientation="vertical"
