@@ -853,9 +853,12 @@ fn head_id(repo: &Repo) -> Option<ObjectId> {
 
 /// After a run the app steers in `turn` stops: records, in the app's folder, which line
 /// stopped, the kind of stop seen now and HEAD's id, for [`stop`] to decide from later.
-/// The kind: conflicted files, a conflict stop; none, and the stopped line carries a typed
-/// or joined message that Git made the commit for (HEAD is a commit of that line's, and Git
-/// did not put the line back to run again), the message was refused; anything else, other.
+/// The kind says whether Git made the stopped line's commit: conflicted files, a conflict
+/// stop (not made); none, and the stopped line carries a typed or joined message that Git
+/// made the commit for (HEAD is a commit of that line's, and Git did not put the line back
+/// to run again), the message was refused; none, not refused, and Git's `MERGE_MSG` there
+/// for the pending commit (rerere staged a resolution, or the commit failed without a
+/// conflict), a conflict stop too; anything else, other.
 /// Nothing is recorded when no rebase the app started is in progress; a record that
 /// cannot be made is removed, so the stop reads as other.
 pub(crate) async fn record_stop(turn: &WriteTurn<'_>) {
@@ -876,10 +879,16 @@ pub(crate) async fn record_stop(turn: &WriteTurn<'_>) {
     let (Some((_, line)), Some(head)) = (current_line(&rebase.join("done")), head_id(repo)) else {
         return;
     };
+    // `MERGE_MSG` is read here only, at the moment of the stop: a later reset or stash
+    // removes it, but cannot have happened yet.
     let kind = if !status.conflicted.is_empty() {
         "conflict"
     } else if refused_now(repo, &rebase, line, head) {
         "refused"
+    } else if repo.git_dir().join("MERGE_MSG").exists() {
+        // Git left the pending commit's message and made no commit: rerere resolved the
+        // conflict and staged it, or the commit failed without a conflict.
+        "conflict"
     } else {
         "other"
     };
@@ -925,7 +934,12 @@ fn rescheduled(rebase: &Path, line: ObjectId) -> bool {
 /// lines (and `drop` lines between them) right after a stop at a `pick` or `reword`. A
 /// continue drops them too when nothing is staged.
 pub(crate) fn joined_after_stop(repo: &Repo) -> bool {
-    stop(repo) == Stop::Unmade
+    joined_after(repo, stop(repo))
+}
+
+/// [`joined_after_stop`], given the [`Stop`] already read.
+pub(crate) fn joined_after(repo: &Repo, stop: Stop) -> bool {
+    stop == Stop::Unmade
         && !joined_lines(&repo.git_dir().join("rebase-merge"))
             .unwrap_or_default()
             .is_empty()
@@ -944,7 +958,8 @@ pub(crate) fn amend_refused_message(repo: &Repo) -> Option<GitCmd> {
     let (_, id) = current_line(&rebase.join("done"))?;
     let file = rebase.join(KEPT).join(id.to_string());
     let file = file.to_str()?.to_string();
-    let mut cmd = GitCmd::new(["commit", "--amend", "--allow-empty", "-F"]);
+    // `--only` with no path: the message only; what the person staged stays staged.
+    let mut cmd = GitCmd::new(["commit", "--amend", "--only", "--allow-empty", "-F"]);
     cmd.args.push(file);
     cmd.config = steering_config();
     cmd.hide_subjects = true;

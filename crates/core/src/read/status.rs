@@ -664,12 +664,17 @@ pub(crate) fn rebase_step(repo: &Repo) -> Option<RebaseStep> {
     } else {
         return None;
     };
-    (number >= 1 && number <= total).then(|| RebaseStep {
+    if number < 1 || number > total {
+        return None;
+    }
+    use crate::write::rebase_interactive::{Stop, joined_after, stop};
+    // Read once: with the app's record there, it opens the repository and resolves HEAD.
+    let stop = stop(repo);
+    Some(RebaseStep {
         number,
         total,
-        drops_joined: crate::write::rebase_interactive::joined_after_stop(repo),
-        message_refused: crate::write::rebase_interactive::stop(repo)
-            == crate::write::rebase_interactive::Stop::MessageRefused,
+        drops_joined: joined_after(repo, stop),
+        message_refused: stop == Stop::MessageRefused,
     })
 }
 
