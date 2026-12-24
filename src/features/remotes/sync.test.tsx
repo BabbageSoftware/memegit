@@ -25,7 +25,7 @@ import type { DialogRequest, Workbench } from "../refs/actions";
 import type { RefTarget } from "../refs/RefMenu";
 import { readPullMode, resetPullModeForTests } from "../settings/pullMode";
 import { DeleteRemoteBranchDialog } from "./DeleteRemoteBranchDialog";
-import { resetOpsForTests } from "./ops";
+import { cancelOp, remoteOps, resetOpsForTests } from "./ops";
 import { PushDialog } from "./PushDialog";
 import { Toolbar } from "./Toolbar";
 import { UpstreamDialog } from "./UpstreamDialog";
@@ -432,8 +432,23 @@ describe("Delete REMOTE/NAME", () => {
     expect(button.className).toContain("text-danger");
     fireEvent.click(button);
     await settle();
-    expect(commands.deleteRemoteBranch).toHaveBeenCalledExactlyOnceWith(1, "origin", "x", oid("e"));
+    expect(commands.deleteRemoteBranch).toHaveBeenCalledExactlyOnceWith(1, "origin", "x", oid("e"), UUID);
     expect(onClose).toHaveBeenCalled();
+  });
+
+  test("the deletion is an operation like every push: the toast shows it, and Cancel stops that run", async () => {
+    let finish: (e: unknown) => void = () => {};
+    commands.deleteRemoteBranch.mockReturnValue(new Promise((_, reject) => (finish = reject)));
+    render(<DeleteRemoteBranchDialog bench={bench} remote="origin" name="x" oid={oid("e")} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Delete origin/x" }));
+    await settle();
+    const opId = commands.deleteRemoteBranch.mock.calls[0][4];
+    expect(remoteOps()).toEqual([expect.objectContaining({ opId, kind: "Push", repoId: 1, label: "Deleting origin/x" })]);
+    cancelOp(opId);
+    expect(commands.opCancel).toHaveBeenCalledExactlyOnceWith(opId);
+    finish({ kind: "Cancelled", message: "Cancelled.", detail: null });
+    await settle();
+    expect(notices.notifyError).not.toHaveBeenCalled();
   });
 
   test("with no local branch tracking it, there is no such line", () => {

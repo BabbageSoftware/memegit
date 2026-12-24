@@ -909,14 +909,14 @@ async fn delete_a_remote_branch_with_a_lease() {
     let seen = tip(&local, "refs/remotes/origin/gone");
     let (writer, oplog) = local.writer();
     writer
-        .delete_remote_branch("origin", "gone", &seen)
+        .delete_remote_branch(None, "origin", "gone", &seen, |_| {}, &CancelToken::new())
         .await
         .unwrap();
     assert!(!has_ref(&origin, "refs/heads/gone"));
     assert!(!has_ref(&local, "refs/remotes/origin/gone"));
     assert!(
         commands(&oplog).iter().any(|c| c.ends_with(&format!(
-            "push --porcelain --force-with-lease=refs/heads/gone:{seen} -- origin :refs/heads/gone"
+            "push --progress --porcelain --force-with-lease=refs/heads/gone:{seen} -- origin :refs/heads/gone"
         ))),
         "{:?}",
         commands(&oplog)
@@ -925,6 +925,45 @@ async fn delete_a_remote_branch_with_a_lease() {
     assert_eq!(step.kind, StepKind::DeleteRemoteBranch);
     assert_eq!(step.title, "Delete origin/gone");
     assert_eq!(step.undo, UndoState::Cannot(CannotUndo::LeftThisMachine));
+}
+
+/// The delete is an operation like every other push: its token stops a push that hangs
+/// (here in a `pre-push` hook), the remote branch stays, and the turn is free again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_hanging_delete_of_a_remote_branch_can_be_cancelled() {
+    let origin = remote_with_commit();
+    push_from_elsewhere(&origin, "gone", "g.txt", b"g\n");
+    let local = TestRepo::clone_from(&origin);
+    let seen = tip(&local, "refs/remotes/origin/gone");
+    let marker = local.path().join("hook-started");
+    local.hook(
+        "pre-push",
+        &format!("#!/bin/sh\ntouch '{}'\nexec sleep 30\n", marker.display()),
+    );
+    let (writer, _) = local.writer();
+    let cancel = CancelToken::new();
+    let started = std::time::Instant::now();
+    let watcher = {
+        let cancel = cancel.clone();
+        async move {
+            for _ in 0..400 {
+                if marker.exists() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            cancel.cancel();
+        }
+    };
+    let (result, ()) = tokio::join!(
+        writer.delete_remote_branch(Some("op-1"), "origin", "gone", &seen, ignore(), &cancel),
+        watcher,
+    );
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    assert!(has_ref(&origin, "refs/heads/gone"));
+    // The write turn is free: the next write runs.
+    writer.set_upstream("main", "origin", "main").await.unwrap();
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -936,7 +975,14 @@ async fn a_moved_remote_branch_is_not_deleted() {
     let (writer, oplog) = local.writer();
     // What the person saw is not what the core reads now.
     let err = writer
-        .delete_remote_branch("origin", "x", &tip(&local, "main"))
+        .delete_remote_branch(
+            None,
+            "origin",
+            "x",
+            &tip(&local, "main"),
+            |_| {},
+            &CancelToken::new(),
+        )
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::GitFailed);
@@ -944,7 +990,7 @@ async fn a_moved_remote_branch_is_not_deleted() {
     // The server's branch moved since the last fetch: the lease refuses.
     let moved = push_from_elsewhere(&origin, "x", "h.txt", b"h\n");
     let err = writer
-        .delete_remote_branch("origin", "x", &seen)
+        .delete_remote_branch(None, "origin", "x", &seen, |_| {}, &CancelToken::new())
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
@@ -965,7 +1011,7 @@ async fn head_and_names_not_listed_are_never_deleted() {
         ("origin", "-main"),
     ] {
         let err = writer
-            .delete_remote_branch(remote, name, &main)
+            .delete_remote_branch(None, remote, name, &main, |_| {}, &CancelToken::new())
             .await
             .unwrap_err();
         assert_eq!(err.kind, ErrorKind::GitFailed, "{remote} {name}");
@@ -984,7 +1030,7 @@ async fn a_delete_refusal_never_quotes_a_name_that_is_not_a_branch_name() {
     let (writer, oplog) = local.writer();
     for name in ["-main", "a..b", "ghp_SECRET:x", "x\ny", ""] {
         let err = writer
-            .delete_remote_branch("origin", name, &main)
+            .delete_remote_branch(None, "origin", name, &main, |_| {}, &CancelToken::new())
             .await
             .unwrap_err();
         assert_eq!(err.kind, ErrorKind::GitFailed, "{name:?}");

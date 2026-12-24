@@ -723,9 +723,11 @@ impl RepoWriter {
     }
 
     /// Deletes branch `name` on remote `remote`:
-    /// `git push --porcelain --force-with-lease=refs/heads/NAME:SEEN_OID -- REMOTE
-    /// :refs/heads/NAME` (through [`net_plan`]), so a branch that moved on the server since
-    /// the last fetch is not deleted. One step, which cannot be undone.
+    /// `git push --progress --porcelain --force-with-lease=refs/heads/NAME:SEEN_OID --
+    /// REMOTE :refs/heads/NAME` (through [`net_plan`]), so a branch that moved on the server
+    /// since the last fetch is not deleted. One step, which cannot be undone. An operation
+    /// like [`RepoWriter::push`]: `op_id` and `on_progress` go to the run, and `cancel`
+    /// stops it.
     ///
     /// Refused before Git runs unless `remote` is, byte for byte, one of the names `git
     /// remote` lists and may reach Git ([`listed_remote`]); for `HEAD` (the remote's pointer
@@ -736,9 +738,12 @@ impl RepoWriter {
     /// the server fails in the core's words; any other refusal in Git's.
     pub async fn delete_remote_branch(
         &self,
+        op_id: Option<&str>,
         remote: &str,
         name: &str,
         seen_oid: &str,
+        on_progress: impl Fn(Progress) + Send + 'static,
+        cancel: &CancelToken,
     ) -> Result<()> {
         let spec = StepSpec {
             kind: StepKind::DeleteRemoteBranch,
@@ -756,8 +761,8 @@ impl RepoWriter {
                 },
             },
         };
-        self.step(spec, async |turn| {
-            let remotes = remote_names(turn, turn.cancel()).await?;
+        self.step_cancellable(spec, cancel, async |turn| {
+            let remotes = remote_names(turn, cancel).await?;
             listed_remote(&remotes, remote)?;
             if name == "HEAD" {
                 return Err(refused(format!(
@@ -805,6 +810,7 @@ impl RepoWriter {
             let mut args: Vec<String> = NO_PROGRAM_TRANSPORTS.map(String::from).to_vec();
             args.extend([
                 "push".to_string(),
+                "--progress".to_string(),
                 "--porcelain".to_string(),
                 format!("--force-with-lease={target}:{seen_oid}"),
                 "--".to_string(),
@@ -816,9 +822,9 @@ impl RepoWriter {
                 args,
                 remote,
                 ("(delete)", &target),
-                None,
-                |_| {},
-                turn.cancel(),
+                op_id,
+                on_progress,
+                cancel,
             )
             .await?
             else {
