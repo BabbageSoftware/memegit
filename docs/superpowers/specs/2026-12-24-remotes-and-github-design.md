@@ -63,7 +63,7 @@ Existing rules stay in force unless a line here changes them. Changed or new:
 
 1. **The token (changed).** It is kept in the Mac Keychain and nowhere else. It never reaches the interface, the operation log, a step's record, a title, an event or an error. It reaches GitHub's API in the `Authorization` header to the API host only. It reaches Git only as the answer to one password prompt, under Part 2's conditions, through the app's own prompt helper: never in a command line, an environment variable, a file, Git's configuration or a credential helper.
 2. **Names to Git.** A remote's name reaches Git only when it is byte for byte one of the names `git remote` lists and does not start with `-`. A branch name sent to a remote is a name the core has just listed, or a new name that passes `git check-ref-format --branch` and the app's own shape check. Names and addresses go after `--`. What the interface sends is compared or validated, never passed raw.
-3. **Upstream values are untrusted input.** `branch.<b>.remote` and `branch.<b>.merge` are read, validated (the remote is a listed name; the merge value is `refs/heads/NAME` with a valid name) and only then used; a value that fails means "no upstream".
+3. **Upstream values are untrusted input.** `branch.<b>.remote` and `branch.<b>.merge` are read, validated (the remote is a listed name, or exactly `.` for a local branch; the merge value is `refs/heads/NAME` with a valid name) and only then used; a value that fails means "no upstream".
 4. **Owner and repository** come only from a remote's address through the existing check, never from the interface or an answer. An address the app opens in the browser is built by the core from validated parts: `https://github.com/OWNER/REPO`, `…/tree/BRANCH` (each path part percent-encoded), `…/commit/OID` (40 or 64 hex digits), `…/pull/N`.
 5. **What is kept from GitHub's answers**: numbers, booleans, known enumeration values, logins that pass `is_login`, names of branches that pass the ref-name shape check, commit ids (hex), and a pull request's title. A title is at most 256 characters after trimming, shown through `oneLine` / `visibleText`, in the list, its tip and the merge dialog only; never logged, never in a notification, never in a step's record.
 6. **Requests** go only to the API host in `Endpoints`; no redirect is followed; answers are read up to 4 MiB; the next page is asked by number or by a cursor the answer gave, used only as an opaque value in the next request's body.
@@ -74,9 +74,9 @@ Existing rules stay in force unless a line here changes them. Changed or new:
 
 **How the sign-in answers HTTPS.** Three ways: (A) the app answers Git's own password prompt through its prompt helper; (B) the app registers itself as a Git credential helper; (C) the app rewrites the remote's address or sends an `http.extraHeader`. Picked A. B writes a helper into configuration and has Git offer the token to every helper in the list on success; C puts the token on a command line or in a file. A adds no configuration and the token crosses one private socket to one child process.
 
-**How the pull request list is read.** REST needs three or more requests per pull request for review and check state; GraphQL gives the list with both in one request to the same host. Picked GraphQL for the list (one request per 50 pull requests), REST for the actions (merge, create).
+**How the pull request list is read.** REST needs three or more requests per pull request for review and check state; GraphQL gives the list with both in one request to the same host. Picked GraphQL for the list (one request for the first 100 open pull requests, with the repository's allowed merge methods and its parent), REST for the actions (merge, create). A GraphQL answer that carries an `errors` list is a failure.
 
-**How it is built.** Four streams side by side from `main`, each a worktree: sync model; sign-in for HTTPS; repositories on GitHub; pull request panel. They share few files (command registration, generated bindings, the menus' table); those are merged by me in that order.
+**How it is built.** First one small shared commit on `main` (the things more than one stream needs: a validated upstream and "which repository do pull requests belong to" in one place, a slot for a menu on a section's heading, a PUT request, the run's sign-in mark as an unused field, table lengths that are derived, not written). Then four streams side by side, each a worktree: sync model; sign-in for HTTPS; repositories on GitHub; pull request panel; merged by me in that order.
 
 ## Part 1. Push, pull, fetch follow the upstream
 
@@ -97,12 +97,13 @@ Existing rules stay in force unless a line here changes them. Changed or new:
 - The tooltip names the target: `Push main to origin/main`, or `Push main… (choose where)`.
 
 **Pull.**
-- With an upstream: `git pull MODE -- REMOTE refs/heads/UPSTREAM`, MODE being `--no-rebase --ff` (fast-forward if possible), `--ff-only`, or `--rebase`. The person's `pull.rebase` / `pull.ff` no longer decide: the app's saved choice does. (my call: GitKraken's way; one place to look)
+- With an upstream: two runs in one step, as GitKraken describes its own pull (`git fetch && git merge`). First `git fetch --prune -- REMOTE`; then, onto the upstream's remote-tracking branch, the app's existing merge with `--ff` (fast-forward if possible), with `--ff-only` (fast-forward only), or the app's existing rebase (rebase). A conflict is handled by the existing conflict flow. When the fetch fails nothing else runs. The person's `pull.rebase` / `pull.ff` no longer decide: the app's saved choice does. The setting `Fast-forward merges when possible` does not apply to a pull. (my call: one place to look; and only the fetch talks to the server, which Part 2 needs)
 - Without: Pull is disabled, tip `NAME has no upstream. Set one from its menu.`
-- The split button's main part runs the saved default; the arrow opens the four entries; choosing a pull entry runs it and a small `Set as default` control beside each sets the default (saved in Settings as `pull_mode`, default fast-forward if possible; also in the Settings dialog).
+- The Pull button runs the saved default; the arrow beside it opens the four entries, the default one marked `(default)`; choosing a pull entry runs it once. The default is changed in Settings: `Default pull`, saved as `pull_mode`, fast-forward if possible at first. (GitKraken sets the default from the dropdown; one setting in one place is simpler.)
 - A branch that is not checked out still pulls by fast-forward only, from its upstream.
+- An upstream that is a local branch (`branch.<b>.remote` is `.`) keeps working: Pull merges or rebases onto that branch with the chosen mode and fetches nothing; Push asks where to push each time and leaves the upstream as it is.
 
-**Fetch.** The toolbar's Fetch, `Fetch all` and auto fetch run `git fetch --all --prune`. `Fetch NAME` on a remote's menu fetches that one, pruned. With no remote: disabled as today.
+**Fetch.** The toolbar's Fetch, `Fetch all` and auto fetch fetch every remote, one run per remote (`git fetch --prune -- NAME`), in the list's order; one remote failing does not stop the others, and the notice names those that failed. `Fetch NAME` on a remote's menu fetches that one. With no remote: disabled as today. (One run per remote, not `--all`: each run then has one address, which Part 2 needs.)
 
 **Set upstream.** On a local branch's menu and the palette: `Set upstream…` opens a dialog with `Remote` and `Branch` (the remote's branches, the same name first; typing a name not in the list is allowed and means "will be created by the next push"). It runs `git branch --set-upstream-to=REMOTE/NAME -- LOCAL` when the remote branch exists, else writes the two settings with `git config`. `Remove upstream` (shown when one is set) runs `git branch --unset-upstream -- LOCAL`. Both are steps that can be undone.
 
@@ -118,24 +119,25 @@ Existing rules stay in force unless a line here changes them. Changed or new:
 
 ## Part 2. The GitHub sign-in answers HTTPS
 
-When connected, a fetch, pull, push or clone to an `https://github.com/…` address does not ask the person anything.
+When connected, a fetch, a push or a clone to an `https://github.com/…` address does not ask the person anything. (A pull's server half is a fetch.)
 
-**How.** For such a run the core starts Git with `-c credential.helper=` (an empty value, last in order, empties the list of credential helpers for this run, so none is asked and none is told the token) and `-c credential.https://github.com.username=x-access-token`. Git then asks one question through the app's prompt helper. The hub answers it itself, with the token from the Keychain, **only when all of these hold**; otherwise the question goes to the person as today, with no token:
+**Which runs.** Only runs the core starts that do nothing but talk to the server: `fetch` of one remote, `push`, `clone`. Never a run that merges, rebases, checks out or commits in an existing repository: those can start programs the repository names (hooks, filters, a file-system monitor), and a program inside a run could ask the same question Git asks.
+
+**When a run is eligible** (decided by the core before it starts the run, inside the same turn; if any fails the run is started exactly as before this work, with the person's own credential helpers and prompts, and no token):
 
 1. GitHub is connected and the Keychain gives a token.
-2. The address the core started this run for (read by the core from the remote, or typed for a clone and accepted by the clone check) is accepted by the existing GitHub address check as an `https` address.
-3. The question is byte for byte `Password for 'https://x-access-token@github.com': `.
-4. The run was started by the core with the two settings above, and is marked so when its prompt token is issued (the mark comes from the core, never from the helper or the interface).
-5. The repository's own configuration (its local and per-worktree files, with any file they include) sets nothing that changes how Git connects or authenticates: no key under `http.`, `url.`, `credential.`, `include.`, `includeIf.`, no `core.askPass`, `core.gitProxy`, `core.sshCommand`, and no `remote.<name>.proxy`. A clone has no such file yet. The person's own global and system settings are theirs and are honoured. (A downloaded folder can carry a `.git/config` that points Git at a proxy with checks off; the token must not go there.)
-6. This run has not been answered with the token before (one answer per run: a second question means GitHub refused it).
+2. The address this run will use (for a push, the address Git pushes to, which a `pushurl` can change; for a clone, the typed address after the clone check) is exactly `https://github.com/OWNER/REPO` with an optional `.git`: host in lower case, no user, no port, accepted by the existing GitHub address check.
+3. The repository's own configuration (its local and per-worktree files and any file they include; read fresh, in one `git config --show-scope` call keeping the `local` and `worktree` scopes) sets nothing that changes where Git connects, what it sends, or what it runs during a fetch or push: no key under `http.`, `url.`, `credential.`, `include.`, `includeIf.`, `protocol.`; none of `core.askPass`, `core.gitProxy`, `core.sshCommand`, `core.alternateRefsCommand`, `core.fsmonitor`; no `remote.<name>.proxy`, `remote.<name>.vcs`. A clone has no such file yet. The person's own global and system settings are theirs and are honoured. (A downloaded folder can carry a `.git/config` that points Git at a proxy with checks off; the token must not go there.) When only this condition fails the person gets one notice per repository per app run: `This repository's own Git settings change how it connects. memegit will not use your GitHub sign-in here.`
 
-When condition 5 fails the person gets one notice, not a password dialog loop: `This repository's own Git settings change how it connects. memegit will not use your GitHub sign-in here.` and the run proceeds as it would have before this work.
+**How an eligible run is started.** With these settings on the command line, after every other setting, so they win: `credential.helper=` (empty: empties the list of credential helpers, so none is asked and none is told the token), `credential.useHttpPath=false` and `credential.https://github.com.useHttpPath=false`, `credential.https://github.com.username=x-access-token`, `http.sslVerify=true`; for a fetch also `core.hooksPath=/dev/null` and `--no-recurse-submodules`; for a push also `push.recurseSubmodules=no`. From the run's environment are removed `GIT_SSL_NO_VERIFY` and every `GIT_TRACE*` and `GIT_CURL_VERBOSE` variable (a trace would write the token to the log). The run's prompt token is marked "sign-in" by the core when it is issued.
 
-**When GitHub refuses the token** (revoked, expired, or an organisation that restricts apps): the run fails with a notice, `GitHub refused your sign-in for this repository. Connect again, or ask the organisation to allow memegit.`, with a `Connect…` button; the sign-in is not dropped on Git's word alone (only the API's 401 drops it, as today).
+**How the question is answered.** Git then asks one question through the app's prompt helper. For a run marked "sign-in" the hub never raises a dialog. It answers with the token when the question is byte for byte `Password for 'https://x-access-token@github.com': ` and this run has not been answered before; any other question, and any second question, is refused silently. So a fetch runs no hook at all, and in a push the one answer is spent when Git connects, which is before Git runs `pre-push` or any other hook; a hook that asks gets nothing.
 
-**Not connected, HTTPS to GitHub:** before a foreground run starts, the notice `Connect to GitHub to use HTTPS without a password.` with `Connect…` is shown once per repository per app run; the run itself goes on as today (the person's own credential helper, or the prompt).
+**When it does not work.** A sign-in run that fails after a refused or unexpected question ends with one notice, `memegit could not sign in to GitHub for this run. Connect again, or ask the organisation to allow memegit.`, with a `Connect…` button. The sign-in is not dropped on Git's word alone (only the API's 401 drops it, as today). Auto fetch shows no notice: the status bar's `Auto fetch failing` covers it, as today.
 
-**Auto fetch** uses the same path: with a token and the conditions met it now works over HTTPS; it still never raises a dialog.
+**Not connected, HTTPS to GitHub:** before a foreground run starts, the notice `Connect to GitHub to use HTTPS without a password.` with `Connect…` is shown once per repository per app run; the run itself goes on as today.
+
+**Auto fetch** uses the same path: an eligible run now works over HTTPS; it still never raises a dialog.
 
 **SSH** is unchanged.
 
@@ -176,23 +178,23 @@ When condition 5 fails the person gets one notice, not a password dialog loop: `
 - **Click** selects the pull request's head commit in the graph when the graph has it. **Double-click** checks it out.
 - **Menu:** `Check out`, `Open on GitHub`, `Merge…`, `Copy number`.
   - **Check out.** Head in this repository: the same as switching to its remote branch (a local branch tracking it). Head in a fork: `git fetch -- REMOTE refs/pull/N/head:refs/heads/pr/N` then switch to `pr/N`; the branch name is built by the app from the number only.
-  - **Merge…** opens a dialog: `Merge #N into BASE on GitHub?`, the title, a choice of `Create a merge commit` / `Squash and merge` / `Rebase and merge` (only those the repository allows; the first allowed is chosen), and the button `Merge #N`. It sends the head commit id the list showed, so a pull request that moved since is refused: `#N changed on GitHub. Refresh and look again.` Blocked or draft: the button is disabled with the reason (`Checks have failed`, `Changes were requested`, `This is a draft`); GitHub's own refusal (branch protection) gives `GitHub did not allow this merge.` After a merge: a notice with `Fetch` on it; nothing local is changed or deleted.
+  - **Merge…** opens a dialog: `Merge #N into BASE on GitHub?`, the title, a choice of `Create a merge commit` / `Squash and merge` / `Rebase and merge` (only those the repository allows; all three when GitHub does not say; the first allowed is chosen), and the button `Merge #N`. It sends the head commit id the list showed, so a pull request that moved since is refused: `#N changed on GitHub. Refresh and look again.` Blocked or draft: the button is disabled with the reason (`Checks have failed`, `Changes were requested`, `This is a draft`); GitHub's own refusal (branch protection) gives `GitHub did not allow this merge.` After a merge: a notice with `Fetch` on it; nothing local is changed or deleted.
 - **Creating** a pull request (existing dialog) gains `Into repository` when the repository on GitHub is a fork: the fork itself or the one it was forked from (the default), so a fork can propose to its parent. The `+` on the section's heading opens the dialog.
 - The number chips in the toolbar stay.
 
 ## Exact words
 
-Buttons and entries: `Fetch all`, `Pull (fast-forward if possible)`, `Pull (fast-forward only)`, `Pull (rebase)`, `Set as default`, `Set upstream…`, `Remove upstream`, `Fetch NAME`, `Delete REMOTE/NAME…`, `Delete REMOTE/NAME`, `Push LOCAL to REMOTE/NAME`, `Sign in`, `Connect…`, `Local only`, `On GitHub`, `Publish to GitHub…`, `Fork on GitHub…`, `Related`, `Open on GitHub`, `PULL REQUESTS`, `Mine`, `All`, `Check out`, `Merge…`, `Merge #N`, `Copy number`, `Refresh`, `More on GitHub…`, `Create a merge commit`, `Squash and merge`, `Rebase and merge`, `Into repository`.
+Buttons and entries: `Fetch all`, `Pull (fast-forward if possible)`, `Pull (fast-forward only)`, `Pull (rebase)`, `(default)`, `Default pull`, `Set upstream…`, `Remove upstream`, `Fetch NAME`, `Delete REMOTE/NAME…`, `Delete REMOTE/NAME`, `Push LOCAL to REMOTE/NAME`, `Sign in`, `Connect…`, `Local only`, `On GitHub`, `Publish to GitHub…`, `Fork on GitHub…`, `Related`, `Open on GitHub`, `PULL REQUESTS`, `Mine`, `All`, `Check out`, `Merge…`, `Merge #N`, `Copy number`, `Refresh`, `More on GitHub…`, `Create a merge commit`, `Squash and merge`, `Rebase and merge`, `Into repository`.
 
 Sentences are those quoted in the parts above, verbatim.
 
 ## Left to the builder
 
-- The mechanics: how a run is marked for the sign-in's answer, how the repository's own configuration is read for condition 5 (it must be a fresh read at the run's start, inside the same turn as the run), the GraphQL query's exact text, how "the repository allows this merge method" is read (it may ride the same list request).
-- Whether `-c credential.helper=` empties helpers set under `credential.<url>.helper` too on the Git versions the app supports; if it does not, find the setting that does, and prove it with a test in which a recording helper is configured at every level and is never run.
+- The mechanics: where the run's sign-in mark and "answered once" live in the prompt hub, how the hub is given the token after start-up, the GraphQL query's exact text (a working one is in the builder check, `.superpowers/sdd/remotes-builder-check.md`).
+- A test in which a recording credential helper is configured at every level (global, local, included, per-worktree, URL-specific) and is never run by an eligible run, and one in which a hook that runs the prompt helper with the exact question during a push gets nothing. (Checked by experiment on Git 2.54: the empty `credential.helper` given last empties every level.)
 - Dialog layout, within the app's existing dialog patterns; icons drawn for the app.
 - Steps, previews and undo for each new write, following the existing patterns (a remote deletion and a merge on GitHub are not undoable and say so).
-- Tests: at least every condition of Part 2 one by one (each alone failing means no token), the recording-helper test, a tainted repository configuration of each family, upstream values that fail validation, both arrival orders for the list's refresh, the lease on a remote branch deletion, a merge refused because the head moved.
+- Tests: at least every condition of Part 2 one by one (each alone failing means no token and a run started as before), a repository configuration of each listed family, a question that differs by one byte, a second question, upstream values that fail validation, both arrival orders for the list's refresh, the lease on a remote branch deletion, a merge refused because the head moved.
 - Smoke lists in `docs/smoke/`, one per part, using only throwaway folders and never the person's settings.
 
 ## Known limits, accepted
@@ -203,3 +205,7 @@ Sentences are those quoted in the parts above, verbatim.
 - The list shows the first 100 open pull requests.
 - Review and check state are as fresh as the last refresh.
 - A person whose Git settings said "pull rebases" must choose `Pull (rebase)` once as the default.
+- An eligible fetch runs no hooks (`reference-transaction`, `pre-auto-gc`) and does not fetch submodules; an eligible push does not push submodules on demand.
+- A person who turned certificate checks off for Git globally gets Git's certificate error on eligible runs: the sign-in is never sent unchecked.
+- An address written `https://GitHub.com/…`, or with a user or a port, is not eligible: it works as before this work.
+- A repository's hooks and settings can run programs as the person, as with Git itself; what this design guarantees is narrower: memegit does not hand such a program the token.
