@@ -193,7 +193,7 @@ test("the current branch's menu offers Create pull request…, and building it a
   expect(commands.githubStatus).not.toHaveBeenCalled();
 });
 
-test("another branch's menu names CURRENT into THIS, THIS being its name on the active remote", () => {
+test("another branch's menu names CURRENT into THIS, THIS being its name on the current branch's remote (here also the active one)", () => {
   expect(prOf(refMenuEntries(bench, local("develop"), null))[0].label).toBe(text.createFromInto("main", "develop"));
   // Its upstream on the active remote is origin/trunk.
   expect(prOf(refMenuEntries(bench, local("feat"), null))[0].label).toBe(text.createFromInto("main", "trunk"));
@@ -205,6 +205,46 @@ test("another branch's menu names CURRENT into THIS, THIS being its name on the 
   expect(prOf(refMenuEntries(bench, remote("fork/develop"), null))).toEqual([]);
   expect(prOf(refMenuEntries(bench, remote("origin/main"), null))).toEqual([]);
   expect(commands.prEntry).not.toHaveBeenCalled();
+});
+
+/** `main`'s upstream on `fork` (GitHub `me/r`), the active remote `origin`: the two differ. */
+function refsUpstreamOnFork(): Refs_Serialize {
+  const r = refsOf();
+  return {
+    ...r,
+    locals: r.locals.map((b) => (b.name === "main" ? { ...b, upstream: "fork/main", upstream_remote: "fork", upstream_branch: "main" } : b)),
+    remotes: [...r.remotes, { name: "fork/main", oid: oid("a") }, { name: "fork/topic", oid: oid("b") }],
+  };
+}
+
+test("CURRENT into THIS: THIS is a branch of the current branch's upstream's remote, not the active remote's, when they differ", () => {
+  refsNow = refsUpstreamOnFork();
+  // A branch of the upstream's remote (fork): offered.
+  expect(prOf(refMenuEntries(bench, remote("fork/topic"), null))[0].label).toBe(text.createFromInto("main", "topic"));
+  expect(prOf(refMenuEntries(bench, remote("fork/develop"), null))[0].label).toBe(text.createFromInto("main", "develop"));
+  // A local branch whose counterpart is on fork: offered, named as on fork.
+  expect(prOf(refMenuEntries(bench, local("develop"), null))[0].label).toBe(text.createFromInto("main", "develop"));
+  // The active remote's branches, and a local whose counterpart is only there: not offered.
+  expect(prOf(refMenuEntries(bench, remote("origin/develop"), null))).toEqual([]);
+  expect(prOf(refMenuEntries(bench, remote("origin/trunk"), null))).toEqual([]);
+  expect(prOf(refMenuEntries(bench, local("feat"), null))).toEqual([]);
+  // The branch main pushes to on fork: not offered.
+  expect(prOf(refMenuEntries(bench, remote("fork/main"), null))).toEqual([]);
+});
+
+test("from that entry the dialog's Into opens with THIS chosen, never empty", async () => {
+  refsNow = refsUpstreamOnFork();
+  // The core reads the same remote: fork's branches are the targets.
+  const prepare = prepareOf({ remote: "fork", remote_branch: "main", targets: ["develop", "topic"], preset: "develop" });
+  commands.prEntry.mockResolvedValue({ Ready: prepare });
+  prOf(refMenuEntries(bench, remote("fork/topic"), null))[0].run();
+  await settle();
+  expect(openDialog).toHaveBeenCalledWith({ kind: "CreatePull", prepare, target: "topic" });
+  const { target } = openDialog.mock.calls.at(-1)![0];
+  expect(prepare.targets).toContain(target);
+  render(<CreatePullDialog bench={bench} prepare={prepare} target={target} onClose={() => {}} />);
+  await settle();
+  expect(chips(text.INTO)).toEqual(["topic"]);
 });
 
 test("disabled with the design's reasons: no branch, no GitHub remote, a write running", async () => {
