@@ -223,6 +223,39 @@ describe("the hover card", () => {
     expect(card()!.style.top).toBe(`${3 * ROW_HEIGHT}px`);
   });
 
+  test("a row with nothing cut shows the card only while the pointer is over a pill with marks", async () => {
+    rowsAt = (i) => (i === 3 ? row(3, [local("feature"), local("main")]) : row(i));
+    await show(() => refsOf(true));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const y = 3 * ROW_HEIGHT + 10;
+    // `feature` is drawn from 8 to 8 + 49 + 8; `main` after it, from 69, with its mark.
+    move(20, y);
+    await wait(500);
+    expect(card()).toBeNull();
+    // Past the last pill, still in the label column.
+    move(300, y);
+    await wait(500);
+    expect(card()).toBeNull();
+    // Onto `main`: after 120 ms, not before; moves inside it restart nothing.
+    move(75, y);
+    await wait(100);
+    move(90, y);
+    await wait(20);
+    expect(card()).not.toBeNull();
+  });
+
+  test("leaving the marked pill within the 120 ms cancels its card", async () => {
+    rowsAt = (i) => (i === 3 ? row(3, [local("feature"), local("main")]) : row(i));
+    await show(() => refsOf(true));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const y = 3 * ROW_HEIGHT + 10;
+    move(75, y);
+    await wait(100);
+    move(300, y);
+    await wait(500);
+    expect(card()).toBeNull();
+  });
+
   test("a row whose only branch is not pushed, with nothing cut, shows none", async () => {
     await show(() => refsOf(true));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

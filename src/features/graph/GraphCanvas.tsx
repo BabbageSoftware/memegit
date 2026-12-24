@@ -53,9 +53,11 @@
  * there (a name cut, a `+N`), shows a card over the row with every label in full
  * (`HoverCard`). It is the one listener for pointer movement with no button down: it does
  * arithmetic on a box read on resize and scroll, and touches state only when the row or
- * the side of the column under the pointer changes. A row with a local branch on a remote
- * shows the card too, whatever fits: that pill carries its servers' marks there as well, and
- * one line per remote it is on says where (`On origin (github.com)`). A press on the card
+ * the side of the column under the pointer changes. On a row where nothing is hidden, the
+ * card shows only while the pointer rests on a pill that carries servers' marks (their x
+ * spans are laid out once when the pointer reaches the row; a move on it compares x with
+ * them): there too that pill carries its marks, and one line per remote it is on says where
+ * (`On origin (github.com)`). A press on the card
  * does what a press on the row does; leaving the row and the card, a scroll, a key, a press
  * elsewhere, a drag and new rows hide it. A right click hides it only by opening a menu
  * from the graph.
@@ -86,6 +88,7 @@ import {
   GRAPH_MIN,
   hiddenLabels,
   labelAt,
+  markedSpans,
   PAD,
   paintColour,
   pillAt,
@@ -100,7 +103,7 @@ import {
   visibleRange,
 } from "./draw";
 import { endLine, NO_EMAIL, noneMine, olderThanLoaded, SHOWING_ALL } from "./limitText";
-import { MARK_GAP, MARK_SIZE, remoteMarks, rowOnRemote, type BranchMarks, type RemoteMarks } from "./remoteMarks";
+import { MARK_GAP, MARK_SIZE, marksOf, remoteMarks, rowOnRemote, type BranchMarks, type RemoteMarks } from "./remoteMarks";
 import { createRowCache, type RowCache } from "./rowCache";
 
 /**
@@ -556,6 +559,13 @@ class GraphView {
   /** The row and side of the branch column under the pointer, as last seen; -1: none. */
   private hoverIndex = -1;
   private hoverColumn = false;
+  /**
+   * On a row with nothing hidden: the left and right x of each pill with servers' marks,
+   * laid out when the pointer reached the row (empty on any other row), and whether the
+   * pointer was last over one of them.
+   */
+  private readonly hoverSpans: number[] = [];
+  private hoverOnMarks = false;
   private hoverTimer = 0;
   /** A press on the scroller is held: set by `press`, cleared by a move with no button down. */
   private pressHeld = false;
@@ -1026,13 +1036,46 @@ class GraphView {
     const index = Math.floor((clientY - this.boxTop + this.boxScroll) / ROW_HEIGHT);
     const x = clientX - this.boxLeft;
     const column = x >= 0 && x < this.refsWidth;
-    if (index === this.hoverIndex && column === this.hoverColumn) return;
+    if (index === this.hoverIndex && column === this.hoverColumn) {
+      // The same row: only a row whose card waits for a marked pill compares further, x with
+      // its spans (two numbers a pill, a handful at most).
+      if (this.hoverSpans.length === 0) return;
+      const on = this.overSpans(x);
+      if (on === this.hoverOnMarks) return;
+      this.hoverOnMarks = on;
+      // Onto a marked pill: its card is asked for. Off it: one still pending is dropped; one
+      // shown stays, as on any row, until the pointer leaves the row and the card.
+      if (on) {
+        if (!this.hoverTimer && this.shown === null) this.startCard(index);
+      } else if (this.shown === null) this.hideCard();
+      return;
+    }
     this.hoverIndex = index;
     this.hoverColumn = column;
+    this.hoverSpans.length = 0;
+    this.hoverOnMarks = false;
     this.hideCard();
     if (!column || index < 0 || index >= this.known) return;
     const row = this.cache.get(index);
-    if (!row || row.refs.length === 0 || !(hiddenLabels(row, this.refsWidth, this.current, this.text, this.marks) || rowOnRemote(row, this.marks))) return;
+    if (!row || row.refs.length === 0) return;
+    if (!hiddenLabels(row, this.refsWidth, this.current, this.text, this.marks)) {
+      // Nothing hidden: the card only for a pill with marks, under the pointer.
+      markedSpans(row, this.refsWidth, this.current, this.text, this.marks, this.hoverSpans);
+      this.hoverOnMarks = this.overSpans(x);
+      if (!this.hoverOnMarks) return;
+    }
+    this.startCard(index);
+  }
+
+  /** Whether canvas x is on one of `hoverSpans`. */
+  private overSpans(x: number): boolean {
+    const spans = this.hoverSpans;
+    for (let i = 0; i < spans.length; i += 2) if (x >= spans[i] && x < spans[i + 1]) return true;
+    return false;
+  }
+
+  /** The card of row `index` shows after `HOVER_MS`. */
+  private startCard(index: number) {
     this.hoverTimer = window.setTimeout(() => this.showCard(index), HOVER_MS);
     // From now on a key or a press anywhere cancels it, as they hide a card shown.
     window.addEventListener("keydown", this.hideCard, true);
@@ -1083,6 +1126,7 @@ class GraphView {
   /** Hides the card and forgets the row under the pointer: the next move looks again. */
   private endHover() {
     this.hoverIndex = -1;
+    this.hoverSpans.length = 0;
     this.hideCard();
   }
 
@@ -1111,10 +1155,9 @@ class GraphView {
     if (!row || row.oid !== target.oid) return null;
     const labels = fullLabels(row, this.current);
     const marks = this.marks;
-    const marksOf = (label: RefLabel): BranchMarks | undefined => (marks !== null && label.kind === "Local" ? marks.get(label.name) : undefined);
     // A pill with marks is followed by one line per remote it is on.
     let lines = labels.length;
-    for (const { label } of labels) lines += marksOf(label)?.where.length ?? 0;
+    for (const { label } of labels) lines += marksOf(label, marks)?.where.length ?? 0;
     const height = 2 * CARD_EDGE + lines * PILL_HEIGHT + (lines - 1) * CARD_GAP;
     const rowTop = target.index * ROW_HEIGHT - this.boxScroll;
     let top = rowTop;
@@ -1123,7 +1166,7 @@ class GraphView {
     top = Math.max(top, -this.boxAbove);
     return {
       labels,
-      marksOf,
+      marksOf: (label: RefLabel) => marksOf(label, marks),
       tick: this.current?.text ?? "",
       theme: this.theme,
       lane: this.theme.lanes[row.color % this.theme.lanes.length],

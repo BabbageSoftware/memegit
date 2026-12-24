@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { GraphRow, RefLabel } from "../../ipc/bindings";
-import { currentBranch, drawGraph, fullLabels, hiddenLabels, labelAt, PAD, paintColour, pillAt, PILL_STYLES, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme } from "./draw";
+import { currentBranch, drawGraph, fullLabels, hiddenLabels, labelAt, PAD, paintColour, pillAt, PILL_STYLES, REFS_MIN, ROW_HEIGHT, TextFitter, type CurrentBranch, type Theme } from "./draw";
 import { MARK_GAP, MARK_SIZE, marksFor, type RemoteMarks } from "./remoteMarks";
 
 const local = (name: string): RefLabel => ({ name, kind: "Local" });
@@ -251,6 +251,78 @@ describe("a local branch on a remote carries its server's icons", () => {
     const { texts, drawnMarks } = frame(row([local("main")]), 360, null, many);
     expect(drawnMarks.map((m) => m.d)).toEqual(["m23.60", "M12 .2", "M3.5 2"]);
     expect(texts).toEqual(["main", "+1"]);
+  });
+
+  test("at the narrowest column, the marks stay inside it: the name goes first, then marks, the rest counted in the pill", () => {
+    const all = (kind: "github" | "gitlab" | "bitbucket" | "other", remote: string) => ({ remote, server: { kind, host: null } });
+    const four = marksFor([all("gitlab", "a"), all("github", "b"), all("other", "c"), all("bitbucket", "d")]);
+    const three = marksFor([all("gitlab", "a"), all("github", "b"), all("other", "c")]);
+    const LONG = "2026-12-21-memegit-look";
+    const narrow = new Map([
+      [LONG, four],
+      ["x", three],
+    ]);
+    const width = REFS_MIN;
+    const end = width - PAD;
+    /** Everything drawn in the branch column of a one-row graph: [x, right edge] of each text and mark. */
+    function spans(r: GraphRow) {
+      vi.stubGlobal(
+        "Path2D",
+        class {
+          constructor(public d: string) {}
+        },
+      );
+      const out: { what: string; x: number; right: number }[] = [];
+      let tx = 0;
+      const ctx = new Proxy(
+        {},
+        {
+          get: (_t, name) => {
+            if (name === "measureText") return (s: string) => ({ width: s.length * 7 });
+            if (name === "fillText") return (s: string, at: number) => at < width && out.push({ what: s, x: at, right: at + s.length * 7 });
+            if (name === "translate") return (at: number) => (tx = at);
+            if (name === "fill" || name === "stroke") return (p?: { d: string }) => p && out.push({ what: p.d.slice(0, 6), x: tx, right: tx + MARK_SIZE });
+            return () => {};
+          },
+          set: () => true,
+        },
+      ) as unknown as CanvasRenderingContext2D;
+      drawGraph({
+        ctx,
+        width: 800,
+        height: ROW_HEIGHT,
+        dpr: 1,
+        scrollTop: 0,
+        rowCount: 1,
+        row: () => r,
+        selectedOid: null,
+        theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "13px x" },
+        lanes: 1,
+        now: 0,
+        text: new TextFitter(),
+        ghost: null,
+        refsWidth: width,
+        current: null,
+        target: null,
+        marks: narrow,
+      });
+      return out;
+    }
+    // Three marks fit with a cut name.
+    const alone = spans(row([local("x")]));
+    expect(alone.filter((s) => s.what !== "x").length).toBe(3);
+    // Four kinds and another label to count: the name is cut to nothing, then marks give way to
+    // the pill's count, which says how many kinds are not shown; the row's `+1` still follows.
+    const r = row([local(LONG), tag("v1")]);
+    const drawn = spans(r);
+    for (const s of drawn) expect(s.right, `${s.what} at ${s.x}`).toBeLessThanOrEqual(end);
+    const marksDrawn = drawn.filter((s) => /^[Mm]/.test(s.what) && s.what.length === 6);
+    const texts = drawn.filter((s) => !marksDrawn.includes(s)).map((s) => s.what);
+    expect(marksDrawn.length).toBeLessThan(3);
+    expect(texts).toContain(`+${4 - marksDrawn.length}`);
+    expect(texts[texts.length - 1]).toBe("+1");
+    // What is hidden is said: the card shows for this row.
+    expect(hiddenLabels(r, width, null, new TextFitter(), narrow)).toBe(true);
   });
 
   test("the hidden-labels count is placed after a pill with marks as the layout says", () => {
