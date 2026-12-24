@@ -47,7 +47,7 @@ function runLabel(step: FinishStep): string {
 /** The step's command, with the plan's names unchanged. */
 function send(repoId: RepoId, step: FinishStep, message: string, opId: string): Promise<unknown> {
   if ("Switch" in step && step.Switch) return commands.branchSwitch(repoId, step.Switch.branch, opId);
-  if ("Merge" in step && step.Merge) return commands.flowMerge(repoId, step.Merge.rev, opId);
+  if ("Merge" in step && step.Merge) return commands.flowMerge(repoId, step.Merge.rev, step.Merge.into, opId);
   if ("Tag" in step && step.Tag) return commands.tagCreate(repoId, step.Tag.name, step.Tag.target, message, opId);
   return commands.flowBranchDelete(repoId, step.Delete!.branch, opId);
 }

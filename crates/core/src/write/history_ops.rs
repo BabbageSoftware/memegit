@@ -69,19 +69,7 @@ impl RepoWriter {
             args: StepArgs::Rev(rev.into()),
         };
         self.step(spec, async |turn| {
-            ensure_not_stopped(turn).await?;
-            let target = revision_arg(turn.repo(), rev)?;
-            run_may_stop(
-                turn,
-                GitCmd::new([
-                    "merge",
-                    fast_forward.flag(),
-                    "--no-edit",
-                    "--end-of-options",
-                    target.as_str(),
-                ]),
-            )
-            .await
+            merge_in_turn(turn, rev, fast_forward).await
         })
         .await
     }
@@ -187,6 +175,28 @@ impl RepoWriter {
         })
         .await
     }
+}
+
+/// The merge's body, within `turn`: refused while an operation is stopped or `rev` names
+/// nothing; then `git merge --no-ff|--ff --no-edit <rev>`.
+pub(crate) async fn merge_in_turn(
+    turn: &WriteTurn<'_>,
+    rev: &str,
+    fast_forward: FastForward,
+) -> Result<OpOutcome> {
+    ensure_not_stopped(turn).await?;
+    let target = revision_arg(turn.repo(), rev)?;
+    run_may_stop(
+        turn,
+        GitCmd::new([
+            "merge",
+            fast_forward.flag(),
+            "--no-edit",
+            "--end-of-options",
+            target.as_str(),
+        ]),
+    )
+    .await
 }
 
 /// Refuses a hard reset, before Git runs, when a tracked file was replaced on disk by a

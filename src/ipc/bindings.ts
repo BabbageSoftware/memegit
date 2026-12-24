@@ -137,11 +137,19 @@ export const commands = {
 	 * Sets up git flow in repository `id` with `settings`, as one step that cannot be
 	 * undone; refused before anything is written when a branch or prefix will not do. Then
 	 * the production branch and the development branch are added at the end of the
-	 * priority list, each only when it is not on it and was not already named by the
-	 * settings before this call, so a branch the person took off the list is not put back.
-	 * Every tab of the repository is told its references changed.
+	 * priority list, each only when it is not on it and was not already named by settings
+	 * that were ready before this call ([`named_before`]), so a branch the person took off
+	 * the list is not put back. This tab is told its references changed, and so is every
+	 * other tab of the repository when the list changed; the others follow the
+	 * configuration watcher.
 	 */
 	flowSetup: (id: RepoId, settings: FlowSettings, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("flow_setup", { id, settings, opId }, options),
+	/**
+	 * What set up would refuse in repository `id` with `settings`, before the interface
+	 * creates a development branch that does not exist yet: every refusal of
+	 * [`flow_setup`] but that one. A read: it takes no write turn.
+	 */
+	flowSetupCheck: (id: RepoId, settings: FlowSettings, options?: InvokeOptions) => __TAURI_INVOKE<null>("flow_setup_check", { id, settings }, options),
 	/**
 	 * The plan for finishing the feature, release or hotfix branch `branch` of repository
 	 * `id`: what is left to do, what is done, why nothing can run now and what to say. A
@@ -149,12 +157,13 @@ export const commands = {
 	 */
 	flowFinishPlan: (id: RepoId, branch: string, options?: InvokeOptions) => __TAURI_INVOKE<FinishPlan_Serialize>("flow_finish_plan", { id, branch }, options),
 	/**
-	 * Merges `rev` (the flow branch's full reference name, from the plan) into HEAD in
-	 * repository `id` as a finish does: always a merge commit, whatever the fast-forward
-	 * setting says. Otherwise the merge command's own body: its step, its conflicts, its
-	 * operation and what it tells the interface.
+	 * Merges `rev` (the flow branch's full reference name, from the plan) into `into` (the
+	 * plan's short name) in repository `id` as a finish does: always a merge commit, whatever
+	 * the fast-forward setting says; refused, inside the write's own turn, unless HEAD is the
+	 * local branch `into`. Otherwise the merge's own step, conflicts and operation; then
+	 * the interface is told what may have changed, whether it succeeded or not.
 	 */
-	flowMerge: (id: RepoId, rev: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("flow_merge", { id, rev, opId }, options),
+	flowMerge: (id: RepoId, rev: string, into: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("flow_merge", { id, rev, into, opId }, options),
 	/**
 	 * Deletes the flow branch `branch` of repository `id` at the end of a finish: refused,
 	 * inside the write's own turn, unless every branch git flow merges it into contains its
@@ -1167,7 +1176,8 @@ export type FinishStep =
 } }) & { Delete?: never; Merge?: never; Tag?: never } | 
 /**
  *  Merge `rev`, the flow branch's full reference name, into `into` (a short name), the
- *  branch HEAD is on by then; always a merge commit.
+ *  branch HEAD is on by then: the merge is refused when it is not; always a merge
+ *  commit.
  */
 ({ Merge: {
 	rev: string,
@@ -1230,9 +1240,9 @@ export type FlowSettings = {
 /**  What the git flow settings make of a repository. */
 export type FlowState = 
 /**
- *  Both branches are set, differ and exist; the feature, release and hotfix prefixes
- *  are set, none begins with another; every name and prefix can be a reference name
- *  Git cannot read as an option.
+ *  Both branches are set, differ and exist, and neither begins with a feature,
+ *  release or hotfix prefix; those prefixes are set, none begins with another; every
+ *  name and prefix can be a reference name Git cannot read as an option.
  */
 "Ready" | 
 /**
@@ -2499,7 +2509,9 @@ export type StepInfo_Serialize = {
 };
 
 /**  What kind of write a step is. */
-export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "WorktreeAdd" | "WorktreeRemove" | "FlowSetup" | "Tag" | "Undo";
+export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "WorktreeAdd" | "WorktreeRemove" | "FlowSetup" | 
+/**  An annotated tag (`tag_create`). */
+"Tag" | "Undo";
 
 /**  A repository's steps, newest first, and what Cmd+Z means. */
 export type StepList = StepList_Serialize | StepList_Deserialize;

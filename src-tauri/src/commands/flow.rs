@@ -4,14 +4,14 @@
 //! configuration; the core writes them as a step.
 
 use memegit_core::CoreError;
-use memegit_core::read::flow::{self, FinishPlan};
+use memegit_core::read::flow::{self, FinishPlan, Flow, FlowState};
 use memegit_core::read::refs;
 use memegit_core::watch::ChangeScope;
-use memegit_core::write::flow_ops::FlowSettings;
-use memegit_core::write::{FastForward, OpOutcome};
+use memegit_core::write::OpOutcome;
+use memegit_core::write::flow_ops::{self, FlowSettings};
 use tauri::{AppHandle, State};
 
-use super::history::merge_with;
+use super::history::ALL;
 use super::read::blocking;
 use super::remote::after_push;
 use super::repo::off_main;
@@ -22,9 +22,11 @@ use crate::state::{AppState, RepoId, check_priority_names};
 /// Sets up git flow in repository `id` with `settings`, as one step that cannot be
 /// undone; refused before anything is written when a branch or prefix will not do. Then
 /// the production branch and the development branch are added at the end of the
-/// priority list, each only when it is not on it and was not already named by the
-/// settings before this call, so a branch the person took off the list is not put back.
-/// Every tab of the repository is told its references changed.
+/// priority list, each only when it is not on it and was not already named by settings
+/// that were ready before this call ([`named_before`]), so a branch the person took off
+/// the list is not put back. This tab is told its references changed, and so is every
+/// other tab of the repository when the list changed; the others follow the
+/// configuration watcher.
 #[tauri::command]
 pub async fn flow_setup(
     app: AppHandle,
@@ -34,8 +36,7 @@ pub async fn flow_setup(
     op_id: Option<String>,
 ) -> Result<(), CoreError> {
     let named = off_main(app.clone(), move |state| {
-        let flow = refs::list(&state.repo(id)?)?.flow;
-        Ok(flow.map_or_else(Vec::new, |flow| vec![flow.production, flow.development]))
+        Ok(named_before(refs::list(&state.repo(id)?)?.flow))
     })
     .await?;
     let writer = state.writer(id)?;
@@ -67,8 +68,32 @@ pub async fn flow_setup(
     Ok(())
 }
 
-/// How a finish merges: always a merge commit, whatever the fast-forward setting says.
-const FLOW_MERGE: FastForward = FastForward::Never;
+/// The branches the settings named before a set up, as [`add_to_priority`] reads them:
+/// both, only when the settings were ready; none otherwise. A repository already set up
+/// keeps its list as the person has it; one whose settings were set elsewhere and were not
+/// ready (or named a branch that did not exist) gets both branches listed.
+pub(crate) fn named_before(flow: Option<Flow>) -> Vec<String> {
+    match flow {
+        Some(flow) if flow.state == FlowState::Ready => vec![flow.production, flow.development],
+        _ => Vec::new(),
+    }
+}
+
+/// What set up would refuse in repository `id` with `settings`, before the interface
+/// creates a development branch that does not exist yet: every refusal of
+/// [`flow_setup`] but that one. A read: it takes no write turn.
+#[tauri::command]
+pub async fn flow_setup_check(
+    state: State<'_, AppState>,
+    id: RepoId,
+    settings: FlowSettings,
+) -> Result<(), CoreError> {
+    let repo = state.repo(id)?;
+    blocking(repo, move |repo| {
+        flow_ops::flow_setup_check(&repo, &settings)
+    })
+    .await
+}
 
 /// The plan for finishing the feature, release or hotfix branch `branch` of repository
 /// `id`: what is left to do, what is done, why nothing can run now and what to say. A
@@ -84,19 +109,35 @@ pub async fn flow_finish_plan(
     blocking(repo, move |repo| flow::finish_plan(&repo, &git, &branch)).await
 }
 
-/// Merges `rev` (the flow branch's full reference name, from the plan) into HEAD in
-/// repository `id` as a finish does: always a merge commit, whatever the fast-forward
-/// setting says. Otherwise the merge command's own body: its step, its conflicts, its
-/// operation and what it tells the interface.
+/// Merges `rev` (the flow branch's full reference name, from the plan) into `into` (the
+/// plan's short name) in repository `id` as a finish does: always a merge commit, whatever
+/// the fast-forward setting says; refused, inside the write's own turn, unless HEAD is the
+/// local branch `into`. Otherwise the merge's own step, conflicts and operation; then
+/// the interface is told what may have changed, whether it succeeded or not.
 #[tauri::command]
 pub async fn flow_merge(
     app: AppHandle,
     state: State<'_, AppState>,
     id: RepoId,
     rev: String,
+    into: String,
     op_id: Option<String>,
 ) -> Result<OpOutcome, CoreError> {
-    merge_with(&app, &state, id, &rev, FLOW_MERGE, op_id.as_deref()).await
+    let result = flow_merge_in(&state, id, &rev, &into, op_id.as_deref()).await;
+    repo_changed(&app, id, ALL.to_vec());
+    result
+}
+
+/// [`flow_merge`] without telling the interface: the write itself.
+pub(crate) async fn flow_merge_in(
+    state: &AppState,
+    id: RepoId,
+    rev: &str,
+    into: &str,
+    op_id: Option<&str>,
+) -> Result<OpOutcome, CoreError> {
+    let writer = state.writer(id)?;
+    state.run_as_op(op_id, writer.flow_merge(rev, into)).await
 }
 
 /// Deletes the flow branch `branch` of repository `id` at the end of a finish: refused,
@@ -199,8 +240,8 @@ pub(crate) fn add_to_priority(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::history::merge_in;
     use crate::state::tests::Fixture;
+    use memegit_core::write::FastForward;
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
@@ -241,6 +282,71 @@ mod tests {
         let before = names(&["main", "develop"]);
         add_to_priority(&state, id, &before, ["main", "dev"]).unwrap();
         assert_eq!(state.priority_branches(id).unwrap(), ["develop", "dev"]);
+    }
+
+    fn flow(production: &str, development: &str, state: FlowState) -> Flow {
+        Flow {
+            production: production.into(),
+            development: development.into(),
+            feature: "feature/".into(),
+            release: "release/".into(),
+            hotfix: "hotfix/".into(),
+            version_tag: String::new(),
+            state,
+        }
+    }
+
+    /// What a set up from the settings `before` that sets up `after` leaves on an empty
+    /// priority list.
+    fn added(before: Option<Flow>, after: [&str; 2]) -> Vec<String> {
+        let f = Fixture::new();
+        let state = f.state();
+        let id = state.open(&f.repo("a")).unwrap().id;
+        add_to_priority(&state, id, &named_before(before), after).unwrap();
+        state.priority_branches(id).unwrap()
+    }
+
+    #[test]
+    fn a_set_up_from_no_settings_lists_both_branches() {
+        assert_eq!(added(None, ["main", "develop"]), ["main", "develop"]);
+    }
+
+    #[test]
+    fn a_set_up_from_incomplete_settings_lists_both_branches() {
+        // Set by the `git flow` tool or by hand with both keys on main, say.
+        let before = flow("main", "main", FlowState::Incomplete);
+        assert_eq!(
+            added(Some(before), ["main", "develop"]),
+            ["main", "develop"]
+        );
+    }
+
+    #[test]
+    fn a_set_up_from_a_missing_branch_lists_both_branches() {
+        let before = flow(
+            "main",
+            "develop",
+            FlowState::MissingBranch("develop".into()),
+        );
+        assert_eq!(
+            added(Some(before), ["main", "develop"]),
+            ["main", "develop"]
+        );
+    }
+
+    #[test]
+    fn a_save_from_ready_settings_lists_only_a_branch_newly_named() {
+        let before = flow("main", "develop", FlowState::Ready);
+        assert_eq!(added(Some(before), ["main", "dev"]), ["dev"]);
+    }
+
+    #[test]
+    fn a_save_from_ready_settings_unchanged_lists_nothing() {
+        let before = flow("main", "develop", FlowState::Ready);
+        assert_eq!(
+            added(Some(before), ["main", "develop"]),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -315,11 +421,11 @@ mod tests {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(merge_in(
+            .block_on(flow_merge_in(
                 &state,
                 id,
                 "refs/heads/feature/login",
-                FLOW_MERGE,
+                "main",
                 None,
             ))
             .unwrap();

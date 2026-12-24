@@ -8,10 +8,12 @@ use std::process::Command;
 
 use common::{TestRepo, newest, undo_newest};
 use memegit_core::ErrorKind;
-use memegit_core::read::flow::FlowState;
+use memegit_core::read::flow::{self, FlowState};
 use memegit_core::read::refs;
+use memegit_core::read::status::GitStatus;
 use memegit_core::steps::{CannotUndo, StepKind, UndoState};
-use memegit_core::write::flow_ops::FlowSettings;
+use memegit_core::write::flow_ops::{self, FlowSettings};
+use memegit_core::write::{EnvSource, OpOutcome};
 
 /// The six keys set up writes from the settings, in the order it writes them.
 const KEYS: [&str; 6] = [
@@ -215,11 +217,11 @@ async fn replaces_the_values_in_isolation() {
     assert_eq!(writer.steps().steps.len(), 2);
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn set_up_refuses_names_and_prefixes_that_are_not_reference_names() {
-    let repo = main_and_develop();
-    let (writer, oplog) = repo.writer();
-    let cases: Vec<(FlowSettings, &str)> = vec![
+/// Settings set up refuses in [`main_and_develop`] with the defaults otherwise, each with
+/// its refusal, except a development branch that does not exist (see
+/// [`refused_settings`]).
+fn refused_whatever_exists() -> Vec<(FlowSettings, &'static str)> {
+    vec![
         (
             FlowSettings {
                 production: "-x".into(),
@@ -229,10 +231,17 @@ async fn set_up_refuses_names_and_prefixes_that_are_not_reference_names() {
         ),
         (
             FlowSettings {
-                development: "nope".into(),
+                production: "nope".into(),
                 ..defaults()
             },
             "There is no branch named “nope”.",
+        ),
+        (
+            FlowSettings {
+                development: "-x".into(),
+                ..defaults()
+            },
+            "There is no branch named “-x”.",
         ),
         (
             FlowSettings {
@@ -276,8 +285,59 @@ async fn set_up_refuses_names_and_prefixes_that_are_not_reference_names() {
             },
             "The production and development branches must be two different branches.",
         ),
-    ];
-    for (settings, message) in cases {
+        (
+            FlowSettings {
+                production: "release/prod".into(),
+                ..defaults()
+            },
+            "The production branch cannot begin with the release prefix.",
+        ),
+        (
+            FlowSettings {
+                production: "feature/main".into(),
+                development: "hotfix/dev".into(),
+                ..defaults()
+            },
+            "The production branch cannot begin with the feature prefix.",
+        ),
+        (
+            FlowSettings {
+                development: "hotfix/dev".into(),
+                ..defaults()
+            },
+            "The development branch cannot begin with the hotfix prefix.",
+        ),
+    ]
+}
+
+/// [`refused_whatever_exists`] and a development branch that does not exist.
+fn refused_settings() -> Vec<(FlowSettings, &'static str)> {
+    let mut cases = refused_whatever_exists();
+    cases.push((
+        FlowSettings {
+            development: "nope".into(),
+            ..defaults()
+        },
+        "There is no branch named “nope”.",
+    ));
+    cases
+}
+
+/// [`main_and_develop`] with the branches the refused settings name under a prefix, so
+/// only the prefix can refuse them.
+fn with_branches_under_prefixes() -> TestRepo {
+    let repo = main_and_develop();
+    for branch in ["release/prod", "feature/main", "hotfix/dev"] {
+        repo.git(&["branch", branch]);
+    }
+    repo
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn set_up_refuses_names_and_prefixes_that_are_not_reference_names() {
+    let repo = with_branches_under_prefixes();
+    let (writer, oplog) = repo.writer();
+    for (settings, message) in refused_settings() {
         let e = writer.flow_setup(&settings).await.unwrap_err();
         assert_eq!(e.message, message, "{settings:?}");
         assert_eq!(e.kind, ErrorKind::GitFailed, "{settings:?}");
@@ -382,6 +442,12 @@ async fn the_flow_delete_removes_a_merged_branch_git_would_call_unmerged() {
 
     undo_newest(&writer).await.unwrap();
     assert_eq!(repo.git(&["rev-parse", "refs/heads/feature/login"]), tip);
+    // Its upstream comes back with it.
+    assert_eq!(local(&repo, "branch.feature/login.remote"), "origin");
+    assert_eq!(
+        local(&repo, "branch.feature/login.merge"),
+        "refs/heads/feature/login"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -449,4 +515,190 @@ async fn the_flow_delete_deletes_a_branch_with_no_commits_of_its_own_on_an_ances
     let (writer, _) = repo.writer();
     writer.flow_delete("feature/empty").await.unwrap();
     assert!(!has_branch(&repo, "feature/empty"));
+}
+
+#[test]
+fn the_set_up_check_lets_a_missing_development_branch_through() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", b"a\n");
+    repo.commit("first");
+    flow_ops::flow_setup_check(&repo.repo(), &defaults()).unwrap();
+    assert!(no_flow_keys(&repo));
+}
+
+#[test]
+fn the_set_up_check_refuses_whatever_set_up_refuses_but_a_missing_development_branch() {
+    let repo = with_branches_under_prefixes();
+    for (settings, message) in refused_whatever_exists() {
+        let e = flow_ops::flow_setup_check(&repo.repo(), &settings).unwrap_err();
+        assert_eq!(e.message, message, "{settings:?}");
+        assert_eq!(e.kind, ErrorKind::GitFailed, "{settings:?}");
+        assert_eq!(e.log_entry, None, "{settings:?}");
+    }
+    // The development branch's name is still checked when it does not exist.
+    let e = flow_ops::flow_setup_check(
+        &repo.repo(),
+        &FlowSettings {
+            development: "release/next".into(),
+            ..defaults()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.message,
+        "The development branch cannot begin with the release prefix."
+    );
+    assert!(no_flow_keys(&repo));
+
+    let unborn = TestRepo::new();
+    let e = flow_ops::flow_setup_check(&unborn.repo(), &defaults()).unwrap_err();
+    assert_eq!(e.message, "Make a first commit before setting up git flow.");
+}
+
+/// Keys written by hand that name the production branch under the release prefix: no
+/// write and no plan treats it as a release.
+#[tokio::test(flavor = "current_thread")]
+async fn a_production_branch_under_a_prefix_is_no_flow_branch() {
+    let repo = main_and_develop();
+    configure(&repo);
+    repo.git(&["branch", "release/prod"]);
+    repo.git(&["config", "--local", "gitflow.branch.master", "release/prod"]);
+    let (writer, oplog) = repo.writer();
+    let e = writer.flow_delete("release/prod").await.unwrap_err();
+    assert_eq!(
+        e.message,
+        "release/prod is not a feature, release or hotfix branch."
+    );
+    assert!(has_branch(&repo, "release/prod"));
+    assert!(oplog.list().is_empty(), "no Git command ran");
+
+    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    env.extend(repo.isolation_env());
+    let git = GitStatus {
+        git: memegit_core::platform::locate_git().unwrap(),
+        env: EnvSource::fixed(env),
+    };
+    let e = flow::finish_plan(&repo.repo(), &git, "release/prod").unwrap_err();
+    assert_eq!(
+        e.message,
+        "release/prod is not a feature, release or hotfix branch."
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_flow_merge_refuses_unless_head_is_on_the_branch_it_merges_into() {
+    let repo = with_flow_branch("release/1.4.0");
+    let main = repo.git(&["rev-parse", "refs/heads/main"]);
+    let (writer, oplog) = repo.writer();
+    // HEAD is on the release branch, not on main.
+    let e = writer
+        .flow_merge("refs/heads/release/1.4.0", "main")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.message,
+        "main is not the current branch any more. Finish again: it carries on from where \
+         things are."
+    );
+    assert_eq!(e.kind, ErrorKind::GitFailed);
+    assert_eq!(repo.git(&["rev-parse", "refs/heads/main"]), main);
+    assert!(oplog.list().is_empty(), "no Git command ran");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_flow_merge_makes_a_merge_commit_where_it_could_fast_forward() {
+    let repo = with_flow_branch("release/1.4.0");
+    repo.git(&["switch", "-q", "main"]);
+    let main = repo.git(&["rev-parse", "refs/heads/main"]);
+    let tip = repo.git(&["rev-parse", "refs/heads/release/1.4.0"]);
+    let (writer, _) = repo.writer();
+    let outcome = writer
+        .flow_merge("refs/heads/release/1.4.0", "main")
+        .await
+        .unwrap();
+    assert_eq!(outcome, OpOutcome::Done);
+    let parents = repo.git(&["rev-list", "--parents", "-n", "1", "refs/heads/main"]);
+    let words: Vec<&str> = parents.split(' ').collect();
+    assert_eq!(words.len(), 3, "a merge commit: {parents}");
+    assert_eq!(&words[1..], [main.as_str(), tip.as_str()]);
+    let step = newest(&writer);
+    assert_eq!(step.kind, StepKind::Merge);
+    assert!(step.ok);
+}
+
+/// Every reference with what it points at, HEAD as written, and the release branch's
+/// upstream setting: what a finish and its undo are compared by.
+fn snapshot(repo: &TestRepo) -> (String, String, Vec<String>) {
+    let refs = repo.git(&["for-each-ref", "--format=%(refname) %(objectname)"]);
+    let head = std::fs::read_to_string(repo.path().join(".git/HEAD")).unwrap();
+    let upstream = ["remote", "merge"]
+        .iter()
+        .map(|key| {
+            let key = format!("branch.release/1.4.0.{key}");
+            if repo.try_git(&["config", "--local", "--get", &key]) {
+                local(repo, &key)
+            } else {
+                String::new()
+            }
+        })
+        .collect();
+    (refs, head, upstream)
+}
+
+/// A release's whole finish through the real writers, in a repository where the release
+/// branch tracks a remote branch; then six undos, each bringing back what was there before
+/// its step, the last everything as it was before the finish.
+#[tokio::test(flavor = "current_thread")]
+async fn a_release_finish_runs_through_the_writers_and_undoes_step_by_step() {
+    let remote = TestRepo::new_bare();
+    let repo = with_flow_branch("release/1.4.0");
+    repo.git(&["config", "tag.gpgSign", "false"]);
+    repo.git(&["remote", "add", "origin", &remote.url()]);
+    repo.git(&["push", "-q", "-u", "origin", "release/1.4.0"]);
+    repo.git(&["switch", "-q", "develop"]);
+    repo.write("d.txt", b"d\n");
+    repo.commit("develop's own");
+    let (writer, _) = repo.writer();
+
+    let mut before = vec![snapshot(&repo)];
+    writer.branch_switch("main").await.unwrap();
+    before.push(snapshot(&repo));
+    writer
+        .flow_merge("refs/heads/release/1.4.0", "main")
+        .await
+        .unwrap();
+    before.push(snapshot(&repo));
+    writer
+        .tag_create("1.4.0", "refs/heads/main", "Release 1.4.0")
+        .await
+        .unwrap();
+    before.push(snapshot(&repo));
+    writer.branch_switch("develop").await.unwrap();
+    before.push(snapshot(&repo));
+    assert_eq!(
+        writer
+            .flow_merge("refs/heads/release/1.4.0", "develop")
+            .await
+            .unwrap(),
+        OpOutcome::Done
+    );
+    before.push(snapshot(&repo));
+    writer.flow_delete("release/1.4.0").await.unwrap();
+    assert!(!has_branch(&repo, "release/1.4.0"));
+    assert!(repo.try_git(&["rev-parse", "--verify", "--quiet", "refs/tags/1.4.0"]));
+
+    let titles: Vec<String> = writer
+        .steps()
+        .steps
+        .iter()
+        .map(|s| s.title.clone())
+        .collect();
+    assert_eq!(titles.len(), 6, "{titles:?}");
+    for (undone, expected) in before.iter().rev().enumerate() {
+        undo_newest(&writer)
+            .await
+            .unwrap_or_else(|e| panic!("undo {}: {}", undone + 1, e.message));
+        assert_eq!(&snapshot(&repo), expected, "after undo {}", undone + 1);
+    }
+    assert_eq!(before[0].2, ["origin", "refs/heads/release/1.4.0"]);
 }

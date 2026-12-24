@@ -362,10 +362,10 @@ describe("running a finish", () => {
     expect(onClose).toHaveBeenCalledOnce();
     expect(calls()).toEqual([
       ["branchSwitch", 1, "main"],
-      ["flowMerge", 1, "refs/heads/release/1.4.0"],
+      ["flowMerge", 1, "refs/heads/release/1.4.0", "main"],
       ["tagCreate", 1, "1.4.0", "refs/heads/main", "Release 1.4.0"],
       ["branchSwitch", 1, "develop"],
-      ["flowMerge", 1, "refs/heads/release/1.4.0"],
+      ["flowMerge", 1, "refs/heads/release/1.4.0", "develop"],
       ["flowBranchDelete", 1, "release/1.4.0"],
     ]);
     // Each step its own write, with its own operation id; the gate is free at the end.
@@ -394,7 +394,7 @@ describe("running a finish", () => {
     await finish();
     expect(calls()).toEqual([
       ["branchSwitch", 1, "main"],
-      ["flowMerge", 1, "refs/heads/release/1.4.0"],
+      ["flowMerge", 1, "refs/heads/release/1.4.0", "main"],
     ]);
     expect(said()).toEqual([STOP]);
     const stop = notice(STOP)!;

@@ -95,7 +95,7 @@ pub enum StepKind {
     WorktreeAdd,
     WorktreeRemove,
     FlowSetup,
-    // An annotated tag (`tag_create`).
+    /// An annotated tag (`tag_create`).
     Tag,
     Undo,
 }

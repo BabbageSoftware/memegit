@@ -859,11 +859,22 @@ mod flow {
         flow_of(t).expect("the settings are read").state
     }
 
+    /// Read in an isolated child: a branch key in the machine's global configuration
+    /// would make settings of it.
     #[test]
     fn a_repository_without_the_keys_has_no_flow() {
         let t = with_branches();
         t.git(&["config", "gitflow.prefix.feature", "feature/"]);
-        assert_eq!(flow_of(&t), None);
+        in_isolated_child("flow::no_flow_in_isolation", &t);
+    }
+
+    #[test]
+    #[ignore = "run by a_repository_without_the_keys_has_no_flow in an isolated child"]
+    fn no_flow_in_isolation() {
+        let Some(flow) = settings_in_isolation() else {
+            return a_repository_without_the_keys_has_no_flow();
+        };
+        assert_eq!(flow, None);
     }
 
     #[test]
@@ -918,16 +929,64 @@ mod flow {
     }
 
     #[test]
-    fn an_empty_or_unset_prefix_is_incomplete() {
+    fn an_empty_prefix_is_incomplete() {
         let t = with_branches();
         set_up(&t, &[]);
         t.git(&["config", "gitflow.prefix.hotfix", ""]);
         assert_eq!(state_of(&t), FlowState::Incomplete);
+    }
+
+    /// Read in an isolated child: a hotfix prefix in the machine's global configuration
+    /// would fill the gap.
+    #[test]
+    fn an_unset_prefix_is_incomplete() {
+        let t = with_branches();
+        set_up(&t, &[]);
         t.git(&["config", "--unset", "gitflow.prefix.hotfix"]);
-        assert_eq!(state_of(&t), FlowState::Incomplete);
-        // Only one branch key set is still settings, not none.
+        in_isolated_child("flow::unset_prefix_in_isolation", &t);
+    }
+
+    #[test]
+    #[ignore = "run by an_unset_prefix_is_incomplete in an isolated child"]
+    fn unset_prefix_in_isolation() {
+        let Some(flow) = flow_in_isolation() else {
+            return an_unset_prefix_is_incomplete();
+        };
+        assert_eq!(flow.state, FlowState::Incomplete);
+    }
+
+    /// Only one branch key set is still settings, not none. Read in an isolated child: the
+    /// machine's global configuration could set the others.
+    #[test]
+    fn one_branch_key_alone_is_incomplete() {
         let t = with_branches();
         t.git(&["config", "gitflow.branch.develop", "develop"]);
+        in_isolated_child("flow::one_branch_key_in_isolation", &t);
+    }
+
+    #[test]
+    #[ignore = "run by one_branch_key_alone_is_incomplete in an isolated child"]
+    fn one_branch_key_in_isolation() {
+        let Some(flow) = flow_in_isolation() else {
+            return one_branch_key_alone_is_incomplete();
+        };
+        assert_eq!(flow.state, FlowState::Incomplete);
+    }
+
+    /// A production or development branch named under a flow prefix would be offered a
+    /// finish that deletes it: the settings are not ready.
+    #[test]
+    fn a_named_branch_under_a_prefix_is_incomplete() {
+        let t = with_branches();
+        set_up(&t, &[]);
+        t.git(&["branch", "release/prod"]);
+        t.git(&["config", "gitflow.branch.master", "release/prod"]);
+        assert_eq!(state_of(&t), FlowState::Incomplete);
+
+        let t = with_branches();
+        set_up(&t, &[]);
+        t.git(&["branch", "feature/next"]);
+        t.git(&["config", "gitflow.branch.develop", "feature/next"]);
         assert_eq!(state_of(&t), FlowState::Incomplete);
     }
 
@@ -973,14 +1032,14 @@ mod flow {
     /// `None` outside one: the caller then runs its whole check itself, so a run of the
     /// ignored tests by hand never passes having checked nothing.
     fn flow_in_isolation() -> Option<Flow> {
+        settings_in_isolation().map(|flow| flow.expect("the settings are read"))
+    }
+
+    /// [`flow_in_isolation`] for a repository that may have no settings at all.
+    fn settings_in_isolation() -> Option<Option<Flow>> {
         let path = std::env::var_os(FLOW_REPO)?;
         let repo = Repo::open(std::path::Path::new(&path)).unwrap();
-        Some(
-            refs::list(&repo)
-                .unwrap()
-                .flow
-                .expect("the settings are read"),
-        )
+        Some(refs::list(&repo).unwrap().flow)
     }
 
     /// The keys only in the test's global configuration count.

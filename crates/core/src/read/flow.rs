@@ -39,9 +39,9 @@ pub struct Flow {
 /// What the git flow settings make of a repository.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub enum FlowState {
-    /// Both branches are set, differ and exist; the feature, release and hotfix prefixes
-    /// are set, none begins with another; every name and prefix can be a reference name
-    /// Git cannot read as an option.
+    /// Both branches are set, differ and exist, and neither begins with a feature,
+    /// release or hotfix prefix; those prefixes are set, none begins with another; every
+    /// name and prefix can be a reference name Git cannot read as an option.
     Ready,
     /// All of `Ready` holds except that this branch does not exist (the production branch
     /// when neither does).
@@ -93,21 +93,24 @@ pub(crate) fn read(gix: &gix::Repository, is_local: impl Fn(&str) -> bool) -> Op
         version_tag,
     ] = values.map(|(value, _)| value);
 
-    let prefixes = [&feature, &release, &hotfix];
-    let prefixes_valid = prefixes
+    let prefixes = [feature.as_str(), release.as_str(), hotfix.as_str()];
+    let each_prefix_valid = prefixes
         .iter()
-        .all(|p| !p.is_empty() && is_branch_name(&format!("{p}x")))
-        && prefixes.iter().enumerate().all(|(i, p)| {
-            prefixes
-                .iter()
-                .enumerate()
-                .all(|(j, q)| i == j || !p.starts_with(q.as_str()))
-        });
+        .all(|p| !p.is_empty() && is_branch_name(&format!("{p}x")));
+    // Two prefixes overlap when one begins with the other.
+    let overlap = prefixes.iter().enumerate().any(|(i, p)| {
+        prefixes[i + 1..]
+            .iter()
+            .any(|q| p.starts_with(q) || q.starts_with(p))
+    });
     let valid = text
         && is_branch_name(&production)
         && is_branch_name(&development)
         && production != development
-        && prefixes_valid
+        && each_prefix_valid
+        && !overlap
+        && under_prefix(&prefixes, &production).is_none()
+        && under_prefix(&prefixes, &development).is_none()
         && (version_tag.is_empty() || is_tag_name(&format!("{version_tag}1")));
 
     let state = if !valid {
@@ -139,19 +142,33 @@ pub fn kind_of(flow: &Flow, branch: &str) -> Option<(FlowKind, String)> {
     kind_by_prefix(flow, branch)
 }
 
-/// The kind of `branch` and what follows its prefix, whatever the settings' state.
+/// The kind of `branch` and what follows its prefix, whatever the settings' state; never
+/// for the production or the development branch, whatever its name.
 fn kind_by_prefix(flow: &Flow, branch: &str) -> Option<(FlowKind, String)> {
-    [
-        (FlowKind::Feature, &flow.feature),
-        (FlowKind::Release, &flow.release),
-        (FlowKind::Hotfix, &flow.hotfix),
-    ]
-    .into_iter()
-    .find_map(|(kind, prefix)| {
+    if branch == flow.production || branch == flow.development {
+        return None;
+    }
+    let prefixes = [
+        flow.feature.as_str(),
+        flow.release.as_str(),
+        flow.hotfix.as_str(),
+    ];
+    under_prefix(&prefixes, branch).map(|(at, rest)| {
+        (
+            [FlowKind::Feature, FlowKind::Release, FlowKind::Hotfix][at],
+            rest,
+        )
+    })
+}
+
+/// The first of `prefixes` (feature, release, hotfix) that `branch` begins with and has
+/// something after, by its place, with what follows it.
+pub(crate) fn under_prefix(prefixes: &[&str; 3], branch: &str) -> Option<(usize, String)> {
+    prefixes.iter().enumerate().find_map(|(at, prefix)| {
         branch
-            .strip_prefix(prefix.as_str())
+            .strip_prefix(prefix)
             .filter(|rest| !rest.is_empty())
-            .map(|rest| (kind, rest.to_string()))
+            .map(|rest| (at, rest.to_string()))
     })
 }
 
@@ -162,7 +179,8 @@ pub enum FinishStep {
     /// Switch to local branch `branch` (its short name).
     Switch { branch: String },
     /// Merge `rev`, the flow branch's full reference name, into `into` (a short name), the
-    /// branch HEAD is on by then; always a merge commit.
+    /// branch HEAD is on by then: the merge is refused when it is not; always a merge
+    /// commit.
     Merge { rev: String, into: String },
     /// Make the annotated tag `name` on the commit `target` (the production branch's full
     /// reference name) resolves to when the step runs; `branch` is that branch's short name.
@@ -206,7 +224,17 @@ pub struct FinishPlan {
 }
 
 /// The longest walk that decides whether a branch contains a flow branch's tip.
-const CONTAINS_LIMIT: usize = 10_000;
+pub(crate) const CONTAINS_LIMIT: usize = 10_000;
+
+/// Whether a branch contains a flow branch's tip, as a bounded walk tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Contains {
+    Yes,
+    /// It does not, or the branch does not exist.
+    No,
+    /// The walk gave up; the branch's tip, for a write that must know.
+    Unknown(ObjectId),
+}
 
 /// The plan for finishing `branch`: see [`FinishPlan`]. Refused with `NAME is not a
 /// feature, release or hotfix branch.` when the settings are not complete (a branch they
@@ -243,7 +271,9 @@ pub fn finish_plan(repo: &Repo, git: &GitStatus, branch: &str) -> Result<FinishP
     // Whether the switch to the production branch is listed: the switch to the
     // development branch then stays, wherever HEAD is.
     let mut switches_to_production = false;
-    for (target, merged) in merged_into(&gix, flow, kind, tip)? {
+    for (target, contains) in merged_into(&gix, flow, kind, tip, CONTAINS_LIMIT)? {
+        // A walk that gives up lists the merge: Git then says there is nothing to merge.
+        let merged = contains == Contains::Yes;
         let switch = FinishStep::Switch {
             branch: target.clone(),
         };
@@ -374,32 +404,39 @@ pub(crate) fn targets(flow: &Flow, kind: FlowKind) -> Vec<&str> {
 
 /// Each branch of [`targets`], in order, with whether it contains the commit `tip`: the
 /// one reading of "merged" of both the finish plan and the flow delete. A branch contains
-/// `tip` when a walk of at most [`CONTAINS_LIMIT`] commits finds no commit of `tip`'s
-/// that the branch lacks; a walk that gives up, or a branch that does not exist, counts
-/// as not containing it.
+/// `tip` when a walk of at most `limit` commits (the callers pass [`CONTAINS_LIMIT`])
+/// finds no commit of `tip`'s that the branch lacks; a branch that does not exist does
+/// not; a walk that gives up does not tell.
 pub(crate) fn merged_into(
     gix: &gix::Repository,
     flow: &Flow,
     kind: FlowKind,
     tip: ObjectId,
-) -> Result<Vec<(String, bool)>> {
+    limit: usize,
+) -> Result<Vec<(String, Contains)>> {
     let cache = gix.commit_graph_if_enabled().ok().flatten();
     let mut graph = gix.revision_graph::<Commit<u8>>(cache.as_ref());
     let limits = WalkLimits {
-        commits: Some(CONTAINS_LIMIT),
+        commits: Some(limit),
         stop_at_missing: true,
     };
     targets(flow, kind)
         .into_iter()
         .map(|target| {
-            let merged = match local_tip(gix, target) {
+            let contains = match local_tip(gix, target) {
                 Some(at) => {
                     let found = walk(&mut graph, tip, at, limits)?;
-                    found.ahead == 0 && !found.gave_up
+                    if found.gave_up {
+                        Contains::Unknown(at)
+                    } else if found.ahead == 0 {
+                        Contains::Yes
+                    } else {
+                        Contains::No
+                    }
                 }
-                None => false,
+                None => Contains::No,
             };
-            Ok((target.to_string(), merged))
+            Ok((target.to_string(), contains))
         })
         .collect()
 }
@@ -501,6 +538,21 @@ mod tests {
             Some((FlowKind::Hotfix, "x".into()))
         );
         assert_eq!(kind_of(&ready, "main"), None);
+    }
+
+    #[test]
+    fn kind_of_never_names_the_production_or_the_development_branch() {
+        let ready = Flow {
+            production: "release/prod".into(),
+            development: "feature/next".into(),
+            ..flow(FlowState::Ready)
+        };
+        assert_eq!(kind_of(&ready, "release/prod"), None);
+        assert_eq!(kind_of(&ready, "feature/next"), None);
+        assert_eq!(
+            kind_of(&ready, "release/1.0"),
+            Some((FlowKind::Release, "1.0".into()))
+        );
     }
 
     #[test]

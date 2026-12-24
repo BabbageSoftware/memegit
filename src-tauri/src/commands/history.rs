@@ -20,7 +20,8 @@ const REFS: &[ChangeScope] = &[ChangeScope::Refs];
 /// The index and the working tree: a conflict resolved.
 const FILES: &[ChangeScope] = &[ChangeScope::Worktree, ChangeScope::Index];
 /// Everything: HEAD moved or files changed.
-const ALL: &[ChangeScope] = &[ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs];
+pub(crate) const ALL: &[ChangeScope] =
+    &[ChangeScope::Worktree, ChangeScope::Index, ChangeScope::Refs];
 
 /// Creates branch `name` at `start` (branch, remote branch, tag or full commit id),
 /// switching to it when `checkout`.

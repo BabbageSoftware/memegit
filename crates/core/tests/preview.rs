@@ -878,6 +878,15 @@ async fn flow_operations_run_their_templates() {
     repo.git(&["merge", "-q", "--no-ff", "--no-edit", "feature/login"]);
     writer.flow_delete("feature/login").await.unwrap();
     assert_logged(&oplog, PreviewKey::BranchDeleteForce);
+    // A release merged into main as a finish merges it: a merge commit.
+    repo.git(&["switch", "-q", "-c", "release/1.0", "main"]);
+    repo.commit("release");
+    repo.git(&["switch", "-q", "main"]);
+    writer
+        .flow_merge("refs/heads/release/1.0", "main")
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::Merge);
 }
 
 #[tokio::test(flavor = "current_thread")]

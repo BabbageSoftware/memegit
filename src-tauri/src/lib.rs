@@ -59,6 +59,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::priority::priority_branches,
             commands::priority::priority_branches_set,
             commands::flow::flow_setup,
+            commands::flow::flow_setup_check,
             commands::flow::flow_finish_plan,
             commands::flow::flow_merge,
             commands::flow::flow_branch_delete,
@@ -139,7 +140,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
         ])
         .events(events::all())
         .typ::<memegit_core::CoreError>()
-        .typ::<memegit_core::read::flow::FlowKind>()
 }
 
 /// Sends each graph's progress to the interface and hands it to the state, which logs

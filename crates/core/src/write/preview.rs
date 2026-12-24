@@ -576,6 +576,8 @@ pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
         ],
     ),
     ("flow_setup", &[PreviewKey::FlowConfig]),
+    // The finish's merge: always `--no-ff`.
+    ("flow_merge", &[PreviewKey::Merge]),
     ("flow_delete", &[PreviewKey::BranchDeleteForce]),
     ("tag_create", &[PreviewKey::TagCreate]),
     ("push_tag", &[PreviewKey::PushTag]),
