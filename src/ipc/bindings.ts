@@ -113,6 +113,11 @@ export const commands = {
 	 */
 	settingsSetMergeFastForward: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_merge_fast_forward", { on }, options),
 	/**
+	 * Saves how a pull joins the upstream when the person does not choose. A pull with no
+	 * mode reads it from the app's state.
+	 */
+	settingsSetPullMode: (mode: PullMode, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_pull_mode", { mode }, options),
+	/**
 	 * Saves `seconds` as the time between background fetches (0: off; anything else is kept
 	 * from 10 to 3600) and returns the value saved. The timer uses it at once; the interface
 	 * never passes it with any other command.
@@ -192,7 +197,7 @@ export const commands = {
 	/**
 	 * Pushes tag `name` of repository `id` to the active remote, never forced: a Push step,
 	 * `Push tag NAME`, that cannot be undone and ends undo for the steps before it. Its
-	 * progress, cancelling and what follows it are those of `commands::remote::push`.
+	 * progress, cancelling and what follows it are those of `commands::remote::push_branch`.
 	 */
 	pushTag: (id: RepoId, name: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push_tag", { id, name, opId }, options),
 	/** Repository `id`'s steps, newest first, and what Cmd+Z means there. */
@@ -326,49 +331,78 @@ export const commands = {
 	 * and Git asks for the password through the credential prompt instead.
 	 */
 	clone: (url: string, dest: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<RepoInfo_Serialize>("clone", { url, dest, opId }, options),
-	/** `git fetch --prune` of the active remote in repository `id`. */
-	fetch: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("fetch", { id, opId }, options),
-	/** `git fetch --all --prune` in repository `id`: every remote. */
+	/**
+	 * Fetches every remote of repository `id`: one `git fetch --prune -- NAME` each, in the
+	 * order `git remote` lists them. One failing does not stop the others; the error names
+	 * the ones that failed.
+	 */
 	fetchAll: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("fetch_all", { id, opId }, options),
 	/**
-	 * `git pull` in repository `id`, from the active remote; the person's Git configuration
-	 * chooses merge or rebase.
+	 * `git fetch --prune -- REMOTE` in repository `id`: one remote. The name is untrusted: it
+	 * must be, byte for byte, one `git remote` lists, or it is refused before Git runs.
 	 */
-	pull: (id: RepoId, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull", { id, opId }, options),
+	fetchRemote: (id: RepoId, remote: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("fetch_remote", { id, remote, opId }, options),
 	/**
-	 * Pulls local branch `branch` of repository `id` from the active remote: the current
-	 * branch as `pull` does; any other by a fast-forward only, as a step that can be undone,
-	 * with no checkout. The name is untrusted: the core finds `refs/heads/<branch>` before any
-	 * Git command sees it, and refuses in words otherwise (no such branch, checked out in
-	 * another worktree, diverged, already ahead).
+	 * Pulls the current branch of repository `id` from its upstream: the upstream's remote
+	 * fetched, then a merge or rebase onto its branch, as `mode` says (`None`: the saved
+	 * `pull_mode` setting). Refused before Git runs when the branch has no upstream.
 	 */
-	pullBranch: (id: RepoId, branch: string, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull_branch", { id, branch, opId }, options),
+	pull: (id: RepoId, mode: PullMode | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull", { id, mode, opId }, options),
 	/**
-	 * Pushes `branch` of repository `id` (`None`: the current branch), setting its upstream
-	 * when it has none. A named branch need not be checked out; the name is untrusted: the
-	 * core finds `refs/heads/<branch>` before any Git command sees it.
-	 * `forced`: force the push with `--force-with-lease`, replacing the remote branch only if
-	 * it is still at the lease, the `tracking_oid` of `push_target` the person saw, and only
-	 * to the remote and branch of that `push_target`, from its `source` at its `source_oid`
-	 * (refused when the push would now go elsewhere or send something else); the interface
-	 * confirms first. `PushRejected` when a push that is not forced is refused because the
-	 * remote branch has commits this one does not.
+	 * Pulls local branch `branch` of repository `id` from its upstream: the current branch as
+	 * `pull` does, in `mode` (`None`: the saved `pull_mode` setting); any other by a
+	 * fast-forward only, as a step that can be undone, with no checkout. The name is
+	 * untrusted: the core finds `refs/heads/<branch>` before any Git command sees it, and
+	 * refuses in words otherwise (no such branch, no upstream, checked out in another
+	 * worktree, diverged, already ahead).
 	 */
-	push: (id: RepoId, branch: string | null, forced: ForcedPush | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push", { id, branch, forced, opId }, options),
+	pullBranch: (id: RepoId, branch: string, mode: PullMode | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<OpOutcome>("pull_branch", { id, branch, mode, opId }, options),
 	/**
-	 * Where a push of `branch` of repository `id` (`None`: the current branch) would go, and
-	 * where its remote branch was at the last fetch: what a force push confirmation shows and
-	 * leases on.
+	 * Pushes `branch` of repository `id` (`None`: the current branch). The name is untrusted:
+	 * the core finds `refs/heads/<branch>` before any Git command sees it.
+	 * `to`: where it goes, as the push dialog answered (a listed remote and a branch name
+	 * there, and whether to set it as the upstream); `None`: the branch's upstream, refused
+	 * before Git runs when it has none. `forced`: force the push with `--force-with-lease`,
+	 * replacing the remote branch only if it is still at the lease, the `tracking_oid` of
+	 * `push_target` the person saw, and only to the remote and branch of that `push_target`,
+	 * from its `source` at its `source_oid` (refused when the push would now go elsewhere or
+	 * send something else); the interface confirms first. `PushRejected` when a push that is
+	 * not forced is refused because the remote branch has commits this one does not.
 	 */
-	pushTarget: (id: RepoId, branch: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PushTarget_Serialize>("push_target", { id, branch }, options),
+	pushBranch: (id: RepoId, branch: string | null, to: PushTo | null, forced: ForcedPush | null, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("push_branch", { id, branch, to, forced, opId }, options),
+	/**
+	 * Where a push of `branch` of repository `id` (`None`: the current branch) would go, to
+	 * `to` as [`push_branch`] takes it, and where its remote branch was at the last fetch:
+	 * what a force push confirmation shows and leases on.
+	 */
+	pushTarget: (id: RepoId, branch: string | null, to: PushTo | null, options?: InvokeOptions) => __TAURI_INVOKE<PushTarget_Serialize>("push_target", { id, branch, to }, options),
+	/**
+	 * Makes branch `name` on remote `remote` the upstream of local branch `branch` of
+	 * repository `id`, as a step that can be undone. Every name is untrusted: refused before
+	 * anything is written unless `branch` is a local branch, `remote` is, byte for byte, one
+	 * `git remote` lists, and `name` is a branch name.
+	 */
+	setUpstream: (id: RepoId, branch: string, remote: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_upstream", { id, branch, remote, name }, options),
+	/**
+	 * Removes the upstream of local branch `branch` of repository `id`, as a step that can be
+	 * undone. Refused when it has none.
+	 */
+	unsetUpstream: (id: RepoId, branch: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("unset_upstream", { id, branch }, options),
+	/**
+	 * Deletes branch `name` on remote `remote` of repository `id`, with a lease on
+	 * `seen_oid`, the commit the interface showed for `REMOTE/NAME`: refused as stale when this
+	 * repository's copy is no longer there, and by Git when the remote's branch moved. Refused
+	 * for `HEAD` and for a remote or name that is not, byte for byte, listed. Cannot be undone.
+	 */
+	deleteRemoteBranch: (id: RepoId, remote: string, name: string, seenOid: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_remote_branch", { id, remote, name, seenOid }, options),
 	/**
 	 * Adds remote `name` to repository `id` with the GitHub address `url`, as a step that
 	 * can be undone; nothing is fetched. A refused address or name runs no `git remote add`.
 	 */
 	remoteAdd: (id: RepoId, name: string, url: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_add", { id, name, url, opId }, options),
 	/**
-	 * Makes remote `name` the active remote of repository `id` (the one Fetch, Pull and Push
-	 * work with), as a step that can be undone. A name that is not a configured remote is
+	 * Makes remote `name` the active remote of repository `id` (the one a first push and pull
+	 * requests default to), as a step that can be undone. A name that is not a configured remote is
 	 * refused before anything is written.
 	 */
 	remoteSetActive: (id: RepoId, name: string, opId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_set_active", { id, name, opId }, options),
@@ -720,6 +754,15 @@ export type BranchInfo_Deserialize = {
 	 *  than once, or not `refs/heads/` and a valid branch name.
 	 */
 	upstream_branch?: string | null,
+	/**
+	 *  The upstream as push and pull use it, validated ([`upstream_of`]): a branch on a
+	 *  listed remote, or a branch of this repository; `None` when unset or invalid. Always
+	 *  sent; optional only to the interface's type, so a references read built by hand may
+	 *  leave it out.
+	 * 
+	 *  [`upstream_of`]: super::upstream::upstream_of
+	 */
+	upstream_kind?: Upstream | null,
 	/**  Commits on this branch that are not on its upstream. */
 	ahead: number,
 	/**  Commits on the upstream that are not on this branch. */
@@ -761,6 +804,15 @@ export type BranchInfo_Serialize = {
 	 *  than once, or not `refs/heads/` and a valid branch name.
 	 */
 	upstream_branch: string | null,
+	/**
+	 *  The upstream as push and pull use it, validated ([`upstream_of`]): a branch on a
+	 *  listed remote, or a branch of this repository; `None` when unset or invalid. Always
+	 *  sent; optional only to the interface's type, so a references read built by hand may
+	 *  leave it out.
+	 * 
+	 *  [`upstream_of`]: super::upstream::upstream_of
+	 */
+	upstream_kind?: Upstream | null,
 	/**  Commits on this branch that are not on its upstream. */
 	ahead: number,
 	/**  Commits on the upstream that are not on this branch. */
@@ -775,7 +827,7 @@ export type BranchInfo_Serialize = {
 
 /**  Why a step cannot be undone. */
 export type CannotUndo = 
-/**  A push: it left this machine. */
+/**  A push, or a branch deleted on a remote: it left this machine. */
 "LeftThisMachine" | 
 /**  A fetch, or a step that failed and changed nothing. */
 "NothingToUndo" | 
@@ -1868,8 +1920,8 @@ export type NoPull =
  */
 "NoBranch" | 
 /**
- *  No active remote, or its address is not a GitHub repository's: `The active remote
- *  is not a GitHub repository.`
+ *  No remote the branch pushes to (its upstream's, else the active one), or its address
+ *  is not a GitHub repository's: `The active remote is not a GitHub repository.`
  */
 "NotGithub";
 
@@ -2209,7 +2261,7 @@ export type PrPrepare = PrPrepare_Serialize | PrPrepare_Deserialize;
 export type PrPrepare_Deserialize = {
 	/**  The current branch. */
 	branch: string,
-	/**  The active remote. */
+	/**  The remote the branch pushes to: its upstream's, else the active remote. */
 	remote: string,
 	/**
 	 *  The branch a push of `branch` goes to on `remote`: its upstream there, else the
@@ -2218,7 +2270,7 @@ export type PrPrepare_Deserialize = {
 	remote_branch: string,
 	standing: Standing,
 	/**
-	 *  The active remote's branches as the repository has them, short names (without
+	 *  `remote`'s branches as the repository has them, short names (without
 	 *  `REMOTE/`), without `remote_branch` and the remote's `HEAD` pointer, sorted by name.
 	 */
 	targets: string[],
@@ -2238,7 +2290,7 @@ export type PrPrepare_Deserialize = {
 export type PrPrepare_Serialize = {
 	/**  The current branch. */
 	branch: string,
-	/**  The active remote. */
+	/**  The remote the branch pushes to: its upstream's, else the active remote. */
 	remote: string,
 	/**
 	 *  The branch a push of `branch` goes to on `remote`: its upstream there, else the
@@ -2247,7 +2299,7 @@ export type PrPrepare_Serialize = {
 	remote_branch: string,
 	standing: Standing,
 	/**
-	 *  The active remote's branches as the repository has them, short names (without
+	 *  `remote`'s branches as the repository has them, short names (without
 	 *  `REMOTE/`), without `remote_branch` and the remote's `HEAD` pointer, sorted by name.
 	 */
 	targets: string[],
@@ -2313,7 +2365,7 @@ export type PrRefresh_Serialize = {
  *  One variant of a write operation: where the core chooses between commands, each
  *  choice is its own key.
  */
-export type PreviewKey = "Fetch" | "Pull" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "Merge" | "MergeFastForward" | "Rebase" | "RebaseInteractive" | "RebaseInteractiveRoot" | "CherryPick" | "CherryPickRun" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "MergeTool" | "MergeToolNoBackup" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "FetchAll" | "PullFrom" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete" | "PrFetchHead";
+export type PreviewKey = "Fetch" | "Push" | "PushSetUpstream" | "PushForce" | "PushForceSetUpstream" | "DeleteRemoteBranch" | "Clone" | "BranchCreate" | "BranchCreateSwitch" | "SwitchLocal" | "SwitchTrack" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "BranchDeleteForce" | "UpstreamSet" | "UpstreamConfig" | "UpstreamUnset" | "Merge" | "MergeFastForward" | "MergeFastForwardOnly" | "Rebase" | "RebaseInteractive" | "RebaseInteractiveRoot" | "CherryPick" | "CherryPickRun" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "StashSave" | "StashSaveMessage" | "StashApply" | "StashPop" | "StashDrop" | "Commit" | "CommitAmend" | "Stage" | "Unstage" | "UnstageUnborn" | "StageLines" | "UnstageLines" | "DiscardTracked" | "DiscardFiles" | "DiscardFolders" | "MergeContinue" | "RebaseContinue" | "CherryPickContinue" | "RevertContinue" | "RebaseSkip" | "CherryPickSkip" | "RevertSkip" | "MergeAbort" | "RebaseAbort" | "CherryPickAbort" | "RevertAbort" | "TakeOurs" | "TakeTheirs" | "TakeDeletion" | "MarkResolved" | "MergeTool" | "MergeToolNoBackup" | "UndoMoveBranch" | "UndoMoveDetached" | "UndoDeleteFirstCommit" | "UndoResetKeep" | "UndoSwitch" | "UndoSwitchDetach" | "UndoConfigAdd" | "UndoConfigUnset" | "UndoStashPop" | "UndoStashStore" | "RemoteAdd" | "UndoRemoteRemove" | "RemoteSetActive" | "UndoActiveRemoteUnset" | "WorktreeAdd" | "WorktreeAddCreate" | "WorktreeRemove" | "WorktreeRemoveForce" | "UndoWorktreeAddDetach" | "PullBranchFetch" | "PullBranchMove" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "UndoRemoteConfigAdd" | "UndoRefsCreate" | "UndoSymbolicRef" | "FlowConfig" | "TagCreate" | "PushTag" | "UndoTagDelete" | "PrFetchHead";
 
 /**  A key and its template, as the interface reads them. */
 export type PreviewTemplate = {
@@ -2539,6 +2591,18 @@ export type PullList_Serialize = {
 	parent: PullParent_Serialize | null,
 };
 
+/**
+ *  How a pull brings the upstream's commits into the current branch: see
+ *  [`RepoWriter::pull`]. The app's saved choice, never the person's `pull.*` settings.
+ */
+export type PullMode = 
+/**  `git merge --ff`: fast-forward when possible, else a merge commit. */
+"FfIfPossible" | 
+/**  `git merge --ff-only`: refused when the branches have diverged. */
+"FfOnly" | 
+/**  `git rebase`: the branch's own commits replayed on the upstream. */
+"Rebase";
+
 /**  The repository a fork was made from. */
 export type PullParent = PullParent_Serialize | PullParent_Deserialize;
 
@@ -2582,7 +2646,7 @@ export type PushTarget_Deserialize = {
 	source: string,
 	/**  The commit `source` is at: what the push sends. */
 	source_oid: string,
-	/**  The remote pushed to: the active remote. */
+	/**  The remote pushed to: the upstream's, or the one the push was given. */
 	remote: string,
 	/**  The branch on the remote, e.g. `main`. */
 	branch: string,
@@ -2595,8 +2659,8 @@ export type PushTarget_Deserialize = {
 	 */
 	tracking_oid?: string | null,
 	/**
-	 *  True when the push also sets the branch's upstream: it has none configured (neither
-	 *  `branch.<name>.remote` nor `.merge`).
+	 *  True when the push also sets the branch's upstream (`--set-upstream`): asked for
+	 *  with [`PushTo::set_upstream`].
 	 */
 	sets_upstream: boolean,
 };
@@ -2610,7 +2674,7 @@ export type PushTarget_Serialize = {
 	source: string,
 	/**  The commit `source` is at: what the push sends. */
 	source_oid: string,
-	/**  The remote pushed to: the active remote. */
+	/**  The remote pushed to: the upstream's, or the one the push was given. */
 	remote: string,
 	/**  The branch on the remote, e.g. `main`. */
 	branch: string,
@@ -2623,10 +2687,20 @@ export type PushTarget_Serialize = {
 	 */
 	tracking_oid: string | null,
 	/**
-	 *  True when the push also sets the branch's upstream: it has none configured (neither
-	 *  `branch.<name>.remote` nor `.merge`).
+	 *  True when the push also sets the branch's upstream (`--set-upstream`): asked for
+	 *  with [`PushTo::set_upstream`].
 	 */
 	sets_upstream: boolean,
+};
+
+/**  Where a push goes when it is not to the branch's upstream: see [`RepoWriter::push`]. */
+export type PushTo = {
+	/**  The remote, by its name: refused unless `git remote` lists it, byte for byte. */
+	remote: string,
+	/**  The branch's name on the remote, without `refs/heads/`: one it has, or a new one. */
+	name: string,
+	/**  Also make it the branch's upstream (`--set-upstream`). */
+	set_upstream: boolean,
 };
 
 /**  What happens to one commit. */
@@ -2901,7 +2975,8 @@ export type Refs_Deserialize = {
 	 */
 	remote_names: string[],
 	/**
-	 *  The active remote, the one Fetch, Pull and Push work with: see
+	 *  The active remote: only a default now (the first push's and the set-upstream
+	 *  dialog's choice, `Push tag`, and the pull requests of a branch with no upstream): see
 	 *  [`choose_active_remote`](crate::write::remote_ops::choose_active_remote). `None`
 	 *  when there is no remote.
 	 */
@@ -2909,8 +2984,8 @@ export type Refs_Deserialize = {
 	/**
 	 *  With HEAD on a branch that has no commits yet (it is then not in `locals`), its
 	 *  upstream when `branch.<name>.merge` names a branch ([`upstream_branch`]); `None` on
-	 *  any other HEAD, and when it names none. The pull decides from the same settings
-	 *  ([`upstream_on`]): a plain `git pull` only when the remote is the active one.
+	 *  any other HEAD, and when it names none. The pull decides from the same settings,
+	 *  validated ([`upstream_of`](super::upstream::upstream_of)).
 	 */
 	unborn_upstream?: UnbornUpstream_Deserialize | null,
 	/**  Every worktree of the repository, the main one first: see [`worktrees::list`]. */
@@ -2941,7 +3016,8 @@ export type Refs_Serialize = {
 	 */
 	remote_names: string[],
 	/**
-	 *  The active remote, the one Fetch, Pull and Push work with: see
+	 *  The active remote: only a default now (the first push's and the set-upstream
+	 *  dialog's choice, `Push tag`, and the pull requests of a branch with no upstream): see
 	 *  [`choose_active_remote`](crate::write::remote_ops::choose_active_remote). `None`
 	 *  when there is no remote.
 	 */
@@ -2949,8 +3025,8 @@ export type Refs_Serialize = {
 	/**
 	 *  With HEAD on a branch that has no commits yet (it is then not in `locals`), its
 	 *  upstream when `branch.<name>.merge` names a branch ([`upstream_branch`]); `None` on
-	 *  any other HEAD, and when it names none. The pull decides from the same settings
-	 *  ([`upstream_on`]): a plain `git pull` only when the remote is the active one.
+	 *  any other HEAD, and when it names none. The pull decides from the same settings,
+	 *  validated ([`upstream_of`](super::upstream::upstream_of)).
 	 */
 	unborn_upstream: UnbornUpstream_Serialize | null,
 	/**  Every worktree of the repository, the main one first: see [`worktrees::list`]. */
@@ -3279,6 +3355,8 @@ export type Settings = {
 	graph_commit_limit: number,
 	/**  Whether a merge fast-forwards when it can; off: every merge makes a merge commit. */
 	merge_fast_forward: boolean,
+	/**  How a pull joins the upstream when the person does not choose. */
+	pull_mode: PullMode,
 	/**
 	 *  Seconds between background fetches of the active tab's repository (10 to 3600);
 	 *  0: off.
@@ -3421,7 +3499,13 @@ export type StepInfo_Serialize = {
 };
 
 /**  What kind of write a step is. */
-export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "MergeTool" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | "RemoteAdd" | "RemoteSetActive" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "WorktreeAdd" | "WorktreeRemove" | "FlowSetup" | 
+export type StepKind = "Stage" | "Unstage" | "StageLines" | "UnstageLines" | "Commit" | "Amend" | "BranchCreate" | "Switch" | "CheckoutDetached" | "BranchRename" | "BranchDelete" | 
+/**  A branch's upstream set (`set_upstream`). */
+"SetUpstream" | 
+/**  A branch's upstream removed (`unset_upstream`). */
+"UnsetUpstream" | "Merge" | "Pull" | "PullBranch" | "Rebase" | "CherryPick" | "Revert" | "ResetSoft" | "ResetMixed" | "ResetHard" | "Discard" | "StashSave" | "StashApply" | "StashPop" | "StashDrop" | "TakeOurs" | "TakeTheirs" | "MarkResolved" | "MergeTool" | "Continue" | "Skip" | "Abort" | "Fetch" | "Push" | 
+/**  A branch deleted on a remote (`delete_remote_branch`). */
+"DeleteRemoteBranch" | "RemoteAdd" | "RemoteSetActive" | "RemoteRename" | "RemoteSetAddress" | "RemoteRemove" | "WorktreeAdd" | "WorktreeRemove" | "FlowSetup" | 
 /**  An annotated tag (`tag_create`). */
 "Tag" | 
 /**  A pull request merged on GitHub (`pr_merge_record`): nothing local changes. */
@@ -3601,6 +3685,21 @@ export type UndoTarget_Serialize = ({ Step: {
 	/**  Older steps were dropped by the limit. */
 	older: boolean,
 } }) & { Blocked?: never; Step?: never };
+
+/**  Where a local branch's upstream is, once validated. */
+export type Upstream = 
+/**
+ *  A branch on a configured remote: `remote` is its listed name, `branch` the branch's
+ *  name on that remote (without `refs/heads/`).
+ */
+({ Remote: {
+	remote: string,
+	branch: string,
+} }) & { Local?: never } | 
+/**  A branch of this repository (`branch.<b>.remote` is `.`). */
+({ Local: {
+	branch: string,
+} }) & { Remote?: never };
 
 /**  Why a step that can be undone is not what Cmd+Z means now. */
 export type Wait = 

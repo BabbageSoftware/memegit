@@ -409,8 +409,12 @@ fn first_state(
 ) -> UndoState {
     let cannot = UndoState::Cannot;
     match kind {
-        StepKind::Push if ok => return cannot(CannotUndo::LeftThisMachine),
-        StepKind::Push | StepKind::Fetch => return cannot(CannotUndo::NothingToUndo),
+        StepKind::Push | StepKind::DeleteRemoteBranch if ok => {
+            return cannot(CannotUndo::LeftThisMachine);
+        }
+        StepKind::Push | StepKind::DeleteRemoteBranch | StepKind::Fetch => {
+            return cannot(CannotUndo::NothingToUndo);
+        }
         StepKind::PullRequestMerge if ok => return cannot(CannotUndo::OnGithub),
         StepKind::PullRequestMerge => return cannot(CannotUndo::NothingToUndo),
         StepKind::Undo => return cannot(CannotUndo::UndoOfUndo),

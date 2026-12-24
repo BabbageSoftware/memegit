@@ -1,5 +1,6 @@
 /**
- * The one toolbar: the repository and its head at the left, then Undo, Fetch, Pull, Push,
+ * The one toolbar: the repository and its head at the left, then Undo, Fetch, Pull (and its
+ * menu's arrow), Push,
  * Branch, Git flow, Stash, Pop and Terminal, each an icon over its caption.
  */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
@@ -115,7 +116,8 @@ test("the toolbar holds the repository's name as the page's h1 and the head line
 test("its buttons, in order", () => {
   const { toolbar } = show(REFS);
   const buttons = [...toolbar.querySelectorAll("button")];
-  expect(buttons.map((b) => b.textContent)).toEqual(["Undo", "Fetch", "Pull", "Push", "Branch", "Git flow", "Stash", "Pop", "Terminal"]);
+  // The arrow beside Pull has no caption: its name is spoken.
+  expect(buttons.map((b) => b.textContent || b.getAttribute("aria-label"))).toEqual(["Undo", "Fetch", "Pull", "Pull options", "Push", "Branch", "Git flow", "Stash", "Pop", "Terminal"]);
   for (const b of buttons) expect(b.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(1);
 });
 
@@ -205,7 +207,7 @@ test("Terminal shows the terminal in the bottom panel, opening a collapsed panel
 test("every button but Terminal waits while a write runs", async () => {
   await hold();
   const { toolbar } = show(STASHED);
-  expect(toolbar.querySelectorAll("button")).toHaveLength(9);
+  expect(toolbar.querySelectorAll("button")).toHaveLength(10);
   for (const b of toolbar.querySelectorAll("button")) {
     if (b.textContent === "Terminal") continue;
     expect([b.textContent, b.disabled, b.title]).toEqual([b.textContent, true, "Wait for “Pushing memegit” to finish"]);
@@ -232,12 +234,12 @@ test("the Fetch button's tip gains Last fetched HH:MM, by hand or automatically"
   commands.fetchStatus.mockResolvedValueOnce({ failing: false, last_fetched_ms: at });
   const { toolbar } = show(REFS);
   const fetch = button(toolbar, "Fetch");
-  expect(fetch.title).toBe("Fetch origin and remove remote branches that are gone from it");
+  expect(fetch.title).toBe("Fetch every remote and remove remote branches that are gone from it");
   await settle();
-  expect(fetch.title).toBe("Fetch origin and remove remote branches that are gone from it\nLast fetched 14:07");
+  expect(fetch.title).toBe("Fetch every remote and remove remote branches that are gone from it\nLast fetched 14:07");
   const later = new Date(2026, 11, 23, 14, 8).getTime();
   act(() => statusListeners.list.forEach((l) => l({ payload: { id: 1, status: { failing: true, last_fetched_ms: later } } })));
-  expect(fetch.title).toBe("Fetch origin and remove remote branches that are gone from it\nLast fetched 14:08");
+  expect(fetch.title).toBe("Fetch every remote and remove remote branches that are gone from it\nLast fetched 14:08");
   // Auto fetch never disables a button.
   expect(["Fetch", "Pull", "Push"].map((t) => button(toolbar, t).disabled)).toEqual([false, false, false]);
 });

@@ -9,6 +9,7 @@ use std::time::Duration;
 use common::{ALLOW_LOCAL_HTTP, TestRepo, http_401_server, silent_http_server};
 use memegit_core::ErrorKind;
 use memegit_core::write::background_fetch::BackgroundFetch;
+use memegit_core::write::remote_ops::{PullMode, PushTo};
 use memegit_core::write::{CancelToken, GitCmd};
 
 /// A bare remote whose `main` has one commit.
@@ -216,7 +217,7 @@ async fn many_background_fetches_never_touch_the_timeline() {
     let local = TestRepo::clone_from(&remote);
     let (writer, oplog) = local.writer();
     writer
-        .fetch(None, |_| {}, &CancelToken::new())
+        .fetch_all(None, |_| {}, &CancelToken::new())
         .await
         .unwrap();
     let before = writer.steps();
@@ -268,7 +269,7 @@ async fn a_pruned_remote_branch_fails_in_words_when_used() {
 
 /// A repository whose `origin` fetches from a server that never answers (so a background
 /// fetch runs until stopped) and pushes to `remote`; with a branch `feature` that is not
-/// checked out.
+/// checked out, whose upstream is `origin/main`.
 fn hanging_fetch_and_real_push(remote: &TestRepo) -> TestRepo {
     let local = TestRepo::clone_from(remote);
     let port = silent_http_server();
@@ -280,6 +281,8 @@ fn hanging_fetch_and_real_push(remote: &TestRepo) -> TestRepo {
     ]);
     local.git(&["config", "remote.origin.pushurl", &remote.url()]);
     local.git(&["branch", "feature", "main"]);
+    local.git(&["config", "branch.feature.remote", "origin"]);
+    local.git(&["config", "branch.feature.merge", "refs/heads/main"]);
     local
 }
 
@@ -290,9 +293,14 @@ async fn a_push_of_a_named_branch_stops_it_and_goes_ahead() {
     let (writer, _) = local.writer_with_env(&[ALLOW_LOCAL_HTTP]);
     let never = CancelToken::new();
     let push_cancel = CancelToken::new();
+    let to = PushTo {
+        remote: "origin".into(),
+        name: "feature".into(),
+        set_upstream: false,
+    };
     let (outcome, push) = tokio::join!(
         writer.background_fetch(None, &never),
-        writer.push(None, Some("feature"), None, |_| {}, &push_cancel)
+        writer.push(None, Some("feature"), Some(&to), None, |_| {}, &push_cancel)
     );
     assert!(matches!(outcome, BackgroundFetch::Cancelled), "{outcome:?}");
     push.unwrap();
@@ -316,7 +324,7 @@ async fn a_pull_of_a_named_branch_stops_it_and_takes_the_turn() {
             outcome
         },
         async {
-            let pull = writer.pull_branch(None, "feature", |_| {}, &pull_cancel);
+            let pull = writer.pull_branch(None, "feature", PullMode::FfOnly, |_| {}, &pull_cancel);
             tokio::pin!(pull);
             loop {
                 tokio::select! {

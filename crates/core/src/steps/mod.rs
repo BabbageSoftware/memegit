@@ -66,6 +66,10 @@ pub enum StepKind {
     CheckoutDetached,
     BranchRename,
     BranchDelete,
+    /// A branch's upstream set (`set_upstream`).
+    SetUpstream,
+    /// A branch's upstream removed (`unset_upstream`).
+    UnsetUpstream,
     Merge,
     Pull,
     // A fast-forward of a branch that is not checked out (`pull_branch`).
@@ -90,6 +94,8 @@ pub enum StepKind {
     Abort,
     Fetch,
     Push,
+    /// A branch deleted on a remote (`delete_remote_branch`).
+    DeleteRemoteBranch,
     RemoteAdd,
     RemoteSetActive,
     RemoteRename,
@@ -108,7 +114,7 @@ pub enum StepKind {
 /// Why a step cannot be undone.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub enum CannotUndo {
-    /// A push: it left this machine.
+    /// A push, or a branch deleted on a remote: it left this machine.
     LeftThisMachine,
     /// A fetch, or a step that failed and changed nothing.
     NothingToUndo,

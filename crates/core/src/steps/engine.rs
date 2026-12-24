@@ -145,6 +145,8 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
         | K::CheckoutDetached
         | K::BranchRename
         | K::BranchDelete
+        | K::SetUpstream
+        | K::UnsetUpstream
         | K::Merge
         | K::Pull
         | K::PullBranch
@@ -173,6 +175,7 @@ pub(crate) fn planner(kind: StepKind) -> Option<Planner> {
         K::ResetMixed | K::ResetHard | K::StashApply | K::StashPop => Some(mixed::plan),
         K::Fetch
         | K::Push
+        | K::DeleteRemoteBranch
         | K::Undo
         | K::Continue
         | K::Skip
@@ -198,6 +201,8 @@ const ALL_KINDS: &[StepKind] = {
         K::CheckoutDetached,
         K::BranchRename,
         K::BranchDelete,
+        K::SetUpstream,
+        K::UnsetUpstream,
         K::Merge,
         K::Pull,
         K::PullBranch,
@@ -221,6 +226,7 @@ const ALL_KINDS: &[StepKind] = {
         K::Abort,
         K::Fetch,
         K::Push,
+        K::DeleteRemoteBranch,
         K::RemoteAdd,
         K::RemoteSetActive,
         K::RemoteRename,

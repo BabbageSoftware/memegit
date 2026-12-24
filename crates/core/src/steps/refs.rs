@@ -44,7 +44,8 @@ pub(crate) struct RefsRecord {
     /// Full name → value (`None`: absent), the kind's references.
     pub refs: Vec<(String, Option<ObjectId>)>,
     /// `BranchDelete`: the `branch.<name>.<var>` entries of the repository's config file,
-    /// in file order; `None` for a setting written without a value.
+    /// in file order; `None` for a setting written without a value. `SetUpstream` and
+    /// `UnsetUpstream`: only its `remote` and `merge` entries ([`upstream_config`]).
     pub branch_config: Vec<(String, Option<String>)>,
     /// `RemoteAdd`: the `remote.<name>.<var>` entries of the repository's config file, in
     /// file order; `None` for a setting written without a value.
@@ -213,6 +214,17 @@ pub(crate) fn record(
             record.active_remote = active_remote_values(&gix)?;
             opened = Some(gix);
         }
+        (K::SetUpstream, StepArgs::Upstream { branch: name, .. })
+        | (K::UnsetUpstream, StepArgs::Branch(name))
+            if !name.is_empty() =>
+        {
+            let gix = repo.gix_for_read()?;
+            match upstream_config(&gix, name)? {
+                Ok(settings) => record.branch_config = settings,
+                Err(reason) => cannot = Some(reason),
+            }
+            opened = Some(gix);
+        }
         (K::RemoteRename | K::RemoteSetAddress | K::RemoteRemove, _) => {
             let gix = repo.gix_for_read()?;
             cannot = super::remotes::record(spec, &gix, &mut record)?;
@@ -346,6 +358,39 @@ pub(crate) fn section_config(
         .into_iter()
         .map(|s| (format!("{section_name}.{name}.{}", s.var), s.value))
         .collect())
+}
+
+/// The `branch.<name>.remote` and `branch.<name>.merge` entries of the repository's own
+/// config file, in file order, keyed `branch.<name>.remote` and `branch.<name>.merge`; or
+/// why they may not be kept: a value that is not text, or that may hold a password or a
+/// token ([`holds_secret`](crate::write::remote_address::holds_secret)), is never kept,
+/// and the step cannot be undone.
+pub(super) fn upstream_config(
+    gix: &gix::Repository,
+    name: &str,
+) -> Result<std::result::Result<Vec<Setting>, CannotUndo>> {
+    let settings = local_config(gix, |section, sub| {
+        section.eq_ignore_ascii_case(b"branch") && sub == Some(name.as_bytes())
+    })?;
+    let mut kept = Vec::new();
+    for setting in settings {
+        let var = setting.var.to_ascii_lowercase();
+        if var != "remote" && var != "merge" {
+            continue;
+        }
+        if !setting.text {
+            return Ok(Err(CannotUndo::SettingNotText));
+        }
+        if setting
+            .value
+            .as_deref()
+            .is_some_and(crate::write::remote_address::holds_secret)
+        {
+            return Ok(Err(CannotUndo::AddressHeldPassword));
+        }
+        kept.push((format!("branch.{name}.{var}"), setting.value));
+    }
+    Ok(Ok(kept))
 }
 
 /// The values of `memegit.activeRemote` in the repository's own config file, in file
@@ -1285,6 +1330,7 @@ pub(crate) fn plan(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
         K::StashDrop => undo_drop(ctx),
         K::RemoteAdd => undo_remote_add(ctx),
         K::RemoteSetActive => undo_remote_set_active(ctx),
+        K::SetUpstream | K::UnsetUpstream => undo_upstream(ctx),
         K::RemoteRename => super::remotes::undo_rename(ctx),
         K::RemoteSetAddress => super::remotes::undo_set_address(ctx),
         K::RemoteRemove => super::remotes::undo_remove(ctx),
@@ -1765,6 +1811,86 @@ fn undo_remote_set_active(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Ref
         _ => return not_supported(),
     };
     Ok(planned(vec![line(text)], vec![action(run, all(checks))]))
+}
+
+/// Set or remove an upstream: the branch's `remote` and `merge` settings back to what they
+/// were before the step (`git config --local --unset-all` of those the step left, then
+/// `git config --local --add` of each earlier one), once they are still what the step
+/// left.
+fn undo_upstream(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
+    let (StepArgs::Upstream { branch, .. } | StepArgs::Branch(branch)) = &ctx.spec.args else {
+        return not_supported();
+    };
+    let (before, after) = (
+        &ctx.before.refs.branch_config,
+        &ctx.after.refs.branch_config,
+    );
+    if branch.is_empty() || before == after || before.iter().any(|(_, v)| v.is_none()) {
+        return not_supported();
+    }
+    let check = upstream_at(branch.clone(), after.clone());
+    let mut runs = Vec::new();
+    let mut unset: Vec<&str> = Vec::new();
+    for (key, _) in after {
+        if !unset.contains(&key.as_str()) {
+            unset.push(key);
+            runs.push(git(
+                PreviewKey::UndoConfigUnset,
+                &["config", "--local", "--unset-all", "--", key],
+            ));
+        }
+    }
+    for (key, value) in before {
+        let value = value.as_deref().unwrap_or_default();
+        runs.push(git(
+            PreviewKey::UndoRemoteConfigAdd,
+            &["config", "--local", "--add", "--", key, value],
+        ));
+    }
+    let mut actions = Vec::new();
+    for (i, run) in runs.into_iter().enumerate() {
+        let check = if i == 0 {
+            check.clone()
+        } else {
+            nothing_to_check()
+        };
+        actions.push(action(run, check));
+    }
+    let value = |var: &str| {
+        before
+            .iter()
+            .find(|(key, _)| key.rsplit('.').next() == Some(var))
+            .and_then(|(_, v)| v.clone())
+    };
+    let text = match (value("remote"), value("merge")) {
+        (None, None) => format!("Removes the upstream of {branch}."),
+        (Some(remote), Some(merge)) => {
+            let name = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
+            if remote == "." {
+                format!("Makes {name} the upstream of {branch} again.")
+            } else {
+                format!("Makes {remote}/{name} the upstream of {branch} again.")
+            }
+        }
+        _ => format!("Puts the upstream settings of {branch} back as they were."),
+    };
+    Ok(planned(vec![line(text)], actions))
+}
+
+/// Branch `name`'s `remote` and `merge` settings in the repository's own config file are
+/// still `expected`, what the step left: the undo replaces them, so a change made since
+/// would be lost.
+fn upstream_at(name: String, expected: Vec<Setting>) -> Shared {
+    Arc::new(move |repo: &Repo| {
+        let gix = repo.gix_for_read().map_err(failed)?;
+        if upstream_config(&gix, &name).map_err(failed)?.as_ref() == Ok(&expected) {
+            return Ok(());
+        }
+        Err(Refusal::Moved(format!(
+            "The upstream of {name} was changed since this step; undoing it would lose that \
+             change."
+        )))
+    })
 }
 
 /// Stash: `git stash pop --index` of the entry the step made, once its paths are as the

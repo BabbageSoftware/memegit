@@ -9,7 +9,7 @@
  * pair still jumps.
  *
  * Under REMOTE each configured remote has a line (a fold arrow; its name; `active` on the
- * active remote, the one Fetch, Pull and Push work with; then the number of its branches,
+ * active remote, the default where a branch has no upstream; then the number of its branches,
  * or `no branches yet` with no arrow and no number when it has none), followed by its
  * branches, each shown without the remote's name (`main`, its tip the full name). The arrow,
  * and Left / Right on the line, fold and open it. A remote's line has a menu and a
@@ -35,9 +35,10 @@
  * a press cancels its `mousedown`'s default, so no text selection scrolls the list.
  *
  * During a drag the list is one of the repository's drop surfaces: a local branch's line
- * takes the drop, found by arithmetic from the point through the same layout the lines are
- * drawn with (`layout`: folds and filter included); headings, the other sections and
- * HEAD's own line do not. The line the drag is over is marked.
+ * and a remote branch's line take the drop, found by arithmetic from the point through the
+ * same layout the lines are drawn with (`layout`: folds and filter included); headings, a
+ * remote's own line, the other sections and HEAD's own line do not. The line the drag is
+ * over is marked.
  *
  * Under LOCAL the priority branches that exist come first, in the list's order, each with
  * its number (its place among them, so also its lane in the graph), flat and outside every
@@ -146,7 +147,7 @@ const ICONS: Record<SectionName, (props: { className?: string }) => ReactNode> =
  * One line: its content, made only when the line is in view, and under LOCAL the place in
  * the drawn list of local branches of the branch it is (none for HEAD's own line and a folder).
  */
-type Line = { draw: () => ReactNode; local?: number };
+type Line = { draw: () => ReactNode; local?: number; remote?: string };
 
 /** Every section's lines, under LOCAL where the current branch is drawn and each branch's line, and the worktree this window shows. */
 type Built = {
@@ -314,6 +315,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   // The local branch a drag is over: its line is marked.
   const drag = useDrag(repoId);
   const dropOn = drag?.over?.kind === "Branch" ? drag.over.name : null;
+  const dropOnRemote = drag?.over?.kind === "RemoteBranch" ? drag.over.name : null;
 
   const press: Press = (target) => (e) => {
     const list = scroller.current;
@@ -405,8 +407,15 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
           if (!nav || !kept || !sections || nav.closest("[inert]") !== null) return null;
           const box = nav.getBoundingClientRect();
           if (x < box.left || x >= box.right || y < box.top || y >= box.bottom) return null;
+          const row = Math.floor((y - box.top + nav.scrollTop) / LINE_HEIGHT);
+          const remote = placed[1];
+          const r = row - remote.top - 1;
+          if (remote.open && r >= 0 && r < remote.count) {
+            const name = sections.Remote[r].remote;
+            return name === undefined ? null : { kind: "RemoteBranch", name };
+          }
           const local = placed[0];
-          const i = Math.floor((y - box.top + nav.scrollTop) / LINE_HEIGHT) - local.top - 1;
+          const i = row - local.top - 1;
           if (!local.open || i < 0 || i >= local.count) return null;
           const at = sections.Local[i].local;
           const b = at === undefined ? undefined : kept.locals[at];
@@ -518,7 +527,10 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
       const from = Math.max(0, first - top - 1);
       const to = Math.min(items.length, last - top - 1);
       // The branch the drag is over, by its line in this section.
-      const mark = name === "Local" && dropOn !== null ? (built!.localLine.get(dropOn) ?? -1) : -1;
+      const mark =
+        name === "Local" && dropOn !== null ? (built!.localLine.get(dropOn) ?? -1)
+        : name === "Remote" && dropOnRemote !== null ? items.findIndex((l) => l.remote === dropOnRemote)
+        : -1;
       // The current branch's line (or the folded folder holding it); with HEAD detached or
       // unborn no branch is current. Under WORKTREES, the worktree this window shows.
       const current = name === "Local" ? built!.current : name === "Worktrees" ? built!.currentWorktree : -1;
@@ -857,6 +869,7 @@ function remoteLines(
 ): Line[] {
   const { of, stray } = byRemote(refs);
   const branchLine = (r: Refs_Serialize["remotes"][number], nested: boolean, depth: number, short: string): Line => ({
+    remote: r.name,
     draw: () => (
       // A tag on something other than a commit has no commit to show.
       <Item

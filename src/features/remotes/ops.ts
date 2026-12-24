@@ -21,11 +21,13 @@
  * prompt passes through here.
  */
 import { useSyncExternalStore } from "react";
-import { commands, events, type CoreError, type ForcedPush, type RepoId, type RepoInfo } from "../../ipc/bindings";
+import { commands, events, type CoreError, type ForcedPush, type PullMode, type PushTo, type RepoId, type RepoInfo } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { onRepoGone, type Unlisten } from "../../ipc/events";
 import { gatedWrite } from "../layout/gatedWrite";
 import { notifyError } from "../oplog/Notice";
+import { oneLine } from "../oplog/text";
+import { shownName } from "./shownName";
 
 export type OpKind = "Fetch" | "Pull" | "Push" | "Clone";
 
@@ -198,34 +200,56 @@ function repoOp<T>(
   return gatedWrite(repoId, label, (opId) => track(kind, repoId, label, call, opId), { handled });
 }
 
+/**
+ * Fetches every remote of `repoId`, one run each (the toolbar's Fetch and the Pull menu's
+ * `Fetch all`). When some fail, the core's notice names them; it is shown on one line, so
+ * a name can add no line to it.
+ */
 export const fetchRepo = (repoId: RepoId, name: string) =>
-  repoOp("Fetch", repoId, `Fetching ${name}`, (opId) => commands.fetch(repoId, opId));
+  repoOp("Fetch", repoId, `Fetching ${name}`, (opId) => commands.fetchAll(repoId, opId), (e) => {
+    notifyError({ ...e, message: oneLine(e.message) });
+    return true;
+  });
 
-/** Fetches every remote of `repoId` (what Fetch did before the active remote). */
-export const fetchAllRepo = (repoId: RepoId, name: string) =>
-  repoOp("Fetch", repoId, `Fetching all remotes of ${name}`, (opId) => commands.fetchAll(repoId, opId));
+/** Fetches remote `remote` of `repoId` only (`Fetch NAME` on its menu). */
+export const fetchRemoteRepo = (repoId: RepoId, remote: string) =>
+  repoOp("Fetch", repoId, shownName(remote) ? `Fetching ${remote}` : "Fetching a remote", (opId) => commands.fetchRemote(repoId, remote, opId));
 
-export const pullRepo = (repoId: RepoId, name: string) =>
-  repoOp("Pull", repoId, `Pulling into ${name}`, (opId) => commands.pull(repoId, opId));
+/** Pulls into the current branch of `repoId` from its upstream: as `mode` says, or (null) as the saved default. */
+export const pullRepo = (repoId: RepoId, name: string, mode: PullMode | null = null) =>
+  repoOp("Pull", repoId, `Pulling into ${name}`, (opId) => commands.pull(repoId, mode, opId));
 
 /**
  * Pulls local branch `branch` of `repoId`: the current branch as Pull does, any other by a
  * fast-forward only, without a checkout (the core decides which, and refuses in words).
  */
 export const pullBranchRepo = (repoId: RepoId, branch: string) =>
-  repoOp("Pull", repoId, `Pulling ${branch}`, (opId) => commands.pullBranch(repoId, branch, opId));
+  repoOp("Pull", repoId, `Pulling ${branch}`, (opId) => commands.pullBranch(repoId, branch, null, opId));
 
 /**
- * Pushes `branch` of `repoId` (null: its current branch), running under `name`; with
- * `forced`, forced with `--force-with-lease` on its lease, and only to the remote and branch
- * confirmed, from the branch and commit confirmed (the core refuses otherwise). `handled`
- * may take the failure (a rejection, to offer force).
+ * Pushes `branch` of `repoId` (null: its current branch), running under `name`, to `to`
+ * (null: its upstream); with `forced`, forced with `--force-with-lease` on its lease, and
+ * only to the remote and branch confirmed, from the branch and commit confirmed (the core
+ * refuses otherwise). `handled` may take the failure (a rejection, to offer force).
  */
-export const pushRepo = (repoId: RepoId, name: string, branch: string | null, forced: ForcedPush | null, handled?: (e: CoreError) => boolean) =>
-  repoOp("Push", repoId, forced ? `Force pushing ${name}` : `Pushing ${name}`, (opId) => commands.push(repoId, branch, forced, opId), handled);
+export const pushRepo = (
+  repoId: RepoId,
+  name: string,
+  branch: string | null,
+  to: PushTo | null,
+  forced: ForcedPush | null,
+  handled?: (e: CoreError) => boolean,
+) =>
+  repoOp(
+    "Push",
+    repoId,
+    forced ? `Force pushing ${name}` : `Pushing ${name}`,
+    (opId) => commands.pushBranch(repoId, branch, to, forced, opId),
+    handled,
+  );
 
 /**
- * Pushes tag `name` of `repoId` to the active remote, never forced: a Push step that cannot
+ * Pushes tag `name` of `repoId` to the active remote (a default only), never forced: a Push step that cannot
  * be undone and ends undo for the steps before it. A tag the remote refuses is the core's
  * failure, in Git's words.
  */

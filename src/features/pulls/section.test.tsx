@@ -240,7 +240,7 @@ test("a fetch, pull or push run by the person asks again when it ends", async ()
   const { fetchRepo, pullRepo, pushRepo } = await import("../remotes/ops");
   renderPanel();
   await settle();
-  for (const [i, run] of [() => fetchRepo(ID, "repo"), () => pullRepo(ID, "repo"), () => pushRepo(ID, "repo", null, null)].entries()) {
+  for (const [i, run] of [() => fetchRepo(ID, "repo"), () => pullRepo(ID, "repo"), () => pushRepo(ID, "repo", null, null, null)].entries()) {
     await act(async () => void (await run()));
     await settle();
     expect(commands.prList).toHaveBeenCalledTimes(2 + i);
@@ -393,8 +393,8 @@ test("Merge…: the design's sentence, the title, only allowed methods with the 
   expect(n.action?.label).toBe("Fetch");
   await act(async () => n.action!.run(() => {}));
   await settle();
-  expect(commands.fetch).toHaveBeenCalledTimes(1);
-  expect(commands.fetch.mock.calls[0][0]).toBe(ID);
+  expect(commands.fetchAll).toHaveBeenCalledTimes(1);
+  expect(commands.fetchAll.mock.calls[0][0]).toBe(ID);
 });
 
 test("Enter presses Merge #N; Escape cancels", async () => {

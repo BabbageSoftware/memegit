@@ -103,6 +103,9 @@ import { cancelWrite, useRunningWrite } from "./writeGate";
 
 // Loaded when first opened: neither is part of the first paint.
 const CreatePullDialog = lazy(() => import("../pulls/CreatePullDialog"));
+const PushDialog = lazy(() => import("../remotes/PushDialog").then((m) => ({ default: m.PushDialog })));
+const UpstreamDialog = lazy(() => import("../remotes/UpstreamDialog").then((m) => ({ default: m.UpstreamDialog })));
+const DeleteRemoteBranchDialog = lazy(() => import("../remotes/DeleteRemoteBranchDialog").then((m) => ({ default: m.DeleteRemoteBranchDialog })));
 const ConnectDialog = lazy(() => import("../github/ConnectDialog").then((m) => ({ default: m.ConnectDialog })));
 
 type OpenMenu =
@@ -401,13 +404,24 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       const target = m?.kind === "Ref" ? m.target : m?.kind === "Drop" && m.source.kind === "Ref" ? m.source.target : null;
       // A drop on a branch goes with that branch too.
       const onto = m?.kind === "Drop" && m.at.kind === "Branch" ? m.at.name : null;
-      return (target !== null && !stillThere(target, r)) || (onto !== null && !r.locals.some((b) => b.name === onto)) ? null : m;
+      const ontoRemote = m?.kind === "Drop" && m.at.kind === "RemoteBranch" ? m.at.name : null;
+      return (target !== null && !stillThere(target, r)) ||
+        (onto !== null && !r.locals.some((b) => b.name === onto)) ||
+        (ontoRemote !== null && !r.remotes.some((b) => b.name === ontoRemote))
+        ? null
+        : m;
     });
     setDialog((d) => (d?.kind === "RenameBranch" && !r.locals.some((b) => b.name === d.name) ? null : d));
     // A worktree to remove that is no longer listed (removed elsewhere): its dialog goes.
     setDialog((d) => (d?.kind === "RemoveWorktree" && !r.worktrees.some((w) => w.path === d.path) ? null : d));
     // A remote to rename, readdress or remove that is no longer listed (renamed or removed elsewhere): its dialog goes.
     setDialog((d) => ((d?.kind === "RenameRemote" || d?.kind === "RemoteAddress" || d?.kind === "RemoveRemote") && !r.remote_names.includes(d.name) ? null : d));
+    // A push or an upstream whose branch is gone: its dialog goes. A remote branch to delete
+    // that is gone or has moved since it was asked about: its dialog goes.
+    const unbornHead = "Unborn" in r.head && r.head.Unborn !== undefined ? r.head.Unborn : null;
+    setDialog((d) => (d?.kind === "Push" && d.local !== unbornHead && !r.locals.some((b) => b.name === d.local) ? null : d));
+    setDialog((d) => (d?.kind === "SetUpstream" && !r.locals.some((b) => b.name === d.branch) ? null : d));
+    setDialog((d) => (d?.kind === "DeleteRemoteBranch" && r.remotes.find((b) => b.name === `${d.remote}/${d.name}`)?.oid !== d.oid ? null : d));
     // A start once git flow is no longer set up (changed elsewhere): its dialog goes.
     setDialog((d) => (d?.kind === "FlowStart" && !ready(flowOf(r)) ? null : d));
     // A finish whose branch is gone (finished, deleted or renamed elsewhere): its dialog goes.
@@ -677,6 +691,21 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
         <RemoteFieldDialog key={`${dialog.kind}:${dialog.name}`} bench={bench} name={dialog.name} what={dialog.kind === "RenameRemote" ? "Rename" : "Address"} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === "RemoveRemote" && <RemoveRemoteDialog key={dialog.name} bench={bench} name={dialog.name} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "Push" && (
+        <Suspense fallback={null}>
+          <PushDialog key={dialog.local} bench={bench} branch={dialog.branch} local={dialog.local} label={dialog.label} onClose={() => setDialog(null)} />
+        </Suspense>
+      )}
+      {dialog?.kind === "SetUpstream" && (
+        <Suspense fallback={null}>
+          <UpstreamDialog key={dialog.branch} bench={bench} branch={dialog.branch} onClose={() => setDialog(null)} />
+        </Suspense>
+      )}
+      {dialog?.kind === "DeleteRemoteBranch" && (
+        <Suspense fallback={null}>
+          <DeleteRemoteBranchDialog key={`${dialog.remote}/${dialog.name}`} bench={bench} remote={dialog.remote} name={dialog.name} oid={dialog.oid} onClose={() => setDialog(null)} />
+        </Suspense>
+      )}
       {dialog?.kind === "PriorityBranches" && <PriorityDialog repoId={repoId} locals={refsShown?.locals ?? []} onClose={() => setDialog(null)} />}
       {dialog?.kind === "FlowSetup" && <FlowSetupDialog bench={bench} onClose={() => setDialog(null)} />}
       {dialog?.kind === "FlowStart" && <FlowStartDialog key={dialog.flow} bench={bench} flow={dialog.flow} onClose={() => setDialog(null)} />}

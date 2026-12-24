@@ -1,0 +1,121 @@
+/**
+ * `Push NAME`: where a branch with no upstream on a remote goes. Two fields: `Remote` (the
+ * configured remotes, the active one chosen) and `Branch name` (the branch's own name, as
+ * typed). `Push` (and Enter) pushes there: a branch with no upstream gets that branch as its
+ * upstream; one whose upstream is a local branch keeps it, and is asked again next time.
+ * Mounted while open only, shown even with one remote and a free name, so the first push
+ * says where it goes.
+ *
+ * The dialog closes as the push starts: the push is the repository's one write, with its
+ * progress and Cancel in the progress display, and a refusal or a failure is the usual
+ * notice (a rejection offers force, as every push does). The core checks the remote and
+ * the name; nothing typed reaches Git unchecked. Names are shown as text only.
+ */
+import { useId, useRef, useState, type FormEvent } from "react";
+import { busyText } from "../actions/types";
+import { Modal } from "../layout/Modal";
+import { useWriteInFlight } from "../layout/writeGate";
+import { oneLine } from "../oplog/text";
+import type { Workbench } from "../refs/actions";
+import { pushWithForceOffer } from "./push";
+import { tracked } from "./upstream";
+
+type Props = {
+  bench: Workbench;
+  /** The branch as the push takes it: null for the current branch. */
+  branch: string | null;
+  /** The local branch's name. */
+  local: string;
+  /** What the push runs under (the repository's name, or the branch's). */
+  label: string;
+  onClose: () => void;
+};
+
+const field = "rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent";
+
+export function PushDialog({ bench, branch, local, label, onClose }: Props) {
+  // Read once, when opened: the remotes offered and whether the upstream is a local branch.
+  const [seen] = useState(() => {
+    const refs = bench.refs();
+    const remotes = refs?.remote_names ?? [];
+    const chosen = refs?.active_remote ?? remotes[0] ?? "";
+    return { remotes, chosen, keeps: tracked(refs, branch ?? local)?.upstream?.kind === "Local" };
+  });
+  const [remote, setRemote] = useState(seen.chosen);
+  // A text field shows its value as it is: a name that would not show as it is is not filled in.
+  const [name, setName] = useState(oneLine(local) === local ? local : "");
+  const busy = busyText(useWriteInFlight(bench.repoId));
+  const input = useRef<HTMLInputElement>(null);
+  const titleId = useId();
+  const remoteId = useId();
+  const nameId = useId();
+
+  const trimmed = name.trim();
+  const blocked = busy !== null || remote === "" || trimmed === "";
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (blocked) return;
+    onClose();
+    void pushWithForceOffer(bench, label, branch, { remote, name: trimmed, set_upstream: !seen.keeps });
+  }
+
+  return (
+    <Modal rank="dialog" initialFocus={() => input.current} onEscape={onClose}>
+      {() => (
+        <form
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          onSubmit={submit}
+          className="flex max-h-full w-full max-w-md flex-col gap-3 overflow-y-auto rounded-md border border-border bg-bg p-4 text-sm text-fg shadow-lg"
+        >
+          <h2 id={titleId} className="font-semibold break-words">
+            {`Push ${oneLine(local)}`}
+          </h2>
+          <div className="flex flex-col gap-1">
+            <label htmlFor={remoteId} className="text-xs text-fg-muted">
+              Remote
+            </label>
+            <select id={remoteId} value={remote} onChange={(e) => setRemote(e.target.value)} className={field}>
+              {seen.remotes.map((r) => (
+                <option key={r} value={r}>
+                  {oneLine(r)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor={nameId} className="text-xs text-fg-muted">
+              Branch name
+            </label>
+            <input
+              id={nameId}
+              ref={input}
+              value={name}
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              autoComplete="off"
+              onChange={(e) => setName(e.target.value)}
+              className={field}
+            />
+          </div>
+          {busy && <p className="text-xs text-fg-muted">{busy}.</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" className="rounded border border-border px-3 py-1 hover:bg-surface" onClick={onClose}>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={blocked}
+              className="rounded border border-accent px-3 py-1 font-medium text-accent hover:bg-surface disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent"
+            >
+              Push
+            </button>
+          </div>
+        </form>
+      )}
+    </Modal>
+  );
+}

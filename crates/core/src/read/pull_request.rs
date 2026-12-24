@@ -3,15 +3,17 @@
 //!
 //! The branch a push goes to and how the current branch stands against it are decided by
 //! the push's own rule ([`push_destination`]), so the dialog says exactly what its push
-//! does. The owner and repository come only from the active remote's address through the
-//! check a remote is added with ([`github_repo_of`]); no address leaves this read.
+//! does. The owner and repository come only from the address of the remote the current
+//! branch pushes to ([`home_remote`](super::upstream::home_remote): its upstream's remote,
+//! else the active remote) through the check a remote is added with ([`github_repo_of`]);
+//! no address leaves this read.
 
 use gix::hash::ObjectId;
 use gix::revwalk::graph::Commit;
 use serde::Serialize;
 
 use super::refs::{self, WalkLimits};
-use super::upstream::home_remote;
+use super::upstream::{home_remote, home_remote_in};
 use super::{lossy, read_error};
 use crate::github::pulls::GithubRepo;
 use crate::write::github_remote::github_repo_of;
@@ -46,8 +48,8 @@ pub enum NoPull {
     /// HEAD is detached, or its branch has no commits (or cannot be pushed as it is):
     /// `Check out a branch first.`
     NoBranch,
-    /// No active remote, or its address is not a GitHub repository's: `The active remote
-    /// is not a GitHub repository.`
+    /// No remote the branch pushes to (its upstream's, else the active one), or its address
+    /// is not a GitHub repository's: `The active remote is not a GitHub repository.`
     NotGithub,
 }
 
@@ -56,13 +58,13 @@ pub enum NoPull {
 pub struct PrPrepare {
     /// The current branch.
     pub branch: String,
-    /// The active remote.
+    /// The remote the branch pushes to: its upstream's, else the active remote.
     pub remote: String,
     /// The branch a push of `branch` goes to on `remote`: its upstream there, else the
     /// same name.
     pub remote_branch: String,
     pub standing: Standing,
-    /// The active remote's branches as the repository has them, short names (without
+    /// `remote`'s branches as the repository has them, short names (without
     /// `REMOTE/`), without `remote_branch` and the remote's `HEAD` pointer, sorted by name.
     pub targets: Vec<String>,
     /// The target chosen when the dialog opens: the branch `refs/remotes/REMOTE/HEAD`
@@ -75,7 +77,7 @@ pub struct PrPrepare {
 
 /// Not serialized: what the commands need beside [`PrPrepare`].
 pub struct PrContext {
-    /// The owner and repository on GitHub, from the active remote's address.
+    /// The owner and repository on GitHub, from `remote`'s address.
     pub repo: GithubRepo,
     pub prepare: PrPrepare,
 }
@@ -86,11 +88,11 @@ pub struct PrContext {
 /// a commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrHead {
-    /// The owner and repository on GitHub, from the active remote's address.
+    /// The owner and repository on GitHub, from `remote`'s address.
     pub repo: GithubRepo,
     /// The current branch.
     pub branch: String,
-    /// The active remote.
+    /// As [`PrPrepare::remote`].
     pub remote: String,
     /// As [`PrPrepare::remote_branch`].
     pub remote_branch: String,
@@ -165,7 +167,7 @@ fn head_of(
     let Ok(local) = current_push_branch(gix, &branch) else {
         return Ok(Err(NoPull::NoBranch));
     };
-    let Some(remote) = refs::active_remote(gix, &refs::remote_names(gix)) else {
+    let Some(remote) = home_remote_in(gix, Some(&branch)) else {
         return Ok(Err(NoPull::NotGithub));
     };
     let address = refs::stored_address(gix.config_snapshot().plumbing(), &remote);
@@ -625,8 +627,9 @@ mod tests {
         assert_eq!(p.standing, Standing::NotOnRemote);
     }
 
+    /// The pull request belongs to the remote the branch pushes to: its upstream's.
     #[test]
-    fn an_upstream_on_another_remote_pushes_to_the_same_name() {
+    fn an_upstream_on_another_remote_is_where_the_pull_request_goes() {
         let (_root, dir, bare) = fixture();
         git(&dir, &["remote", "add", "other", bare.to_str().unwrap()]);
         git(&bare, &["branch", "elsewhere", "main"]);
@@ -635,12 +638,23 @@ mod tests {
             &dir,
             &["switch", "-q", "-c", "topic", "--track", "other/elsewhere"],
         );
+        // Read only from here on: no Git command contacts the address.
+        git(
+            &dir,
+            &["remote", "set-url", "other", "https://github.com/me/r"],
+        );
         let p = prepare(&dir);
         assert_eq!(
             (p.remote.as_str(), p.remote_branch.as_str()),
-            ("origin", "topic")
+            ("other", "elsewhere")
         );
-        assert_eq!(p.standing, Standing::NotOnRemote);
+        assert_eq!(p.standing, Standing::Same);
+        let gix = gix::open_opts(&dir, gix::open::Options::isolated()).unwrap();
+        let head = head_of(&gix).unwrap().unwrap().0;
+        assert_eq!(
+            (head.repo.owner.as_str(), head.repo.name.as_str()),
+            ("me", "r")
+        );
     }
 
     #[test]
