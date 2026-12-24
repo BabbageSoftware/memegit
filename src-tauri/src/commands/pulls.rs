@@ -429,6 +429,20 @@ pub(crate) async fn create(
             log(None, &e.message);
             return Err(e);
         }
+        // The push took its own turn, so the active remote, its owner and repository, or
+        // the branch may have moved meanwhile: looked at once more, and nothing is asked of
+        // GitHub unless they are still what the fresh look found.
+        let still = matches!(
+            context(state, id),
+            Ok(Ok(now)) if now.repo == ctx.repo
+                && now.prepare.remote == ctx.prepare.remote
+                && now.prepare.branch == ctx.prepare.branch
+                && now.prepare.remote_branch == ctx.prepare.remote_branch
+        );
+        if !still {
+            log(None, CHANGED);
+            return Err(refusal(CHANGED));
+        }
     }
 
     // 3 to 5, outside the turn and off the async threads.
@@ -929,6 +943,35 @@ mod tests {
         assert!(server.seen().is_empty());
         assert_eq!(repos.pushed("feature"), before);
         assert!(pr_entries(&a).is_empty());
+        assert_eq!(a.state.running_ops(), 0);
+    }
+
+    #[test]
+    fn a_remote_changed_during_the_push_ends_before_any_request() {
+        let server = TestServer::start(vec![json_reply(201, json!({ "number": 1 }))]);
+        let repos = Repos::new();
+        repos.commit("One more");
+        // While the push runs, the active remote's address moves to another repository
+        // (the push itself still goes to the local bare one, through `pushurl`).
+        let hook = repos.work.join(".git/hooks/pre-push");
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\ngit remote set-url origin https://github.com/o/other.git\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let a = app(&repos, Account::Signed, &server.base);
+        let (result, _, pushed) = create_in(&a, input(true));
+        assert_eq!(pushed, Some(true));
+        assert_eq!(result.unwrap_err().message, CHANGED);
+        assert!(server.seen().is_empty());
+        let entries = pr_entries(&a);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].output, CHANGED);
+        assert_eq!(entries[0].exit_code, None);
         assert_eq!(a.state.running_ops(), 0);
     }
 
