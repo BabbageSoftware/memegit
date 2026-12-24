@@ -249,10 +249,10 @@ impl PreviewKey {
             PreviewKey::MergeFastForward => "git merge --ff --no-edit --end-of-options <branch>",
             PreviewKey::Rebase => "git rebase --end-of-options <branch>",
             PreviewKey::RebaseInteractive => {
-                "git rebase --interactive --no-autosquash --no-autostash --empty=drop --end-of-options <commit>"
+                "git rebase --interactive --no-autosquash --no-autostash --no-rebase-merges --empty=keep --end-of-options <commit>"
             }
             PreviewKey::RebaseInteractiveRoot => {
-                "git rebase --interactive --no-autosquash --no-autostash --empty=drop --root"
+                "git rebase --interactive --no-autosquash --no-autostash --no-rebase-merges --empty=keep --root"
             }
             PreviewKey::CherryPick => "git cherry-pick --end-of-options <commit>",
             PreviewKey::Revert => "git revert --no-edit --end-of-options <commit>",

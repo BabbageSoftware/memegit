@@ -5,11 +5,18 @@
  *
  * The list is read from the core when the dialog opens (`rebase_list`) and is a
  * snapshot: the core compares it with a fresh look when `Rebase` is pressed and refuses
- * if the branch changed. A refusal of the read is shown in place of the list.
+ * if the branch changed. A refusal of the read is shown in place of the list. After
+ * `Rebase` the dialog stays open, the button reading `Rebasing…`, until the core answers:
+ * a refusal is shown in the dialog with the lines and messages as they were; a rebase
+ * that ran (done, or stopped on a conflict) closes it.
  *
  * Under a `Reword` line its message opens in a field; under a line others are squashed
  * into, the joined message, prefilled as Git joins messages. What the person leaves in a
- * field is sent byte for byte. A dropped line is struck through and stays.
+ * field is sent byte for byte; a field left as it was sends nothing (a reword is then a
+ * pick, a joined message is joined by the core from the stored messages). A field others
+ * are joined into loses its leading blank lines when it loses the focus, as Git keeps
+ * none there. A field built from a message that is not UTF-8 says so. A dropped line is
+ * struck through and stays.
  *
  * Keys in the list: Up / Down move the focus, `p` `r` `s` `f` `d` set the focused line's
  * action (never while a text field or a menu has the focus), Alt+Up / Alt+Down move it,
@@ -18,7 +25,7 @@
  * Every text from the repository (subjects, ids, branch names) goes through `oneLine`.
  */
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { commands, type RebaseAction, type RebaseFrom, type RebaseList_Serialize as RebaseList, type Status } from "../../ipc/bindings";
+import { commands, type CoreError, type RebaseAction, type RebaseFrom, type RebaseList_Serialize as RebaseList, type Status } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
 import { busyText } from "../actions/types";
 import { useStatus } from "../changes/statusStore";
@@ -27,9 +34,10 @@ import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { oneLine } from "../oplog/text";
 import { write, type Workbench } from "../refs/actions";
-import { ACTIONS, blocker, edited, initialLines, lineInfo, messageOf, move, moveTo, resultText, setAction, setMessage, toPlan, warningText, type Line } from "./plan";
+import { ACTIONS, blocker, edited, initialLines, lineInfo, messageOf, move, moveTo, notUtf8, resultText, setAction, setMessage, tidyMessage, toPlan, warningText, type Line } from "./plan";
 
 export const UNCOMMITTED = "Commit or stash your changes first.";
+export const NOT_UTF8 = "This message is not UTF-8. Editing it saves it as UTF-8.";
 
 type Props = {
   bench: Workbench;
@@ -53,6 +61,15 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
   const [failed, setFailed] = useState<string | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
   const [focus, setFocus] = useState(0);
+  const [sending, setSending] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const status = useStatus(repoId);
   const running = useWriteInFlight(repoId);
   const titleId = useId();
@@ -86,7 +103,7 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
 
   const onto = ontoName !== null;
   const info = useMemo(() => lineInfo(lines), [lines]);
-  const why = list ? (busyText(running) ?? (uncommitted(status) ? UNCOMMITTED : blocker(list, lines, onto))) : null;
+  const why = list ? (sending ? "Rebasing…" : (busyText(running) ?? (uncommitted(status) ? UNCOMMITTED : blocker(list, lines, onto)))) : null;
 
   function cancel() {
     if (!edited(lines)) return onClose();
@@ -101,8 +118,19 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
   function run() {
     if (!list || why !== null) return;
     const plan = toPlan(list, from, lines);
-    onClose();
-    void write(bench, `Rebasing ${list.branch} interactively`, (opId) => commands.rebaseInteractive(repoId, plan, opId));
+    setSending(true);
+    setRefusal(null);
+    // A failure is shown here while the dialog is open; once it is closed, as a notice.
+    const here = (e: CoreError) => {
+      if (!alive.current) return false;
+      setRefusal(e.message);
+      return true;
+    };
+    void write(bench, `Rebasing ${list.branch} interactively`, (opId) => commands.rebaseInteractive(repoId, plan, opId), here).then((r) => {
+      if (!alive.current) return;
+      setSending(false);
+      if (r?.ok) onClose();
+    });
   }
 
   function moveLine(i: number, by: -1 | 1) {
@@ -142,22 +170,25 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
   // Stable, so a line redraws only when what it shows changes.
   const onAction = useCallback((i: number, a: RebaseAction) => setLines((ls) => setAction(ls, i, a)), []);
   const onMessage = useCallback((i: number, text: string) => setLines((ls) => setMessage(ls, i, text)), []);
+  const onMessageDone = useCallback((i: number) => setLines((ls) => tidyMessage(ls, i)), []);
 
-  // Dragging a line by its handle.
+  // Dragging a line by its handle. The lines' middles are measured once, when it starts
+  // (the list does not scroll under a captured pointer), not on every move.
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
+  const middles = useRef<number[]>([]);
   const dragStart = useCallback((i: number, e: PointerEvent<HTMLElement>) => {
     e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
+    middles.current = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [])].map((o) => {
+      const r = o.getBoundingClientRect();
+      return r.top + r.height / 2;
+    });
     setDrag({ from: i, to: i });
   }, []);
   function dragMove(e: PointerEvent<HTMLElement>) {
     if (!drag) return;
-    const options = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [])];
-    let to = options.findIndex((o) => {
-      const r = o.getBoundingClientRect();
-      return e.clientY < r.top + r.height / 2;
-    });
-    if (to < 0) to = options.length - 1;
+    let to = middles.current.findIndex((middle) => e.clientY < middle);
+    if (to < 0) to = middles.current.length - 1;
     else if (to > drag.from) to -= 1;
     if (to !== drag.to) setDrag({ ...drag, to });
   }
@@ -190,6 +221,7 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
             <span className="shrink-0 font-mono text-xs text-fg-muted">{where}</span>
           </div>
           {failed !== null && <p className="text-danger">{failed}</p>}
+          {refusal !== null && <p className="text-danger">{refusal}</p>}
           {failed === null && !list && <p className="text-fg-muted">Reading the commits…</p>}
           {list && (
             <ol
@@ -211,9 +243,11 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
                   dropTarget={drag !== null && drag.to === i && drag.from !== i}
                   message={messageOf(lines, i, info)}
                   joined={info[i].joined.some((j) => lines[j].action === "Squash")}
+                  notUtf8={notUtf8(lines, i)}
                   onFocus={setFocus}
                   onAction={onAction}
                   onMessage={onMessage}
+                  onMessageDone={onMessageDone}
                   onHandle={dragStart}
                 />
               ))}
@@ -236,7 +270,7 @@ export function RebaseDialog({ bench, from, ontoName, onClose }: Props) {
                 onClick={run}
                 className="rounded border border-accent px-3 py-1 font-medium text-accent hover:bg-surface disabled:border-border disabled:text-fg-muted disabled:hover:bg-transparent"
               >
-                Rebase
+                {sending ? "Rebasing…" : "Rebase"}
               </button>
             )}
           </div>
@@ -256,13 +290,17 @@ type RowProps = {
   message: string | null;
   /** Lines are squashed into it: the field holds the joined message. */
   joined: boolean;
+  /** The field is built from a message that is not UTF-8. */
+  notUtf8: boolean;
   onFocus: (i: number) => void;
   onAction: (i: number, a: RebaseAction) => void;
   onMessage: (i: number, text: string) => void;
+  /** The field lost the focus. */
+  onMessageDone: (i: number) => void;
   onHandle: (i: number, e: PointerEvent<HTMLElement>) => void;
 };
 
-const Row = memo(function Row({ line, index, oldest, focused, dropTarget, message, joined, onFocus, onAction, onMessage, onHandle }: RowProps) {
+const Row = memo(function Row({ line, index, oldest, focused, dropTarget, message, joined, notUtf8, onFocus, onAction, onMessage, onMessageDone, onHandle }: RowProps) {
   const id = oneLine(line.shortId);
   const dropped = line.action === "Drop";
   return (
@@ -302,6 +340,7 @@ const Row = memo(function Row({ line, index, oldest, focused, dropTarget, messag
           {oneLine(line.subject)}
         </span>
       </div>
+      {message !== null && notUtf8 && <p className="mx-2 text-xs text-warn">{NOT_UTF8}</p>}
       {message !== null && (
         <textarea
           aria-label={`${joined ? "Joined message" : "New message"} for ${id}`}
@@ -309,6 +348,7 @@ const Row = memo(function Row({ line, index, oldest, focused, dropTarget, messag
           spellCheck={false}
           rows={Math.min(8, Math.max(3, message.split("\n").length))}
           onChange={(e) => onMessage(index, e.currentTarget.value)}
+          onBlur={() => onMessageDone(index)}
           className="mx-2 mb-1.5 block w-[calc(100%-1rem)] resize-y rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent"
         />
       )}

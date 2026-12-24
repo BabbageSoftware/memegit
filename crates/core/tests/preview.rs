@@ -445,6 +445,7 @@ async fn history_operations_run_their_templates() {
         let list = rebase_list(&repo.repo(), &from).unwrap();
         let plan = RebasePlan {
             from: from.clone(),
+            branch: list.branch.clone(),
             tip: list.tip.clone(),
             base: list.base.clone(),
             lines: list

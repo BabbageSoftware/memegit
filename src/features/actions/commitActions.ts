@@ -5,7 +5,7 @@
  * current branch yet.
  */
 import { checkout, cherryPick, headName, reset, revert, short, type CommitTarget, type Workbench } from "../refs/actions";
-import { detached, HOLDS_MERGE, NOT_ON_BRANCH } from "../rebase/open";
+import { DETACHED, detached, HOLDS_MERGE } from "../rebase/open";
 import { oneLine } from "../oplog/text";
 import type { ForecastKind } from "../../ipc/bindings";
 import type { Action, CommitPicker, Entry, GhostAsk } from "./types";
@@ -92,7 +92,7 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
         preview: "RebaseInteractive",
         run: () => bench.openDialog({ kind: "RebaseInteractive", from: { Commit: commit.oid }, ontoName: null }),
       },
-      noHead ?? (detached(refs?.head) ? NOT_ON_BRANCH : null) ?? (commit.isMerge ? HOLDS_MERGE : null),
+      noHead ?? (detached(refs?.head) ? DETACHED : null) ?? (commit.isMerge ? HOLDS_MERGE : null),
     ),
     "separator",
     item({
@@ -127,7 +127,7 @@ export function commitPickers(bench: Workbench, busy: string | null): CommitPick
       id: "rebase.interactive",
       label: `Rebase ${branch} interactively from…`,
       stepTitle: `Rebase ${branch} interactively from: choose a commit`,
-      disabled: busy ?? (detached(head) ? NOT_ON_BRANCH : null),
+      disabled: busy ?? (detached(head) ? DETACHED : null),
       preview: "RebaseInteractive",
       forCommit: (c) => ({
         kind: "run",
