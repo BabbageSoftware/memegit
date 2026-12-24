@@ -2110,14 +2110,16 @@ describe("dragging from the graph", () => {
   }
   const branchAt = (name: string, current = false): DropAt => ({ kind: "Branch", name, current });
 
-  test("the graph's surface answers a local branch's pill, the current one's too, and nothing else", async () => {
+  test("the graph's surface answers a local branch's pill, the current one's too, a remote branch's, and nothing else", async () => {
     await showWide();
     expect(textsOn(3).slice(0, 4)).toEqual(["✓ main", "feature", "origin/feature", "v1"]);
     const [main, feature, remote, tag] = pillsOn(3);
     expect(dropAt(3, feature.x + 2, at(3))).toEqual(branchAt("feature"));
     expect(dropAt(3, main.x + main.w - 1, at(3))).toEqual(branchAt("main", true));
-    // A remote branch, a tag, between pills, right of them, another row, the scrollbar.
-    for (const x of [remote.x + 2, tag.x + 2, feature.x - 2, tag.x + tag.w + 2, 359]) expect(dropAt(3, x, at(3)), `at ${x}`).toBeNull();
+    // A remote branch takes a local branch's push (remotes design).
+    expect(dropAt(3, remote.x + 2, at(3))).toEqual({ kind: "RemoteBranch", name: "origin/feature" });
+    // A tag, between pills, right of them, another row, the scrollbar.
+    for (const x of [tag.x + 2, feature.x - 2, tag.x + tag.w + 2, 359]) expect(dropAt(3, x, at(3)), `at ${x}`).toBeNull();
     expect(dropAt(3, feature.x + 2, at(4))).toBeNull();
     expect(dropAt(3, 800 - 16, at(3))).toBeNull();
     // The ghost's pill.

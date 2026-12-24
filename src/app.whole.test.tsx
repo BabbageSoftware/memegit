@@ -71,11 +71,11 @@ test("a push held in one tab, a prompt answered in another, then refused: the pe
   // In alpha: a search typed (view state), then a push that the core holds.
   fireEvent.change(screen.getByRole("searchbox", { name: "Search commits" }), { target: { value: "fix login" } });
   let refuse!: (e: unknown) => void;
-  commands.push.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
+  commands.pushBranch.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
   fireEvent.click(screen.getByRole("button", { name: "Push" }));
   await settle();
-  expect(commands.push).toHaveBeenCalledTimes(1);
-  const [, branch, lease, opId] = commands.push.mock.calls[0];
+  expect(commands.pushBranch).toHaveBeenCalledTimes(1);
+  const [, branch, , lease, opId] = commands.pushBranch.mock.calls[0];
   expect(branch).toBeNull();
   expect(lease).toBeNull();
   expect(runningWrite(alpha.id)?.opId).toBe(opId);
@@ -146,7 +146,7 @@ test("Cmd+K, type, Enter fetches the active repository", async () => {
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "fetch" } });
   fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
   await settle();
-  expect(commands.fetch).toHaveBeenCalledWith(alpha.id, expect.any(String));
+  expect(commands.fetchAll).toHaveBeenCalledWith(alpha.id, expect.any(String));
   expect(screen.queryByRole("combobox")).toBeNull();
 });
 

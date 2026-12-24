@@ -7,12 +7,17 @@
 //! write turn for its checks and its command. A branch checked out in another worktree is
 //! refused, in words, before Git runs: switching to it, or deleting it.
 
+use crate::read::refs::upstream_settings;
 use crate::steps::StepKind;
 use crate::steps::spec::{StepArgs, StepSpec};
 use crate::write::history_ops::{commit_id, refused, revision_arg};
+use crate::write::remote_ops::{
+    find_branch, is_remote_name, kept_branch, listed_remote, remote_names, tracking_ref,
+};
 use crate::write::worktree_ops::checked_out_elsewhere;
 use crate::write::{GitCmd, RepoWriter, WriteTurn};
-use crate::{CoreError, ErrorKind, HeadState, Repo, Result};
+use crate::{CoreError, ErrorKind, HeadState, Repo, Result, is_branch_name};
+use gix::bstr::ByteSlice;
 
 impl RepoWriter {
     /// Creates branch `name` at `start` (a branch, remote branch, tag or full commit id),
@@ -150,6 +155,102 @@ impl RepoWriter {
         };
         self.step(spec, async |turn| delete_branch(turn, name, force).await)
             .await
+    }
+
+    /// Makes branch `name` on remote `remote` the upstream of local branch `branch`: `git
+    /// branch --set-upstream-to=REMOTE/NAME -- BRANCH` when this repository has that remote
+    /// branch (`refs/remotes/REMOTE/NAME`, as the remote's fetch refspec maps it, and no
+    /// local branch or tag of that name to be taken for it instead); else the two settings
+    /// written with `git config --local --replace-all -- branch.BRANCH.remote REMOTE` and
+    /// `… branch.BRANCH.merge refs/heads/NAME` (a branch the next push makes). A step that
+    /// can be undone: undo puts both settings back as they were.
+    ///
+    /// Refused before anything is written when there is no such local branch, or it is a
+    /// symbolic reference or starts with `-` ([`find_branch`]); unless `remote` is, byte for
+    /// byte, one of the names `git remote` lists and may reach Git ([`listed_remote`]); and
+    /// unless `name` passes `git check-ref-format --branch` and the app's shape check.
+    pub async fn set_upstream(&self, branch: &str, remote: &str, name: &str) -> Result<()> {
+        let spec = StepSpec {
+            kind: StepKind::SetUpstream,
+            args: StepArgs::Upstream {
+                branch: kept_branch(self.repo(), branch),
+                // Only names inside the rules, which hold no password or token.
+                remote: if is_remote_name(remote) {
+                    remote.into()
+                } else {
+                    String::new()
+                },
+                name: if is_branch_name(name) {
+                    name.into()
+                } else {
+                    String::new()
+                },
+            },
+        };
+        self.step(spec, async |turn| {
+            find_branch(&turn.repo().gix_for_read()?, branch)?;
+            let remotes = remote_names(turn, turn.cancel()).await?;
+            listed_remote(&remotes, remote)?;
+            check_new_branch_name(turn, name).await?;
+            let short = format!("{remote}/{name}");
+            let tracking = format!("refs/remotes/{short}");
+            let fetched = {
+                let gix = turn.repo().gix_for_read()?;
+                let exists = |full: &str| matches!(gix.try_find_reference(full), Ok(Some(_)));
+                exists(&tracking)
+                    && tracking_ref(&gix, remote, &format!("refs/heads/{name}")) == tracking
+                    && !exists(&format!("refs/heads/{short}"))
+                    && !exists(&format!("refs/tags/{short}"))
+            };
+            if fetched {
+                let to = format!("--set-upstream-to={short}");
+                return turn
+                    .run(GitCmd::new(["branch", to.as_str(), "--", branch]))
+                    .await
+                    .map(|_| ());
+            }
+            let merge = format!("refs/heads/{name}");
+            for (var, value) in [("remote", remote), ("merge", merge.as_str())] {
+                let key = format!("branch.{branch}.{var}");
+                turn.run(GitCmd::new([
+                    "config",
+                    "--local",
+                    "--replace-all",
+                    "--",
+                    key.as_str(),
+                    value,
+                ]))
+                .await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Removes the upstream of local branch `branch`: `git branch --unset-upstream --
+    /// BRANCH`. A step that can be undone: undo puts both settings back as they were.
+    /// Refused before Git runs when there is no such local branch, or it is a symbolic
+    /// reference or starts with `-` ([`find_branch`]), and when it has no upstream
+    /// configured (`NAME has no upstream to remove.`).
+    pub async fn unset_upstream(&self, branch: &str) -> Result<()> {
+        let spec = StepSpec {
+            kind: StepKind::UnsetUpstream,
+            args: StepArgs::Branch(kept_branch(self.repo(), branch)),
+        };
+        self.step(spec, async |turn| {
+            let configured = {
+                let gix = turn.repo().gix_for_read()?;
+                find_branch(&gix, branch)?;
+                upstream_settings(&gix, branch.as_bytes().as_bstr()).configured()
+            };
+            if !configured {
+                return Err(refused(format!("{branch} has no upstream to remove.")));
+            }
+            turn.run(GitCmd::new(["branch", "--unset-upstream", "--", branch]))
+                .await
+                .map(|_| ())
+        })
+        .await
     }
 }
 

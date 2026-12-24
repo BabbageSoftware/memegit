@@ -4,6 +4,7 @@
 use memegit_core::CoreError;
 use memegit_core::oplog::OpLogEntry;
 use memegit_core::write::preview::{self, PreviewTemplate};
+use memegit_core::write::remote_ops::PullMode;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
@@ -25,6 +26,8 @@ pub struct Settings {
     pub graph_commit_limit: u32,
     /// Whether a merge fast-forwards when it can; off: every merge makes a merge commit.
     pub merge_fast_forward: bool,
+    /// How a pull joins the upstream when the person does not choose.
+    pub pull_mode: PullMode,
     /// Seconds between background fetches of the active tab's repository (10 to 3600);
     /// 0: off.
     pub auto_fetch_seconds: u32,
@@ -37,6 +40,7 @@ pub fn settings_get(state: State<'_, AppState>) -> Settings {
         theme: state.theme(),
         graph_commit_limit: state.graph_commit_limit(),
         merge_fast_forward: state.merge_fast_forward(),
+        pull_mode: state.pull_mode(),
         auto_fetch_seconds: state.auto_fetch_seconds(),
     }
 }
@@ -53,6 +57,13 @@ pub async fn settings_set_graph_commit_limit(app: AppHandle, limit: u32) -> Resu
 #[tauri::command]
 pub async fn settings_set_merge_fast_forward(app: AppHandle, on: bool) -> Result<(), CoreError> {
     off_main(app, move |state| state.set_merge_fast_forward(on)).await
+}
+
+/// Saves how a pull joins the upstream when the person does not choose. A pull with no
+/// mode reads it from the app's state.
+#[tauri::command]
+pub async fn settings_set_pull_mode(app: AppHandle, mode: PullMode) -> Result<(), CoreError> {
+    off_main(app, move |state| state.set_pull_mode(mode)).await
 }
 
 /// Saves `seconds` as the time between background fetches (0: off; anything else is kept

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use common::{TestRepo, write_executable};
 use memegit_core::oplog::OpLog;
 use memegit_core::platform::locate_git;
-use memegit_core::write::remote_ops;
+use memegit_core::write::remote_ops::{self, PullMode};
 use memegit_core::write::{CancelToken, EnvSource, GitRunner, RepoWriter};
 
 struct World {
@@ -110,6 +110,17 @@ impl World {
     }
 }
 
+/// Makes `origin`'s branch of the same name the upstream of `branch`.
+fn track(w: &World, branch: &str) {
+    w.repo
+        .git(&["config", &format!("branch.{branch}.remote"), "origin"]);
+    w.repo.git(&[
+        "config",
+        &format!("branch.{branch}.merge"),
+        &format!("refs/heads/{branch}"),
+    ]);
+}
+
 fn ignore() -> impl Fn(memegit_core::write::progress::Progress) + Send + 'static {
     |_| {}
 }
@@ -117,7 +128,7 @@ fn ignore() -> impl Fn(memegit_core::write::progress::Progress) + Send + 'static
 async fn fetch(w: &World) {
     let err = w
         .writer()
-        .fetch(None, ignore(), &CancelToken::new())
+        .fetch_all(None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert!(err.message.contains("stand-in ssh"), "{}", err.message);
@@ -204,6 +215,7 @@ async fn fetch_all_push_and_pull_count_too() {
     w.repo.git(&["remote", "add", "aaa", &local.url()]);
     w.repo
         .git(&["remote", "add", "origin", "git@github.com:octo/repo.git"]);
+    track(&w, "main");
     let writer = w.writer();
     writer
         .fetch_all(None, ignore(), &CancelToken::new())
@@ -213,14 +225,14 @@ async fn fetch_all_push_and_pull_count_too() {
     std::fs::remove_file(&w.log).unwrap();
 
     writer
-        .push(None, None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert!(w.offered_key());
     std::fs::remove_file(&w.log).unwrap();
 
     writer
-        .pull(None, ignore(), &CancelToken::new())
+        .pull(None, PullMode::FfIfPossible, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert!(w.offered_key());
@@ -238,8 +250,9 @@ async fn a_push_url_on_github_counts() {
         "origin",
         "git@github.com:octo/repo.git",
     ]);
+    track(&w, "main");
     w.writer()
-        .push(None, None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap_err();
     assert!(w.offered_key());
@@ -268,10 +281,17 @@ async fn pulling_or_pushing_another_branch_counts_too() {
     w.repo.git(&["branch", "feature"]);
     w.repo
         .git(&["remote", "add", "origin", "git@github.com:octo/repo.git"]);
+    track(&w, "feature");
     let writer = w.writer();
     // Not the current branch: the fetch inside the fast-forward pull.
     let err = writer
-        .pull_branch(None, "feature", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "feature",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap_err();
     assert!(err.message.contains("stand-in ssh"), "{}", err.message);
@@ -280,7 +300,14 @@ async fn pulling_or_pushing_another_branch_counts_too() {
     std::fs::remove_file(&w.log).unwrap();
 
     writer
-        .push(None, Some("feature"), None, ignore(), &CancelToken::new())
+        .push(
+            None,
+            Some("feature"),
+            None,
+            None,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap_err();
     assert!(w.offered_key());
@@ -292,8 +319,15 @@ async fn pulling_another_branch_from_elsewhere_adds_nothing() {
     w.repo.git(&["branch", "feature"]);
     w.repo
         .git(&["remote", "add", "origin", "git@gitlab.com:octo/repo.git"]);
+    track(&w, "feature");
     w.writer()
-        .pull_branch(None, "feature", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "feature",
+            PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap_err();
     assert!(!w.offered_key());

@@ -572,12 +572,14 @@ describe("the list as a place to drop", () => {
     nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 400);
   }
 
-  test("a local branch's line answers; headings and other sections do not", async () => {
+  test("a local branch's line and a remote branch's line answer; headings and other sections do not", async () => {
     await show();
-    // 0 Local, 1 feat/x, 2 main, 3 Remote, 4 origin/main, 5 Tags, 6 v1.0, 7 on-a-blob, 8 Stashes, 9 the stash.
+    // 0 Local, 1 feat/x, 2 main, 3 Remote, 4 origin, 5 origin/trunk, 6 Tags, 7 v1.0, 8 on-a-blob, 9 Stashes, 10 the stash.
     expect(dropAt(2, 50, lineY(1))).toEqual(branch("feat/x"));
     expect(dropAt(2, 50, lineY(2))).toEqual(branch("main", true));
-    for (const i of [0, 3, 4, 5, 6, 7, 8, 9, 10]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
+    // A remote branch takes a local branch's push (remotes design).
+    expect(dropAt(2, 50, lineY(5))).toEqual({ kind: "RemoteBranch", name: "origin/trunk" });
+    for (const i of [0, 3, 4, 6, 7, 8, 9, 10]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
     // Outside the list's box.
     expect(dropAt(2, 250, lineY(1))).toBeNull();
     expect(dropAt(2, 50, TOP - 5)).toBeNull();
@@ -968,11 +970,13 @@ describe("a line per remote", () => {
     vi.restoreAllMocks();
   });
 
-  test("the hit test answers nothing on a remote's line and still finds the local lines", async () => {
+  test("the hit test answers nothing on a remote's line, finds its branches, and still finds the local lines", async () => {
     await show();
     expect(dropAt(2, 50, lineY(1))).toEqual({ kind: "Branch", name: "feat/x", current: false });
     expect(dropAt(2, 50, lineY(2))).toEqual({ kind: "Branch", name: "main", current: true });
-    for (let i = 3; i <= 12; i++) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
+    const remote = (name: string) => ({ kind: "RemoteBranch", name });
+    const BRANCHES: Record<number, string> = { 6: "up/main", 8: "upstream/main", 9: "upstream/up/x", 10: "stale/old" };
+    for (let i = 3; i <= 12; i++) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toEqual(BRANCHES[i] ? remote(BRANCHES[i]) : null);
   });
 
   test("with a filter, a remote's line shows when its name matches or one of its branches is kept; each branch stays under its own remote", async () => {
@@ -984,12 +988,17 @@ describe("a line per remote", () => {
     expect([top("upstream"), topOf("upstream/up/x")]).toEqual([`${3 * 26}px`, `${4 * 26}px`]);
     nav().getBoundingClientRect = () => new DOMRect(0, TOP, 200, 800);
     expect(dropAt(2, 50, lineY(1))).toEqual({ kind: "Branch", name: "feat/x", current: false });
-    for (const i of [2, 3, 4, 5]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
+    expect(dropAt(2, 50, lineY(4))).toEqual({ kind: "RemoteBranch", name: "upstream/up/x" });
+    for (const i of [2, 3, 5]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
     // `main`: up/main under up, upstream/main under upstream, and the local main.
     type("main");
     expect(screen.getByRole("group", { name: "Remote (2)" }).textContent).toBe("Remote 2upactive1mainupstream1main");
     expect(dropAt(2, 50, lineY(1))).toEqual({ kind: "Branch", name: "main", current: true });
-    for (const i of [2, 3, 4, 5, 6]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
+    expect([4, 6].map((i) => dropAt(2, 50, lineY(i)))).toEqual([
+      { kind: "RemoteBranch", name: "up/main" },
+      { kind: "RemoteBranch", name: "upstream/main" },
+    ]);
+    for (const i of [2, 3, 5]) expect(dropAt(2, 50, lineY(i)), `line ${i}`).toBeNull();
     // `empt`: a remote kept by its name alone, still with no branches yet.
     type("empt");
     expect(screen.getByRole("group", { name: "Remote (0)" }).textContent).toBe("Remote 0emptyno branches yet");

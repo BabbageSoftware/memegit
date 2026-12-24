@@ -42,12 +42,12 @@ fn logged(oplog: &OpLog, needle: &str) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn fetch() {
+async fn fetch_one_remote() {
     let remote = remote_with_commit();
     let local = TestRepo::clone_from(&remote);
     let (writer, oplog) = local.writer();
     writer
-        .fetch(None, ignore(), &CancelToken::new())
+        .fetch_remote(None, "origin", ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(
@@ -66,9 +66,13 @@ async fn fetch_all() {
         .fetch_all(None, ignore(), &CancelToken::new())
         .await
         .unwrap();
+    // One run per remote, each with one remote: never `--all`.
     assert_eq!(
         logged(&oplog, " fetch "),
-        [format!("{SAFE} fetch --all --prune --progress")]
+        [
+            format!("{SAFE} fetch --prune --progress -- origin"),
+            format!("{SAFE} fetch --prune --progress -- second"),
+        ]
     );
 }
 
@@ -80,7 +84,7 @@ async fn push_with_an_upstream() {
     local.commit("more");
     let (writer, oplog) = local.writer();
     writer
-        .push(None, None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(
@@ -99,8 +103,13 @@ async fn push_setting_the_upstream() {
     local.git(&["switch", "-q", "-c", "feature"]);
     local.commit("feature");
     let (writer, oplog) = local.writer();
+    let to = remote_ops::PushTo {
+        remote: "origin".into(),
+        name: "feature".into(),
+        set_upstream: true,
+    };
     writer
-        .push(None, None, None, ignore(), &CancelToken::new())
+        .push(None, None, Some(&to), None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(
@@ -108,6 +117,46 @@ async fn push_setting_the_upstream() {
         [format!(
             "{SAFE} push --progress --porcelain --no-follow-tags --set-upstream -- origin \
              refs/heads/feature:refs/heads/feature"
+        )]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pull_fetches_the_upstreams_remote() {
+    let remote = remote_with_commit();
+    let local = TestRepo::clone_from(&remote);
+    let (writer, oplog) = local.writer();
+    writer
+        .pull(
+            None,
+            remote_ops::PullMode::FfIfPossible,
+            ignore(),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        logged(&oplog, " fetch "),
+        [format!("{SAFE} fetch --prune --progress -- origin")]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn delete_a_remote_branch() {
+    let remote = remote_with_commit();
+    remote.git(&["branch", "old", "main"]);
+    let local = TestRepo::clone_from(&remote);
+    let seen = local.git(&["rev-parse", "refs/remotes/origin/old"]);
+    let (writer, oplog) = local.writer();
+    writer
+        .delete_remote_branch("origin", "old", &seen)
+        .await
+        .unwrap();
+    assert_eq!(
+        logged(&oplog, " push "),
+        [format!(
+            "{SAFE} push --porcelain --force-with-lease=refs/heads/old:{seen} -- origin \
+             :refs/heads/old"
         )]
     );
 }
@@ -156,7 +205,13 @@ async fn pull_of_a_branch_not_checked_out_fetches_it() {
     local.git(&["branch", "--track", "other", "origin/other"]);
     let (writer, oplog) = local.writer();
     writer
-        .pull_branch(None, "other", ignore(), &CancelToken::new())
+        .pull_branch(
+            None,
+            "other",
+            remote_ops::PullMode::FfOnly,
+            ignore(),
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(

@@ -133,6 +133,8 @@ fn every_kind_has_a_planner_or_a_reason() {
         CheckoutDetached,
         BranchRename,
         BranchDelete,
+        SetUpstream,
+        UnsetUpstream,
         Merge,
         Pull,
         Rebase,
@@ -160,7 +162,16 @@ fn every_kind_has_a_planner_or_a_reason() {
         PullBranch,
         Tag,
     ];
-    let without = [Continue, Skip, Abort, Fetch, Push, Undo, FlowSetup];
+    let without = [
+        Continue,
+        Skip,
+        Abort,
+        Fetch,
+        Push,
+        DeleteRemoteBranch,
+        Undo,
+        FlowSetup,
+    ];
     let with = steps::kinds_with_a_planner();
     for kind in undone_by_a_planner {
         assert!(with.contains(&kind), "{kind:?} has no planner");
@@ -208,7 +219,7 @@ async fn log_entries_carry_their_repository_step_and_main_command() {
 
     let before = oplog.list().len();
     // No remote to push to: refused after its helper commands ran.
-    let _ = writer.push_target(None, &CancelToken::new()).await;
+    let _ = writer.push_target(None, None, &CancelToken::new()).await;
     let helpers = &oplog.list()[before..];
     assert!(!helpers.is_empty());
     for entry in helpers {
@@ -243,7 +254,7 @@ async fn the_timeline_keeps_the_newest_30_steps() {
     let (writer, _) = quiet.writer();
     for _ in 0..31 {
         writer
-            .fetch(None, ignore(), &CancelToken::new())
+            .fetch_all(None, ignore(), &CancelToken::new())
             .await
             .unwrap();
     }
@@ -612,7 +623,7 @@ async fn cmd_z_target_stops_at_a_push() {
     repo.write("a.txt", b"two\n");
     writer.stage(&paths(&["a.txt"])).await.unwrap();
     writer
-        .push(None, None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     assert_eq!(
@@ -631,7 +642,7 @@ async fn cmd_z_target_stops_at_a_push() {
     repo.write("a.txt", b"four\n");
     writer.stage(&paths(&["a.txt"])).await.unwrap();
     writer
-        .push(None, None, None, ignore(), &CancelToken::new())
+        .push(None, None, None, None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     let list = writer.steps();
@@ -654,11 +665,14 @@ async fn fetch_and_failed_steps_have_nothing_to_undo() {
     let repo = changed();
     let (writer, _) = repo.writer();
     writer
-        .fetch(None, ignore(), &CancelToken::new())
+        .fetch_all(None, ignore(), &CancelToken::new())
         .await
         .unwrap();
     let step = newest(&writer);
-    assert_eq!((step.kind, step.title.as_str()), (StepKind::Fetch, "Fetch"));
+    assert_eq!(
+        (step.kind, step.title.as_str()),
+        (StepKind::Fetch, "Fetch all remotes")
+    );
     assert_eq!(step.undo, UndoState::Cannot(CannotUndo::NothingToUndo));
 
     assert!(writer.merge("nope", FastForward::Never).await.is_err());

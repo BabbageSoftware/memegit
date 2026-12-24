@@ -1,6 +1,6 @@
-//! The background fetch of auto fetch: the toolbar's Fetch (`git fetch --prune --progress
-//! -- <active>`, see [`RepoWriter::fetch`]) run so that nobody notices it until it has
-//! something to say.
+//! The background fetch of auto fetch: Fetch all (one `git fetch --prune --progress --
+//! <name>` per remote, in the order `git remote` lists them, see
+//! [`RepoWriter::fetch_all`]) run so that nobody notices it until it has something to say.
 //!
 //! - It is not a step: it takes the write turn directly, so nothing reaches the timeline
 //!   and the receipt of the person's last action stays.
@@ -9,12 +9,16 @@
 //! - It never makes anyone wait: it starts only when no write holds or waits for the
 //!   turn, and a write that asks for the turn while it runs stops it
 //!   ([`RepoWriter::try_background_turn`]).
-//! - It leaves a line in the operation log only when it changed a reference or failed,
-//!   marked automatic; a failure may replace the line of the failure before it. Every
-//!   failure has its line, one that happens before `git fetch` runs included.
-//! - It never runs for long: a fetch still running after [`LIMIT`] is stopped and fails.
+//! - It leaves a line in the operation log only when a remote's fetch changed a reference
+//!   or failed, marked automatic; the first failure may replace the line of the failure
+//!   before it. Every failure has its line, one that happens before `git fetch` runs
+//!   included. One remote failing does not stop the others; the outcome is the first
+//!   failure, else a change, else no change.
+//! - It never runs for long: a remote's fetch still running after [`LIMIT`] is stopped and
+//!   fails.
 //! - It starts few processes: none for a repository whose configuration names no remote,
-//!   else `git remote`, the runner's `core.sshCommand` probe and `git fetch`.
+//!   else `git remote`, and per remote the runner's `core.sshCommand` probe and `git
+//!   fetch`.
 //!
 //! Whether a reference changed is told by reading every reference (name and target)
 //! in-process before and after the fetch: one pass over `packed-refs` and the loose
@@ -26,7 +30,7 @@ use std::time::Instant;
 
 use crate::prompt::PromptOperation;
 use crate::write::net::{NetRun, NetTarget, net_plan};
-use crate::write::remote_ops::{NO_PROGRAM_TRANSPORTS, remote_addresses};
+use crate::write::remote_ops::{NO_PROGRAM_TRANSPORTS, is_usable_remote, remote_addresses};
 use crate::write::runner::{Prompts, epoch_ms};
 use crate::write::{CancelToken, GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Result};
@@ -60,8 +64,7 @@ pub enum BackgroundFetch {
 type RefSnapshot = BTreeMap<Vec<u8>, String>;
 
 impl RepoWriter {
-    /// Fetches the active remote as the toolbar's Fetch does, in the background: see the
-    /// module. `replaces`: the log line of the failure before this one in a streak of
+    /// Fetches every remote as Fetch all does, in the background: see the module. `replaces`: the log line of the failure before this one in a streak of
     /// failures, which a failure now replaces. `cancel` stops it (a closed tab).
     pub async fn background_fetch(
         &self,
@@ -88,9 +91,85 @@ impl RepoWriter {
     }
 }
 
-/// The body of [`RepoWriter::background_fetch`], within its turn. Every failure leaves
-/// one automatic log line, replacing `replaces`.
+/// The body of [`RepoWriter::background_fetch`], within its turn: every remote that may
+/// reach Git, one fetch each. Every failure leaves one automatic log line; the first
+/// replaces `replaces`.
 async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetch {
+    let mut base: Vec<String> = NO_PROGRAM_TRANSPORTS
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+    base.extend(["fetch", "--prune", "--progress"].map(String::from));
+    let remotes = match listed_remotes(turn).await {
+        Ok(remotes) if remotes.is_empty() => return BackgroundFetch::NoRemote,
+        Ok(remotes) => remotes,
+        Err(e) if e.kind == ErrorKind::Cancelled => return BackgroundFetch::Cancelled,
+        Err(e) => return failed_early(turn, &base, replaces, epoch_ms(), Instant::now(), e),
+    };
+    let mut replaces = replaces;
+    let mut failure = None;
+    let mut changed = None;
+    for remote in &remotes {
+        match fetch_one_in(turn, remote, replaces).await {
+            BackgroundFetch::Cancelled => return BackgroundFetch::Cancelled,
+            // Only the first line logged replaces the line before it.
+            BackgroundFetch::Failed(e) => {
+                replaces = None;
+                failure.get_or_insert(e);
+            }
+            BackgroundFetch::Changed { log_entry } => {
+                replaces = None;
+                changed = Some(log_entry);
+            }
+            _ => {}
+        }
+    }
+    match (failure, changed) {
+        (Some(e), _) => BackgroundFetch::Failed(e),
+        (None, Some(log_entry)) => BackgroundFetch::Changed { log_entry },
+        (None, None) => BackgroundFetch::Unchanged,
+    }
+}
+
+/// A failure before Git's fetch ran, or Git could not start or was ended by a signal:
+/// logged under the fetch it was going to run (`args`), as started at `started_ms` and
+/// timed from `clock`, replacing `replaces`. Its words leave the core redacted as the log
+/// line is, as a failure of Git's fetch does.
+fn failed_early(
+    turn: &WriteTurn<'_>,
+    args: &[String],
+    replaces: Option<u64>,
+    started_ms: i64,
+    clock: Instant,
+    mut e: CoreError,
+) -> BackgroundFetch {
+    e.message = turn.runner().redact(&e.message);
+    e.detail = e.detail.as_deref().map(|d| turn.runner().redact(d));
+    let output = match &e.detail {
+        Some(detail) => format!("{}\n{detail}", e.message),
+        None => e.message.clone(),
+    };
+    let duration = u32::try_from(clock.elapsed().as_millis()).unwrap_or(u32::MAX);
+    e.log_entry = Some(turn.runner().log_automatic(
+        turn.repo_id(),
+        args,
+        started_ms,
+        duration,
+        None,
+        &output,
+        replaces,
+    ));
+    BackgroundFetch::Failed(e)
+}
+
+/// Fetches remote `remote` (one `git remote` listed and that may reach Git), within the
+/// turn: never `Busy` or `NoRemote`. A failure leaves one automatic log line, replacing
+/// `replaces`.
+async fn fetch_one_in(
+    turn: &WriteTurn<'_>,
+    remote: &str,
+    replaces: Option<u64>,
+) -> BackgroundFetch {
     let cancel = turn.cancel().clone();
     let started_ms = epoch_ms();
     let clock = Instant::now();
@@ -99,7 +178,7 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
         .iter()
         .map(|a| a.to_string())
         .collect();
-    args.extend(["fetch", "--prune", "--progress"].map(String::from));
+    args.extend(["fetch", "--prune", "--progress", "--", remote].map(String::from));
     let log = |args: &[String], exit_code: Option<i32>, output: &str| {
         let duration = u32::try_from(clock.elapsed().as_millis()).unwrap_or(u32::MAX);
         turn.runner().log_automatic(
@@ -112,28 +191,10 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
             replaces,
         )
     };
-    // Failed before Git's fetch ran, or Git could not start or was ended by a signal:
-    // logged under the fetch it was going to run. Its words leave the core redacted as the
-    // log line is, as a failure of Git's fetch does.
-    let failed_early = |args: &[String], mut e: CoreError| {
-        e.message = turn.runner().redact(&e.message);
-        e.detail = e.detail.as_deref().map(|d| turn.runner().redact(d));
-        let output = match &e.detail {
-            Some(detail) => format!("{}\n{detail}", e.message),
-            None => e.message.clone(),
-        };
-        e.log_entry = Some(log(args, None, &output));
-        BackgroundFetch::Failed(e)
-    };
+    let failed_early =
+        |args: &[String], e: CoreError| failed_early(turn, args, replaces, started_ms, clock, e);
 
-    let active = match active_remote(turn).await {
-        Ok(Some(active)) => active,
-        Ok(None) => return BackgroundFetch::NoRemote,
-        Err(e) if e.kind == ErrorKind::Cancelled => return BackgroundFetch::Cancelled,
-        Err(e) => return failed_early(&args, e),
-    };
-    args.extend(["--".to_string(), active.clone()]);
-    let addresses = match remote_addresses(turn, std::slice::from_ref(&active)) {
+    let addresses = match remote_addresses(turn, &[remote.to_string()]) {
         Ok(addresses) => addresses,
         Err(e) => return failed_early(&args, e),
     };
@@ -148,7 +209,7 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
         turn.runner(),
         Some(turn.repo().workdir()),
         NetRun::Fetch,
-        NetTarget::Remote(&active),
+        NetTarget::Remote(remote),
     )
     .await
     .apply(GitCmd::new(args));
@@ -240,29 +301,24 @@ fn timed_out_words() -> String {
     )
 }
 
-/// The active remote, chosen as the toolbar's Fetch chooses it: among the names `git
-/// remote` lists (run unlogged), by the in-process resolver. `None` with no usable remote;
-/// a repository whose configuration names no remote, read in-process, starts no Git
-/// process at all.
-async fn active_remote(turn: &WriteTurn<'_>) -> Result<Option<String>> {
+/// The remotes to fetch: the names `git remote` lists (run unlogged) that may reach Git
+/// ([`is_usable_remote`]), in its order. Empty with no usable remote; a repository whose
+/// configuration names no remote, read in-process, starts no Git process at all.
+async fn listed_remotes(turn: &WriteTurn<'_>) -> Result<Vec<String>> {
     let gix = turn.repo().gix_for_read()?;
     if gix.remote_names().is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     // A remote's name reaches Git only when Git itself lists it.
     let mut cmd = GitCmd::new(["remote"]);
     cmd.prompts = Prompts::Refuse;
     cmd.unlogged = true;
     let out = turn.run(cmd).await?;
-    let remotes: Vec<String> = String::from_utf8_lossy(&out.stdout)
+    Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
-        .filter(|l| !l.is_empty())
+        .filter(|l| !l.is_empty() && is_usable_remote(l))
         .map(str::to_string)
-        .collect();
-    if remotes.is_empty() {
-        return Ok(None);
-    }
-    Ok(crate::read::refs::active_remote(&gix, &remotes))
+        .collect())
 }
 
 /// Every reference of the repository now, read in-process.

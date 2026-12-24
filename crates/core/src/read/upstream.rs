@@ -16,7 +16,7 @@ use crate::write::remote_ops::is_usable_remote;
 use crate::{Repo, Result};
 
 /// Where a local branch's upstream is, once validated.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 pub enum Upstream {
     /// A branch on a configured remote: `remote` is its listed name, `branch` the branch's
     /// name on that remote (without `refs/heads/`).
@@ -31,20 +31,32 @@ pub fn upstream_of(repo: &Repo, local: &str) -> Result<Option<Upstream>> {
     Ok(validated(&gix, local))
 }
 
+/// Whether local branch `local` has either upstream setting (`branch.<b>.remote` or
+/// `.merge`) in its configuration, valid or not: a push that sets the upstream would
+/// rewrite it, so one is set only when this is false.
+pub fn upstream_configured(repo: &Repo, local: &str) -> Result<bool> {
+    let gix = repo.gix_for_read()?;
+    Ok(upstream_settings(&gix, local.as_bytes().as_bstr()).configured())
+}
+
 /// The remote a branch's pull requests and first push default to: its upstream's remote when that is a remote, else the active remote.
 ///
 /// `local`: the branch, or `None` for none (a detached HEAD); the active remote is then
 /// the answer. `None` when the repository has no remote that can be active.
 pub fn home_remote(repo: &Repo, local: Option<&str>) -> Result<Option<String>> {
-    let gix = repo.gix_for_read()?;
-    if let Some(Upstream::Remote { remote, .. }) = local.and_then(|l| validated(&gix, l)) {
-        return Ok(Some(remote));
+    Ok(home_remote_in(&repo.gix_for_read()?, local))
+}
+
+/// [`home_remote`] on an open handle.
+pub(crate) fn home_remote_in(gix: &gix::Repository, local: Option<&str>) -> Option<String> {
+    if let Some(Upstream::Remote { remote, .. }) = local.and_then(|l| validated(gix, l)) {
+        return Some(remote);
     }
-    Ok(active_remote(&gix, &remote_names(&gix)))
+    active_remote(gix, &remote_names(gix))
 }
 
 /// [`upstream_of`] on an open handle.
-fn validated(gix: &gix::Repository, local: &str) -> Option<Upstream> {
+pub(crate) fn validated(gix: &gix::Repository, local: &str) -> Option<Upstream> {
     let name = local.as_bytes().as_bstr();
     let settings = upstream_settings(gix, name);
     if !settings.remote_is_text {

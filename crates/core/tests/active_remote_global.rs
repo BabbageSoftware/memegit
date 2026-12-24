@@ -8,7 +8,7 @@ mod common;
 
 use common::{TestRepo, undo_newest};
 use memegit_core::read::refs;
-use memegit_core::write::CancelToken;
+use memegit_core::read::upstream::home_remote;
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_global_value_is_not_the_active_remote_and_does_not_refuse_the_undo() {
@@ -34,9 +34,12 @@ async fn a_global_value_is_not_the_active_remote_and_does_not_refuse_the_undo() 
         refs::list(&repo.repo()).unwrap().active_remote.as_deref(),
         Some("origin")
     );
+    // The remote a first push and pull requests default to agrees.
+    assert_eq!(
+        home_remote(&repo.repo(), Some("main")).unwrap().as_deref(),
+        Some("origin")
+    );
     let (writer, _) = repo.writer();
-    let target = writer.push_target(None, &CancelToken::new()).await.unwrap();
-    assert_eq!(target.remote, "origin");
 
     writer.remote_set_active("a").await.unwrap();
     let plan = writer.undo_plan().await.unwrap();

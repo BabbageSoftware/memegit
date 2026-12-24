@@ -19,7 +19,7 @@ use memegit_core::write::patch::LineSelection;
 use memegit_core::write::preview::{NO_PREVIEW, OPERATIONS, PreviewKey, matches};
 use memegit_core::write::progress::Progress;
 use memegit_core::write::rebase_interactive::{RebaseAction, RebaseLine, RebasePlan};
-use memegit_core::write::remote_ops;
+use memegit_core::write::remote_ops::{self, PullMode, PushTo};
 use memegit_core::write::runner::split_display;
 use memegit_core::write::{CancelToken, ConflictSide, FastForward, OpOutcome, ResetMode};
 
@@ -27,12 +27,18 @@ use memegit_core::write::{CancelToken, ConflictSide, FastForward, OpOutcome, Res
 const TESTED: &[PreviewKey] = &[
     // remote_operations_run_their_templates
     PreviewKey::Fetch,
-    PreviewKey::Pull,
     PreviewKey::Push,
     PreviewKey::PushSetUpstream,
     PreviewKey::PushForce,
     PreviewKey::PushForceSetUpstream,
     PreviewKey::Clone,
+    // upstream_operations_run_their_templates
+    PreviewKey::MergeFastForwardOnly,
+    PreviewKey::UpstreamSet,
+    PreviewKey::UpstreamConfig,
+    PreviewKey::UpstreamUnset,
+    PreviewKey::UndoConfigUnset,
+    PreviewKey::DeleteRemoteBranch,
     // branch_operations_run_their_templates
     PreviewKey::BranchCreate,
     PreviewKey::BranchCreateSwitch,
@@ -107,8 +113,6 @@ const TESTED: &[PreviewKey] = &[
     // remote_add_runs_its_template
     PreviewKey::RemoteAdd,
     // active_remote_operations_run_their_templates
-    PreviewKey::FetchAll,
-    PreviewKey::PullFrom,
     PreviewKey::RemoteSetActive,
     PreviewKey::UndoActiveRemoteUnset,
     // worktree_operations_run_their_templates
@@ -241,27 +245,36 @@ async fn remote_operations_run_their_templates() {
 
     let ours = TestRepo::clone_from(&remote);
     let (writer, oplog) = ours.writer();
-    writer.fetch(None, ignore(), &never).await.unwrap();
+    writer.fetch_all(None, ignore(), &never).await.unwrap();
     assert_logged(&oplog, PreviewKey::Fetch);
     assert_eq!(
-        writer.pull(None, ignore(), &never).await.unwrap(),
+        writer
+            .pull(None, PullMode::FfIfPossible, ignore(), &never)
+            .await
+            .unwrap(),
         OpOutcome::Done
     );
-    assert_logged(&oplog, PreviewKey::Pull);
+    // The upstream's remote fetched, then the merge onto its branch.
+    assert_logged(&oplog, PreviewKey::Fetch);
 
     // `main` has an upstream.
     ours.write("b.txt", b"b\n");
     ours.commit("b");
     writer
-        .push(None, None, None, ignore(), &never)
+        .push(None, None, None, None, ignore(), &never)
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::Push);
 
-    // A new branch has none.
+    // A new branch has none: where it goes is given.
     ours.git(&["switch", "-q", "-c", "feature"]);
+    let to = PushTo {
+        remote: "origin".into(),
+        name: "feature".into(),
+        set_upstream: true,
+    };
     writer
-        .push(None, None, None, ignore(), &never)
+        .push(None, None, Some(&to), None, ignore(), &never)
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::PushSetUpstream);
@@ -275,11 +288,11 @@ async fn remote_operations_run_their_templates() {
     ours.write("d.txt", b"d\n");
     ours.commit("d");
     let err = writer
-        .push(None, None, None, ignore(), &never)
+        .push(None, None, None, None, ignore(), &never)
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::PushRejected, "{err:?}");
-    writer.fetch(None, ignore(), &never).await.unwrap();
+    writer.fetch_all(None, ignore(), &never).await.unwrap();
     let lease = ours.git(&["rev-parse", "refs/remotes/origin/main"]);
     let forced = |lease: String, branch: &str| remote_ops::ForcedPush {
         lease,
@@ -289,7 +302,14 @@ async fn remote_operations_run_their_templates() {
         source_oid: ours.git(&["rev-parse", "HEAD"]),
     };
     writer
-        .push(None, None, Some(&forced(lease, "main")), ignore(), &never)
+        .push(
+            None,
+            None,
+            None,
+            Some(&forced(lease, "main")),
+            ignore(),
+            &never,
+        )
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::PushForce);
@@ -297,8 +317,20 @@ async fn remote_operations_run_their_templates() {
     // A local `solo` with no upstream replaces the remote's `solo`.
     ours.git(&["switch", "-q", "-c", "solo", "main"]);
     let lease = ours.git(&["rev-parse", "refs/remotes/origin/solo"]);
+    let to = PushTo {
+        remote: "origin".into(),
+        name: "solo".into(),
+        set_upstream: true,
+    };
     writer
-        .push(None, None, Some(&forced(lease, "solo")), ignore(), &never)
+        .push(
+            None,
+            None,
+            Some(&to),
+            Some(&forced(lease, "solo")),
+            ignore(),
+            &never,
+        )
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::PushForceSetUpstream);
@@ -319,19 +351,21 @@ async fn pull_branch_runs_its_templates() {
     let theirs = TestRepo::clone_from(&remote);
     let ours = TestRepo::clone_from(&remote);
     ours.git(&["branch", "-q", "other"]);
+    ours.git(&["config", "branch.other.remote", "origin"]);
+    ours.git(&["config", "branch.other.merge", "refs/heads/other"]);
     theirs.write("t.txt", b"t\n");
     theirs.commit("t");
     theirs.git(&["push", "-q", "origin", "main:other"]);
     let (writer, oplog) = ours.writer();
     // A fast-forward: the fetch, then the move.
     writer
-        .pull_branch(None, "other", ignore(), &never)
+        .pull_branch(None, "other", PullMode::FfOnly, ignore(), &never)
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::PullBranchMove);
     // Already there: the fetch alone.
     writer
-        .pull_branch(None, "other", ignore(), &never)
+        .pull_branch(None, "other", PullMode::FfOnly, ignore(), &never)
         .await
         .unwrap();
     assert_logged(&oplog, PreviewKey::PullBranchFetch);
@@ -339,22 +373,9 @@ async fn pull_branch_runs_its_templates() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn active_remote_operations_run_their_templates() {
-    let never = CancelToken::new();
     let remote = remote_with_commit();
     let ours = TestRepo::clone_from(&remote);
     let (writer, oplog) = ours.writer();
-    writer.fetch_all(None, ignore(), &never).await.unwrap();
-    assert_logged(&oplog, PreviewKey::FetchAll);
-
-    // A branch with no upstream pulls its name from the active remote.
-    ours.git(&["switch", "-q", "-c", "other"]);
-    ours.git(&["push", "-q", "origin", "other"]);
-    assert_eq!(
-        writer.pull(None, ignore(), &never).await.unwrap(),
-        OpOutcome::Done
-    );
-    assert_logged(&oplog, PreviewKey::PullFrom);
-
     writer.remote_set_active("origin").await.unwrap();
     assert_logged(&oplog, PreviewKey::RemoteSetActive);
     undo_newest(&writer).await.unwrap();
@@ -366,6 +387,59 @@ async fn active_remote_operations_run_their_templates() {
     assert_logged(&oplog, PreviewKey::RemoteSetActive);
     undo_newest(&writer).await.unwrap();
     assert_logged(&oplog, PreviewKey::RemoteSetActive);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn upstream_operations_run_their_templates() {
+    let never = CancelToken::new();
+    let remote = remote_with_commit();
+    remote.git(&["branch", "gone", "main"]);
+    let ours = TestRepo::clone_from(&remote);
+    let (writer, oplog) = ours.writer();
+
+    // Fast-forward only.
+    assert_eq!(
+        writer
+            .pull(None, PullMode::FfOnly, ignore(), &never)
+            .await
+            .unwrap(),
+        OpOutcome::Done
+    );
+    assert_logged(&oplog, PreviewKey::MergeFastForwardOnly);
+    // A rebase onto the upstream.
+    assert_eq!(
+        writer
+            .pull(None, PullMode::Rebase, ignore(), &never)
+            .await
+            .unwrap(),
+        OpOutcome::Done
+    );
+    assert_logged(&oplog, PreviewKey::Rebase);
+
+    ours.git(&["branch", "feat", "main"]);
+    // A remote branch this repository has.
+    writer.set_upstream("feat", "origin", "main").await.unwrap();
+    assert_logged(&oplog, PreviewKey::UpstreamSet);
+    // Undo: the settings the step left go, the earlier ones (none) come back.
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoConfigUnset);
+    // One it does not have yet: the two settings.
+    writer
+        .set_upstream("feat", "origin", "later")
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::UpstreamConfig);
+    writer.unset_upstream("feat").await.unwrap();
+    assert_logged(&oplog, PreviewKey::UpstreamUnset);
+    undo_newest(&writer).await.unwrap();
+    assert_logged(&oplog, PreviewKey::UndoRemoteConfigAdd);
+
+    let seen = ours.git(&["rev-parse", "refs/remotes/origin/gone"]);
+    writer
+        .delete_remote_branch("origin", "gone", &seen)
+        .await
+        .unwrap();
+    assert_logged(&oplog, PreviewKey::DeleteRemoteBranch);
 }
 
 #[tokio::test(flavor = "current_thread")]
