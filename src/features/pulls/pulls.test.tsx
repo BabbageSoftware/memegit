@@ -113,7 +113,7 @@ const flush = () => act(async () => {});
 async function answer(pulls: OpenPull_Serialize[], at = 0) {
   const [a] = answers.list.splice(at, 1);
   if (!a) throw new Error("no request is waiting");
-  await act(async () => a.resolve({ account: "Ready", open: pulls }));
+  await act(async () => a.resolve({ account: "Ready", branch: "main", remote: "origin", open: pulls }));
 }
 
 async function fail() {
@@ -332,7 +332,7 @@ test("a fetch by hand that tells its new status asks once, not twice", async () 
   await answer([]);
   // Answered at once, so a second request would not be held back by the first.
   const waiting = commands.prRefresh.getMockImplementation()!;
-  commands.prRefresh.mockImplementation(() => Promise.resolve({ account: "Ready", open: [] }));
+  commands.prRefresh.mockImplementation(() => Promise.resolve({ account: "Ready", branch: "main", remote: "origin", open: [] }));
   onTestFinished(() => void commands.prRefresh.mockImplementation(waiting));
   commands.fetch.mockImplementationOnce(async () => {
     // The core tells the fetch's status before the command answers.

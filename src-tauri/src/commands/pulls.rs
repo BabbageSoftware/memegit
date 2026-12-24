@@ -15,7 +15,9 @@ use memegit_core::github::pulls::{
     self, Created, GithubRepo, Label, NewPull, OpenPull, PullProblem,
 };
 use memegit_core::github::{GithubAccount, is_login};
-use memegit_core::read::pull_request::{NoPull, PrContext, PrPrepare, Standing, pr_context};
+use memegit_core::read::pull_request::{
+    NoPull, PrContext, PrHead, PrPrepare, pr_context, pr_head, with_targets,
+};
 use memegit_core::write::progress::Progress;
 use memegit_core::{CoreError, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
@@ -26,6 +28,9 @@ use super::remote::after_push;
 use super::repo::off_main;
 use crate::events::{PrCreateSending, op_progress};
 use crate::state::{AppState, Pulls, RepoId};
+
+/// What the log entry says when a create is cancelled after its push.
+const CANCELLED: &str = "Cancelled. No pull request was created.";
 
 /// The most characters of a title.
 const MAX_TITLE_CHARS: usize = 256;
@@ -64,10 +69,18 @@ pub enum PrAccount {
     ConnectAgain,
 }
 
-/// What [`pr_refresh`] answers: the open pull requests, and how the account stands.
+/// What [`pr_refresh`] answers: the open pull requests, the branch and the active remote
+/// they were asked for, and how the account stands.
 #[derive(Serialize, specta::Type)]
 pub struct PrRefresh {
-    pub account: PrAccount,
+    /// How the account stands; `None` (not known) where it was not read: the active
+    /// remote is not a GitHub repository, or HEAD is on no branch.
+    pub account: Option<PrAccount>,
+    /// The current branch the answer is for, as the core read it; `None` where there is
+    /// nothing to look for (as for `account`).
+    pub branch: Option<String>,
+    /// The active remote the answer is for; `None` as `branch`.
+    pub remote: Option<String>,
     pub open: Vec<OpenPull>,
 }
 
@@ -85,6 +98,9 @@ pub struct PrInput {
     pub branch: String,
     /// The active remote, as the dialog named it.
     pub remote: String,
+    /// The branch a push goes to on the remote, as the dialog named it (`as NAME on
+    /// REMOTE`).
+    pub remote_branch: String,
     /// The branch chosen in Into: one of the dialog's targets.
     pub target: String,
     pub title: String,
@@ -130,29 +146,13 @@ pub async fn pr_entry(app: AppHandle, id: RepoId) -> Result<PrEntry> {
 /// and Assignees.
 #[tauri::command]
 pub async fn pr_people(app: AppHandle, id: RepoId) -> Result<PickList<String>> {
-    off_main(app, move |state| {
-        let ctx = ready(state, id)?;
-        let (entries, capped) = state
-            .github()
-            .with_token(|e, t| pulls::assignable(e, t, &ctx.repo))
-            .map_err(|p| problem_error(p, &ctx.prepare.branch, ""))?;
-        Ok(PickList { entries, capped })
-    })
-    .await
+    off_main(app, move |state| people(state, id)).await
 }
 
 /// The labels of repository `id`'s GitHub repository.
 #[tauri::command]
 pub async fn pr_labels(app: AppHandle, id: RepoId) -> Result<PickList<Label>> {
-    off_main(app, move |state| {
-        let ctx = ready(state, id)?;
-        let (entries, capped) = state
-            .github()
-            .with_token(|e, t| pulls::labels(e, t, &ctx.repo))
-            .map_err(|p| problem_error(p, &ctx.prepare.branch, ""))?;
-        Ok(PickList { entries, capped })
-    })
-    .await
+    off_main(app, move |state| labels_of(state, id)).await
 }
 
 /// Creates the pull request `input` describes from repository `id`'s current branch,
@@ -187,13 +187,16 @@ pub async fn pr_create(
     .await
 }
 
-/// The open pull requests from repository `id`'s current branch, held for opening, and
-/// how the account stands (no request for that). Empty, with no request, when no
-/// account that can list is signed in, the active remote is not a GitHub repository,
-/// HEAD is on no branch or the branch is not on the remote; empty after a `401`, which drops the sign-in. `Err` for any other failure, so
-/// what is shown stays. While a request is in flight for the same owner, repository and
-/// branch, no second is made and what is held now is the answer; for others, the request
-/// is made at once, and the late answer for the old ones is dropped.
+/// The open pull requests from repository `id`'s current branch, held for opening, the
+/// branch and the active remote they are for, and how the account stands (no request for
+/// that; the account is read only where the active remote is a GitHub repository and HEAD
+/// is on a branch). Empty, with no request, when no account that can list is signed in,
+/// the active remote is not a GitHub repository, HEAD is on no branch or the branch is not
+/// on the remote; empty after a `401`, which drops the sign-in. `Err` for any other
+/// failure, so what is shown stays. While a request is in flight for the same owner,
+/// repository and branch, no second is made and what is held now is the answer; for
+/// others, the request is made at once, and the late answer for the old ones is dropped.
+/// Reads the repository with the small read ([`pr_head`]).
 #[tauri::command]
 pub async fn pr_refresh(app: AppHandle, id: RepoId) -> Result<PrRefresh> {
     off_main(app, move |state| refreshed(state, id)).await
@@ -222,9 +225,52 @@ fn entry(state: &AppState, id: RepoId) -> Result<PrEntry> {
         PrAccount::Ready => {}
     }
     Ok(match context(state, id)? {
-        Ok(ctx) => PrEntry::Ready(ctx.prepare),
+        Ok(ctx) => {
+            let mut kept = state.pr_kept();
+            // Under the lock `forget` takes after the tab is gone.
+            if state.repo(id).is_ok() {
+                kept.entry(id).or_default().dialog = Some(ctx.repo);
+            }
+            PrEntry::Ready(ctx.prepare)
+        }
         Err(no) => PrEntry::Disabled(no),
     })
+}
+
+/// [`pr_head`] of repository `id` now.
+fn head(state: &AppState, id: RepoId) -> Result<std::result::Result<PrHead, NoPull>> {
+    pr_head(&state.repo(id)?)
+}
+
+/// Refuses, before any request, an account that cannot list: as [`create`] does.
+fn able(state: &AppState) -> Result<()> {
+    match standing(state) {
+        PrAccount::Ready => Ok(()),
+        PrAccount::SignIn => Err(problem_error(PullProblem::SignedOut, "", "")),
+        PrAccount::ConnectAgain => Err(problem_error(PullProblem::NotAllowed, "", "")),
+    }
+}
+
+/// The body of [`pr_people`].
+fn people(state: &AppState, id: RepoId) -> Result<PickList<String>> {
+    able(state)?;
+    let ctx = ready(state, id)?;
+    let (entries, capped) = state
+        .github()
+        .with_token(|e, t| pulls::assignable(e, t, &ctx.repo))
+        .map_err(|p| problem_error(p, &ctx.prepare.branch, ""))?;
+    Ok(PickList { entries, capped })
+}
+
+/// The body of [`pr_labels`].
+fn labels_of(state: &AppState, id: RepoId) -> Result<PickList<Label>> {
+    able(state)?;
+    let ctx = ready(state, id)?;
+    let (entries, capped) = state
+        .github()
+        .with_token(|e, t| pulls::labels(e, t, &ctx.repo))
+        .map_err(|p| problem_error(p, &ctx.prepare.branch, ""))?;
+    Ok(PickList { entries, capped })
 }
 
 /// [`pr_context`] of repository `id` now.
@@ -248,41 +294,53 @@ fn ready(state: &AppState, id: RepoId) -> Result<PrContext> {
 
 /// The design's sentence for `problem` as an error.
 fn problem_error(problem: PullProblem, branch: &str, target: &str) -> CoreError {
-    CoreError::new(ErrorKind::Io, pulls::sentence(problem, branch, target))
+    let kind = match problem {
+        // The two refusals after which the interface asks for the chips again.
+        PullProblem::AlreadyOpen => ErrorKind::PullAlreadyOpen,
+        PullProblem::Refused => ErrorKind::PullRefused,
+        _ => ErrorKind::Io,
+    };
+    CoreError::new(kind, pulls::sentence(problem, branch, target))
 }
 
 fn refusal(message: &str) -> CoreError {
     CoreError::new(ErrorKind::Internal, message)
 }
 
-/// [`refresh`], with how the account stands once it is done (a `401` met has dropped it).
+/// The body of [`pr_refresh`]: the small read, then [`refresh`], with how the account
+/// stands once it is done (a `401` met has dropped it).
 fn refreshed(state: &AppState, id: RepoId) -> Result<PrRefresh> {
-    let open = refresh(state, id)?;
+    let Ok(now) = head(state, id)? else {
+        state.pulls().remove(&id);
+        return Ok(PrRefresh {
+            account: None,
+            branch: None,
+            remote: None,
+            open: Vec::new(),
+        });
+    };
+    let open = refresh(state, id, &now)?;
     Ok(PrRefresh {
-        account: standing(state),
+        account: Some(standing(state)),
+        branch: Some(now.branch),
+        remote: Some(now.remote),
         open,
     })
 }
 
-fn refresh(state: &AppState, id: RepoId) -> Result<Vec<OpenPull>> {
+/// The open pull requests from `now.remote_branch` in `now.repo`, asked and held for
+/// repository `id`.
+fn refresh(state: &AppState, id: RepoId, now: &PrHead) -> Result<Vec<OpenPull>> {
     let github = state.github();
-    let ctx = match context(state, id)? {
-        Ok(ctx)
-            if ctx.prepare.standing != Standing::NotOnRemote
-                && github.signed_in().is_some_and(|s| s.can_list) =>
-        {
-            ctx
-        }
-        _ => {
-            state.pulls().remove(&id);
-            return Ok(Vec::new());
-        }
-    };
-    let (repo, head) = (ctx.repo, ctx.prepare.remote_branch);
+    if !now.on_remote || !github.signed_in().is_some_and(|s| s.can_list) {
+        state.pulls().remove(&id);
+        return Ok(Vec::new());
+    }
+    let (repo, head) = (&now.repo, &now.remote_branch);
     {
         let mut held = state.pulls();
         match held.get_mut(&id) {
-            Some(p) if p.repo == repo && p.head == head => {
+            Some(p) if p.repo == *repo && p.head == *head => {
                 if p.asking {
                     return Ok(p.open.clone());
                 }
@@ -304,22 +362,22 @@ fn refresh(state: &AppState, id: RepoId) -> Result<Vec<OpenPull>> {
             }
         }
     }
-    let got = github.with_token(|e, t| {
-        pulls::list_open(e, t, &repo, &head, None, &|b| {
-            ctx.prepare.targets.iter().any(|t| t == b)
-        })
-    });
-    let now = context(state, id);
+    let asking = Asking::new(state, id, repo, head);
+    let got = with_targets(&state.repo(id)?, &now.remote, |listed| {
+        github.with_token(|e, t| pulls::list_open(e, t, repo, head, None, listed))
+    })?;
+    let latest = self::head(state, id);
     let mut held = state.pulls();
+    asking.disarm();
     let Some(p) = held
         .get_mut(&id)
-        .filter(|p| p.repo == repo && p.head == head)
+        .filter(|p| p.repo == *repo && p.head == *head)
     else {
         // Closed, or replaced for other three: this answer is dropped.
         return Ok(held.get(&id).map(|p| p.open.clone()).unwrap_or_default());
     };
     p.asking = false;
-    let same = matches!(&now, Ok(Ok(c)) if c.repo == repo && c.prepare.remote_branch == head);
+    let same = matches!(&latest, Ok(Ok(h)) if h.repo == *repo && h.remote_branch == *head);
     match got {
         Ok(open) if same => {
             p.open = open.clone();
@@ -331,26 +389,74 @@ fn refresh(state: &AppState, id: RepoId) -> Result<Vec<OpenPull>> {
             held.remove(&id);
             Ok(Vec::new())
         }
-        Err(problem) => Err(problem_error(problem, &ctx.prepare.branch, "")),
+        Err(problem) => Err(problem_error(problem, &now.branch, "")),
     }
 }
 
+/// The body of [`pr_open`]: a number held for the current branch, or one created here in
+/// this session, either in the owner and repository behind the active remote now.
 fn open(state: &AppState, id: RepoId, number: u32) -> Result<()> {
     let unknown = || refusal("This pull request is not one memegit knows for this branch.");
-    let ctx = context(state, id)?.map_err(|_| unknown())?;
-    let address = {
-        let held = state.pulls();
-        let p = held
-            .get(&id)
-            .filter(|p| {
-                p.repo == ctx.repo
-                    && p.head == ctx.prepare.remote_branch
-                    && p.open.iter().any(|o| o.number == number)
-            })
-            .ok_or_else(unknown)?;
-        pulls::page_address(&p.repo, number)
+    let now = head(state, id)?.map_err(|_| unknown())?;
+    let held = state.pulls().get(&id).is_some_and(|p| {
+        p.repo == now.repo
+            && p.head == now.remote_branch
+            && p.open.iter().any(|o| o.number == number)
+    });
+    let created = || {
+        state.pr_kept().get(&id).is_some_and(|k| {
+            k.created
+                .iter()
+                .any(|(r, n)| *r == now.repo && *n == number)
+        })
     };
-    (state.opener())(&address)
+    if !held && !created() {
+        return Err(unknown());
+    }
+    (state.opener())(&pulls::page_address(&now.repo, number))
+}
+
+/// Marks a refresh in flight for `repo` and `head` of repository `id` as ended when
+/// dropped, unless disarmed: `asking` cannot stay set when the request path ends early or
+/// panics.
+struct Asking<'a> {
+    state: &'a AppState,
+    id: RepoId,
+    repo: GithubRepo,
+    head: String,
+    armed: bool,
+}
+
+impl<'a> Asking<'a> {
+    fn new(state: &'a AppState, id: RepoId, repo: &GithubRepo, head: &str) -> Self {
+        Asking {
+            state,
+            id,
+            repo: repo.clone(),
+            head: head.to_string(),
+            armed: true,
+        }
+    }
+
+    /// The answer was taken under the lock, which cleared `asking` there.
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut held = self.state.pulls();
+        if let Some(p) = held
+            .get_mut(&self.id)
+            .filter(|p| p.repo == self.repo && p.head == self.head)
+        {
+            p.asking = false;
+        }
+    }
 }
 
 /// What the person chose, checked by shape.
@@ -412,8 +518,8 @@ fn checked(input: &PrInput, own: Option<&str>) -> Result<Chosen> {
 /// The body of [`pr_create`], in the design's order (Part 3): the checks, the fresh look
 /// in the write turn, the push, then the requests outside the turn on a blocking thread.
 /// `after_push` hears whether a push it made succeeded; `sending`, once the push has
-/// ended well (or with none) and the look after it passed, just before the first request. The log gets one entry once the
-/// fresh look has passed, however it ends.
+/// ended well (or with none) and the look after it passed, just before the first request.
+/// The log gets one entry once the fresh look has passed, however it ends.
 pub(crate) async fn create(
     state: &AppState,
     id: RepoId,
@@ -437,6 +543,8 @@ pub(crate) async fn create(
         return Err(problem_error(PullProblem::NotAllowed, "", ""));
     }
     let chosen = checked(&input, signed.login.as_deref())?;
+    // The owner and repository the dialog was opened for, as the core read them then.
+    let opened = state.pr_kept().get(&id).and_then(|k| k.dialog.clone());
     let op = state.op_begin(op_id)?;
     let writer = state.writer(id)?;
 
@@ -449,6 +557,8 @@ pub(crate) async fn create(
         Ok(ctx)
             if ctx.prepare.branch == input.branch
                 && ctx.prepare.remote == input.remote
+                && ctx.prepare.remote_branch == input.remote_branch
+                && opened.as_ref() == Some(&ctx.repo)
                 && ctx.prepare.targets.contains(&input.target) =>
         {
             ctx
@@ -502,6 +612,13 @@ pub(crate) async fn create(
             log(None, CHANGED);
             return Err(refusal(CHANGED));
         }
+    }
+
+    // A Cancel that came once the push had ended, before the dialog heard the requests
+    // begin, stops the create here: nothing has been asked of GitHub.
+    if op.cancel_token().is_cancelled() {
+        log(None, CANCELLED);
+        return Err(CoreError::new(ErrorKind::Cancelled, CANCELLED));
     }
 
     // 3 to 5, outside the turn and off the async threads.
@@ -613,13 +730,26 @@ fn send(
     })
 }
 
-/// Holds `pull`, just created or found, for repository `id`, when `repo` and `head` are
-/// still its owner and repository and its branch, and its tab is still open.
+/// Holds `pull`, just created or found, for repository `id`: kept as created there in
+/// `repo` (so its notice can open it whatever the branch), and held for the chips when
+/// `repo` and `head` are still its owner and repository and its branch. Nothing is kept
+/// once its tab is closed.
 fn hold(state: &AppState, id: RepoId, repo: &GithubRepo, head: &str, pull: OpenPull) {
-    let Ok(Ok(now)) = context(state, id) else {
+    {
+        let mut kept = state.pr_kept();
+        // Under the lock `forget` takes after the tab is gone.
+        if state.repo(id).is_err() {
+            return;
+        }
+        let created = &mut kept.entry(id).or_default().created;
+        if !created.iter().any(|(r, n)| r == repo && *n == pull.number) {
+            created.push((repo.clone(), pull.number));
+        }
+    }
+    let Ok(Ok(now)) = self::head(state, id) else {
         return;
     };
-    if now.repo != *repo || now.prepare.remote_branch != head {
+    if now.repo != *repo || now.remote_branch != head {
         return;
     }
     let mut held = state.pulls();
@@ -653,9 +783,11 @@ mod tests {
     use memegit_core::github::test_server::{Reply, Seen, TestServer};
     use memegit_core::github::{Endpoints, MemoryStore, SecretStore};
     use memegit_core::oplog::OpLogEntry;
+    use memegit_core::read::pull_request::Standing;
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
 
     const TOKEN: &str = "gho_KNOWNtokenFORtests0123456789abcdef";
@@ -760,14 +892,18 @@ mod tests {
         id: RepoId,
         heard: Arc<Mutex<Vec<OpLogEntry>>>,
         store: Arc<MemoryStore>,
+        /// How many times the account read its store.
+        loads: Arc<AtomicU32>,
         /// How many times a create said its requests begin.
         told: Arc<Mutex<u32>>,
     }
 
-    /// A store the test can look into after the account owns its copy.
-    struct Shared(Arc<MemoryStore>);
+    /// A store the test can look into after the account owns its copy, counting its
+    /// reads (each would be a Keychain read in the app).
+    struct Shared(Arc<MemoryStore>, Arc<AtomicU32>);
     impl SecretStore for Shared {
         fn load(&self) -> Result<Option<String>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
             self.0.load()
         }
         fn save(&self, v: &str) -> Result<()> {
@@ -799,10 +935,11 @@ mod tests {
             Account::NotSetUp => "",
             _ => "client",
         };
+        let loads = Arc::new(AtomicU32::new(0));
         state.use_github_store(
             Endpoints::local(base),
             client,
-            Box::new(Shared(store.clone())),
+            Box::new(Shared(store.clone(), loads.clone())),
         );
         let id = state.open(&repos.work).unwrap().id;
         App {
@@ -810,6 +947,7 @@ mod tests {
             id,
             heard,
             store,
+            loads,
             told: Arc::new(Mutex::new(0)),
         }
     }
@@ -818,6 +956,7 @@ mod tests {
         PrInput {
             branch: "feature".into(),
             remote: "origin".into(),
+            remote_branch: "feature".into(),
             target: "main".into(),
             title: "Fix the radius".into(),
             body: "Why".into(),
@@ -836,8 +975,10 @@ mod tests {
             .unwrap()
     }
 
-    /// [`create`] of `input` in `a`, with what the push reported.
+    /// [`create`] of `input` in `a`, the dialog opened first (`pr_entry`), with what the
+    /// push reported.
     fn create_in(a: &App, input: PrInput) -> (Result<PrOutcome>, Vec<Progress>, Option<bool>) {
+        opened(a);
         let progress = Arc::new(Mutex::new(Vec::new()));
         let p = progress.clone();
         let mut pushed = None;
@@ -852,6 +993,17 @@ mod tests {
         ));
         let progress = progress.lock().unwrap().clone();
         (result, progress, pushed)
+    }
+
+    /// The dialog is opened in `a`: the entry is asked what it offers (the dialog, when
+    /// the account and the repository allow it).
+    fn opened(a: &App) {
+        let _ = entry(&a.state, a.id);
+    }
+
+    /// [`refreshed`]'s pull requests.
+    fn refresh(state: &AppState, id: RepoId) -> Result<Vec<OpenPull>> {
+        refreshed(state, id).map(|r| r.open)
     }
 
     fn pr_entries(a: &App) -> Vec<OpLogEntry> {
@@ -1029,6 +1181,11 @@ mod tests {
                 target: "feature".into(),
                 ..input(true)
             },
+            // The branch the push goes to is not the one the dialog named.
+            PrInput {
+                remote_branch: "trunk".into(),
+                ..input(true)
+            },
         ] {
             let (result, _, pushed) = create_in(&a, changed);
             assert_eq!(result.unwrap_err().message, CHANGED);
@@ -1102,6 +1259,7 @@ mod tests {
         repos.commit("One more");
         let local = repos.at(&["rev-parse", "feature"]);
         let a = app(&repos, Account::Signed, &server.base);
+        opened(&a);
         // Where the remote's branch is, and how many requests were made, when told.
         let told = Mutex::new(Vec::new());
         let mut pushed = None;
@@ -1444,23 +1602,24 @@ mod tests {
         for account in [Account::None, Account::NotSetUp] {
             let a = app(&repos, account, &server.base);
             let got = refreshed(&a.state, a.id).unwrap();
-            assert_eq!((got.account, got.open.len()), (PrAccount::SignIn, 0));
+            assert_eq!((got.account, got.open.len()), (Some(PrAccount::SignIn), 0));
         }
         let a = app(&repos, Account::CannotList, &server.base);
         let got = refreshed(&a.state, a.id).unwrap();
-        assert_eq!((got.account, got.open.len()), (PrAccount::ConnectAgain, 0));
+        assert_eq!(
+            (got.account, got.open.len()),
+            (Some(PrAccount::ConnectAgain), 0)
+        );
         // Neither asked GitHub.
         assert!(server.seen().is_empty());
-        // Said as well where there is no pull request to look for (HEAD detached).
+        // Where there is no pull request to look for (HEAD detached), the account is not
+        // read: not known.
         repos.at(&["checkout", "-q", "--detach"]);
-        assert_eq!(
-            refreshed(&a.state, a.id).unwrap().account,
-            PrAccount::ConnectAgain
-        );
+        assert_eq!(refreshed(&a.state, a.id).unwrap().account, None);
         repos.at(&["checkout", "-q", "feature"]);
         let a = app(&repos, Account::Signed, &server.base);
         let got = refreshed(&a.state, a.id).unwrap();
-        assert_eq!((got.account, got.open.len()), (PrAccount::Ready, 1));
+        assert_eq!((got.account, got.open.len()), (Some(PrAccount::Ready), 1));
         // Three plain values, nothing of the account's.
         assert_eq!(
             serde_json::to_value(&got).unwrap()["account"],
@@ -1475,7 +1634,7 @@ mod tests {
         let repos = Repos::new();
         let a = app(&repos, Account::Signed, &server.base);
         let got = refreshed(&a.state, a.id).unwrap();
-        assert_eq!((got.account, got.open.len()), (PrAccount::SignIn, 0));
+        assert_eq!((got.account, got.open.len()), (Some(PrAccount::SignIn), 0));
     }
 
     #[test]
@@ -1741,6 +1900,7 @@ mod tests {
         let repos = Repos::new();
         let (base, asked, release) = gated(json_reply(201, json!({ "number": 5 })));
         let a = app(&repos, Account::Signed, &base);
+        opened(&a);
         let result = rt().block_on(async {
             let create = create(&a.state, a.id, input(false), OP, |_| {}, |_| {}, || {});
             let close = async {
@@ -1784,5 +1944,288 @@ mod tests {
         assert_eq!(first.join().unwrap().unwrap(), []);
         assert!(a.state.pulls()[&a.id].open.is_empty());
         assert!(open(&a.state, a.id, 21).is_err());
+    }
+
+    #[test]
+    fn a_cancel_after_the_push_ended_stops_the_create_before_any_request() {
+        let server = TestServer::start(vec![json_reply(201, json!({ "number": 1 }))]);
+        let repos = Repos::new();
+        repos.commit("One more");
+        let a = app(&repos, Account::Signed, &server.base);
+        opened(&a);
+        // Cancel is pressed once the push has ended, before the dialog hears the
+        // requests begin.
+        let result = rt().block_on(create(
+            &a.state,
+            a.id,
+            input(true),
+            OP,
+            |_| {},
+            |ok| {
+                assert!(ok);
+                a.state.op_cancel(OP);
+            },
+            || *a.told.lock().unwrap() += 1,
+        ));
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+        assert!(server.seen().is_empty());
+        assert_eq!(*a.told.lock().unwrap(), 0);
+        // Pushed all the same, and the action's entry is written.
+        assert_eq!(repos.pushed("feature"), repos.at(&["rev-parse", "feature"]));
+        let entries = pr_entries(&a);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].exit_code, None);
+        assert_eq!(a.state.running_ops(), 0);
+    }
+
+    #[test]
+    fn the_fresh_look_compares_the_repository_the_dialog_was_opened_for() {
+        let server = TestServer::start(vec![]);
+        let repos = Repos::new();
+        repos.commit("One more");
+        let before = repos.pushed("feature");
+        let a = app(&repos, Account::Signed, &server.base);
+        let send = |a: &App| {
+            rt().block_on(create(
+                &a.state,
+                a.id,
+                input(true),
+                OP,
+                |_| {},
+                |_| panic!("no push"),
+                || panic!("no request"),
+            ))
+        };
+        // No dialog was opened for it.
+        assert_eq!(send(&a).unwrap_err().message, CHANGED);
+        // Opened for o/r; the remote's address moves to o/other meanwhile (its name and
+        // the branch's stay).
+        opened(&a);
+        repos.at(&[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/o/other.git",
+        ]);
+        assert_eq!(send(&a).unwrap_err().message, CHANGED);
+        assert!(server.seen().is_empty());
+        assert_eq!(repos.pushed("feature"), before);
+        assert!(pr_entries(&a).is_empty());
+    }
+
+    #[test]
+    fn the_refusals_that_refresh_the_chip_say_so_by_their_kind() {
+        let repos = Repos::new();
+        let refusal = |message: &str| {
+            json_reply(
+                422,
+                json!({ "message": "Validation Failed", "errors": [{ "message": message }] }),
+            )
+        };
+        for (reply, kind) in [
+            (
+                refusal("A pull request already exists for o:feature."),
+                ErrorKind::PullAlreadyOpen,
+            ),
+            (refusal("Something else"), ErrorKind::PullRefused),
+            (
+                refusal("No commits between main and feature"),
+                ErrorKind::Io,
+            ),
+        ] {
+            let server = TestServer::start(vec![reply]);
+            let a = app(&repos, Account::Signed, &server.base);
+            assert_eq!(create_in(&a, input(false)).0.unwrap_err().kind, kind);
+        }
+    }
+
+    #[test]
+    fn the_refresh_says_which_branch_and_remote_it_answered_for() {
+        let server = TestServer::start(vec![json_reply(200, json!([pull(4, "main")]))]);
+        let repos = Repos::new();
+        let a = app(&repos, Account::Signed, &server.base);
+        let got = refreshed(&a.state, a.id).unwrap();
+        assert_eq!(
+            (got.branch.as_deref(), got.remote.as_deref()),
+            (Some("feature"), Some("origin"))
+        );
+        repos.at(&["checkout", "-q", "--detach"]);
+        let got = refreshed(&a.state, a.id).unwrap();
+        assert_eq!((got.branch, got.remote), (None, None));
+    }
+
+    #[test]
+    fn a_refresh_outside_github_does_not_read_the_account() {
+        let server = TestServer::start(vec![]);
+        let repos = Repos::new();
+        repos.at(&["remote", "set-url", "origin", "git@gitlab.com:o/r.git"]);
+        let a = app(&repos, Account::Signed, &server.base);
+        let got = refreshed(&a.state, a.id).unwrap();
+        assert_eq!(got.account, None);
+        assert!(got.open.is_empty());
+        assert_eq!(a.loads.load(Ordering::SeqCst), 0);
+        assert!(server.seen().is_empty());
+        // On GitHub it is read.
+        repos.at(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
+        let server = TestServer::start(vec![json_reply(200, json!([]))]);
+        let a = app(&repos, Account::Signed, &server.base);
+        assert_eq!(
+            refreshed(&a.state, a.id).unwrap().account,
+            Some(PrAccount::Ready)
+        );
+        assert!(a.loads.load(Ordering::SeqCst) > 0);
+    }
+
+    static CREATED_OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn record_created(address: &str) -> Result<()> {
+        CREATED_OPENED.lock().unwrap().push(address.to_string());
+        Ok(())
+    }
+
+    #[test]
+    fn a_number_created_here_opens_after_a_branch_switch() {
+        let server = TestServer::start(vec![json_reply(201, json!({ "number": 12 }))]);
+        let repos = Repos::new();
+        let a = app(&repos, Account::Signed, &server.base);
+        a.state.use_opener(record_created);
+        assert!(create_in(&a, input(false)).0.is_ok());
+        repos.at(&["checkout", "-q", "main"]);
+        open(&a.state, a.id, 12).unwrap();
+        assert_eq!(
+            *CREATED_OPENED.lock().unwrap(),
+            ["https://github.com/o/r/pull/12"]
+        );
+        // Still never a number it does not hold.
+        assert!(open(&a.state, a.id, 13).is_err());
+        // Nor one made in another repository than the remote's now.
+        repos.at(&[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/o/other.git",
+        ]);
+        assert!(open(&a.state, a.id, 12).is_err());
+        assert_eq!(CREATED_OPENED.lock().unwrap().len(), 1);
+        // Forgotten with the tab.
+        repos.at(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
+        a.state.close(a.id).unwrap();
+        assert!(a.state.pr_kept().is_empty());
+    }
+
+    #[test]
+    fn people_and_labels_are_listed_capped_and_refused_as_the_other_commands() {
+        let repos = Repos::new();
+        let person = |login: &str| json!({ "login": login });
+        let label = |name: &str| json!({ "name": name, "color": "ff0000" });
+        // Success.
+        let server = TestServer::start(vec![
+            json_reply(200, json!([person("octocat"), person("mona_cat")])),
+            json_reply(200, json!([label("bug")])),
+        ]);
+        let a = app(&repos, Account::Signed, &server.base);
+        let got = people(&a.state, a.id).unwrap();
+        assert_eq!(
+            (got.entries, got.capped),
+            (vec!["octocat".to_string(), "mona_cat".to_string()], false)
+        );
+        let got = labels_of(&a.state, a.id).unwrap();
+        assert_eq!(got.entries[0].name, "bug");
+        assert!(!got.capped);
+        // The cap: ten full pages, and GitHub says there are more.
+        let page = |p: usize| {
+            let list: Vec<Value> = (0..100).map(|i| person(&format!("p{p}x{i}"))).collect();
+            with_link(json_reply(200, Value::Array(list)))
+        };
+        let server = TestServer::start((0..10).map(page).collect());
+        let a = app(&repos, Account::Signed, &server.base);
+        let got = people(&a.state, a.id).unwrap();
+        assert_eq!((got.entries.len(), got.capped), (1000, true));
+        // A failure: the design's sentence, and nothing else.
+        let server = TestServer::start(vec![
+            json_reply(500, json!({ "message": "GITHUBS_OWN_TEXT" })),
+            json_reply(500, json!({ "message": "GITHUBS_OWN_TEXT" })),
+        ]);
+        let a = app(&repos, Account::Signed, &server.base);
+        for err in [
+            people(&a.state, a.id).map(|_| ()).unwrap_err(),
+            labels_of(&a.state, a.id).map(|_| ()).unwrap_err(),
+        ] {
+            assert_eq!(err.message, "Could not reach GitHub. Try again.");
+        }
+        // A 401 drops the sign-in.
+        for call in [0, 1] {
+            let server = TestServer::start(vec![json_reply(401, json!({}))]);
+            let a = app(&repos, Account::Signed, &server.base);
+            let err = match call {
+                0 => people(&a.state, a.id).map(|_| ()).unwrap_err(),
+                _ => labels_of(&a.state, a.id).map(|_| ()).unwrap_err(),
+            };
+            assert_eq!(err.message, "Sign in to GitHub again.");
+            assert!(!a.state.github().status().connected);
+            assert_eq!(a.store.load().unwrap(), None);
+        }
+        // No account, or one without the permission: refused before any request.
+        let server = TestServer::start(vec![]);
+        for (account, sentence) in [
+            (
+                Account::None,
+                pulls::sentence(PullProblem::SignedOut, "", ""),
+            ),
+            (
+                Account::CannotList,
+                pulls::sentence(PullProblem::NotAllowed, "", ""),
+            ),
+        ] {
+            let a = app(&repos, account, &server.base);
+            assert_eq!(
+                people(&a.state, a.id).map(|_| ()).unwrap_err().message,
+                sentence
+            );
+            assert_eq!(
+                labels_of(&a.state, a.id).map(|_| ()).unwrap_err().message,
+                sentence
+            );
+        }
+        assert!(server.seen().is_empty());
+    }
+
+    /// `reply` with GitHub's sign that a next page exists.
+    fn with_link(mut reply: Reply) -> Reply {
+        reply
+            .headers
+            .push(("Link".into(), "<https://x/?page=2>; rel=\"next\"".into()));
+        reply
+    }
+
+    #[test]
+    fn asking_is_cleared_when_the_request_path_ends_early() {
+        let repos = Repos::new();
+        let server = TestServer::start(vec![]);
+        let a = app(&repos, Account::Signed, &server.base);
+        let repo = GithubRepo {
+            owner: "o".into(),
+            name: "r".into(),
+        };
+        let held = || Pulls {
+            repo: repo.clone(),
+            head: "feature".into(),
+            open: Vec::new(),
+            asking: true,
+        };
+        a.state.pulls().insert(a.id, held());
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _asking = Asking::new(&a.state, a.id, &repo, "feature");
+            panic!("the request path ends");
+        }));
+        assert!(ended.is_err());
+        assert!(!a.state.pulls()[&a.id].asking);
+        // Once disarmed (the answer was taken under the lock), it changes nothing.
+        a.state.pulls().insert(a.id, held());
+        Asking::new(&a.state, a.id, &repo, "feature").disarm();
+        assert!(a.state.pulls()[&a.id].asking);
+        // Nor does it touch what is held for another head.
+        Asking::new(&a.state, a.id, &repo, "other");
+        assert!(a.state.pulls()[&a.id].asking);
     }
 }

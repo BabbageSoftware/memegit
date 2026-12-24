@@ -150,7 +150,7 @@ export function CreatePullDialog({ bench, prepare, target, onClose }: Props) {
     if (sending.current || blocked) return;
     sending.current = true;
     setError(null);
-    const input = { branch, remote, target: into[0], title, body, draft, reviewers, assignees, labels, push };
+    const input = { branch, remote, remote_branch: remoteBranch, target: into[0], title, body, draft, reviewers, assignees, labels, push };
     createPull(repoId, input, key, (p) => alive.current && setPhase(p)).then((end) => {
       sending.current = false;
       if (!alive.current) return;

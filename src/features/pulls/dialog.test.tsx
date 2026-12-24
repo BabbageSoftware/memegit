@@ -563,6 +563,7 @@ test("pressing the button twice sends one create, with what the dialog shows", a
   expect(input).toEqual({
     branch: "main",
     remote: "origin",
+    remote_branch: "main",
     target: "develop",
     title: "Fix the invite radius default",
     body: "Body",

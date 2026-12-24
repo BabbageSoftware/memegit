@@ -559,13 +559,16 @@ export const commands = {
 	 */
 	prCreate: (id: RepoId, input: PrInput, opId: string, options?: InvokeOptions) => __TAURI_INVOKE<PrOutcome>("pr_create", { id, input, opId }, options),
 	/**
-	 * The open pull requests from repository `id`'s current branch, held for opening, and
-	 * how the account stands (no request for that). Empty, with no request, when no
-	 * account that can list is signed in, the active remote is not a GitHub repository,
-	 * HEAD is on no branch or the branch is not on the remote; empty after a `401`, which drops the sign-in. `Err` for any other failure, so
-	 * what is shown stays. While a request is in flight for the same owner, repository and
-	 * branch, no second is made and what is held now is the answer; for others, the request
-	 * is made at once, and the late answer for the old ones is dropped.
+	 * The open pull requests from repository `id`'s current branch, held for opening, the
+	 * branch and the active remote they are for, and how the account stands (no request for
+	 * that; the account is read only where the active remote is a GitHub repository and HEAD
+	 * is on a branch). Empty, with no request, when no account that can list is signed in,
+	 * the active remote is not a GitHub repository, HEAD is on no branch or the branch is not
+	 * on the remote; empty after a `401`, which drops the sign-in. `Err` for any other
+	 * failure, so what is shown stays. While a request is in flight for the same owner,
+	 * repository and branch, no second is made and what is held now is the answer; for
+	 * others, the request is made at once, and the late answer for the old ones is dropped.
+	 * Reads the repository with the small read ([`pr_head`]).
 	 */
 	prRefresh: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<PrRefresh_Serialize>("pr_refresh", { id }, options),
 	/**
@@ -1045,7 +1048,17 @@ export type ErrorKind = "NotARepo" | "BareRepo" | "GitMissing" | "GitTooOld" | "
  *  commit it stopped at, sent without the person's agreement: nothing was run. Asked,
  *  the interface sends it again with the agreement.
  */
-"ConfirmDrop";
+"ConfirmDrop" | 
+/**
+ *  GitHub refused a pull request as already open from the branch into the target: the
+ *  interface asks for the branch's open pull requests again.
+ */
+"PullAlreadyOpen" | 
+/**
+ *  GitHub refused a pull request for a reason memegit does not tell apart (Part 4's
+ *  "any other 422"): the interface asks for the branch's open pull requests again.
+ */
+"PullRefused";
 
 /**  What the interface shows of a repository's fetches. */
 export type FetchStatus = FetchStatus_Serialize | FetchStatus_Deserialize;
@@ -2032,6 +2045,11 @@ export type PrInput = {
 	branch: string,
 	/**  The active remote, as the dialog named it. */
 	remote: string,
+	/**
+	 *  The branch a push goes to on the remote, as the dialog named it (`as NAME on
+	 *  REMOTE`).
+	 */
+	remote_branch: string,
 	/**  The branch chosen in Into: one of the dialog's targets. */
 	target: string,
 	title: string,
@@ -2118,18 +2136,49 @@ export type PrPrepare_Serialize = {
 	title: string,
 };
 
-/**  What [`pr_refresh`] answers: the open pull requests, and how the account stands. */
+/**
+ *  What [`pr_refresh`] answers: the open pull requests, the branch and the active remote
+ *  they were asked for, and how the account stands.
+ */
 export type PrRefresh = PrRefresh_Serialize | PrRefresh_Deserialize;
 
-/**  What [`pr_refresh`] answers: the open pull requests, and how the account stands. */
+/**
+ *  What [`pr_refresh`] answers: the open pull requests, the branch and the active remote
+ *  they were asked for, and how the account stands.
+ */
 export type PrRefresh_Deserialize = {
-	account: PrAccount,
+	/**
+	 *  How the account stands; `None` (not known) where it was not read: the active
+	 *  remote is not a GitHub repository, or HEAD is on no branch.
+	 */
+	account?: PrAccount | null,
+	/**
+	 *  The current branch the answer is for, as the core read it; `None` where there is
+	 *  nothing to look for (as for `account`).
+	 */
+	branch?: string | null,
+	/**  The active remote the answer is for; `None` as `branch`. */
+	remote?: string | null,
 	open: OpenPull_Deserialize[],
 };
 
-/**  What [`pr_refresh`] answers: the open pull requests, and how the account stands. */
+/**
+ *  What [`pr_refresh`] answers: the open pull requests, the branch and the active remote
+ *  they were asked for, and how the account stands.
+ */
 export type PrRefresh_Serialize = {
-	account: PrAccount,
+	/**
+	 *  How the account stands; `None` (not known) where it was not read: the active
+	 *  remote is not a GitHub repository, or HEAD is on no branch.
+	 */
+	account: PrAccount | null,
+	/**
+	 *  The current branch the answer is for, as the core read it; `None` where there is
+	 *  nothing to look for (as for `account`).
+	 */
+	branch: string | null,
+	/**  The active remote the answer is for; `None` as `branch`. */
+	remote: string | null,
 	open: OpenPull_Serialize[],
 };
 

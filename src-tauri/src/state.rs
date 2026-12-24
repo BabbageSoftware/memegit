@@ -250,6 +250,9 @@ pub struct AppState {
     /// take the session lock (to see the tab is still open) while held; never taken while
     /// another `AppState` lock is held. No request is made while it is held.
     pulls: Mutex<HashMap<RepoId, Pulls>>,
+    /// What the pull request commands keep per open repository besides [`Pulls`], in
+    /// memory only. Lock order: as `pulls`, and never taken while `pulls` is held.
+    pr_kept: Mutex<HashMap<RepoId, PrKept>>,
     /// Opens a pull request's page in the browser: [`open_pull_page`] in the app; in
     /// tests, one that opens nothing unless a test puts its own in place.
     ///
@@ -276,6 +279,18 @@ pub struct Pulls {
     pub open: Vec<OpenPull>,
     /// A refresh for these three is in flight: another is not started.
     pub asking: bool,
+}
+
+/// What the pull request commands keep for one open repository besides [`Pulls`], until
+/// its tab closes.
+#[derive(Default)]
+pub struct PrKept {
+    /// The owner and repository behind the active remote when the dialog was last opened
+    /// (`pr_entry`): a create's fresh look compares it with the repository's now.
+    pub dialog: Option<GithubRepo>,
+    /// The pull requests created (or found by the recheck) in this session, each with the
+    /// owner and repository it is in: `pr_open` opens these whatever the branch is.
+    pub created: Vec<(GithubRepo, u32)>,
 }
 
 /// The open terminal sessions by their id, each with the tab it belongs to.
@@ -466,6 +481,7 @@ impl AppState {
             clone_dest: Mutex::new(None),
             github: OnceLock::new(),
             pulls: Mutex::new(HashMap::new()),
+            pr_kept: Mutex::new(HashMap::new()),
             opener: Mutex::new(OPENER),
             graphs: Mutex::new(Graphs::default()),
             graph_listener: Arc::new(OnceLock::new()),
@@ -773,6 +789,12 @@ impl AppState {
     /// The open pull requests held per repository; see [`Pulls`] for the lock's order.
     pub fn pulls(&self) -> MutexGuard<'_, HashMap<RepoId, Pulls>> {
         lock(&self.pulls)
+    }
+
+    /// What the pull request commands keep per repository; see [`PrKept`], and the field
+    /// for the lock's order.
+    pub fn pr_kept(&self) -> MutexGuard<'_, HashMap<RepoId, PrKept>> {
+        lock(&self.pr_kept)
     }
 
     /// The function that opens a pull request's page.
@@ -1198,8 +1220,8 @@ impl AppState {
     }
 
     /// Drops what is kept for tab `id` besides the session, once it has left the tabs:
-    /// its write queue, its gone mark, its pull requests and its terminal. Its watcher and graph went with
-    /// the session change. Each lock is taken alone.
+    /// its write queue, its gone mark, its pull requests and its terminal. Its watcher
+    /// and graph went with the session change. Each lock is taken alone.
     fn forget(&self, id: RepoId) {
         // A command still running keeps its queue alive until it finishes.
         self.writers
@@ -1208,6 +1230,7 @@ impl AppState {
             .remove(&id);
         lock(&self.gone).remove(&id);
         self.pulls().remove(&id);
+        self.pr_kept().remove(&id);
         self.end_terminals(id);
     }
 
