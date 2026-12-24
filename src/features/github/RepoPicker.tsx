@@ -42,7 +42,7 @@ export function RepoPicker({ onPick, onClose, returnFocus, related }: Props) {
         >
           <RepoList
             take="pick"
-            onTake={(taken) => onPick(taken.address)}
+            onTake={(taken) => taken && onPick(taken.address)}
             related={related}
             filterRef={filterInput}
             heading={(refresh) => (

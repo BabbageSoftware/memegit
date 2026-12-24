@@ -49,8 +49,9 @@ Open `~/Desktop/memegit-smoke-18/work`.
       nothing happens.
 - [ ] Click one of your repositories. Its line is marked, `YOU/NAME on GitHub` shows
       under the list, and `Name` says `origin`.
-- [ ] Type a few letters in the filter so the chosen line is hidden. It stays chosen
-      (the line under the list still names it). Clear the filter.
+- [ ] Type a few letters in the filter so the chosen line is hidden. The choice is
+      dropped: the line under the list goes and `Add remote` is disabled; Enter adds
+      nothing. Clear the filter and click the repository again.
 - [ ] Switch the address form below the list to `HTTPS`, press `URL`, then `GitHub`. The
       same repository is still chosen and `Name` still says `origin`.
 - [ ] Press `Add remote`. The dialog closes and `origin` appears under `REMOTE`. Hover it:

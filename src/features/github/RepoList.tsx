@@ -23,8 +23,9 @@
  *   the first line. No key goes past the list (Enter there would send the dialog beneath).
  * - `select` (Add remote's tab): none is chosen until a line is clicked or an arrow key
  *   moves onto one, and that choice is taken at once, as is a change of address form while
- *   one is chosen; a new filter keeps it (a line hidden by the filter stays chosen). Enter
- *   is left to the form around.
+ *   one is chosen. A filter that hides the chosen line drops the choice (`onTake(null)`), as
+ *   the picker drops its choice on a new filter: what is taken is always a line in view.
+ *   Enter is left to the form around.
  *
  * With `related` (a repository with a GitHub remote), the core is asked once, when the list
  * is first shown, for the repositories related to it (`githubRelated`: the one it was forked
@@ -67,8 +68,8 @@ const RETRYABLE = new Set(["Network", "Timeout", "RateLimited", "Other"]);
 type Props = {
   /** How a line is taken: see the file's comment. */
   take: "pick" | "select";
-  /** A repository was taken: picked (`pick`) or chosen (`select`). */
-  onTake: (taken: Taken) => void;
+  /** A repository was taken: picked (`pick`) or chosen (`select`); null when a filter hid the choice (`select`). */
+  onTake: (taken: Taken | null) => void;
   /** The repository whose related repositories are shown first; none when absent. */
   related?: RepoId;
   /** Drawn above the filter, given what `Refresh` runs. */
@@ -184,8 +185,7 @@ export function RepoList({ take, onTake, related, heading, footer, filterRef, on
   // lines' keys, and the lines drawn: with related ones, their heading first and a gap
   // before the person's own.
   const { shown, keys, rows } = useMemo(() => {
-    const needle = filter.trim().toLowerCase();
-    const matches = (r: ListedRepo) => needle === "" || `${r.owner}/${r.name}`.toLowerCase().includes(needle);
+    const matches = (r: ListedRepo) => filterMatches(r, filter);
     const near = relatedRepos.filter((r) => matches(r.repo));
     const own = repos.filter(matches);
     const rows: Row[] = [];
@@ -270,6 +270,10 @@ export function RepoList({ take, onTake, related, heading, footer, filterRef, on
         onChange={(e) => {
           setFilter(e.target.value);
           if (take === "pick") setChosen(null);
+          else if (chosen !== null && !filterMatches(chosen.repo, e.target.value)) {
+            setChosen(null);
+            onTake(null);
+          }
         }}
         className="rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent"
       />
@@ -343,6 +347,12 @@ export function RepoList({ take, onTake, related, heading, footer, filterRef, on
       </div>
     </>
   );
+}
+
+/** Whether `repo` is shown under filter `filter`: any part of `owner/name`, letter case aside. */
+function filterMatches(repo: ListedRepo, filter: string): boolean {
+  const needle = filter.trim().toLowerCase();
+  return needle === "" || `${repo.owner}/${repo.name}`.toLowerCase().includes(needle);
 }
 
 function notifyErrorOf(e: unknown) {

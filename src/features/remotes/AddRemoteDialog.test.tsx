@@ -593,8 +593,8 @@ describe("the GitHub tab", () => {
     expect(chosenLine().textContent).toBe("octocat/app on GitHub");
     fireEvent.keyDown(filter, { key: "ArrowDown" });
     expect(chosenLine().textContent).toBe("octocat/dotfiles on GitHub");
-    // A filter that hides it keeps it chosen.
-    fireEvent.change(filter, { target: { value: "service" } });
+    // A filter that still shows it keeps it chosen.
+    fireEvent.change(filter, { target: { value: "dot" } });
     expect(chosenLine().textContent).toBe("octocat/dotfiles on GitHub");
     fireEvent.change(screen.getByRole("combobox", { name: "Address form" }), { target: { value: "HTTPS" } });
     fireEvent.click(screen.getByRole("button", { name: "Add remote" }));
@@ -602,6 +602,25 @@ describe("the GitHub tab", () => {
     await flush();
     expect(commands.remoteAdd).toHaveBeenCalledWith(REPO, "origin", "https://github.com/octocat/dotfiles.git", expect.any(String));
     fireEvent.change(screen.getByRole("combobox", { name: "Address form" }), { target: { value: "SSH" } });
+  });
+
+  test("a filter that hides the chosen line drops the choice, as the picker does: Enter then adds nothing", async () => {
+    commands.remoteAdd.mockResolvedValue(null);
+    await openGithub();
+    fireEvent.click(line("octocat/app"));
+    expect((screen.getByRole("button", { name: "Add remote" }) as HTMLButtonElement).disabled).toBe(false);
+    const filter = screen.getByRole("textbox", { name: "Filter repositories" });
+    fireEvent.change(filter, { target: { value: "service" } });
+    expect(screen.queryByTestId("github-chosen")).toBeNull();
+    expect((screen.getByRole("button", { name: "Add remote" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(filter, { key: "Enter" });
+    fireEvent.submit((filter as HTMLInputElement).form!);
+    await flush();
+    await flush();
+    expect(commands.remoteAdd).not.toHaveBeenCalled();
+    // Cleared again, nothing comes back chosen.
+    fireEvent.change(filter, { target: { value: "" } });
+    expect(lines().every((l) => l.getAttribute("aria-current") === null)).toBe(true);
   });
 
   test("Name: origin when free; else the owner's login when valid and free; else empty; a typed name is kept", async () => {
@@ -703,6 +722,22 @@ describe("the GitHub tab", () => {
     expect((screen.getByRole("button", { name: "Add remote" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  test.each([
+    ["SignedOut", "GitHub no longer accepts this sign-in. Connect again.", { ...CONNECTED, connected: false, login: null, can_list: false }, "Connect to GitHub to choose from your repositories.", "Connect…"],
+    ["NoPermission", "memegit cannot list your repositories yet. Connect again in the GitHub section of Settings.", { ...CONNECTED, can_list: false }, "memegit cannot list your repositories yet.", "Connect again"],
+  ])("GitHub refusing the listing (%s): the status read again moves the tab to its sentence", async (problem, message, after, sentence, button) => {
+    commands.githubReposRead.mockResolvedValue(page([], { Failed: { problem, message } }));
+    commands.githubStatus.mockResolvedValueOnce(CONNECTED).mockResolvedValue(after);
+    await openGithub();
+    await flush();
+    expect(commands.githubStatus).toHaveBeenCalledTimes(2);
+    const panel = screen.getByRole("tabpanel");
+    expect(within(panel).getByText(sentence)).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: button })).toBeTruthy();
+    expect(within(panel).queryByRole("textbox", { name: "Filter repositories" })).toBeNull();
+    expect((within(panel).getByRole("button", { name: "Add remote" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   describe("the fork box", () => {
     test("with a GitHub remote and none of the login's: the sentence names OWNER/REPO, and Fork and add remote… closes and asks for the fork dialog for that remote", async () => {
       const onClose = vi.fn();
@@ -746,6 +781,21 @@ describe("the GitHub tab", () => {
       expect(screen.getByText("Fork bee/app on GitHub and add your fork as a remote.")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Fork and add remote…" }));
       expect(onFork).toHaveBeenLastCalledWith("b");
+    });
+
+    test("Fork and add remote… is disabled while a write runs, and the tab says which", async () => {
+      let finish = () => {};
+      const onFork = vi.fn();
+      await openGithub({ b: benchWith([{ name: "origin", address: "https://github.com/up/app.git" }]), taken: ["origin"], onFork });
+      const fork = screen.getByRole("button", { name: "Fork and add remote…" }) as HTMLButtonElement;
+      expect(fork.disabled).toBe(false);
+      act(() => void runWrite(REPO, "Fetching app", () => new Promise<void>((r) => (finish = r))));
+      expect(fork.disabled).toBe(true);
+      expect(within(screen.getByRole("tabpanel")).getByText("Wait for “Fetching app” to finish.")).toBeTruthy();
+      fireEvent.click(fork);
+      expect(onFork).not.toHaveBeenCalled();
+      await act(async () => finish());
+      expect(fork.disabled).toBe(false);
     });
 
     test("names in the sentence go through oneLine", async () => {
