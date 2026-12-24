@@ -39,6 +39,12 @@ pub enum ConflictSide {
 /// not given (the two lines of [`GIT_UNSTAGED`] on standard output).
 pub const UNSTAGED: &str = "Stage your changes or discard them, then continue.";
 
+/// Why Continue of a rebase the app started did not run: a hook or signing refused the typed
+/// message of a commit Git made, and something is staged. Continue commits the message only;
+/// Git's own continue would then make a second commit, for the staged change, with that
+/// same message.
+pub const STAGED_AT_REFUSED_MESSAGE: &str = "Continue tries again only the message you typed, not the changes you staged. Stash them first, then continue.";
+
 /// What Git prints on standard output when it refuses to continue a rebase over changes to
 /// tracked files it was not given (`git rebase --continue`, before anything else; changes
 /// inside submodules do not count), each a whole line.
@@ -116,6 +122,7 @@ impl RepoWriter {
     ///   is run and the answer is `ConfirmDrop`;
     /// - when a hook or signing refused the typed message of a commit Git made, that
     ///   message is committed again first; refused again, [`rebase_interactive::MESSAGE_REFUSED`].
+    ///   With something staged there, nothing is run: [`STAGED_AT_REFUSED_MESSAGE`].
     ///
     /// When Git refuses over unstaged changes, the error says [`UNSTAGED`] and the todo
     /// list is as it was.
@@ -141,6 +148,14 @@ impl RepoWriter {
             }
             // A run killed earlier left the app's folder where it put it: tidied first.
             rebase_interactive::tidy(turn.repo().git_dir());
+            // The amend below commits the typed message only; what is staged would become a
+            // second commit with the same message.
+            if kind == OpKind::Rebase
+                && !status.staged.is_empty()
+                && rebase_interactive::stop(turn.repo()) == rebase_interactive::Stop::MessageRefused
+            {
+                return Err(refused(STAGED_AT_REFUSED_MESSAGE));
+            }
             // Git has not made the stopped commit and nothing is staged: Git makes none,
             // and the commits squashed into it go with it, once the person agreed.
             let drops = kind == OpKind::Rebase

@@ -13,7 +13,7 @@ use memegit_core::read::rebase_list::{
 };
 use memegit_core::read::status::{OpKind, RebaseStep};
 use memegit_core::steps::{StepKind, UndoState};
-use memegit_core::write::conflict_ops::UNSTAGED;
+use memegit_core::write::conflict_ops::{STAGED_AT_REFUSED_MESSAGE, UNSTAGED};
 use memegit_core::write::rebase_interactive::MESSAGE_REFUSED;
 use memegit_core::write::rebase_interactive::{
     CHANGED, EMPTY_MESSAGE, NOTHING_LEFT, RebaseAction, RebaseLine, RebasePlan, UNCOMMITTED,
@@ -1755,18 +1755,25 @@ async fn s3_continue_with_rerere_s_resolution_staged_makes_the_commit_and_drops_
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_amend_of_a_refused_message_commits_the_message_only() {
+async fn b8_continue_at_a_refused_message_with_a_staged_change_is_refused() {
     let (repo, _) = four();
     let (writer, _) = repo.writer();
     refused_not_fast_forwarded(&repo, &writer).await;
+    let head = repo.git(&["rev-parse", "HEAD"]);
     let before = repo.git(&["rev-parse", "HEAD^{tree}"]);
     let base = repo.git(&["rev-parse", "HEAD~2"]);
     repo.write("extra.txt", b"staged at the stop\n");
     repo.git(&["add", "extra.txt"]);
     std::fs::write(repo.path().join(".git/accept"), "").unwrap();
+    // A second commit carrying the typed message would differ from the dialog: nothing runs.
+    let error = writer.op_continue(false).await.unwrap_err();
+    assert_eq!(error.message, STAGED_AT_REFUSED_MESSAGE);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(status_of(&repo).staged.len(), 1);
+    assert!(status_of(&repo).rebase_step.unwrap().message_refused);
+    // Stashed, the message alone is committed again, and the amended commit keeps its tree.
+    writer.stash_save(None).await.unwrap();
     assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
-    // The amended commit keeps its tree; the staged file stayed staged, and Git's own
-    // Continue made a commit of its own for it, as Git does.
     let amended = repo.git(&["rev-list", "--reverse", &format!("{base}..HEAD")]);
     let amended = amended.lines().nth(1).unwrap().to_string();
     assert_eq!(message(&repo, &amended), b"two typed\n");
@@ -1774,8 +1781,10 @@ async fn the_amend_of_a_refused_message_commits_the_message_only() {
         repo.git(&["rev-parse", &format!("{amended}^{{tree}}")]),
         before
     );
-    assert_eq!(commits_with(&repo, &base, "extra.txt").len(), 1);
-    assert!(!files_at(&repo, &amended).contains(&"extra.txt".to_string()));
+    assert_eq!(
+        commits_with(&repo, &base, "extra.txt"),
+        Vec::<String>::new()
+    );
 }
 
 // ----- backlog: the order of the stop's checks, a staged change at a refused stop -----
