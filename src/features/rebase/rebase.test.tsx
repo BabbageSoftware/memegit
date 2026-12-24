@@ -484,6 +484,18 @@ test("a refusal that leaves Rebase disabled gives the focus to Cancel", async ()
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
 });
 
+test("a rebase cancelled while it runs says so when the dialog unlocks", async () => {
+  let answer: (v: unknown) => void = () => {};
+  commands.rebaseInteractive.mockImplementation(() => new Promise((_, reject) => (answer = reject)));
+  await open(LIST, "main");
+  fireEvent.click(rebaseButton());
+  await settle();
+  await act(async () => answer({ kind: "Cancelled", message: "Cancelled.", detail: null }));
+  await settle();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.getByText("The rebase was cancelled. If Git had begun it, the conflict banner shows it in progress: continue or abort it there.")).toBeTruthy();
+});
+
 test("Escape asks about discarding only when a message was typed", async () => {
   const blank = { ...LIST, commits: LIST.commits.map((c, i) => (i === 2 ? { ...c, message: "\n\nAdd login form\n" } : c)) };
   await open(blank);

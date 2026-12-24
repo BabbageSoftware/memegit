@@ -61,7 +61,7 @@ When the person's Git settings name a merge tool (`merge.tool`), the editor's ba
 - It runs the person's tool on that one file through Git (`git mergetool`), without Git's question. While the tool is open the editor shows `Waiting for TOOL…` with `Stop`, and the app stays usable; no other write of the app runs in that repository until the tool closes.
 - When the tool closes, the file and the conflict list are read again. What the tool resolved is resolved; what it left is left. Nothing is marked resolved by the app on the tool's behalf.
 - `Stop` ends the tool the app started and changes nothing more.
-- Unsaved edits in the editor: the app asks before opening the tool, since the tool will write the file.
+- Unsaved edits in the editor: the app asks before opening the tool, since the tool will write the file: `The tool does not see your unsaved edits. If it resolves the file, they are lost.` When the tool resolves the file, the file is no longer conflicted and its editor closes, unsaved edits with it; `TOOL closed. Git marked FILE resolved.` is then the app's ordinary notice. When the tool leaves the file conflicted, the editor stays, edits and all, and its note says so.
 - Not shown when no tool is set. No tool is ever chosen or installed by the app.
 
 ## Rules

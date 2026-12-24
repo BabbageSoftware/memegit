@@ -146,9 +146,10 @@ git merge feature/login   # stops with three conflicted files
       (macOS started it, not memegit); close it without saving. In Terminal, `ls` shows no
       `conflict_BACKUP_…`, `_BASE_`, `_LOCAL_`, `_REMOTE_` file and no `conflict.ts.orig`.
 - [ ] Press `Open in opendiff` again. In FileMerge, choose a side for each difference,
-      save (Cmd+S) and quit FileMerge. The note reads
-      `opendiff closed. Git marked conflict.ts resolved.`; `conflict.ts` leaves the
-      conflicted files, and the editor shows what FileMerge saved. `ls` shows no backup
+      save (Cmd+S) and quit FileMerge. `conflict.ts` leaves the conflicted files and its
+      editor closes; the app's notice reads
+      `opendiff closed. Git marked conflict.ts resolved.` Open `conflict.ts` from the
+      working changes: it holds what FileMerge saved. `ls` shows no backup
       or temporary file. The step list has `Merge tool: conflict.ts`; Cmd+Z puts the file
       back with its conflict.
 - [ ] Press `Open in opendiff` once more and quit FileMerge without saving. The note reads
