@@ -497,7 +497,7 @@ export function ConflictEditor({ repoId, path, op, onClose, isConflicted }: Prop
       <p role="note" className="shrink-0 border-b border-line px-3 py-1 text-xs text-fg-muted">
         {phase.k === "unreadable" ? (
           <>
-            {phase.reason} It cannot be edited here. {takeHelp} “Mark resolved as it is” stages what the working tree
+            <span className="select-text">{phase.reason}</span> It cannot be edited here. {takeHelp} “Mark resolved as it is” stages what the working tree
             holds at this path now (its deletion, if the file is gone).
           </>
         ) : (

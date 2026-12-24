@@ -89,7 +89,7 @@ export function GithubSection({ top }: { top: boolean }) {
       ) : (
         <>
           {status.notice && (
-            <p role="alert" className="text-xs text-danger">
+            <p role="alert" className="select-text text-xs text-danger">
               {status.notice}
             </p>
           )}

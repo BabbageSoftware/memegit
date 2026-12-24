@@ -135,7 +135,7 @@ export function FlowSetupDialog({ bench, onClose }: Props) {
   const field = "rounded border border-border bg-bg px-2 py-1 font-mono text-xs outline-none focus:border-accent";
   const reason = (text: string | null) =>
     text !== null && (
-      <span role="alert" className="text-xs break-words text-danger">
+      <span role="alert" className="select-text text-xs break-words text-danger">
         {visibleText(text)}
       </span>
     );

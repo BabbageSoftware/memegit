@@ -106,7 +106,7 @@ export function FlowFinishDialog({ bench, branch, refs, onClose }: Props) {
             </p>
           )}
           {read.kind === "failed" && (
-            <p role="alert" className="text-xs break-words text-danger">
+            <p role="alert" className="select-text text-xs break-words text-danger">
               {visibleText(read.message)}
             </p>
           )}
@@ -139,7 +139,7 @@ export function FlowFinishDialog({ bench, branch, refs, onClose }: Props) {
                       )}
                     </div>
                     {"Tag" in step && step.Tag && noMessage && (
-                      <span id={messageNoteId} role="alert" className="text-xs text-danger">
+                      <span id={messageNoteId} role="alert" className="select-text text-xs text-danger">
                         A tag needs a message.
                       </span>
                     )}
@@ -156,7 +156,7 @@ export function FlowFinishDialog({ bench, branch, refs, onClose }: Props) {
                 </p>
               ))}
               {refusal !== null && (
-                <p role="alert" className="text-xs break-words text-danger">
+                <p role="alert" className="select-text text-xs break-words text-danger">
                   {visibleText(refusal)}
                 </p>
               )}

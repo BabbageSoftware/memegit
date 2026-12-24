@@ -33,7 +33,7 @@ it("a selection may start in a field, an editor, the terminal and copyable text"
     '<div class="cm-editor"><div id="t"></div></div>',
     '<div class="xterm"><div id="t"></div></div>',
     '<p class="select-text"><b id="t">x</b></p>',
-    '<p role="alert" id="t">x</p>',
+    '<p role="alert" class="select-text" id="t">x</p>',
   ])
     expect(startsAt(html), html).toBe(true);
 });
@@ -43,6 +43,18 @@ it("a selection may not start anywhere else, or on the page itself", () => {
   // What Select All with no field focused sends.
   expect(startsAt(document.body)).toBe(false);
   expect(startsAt(document)).toBe(false);
+});
+
+it("a selection may not start on a live error notice's title or buttons; it may on its message", () => {
+  // The shape of a live error card (`notify/Card.tsx`): the root is the alert, only its message and Git's output are marked.
+  const card = (t: string) =>
+    `<div role="alert"><span ${t === "mark" ? 'id="t"' : ""}>x</span><div><p ${t === "title" ? 'id="t"' : ""}>12:00 repo</p>` +
+    `<p class="select-text" ${t === "message" ? 'id="t"' : ""}>refused</p><pre class="select-text" ${t === "detail" ? 'id="t"' : ""}>git said</pre>` +
+    `<button ${t === "button" ? 'id="t"' : ""}>Show more</button></div></div>`;
+  for (const t of ["mark", "title", "button"]) expect(startsAt(card(t)), t).toBe(false);
+  for (const t of ["message", "detail"]) expect(startsAt(card(t)), t).toBe(true);
+  // An alert's text that is not marked is not selectable either.
+  expect(startsAt('<p role="alert" id="t">x</p>')).toBe(false);
 });
 
 it("a text node counts as its parent", () => {

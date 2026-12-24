@@ -164,7 +164,7 @@ export function ConnectDialog({ onConnected, onClose }: Props) {
           )}
           {shown.kind === "failed" ? (
             <>
-              <p role="alert" className="whitespace-pre-wrap break-words">
+              <p role="alert" className="select-text whitespace-pre-wrap break-words">
                 {shown.message}
               </p>
               <div className="flex justify-end">

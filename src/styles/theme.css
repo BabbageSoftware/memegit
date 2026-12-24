@@ -94,9 +94,11 @@ body {
    cursor) never shows. In the base layer: a utility (a divider's resize cursor) and the
    terminal's own stylesheet, which is outside every layer, still win. */
 @layer base {
-  /* The window selects no text; the rule at the end of this block lets text entry, the
-     editors and refusals select theirs, and the class `select-text` marks other text a
-     person may copy (`features/selection/guard.ts` keeps Select All to the same places). */
+  /* The window selects no text; the rule at the end of this block lets text entry and the
+     editors select theirs, and the class `select-text` marks other text a person may copy,
+     a refusal's among it (`features/selection/guard.ts` keeps Select All to the same
+     places). Being an alert selects nothing: a live error notice is one, and its title and
+     buttons select nothing. */
   :root {
     cursor: default;
     user-select: none;
@@ -124,13 +126,13 @@ body {
   [contenteditable="false"] * {
     cursor: default;
   }
-  /* Where text may be selected: text entry, every CodeMirror view (a read-only diff is
-     not contenteditable) and a refusal. */
+  /* Where text may be selected: text entry and every CodeMirror view. A read-only view
+     is left out of the text entry above (it is contenteditable and says aria-readonly,
+     or, set not editable, is contenteditable="false"), so `.cm-content` names it. */
   input:is(:not([type]), [type="text"], [type="search"], [type="email"], [type="url"], [type="tel"], [type="password"], [type="number"]),
   textarea,
   [contenteditable]:not([contenteditable="false"], [aria-readonly="true"]),
-  .cm-content,
-  [role="alert"] {
+  .cm-content {
     user-select: text;
     -webkit-user-select: text;
   }

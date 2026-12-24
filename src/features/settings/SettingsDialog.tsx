@@ -179,7 +179,7 @@ export function SettingsDialog({ onClose, onError }: Props) {
             From {RANGE}, newest first. Open repositories reload.
           </p>
           {limitError && (
-            <p id={`${limitId}-error`} role="alert" className="text-xs text-danger">
+            <p id={`${limitId}-error`} role="alert" className="select-text text-xs text-danger">
               Enter a whole number from {RANGE}.
             </p>
           )}
@@ -212,7 +212,7 @@ export function SettingsDialog({ onClose, onError }: Props) {
             0 turns it off. A background fetch never asks for a password and never interrupts what you are doing.
           </p>
           {secondsError && (
-            <p id={`${autoFetchId}-error`} role="alert" className="text-xs text-danger">
+            <p id={`${autoFetchId}-error`} role="alert" className="select-text text-xs text-danger">
               Enter a whole number of seconds: 0, or from 10 to 3600.
             </p>
           )}

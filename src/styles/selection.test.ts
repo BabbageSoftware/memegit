@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import { TEXT_ENTRY } from "../features/menu/contextGuard";
 
 const css = readFileSync(resolve(__dirname, "theme.css"), "utf8");
@@ -49,10 +49,53 @@ it("the window selects no text", () => {
   expect(decl(":root", "-webkit-user-select")).toBe("none");
 });
 
-it("text entry, editors and refusals select text", () => {
+it("text entry and editors select text; a refusal by its own mark, not by being an alert", () => {
   const rule = ruleWith("user-select", "text");
   expect(sets(rule.body, "-webkit-user-select", "text")).toBe(true);
   expect(rule.body).not.toMatch(/cursor/);
   const sel = rule.selector;
-  for (const part of [TEXT_ENTRY, ".cm-content", '[role="alert"]']) expect(normal(sel)).toContain(normal(part));
+  for (const part of [TEXT_ENTRY, ".cm-content"]) expect(normal(sel)).toContain(normal(part));
+  // A live error notice is an alert: its title and buttons select nothing.
+  expect(sel).not.toMatch(/alert/);
+});
+
+/**
+ * Every opening tag in the interface's sources that can be an alert (`role="alert"`, or a
+ * `role={…}` naming `"alert"`), with its file. Read from the sources, as rendering every
+ * dialog in its failed state is not practical; a tag is read from its `<` to the `>` that
+ * closes it outside braces and quotes.
+ */
+function alertTags(): { file: string; tag: string }[] {
+  const root = resolve(__dirname, "..");
+  const files = (readdirSync(root, { recursive: true }) as string[]).filter((f) => f.endsWith(".tsx") && !/\.test\.tsx$/.test(f));
+  const found: { file: string; tag: string }[] = [];
+  for (const file of files) {
+    const src = readFileSync(resolve(root, file), "utf8");
+    for (const m of src.matchAll(/role=(?:"alert"|\{[^}]*"alert")/g)) {
+      const start = src.lastIndexOf("<", m.index);
+      let depth = 0;
+      let quote: string | null = null;
+      let end = start + 1;
+      for (; end < src.length; end++) {
+        const c = src[end];
+        if (quote) {
+          if (c === quote) quote = null;
+        } else if (c === '"' || c === "'" || c === "`") quote = c;
+        else if (c === "{") depth++;
+        else if (c === "}") depth--;
+        else if (c === ">" && depth === 0) break;
+      }
+      found.push({ file: file.split(sep).join("/"), tag: src.slice(start, end + 1) });
+    }
+  }
+  return found;
+}
+
+it("every alert but the notice card carries `select-text` itself", () => {
+  const tags = alertTags();
+  // The card's root is the alert; its message and Git's output carry their own mark (`notify/Card.tsx`).
+  expect(tags.filter((t) => t.file === "features/notify/Card.tsx")).toHaveLength(1);
+  const others = tags.filter((t) => t.file !== "features/notify/Card.tsx");
+  expect(others.length).toBeGreaterThan(0);
+  for (const t of others) expect(t.tag, t.file).toMatch(/className=[^>]*\bselect-text\b/);
 });

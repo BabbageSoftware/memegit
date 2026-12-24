@@ -305,6 +305,16 @@ test("a file the editor cannot show offers taking a side and says what it does",
   expect(commands.conflictTake).toHaveBeenCalledWith(1, "img.png", "Theirs", expect.any(String));
 });
 
+test("the core's reason a file cannot be edited here is marked `select-text`, the help around it is not", async () => {
+  const reason = "\"img.png\" is a binary file and cannot be edited as text.";
+  commands.fileRead.mockRejectedValue({ kind: "Io", message: reason, detail: null });
+  render(<ConflictEditor repoId={1} path="img.png" op="Rebase" onClose={() => {}} />);
+  await settle();
+  const marked = screen.getByText(reason);
+  expect(marked.classList.contains("select-text")).toBe(true);
+  expect(marked.closest("[role=note]")?.classList.contains("select-text")).toBe(false);
+});
+
 async function emitChanged(scopes: string[]) {
   await act(async () => {
     for (const l of listeners.map.get("changed") ?? []) l({ payload: { id: 1, scopes } });

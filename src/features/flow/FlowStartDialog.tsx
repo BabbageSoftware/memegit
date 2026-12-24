@@ -112,7 +112,7 @@ export function FlowStartDialog({ bench, flow: kind, onClose }: Props) {
               </span>
             )}
             {said !== null && (
-              <span role="alert" className="text-xs break-words text-danger">
+              <span role="alert" className="select-text text-xs break-words text-danger">
                 {visibleText(said)}
               </span>
             )}

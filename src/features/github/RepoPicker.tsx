@@ -204,7 +204,7 @@ export function RepoPicker({ onPick, onClose, returnFocus }: Props) {
           <div ref={scroller} className="relative h-72 overflow-y-auto rounded border border-border">
             {failed ? (
               <div className="flex flex-col items-start gap-2 p-2">
-                <p role="alert" className="text-xs break-words text-danger">
+                <p role="alert" className="select-text text-xs break-words text-danger">
                   {failed.message}
                 </p>
                 {RETRYABLE.has(failed.problem) && (
