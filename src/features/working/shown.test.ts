@@ -34,9 +34,9 @@ describe("rowShown", () => {
 describe("leavesForHead", () => {
   /** Clean, idle, nothing selected: the selection may leave the working changes. */
   const REST: RowFacts = { ...QUIET, nothingSelected: true };
-  const MOMENTS = ["firstStatus", "becameClean", "committed"] as const;
+  const MOMENTS = ["firstStatus", "becameClean", "committed", "dropped"] as const;
 
-  test("true at each of the three moments with a clean, idle tree, nothing selected and a HEAD commit", () => {
+  test("true at each of the four moments with a clean, idle tree, nothing selected and a HEAD commit", () => {
     for (const m of MOMENTS) expect(leavesForHead(REST, m, HEAD)).toBe(true);
   });
 
@@ -52,6 +52,14 @@ describe("leavesForHead", () => {
       expect(leavesForHead(REST, m, null)).toBe(false);
       expect(leavesForHead({ ...REST, statusRead: false }, m, HEAD)).toBe(false);
     }
+  });
+
+  test("dropped: the graph dropped the selection; HEAD's commit on a clean, idle tree, else none", () => {
+    // The caller passes the facts as they are once the drop has taken the selection away.
+    expect(leavesForHead(REST, "dropped", HEAD)).toBe(true);
+    expect(leavesForHead({ ...REST, files: 2 }, "dropped", HEAD)).toBe(false);
+    expect(leavesForHead({ ...REST, operation: true }, "dropped", HEAD)).toBe(false);
+    expect(leavesForHead(REST, "dropped", null)).toBe(false);
   });
 
   test("false at any other moment", () => {

@@ -44,7 +44,9 @@
  * files, an operation in progress, a drag that offers it, or no commit selected; held as it
  * was while a menu is open. While it is not, Up from the graph's first row stays in the
  * graph, and the sentence of an action about to be chosen is shown in the graph's heading
- * line. The menu of the commit HEAD points at offers `Amend last commit…`.
+ * line. The menu of the commit HEAD points at offers `Amend last commit…`. A selected commit
+ * the graph drops (no longer in the history) gives way to HEAD's commit on a clean, idle
+ * tree, else to none; HEAD's commit itself is kept until the references read says HEAD moved.
  */
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
@@ -149,8 +151,13 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   runNow.current = run;
   const [left, setLeftWidth] = useState(initial.left);
   const [right, setRightWidth] = useState(initial.right);
+  // HEAD's commit the graph dropped while the references last read still named it HEAD: kept
+  // selected, and decided again when the references are next read (any other selection
+  // change forgets it).
+  const keptDrop = useRef<string | null>(null);
   /** Selects one commit (or none); a run that commit does not anchor goes. */
   const setSelectedOid = (oid: string | null) => {
+    keptDrop.current = null;
     saveView(repoId, { selectedOid: oid });
     setSelected(oid);
     if (runNow.current !== null && runNow.current.anchor !== oid) {
@@ -287,6 +294,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   // reading what is current when called.
   const context = useMemo<WorkspaceContext>(() => {
     const selectNone = () => {
+      keptDrop.current = null;
       saveView(repoId, { selectedOid: null });
       setSelected(null);
       runNow.current = null;
@@ -367,6 +375,9 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   function takeRefs(r: Refs_Serialize) {
     refsNow.current = r;
     setRefsShown(r);
+    // The graph dropped HEAD's commit before this read: if HEAD has moved, the drop stands.
+    const kept = keptDrop.current;
+    if (kept !== null && kept === selectedNow.current && kept !== headOid(r)) setSelectedOid(row.afterDrop(headOid(r)));
     // A change of the priority list (here or in another tab) comes as a references change.
     void loadPriority(repoId);
     for (const w of watches.current) {
@@ -431,7 +442,8 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
   useDropTarget(repoId, bench, workingRow, (source, at, x, y) => setMenu({ kind: "Drop", source, at, x, y }));
 
   // Whether the working row is in the layout: held while any menu here is open.
-  const rowShown = useWorkingRow({ repoId, active: gone === false, selectedOid, menuOpen: menu !== null, refs: refsShown, select: setSelectedOid, onError });
+  const row = useWorkingRow({ repoId, active: gone === false, selectedOid, menuOpen: menu !== null, refs: refsShown, select: setSelectedOid, onError });
+  const rowShown = row.shown;
 
   // Measurement mode only: after the scripted scroll, time the 2,000-line diff.
   useEffect(
@@ -553,10 +565,17 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
               repoId={repoId}
               selectedOid={selectedOid}
               onSelect={(oid) => {
-                // The graph drops a selection it has no row for; HEAD's commit stays selected
-                // all the same, its details shown (spec, Part 4).
-                if (oid === null && selectedNow.current !== null && selectedNow.current === headOid(refsNow.current)) return;
-                setSelectedOid(oid);
+                if (oid !== null) return setSelectedOid(oid);
+                // The graph drops a selection it has no row for. HEAD's commit, as the
+                // references last read say, stays selected all the same, its details shown
+                // (spec, Part 4); the next references read decides again. Any other goes for
+                // HEAD's commit on a clean, idle tree, else none (`afterDrop`).
+                const head = headOid(refsNow.current);
+                if (selectedNow.current !== null && selectedNow.current === head) {
+                  keptDrop.current = head;
+                  return;
+                }
+                setSelectedOid(row.afterDrop(head));
               }}
               run={run}
               onRun={takeRun}

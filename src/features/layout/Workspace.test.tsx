@@ -1924,6 +1924,92 @@ describe("the working row steps aside (spec, Part 4)", () => {
     fireEvent.pointerDown(document.body);
   });
 
+  describe("HEAD's commit selected, then HEAD moves (a reset outside the app)", () => {
+    const NEW_HEAD = oidOf(1);
+    /** The graph answers: generation 1, where the old HEAD commit is no longer; complete. */
+    async function graphAnswers() {
+      commands.graphLen.mockResolvedValue({ generation: 1, known: 100_000, complete: true });
+      commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+        Promise.resolve({ generation: 1, rows: Array.from({ length: end - start }, (_, i) => row(start + i + 1)) }),
+      );
+      commands.graphIndexOf.mockImplementation((_id: number, oid: string) =>
+        Promise.resolve({ generation: 1, index: oid === HEAD ? null : Number(oid) - 1 }),
+      );
+      await emit("progress", { id: 7, generation: 1, known: 100_000, complete: true, truncated: false, scope: "All", limit: 100_000, email: null });
+      await frame();
+      await frame();
+      await act(async () => {});
+    }
+    /** The references answer: HEAD is `head`. */
+    async function refsAnswer(head = refsAt({ Branch: "main" }, 1)) {
+      commands.refsList.mockResolvedValue(head);
+      await emit("changed", { id: 7, scopes: ["Refs"] });
+      await act(async () => {});
+      await act(async () => {});
+    }
+    const detailsOf = (oid: string) => commands.commitDetails.mock.calls.filter((c) => c[1] === oid).length;
+
+    test("the graph answers first, then the references: the new HEAD commit is selected, once", async () => {
+      await open();
+      expect(selected()).toBe(HEAD);
+      await graphAnswers();
+      expect(selected()).toBe(HEAD);
+      await refsAnswer();
+      expect(selected()).toBe(NEW_HEAD);
+      expect(rowButton()).toBeNull();
+      expect(await screen.findByText("message of 1")).toBeTruthy();
+      expect(detailsOf(NEW_HEAD)).toBe(1);
+    });
+
+    test("the references answer first, then the graph: the new HEAD commit is selected, once", async () => {
+      await open();
+      expect(selected()).toBe(HEAD);
+      await refsAnswer();
+      expect(selected()).toBe(HEAD);
+      await graphAnswers();
+      expect(selected()).toBe(NEW_HEAD);
+      expect(rowButton()).toBeNull();
+      expect(await screen.findByText("message of 1")).toBeTruthy();
+      expect(detailsOf(NEW_HEAD)).toBe(1);
+    });
+
+    test("with files in the tree, in either order, no commit is selected and the row is shown", async () => {
+      for (const graphFirst of [true, false]) {
+        cleanup();
+        resetViews();
+        commands.graphLen.mockResolvedValue({ generation: 0, known: 100_000, complete: true });
+        commands.graphRows.mockImplementation((_id: number, start: number, end: number) =>
+          Promise.resolve({ generation: 0, rows: Array.from({ length: end - start }, (_, i) => row(start + i)) }),
+        );
+        commands.graphIndexOf.mockImplementation((_id: number, oid: string) => Promise.resolve({ generation: 0, index: Number(oid) }));
+        commands.refsList.mockResolvedValue(refsAt({ Branch: "main" }));
+        commands.status.mockResolvedValue(DIRTY);
+        await open();
+        fireEvent.click(graph(), { clientX: 400, clientY: at(0) });
+        await frame();
+        expect(selected()).toBe(HEAD);
+        if (graphFirst) {
+          await graphAnswers();
+          await refsAnswer();
+        } else {
+          await refsAnswer();
+          await graphAnswers();
+        }
+        expect(selected()).toBeNull();
+        expect(rowButton()!.getAttribute("aria-label")).toBe("Working changes: 1 changed");
+      }
+    });
+
+    test("HEAD left with no commit (an empty branch): no commit is selected", async () => {
+      await open();
+      expect(selected()).toBe(HEAD);
+      await graphAnswers();
+      await refsAnswer({ ...refsAt({ Unborn: "main" }), locals: [] });
+      expect(selected()).toBeNull();
+      expect(rowButton()!.textContent).toContain("No changes");
+    });
+  });
+
   test("Up from the graph's first row focuses the row only when it is shown", async () => {
     await open();
     expect(selected()).toBe(HEAD);

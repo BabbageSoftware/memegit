@@ -18,10 +18,15 @@ export type RowFacts = {
   nothingSelected: boolean;
 };
 
-/** A moment at which the selection may leave the working changes for HEAD's commit. */
-export type LeaveMoment = "firstStatus" | "becameClean" | "committed";
+/**
+ * A moment at which the selection may leave the working changes for HEAD's commit. At
+ * `dropped` the graph has dropped the selected commit, no longer in the history (a reset, a
+ * rebase, an amend outside the app), and nobody asked for the working changes: the facts are
+ * those once the drop has taken the selection away.
+ */
+export type LeaveMoment = "firstStatus" | "becameClean" | "committed" | "dropped";
 
-const MOMENTS: ReadonlySet<string> = new Set<LeaveMoment>(["firstStatus", "becameClean", "committed"]);
+const MOMENTS: ReadonlySet<string> = new Set<LeaveMoment>(["firstStatus", "becameClean", "committed", "dropped"]);
 
 /** The spec's Part 4 rule: the first status read, and any of files, an operation, a drag that offers the row, no commit selected. */
 export function rowShown(f: RowFacts): boolean {
@@ -33,7 +38,7 @@ export function atRest(f: RowFacts): boolean {
   return f.statusRead && f.files === 0 && !f.operation && f.nothingSelected;
 }
 
-/** Whether the selection leaves the working changes for HEAD's commit now: clean, idle, nothing selected, a HEAD commit exists, and `moment` is one of the three. */
+/** Whether the selection leaves the working changes for HEAD's commit now: clean, idle, nothing selected, a HEAD commit exists, and `moment` is one of the four. */
 export function leavesForHead(f: RowFacts, moment: LeaveMoment, headOid: string | null): boolean {
   return MOMENTS.has(moment) && headOid !== null && atRest(f);
 }

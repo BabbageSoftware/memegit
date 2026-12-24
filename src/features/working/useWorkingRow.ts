@@ -7,13 +7,16 @@
  * menu opened and brought up to date when it closes, so no row appears or disappears under
  * a menu; a drag's row therefore stays through its drop menu.
  *
- * The selection moves to HEAD's commit, by id and with no scroll, only at three moments and
+ * The selection moves to HEAD's commit, by id and with no scroll, only at four moments and
  * only when `leavesForHead` says so:
  * - the first status of an opened repository (once per repository while the app runs, not
  *   on every return to its tab), with HEAD as the first references read gives it;
  * - the status going from files to none;
  * - a commit or an amend succeeding, as the core's timeline says (its newest step a
  *   `Commit` or `Amend` that succeeded).
+ * - the graph dropping the selected commit, no longer in the history (`afterDrop`, which the
+ *   workspace calls with HEAD as the references just read give it): HEAD's commit on a
+ *   clean, idle tree, else none.
  * For the last two HEAD is read again from the core when the moment comes, so a commit made
  * just before is never missed for a references read still on its way. One read at a time;
  * its answer moves the selection only if the tree is still clean and idle with nothing
@@ -57,8 +60,15 @@ const FILES = 2;
 const OPERATION = 4;
 const factsOf = (s: Status) => READ | (filesOf(s) > 0 ? FILES : 0) | (s.in_progress !== null ? OPERATION : 0);
 
-/** Whether the working row is in the layout now. */
-export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, select, onError }: Options): boolean {
+type WorkingRowState = {
+  /** The row is in the layout now. */
+  shown: boolean;
+  /** The graph dropped the selected commit: what to select now, given HEAD's commit (null: none). */
+  afterDrop: (head: string | null) => string | null;
+};
+
+/** Whether the working row is in the layout now, and what the selection becomes when the graph drops it. */
+export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, select, onError }: Options): WorkingRowState {
   // The status, once the view is shown, kept as the row's three facts: a status that changes
   // none of them (3 files to 4) renders nothing here. The status itself is in a ref, for
   // the moments; a drag renders here only when it starts or stops offering the row, and a
@@ -158,5 +168,7 @@ export function useWorkingRow({ repoId, active, selectedOid, menuOpen, refs, sel
     });
   }, [active, repoId]);
 
-  return menuOpen ? held : live;
+  const afterDrop = useRef((head: string | null) => (leavesForHead({ ...factsNow.current, nothingSelected: true }, "dropped", head) ? head : null)).current;
+
+  return { shown: menuOpen ? held : live, afterDrop };
 }
