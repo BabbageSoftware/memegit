@@ -73,8 +73,9 @@ pub struct RebaseCommit {
     pub subject: String,
     /// The whole message, as stored (bytes that are not UTF-8 replaced).
     pub message: String,
-    /// Whether the message as stored is UTF-8: when it is not, `message` is not its bytes,
-    /// and a message typed from it is saved as UTF-8.
+    /// Whether the message is stored as UTF-8: valid UTF-8 with no `encoding` header, or
+    /// one that names UTF-8. When it is not, `message` is not its bytes; the commit can be
+    /// picked, moved, dropped or fixed up, not reworded or joined.
     pub utf8: bool,
     /// The first remote-tracking branch, in the order of [`RebaseList::published_on`],
     /// that reaches this commit; `None` when none does.
@@ -259,6 +260,20 @@ pub(crate) fn look(repo: &Repo, from: &RebaseFrom) -> Result<Look> {
     })
 }
 
+/// The `encoding` header of `commit`, unless it names UTF-8.
+pub(crate) fn encoding(commit: &gix::Commit<'_>) -> Option<String> {
+    let decoded = commit.decode().ok()?;
+    let name = lossy(decoded.encoding?);
+    let utf8 = name.eq_ignore_ascii_case("utf-8") || name.eq_ignore_ascii_case("utf8");
+    (!utf8).then_some(name)
+}
+
+/// Whether `commit`'s message is stored as UTF-8: valid UTF-8, and no `encoding` header
+/// other than UTF-8.
+pub(crate) fn stored_as_utf8(commit: &gix::Commit<'_>) -> bool {
+    std::str::from_utf8(commit.message_raw_sloppy()).is_ok() && encoding(commit).is_none()
+}
+
 /// Whether `commit` is reachable from `tip`, walking from `tip` only over the commits dated
 /// no earlier than [`CLOCK_SKEW_SECONDS`] before it.
 fn on_branch(gix: &gix::Repository, tip: ObjectId, commit: ObjectId) -> Result<bool> {
@@ -302,7 +317,7 @@ fn describe(gix: &gix::Repository, look: &Look) -> Result<Vec<RebaseCommit>> {
             short_id: id.to_hex_with_len(7).to_string(),
             subject,
             message: lossy(message),
-            utf8: std::str::from_utf8(message).is_ok(),
+            utf8: stored_as_utf8(&commit),
             remote: None,
         });
     }

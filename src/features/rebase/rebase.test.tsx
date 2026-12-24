@@ -270,19 +270,16 @@ test("Rebase stays open, showing it works, until the core answers; a refusal sho
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-test("a joined field loses its leading blank lines when it loses the focus; a lone reword keeps them", async () => {
+test("a joined field never shows a leading blank line; a lone reword keeps them", async () => {
   commands.rebaseInteractive.mockResolvedValue("Done");
   await open();
   fireEvent.change(within(rows()[1]).getByRole("combobox"), { target: { value: "Squash" } });
   const joined = screen.getByRole("textbox", { name: "Joined message for bbbbbbb" }) as HTMLTextAreaElement;
   fireEvent.change(joined, { target: { value: "\n \nBoth\n" } });
-  expect(joined.value).toBe("\n \nBoth\n");
-  fireEvent.blur(joined);
   expect(joined.value).toBe("Both\n");
   fireEvent.change(within(rows()[3]).getByRole("combobox"), { target: { value: "Reword" } });
   const lone = screen.getByRole("textbox", { name: "New message for aaaaaaa" }) as HTMLTextAreaElement;
   fireEvent.change(lone, { target: { value: "\n\nLone\n" } });
-  fireEvent.blur(lone);
   expect(lone.value).toBe("\n\nLone\n");
   fireEvent.click(rebaseButton());
   await settle();
@@ -292,10 +289,72 @@ test("a joined field loses its leading blank lines when it loses the focus; a lo
   expect(plan.branch).toBe("feature/login");
 });
 
-test("a message that is not UTF-8 is said so above its field", async () => {
-  await open({ ...LIST, commits: LIST.commits.map((c, i) => (i === 2 ? { ...c, utf8: false } : c)) });
+test("a commit whose message is not stored as UTF-8 cannot be reworded or joined, and says Git re-encodes it", async () => {
+  await open({ ...LIST, commits: LIST.commits.map((c, i) => (i === 2 ? { ...c, utf8: false } : c)) }, "main");
+  const reason = "This commit's message is not stored as UTF-8. It can be picked, moved or dropped, not reworded or joined.";
+  const select = within(rows()[2]).getByRole("combobox") as HTMLSelectElement;
+  const option = (s: HTMLSelectElement, v: string) => [...s.options].find((o) => o.value === v)!;
+  expect(option(select, "Reword").disabled).toBe(true);
+  expect(option(select, "Reword").title).toBe(reason);
+  expect(option(select, "Squash").disabled).toBe(true);
+  expect(option(select, "Fixup").disabled).toBe(false);
+  expect(option(within(rows()[1]).getByRole("combobox") as HTMLSelectElement, "Squash").disabled).toBe(true);
+  rows()[2].focus();
+  key(rows()[2], "r");
+  expect(select.value).toBe("Pick");
+  expect(screen.getByText("Git saves this message as UTF-8 when it rewrites the commit.")).toBeTruthy();
+  expect(screen.queryByText("This message is not UTF-8. Editing it saves it as UTF-8.")).toBeNull();
+});
+
+test("while Rebasing… shows, nothing in the dialog can change and nothing closes it but the answer", async () => {
+  let answer: (v: unknown) => void = () => {};
+  commands.rebaseInteractive.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  await open();
   fireEvent.change(within(rows()[2]).getByRole("combobox"), { target: { value: "Reword" } });
-  expect(screen.getByText("This message is not UTF-8. Editing it saves it as UTF-8.")).toBeTruthy();
+  fireEvent.change(screen.getByRole("textbox", { name: "New message for bbbbbbb" }), { target: { value: "Typed\n" } });
+  fireEvent.click(rebaseButton());
+  await settle();
+  expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(rows().every((r) => (within(r).getByRole("combobox") as HTMLSelectElement).disabled)).toBe(true);
+  expect((screen.getByRole("textbox", { name: "New message for bbbbbbb" }) as HTMLTextAreaElement).readOnly).toBe(true);
+  key(document.activeElement ?? document.body, "Escape");
+  rows()[0].focus();
+  key(rows()[0], "d");
+  key(rows()[0], "ArrowDown", { altKey: true });
+  fireEvent.pointerDown(rows()[3].querySelector("[title='Drag to move']")!, { pointerId: 1, clientY: 100 });
+  fireEvent.pointerUp(theList(), { pointerId: 1 });
+  await settle();
+  expect(confirmMock).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(rows().map((r) => within(r).getByText(/^[a-d]{7}$/).textContent)).toEqual(["ddddddd", "ccccccc", "bbbbbbb", "aaaaaaa"]);
+  expect((within(rows()[0]).getByRole("combobox") as HTMLSelectElement).value).toBe("Pick");
+  await act(async () => answer("Done"));
+  await settle();
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("Continue of a commit resolved to no change asks first when commits are squashed into it", async () => {
+  const { cont } = await import("../conflicts/finish");
+  const stop = subscribeStatus(1, { status: () => {} });
+  commands.status.mockResolvedValue({ staged: [], unstaged: [], conflicted: [], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: true } });
+  refreshStatus(1);
+  await settle();
+  confirmMock.mockResolvedValueOnce(false);
+  cont(1, "Rebase");
+  await settle();
+  expect(confirmMock).toHaveBeenCalledTimes(1);
+  expect((confirmMock.mock.calls[0] as unknown as [{ body: string }])[0].body).toBe("Nothing is left of this commit. Continuing drops it and the commits squashed into it.");
+  expect(commands.opContinue).not.toHaveBeenCalled();
+  // Something staged: Git makes the commit; Continue runs at once.
+  confirmMock.mockClear();
+  commands.status.mockResolvedValue({ staged: [{ path: "a", old_path: null, kind: "Modified" }], unstaged: [], conflicted: [], in_progress: "Rebase", rebase_step: { number: 2, total: 4, drops_joined: true } });
+  refreshStatus(1);
+  await settle();
+  cont(1, "Rebase");
+  await settle();
+  expect(confirmMock).not.toHaveBeenCalled();
+  expect(commands.opContinue).toHaveBeenCalledTimes(1);
+  stop();
 });
 
 test("a drag measures the lines once, when it starts", async () => {

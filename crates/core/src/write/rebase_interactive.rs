@@ -119,6 +119,8 @@ pub const CHANGED: &str = "The branch changed since you opened this. Open it aga
 pub const UNCOMMITTED: &str = "Commit or stash your changes first.";
 /// Refused when every line is `Drop`.
 pub const NOTHING_LEFT: &str = "Nothing would be left.";
+/// Refused when a commit whose message is not stored as UTF-8 is to be reworded or joined.
+pub const NOT_UTF8: &str = "This commit's message is not stored as UTF-8. It can be picked, moved or dropped, not reworded or joined.";
 /// Refused when a new message is empty.
 pub const EMPTY_MESSAGE: &str = "A reworded or squashed commit needs a message.";
 
@@ -284,6 +286,24 @@ fn prepare(repo: &Repo, plan: &RebasePlan) -> Result<Prepared> {
     }
 
     let gix = repo.gix_for_read()?;
+    // A message that is not stored as UTF-8 is never reworded, squashed or squashed into:
+    // the app would have to hand Git bytes it cannot read.
+    let utf8 = |id: &ObjectId| -> Result<bool> {
+        let commit = gix
+            .find_commit(*id)
+            .map_err(|e| crate::read::read_error("Could not read a commit.", e))?;
+        Ok(rebase_list::stored_as_utf8(&commit))
+    };
+    for (i, (id, line)) in lines.iter().enumerate() {
+        let squashed = joined_into[i]
+            .iter()
+            .any(|j| lines[*j].1.action == RebaseAction::Squash);
+        let joins_or_rewords =
+            matches!(line.action, RebaseAction::Reword | RebaseAction::Squash) || squashed;
+        if joins_or_rewords && !utf8(id)? {
+            return Err(refused(NOT_UTF8));
+        }
+    }
     let mut todo = String::new();
     let mut messages = Vec::new();
     for (i, (id, line)) in lines.iter().enumerate() {
@@ -520,29 +540,28 @@ pub(crate) fn forget_leftover(git_dir: &Path) {
 
 /// What a continue or skip of a stopped rebase the app started is given, so Git keeps the
 /// messages the dialog showed; nothing for any other operation. Writes the message the
-/// stopped commit must keep; the returned guard removes that file once the command ends.
+/// stopped commit must keep; the returned [`Finishing`] removes that file once the command
+/// ends.
 ///
-/// For a skip (`skip`) of a commit others are joined into, the `fixup` lines that follow
-/// it in Git's todo list become `drop` lines first ([`joined_after_stop`]).
-pub(crate) fn finishing(
-    repo: &Repo,
-    kind: OpKind,
-    skip: bool,
-    cmd: &mut GitCmd,
-) -> Option<MessageFile> {
+/// When the stopped commit goes (`goes`: a skip, or a continue with nothing staged, where
+/// Git makes no commit), the `fixup` lines joined into it in Git's todo list become `drop`
+/// lines first ([`joined_after_stop`]); [`Finishing::ran`] keeps them only when the command
+/// ran, and puts the list back otherwise.
+pub(crate) fn finishing(repo: &Repo, kind: OpKind, goes: bool, cmd: &mut GitCmd) -> Finishing {
+    let mut finish = Finishing::default();
     let git_dir = repo.git_dir();
     tidy(git_dir);
     if kind != OpKind::Rebase {
-        return None;
+        return finish;
     }
     let rebase = git_dir.join("rebase-merge");
     let kept = rebase.join(KEPT);
     if !kept.is_dir() {
-        return None;
+        return finish;
     }
     let done = rebase.join("done");
     let (Ok(kept_text), Ok(done_text)) = (path_text(&kept), path_text(&done)) else {
-        return None;
+        return finish;
     };
     cmd.config = steering_config();
     cmd.hide_subjects = true;
@@ -551,25 +570,127 @@ pub(crate) fn finishing(
         (MESSAGES_VAR.into(), kept_text),
         (DONE_VAR.into(), done_text),
     ];
-    if skip {
-        drop_joined_after_stop(git_dir);
-        return None;
+    if goes {
+        finish.todo = drop_joined_after_stop(git_dir);
     }
-    let (command, id) = current_line(&done)?;
+    finish.message = message_for_stop(repo, &rebase, &kept);
+    finish
+}
+
+/// Writes the message the stopped commit keeps when no typed one is there: its own for a
+/// `pick` (as Git saves it: see [`as_git_saves`]), the joined commit's for a `fixup`.
+fn message_for_stop(repo: &Repo, rebase: &Path, kept: &Path) -> Option<MessageFile> {
+    let (command, id) = current_line(&rebase.join("done"))?;
     let file = kept.join(id.to_string());
     if file.exists() {
         return None;
     }
     let gix = repo.gix_for_read().ok()?;
-    let source = match command.as_str() {
-        "pick" | "p" => id,
-        "fixup" | "f" | "squash" | "s" => gix.head_id().ok()?.detach(),
+    let bytes = match command.as_str() {
+        "pick" | "p" => {
+            let commit = gix.find_commit(id).ok()?;
+            as_git_saves(&commit, rebase)?
+        }
+        // HEAD is a commit Git made in this rebase: its message is UTF-8 already.
+        "fixup" | "f" | "squash" | "s" => {
+            let commit = gix.find_commit(gix.head_id().ok()?.detach()).ok()?;
+            commit.message_raw_sloppy().to_vec()
+        }
         _ => return None,
     };
-    let commit = gix.find_commit(source).ok()?;
-    let bytes = commit.message_raw_sloppy().to_vec();
     platform::write_private_file(&file, &bytes).ok()?;
     Some(MessageFile(file))
+}
+
+/// The message of `commit` as Git saves it when it rewrites the commit, so that what the
+/// app hands Git is UTF-8: its bytes when they are UTF-8; with an `encoding` header, the
+/// text Git converted for the stop (`rebase-merge/message`, without the conflict list Git
+/// adds to it); otherwise each byte that is not part of UTF-8 read as Latin-1, as Git
+/// itself does (`verify_utf8`).
+fn as_git_saves(commit: &gix::Commit<'_>, rebase: &Path) -> Option<Vec<u8>> {
+    let raw = commit.message_raw_sloppy();
+    if rebase_list::stored_as_utf8(commit) {
+        return Some(raw.to_vec());
+    }
+    if rebase_list::encoding(commit).is_some() {
+        let prepared = std::fs::read(rebase.join("message")).ok()?;
+        return without_conflict_list(&prepared).map(<[u8]>::to_vec);
+    }
+    Some(latin1_where_not_utf8(raw))
+}
+
+/// `bytes` with each byte that is not part of a UTF-8 sequence read as Latin-1.
+fn latin1_where_not_utf8(mut bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len() + 8);
+    loop {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => {
+                out.extend_from_slice(text.as_bytes());
+                return out;
+            }
+            Err(e) => {
+                let (good, rest) = bytes.split_at(e.valid_up_to());
+                out.extend_from_slice(good);
+                let mut buf = [0; 2];
+                out.extend_from_slice(char::from(rest[0]).encode_utf8(&mut buf).as_bytes());
+                bytes = &rest[1..];
+            }
+        }
+    }
+}
+
+/// A message Git prepared for a stop, without the list of conflicted files it adds at the
+/// end: a blank line, then `<comment> Conflicts:` and one `<comment>\t<path>` line per
+/// file. `None` when it does not end that way.
+fn without_conflict_list(prepared: &[u8]) -> Option<&[u8]> {
+    let lines: Vec<&[u8]> = prepared.split_inclusive(|b| *b == b'\n').collect();
+    let at = lines.iter().rposition(|l| l.ends_with(b" Conflicts:\n"))?;
+    let prefix = &lines[at][..lines[at].len() - b" Conflicts:\n".len()];
+    if prefix.is_empty() || at == 0 || lines[at - 1] != b"\n" {
+        return None;
+    }
+    let mut listed = lines[at + 1..].iter();
+    if !listed.all(|l| l.starts_with(prefix) && l.get(prefix.len()) == Some(&b'\t')) {
+        return None;
+    }
+    let end: usize = lines[..at - 1].iter().map(|l| l.len()).sum();
+    Some(&prepared[..end])
+}
+
+/// What [`finishing`] set up for one continue or skip: the message file written for it,
+/// removed when this is dropped, and Git's todo list as it was before the lines joined into
+/// a commit that goes were dropped, put back when this is dropped unless the command ran.
+#[derive(Default)]
+pub(crate) struct Finishing {
+    message: Option<MessageFile>,
+    todo: Option<TodoBefore>,
+}
+
+/// Git's todo list (`path`) as it was (`before`) and as written (`written`).
+struct TodoBefore {
+    path: PathBuf,
+    before: String,
+    written: String,
+}
+
+impl Finishing {
+    /// After the command: `ran` when Git carried it out (done, or stopped again). Otherwise
+    /// the todo list goes back to how it was, unless Git has changed it since.
+    pub(crate) fn ran(mut self, ran: bool) {
+        if ran {
+            self.todo = None;
+        }
+    }
+}
+
+impl Drop for Finishing {
+    fn drop(&mut self) {
+        if let Some(todo) = self.todo.take()
+            && std::fs::read_to_string(&todo.path).is_ok_and(|now| now == todo.written)
+        {
+            let _ = std::fs::write(&todo.path, todo.before);
+        }
+    }
 }
 
 /// Whether the stopped commit of a rebase the app started has commits joined into it,
@@ -604,16 +725,13 @@ fn joined_lines(rebase: &Path) -> Option<Vec<usize>> {
     Some(joined)
 }
 
-/// Turns the `fixup` lines joined into the stopped commit into `drop` lines.
-fn drop_joined_after_stop(git_dir: &Path) {
+/// Turns the `fixup` lines joined into the stopped commit into `drop` lines; returns the
+/// list as it was.
+fn drop_joined_after_stop(git_dir: &Path) -> Option<TodoBefore> {
     let rebase = git_dir.join("rebase-merge");
-    let Some(joined) = joined_lines(&rebase).filter(|j| !j.is_empty()) else {
-        return;
-    };
+    let joined = joined_lines(&rebase).filter(|j| !j.is_empty())?;
     let path = rebase.join("git-rebase-todo");
-    let Ok(todo) = std::fs::read_to_string(&path) else {
-        return;
-    };
+    let todo = std::fs::read_to_string(&path).ok()?;
     let mut text = String::with_capacity(todo.len());
     for (i, line) in todo.split_inclusive('\n').enumerate() {
         if joined.contains(&i) {
@@ -633,7 +751,12 @@ fn drop_joined_after_stop(git_dir: &Path) {
             text.push_str(line);
         }
     }
-    let _ = std::fs::write(&path, text);
+    std::fs::write(&path, &text).ok()?;
+    Some(TodoBefore {
+        path,
+        before: todo,
+        written: text,
+    })
 }
 
 /// The command word and id of the last line of Git's `done` file: the command the rebase
@@ -668,6 +791,70 @@ mod tests {
         assert!(editor.contains("'/usr/bin/sed' -n"));
         assert!(editor.contains("'/bin/cat' -- \"$MEMEGIT_REBASE_MESSAGES/$i\""));
         assert!(!editor.contains(".git"));
+    }
+
+    /// A Git folder with a stopped rebase the app started: stopped at a `pick` with one
+    /// `fixup` joined into it.
+    fn stopped() -> (tempfile::TempDir, PathBuf, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let git = dir.path().to_path_buf();
+        let rebase = git.join("rebase-merge");
+        std::fs::create_dir_all(rebase.join(KEPT)).unwrap();
+        std::fs::write(rebase.join("done"), format!("pick {}\n", "a".repeat(40))).unwrap();
+        let todo = format!("fixup {}\npick {}\n", "b".repeat(40), "c".repeat(40));
+        std::fs::write(rebase.join("git-rebase-todo"), &todo).unwrap();
+        (dir, git, todo)
+    }
+
+    #[test]
+    fn the_drops_stay_only_when_the_command_ran() {
+        let read =
+            |git: &Path| std::fs::read_to_string(git.join("rebase-merge/git-rebase-todo")).unwrap();
+        let dropped = format!("drop {}\npick {}\n", "b".repeat(40), "c".repeat(40));
+        // It failed: the list is as it was.
+        let (_dir, git, todo) = stopped();
+        let finish = Finishing {
+            message: None,
+            todo: drop_joined_after_stop(&git),
+        };
+        assert_eq!(read(&git), dropped);
+        finish.ran(false);
+        assert_eq!(read(&git), todo);
+        // It ran: the drops stay.
+        let (_dir, git, _) = stopped();
+        Finishing {
+            message: None,
+            todo: drop_joined_after_stop(&git),
+        }
+        .ran(true);
+        assert_eq!(read(&git), dropped);
+        // It failed after Git changed the list: Git's list stays.
+        let (_dir, git, _) = stopped();
+        let finish = Finishing {
+            message: None,
+            todo: drop_joined_after_stop(&git),
+        };
+        std::fs::write(git.join("rebase-merge/git-rebase-todo"), "pick x\n").unwrap();
+        finish.ran(false);
+        assert_eq!(read(&git), "pick x\n");
+    }
+
+    #[test]
+    fn a_prepared_message_loses_only_the_conflict_list_git_added() {
+        assert_eq!(
+            without_conflict_list(b"two  \n# kept\n\n# Conflicts:\n#\ta\n#\tb c\n"),
+            Some(&b"two  \n# kept\n"[..])
+        );
+        assert_eq!(
+            without_conflict_list(b"two\n\n; Conflicts:\n;\ta\n"),
+            Some(&b"two\n"[..])
+        );
+        assert_eq!(without_conflict_list(b"two\n# Conflicts:\n#\ta\n"), None);
+        assert_eq!(without_conflict_list(b"two\n"), None);
+        assert_eq!(
+            latin1_where_not_utf8(b"\xe9t\xc3\xa9"),
+            "\u{e9}t\u{e9}".as_bytes()
+        );
     }
 
     #[test]

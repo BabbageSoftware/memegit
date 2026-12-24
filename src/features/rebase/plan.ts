@@ -127,22 +127,24 @@ function startingText(lines: Line[], i: number, key: string, info: Info[]): stri
 }
 
 /**
- * The message line `i` gets, as its field shows it: the joined message when lines are
- * squashed into it, a reword's message, or null when it keeps its own.
+ * The message line `i` gets, as its field shows it and as it is sent, byte for byte: the
+ * joined message when lines are squashed into it, a reword's message, or null when it
+ * keeps its own. The one place that decides those bytes: a message others are joined
+ * into (by `Squash` or `Fixup`) has no leading blank lines, as Git keeps none there,
+ * whatever order the person's steps came in.
  */
 export function messageOf(lines: Line[], i: number, info = lineInfo(lines)): string | null {
   const key = fieldKey(lines, i, info);
   if (key === "") return null;
   const typed = lines[i].typed;
-  if (typed && typed.key === key) return typed.text;
-  return startingText(lines, i, key, info);
+  const text = typed && typed.key === key ? typed.text : startingText(lines, i, key, info);
+  return info[i].joined.length > 0 ? text.replace(LEADING_BLANK_LINES, "") : text;
 }
 
-/** Whether line `i`'s field holds text that differs from what it started with. */
+/** Whether line `i`'s field shows text that differs from what it started with. */
 function editedAt(lines: Line[], i: number, info: Info[]): boolean {
   const key = fieldKey(lines, i, info);
-  const typed = lines[i].typed;
-  return key !== "" && typed !== null && typed.key === key && typed.text !== startingText(lines, i, key, info);
+  return key !== "" && messageOf(lines, i, info) !== startingText(lines, i, key, info);
 }
 
 /** Whether a message was typed and differs from what the field started with. */
@@ -151,33 +153,48 @@ export function edited(lines: Line[]): boolean {
   return lines.some((_, i) => editedAt(lines, i, info));
 }
 
-/**
- * `lines` with the leading blank lines taken out of line `i`'s field when lines are
- * joined into it (Git keeps none there), as its field loses the focus; the same array
- * when there are none.
- */
-export function tidyMessage(lines: Line[], i: number): Line[] {
-  const info = lineInfo(lines);
-  const typed = lines[i].typed;
-  if (info[i].joined.length === 0 || !typed || typed.key !== fieldKey(lines, i, info)) return lines;
-  const text = typed.text.replace(LEADING_BLANK_LINES, "");
-  if (text === typed.text) return lines;
-  return lines.map((l, j) => (j === i ? { ...l, typed: { ...typed, text } } : l));
+/** Why a commit whose message is not stored as UTF-8 cannot be reworded or joined. */
+export const NOT_UTF8 = "This commit's message is not stored as UTF-8. It can be picked, moved or dropped, not reworded or joined.";
+
+/** The kept line a `Squash` on line `i` would join into: the nearest `Pick` or `Reword` below it. */
+function targetBelow(lines: Line[], i: number): number | null {
+  for (let j = i + 1; j < lines.length; j++) if (lines[j].action === "Pick" || lines[j].action === "Reword") return j;
+  return null;
 }
 
-/** Whether line `i`'s field is built from a message that is not UTF-8. */
-export function notUtf8(lines: Line[], i: number): boolean {
+/**
+ * Why line `i` may not take `action`, or null: a commit whose message is not stored as
+ * UTF-8 is never reworded, squashed, or squashed into.
+ */
+export function actionBlock(lines: Line[], i: number, action: RebaseAction): string | null {
+  if ((action === "Reword" || action === "Squash") && !lines[i].utf8) return NOT_UTF8;
+  if (action === "Squash") {
+    const target = targetBelow(lines, i);
+    if (target !== null && !lines[target].utf8) return NOT_UTF8;
+  }
+  return null;
+}
+
+/**
+ * Whether line `i` shows `Git saves this message as UTF-8 when it rewrites the commit.`:
+ * its message is not stored as UTF-8, it keeps its message (Pick), and Git replays it (it
+ * is at or above the oldest line that changes, or the list goes onto another commit).
+ */
+export function utf8Note(list: RebaseList, lines: Line[], i: number, onto: boolean): boolean {
+  if (lines[i].utf8 || lines[i].action !== "Pick") return false;
+  if (onto) return true;
   const info = lineInfo(lines);
-  return fieldKey(lines, i, info) !== "" && sources(lines, i, info).some((j) => !lines[j].utf8);
+  for (let k = lines.length - 1; k >= i; k--) {
+    if (lines[k].id !== list.commits[k].id || sent(lines, k, info).action !== "Pick") return true;
+  }
+  return false;
 }
 
 /** The action and message line `i` sends: a reword left as it was is a pick, a joined message left as it was is the core's to join. */
 function sent(lines: Line[], i: number, info: Info[]): { action: RebaseAction; message: string | null } {
   const line = lines[i];
-  const key = fieldKey(lines, i, info);
-  if (key === "" || !editedAt(lines, i, info)) return { action: line.action === "Reword" ? "Pick" : line.action, message: null };
-  const text = messageOf(lines, i, info) ?? "";
-  return { action: line.action, message: info[i].joined.length > 0 ? text.replace(LEADING_BLANK_LINES, "") : text };
+  if (!editedAt(lines, i, info)) return { action: line.action === "Reword" ? "Pick" : line.action, message: null };
+  return { action: line.action, message: messageOf(lines, i, info) };
 }
 
 /** How many commits there will be afterwards. */
@@ -210,6 +227,7 @@ export function blocker(list: RebaseList, lines: Line[], onto: boolean): string 
     const m = messageOf(lines, i, info);
     if (m !== null && m.trim() === "") return EMPTY_MESSAGE;
   }
+  if (lines.some((l, i) => actionBlock(lines, i, l.action) !== null)) return NOT_UTF8;
   if (!changed(list, lines, onto)) return UNCHANGED;
   return null;
 }

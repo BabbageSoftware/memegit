@@ -179,6 +179,7 @@ In `clash`, open `Rebase interactively from here…` on `Two` and drag `Three` b
   then press `Rebase` in the dialog: the button reads `Rebasing…` for a moment, then the
   dialog itself says `The branch changed since you opened this. Open it again.`, stays
   open with the lines, actions and typed messages as they were, and nothing ran.
+  While `Rebasing…` shows, nothing in the dialog can be changed and Cancel is disabled.
 - [ ] In `long`, right-click `Commit 1`: the dialog says
   `That is more than 200 commits. memegit rebases up to 200 interactively.` and offers no
   `Rebase`.
