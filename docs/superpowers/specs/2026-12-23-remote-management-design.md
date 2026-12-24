@@ -66,7 +66,7 @@ origin becomes the active remote.
 
 ### Permission
 
-Connecting now asks GitHub for two permissions: adding SSH keys, and `repo`. GitHub's approval page will say "full control of private repositories": it has no read-only permission for an app of this kind. memegit uses it for one thing, listing the person's repositories.
+Connecting now asks GitHub for two permissions: adding SSH keys, and `repo`. GitHub's approval page will say "full control of private repositories": it has no read-only permission for an app of this kind. memegit uses it for two things: listing the person's repositories, and pull requests (listing a branch's open ones, creating one, and setting its assignees, labels and reviewers; see `2026-12-24-pull-requests-design.md`).
 
 A person who connected before has only the first permission. The GitHub section in Settings then shows, under `Connected as LOGIN`: `memegit cannot list your repositories yet.` with `Connect again`.
 

@@ -25,8 +25,8 @@ mod http;
 pub mod key;
 pub mod pulls;
 pub mod repos;
-#[cfg(test)]
-mod test_server;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_server;
 
 pub use account::{ConnectStatus, GithubAccount, GithubStatus};
 pub use http::Endpoints;

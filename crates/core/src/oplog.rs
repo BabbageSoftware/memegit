@@ -140,6 +140,26 @@ impl OpLog {
         self.push(entry)
     }
 
+    /// Adds the entry of an action of repository `repo` that is not a Git command and not
+    /// a step of its timeline (creating a pull request), as [`OpLog::record`] adds one:
+    /// redacted, its output capped, `step` `None`. Returns the entry's `seq`.
+    pub fn record_action(
+        &self,
+        repo: u32,
+        command: &str,
+        started_ms: i64,
+        duration_ms: u32,
+        exit_code: Option<i32>,
+        output: &str,
+    ) -> u64 {
+        let tag = EntryTag {
+            repo: Some(repo),
+            step: None,
+            main: false,
+        };
+        self.record(command, started_ms, duration_ms, exit_code, output, tag)
+    }
+
     /// Adds the entry of a background fetch of repository `repo`, marked automatic, as
     /// [`OpLog::record`] adds one; `replaces`: the `seq` of the entry it replaces, which
     /// is removed if still kept. Returns the entry's `seq`.

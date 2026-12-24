@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use memegit_core::github::GithubAccount;
+use memegit_core::github::pulls::{GithubRepo, OpenPull};
 use memegit_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore};
 use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::GitLocation;
@@ -245,6 +246,36 @@ pub struct AppState {
     /// The GitHub sign-in, made the first time the interface asks about it (never at
     /// launch, so the Keychain is not read before the first window).
     github: OnceLock<Arc<GithubAccount>>,
+    /// The open pull requests found per open repository, in memory only. Lock order: may
+    /// take the session lock (to see the tab is still open) while held; never taken while
+    /// another `AppState` lock is held. No request is made while it is held.
+    pulls: Mutex<HashMap<RepoId, Pulls>>,
+    /// Opens a pull request's page in the browser: [`open_pull_page`] in the app; in
+    /// tests, one that opens nothing unless a test puts its own in place.
+    ///
+    /// [`open_pull_page`]: memegit_core::platform::github::open_pull_page
+    opener: Mutex<Opener>,
+}
+
+/// Opens a pull request's page, given the address `pulls::page_address` built.
+pub type Opener = fn(&str) -> Result<()>;
+
+/// The opener [`AppState`] starts with: the browser in the app, never in a test.
+#[cfg(not(test))]
+const OPENER: Opener = memegit_core::platform::github::open_pull_page;
+#[cfg(test)]
+const OPENER: Opener = |_| Err(CoreError::new(ErrorKind::Internal, "No browser in tests."));
+
+/// The open pull requests of one repository, for one owner and repository on GitHub and
+/// one head branch (the current branch's on the active remote) together: replaced whole
+/// when either differs, removed when the repository closes.
+pub struct Pulls {
+    pub repo: GithubRepo,
+    pub head: String,
+    /// Lowest number first.
+    pub open: Vec<OpenPull>,
+    /// A refresh for these three is in flight: another is not started.
+    pub asking: bool,
 }
 
 /// The open terminal sessions by their id, each with the tab it belongs to.
@@ -434,6 +465,8 @@ impl AppState {
             terminals: Mutex::new(Terminals::default()),
             clone_dest: Mutex::new(None),
             github: OnceLock::new(),
+            pulls: Mutex::new(HashMap::new()),
+            opener: Mutex::new(OPENER),
             graphs: Mutex::new(Graphs::default()),
             graph_listener: Arc::new(OnceLock::new()),
             steps_listener: Arc::new(OnceLock::new()),
@@ -604,15 +637,18 @@ impl AppState {
     }
 
     /// Tests only: the sign-in [`AppState::github`] gives, with `client_id` and `store`
-    /// in place of the build's and the Keychain. Call before anything asks for it.
+    /// in place of the build's and the Keychain, and its requests going to `endpoints` (a
+    /// local test server; never GitHub). Call before anything asks for it.
     #[cfg(test)]
     pub fn use_github_store(
         &self,
+        endpoints: memegit_core::github::Endpoints,
         client_id: &str,
         store: Box<dyn memegit_core::github::SecretStore>,
     ) {
         let oplog = self.writes.get().map(|w| w.oplog.clone());
-        let _ = self.github.set(GithubAccount::new(
+        let _ = self.github.set(GithubAccount::new_at(
+            endpoints,
             client_id,
             store,
             self.github_key_dir(),
@@ -714,6 +750,40 @@ impl AppState {
     #[cfg(test)]
     pub fn running_ops(&self) -> usize {
         lock(&self.ops).len()
+    }
+
+    /// Records an action of repository `id` that is not a Git command and not a step (see
+    /// [`OpLog::record_action`]). Nothing is recorded before writes have started.
+    pub fn log_action(
+        &self,
+        id: RepoId,
+        command: &str,
+        started_ms: i64,
+        duration_ms: u32,
+        exit_code: Option<i32>,
+        output: &str,
+    ) {
+        if let Some(writes) = self.writes.get() {
+            writes
+                .oplog
+                .record_action(id.0, command, started_ms, duration_ms, exit_code, output);
+        }
+    }
+
+    /// The open pull requests held per repository; see [`Pulls`] for the lock's order.
+    pub fn pulls(&self) -> MutexGuard<'_, HashMap<RepoId, Pulls>> {
+        lock(&self.pulls)
+    }
+
+    /// The function that opens a pull request's page.
+    pub fn opener(&self) -> Opener {
+        *lock(&self.opener)
+    }
+
+    /// Tests only: `opener` opens pull request pages from now on.
+    #[cfg(test)]
+    pub fn use_opener(&self, opener: Opener) {
+        *lock(&self.opener) = opener;
     }
 
     /// The operation log, oldest entry first.
@@ -1128,7 +1198,7 @@ impl AppState {
     }
 
     /// Drops what is kept for tab `id` besides the session, once it has left the tabs:
-    /// its write queue, its gone mark and its terminal. Its watcher and graph went with
+    /// its write queue, its gone mark, its pull requests and its terminal. Its watcher and graph went with
     /// the session change. Each lock is taken alone.
     fn forget(&self, id: RepoId) {
         // A command still running keeps its queue alive until it finishes.
@@ -1137,6 +1207,7 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
         lock(&self.gone).remove(&id);
+        self.pulls().remove(&id);
         self.end_terminals(id);
     }
 
@@ -3731,7 +3802,13 @@ pub(crate) mod tests {
         store
             .save(&format!("memegit-github-v1\noctocat\n{TOKEN}"))
             .unwrap();
-        state.use_github_store("client", Box::new(store));
+        state.use_github_store(
+            memegit_core::github::Endpoints::local(
+                &memegit_core::github::test_server::closed_base(),
+            ),
+            "client",
+            Box::new(store),
+        );
         let status = state.github().status();
         assert!(status.connected);
         assert!(!serde_json::to_string(&status).unwrap().contains(TOKEN));

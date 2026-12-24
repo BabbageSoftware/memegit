@@ -151,6 +151,38 @@ pub fn open_device_page() -> Result<()> {
     }
 }
 
+/// What the address of a pull request's page starts with.
+const PULL_PAGES: &str = "https://github.com/";
+
+/// Opens `address`, a pull request's page as
+/// [`pulls::page_address`](crate::github::pulls::page_address) builds it, in the default
+/// browser. Anything else is refused: an address not on `https://github.com/`, or holding a
+/// character other than the unreserved ones, `%` and `/`.
+pub fn open_pull_page(address: &str) -> Result<()> {
+    let path = address.strip_prefix(PULL_PAGES).unwrap_or_default();
+    let shaped = !path.is_empty()
+        && path.contains("/pull/")
+        && path.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'%' | b'/')
+        });
+    if !shaped {
+        return Err(CoreError::new(
+            ErrorKind::Internal,
+            "This is not a pull request's address on GitHub.",
+        ));
+    }
+    let status = Command::new("/usr/bin/open")
+        .arg(address)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        _ => Err(CoreError::new(ErrorKind::Io, "Could not open the browser.")),
+    }
+}
+
 /// The sign-in in the login Keychain: one generic password item of memegit's.
 pub struct KeychainStore;
 
@@ -184,6 +216,33 @@ impl SecretStore for KeychainStore {
             Ok(()) => Ok(()),
             Err(e) if e.code() == ITEM_NOT_FOUND => Ok(()),
             Err(_) => Err(keychain_error("delete from")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only refusals are tried here: an address of the right shape would open the browser.
+    #[test]
+    fn an_address_not_a_pull_requests_page_is_refused_before_anything_runs() {
+        for address in [
+            "",
+            "https://github.com/",
+            "https://github.com/login/device",
+            "http://github.com/o/r/pull/1",
+            "https://github.com.evil.example/o/r/pull/1",
+            "https://evil.example/o/r/pull/1",
+            "-a https://github.com/o/r/pull/1",
+            "https://github.com/o/r/pull/1 --args",
+            "https://github.com/o/r/pull/1?x=1",
+            "https://github.com/o/r/pull/1#x",
+            "https://user@github.com/o/r/pull/1",
+            "https://github.com/o/r/pull/1\n",
+        ] {
+            let err = open_pull_page(address).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::Internal, "{address}");
         }
     }
 }

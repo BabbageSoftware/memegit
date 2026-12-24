@@ -35,9 +35,10 @@ impl Endpoints {
         }
     }
 
-    /// Both hosts at `base`, a local test server.
-    #[cfg(test)]
-    pub(crate) fn local(base: &str) -> Endpoints {
+    /// Both hosts at `base`, a local test server. Only in tests (and the app crate's
+    /// tests, through the `test-support` feature).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn local(base: &str) -> Endpoints {
         Endpoints {
             login: base.into(),
             api: base.into(),
