@@ -78,6 +78,7 @@ export function ConflictBanner({ repoId }: Props) {
       <p className="min-w-0 flex-1">
         <span className="font-semibold">{op ? `The ${OP_NAME[op]} stopped.` : "Applying a stash left conflicts."}</span>{" "}
         {describe(status, op)}{" "}
+        {op === "Rebase" && status.rebase_step && `Rebasing: commit ${status.rebase_step.number} of ${status.rebase_step.total}. `}
         {conflicted > 0 && (
           <span className="text-fg-muted">
             Sides: “{labels.ours}” and “{labels.theirs}”.

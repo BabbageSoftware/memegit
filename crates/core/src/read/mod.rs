@@ -13,6 +13,7 @@ mod conflict_sides;
 pub mod diff;
 mod file;
 pub mod forecast;
+pub mod rebase_list;
 pub mod refs;
 pub mod renames;
 pub mod status;
