@@ -117,7 +117,15 @@ async fn fetch_in(turn: &WriteTurn<'_>, replaces: Option<u64>) -> BackgroundFetc
             // Only the first line logged replaces the line before it.
             BackgroundFetch::Failed(e) => {
                 replaces = None;
-                failure.get_or_insert(e);
+                // One failure for the whole fetch (one step of the streak): the first, or
+                // the first sign-in failure, so its notice can offer `Connect…`.
+                let first_sign_in = e.kind == ErrorKind::SignInFailed
+                    && failure
+                        .as_ref()
+                        .is_some_and(|f: &CoreError| f.kind != ErrorKind::SignInFailed);
+                if failure.is_none() || first_sign_in {
+                    failure = Some(e);
+                }
             }
             BackgroundFetch::Changed { log_entry } => {
                 replaces = None;

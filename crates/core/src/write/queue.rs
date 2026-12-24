@@ -318,8 +318,12 @@ impl WriteTurn<'_> {
         &self.cancel
     }
 
-    /// See [`GitRunner::failure`].
+    /// See [`GitRunner::failure`]; `SignInFailed` (the design's sentence, nothing of
+    /// Git's) for a sign-in run that failed as [`GitOutput::sign_in_failed`] says.
     pub fn failure(&self, out: &GitOutput, args: &[String]) -> crate::CoreError {
+        if out.sign_in_failed {
+            return crate::write::runner::sign_in_failure(Some(out.log_entry));
+        }
         self.writer.runner.failure(
             args,
             Some(out.code),

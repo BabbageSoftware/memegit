@@ -895,3 +895,261 @@ fn an_eligible_clone_through_clone_with_start_is_two_runs_and_equals_a_normal_cl
     assert_eq!(signed, state(&normal));
     assert_eq!(signed[3], "", "the checkout is clean");
 }
+
+/// A repository writer over the setup's runner (the real helper, the hub).
+fn writer(s: &Setup) -> memegit_core::write::RepoWriter {
+    memegit_core::write::RepoWriter::new(s.repo.repo(), s.runner.clone(), 1)
+}
+
+/// Runs `job` on a thread of its own while this one answers every dialog it raises with
+/// nothing (as a person cancelling would); returns its result and the dialogs' texts.
+fn answering_dialogs<T: Send + 'static>(
+    s: &Setup,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> (T, Vec<String>) {
+    let handle = std::thread::spawn(job);
+    let mut dialogs = Vec::new();
+    while !handle.is_finished() {
+        if let Ok(PromptEvent::Requested(r)) = s.events.recv_timeout(Duration::from_millis(50)) {
+            dialogs.push(r.text.clone());
+            s.hub.answer(r.prompt_id, None);
+        }
+    }
+    (handle.join().unwrap(), dialogs)
+}
+
+/// A program of the repository's own that asks the prompt helper `question` and appends
+/// `<name> GOT` or `<name> NOTHING` to `asked.txt` (never what it was given).
+fn asking(s: &Setup, name: &str, question: &str) -> String {
+    let result = s.work.join("asked.txt");
+    format!(
+        "#!/bin/sh\nif \"$GIT_ASKPASS\" \"{question}\" | grep -q .; then echo '{name} GOT'; \
+         else echo '{name} NOTHING'; fi >> '{}'\n",
+        result.display()
+    )
+}
+
+/// A pull whose fetch the sign-in answered (spent first, as Git asks a listener on
+/// 127.0.0.1 that never asks; the address passes through the test seam), then whose merge
+/// or rebase half runs the repository's own programs. Each asks the exact question; returns
+/// what each got and the dialogs raised.
+fn pull_with_programs(
+    mode: memegit_core::write::remote_ops::PullMode,
+) -> (Vec<String>, Vec<String>) {
+    let s = setup(&[ALLOW_LOCAL_HTTP]);
+    s.runner.force_sign_in_for_tests();
+    s.repo.write(".gitattributes", b"f.txt merge=probe\n");
+    s.repo.write("f.txt", b"base\n");
+    s.repo.commit("base");
+    let bare = TestRepo::new_bare();
+    s.repo.git(&["push", "-q", &bare.url(), "main:main"]);
+    // Upstream moves on, with f.txt changed and a file of its own.
+    let upstream = TestRepo::new();
+    upstream.git(&["pull", "-q", &bare.url(), "main"]);
+    upstream.write("f.txt", b"theirs\n");
+    upstream.write("u.txt", b"u\n");
+    upstream.commit("theirs");
+    upstream.git(&["push", "-q", &bare.url(), "main:main"]);
+    bare.git(&["update-server-info"]);
+    // The local branch moves on too (f.txt changed for the merge, g.txt for the rebase).
+    let ours: &[u8] = if mode == memegit_core::write::remote_ops::PullMode::Rebase {
+        b"base\n"
+    } else {
+        b"ours\n"
+    };
+    s.repo.write("f.txt", ours);
+    s.repo.write("g.txt", b"g\n");
+    s.repo.commit("ours");
+
+    let (port, requests) = file_http_server(bare.path());
+    let listener = format!("http://127.0.0.1:{port}/");
+    let question = format!("Password for 'http://x-access-token@127.0.0.1:{port}': ");
+    s.hub.expect_sign_in_question_for_tests(question.as_bytes());
+    s.repo.git(&["remote", "set-url", "origin", &listener]);
+    s.repo.git(&["config", "branch.main.remote", "origin"]);
+    s.repo
+        .git(&["config", "branch.main.merge", "refs/heads/main"]);
+    // The person's own setting (global, honoured), so Git's question is the expected one.
+    s.repo.git(&[
+        "config",
+        "--global",
+        &format!("credential.http://127.0.0.1:{port}.username"),
+        "x-access-token",
+    ]);
+    // The repository's own programs for the merge or rebase half.
+    for hook in ["post-merge", "post-rewrite", "post-checkout"] {
+        s.repo.hook(hook, &asking(&s, hook, &question));
+    }
+    let driver = s.script("driver.sh", &asking(&s, "merge-driver", &question)[10..]);
+    s.repo.git(&[
+        "config",
+        "merge.probe.driver",
+        &format!("{} %A", driver.display()),
+    ]);
+
+    let w = writer(&s);
+    let (result, dialogs) = answering_dialogs(&s, move || {
+        block_on(w.pull(Some("op-pull"), mode, |_| {}, &CancelToken::new()))
+    });
+    result.unwrap();
+    // The fetch was the sign-in run, and its answer was spent at its first request.
+    let requests = requests.lock().unwrap().clone();
+    assert!(requests[0].ends_with("auth=Basic"), "{requests:?}");
+    s.assert_nowhere(&[s.read("asked.txt")]);
+    let asked = s.read("asked.txt").lines().map(String::from).collect();
+    (asked, dialogs)
+}
+
+#[test]
+fn a_merge_after_a_signed_in_fetch_gives_its_programs_nothing() {
+    let (asked, dialogs) =
+        pull_with_programs(memegit_core::write::remote_ops::PullMode::FfIfPossible);
+    // The merge driver and post-merge ran, in the plain merge run: each asked, and each was
+    // the person's own question (a dialog, answered with nothing here), never the token.
+    for name in ["merge-driver", "post-merge"] {
+        assert!(asked.contains(&format!("{name} NOTHING")), "{asked:?}");
+    }
+    assert!(asked.iter().all(|a| a.ends_with(" NOTHING")), "{asked:?}");
+    // Plain prompts of the merge run, answered with nothing (once one is refused, the run's
+    // later ones are refused without a dialog, as today).
+    assert!(
+        !dialogs.is_empty() && dialogs.len() <= asked.len(),
+        "{dialogs:?}"
+    );
+    eprintln!("asked: {asked:?}");
+}
+
+#[test]
+fn a_rebase_after_a_signed_in_fetch_gives_its_programs_nothing() {
+    let (asked, dialogs) = pull_with_programs(memegit_core::write::remote_ops::PullMode::Rebase);
+    for name in ["post-checkout", "post-rewrite"] {
+        assert!(asked.contains(&format!("{name} NOTHING")), "{asked:?}");
+    }
+    assert!(asked.iter().all(|a| a.ends_with(" NOTHING")), "{asked:?}");
+    // Plain prompts of the merge run, answered with nothing (once one is refused, the run's
+    // later ones are refused without a dialog, as today).
+    assert!(
+        !dialogs.is_empty() && dialogs.len() <= asked.len(),
+        "{dialogs:?}"
+    );
+    eprintln!("asked: {asked:?}");
+}
+
+/// Three remotes for a fetch of every remote, through the test seam: `broken` (a folder
+/// that is not there: Git fails in its own words), `good` (a local folder) and `signin` (a
+/// listener on 127.0.0.1 whose question the hub does not expect, so the sign-in run fails
+/// as `SignInFailed`).
+fn three_remotes(s: &Setup) {
+    s.runner.force_sign_in_for_tests();
+    s.hub
+        .expect_sign_in_question_for_tests(b"not the question Git asks");
+    s.repo.commit("base");
+    s.repo.git(&["remote", "remove", "origin"]);
+    let bare = TestRepo::new_bare();
+    s.repo.git(&["push", "-q", &bare.url(), "main:main"]);
+    bare.git(&["update-server-info"]);
+    let (port, _) = file_http_server(bare.path());
+    s.repo.git(&["remote", "add", "good", &bare.url()]);
+    s.repo.git(&[
+        "remote",
+        "add",
+        "signin",
+        &format!("http://127.0.0.1:{port}/"),
+    ]);
+    s.repo.git(&[
+        "remote",
+        "add",
+        "broken",
+        "file:///nonexistent/memegit/none.git",
+    ]);
+    std::mem::forget(bare);
+}
+
+#[test]
+fn fetch_all_with_a_sign_in_failure_is_sign_in_failed_and_names_every_remote_that_failed() {
+    let s = setup(&[ALLOW_LOCAL_HTTP]);
+    three_remotes(&s);
+    let w = writer(&s);
+    let (result, dialogs) = answering_dialogs(&s, move || {
+        block_on(w.fetch_all(Some("op-all"), |_| {}, &CancelToken::new()))
+    });
+    let err = result.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::SignInFailed, "{err:?}");
+    assert_eq!(
+        err.message,
+        format!("{SIGN_IN_FAILED} Could not fetch broken and signin.")
+    );
+    assert!(err.log_entry.is_some());
+    // The other remote's words stay in the detail; nothing of Git's for the sign-in.
+    let detail = err.detail.clone().unwrap_or_default();
+    assert!(detail.contains("broken: "), "{detail}");
+    assert!(
+        detail.contains(&format!("signin: {SIGN_IN_FAILED}")),
+        "{detail}"
+    );
+    assert!(!detail.contains("127.0.0.1"), "{detail}");
+    assert!(!detail.contains("Password"), "{detail}");
+    assert!(dialogs.is_empty(), "{dialogs:?}");
+    s.assert_nowhere(&[err.message, detail]);
+    // `good` was fetched all the same.
+    assert!(
+        !s.repo
+            .git(&["rev-parse", "refs/remotes/good/main"])
+            .is_empty()
+    );
+}
+
+#[test]
+fn auto_fetch_of_several_remotes_is_one_failure_with_the_sign_in_kind_and_no_dialog() {
+    let s = setup(&[ALLOW_LOCAL_HTTP]);
+    three_remotes(&s);
+    let w = writer(&s);
+    let outcome = block_on(w.background_fetch(None, &CancelToken::new()));
+    let memegit_core::write::background_fetch::BackgroundFetch::Failed(err) = outcome else {
+        panic!("{outcome:?}");
+    };
+    // `broken` failed first; the one failure the streak gets is the sign-in's, so its
+    // notice offers `Connect…`.
+    assert_eq!(err.kind, ErrorKind::SignInFailed, "{err:?}");
+    assert_eq!(err.message, SIGN_IN_FAILED);
+    assert_eq!(err.detail, None);
+    assert!(err.log_entry.is_some());
+    // No dialog, no notice event: a background run raises neither.
+    let events = s.events();
+    assert!(events.is_empty(), "{events:?}");
+    assert!(s.hub.pending().is_empty());
+}
+
+#[test]
+fn one_fetch_of_several_remotes_raises_each_notice_once_per_repository() {
+    let s = setup(&[]);
+    s.runner.force_sign_in_for_tests();
+    s.connected.store(false, Ordering::SeqCst);
+    s.repo.commit("base");
+    s.repo.git(&["remote", "remove", "origin"]);
+    let bare = TestRepo::new_bare();
+    s.repo.git(&["push", "-q", &bare.url(), "main:main"]);
+    for name in ["one", "two", "three"] {
+        s.repo.git(&["remote", "add", name, &bare.url()]);
+    }
+    let w = writer(&s);
+    for _ in 0..2 {
+        block_on(w.fetch_all(Some("op-all"), |_| {}, &CancelToken::new())).unwrap();
+    }
+    let notices: Vec<PromptEvent> = s
+        .events()
+        .into_iter()
+        .filter(|e| matches!(e, PromptEvent::SignIn { .. }))
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        matches!(
+            &notices[0],
+            PromptEvent::SignIn {
+                notice: memegit_core::prompt::SignInNotice::NotConnected,
+                ..
+            }
+        ),
+        "{notices:?}"
+    );
+}

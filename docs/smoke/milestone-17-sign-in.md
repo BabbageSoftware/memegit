@@ -74,11 +74,14 @@ git config user.name "Smoke Test" && git config user.email "smoke@example.com"
 git switch -c mg17-smoke && git commit --allow-empty -qm "memegit smoke check"
 ```
 
-- [ ] Click Fetch. It finishes with no dialog.
-- [ ] Click Push. memegit asks where to push the new branch. Accept `origin` and
-      `mg17-smoke`. The push finishes with no password dialog. On github.com the
-      repository now has the branch `mg17-smoke`.
-- [ ] Click Pull. It finishes with no dialog. (Nothing new arrives.)
+- [ ] Click Fetch. Fetch fetches every remote, one run per remote; the clone has only
+      `origin`. It finishes with no dialog. In the operation log the run reads
+      `git … fetch --prune --progress --no-recurse-submodules -- origin`.
+- [ ] Click Push. The branch has no upstream yet, so the `Push mg17-smoke` dialog opens.
+      Accept `origin` and `mg17-smoke`. The push finishes with no password dialog. On
+      github.com the repository now has the branch `mg17-smoke`, and in memegit it is the
+      branch's upstream.
+- [ ] Click Pull. It fetches `origin`, then merges, with no dialog. (Nothing new arrives.)
 
 ## 4. A repository whose own settings change how it connects
 

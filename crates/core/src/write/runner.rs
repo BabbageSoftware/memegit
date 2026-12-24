@@ -52,6 +52,17 @@ const ASKPASS_TOKEN: &str = "MEMEGIT_ASKPASS_TOKEN";
 pub const SIGN_IN_FAILED: &str = "memegit could not sign in to GitHub for this run. Connect \
                                   again, or ask the organisation to allow memegit.";
 
+/// The error a sign-in run that failed after a refused or unexpected first question, or
+/// with GitHub refusing its answer, ends with: the design's sentence, nothing of Git's.
+pub(crate) fn sign_in_failure(log_entry: Option<u64>) -> CoreError {
+    CoreError {
+        kind: ErrorKind::SignInFailed,
+        message: SIGN_IN_FAILED.to_string(),
+        detail: None,
+        log_entry,
+    }
+}
+
 /// What Git prints when the server refused the credential it was given: a sign-in run
 /// answered with the token that then fails with either ends as `SignInFailed` (a revoked
 /// token, an organisation that restricts apps). The sign-in itself is kept.
@@ -196,6 +207,11 @@ pub struct GitOutput {
     /// of use to a caller that accepts a failing exit code (see [`GitRunner::failure`]).
     /// Never set for a sign-in run, whose refused questions are not the person's.
     pub prompt_refused: bool,
+    /// True when this sign-in run failed as [`GitRunner::run`] would report as
+    /// `SignInFailed` (see [`sign_in_failure`]); for a caller that accepts a failing exit
+    /// code, whose [`WriteTurn::failure`](crate::write::WriteTurn::failure) then gives
+    /// that error. False for a run that succeeded or is not a sign-in run.
+    pub sign_in_failed: bool,
     /// The operation log entry this command made.
     pub log_entry: u64,
 }
@@ -468,30 +484,25 @@ impl GitRunner {
             Some(words) => log(exit_code, words),
             None => log(exit_code, &format!("{stdout_text}{stderr}")),
         };
+        // GitHub refused the token the run was answered with, or the run's first question
+        // was refused or not the expected one (a later question refused after an answer is
+        // a child's, and the run fails for Git's own reason). Only for a failing run.
+        let answered = token.as_ref().is_some_and(|t| t.sign_in_answered());
+        let rejected = answered && SIGN_IN_REJECTED.iter().any(|words| stderr.contains(words));
+        let first_refused = !answered && token.as_ref().is_some_and(|t| t.sign_in_refused());
+        let sign_in_failed = exit_code != Some(0) && (rejected || first_refused);
         if let Some(code) = exit_code.filter(|c| ok_codes.contains(c)) {
             return Ok(GitOutput {
                 code,
                 stdout,
                 stderr,
                 prompt_refused: token.as_ref().is_some_and(|t| t.refused()),
+                sign_in_failed,
                 log_entry: entry.unwrap_or(0),
             });
         }
-        // GitHub refused the token the run was answered with, or the run's first question
-        // was refused or not the expected one (a later question refused after an answer is
-        // a child's, and the run fails for Git's own reason).
-        let answered = token.as_ref().is_some_and(|t| t.sign_in_answered());
-        let rejected = answered && SIGN_IN_REJECTED.iter().any(|words| stderr.contains(words));
-        let first_refused = !answered && token.as_ref().is_some_and(|t| t.sign_in_refused());
-        if rejected || first_refused {
-            // Nothing of Git's: its words about a refused question, or about GitHub refusing
-            // the token, are not what the person needs.
-            return Err(CoreError {
-                kind: ErrorKind::SignInFailed,
-                message: SIGN_IN_FAILED.to_string(),
-                detail: None,
-                log_entry: entry,
-            });
+        if sign_in_failed {
+            return Err(sign_in_failure(entry));
         }
         let refused = token.as_ref().is_some_and(|t| t.refused());
         Err(self.failure(&args, exit_code, &stderr, refused, entry))

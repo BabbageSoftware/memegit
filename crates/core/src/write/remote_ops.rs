@@ -38,6 +38,7 @@ use crate::write::history_ops::{
 };
 use crate::write::net::{NetRun, NetTarget, net_plan};
 use crate::write::progress::{Progress, Throttle, parse_line};
+use crate::write::runner::SIGN_IN_FAILED;
 use crate::write::{CancelToken, GitCmd, GitRunner, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, HeadState, Repo, Result};
 use gix::bstr::ByteSlice;
@@ -1532,6 +1533,11 @@ async fn fetch_one(
 /// otherwise the first failure's kind, a message naming every remote that failed (`Could
 /// not fetch fork: <why>.`, or `Could not fetch fork and backup.`), and each one's words
 /// in the detail.
+///
+/// When any remote failed as `SignInFailed`, the error is `SignInFailed` (so its notice
+/// offers `Connect…`), with the first such failure's log entry, and its message is the
+/// sign-in sentence followed by `Could not fetch <every remote that failed>.`: no words of
+/// Git's for the sign-in failure (it has none), the others' words in the detail as before.
 fn fetch_outcome(total: usize, failed: Vec<(String, CoreError)>) -> Result<()> {
     let Some((_, first)) = failed.first() else {
         return Ok(());
@@ -1539,8 +1545,16 @@ fn fetch_outcome(total: usize, failed: Vec<(String, CoreError)>) -> Result<()> {
     if total == 1 {
         return Err(failed.into_iter().next().expect("one failure").1);
     }
-    let kind = first.kind;
-    let log_entry = first.log_entry;
+    let sign_in = failed
+        .iter()
+        .find(|(_, e)| e.kind == ErrorKind::SignInFailed)
+        .map(|(_, e)| e.log_entry);
+    let kind = if sign_in.is_some() {
+        ErrorKind::SignInFailed
+    } else {
+        first.kind
+    };
+    let log_entry = sign_in.unwrap_or(first.log_entry);
     // A name that could hold a secret is not quoted, as `listed_remote` does.
     let failed: Vec<(String, CoreError)> = failed
         .into_iter()
@@ -1554,6 +1568,9 @@ fn fetch_outcome(total: usize, failed: Vec<(String, CoreError)>) -> Result<()> {
         .collect();
     let names: Vec<&str> = failed.iter().map(|(name, _)| name.as_str()).collect();
     let message = match failed.as_slice() {
+        _ if kind == ErrorKind::SignInFailed => {
+            format!("{SIGN_IN_FAILED} Could not fetch {}.", and_list(&names))
+        }
         [(name, e)] => format!("Could not fetch {name}: {}", e.message),
         _ => format!("Could not fetch {}.", and_list(&names)),
     };
