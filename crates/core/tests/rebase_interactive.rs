@@ -1777,3 +1777,48 @@ async fn the_amend_of_a_refused_message_commits_the_message_only() {
     assert_eq!(commits_with(&repo, &base, "extra.txt").len(), 1);
     assert!(!files_at(&repo, &amended).contains(&"extra.txt".to_string()));
 }
+
+// ----- backlog: the order of the stop's checks, a staged change at a refused stop -----
+
+/// `conflicting()`, except that `one` and `two` share their message (`wip`) and their
+/// author, date included.
+fn wip_conflicting() -> (TestRepo, String) {
+    let repo = TestRepo::new();
+    repo.write("base.txt", b"base\n");
+    let base = repo.commit("base");
+    for name in ["one", "two"] {
+        repo.write(&format!("{name}.txt"), format!("{name}\n").as_bytes());
+        repo.git(&["add", "-A"]);
+        repo.commit_at("wip", 1_700_000_000);
+    }
+    for name in ["three", "four"] {
+        repo.write(&format!("{name}.txt"), format!("{name}\n").as_bytes());
+        repo.commit(name);
+    }
+    repo.git(&["switch", "-q", "-c", "other", &base]);
+    repo.write("two.txt", b"other two\n");
+    repo.write("four.txt", b"other four\n");
+    let other = repo.commit("other");
+    repo.git(&["switch", "-q", "main"]);
+    (repo, other)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn b7_an_unmade_stop_after_a_commit_with_the_same_message_and_author_is_a_conflict() {
+    let (repo, other) = wip_conflicting();
+    let (writer, _) = repo.writer();
+    let _ = stopped_where_rerere_resolved(&repo, &writer).await;
+    let record =
+        std::fs::read_to_string(repo.path().join(".git/rebase-merge/memegit/stop")).unwrap();
+    assert!(record.starts_with("conflict "), "{record}");
+    assert!(!status_of(&repo).rebase_step.unwrap().message_refused);
+    assert_eq!(
+        writer.op_continue(false).await.unwrap(),
+        OpOutcome::Conflicts
+    );
+    repo.write("four.txt", b"four resolved\n");
+    writer.conflict_mark_resolved("four.txt").await.unwrap();
+    assert_eq!(writer.op_continue(false).await.unwrap(), OpOutcome::Done);
+    // The commit before keeps its own message.
+    assert_eq!(subjects(&repo, &other), ["four", "two and three", "wip"]);
+}

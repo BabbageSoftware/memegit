@@ -881,11 +881,12 @@ pub(crate) async fn record_stop(turn: &WriteTurn<'_>) {
     };
     // `MERGE_MSG` is read here only, at the moment of the stop: a later reset or stash
     // removes it, but cannot have happened yet.
+    let merge_msg = repo.git_dir().join("MERGE_MSG").exists();
     let kind = if !status.conflicted.is_empty() {
         "conflict"
-    } else if refused_now(repo, &rebase, line, head) {
+    } else if refused_now(repo, &rebase, line, head, merge_msg) {
         "refused"
-    } else if repo.git_dir().join("MERGE_MSG").exists() {
+    } else if merge_msg {
         // Git left the pending commit's message and made no commit: rerere resolved the
         // conflict and staged it, or the commit failed without a conflict.
         "conflict"
@@ -898,13 +899,25 @@ pub(crate) async fn record_stop(turn: &WriteTurn<'_>) {
 /// Whether the stop of `line`, with nothing conflicted, is a refused message: the line
 /// carries a typed or joined message (the app's file for it), Git did not put the line back
 /// to run again (an untracked file in the way, say), and HEAD (`head`) is the commit Git
-/// made for it before the amend: the line's own commit, or one with its message and author.
-fn refused_now(repo: &Repo, rebase: &Path, line: ObjectId, head: ObjectId) -> bool {
+/// made for it before the amend: the line's own commit (Git fast-forwarded it), or, when
+/// Git left no `MERGE_MSG` (`merge_msg`: a commit Git made removes it), one with its
+/// message and author. With `MERGE_MSG` there Git made no commit, and HEAD is the commit
+/// before, which may share the line's message and author.
+fn refused_now(
+    repo: &Repo,
+    rebase: &Path,
+    line: ObjectId,
+    head: ObjectId,
+    merge_msg: bool,
+) -> bool {
     if !rebase.join(KEPT).join(line.to_string()).is_file() || rescheduled(rebase, line) {
         return false;
     }
     if head == line {
         return true;
+    }
+    if merge_msg {
+        return false;
     }
     let Ok(gix) = repo.gix_for_read() else {
         return false;
