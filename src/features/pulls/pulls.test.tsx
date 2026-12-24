@@ -29,6 +29,18 @@ const commands = vi.hoisted(() => ({
   githubConnectStart: vi.fn(() => Promise.resolve(7)),
   githubConnectStatus: vi.fn(() => Promise.resolve("Connected")),
   githubConnectCancel: vi.fn(() => Promise.resolve(null)),
+  githubStatus: vi.fn(() => Promise.resolve(github(true))),
+  githubDisconnect: vi.fn(() => Promise.resolve(github(false))),
+  githubGenerateKey: vi.fn((): Promise<unknown> => Promise.reject({ kind: "Io", message: "Sign in to GitHub again.", detail: null })),
+}));
+/** The GitHub section's status, connected or not. */
+const github = vi.hoisted(() => (connected: boolean) => ({
+  set_up: true,
+  connected,
+  login: connected ? "octocat" : null,
+  key_fingerprint: null,
+  notice: null,
+  can_list: connected,
 }));
 type Listener = (e: { payload: unknown }) => void;
 const fetched = vi.hoisted(() => ({ list: [] as Listener[] }));
@@ -55,6 +67,7 @@ vi.mock("../../ipc/bindings", () => {
 });
 
 import { ConnectDialog } from "../github/ConnectDialog";
+import { GithubSection } from "../github/GithubSection";
 import { clearNotices } from "../oplog/Notice";
 import { notifications } from "../notify/store";
 import type { Workbench } from "../refs/actions";
@@ -63,7 +76,7 @@ import { fetchRepo, pullRepo, pushRepo, resetOpsForTests } from "../remotes/ops"
 import { Toolbar } from "../remotes/Toolbar";
 import { PullChips } from "./PullChips";
 import * as text from "./pullText";
-import { dropPulls, refreshPulls, resetPullsForTests, setPulls } from "./store";
+import { dropPulls, pullsKey, refreshPulls, resetPullsForTests, setPulls } from "./store";
 
 type Shape = { branch?: string | null; remote?: string | null; address?: string; tags?: string[]; ahead?: number };
 
@@ -96,9 +109,9 @@ const pr = (number: number, draft = false, base: string | null = null): OpenPull
 /** Lets promises settle. */
 const flush = () => act(async () => {});
 
-/** Answers the oldest request still waiting. */
-async function answer(pulls: OpenPull_Serialize[]) {
-  const a = answers.list.shift();
+/** Answers the oldest request still waiting, or the `at`th. */
+async function answer(pulls: OpenPull_Serialize[], at = 0) {
+  const [a] = answers.list.splice(at, 1);
   if (!a) throw new Error("no request is waiting");
   await act(async () => a.resolve(pulls));
 }
@@ -370,6 +383,43 @@ test("a detached HEAD clears the chips and asks nothing", async () => {
   expect(commands.prRefresh).toHaveBeenCalledTimes(1);
 });
 
+test("with no active remote there is no key, and nothing is asked", async () => {
+  expect(pullsKey(refsOf({ remote: null }))).toBeNull();
+  await show(refsOf({ remote: null }));
+  expect(commands.prRefresh).not.toHaveBeenCalled();
+  expect(chipNames()).toEqual([]);
+});
+
+test("disconnecting the account clears the chips at once", async () => {
+  await show(refsOf());
+  await answer([pr(12)]);
+  expect(chipNames()).toEqual(["#12"]);
+  render(<GithubSection top />);
+  await flush();
+  expect(commands.prRefresh).toHaveBeenCalledTimes(1);
+  await act(async () => screen.getByRole("button", { name: "Disconnect" }).click());
+  await flush();
+  expect(commands.prRefresh).toHaveBeenCalledTimes(2);
+  // The core answers empty once no account is signed in.
+  await answer([]);
+  expect(screen.queryByRole("list", { name: "Pull requests" })).toBeNull();
+});
+
+test("a sign-in seen dropped after a failed GitHub action asks again", async () => {
+  await show(refsOf());
+  await answer([pr(12)]);
+  expect(chipNames()).toEqual(["#12"]);
+  render(<GithubSection top />);
+  await flush();
+  // The failure's re-read finds the sign-in gone.
+  commands.githubStatus.mockResolvedValueOnce(github(false));
+  await act(async () => screen.getByRole("button", { name: "Generate an SSH key and add it to GitHub" }).click());
+  await flush();
+  expect(commands.prRefresh).toHaveBeenCalledTimes(2);
+  await answer([]);
+  expect(screen.queryByRole("list", { name: "Pull requests" })).toBeNull();
+});
+
 // ---- Requests in flight ----
 
 test("two refreshes while one is in flight make one request", async () => {
@@ -382,18 +432,55 @@ test("two refreshes while one is in flight make one request", async () => {
   expect(commands.prRefresh).toHaveBeenCalledTimes(1);
 });
 
-test("an answer that arrives after the branch changed is dropped; the new branch is asked once that one ends", async () => {
-  const r = await show(refsOf());
-  r.rerender(<PullChips repoId={1} refs={refsOf({ branch: "feature" })} />);
+test("refreshes asked for while one is in flight for the same key run once more when it ends, only once", async () => {
+  await show(refsOf());
+  act(() => {
+    refreshPulls(1);
+    refreshPulls(1);
+    refreshPulls(1);
+  });
   await flush();
-  // Never two in flight for one repository.
+  expect(commands.prRefresh).toHaveBeenCalledTimes(1);
+  // A push that ends while the request runs is not lost.
+  await act(async () => void (await pushRepo(1, "memegit", null, null)));
   expect(commands.prRefresh).toHaveBeenCalledTimes(1);
   await answer([pr(12)]);
-  expect(chipNames()).toEqual([]);
+  expect(chipNames()).toEqual(["#12"]);
   expect(commands.prRefresh).toHaveBeenCalledTimes(2);
-  await answer([pr(14)]);
-  expect(chipNames()).toEqual(["#14"]);
+  await answer([pr(12), pr(13)]);
+  expect(chipNames()).toEqual(["#12", "#13"]);
+  expect(commands.prRefresh).toHaveBeenCalledTimes(2);
 });
+
+for (const [what, shape] of [
+  ["the branch", { branch: "feature" }],
+  ["the active remote", { remote: "upstream", address: "https://github.com/x/y" }],
+  ["the active remote's address", { address: "git@github.com:o/other.git" }],
+] as [string, Shape][]) {
+  test(`after ${what} changed, the new key is asked at once and the old key's late answer is dropped`, async () => {
+    const r = await show(refsOf());
+    r.rerender(<PullChips repoId={1} refs={refsOf(shape)} />);
+    await flush();
+    // Not held back by the request in flight for the old key.
+    expect(commands.prRefresh).toHaveBeenCalledTimes(2);
+    await answer([pr(14)], 1);
+    expect(chipNames()).toEqual(["#14"]);
+    await answer([pr(12)]);
+    expect(chipNames()).toEqual(["#14"]);
+    expect(commands.prRefresh).toHaveBeenCalledTimes(2);
+  });
+
+  test(`after ${what} changed, an old key's answer that comes first is dropped too`, async () => {
+    const r = await show(refsOf());
+    r.rerender(<PullChips repoId={1} refs={refsOf(shape)} />);
+    await flush();
+    await answer([pr(12)]);
+    expect(chipNames()).toEqual([]);
+    await answer([pr(14)]);
+    expect(chipNames()).toEqual(["#14"]);
+    expect(commands.prRefresh).toHaveBeenCalledTimes(2);
+  });
+}
 
 test("a failed refresh keeps the chips of the same branch and shows no notification", async () => {
   await show(refsOf());

@@ -17,12 +17,16 @@
  *   `FetchStatusChanged`, told while no fetch, pull or push of the repository runs (one
  *   that runs tells its own end, so a fetch by hand asks once);
  * - an account signs in: `refreshAllPulls`, from the connect dialog;
+ * - an account is seen signed out (Disconnect, or a refused sign-in seen in the GitHub
+ *   section): `refreshAllPulls`, from the section, so the chips go at once;
  * - a pull request was created or refused as already open: the dialog, through
  *   `refreshPulls` or `setPulls`.
  *
- * Never two requests in flight for one repository: one asked for the same key while one
- * runs is not made; one for a new key is made once the running one ends, whose answer is
- * then dropped. A late answer for another key, or for a repository dropped, is dropped.
+ * Never two requests in flight for one key: one asked for the same key while one runs is
+ * not made then, but once more when that one ends (once, however many were asked for), so
+ * a moment that lands during a request (a push ending, an "already open" refusal) is not
+ * lost. One for a new key is made at once, not held back by the old key's. A late answer
+ * for another key, or for a repository dropped, is dropped.
  *
  * A failed refresh keeps what is held for the same key and is not reported: the design's
  * stated exception to the interface's error pattern (the chip is a convenience; a notice
@@ -42,12 +46,17 @@ export type HeldPulls = { readonly key: string | null; readonly pulls: readonly 
 
 const NONE: HeldPulls = { key: null, pulls: [] };
 
+/** One request: the key it was made for. */
+type Flight = { readonly key: string };
+
 type Entry = {
   /** Undefined until the chips first tell the key. */
   key: string | null | undefined;
   held: HeldPulls;
-  /** The key of the request in flight; undefined when none is. */
-  asked: string | undefined;
+  /** The latest request made, while it is in flight; undefined when none is. */
+  flight: Flight | undefined;
+  /** Asked for again while `flight` ran for the same key: once more when it ends. */
+  again: boolean;
 };
 
 const entries = new Map<RepoId, Entry>();
@@ -74,7 +83,9 @@ function hold(repoId: RepoId, e: Entry, pulls: readonly OpenPull[]) {
 }
 
 function ask(repoId: RepoId, e: Entry, key: string) {
-  e.asked = key;
+  const flight: Flight = { key };
+  e.flight = flight;
+  e.again = false;
   // A microtask later: never inside a render or an event's handler, and a command missing
   // or throwing is a failed refresh like any other.
   Promise.resolve()
@@ -87,16 +98,25 @@ function ask(repoId: RepoId, e: Entry, key: string) {
       () => {},
     )
     .then(() => {
-      e.asked = undefined;
-      // The key changed while this one ran: the new one is asked now.
-      if (entries.get(repoId) === e && typeof e.key === "string" && e.key !== key) ask(repoId, e, e.key);
+      // A request made since (for a new key) is not this one's to end.
+      if (e.flight !== flight) return;
+      e.flight = undefined;
+      // Asked for again while this one ran: once more, if the key is still this one.
+      if (e.again && entries.get(repoId) === e && e.key === key) ask(repoId, e, key);
     });
 }
 
-/** Asks for `repoId`'s open pull requests, unless one is in flight or there is no key. */
+/**
+ * Asks for `repoId`'s open pull requests, unless there is no key. While a request for the
+ * same key is in flight, once more when it ends instead.
+ */
 export function refreshPulls(repoId: RepoId): void {
   const e = entries.get(repoId);
-  if (!e || typeof e.key !== "string" || e.asked !== undefined) return;
+  if (!e || typeof e.key !== "string") return;
+  if (e.flight?.key === e.key) {
+    e.again = true;
+    return;
+  }
   ask(repoId, e, e.key);
 }
 
@@ -112,7 +132,7 @@ export function refreshAllPulls(): void {
 export function followPulls(repoId: RepoId, key: string | null): void {
   listen();
   let e = entries.get(repoId);
-  if (!e) entries.set(repoId, (e = { key: undefined, held: NONE, asked: undefined }));
+  if (!e) entries.set(repoId, (e = { key: undefined, held: NONE, flight: undefined, again: false }));
   if (e.key === key) return;
   e.key = key;
   hold(repoId, e, []);
