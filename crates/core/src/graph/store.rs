@@ -293,9 +293,9 @@ impl GraphStore {
                     color: p.color,
                     edges: p.edges,
                     is_merge: p.is_merge,
-                    summary: summary(data.message(row)),
-                    author: data.people[data.author(row) as usize].name.to_string(),
-                    time: data.times[data.at(row)],
+                    summary: data.summary(row),
+                    author: data.author_name(row).to_string(),
+                    time: data.time(row),
                     refs: data.labels.get(&oid).cloned().unwrap_or_default(),
                 }
             })

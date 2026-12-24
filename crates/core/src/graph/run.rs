@@ -6,8 +6,8 @@
 //! parents, so a line between two rows passes only through the rows between them. Those
 //! rows are read from the store once per call (their ids, mapped to rows, and their
 //! colours), and each of their commits is read from the repository at most once. A target
-//! more than [`REACH`] rows from the anchor counts as the row at that distance, and a run
-//! holds at most [`MAX_RUN`] commits.
+//! more than [`REACH`] rows from the anchor counts as the row at that distance (the run is
+//! not `capped` for that), and a run holds at most [`MAX_RUN`] commits.
 
 use std::collections::HashMap;
 
@@ -60,7 +60,8 @@ pub struct RunCommit {
 pub struct Run {
     /// Newest first. Empty when the anchor is not a row of this graph; one commit when nothing else is taken.
     pub commits: Vec<RunCommit>,
-    /// Whether it stopped at `MAX_RUN` or `REACH`.
+    /// Whether it stopped at `MAX_RUN`: a further commit would have been taken. A target
+    /// past `REACH` rows counts as the row at that distance and does not set it.
     pub capped: bool,
 }
 
@@ -105,7 +106,6 @@ pub fn run(repo: &Repo, store: &GraphStore, anchor: &str, to: &RunTo) -> Result<
 /// The run from row `anchor` toward row `target`.
 fn span(gix: &gix::Repository, store: &GraphStore, anchor: usize, target: usize) -> Result<Run> {
     let reach = REACH as usize;
-    let too_far = target.abs_diff(anchor) > reach;
     let target = target.clamp(anchor.saturating_sub(reach), anchor + reach);
     let (rows, capped) = if target > anchor {
         down(gix, &mut Window::new(store, anchor, target), anchor)?
@@ -115,10 +115,7 @@ fn span(gix: &gix::Repository, store: &GraphStore, anchor: usize, target: usize)
         (vec![anchor], false)
     };
     let commits = store.read_rows(|d| rows.iter().map(|&row| commit(d, row)).collect());
-    Ok(Run {
-        commits,
-        capped: capped || too_far,
-    })
+    Ok(Run { commits, capped })
 }
 
 /// From the anchor, the first parents in `window` (the anchor its first row): the rows,

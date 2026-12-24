@@ -67,7 +67,7 @@ pub struct GraphRun {
     pub generation: u32,
     /// Newest first; see `memegit_core::graph::Run`.
     pub commits: Vec<RunCommit>,
-    /// Whether it stopped at `MAX_RUN` commits or `REACH` rows.
+    /// Whether it stopped at `MAX_RUN` commits (a target past `REACH` rows does not set it).
     pub capped: bool,
 }
 

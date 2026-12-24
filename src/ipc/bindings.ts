@@ -1581,7 +1581,7 @@ export type GraphRun = {
 	generation: number,
 	/**  Newest first; see `memegit_core::graph::Run`. */
 	commits: RunCommit[],
-	/**  Whether it stopped at `MAX_RUN` commits or `REACH` rows. */
+	/**  Whether it stopped at `MAX_RUN` commits (a target past `REACH` rows does not set it). */
 	capped: boolean,
 };
 

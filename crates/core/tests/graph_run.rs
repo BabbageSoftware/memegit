@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::TestRepo;
 use memegit_core::Repo;
-use memegit_core::graph::{GraphOptions, GraphScope, GraphStore, MAX_RUN, Run, RunTo, run};
+use memegit_core::graph::{GraphOptions, GraphScope, GraphStore, MAX_RUN, REACH, Run, RunTo, run};
 
 /// A limit above every history these tests walk.
 const ALL: u32 = 100_000;
@@ -141,40 +141,55 @@ fn a_run_up_past_another_line_climbs_the_anchors_own_line() {
     assert_eq!(subjects(&g.run("t1", g.row("m1"))), ["t1"]);
 }
 
-#[test]
-fn at_a_fork_the_climb_keeps_the_anchors_colour() {
+/// `a` with two children, `m1` on `main` and `t1` on `topic`, each with one child (`m2`,
+/// `t2`), at the times given, and an unrelated root `u` newest of all; the graph with the
+/// priority branches `priority`.
+fn fork(t1: i64, m1: i64, t2: i64, m2: i64, priority: &[&str]) -> Graph {
     let t = TestRepo::new();
     let mut ids = HashMap::new();
     ids.insert("a".to_string(), t.commit_at("a", T0 + 1_000));
     t.git(&["checkout", "-q", "-b", "topic"]);
-    ids.insert("t1".to_string(), t.commit_at("t1", T0 + 2_000));
+    ids.insert("t1".to_string(), t.commit_at("t1", T0 + t1));
     t.git(&["checkout", "-q", "main"]);
-    ids.insert("m1".to_string(), t.commit_at("m1", T0 + 3_000));
+    ids.insert("m1".to_string(), t.commit_at("m1", T0 + m1));
     t.git(&["checkout", "-q", "topic"]);
-    ids.insert("t2".to_string(), t.commit_at("t2", T0 + 4_000));
+    ids.insert("t2".to_string(), t.commit_at("t2", T0 + t2));
     t.git(&["checkout", "-q", "main"]);
-    ids.insert("m2".to_string(), t.commit_at("m2", T0 + 5_000));
+    ids.insert("m2".to_string(), t.commit_at("m2", T0 + m2));
     t.git(&["checkout", "-q", "--orphan", "other"]);
     ids.insert("u".to_string(), t.commit_at("u", T0 + 6_000));
-    let g = Graph::new(t, ids);
-    assert_eq!(g.rows(), ["u", "m2", "t2", "m1", "t1", "a"]);
+    let options = GraphOptions {
+        limit: ALL,
+        scope: GraphScope::All,
+        email: None,
+        priority: priority.iter().map(|p| p.to_string()).collect(),
+    };
+    let store = wait(GraphStore::start(&t.repo(), options, |_| {}));
+    Graph { t, ids, store }
+}
 
-    let colours: HashMap<String, u16> = g
-        .store
+/// Each row's colour, by subject.
+fn colours(g: &Graph) -> HashMap<String, u16> {
+    g.store
         .rows(0, g.store.len().known)
         .into_iter()
         .map(|r| (r.summary, r.color))
-        .collect();
+        .collect()
+}
+
+/// The climb from `a` toward `u` (which `a`'s first parents never reach) takes the child
+/// of `a`'s colour, `want`, and its child, each commit the first parent of the one above.
+fn assert_climb_takes(g: &Graph, want: &str) {
+    let colours = colours(g);
     assert_ne!(
         colours["m1"], colours["t1"],
         "the two children are on two lines"
     );
-
+    assert_eq!(colours[want], colours["a"], "{want} has a's colour");
     let run = g.run("a", g.row("u"));
     let names = subjects(&run);
     assert_eq!(names.len(), 3, "{names:?}");
-    assert_eq!(names[2], "a");
-    assert_eq!(colours[names[1]], colours["a"], "{names:?}");
+    assert_eq!(&names[1..], [want, "a"], "{names:?}");
     for pair in run.commits.windows(2) {
         let parent = g.t.git(&["rev-parse", &format!("{}^", pair[0].oid)]);
         assert_eq!(
@@ -183,6 +198,88 @@ fn at_a_fork_the_climb_keeps_the_anchors_colour() {
             pair[0].summary, pair[1].summary
         );
     }
+}
+
+#[test]
+fn at_a_fork_the_climb_keeps_the_anchors_colour() {
+    // The child of `a`'s colour (`m1`) is the farther one; the nearer (`t1`) is not.
+    let g = fork(2_000, 3_000, 4_000, 5_000, &[]);
+    assert_eq!(g.rows(), ["u", "m2", "t2", "m1", "t1", "a"]);
+    assert_climb_takes(&g, "m1");
+}
+
+#[test]
+fn at_a_fork_the_climb_keeps_the_anchors_colour_when_it_is_the_nearer_child() {
+    // The child of `a`'s colour (`m1`) is the nearer one; the farther (`t1`) is not. With
+    // no priority branch `a` takes its farther child's colour, whichever that is; `main` as
+    // the priority branch keeps `main`'s line, `a` with it, in one lane and colour.
+    let g = fork(3_000, 2_000, 4_000, 5_000, &["main"]);
+    assert_eq!(g.rows(), ["u", "m2", "t2", "t1", "m1", "a"]);
+    assert_climb_takes(&g, "m1");
+}
+
+#[test]
+fn a_target_past_the_reach_is_taken_as_the_row_at_that_distance() {
+    // `main` has a commit every 35th row among a long line of `other`, whose first commit
+    // is `main`'s root: within `REACH` rows of `main`'s tip lie far fewer than 200 of
+    // `main`'s commits, and its root lies beyond.
+    const N: usize = REACH as usize + 300;
+    let t = TestRepo::new();
+    let mut stream = String::new();
+    let (mut main, mut other) = (None::<usize>, None::<usize>);
+    for i in 0..N {
+        let on_main = i % 35 == 0;
+        let (branch, prev) = if on_main {
+            ("main", main)
+        } else {
+            ("other", other.or(main))
+        };
+        let mark = i + 1;
+        let msg = format!("c{i}");
+        stream += &format!(
+            "commit refs/heads/{branch}\nmark :{mark}\ncommitter Test <test@example.com> {} +0000\ndata {}\n{msg}\n",
+            T0 + i as i64,
+            msg.len()
+        );
+        if let Some(prev) = prev {
+            stream += &format!("from :{prev}\n");
+        }
+        stream += "\n";
+        if on_main {
+            main = Some(mark);
+        } else {
+            other = Some(mark);
+        }
+    }
+    t.git_with_stdin(&["fast-import", "--quiet"], stream.as_bytes());
+    let store = complete(&t.repo());
+    assert_eq!(store.len().known as usize, N);
+    let line: Vec<String> = t
+        .git(&["rev-list", "main"])
+        .lines()
+        .map(String::from)
+        .collect();
+    let (tip, root) = (&line[0], &line[line.len() - 1]);
+    let tip_row = store.index_of(tip).unwrap();
+    let edge = tip_row + REACH;
+    assert!(
+        store.index_of(root).unwrap() > edge,
+        "the root is beyond reach"
+    );
+    let within: Vec<&String> = line
+        .iter()
+        .take_while(|id| store.index_of(id).unwrap() <= edge)
+        .collect();
+    assert!(
+        within.len() < MAX_RUN,
+        "{} of main's commits within reach",
+        within.len()
+    );
+
+    let got = run(&t.repo(), &store, tip, &RunTo::Row(root.clone())).unwrap();
+    let ids: Vec<&String> = got.commits.iter().map(|c| &c.oid).collect();
+    assert_eq!(ids, within, "main's commits up to the row at that distance");
+    assert!(!got.capped, "a run stopped by the reach is not capped");
 }
 
 #[test]
